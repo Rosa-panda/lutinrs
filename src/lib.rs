@@ -1,0 +1,222 @@
+//! Generate small Android callback classes in Rust.
+//!
+//! The library has no dependencies with default features and can be used by
+//! build scripts on the host. Enable `runtime` for the JNI loading adapter.
+#![deny(unsafe_op_in_unsafe_fn)]
+
+mod dex;
+#[cfg(feature = "runtime")]
+pub mod runtime;
+
+pub use dex::Method;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    InvalidClass,
+    InvalidMethodName,
+    InvalidDescriptor,
+    DuplicateMethod,
+    InvalidLibraryName,
+    TooManyMethodsOrParameters,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::InvalidClass => "invalid or conflicting class descriptor",
+            Self::InvalidMethodName => "invalid native method name",
+            Self::InvalidDescriptor => "invalid parameter or return descriptor",
+            Self::DuplicateMethod => "duplicate native method signature",
+            Self::InvalidLibraryName => "invalid bare native library name",
+            Self::TooManyMethodsOrParameters => "too many methods or parameter slots",
+        })
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Emit one class implementing an interface with native instance methods.
+/// The class has no constructor; instantiate it using the runtime adapter.
+/// This function validates syntax, not whether the Android interface exists
+/// or whether every required method is present on the target API level.
+pub fn interface(class: &str, interface: &str, methods: &[Method<'_>]) -> Result<Vec<u8>, Error> {
+    validate_classes(class, interface)?;
+    if class == "Ljava/lang/Object;" || interface == "Ljava/lang/Object;" {
+        return Err(Error::InvalidClass);
+    }
+    validate_methods(methods)?;
+    Ok(dex::native_class(class, interface, methods))
+}
+
+/// Emit a build-time class that calls its superclass's no-arg constructor
+/// and loads the named native library. The app packages the emitted class
+/// and exports the JNI symbols for its native instance methods; this
+/// function does not modify an APK, manifest or signing configuration.
+/// Callers must choose an accessible superclass with a no-arg constructor.
+pub fn manifest_class(
+    class: &str,
+    superclass: &str,
+    library: &str,
+    methods: &[Method<'_>],
+) -> Result<Vec<u8>, Error> {
+    validate_classes(class, superclass)?;
+    if matches!(
+        class,
+        "Ljava/lang/Object;" | "Ljava/lang/System;" | "Ljava/lang/String;"
+    ) {
+        return Err(Error::InvalidClass);
+    }
+    if library.len() > 128 || !identifier(library) {
+        return Err(Error::InvalidLibraryName);
+    }
+    validate_methods(methods)?;
+    Ok(dex::loading_class(class, superclass, library, methods))
+}
+
+fn validate_classes(class: &str, parent: &str) -> Result<(), Error> {
+    if !class_descriptor(class) || !class_descriptor(parent) || class == parent {
+        return Err(Error::InvalidClass);
+    }
+    Ok(())
+}
+
+fn identifier(s: &str) -> bool {
+    let mut bytes = s.bytes();
+    matches!(bytes.next(), Some(b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'$'))
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
+}
+
+fn class_descriptor(s: &str) -> bool {
+    s.len() <= 512
+        && s.strip_prefix('L')
+            .and_then(|s| s.strip_suffix(';'))
+            .is_some_and(|s| s.split('/').all(identifier))
+}
+
+fn valid_type(s: &str, return_position: bool) -> bool {
+    let base = s.trim_start_matches('[');
+    let arrays = s.len() - base.len();
+    arrays <= 255
+        && (class_descriptor(base)
+            || matches!(base, "Z" | "B" | "S" | "C" | "I" | "J" | "F" | "D")
+            || (arrays == 0 && return_position && base == "V"))
+}
+
+fn validate_methods(methods: &[Method<'_>]) -> Result<(), Error> {
+    // Keep this single-class writer below DEX's 16-bit type-index limits,
+    // including the worst case where each reference is distinct.
+    if methods.len() > 128 {
+        return Err(Error::TooManyMethodsOrParameters);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for m in methods {
+        if m.name.len() > 128 || !identifier(m.name) {
+            return Err(Error::InvalidMethodName);
+        }
+        if m.params.len() > 254 {
+            return Err(Error::TooManyMethodsOrParameters);
+        }
+        let slots = m
+            .params
+            .iter()
+            .map(|p| if matches!(*p, "J" | "D") { 2 } else { 1 })
+            .sum::<u16>();
+        if slots > 254 {
+            return Err(Error::TooManyMethodsOrParameters);
+        }
+        if !valid_type(m.ret, true) || !m.params.iter().all(|p| valid_type(p, false)) {
+            return Err(Error::InvalidDescriptor);
+        }
+        // Java callback overloads cannot differ only by return type.
+        if !seen.insert((m.name, m.params)) {
+            return Err(Error::DuplicateMethod);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const CLASS: &str = "Ldev/lutinrs/Callback;";
+    const RUNNABLE: &str = "Ljava/lang/Runnable;";
+    const RUN: Method<'_> = Method {
+        name: "run",
+        params: &[],
+        ret: "V",
+    };
+
+    #[test]
+    fn runtime_class_generation_is_deterministic() {
+        let a = interface(CLASS, RUNNABLE, &[RUN]).unwrap();
+        let b = interface(CLASS, RUNNABLE, &[RUN]).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(&a[..4], b"dex\n");
+        assert_eq!(
+            u32::from_le_bytes(a[32..36].try_into().unwrap()) as usize,
+            a.len()
+        );
+    }
+
+    #[test]
+    fn rejects_bad_signatures_before_codegen() {
+        assert_eq!(interface(CLASS, CLASS, &[RUN]), Err(Error::InvalidClass));
+        assert_eq!(interface("bad", RUNNABLE, &[RUN]), Err(Error::InvalidClass));
+        assert_eq!(
+            interface(CLASS, RUNNABLE, &[RUN, RUN]),
+            Err(Error::DuplicateMethod)
+        );
+        for bad in ["", "V", "[V", "[", "Lbad/;", "I\0", "é"] {
+            let m = Method {
+                name: "run",
+                params: &[bad],
+                ret: "V",
+            };
+            assert_eq!(
+                interface(CLASS, RUNNABLE, &[m]),
+                Err(Error::InvalidDescriptor)
+            );
+        }
+        let m = Method {
+            name: "<init>",
+            params: &[],
+            ret: "V",
+        };
+        assert_eq!(
+            interface(CLASS, RUNNABLE, &[m]),
+            Err(Error::InvalidMethodName)
+        );
+    }
+
+    #[test]
+    fn manifest_class_accepts_framework_receiver_shape() {
+        let parent = "Landroid/content/BroadcastReceiver;";
+        let methods = [Method {
+            name: "onReceive",
+            params: &["Landroid/content/Context;", "Landroid/content/Intent;"],
+            ret: "V",
+        }];
+        assert_eq!(
+            manifest_class(CLASS, parent, "bad name", &methods),
+            Err(Error::InvalidLibraryName)
+        );
+        assert_ne!(
+            manifest_class(CLASS, parent, "bridge", &methods).unwrap(),
+            interface(CLASS, RUNNABLE, &[RUN]).unwrap()
+        );
+    }
+
+    #[test]
+    fn rejects_excess_parameter_slots() {
+        let params = ["J"; 128];
+        let m = Method {
+            name: "run",
+            params: &params,
+            ret: "V",
+        };
+        assert_eq!(
+            interface(CLASS, RUNNABLE, &[m]),
+            Err(Error::TooManyMethodsOrParameters)
+        );
+    }
+}

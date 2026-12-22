@@ -1,0 +1,13 @@
+[package]
+name = "lutin-android-bridge"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Rust bridge for Android framework callbacks"
+
+[features]
+default = []
+runtime = ["dep:jni"]
+
+[dependencies]
+jni = { version = "0.22", optional = true, default-features = false }
