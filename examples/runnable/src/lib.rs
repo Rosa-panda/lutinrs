@@ -2,59 +2,50 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use android_activity::{AndroidApp, MainEvent, PollEvent};
-use jni::errors::LogErrorAndDefault;
-use jni::objects::JObject;
-use jni::refs::Global;
-use jni::{jni_sig, jni_str, Env, EnvUnowned, JValue, JavaVM};
-use lutin_android_bridge::runtime::{BindError, CallbackClass, NativeBinding};
+use core::{ffi::c_void, ptr::NonNull};
+use lutin_android_bridge::{binding, raw::Vm};
+
 #[path = "../callback.rs"]
 mod callback;
 use callback::{CALLBACK_SPEC, RUN};
-use std::sync::Mutex;
 
 static DEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/callback.dex"));
-static CALLBACK: Mutex<Option<CallbackClass>> = Mutex::new(None);
 
-extern "system" fn run<'local>(mut env: EnvUnowned<'local>, _this: JObject<'local>) {
-    env.with_env(|_| -> jni::errors::Result<()> {
-        log::info!("Android delivered Runnable.run() to Rust");
-        Ok(())
-    })
-    .resolve::<LogErrorAndDefault>()
+extern "system" fn run(_env: *mut c_void, _this: *mut c_void) {
+    log::info!("Android delivered Runnable.run() to Rust");
 }
 
-fn submit(env: &mut Env<'_>, activity: &JObject<'_>) -> Result<(), BindError> {
-    let callback = {
-        let mut slot = CALLBACK.lock().unwrap_or_else(|err| err.into_inner());
-        if slot.is_none() {
-            let parent = env
-                .call_method(
-                    activity,
-                    jni_str!("getClassLoader"),
-                    jni_sig!("()Ljava/lang/ClassLoader;"),
-                    &[],
-                )?
-                .l()?;
-            let native = NativeBinding {
+fn submit(app: &AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
+    // SAFETY: NativeActivity owns the VM and the Activity; app remains live
+    // throughout this call. with_attached_env supplies only this thread's env.
+    let vm = unsafe { Vm::from_raw(app.vm_as_ptr()) }?;
+    let activity = NonNull::new(app.activity_as_ptr()).ok_or("null NativeActivity reference")?;
+    vm.with_attached_env(|env| {
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let native = binding::NativeBinding {
                 method: RUN,
-                function: run as *mut _,
+                function: NonNull::new(run as *mut c_void).ok_or("null callback pointer")?,
             };
-            // SAFETY: build.rs uses the same spec, and run implements its ()V instance ABI.
-            *slot = Some(unsafe {
-                CallbackClass::bind_embedded(env, &parent, &CALLBACK_SPEC, DEX, &[native])
-            }?);
+            // SAFETY: android-activity supplies a live global Activity reference.
+            let loader = unsafe { env.activity_class_loader(activity) }?;
+            // SAFETY: build.rs uses the same spec, and run implements ()V and
+            // no callbacks can outlive this app library.
+            let class = unsafe {
+                binding::bind_embedded(env, Some(loader.as_raw()), &CALLBACK_SPEC, DEX, &[native])
+            }?;
+            // SAFETY: our generated Runnable has no fields or constructor invariants.
+            let runnable = unsafe { class.alloc_instance() }?;
+            // SAFETY: receiver is a live NativeActivity; the instance implements Runnable.
+            unsafe { env.activity_run_on_ui_thread(activity, &runnable) }?;
+            Ok(())
+        })();
+        if result.is_err() {
+            // This native activity worker has no Java caller to receive the
+            // error. Consume it here so a future Resume can retry.
+            env.discard_pending_exception()?;
         }
-        slot.as_ref()
-            .expect("class initialized")
-            .new_instance(env)?
-    };
-    env.call_method(
-        activity,
-        jni_str!("runOnUiThread"),
-        jni_sig!("(Ljava/lang/Runnable;)V"),
-        &[JValue::Object(&callback)],
-    )?;
-    Ok(())
+        result
+    })?
 }
 
 #[no_mangle]
@@ -68,20 +59,10 @@ fn android_main(app: AndroidApp) {
     let mut submitted = false;
     while !done {
         app.poll_events(None, |event| match event {
-            PollEvent::Main(MainEvent::Resume { .. }) if !submitted => {
-                // SAFETY: android-activity supplies the live VM for this app.
-                let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
-                let result = vm.attach_current_thread(|env| -> Result<(), BindError> {
-                    let raw = app.activity_as_ptr() as jni::sys::jobject;
-                    // SAFETY: android-activity owns this global reference and app is still live.
-                    let activity = unsafe { env.as_cast_raw::<Global<JObject>>(&raw)? };
-                    submit(env, activity.as_ref())
-                });
-                match result {
-                    Ok(()) => submitted = true,
-                    Err(error) => log::error!("Could not submit bridge callback: {error:?}"),
-                }
-            }
+            PollEvent::Main(MainEvent::Resume { .. }) if !submitted => match submit(&app) {
+                Ok(()) => submitted = true,
+                Err(error) => log::error!("Could not submit bridge callback: {error:?}"),
+            },
             PollEvent::Main(MainEvent::Destroy) => done = true,
             _ => {}
         });

@@ -8,6 +8,10 @@ use core::{
     ptr::NonNull,
 };
 
+#[cfg(target_os = "android")]
+#[path = "raw/android.rs"]
+pub mod android;
+
 type RawEnv = *const NativeInterface;
 type VersionFn = unsafe extern "system" fn(*mut RawEnv) -> i32;
 type FindClassFn = unsafe extern "system" fn(*mut RawEnv, *const c_char) -> *mut c_void;
@@ -24,6 +28,8 @@ type GetMethodIdFn = unsafe extern "system" fn(
 ) -> *mut c_void;
 type CallObjectMethodAFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void, *const JValue) -> *mut c_void;
+type CallVoidMethodAFn =
+    unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void, *const JValue);
 type NewStringUtfFn = unsafe extern "system" fn(*mut RawEnv, *const c_char) -> *mut c_void;
 
 #[repr(C)]
@@ -82,7 +88,9 @@ struct NativeInterface {
     get_method_id: Option<GetMethodIdFn>,
     _before_call_object: [Slot; 2],
     call_object_method_a: Option<CallObjectMethodAFn>,
-    _before_get_static_method_id: [Slot; 76],
+    _before_call_void: [Slot; 26],
+    call_void_method_a: Option<CallVoidMethodAFn>,
+    _before_get_static_method_id: [Slot; 49],
     get_static_method_id: Option<GetMethodIdFn>,
     _before_call_static_object: [Slot; 2],
     call_static_object_method_a: Option<CallObjectMethodAFn>,
@@ -840,6 +848,21 @@ impl<'thread> Env<'thread> {
         Ok(unsafe { function(self.ptr.as_ptr()) })
     }
 
+    /// Explicitly consume a pending Java exception at a native boundary.
+    /// Returns false if none was pending. Do not use this when the Java
+    /// caller is meant to receive the exception.
+    pub fn discard_pending_exception(&self) -> Result<bool, Error> {
+        if !self.exception_pending()? {
+            return Ok(false);
+        }
+        let table = self.table()?;
+        // SAFETY: ExceptionClear is legal with a pending exception.
+        let clear = unsafe { core::ptr::addr_of!((*table).exception_clear).read() }
+            .ok_or(Error::MissingFunction("ExceptionClear"))?;
+        unsafe { clear(self.ptr.as_ptr()) };
+        Ok(true)
+    }
+
     /// Check the pending-exception flag without creating a local reference.
     pub fn exception_pending(&self) -> Result<bool, Error> {
         let table = self.table()?;
@@ -945,6 +968,10 @@ mod tests {
             core::mem::offset_of!(InvokeInterface, detach_current_thread),
             5 * size
         );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, call_void_method_a),
+            63 * size
+        );
         assert_eq!(core::mem::size_of::<JValue>(), 8);
         assert_eq!(
             core::mem::align_of::<JValue>(),
@@ -982,7 +1009,9 @@ mod tests {
             get_method_id: None,
             _before_call_object: [None; 2],
             call_object_method_a: None,
-            _before_get_static_method_id: [None; 76],
+            _before_call_void: [None; 26],
+            call_void_method_a: None,
+            _before_get_static_method_id: [None; 49],
             get_static_method_id: None,
             _before_call_static_object: [None; 2],
             call_static_object_method_a: None,
@@ -1044,7 +1073,9 @@ mod tests {
             get_method_id: None,
             _before_call_object: [None; 2],
             call_object_method_a: None,
-            _before_get_static_method_id: [None; 76],
+            _before_call_void: [None; 26],
+            call_void_method_a: None,
+            _before_get_static_method_id: [None; 49],
             get_static_method_id: None,
             _before_call_static_object: [None; 2],
             call_static_object_method_a: None,

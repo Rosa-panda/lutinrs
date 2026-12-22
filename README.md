@@ -2,10 +2,11 @@
 
 LutinRS connects Rust applications to the Android framework without copying
 JNI bridges between projects. It combines a host CLI, a typed declaration
-layer, DEX generation, optional JNI registration, and an independent Android
-application template. It does not replace the SDK, NDK, or your UI toolkit. The written-in-Rust
-low-level ABI layer is independent of external JNI wrappers; the first APK
-still uses the optional transitional adapter while direct coverage expands.
+layer, DEX generation, direct JNI registration, and an independent Android
+application template. It does not replace the SDK, NDK, or your UI toolkit.
+The bridge and Runnable path use LutinRS’s Rust-owned JNI implementation.
+The example still uses android-activity for application bootstrap, which has
+its own transitive dependencies.
 
 ## Toolchain skeleton
 
@@ -13,8 +14,8 @@ still uses the optional transitional adapter while direct coverage expands.
 | --- | --- |
 | Host CLI | Generate a standalone app; validate callback TOML and emit DEX |
 | Descriptor/core library | Interface declarations, JNI signatures and deterministic DEX |
-| Rust system-ABI layer | Direct JNI version and exception-state queries, no external bridge |
-| Transitional runtime adapter | Load trusted app-owned classes and bind native methods |
+| Rust system-ABI layer | Direct JNI references, class loading, registration, VM attachment and Activity dispatch |
+| Transitional runtime adapter | Optional jni-rs comparison path; not used by the current starter |
 | Packaging | Installable ARM64 Runnable smoke app through cargo-apk |
 | Verification | Host tests, ARM64 compilation/lint, and separate device acceptance |
 
@@ -29,7 +30,7 @@ cargo run --locked -p lutinrs -- new my-app --rev <verified-commit> --package-id
 cargo test --workspace --locked --all-features
 ```
 
-Choose a Git commit with the shared-spec API required by the current template.
+Choose a Git commit with the direct binding API required by the current template.
 `new` stamps the exact same commit into the host and Android dependency
 entries without fetching or executing it; the new app's Cargo build resolves
 that revision. It refuses an existing destination. To inspect the available
@@ -64,10 +65,10 @@ See the [stand-alone consumer smoke test](docs/consumer-smoke.md) for pinned
 Git dependencies and the reproducible build and device-acceptance commands.
 
 Add `lutin-android-bridge` to build-dependencies to generate one class
-from validated class and method descriptors. Add it with `features =
-["runtime"]` as an Android target dependency for runtime registration.
-The example shows where to keep one registered class and how to post a
-Runnable; other framework interfaces use their own method signatures.
+from validated class and method descriptors. Add it again as an Android
+target dependency without extra features for direct runtime registration.
+The example registers one class on its first successful Resume per Activity
+and posts a Runnable; other interfaces use their own method signatures.
 
 The host library also emits one manifest-instantiated class with an
 accessible no-arg superclass constructor and a static native library load.

@@ -14,10 +14,11 @@ System-provided JVM/Android and SDK/NDK tooling remain prerequisites.
 | Framework and NDK calls | No broad convenience wrappers yet | Add small API-level-checked modules from actual app needs, e.g. system information, Intent extras and scoped file access |
 | Tooling | Scaffold a pinned standalone app, validate declarations, emit DEX | Add explicit packaging checks and a device/benchmark command only as they become repeatable |
 
-The default bridge crate has no third-party runtime dependency. The current
-Runnable APK still uses feature-gated jni-rs for loading and registering the
-generated class. The direct `raw` module does not. Do not promote the
-transitional adapter to the final API, or claim we already replaced it.
+The default bridge crate has no third-party runtime dependency. The Runnable
+example and CLI starter call the direct path for scoped DEX binding and
+Activity dispatch. android-activity remains the app bootstrap and has its
+own JNI dependencies; the optional bridge runtime remains a comparison
+path. Android device execution is not yet recorded.
 
 ## Verification checkpoints
 
@@ -69,8 +70,7 @@ ClassLoader. It uses the public virtual
 method, then checks the defining loader using JNI object identity. The
 OpenJDK fixture checks that exact loader succeeds, parent delegation and
 bootstrap classes are rejected, and missing-class exceptions propagate.
-This slice does not yet construct Android's InMemoryDexClassLoader; the
-APK still uses the transitional runtime for the embedded DEX path.
+This lookup path is used by the direct InMemoryDexClassLoader constructor.
 
 ### Java-owned DEX payload staging
 
@@ -84,9 +84,8 @@ This is the input for the eventual
 the direct bridge invokes that constructor and retains all local references
 through class lookup. The desktop JVM test exercises the same JNI
 constructor path with a test ClassLoader, including a thrown constructor
-exception. Android's actual DEX loading still requires a device check;
-the runnable app continues to use the transitional adapter until the
-new binding lifecycle is integrated and verified.
+exception. Android's actual DEX loading still requires a device check, even though the
+example now targets the direct path.
 
 ### Scoped callback binding
 

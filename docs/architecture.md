@@ -11,7 +11,8 @@ Lutin code or adding Java/Kotlin source for the supported callback shapes.
 | --- | --- | --- |
 | `spec` (host and Android, default features) | Validate method and class descriptors; derive binary name and JNI signatures from the same declaration | Host unit tests, malformed input, 16-bit format limits |
 | `dex` (internal, host-friendly) | Produce deterministic DEX for an interface implementation or manifest subclass | Original format tests, binary equality for unchanged fixtures, Android build-tools parser |
-| `raw` (dependency-free Rust) | System JNI ABI; initially only version and pending-exception queries | JNI spec plus actual NDK headers for supported ABIs; thread-affinity contract tests |
+| `raw` (dependency-free Rust) | System JNI ABI, scoped references, class loading, VM ownership, Activity calls | JNI spec plus actual NDK headers for supported ABIs; thread-affinity contract tests |
+| `binding` (direct, default features) | Validate metadata and load/register the embedded app class with scoped ownership | CheckJNI parts and Android target builds; ART acceptance separate |
 | `runtime` (transitional optional adapter) | Load the app-owned image, prepare and register native bindings, retain the class and allocate instances | Host binding validation; ARM64 compile; true Android callback/lifecycle checks before stable release |
 | Host CLI (separate workspace package) | Validate and emit from TOML; generate a pinned stand-alone template | CLI end-to-end tests, no overwrite; scaffold into a fresh directory and build from Git |
 | Consumer/packaging (outside core) | Own Android thread/lifecycle policy, manifest, packaging, signing and app behavior | Standalone APK, manifest/signature inspection, clean project integration, device smoke |
@@ -32,7 +33,7 @@ Lutin code or adding Java/Kotlin source for the supported callback shapes.
   registry nor matching strings prove Rust's calling convention, argument
   layout or lifetime. No Rust unwind may escape the JNI entry point.
 - Preflight rejects missing, duplicate, unknown and null bindings without
-  contacting the JVM. Runtime Java exceptions are returned through jni-rs.
+  contacting the JVM. Direct calls report exceptions without clearing them on a borrowed Java frame. A newly attached worker reports any exception left at detach.
 - New APIs should be additive while the private toolkit becomes a public
   library. No empty platforms or unimplemented features in public APIs.
 
@@ -56,7 +57,7 @@ external code loading, or GUI backend is in scope.
   registration is a table of name, signature and function pointer; method
   lookup does not make a mismatched native function ABI safe.
 - [jni-rs v0.22 NativeMethod](https://docs.rs/jni/latest/jni/struct.NativeMethod.html):
-  reuse the established JNI types and keep its raw ABI safety contract.
+  compare safety contracts and registration semantics; the default bridge owns its types.
 - [webbluetooth-android runtime](https://docs.rs/crate/webbluetooth-android/0.0.3/source/src/runtime.rs)
   ([repository](https://github.com/eugenehp/webbluetooth)): it constructs
   owned names and signatures before the registration table and caches loaded

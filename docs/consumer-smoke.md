@@ -15,7 +15,7 @@ dependencies with the same approved Git revision:
 lutin-android-bridge = { git = "https://github.com/Rosa-panda/lutinrs.git", rev = "<verified commit>" }
 
 [target.'cfg(target_os = "android")'.dependencies]
-lutin-android-bridge = { git = "https://github.com/Rosa-panda/lutinrs.git", rev = "<verified commit>", features = ["runtime"] }
+lutin-android-bridge = { git = "https://github.com/Rosa-panda/lutinrs.git", rev = "<verified commit>" }
 ```
 
 Keep the other dependencies and APK metadata from the example. Regenerate the
@@ -31,7 +31,7 @@ cargo apk build
 
 Inspect metadata: one `lutin-android-bridge` package should resolve to the
 expected URL and exact Git revision. Build scripts use the host dependency;
-the app uses its Android dependency and enables the runtime feature. See
+the app uses its Android dependency with no extra bridge features. See
 [Cargo source pinning](https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html#choice-of-commit)
 and [feature resolver behavior](https://doc.rust-lang.org/cargo/reference/features.html#feature-resolver-version-2).
 
@@ -58,7 +58,7 @@ a benchmark; the callback includes a log write.
 
 ## Recorded cloud evidence
 
-The first external integration run pinned both dependency roles to draft
+The first (transitional-adapter) external integration run pinned both dependency roles to draft
 PR #1 code commit `b40f01be7e12942fd58d788cda2e5e0c47e0a244` using Rust 1.100.1,
 cargo-apk 0.10.0, and Android build tools 35.0.0. Git source resolution,
 locked ARM64 lint, build, APK signature and DEX inspection all passed.

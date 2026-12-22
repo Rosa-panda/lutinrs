@@ -211,9 +211,6 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "lutin-android-bridge"
 version = "0.1.0"
-dependencies = [
- "jni",
-]
 
 [[package]]
 name = "lutinrs-runnable-demo"
@@ -221,7 +218,6 @@ version = "0.1.0"
 dependencies = [
  "android-activity",
  "android_logger",
- "jni",
  "log",
  "lutin-android-bridge",
 ]

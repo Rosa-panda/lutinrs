@@ -189,7 +189,18 @@ extern "system" fn Java_JniSmoke_vmThreads(ptr: *mut c_void, _: *mut c_void) -> 
     if !owned_ok || vm.with_attached_env(|current| current.version()).is_err() {
         return 3;
     }
-    match vm.with_current_env(|current| current.version()) {
+    // Verify that an explicitly handled exception leaves the attached
+    // environment usable and does not escape back to the Java caller.
+    let handled = |current: &Env<'_>| {
+        assert!(matches!(
+            current.find_class(c"lutinrs/IntentionallyAbsent"),
+            Err(Error::PendingException)
+        ));
+        assert_eq!(current.discard_pending_exception(), Ok(true));
+        assert_eq!(current.discard_pending_exception(), Ok(false));
+        current.version()
+    };
+    match vm.with_current_env(handled) {
         Ok(Some(Ok(version))) if version >= 0x0001_0006 => 0,
         _ => 2,
     }
