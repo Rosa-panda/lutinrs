@@ -13,7 +13,7 @@ mod calls;
 #[path = "components.rs"]
 mod components;
 pub use app_info::AppInfo;
-pub use components::AppIntent;
+pub use components::{AppActivityResultCode, AppIntent, ReceivedActivityResult};
 #[path = "intent.rs"]
 pub(crate) mod intent;
 #[path = "permissions.rs"]
@@ -42,12 +42,15 @@ mod metrics;
 pub use metrics::ResourceMetrics;
 #[path = "clipboard.rs"]
 mod clipboard;
+#[path = "documents.rs"]
+mod documents;
 #[path = "frame.rs"]
 mod frame;
 #[path = "notifications.rs"]
 mod notifications;
 #[path = "resources.rs"]
 pub(crate) mod resources;
+pub use documents::{DocumentSelection, SelectedDocument};
 #[path = "sharing.rs"]
 mod sharing;
 pub use notifications::{NotificationImportance, TextNotification};

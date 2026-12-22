@@ -747,3 +747,54 @@ identity, and delivers the other exactly once with an exact 64-bit time.
 The disposable Android demo separately generates an app-owned FrameCallback
 DEX and checks once-per-Activity main-thread delivery. The standalone
 consumer stays minimal and continues to build independently.
+
+### App-owned Activity result flow and explicit document picker
+
+An explicit app-local Intent may be launched for a caller-managed u16
+request code. The callee can stage a result only when Android's
+getCallingPackage identifies the same app package; a missing or foreign
+caller is rejected without setting data. The result is not sent until the
+app follows ordinary Activity lifecycle. The callback can borrow a nullable
+Intent through the typed frame-scoped result view. The app owns request
+tracking and forwarding its Activity result callback; no framework-specific
+callback is silently overridden.
+
+Separate Storage Access Framework helpers open the normal user-visible
+single-file Open or Create Document picker with a MIME filter, and
+optionally a simple suggested filename. The user chooses or dismisses it.
+The matching returned result is classified as unrelated, canceled,
+selected content URI or unsupported/missing URI. The picker/result helpers never open providers or access files automatically.
+A separate read-only function can consume an opaque user-selected
+document result with Android's current URI grant; no arbitrary URI,
+write permission, or persistent grant is accepted.
+
+See [Activity result APIs](https://developer.android.com/reference/android/app/Activity)
+and [Android's Storage Access Framework guide](https://developer.android.com/training/data-storage/shared/documents-files).
+NativeActivity's [Android 15 source](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/app/NativeActivity.java)
+is a starting point for the app-specific callback integration, not a
+reason to replace another Activity framework's lifecycle. The JVM tests
+exercise exact result dispatch, verified same-app caller restrictions,
+request codes, nullable data, MIME and filename validation, and synthetic
+picker results. Actual interactive picker and Activity result lifecycle
+remain separate device acceptance.
+
+
+### Read-only selected document descriptor
+
+An opaque SelectedDocument is returned only by the matching picker result
+decoder. The separate read-only open routine requests "r" from Android's
+ContentResolver and transfers the resulting ParcelFileDescriptor via
+detachFd exactly once into Rust OwnedFd. The OS enforces URI access; no
+permission persistence, raw path conversion, automatic transfer or write
+occurs. A provider may return a pipe; callers must not assume seeking is
+available. URI diagnostics are redacted by default; reading selected
+contents remains an explicit application operation.
+
+[ContentResolver](https://developer.android.com/reference/android/content/ContentResolver)
+and [ParcelFileDescriptor](https://developer.android.com/reference/android/os/ParcelFileDescriptor)
+document the open/detach ownership contract; [AOSP ParcelFileDescriptor](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/os/ParcelFileDescriptor.java)
+and [Rust OwnedFd](https://doc.rust-lang.org/std/os/fd/struct.OwnedFd.html)
+define the two sides of the transfer. The host ABI fixture passes a
+disposable synthetic Unix descriptor through an in-memory resolver stub,
+then reads the fixed fixture bytes and closes via Rust ownership. This
+does not access any Android provider or real user-selected document.

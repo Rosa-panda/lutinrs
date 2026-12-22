@@ -448,6 +448,171 @@ extern "system" fn Java_JniSmoke_resourceValues(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_documentRequest(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    activity: *mut c_void,
+    create: u8,
+) -> i32 {
+    // SAFETY: real JVM frame and verification-only Activity stub, no actual picker.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let main = env.android_main_thread().unwrap().unwrap();
+    let activity = NonNull::new(activity).unwrap();
+    unsafe {
+        assert_eq!(
+            main.request_create_document(activity, "text/plain", "../bad", 32),
+            Err(Error::InvalidDocumentRequest)
+        );
+        assert_eq!(
+            main.request_open_document(activity, "bad", 31),
+            Err(Error::InvalidDocumentRequest)
+        );
+        if create == 0 {
+            main.request_open_document(activity, "image/*", 31).unwrap();
+        } else {
+            main.request_create_document(activity, "text/plain", "工作.txt", 32)
+                .unwrap();
+        }
+    }
+    0
+}
+
+#[no_mangle]
+extern "system" fn Java_JniSmoke_documentResult(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    data: *mut c_void,
+    mode: i32,
+) -> i32 {
+    // SAFETY: JVM supplies synthetic result Intent, never dereferenced as a provider.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let result = unsafe {
+        env.borrow_activity_result(31, if mode == 2 { 0 } else { -1 }, NonNull::new(data))
+    }
+    .unwrap();
+    use raw::android::DocumentSelection;
+    let actual = result
+        .document_selection(if mode == 1 { 32 } else { 31 })
+        .unwrap();
+    assert_eq!(
+        actual,
+        match mode {
+            0 => match actual {
+                DocumentSelection::SelectedContentUri(ref value) => {
+                    assert_eq!(value.as_uri(), "content://fixture/doc/1");
+                    actual.clone()
+                }
+                _ => panic!("expected selected URI"),
+            },
+            1 => DocumentSelection::Unrelated,
+            2 => DocumentSelection::Canceled,
+            _ => DocumentSelection::MissingOrUnsupportedUri,
+        }
+    );
+    0
+}
+
+#[no_mangle]
+extern "system" fn Java_JniSmoke_makeSyntheticFd(_: *mut c_void, _: *mut c_void) -> i32 {
+    use std::{
+        io::{Seek, SeekFrom, Write},
+        os::fd::IntoRawFd,
+    };
+    let path = std::env::temp_dir().join(format!("lutinrs-fd-fixture-{}", std::process::id()));
+    let mut file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    file.write_all(b"synthetic selected document").unwrap();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.into_raw_fd()
+}
+
+#[no_mangle]
+extern "system" fn Java_JniSmoke_selectedFd(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+    intent: *mut c_void,
+) -> i32 {
+    // SAFETY: actual JVM frame, synthetic result and disposable file descriptor.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let result = unsafe { env.borrow_activity_result(31, -1, NonNull::new(intent)) }.unwrap();
+    let raw::android::DocumentSelection::SelectedContentUri(selection) =
+        result.document_selection(31).unwrap()
+    else {
+        panic!("expected picker result")
+    };
+    let _: &raw::android::SelectedDocument = &selection;
+    let fd = unsafe { env.open_selected_document_read(NonNull::new(context).unwrap(), &selection) }
+        .unwrap()
+        .unwrap();
+    let mut file = std::fs::File::from(fd);
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, b"synthetic selected document");
+    0
+}
+
+#[no_mangle]
+extern "system" fn Java_JniSmoke_readAppResult(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    data: *mut c_void,
+) -> i32 {
+    // SAFETY: live synthetic Intent received from verification-only app Activity stub.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let result: raw::android::ReceivedActivityResult<'_, '_> =
+        unsafe { env.borrow_activity_result(37, -1, NonNull::new(data)) }.unwrap();
+    assert_eq!(result.request_code, 37);
+    assert!(result.is_ok());
+    assert_eq!(
+        result.data.unwrap().string_extra("value"),
+        Ok(Some("app-only".into()))
+    );
+    let canceled = unsafe { env.borrow_activity_result(37, 0, None) }.unwrap();
+    assert!(!canceled.is_ok());
+    assert!(canceled.data.is_none());
+    assert!(matches!(
+        unsafe { env.borrow_activity_result(-1, 0, None) },
+        Err(Error::InvalidActivityResultCode)
+    ));
+    0
+}
+
+#[no_mangle]
+extern "system" fn Java_JniSmoke_appResult(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    activity: *mut c_void,
+    own_caller: u8,
+) -> i32 {
+    // SAFETY: actual JVM frame and verification-only app Activity.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let main = env.android_main_thread().unwrap().unwrap();
+    let activity = NonNull::new(activity).unwrap();
+    let mut data = unsafe { env.app_intent(activity, "dev.lutinrs.fixture.Detail") }.unwrap();
+    data.put_string("value", "app-only").unwrap();
+    use raw::android::AppActivityResultCode;
+    unsafe { main.start_app_activity_for_result(activity, &data, 37) }.unwrap();
+    assert_eq!(
+        unsafe {
+            main.set_app_activity_result(activity, AppActivityResultCode::Custom(-2), Some(&data))
+        },
+        Err(Error::InvalidActivityResultCode)
+    );
+    assert_eq!(
+        unsafe { main.set_app_activity_result(activity, AppActivityResultCode::Ok, Some(&data)) },
+        Ok(own_caller != 0)
+    );
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_appIntents(
     ptr: *mut c_void,
     _: *mut c_void,

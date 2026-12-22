@@ -7,10 +7,13 @@ public final class Intent {
     public String targetClass;
     private String action;
     private String mime;
+    public String category;
+    public String syntheticData;
     public Intent chooserPayload;
     private final Map<String,Object> extras = new HashMap<>();
     public Intent() {}
     public Intent(String action) { this.action=action; }
+    public Intent addCategory(String value) { category=value; return this; }
     public Intent setType(String value) { mime=value; return this; }
     public static Intent createChooser(Intent payload, CharSequence title) {
         Intent value = new Intent("android.intent.action.CHOOSER");
@@ -23,7 +26,7 @@ public final class Intent {
     }
     public Intent setAction(String value) { action = value; return this; }
     public String getAction() { return action; }
-    public String getDataString() { return null; }
+    public String getDataString() { return syntheticData; }
     public String getType() { return mime; }
     public Intent putExtra(String name, String value) { extras.put(name, value); return this; }
     public Intent putExtra(String name, int value) { extras.put(name, value); return this; }

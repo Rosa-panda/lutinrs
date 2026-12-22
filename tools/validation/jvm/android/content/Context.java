@@ -3,6 +3,9 @@ package android.content;
 import java.util.HashMap;
 import java.util.Map;
 public class Context {
+    private final ContentResolver resolver = new ContentResolver();
+    public ContentResolver getContentResolver() { return resolver; }
+    public void setSyntheticFd(int fd) { resolver.fd=fd; }
     public Intent lastBroadcast;
     public void sendBroadcast(Intent intent) { lastBroadcast = intent; }
     private final ClipboardManager clipboard = new ClipboardManager();

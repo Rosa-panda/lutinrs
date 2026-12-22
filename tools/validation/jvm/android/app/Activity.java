@@ -2,6 +2,15 @@
 package android.app;
 public class Activity extends android.content.Context {
     public android.content.Intent lastStarted;
+    public int requestCode = -1;
+    public String callingPackage;
+    public int resultCode = -99;
+    public android.content.Intent resultData;
+    public void startActivityForResult(android.content.Intent intent, int request) {
+        lastStarted = intent; requestCode = request;
+    }
+    public String getCallingPackage() { return callingPackage; }
+    public void setResult(int result, android.content.Intent data) { resultCode=result; resultData=data; }
     public void startActivity(android.content.Intent intent) { lastStarted = intent; }
     private final android.view.Window window = new android.view.Window();
     public android.view.Window getWindow() { return window; }

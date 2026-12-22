@@ -29,6 +29,12 @@ public final class JniSmoke {
     }
     private static native int activityThread(android.app.Activity activity);
     private static native int clipboard(android.app.Activity activity, boolean nonText);
+    private static native int documentRequest(android.app.Activity activity, boolean create);
+    private static native int makeSyntheticFd();
+    private static native int selectedFd(android.content.Context context, android.content.Intent result);
+    private static native int documentResult(android.content.Intent data, int mode);
+    private static native int readAppResult(android.content.Intent result);
+    private static native int appResult(android.app.Activity activity, boolean ownCaller);
     private static native int appIntents(android.app.Activity activity);
     static final int LEVEL = 42;
     static final long WRONG = 1;
@@ -253,6 +259,38 @@ public final class JniSmoke {
                 || !fixtureActivity.lastStarted.targetClass.equals("dev.lutinrs.fixture.Detail"))
             throw new AssertionError("app-local Intent routing mismatch");
 
+        android.app.Activity resultActivity = new android.app.Activity();
+        if (appResult(resultActivity, false) != 0 || resultActivity.resultCode != -99)
+            throw new AssertionError("missing caller must not receive result");
+        resultActivity.callingPackage = "other.fixture";
+        if (appResult(resultActivity, false) != 0 || resultActivity.resultCode != -99)
+            throw new AssertionError("foreign caller must not receive result");
+        resultActivity.callingPackage = "dev.lutinrs.fixture";
+        if (appResult(resultActivity, true) != 0 || resultActivity.resultCode != -1
+                || resultActivity.requestCode != 37
+                || !resultActivity.resultData.getStringExtra("value").equals("app-only"))
+            throw new AssertionError("own app Activity result mismatch");
+        if (readAppResult(resultActivity.resultData) != 0) throw new AssertionError("Activity result borrow mismatch");
+        android.app.Activity document = new android.app.Activity();
+        if (documentRequest(document, false) != 0 || document.requestCode != 31
+                || !document.lastStarted.getAction().equals("android.intent.action.OPEN_DOCUMENT")
+                || !document.lastStarted.getType().equals("image/*")
+                || document.lastStarted.targetPackage != null
+                || !document.lastStarted.category.equals("android.intent.category.OPENABLE"))
+            throw new AssertionError("open picker ABI mismatch");
+        if (documentRequest(document, true) != 0 || document.requestCode != 32
+                || !document.lastStarted.getAction().equals("android.intent.action.CREATE_DOCUMENT")
+                || !document.lastStarted.getStringExtra("android.intent.extra.TITLE").equals("工作.txt")
+                || document.lastStarted.targetPackage != null)
+            throw new AssertionError("create picker ABI mismatch");
+        android.content.Intent docResult = new android.content.Intent();
+        docResult.syntheticData = "content://fixture/doc/1";
+        if (documentResult(docResult, 0) != 0 || documentResult(docResult, 1) != 0 || documentResult(docResult, 2) != 0)
+            throw new AssertionError("picker result mismatch");
+        document.setSyntheticFd(makeSyntheticFd());
+        if (selectedFd(document, docResult) != 0) throw new AssertionError("selected document fd mismatch");
+        docResult.syntheticData = "file:///not-a-user-content-uri";
+        if (documentResult(docResult, 3) != 0) throw new AssertionError("non-content picker result accepted");
         android.app.Activity sharing = new android.app.Activity();
         if (sharesheet(sharing) != 0 || !sharing.lastStarted.getAction().equals("android.intent.action.CHOOSER")
                 || sharing.lastStarted.targetPackage != null

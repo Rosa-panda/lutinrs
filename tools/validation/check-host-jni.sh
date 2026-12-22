@@ -9,6 +9,7 @@ rustc --edition=2021 --crate-type=cdylib -C panic=abort \
 # Compile only verification ABI stubs into the temporary host classpath.
 set -- "$root/tools/validation/jvm/android/content/SharedPreferences.java" \
     "$root/tools/validation/jvm/android/content/Context.java" \
+    "$root/tools/validation/jvm/android/content/ContentResolver.java" \
     "$root/tools/validation/jvm/android/content/pm/ApplicationInfo.java" \
     "$root/tools/validation/jvm/android/content/pm/PackageInfo.java" \
     "$root/tools/validation/jvm/android/content/pm/PackageManager.java" \
@@ -16,6 +17,8 @@ set -- "$root/tools/validation/jvm/android/content/SharedPreferences.java" \
     "$root/tools/validation/jvm/android/os/PowerManager.java" \
     "$root/tools/validation/jvm/android/net/ConnectivityManager.java" \
     "$root/tools/validation/jvm/android/net/Network.java" \
+    "$root/tools/validation/jvm/android/net/Uri.java" \
+    "$root/tools/validation/jvm/android/os/ParcelFileDescriptor.java" \
     "$root/tools/validation/jvm/android/net/NetworkCapabilities.java" \
     "$root/tools/validation/jvm/android/util/DisplayMetrics.java" \
     "$root/tools/validation/jvm/android/util/TypedValue.java" \

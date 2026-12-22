@@ -537,6 +537,193 @@ impl MainThread<'_, '_> {
     }
 }
 
+/// Android's ordinary result codes for an app-owned Activity exchange.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppActivityResultCode {
+    Canceled,
+    Ok,
+    /// Positive app-defined result. Zero, -1 and other negative values are reserved.
+    Custom(i32),
+}
+impl AppActivityResultCode {
+    pub fn as_raw(self) -> Result<i32, Error> {
+        match self {
+            Self::Canceled => Ok(0),
+            Self::Ok => Ok(-1),
+            Self::Custom(code) if code > 0 => Ok(code),
+            Self::Custom(_) => Err(Error::InvalidActivityResultCode),
+        }
+    }
+}
+/// Frame-scoped result delivered by Android to the app's own Activity
+/// callback. The payload remains untrusted data; no URI is opened.
+pub struct ReceivedActivityResult<'env, 'thread> {
+    pub request_code: u16,
+    pub result_code: i32,
+    pub data: Option<ActivityIntent<'env, 'thread>>,
+}
+impl ReceivedActivityResult<'_, '_> {
+    pub fn is_ok(&self) -> bool {
+        self.result_code == -1
+    }
+}
+impl<'thread> Env<'thread> {
+    /// Borrow the optional Intent delivered to an Activity's result callback.
+    /// Request codes correspond to the u16 values used by this bridge.
+    /// Arbitrary Android result codes are preserved rather than coerced.
+    /// # Safety
+    /// data, if present, is a live Android Intent in this thread/VM supplied
+    /// by the app's Activity result callback. Caller checks the request code
+    /// matches an outstanding app-owned request before using the payload.
+    pub unsafe fn borrow_activity_result(
+        &self,
+        request_code: i32,
+        result_code: i32,
+        data: Option<NonNull<c_void>>,
+    ) -> Result<ReceivedActivityResult<'_, 'thread>, Error> {
+        let request_code =
+            u16::try_from(request_code).map_err(|_| Error::InvalidActivityResultCode)?;
+        // SAFETY: caller promises a live nullable Intent from the result.
+        let data = data
+            .map(|value| unsafe { self.borrow_intent(value) })
+            .transpose()?;
+        Ok(ReceivedActivityResult {
+            request_code,
+            result_code,
+            data,
+        })
+    }
+}
+impl MainThread<'_, '_> {
+    /// Start an explicit app-owned Activity expecting a result with a
+    /// caller-managed request code. The app's Activity result callback
+    /// must forward the eventual code and optional Intent to Rust.
+    /// # Safety
+    /// activity must be a live usable app-owned Activity in this JNI frame.
+    pub unsafe fn start_app_activity_for_result(
+        &self,
+        activity: NonNull<c_void>,
+        intent: &AppIntent<'_, '_>,
+        request_code: u16,
+    ) -> Result<(), Error> {
+        let env = self.env();
+        if intent.value.env.ptr != env.ptr {
+            return Err(Error::WrongVm);
+        }
+        // SAFETY: caller owns live Activity; explicit target bound to its package.
+        if unsafe { env.app_package_name(activity) }? != intent.package {
+            return Err(Error::InvalidComponentName);
+        }
+        let class = env.find_class(c"android/app/Activity")?;
+        let id = method_id(
+            env,
+            &class,
+            c"startActivityForResult",
+            c"(Landroid/content/Intent;I)V",
+            "Activity.startActivityForResult",
+        )?;
+        let table = env.ready_table()?;
+        // SAFETY: exact CallVoidMethodA slot.
+        let call = unsafe { addr_of!((*table).call_void_method_a).read() }
+            .ok_or(Error::MissingFunction("CallVoidMethodA"))?;
+        let args = [
+            JValue {
+                object: intent.value.ptr.as_ptr(),
+            },
+            JValue {
+                int: i32::from(request_code),
+            },
+        ];
+        // SAFETY: known descriptor and exact app-local Intent.
+        unsafe {
+            call(
+                env.ptr.as_ptr(),
+                activity.as_ptr(),
+                id.as_ptr(),
+                args.as_ptr(),
+            )
+        };
+        if env.exception_pending()? {
+            Err(Error::PendingException)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Stage an Activity's result exclusively to a verified caller in the
+    /// same app package. Returns false when no same-app caller is present.
+    /// Caller may then explicitly finish the Activity. This helper cannot
+    /// attach app data to another package's Activity result.
+    /// # Safety
+    /// activity must be a live app-owned Activity in this JNI frame.
+    pub unsafe fn set_app_activity_result(
+        &self,
+        activity: NonNull<c_void>,
+        result: AppActivityResultCode,
+        data: Option<&AppIntent<'_, '_>>,
+    ) -> Result<bool, Error> {
+        let result = result.as_raw()?;
+        let env = self.env();
+        if data.is_some_and(|value| value.value.env.ptr != env.ptr) {
+            return Err(Error::WrongVm);
+        }
+        // SAFETY: caller owns live Activity.
+        let package = unsafe { env.app_package_name(activity) }?;
+        if data.is_some_and(|value| value.package != package) {
+            return Err(Error::InvalidComponentName);
+        }
+        let class = env.find_class(c"android/app/Activity")?;
+        // SAFETY: exact Activity.getCallingPackage; Android supplies caller identity.
+        let caller = match unsafe {
+            object_no_args(
+                env,
+                activity,
+                &class,
+                c"getCallingPackage",
+                c"()Ljava/lang/String;",
+                "Activity.getCallingPackage",
+            )
+        } {
+            Ok(value) => copy_string(value)?,
+            Err(Error::NullResult(_)) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        if caller != package {
+            return Ok(false);
+        }
+        let id = method_id(
+            env,
+            &class,
+            c"setResult",
+            c"(ILandroid/content/Intent;)V",
+            "Activity.setResult",
+        )?;
+        let table = env.ready_table()?;
+        // SAFETY: exact void method and nullable owned same-app Intent.
+        let call = unsafe { addr_of!((*table).call_void_method_a).read() }
+            .ok_or(Error::MissingFunction("CallVoidMethodA"))?;
+        let args = [
+            JValue { int: result },
+            JValue {
+                object: data.map_or(core::ptr::null_mut(), |value| value.value.ptr.as_ptr()),
+            },
+        ];
+        unsafe {
+            call(
+                env.ptr.as_ptr(),
+                activity.as_ptr(),
+                id.as_ptr(),
+                args.as_ptr(),
+            )
+        };
+        if env.exception_pending()? {
+            Err(Error::PendingException)
+        } else {
+            Ok(true)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::app_class_name;

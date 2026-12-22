@@ -216,6 +216,9 @@ pub enum Error {
     InvalidUtf16,
     InvalidDirectoryPath,
     InvalidComponentName,
+    InvalidActivityResultCode,
+    InvalidDocumentRequest,
+    InvalidDocumentDescriptor,
     InvalidPreferenceName,
     InvalidPreferenceValue,
     InvalidNotification,
@@ -255,6 +258,11 @@ impl core::fmt::Display for Error {
             }
             Self::InvalidPreferenceName => {
                 f.write_str("expected a non-empty app-private preference filename")
+            }
+            Self::InvalidDocumentDescriptor => f.write_str("Android did not transfer a valid document file descriptor"),
+            Self::InvalidDocumentRequest => f.write_str("expected one valid MIME filter and, for creation, a simple filename and concrete MIME type"),
+            Self::InvalidActivityResultCode => {
+                f.write_str("invalid Activity request or custom result code")
             }
             Self::InvalidComponentName => {
                 f.write_str("expected a class name in the supplied app package")
