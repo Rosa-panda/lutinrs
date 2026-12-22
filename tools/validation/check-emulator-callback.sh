@@ -43,7 +43,7 @@ check_callback() {
     adb_cmd shell am force-stop "$package"
     start=$(adb_cmd shell am start -W -n "$launch" \
         -a dev.lutinrs.SMOKE -d lutinrs-smoke://fixture -t text/plain \
-        --ez lutinrs-smoke-bool true --ez lutinrs-smoke-false false \
+        --ez lutinrs-test-virtual-sensor true --ez lutinrs-smoke-bool true --ez lutinrs-smoke-false false \
         --el lutinrs-smoke-long -9876543210123 \
         --ei lutinrs-smoke-count -17 --es lutinrs-smoke-text callback-fixture | tr -d '\r')
     printf '%s\n' "$start" >&2
@@ -68,7 +68,9 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified parent-checked retained binding") { bound++ }
                 $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
             $3 == pid && index($0, "LutinRS verified APK asset read, seek and directory") { assets++ }
+            $3 == pid && index($0, "LutinRS verified virtual NDK sensor event batches") { sensor++ }
             $3 == pid && index($0, "LutinRS verified direct NDK native window producer") { native_window++ }
+            $3 == pid && index($0, "LutinRS verified direct NDK SharedMemory mapping") { shared_memory++ }
             $3 == pid && index($0, "LutinRS verified direct NDK hardware buffer") { hardware_buffer++ }
             $3 == pid && index($0, "LutinRS verified direct NDK Looper fd and wake") { native_loop++ }
             $3 == pid && index($0, "LutinRS verified native AAudio silence output") { audio++ }
@@ -87,7 +89,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified resource configuration") { configuration++ }
             $3 == pid && index($0, "LutinRS verified app version and target SDK") { version++ }
             $3 == pid && index($0, "LutinRS verified app-private preferences") { prefs++ }
-                END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && handler == 1 && handler_main == 1 && frame == 1 && frame_main == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && native_window == 1 && hardware_buffer == 1 && native_loop == 1 && audio == audio_expected && capacity == 1 && display == 1 && clocks == 1 && contrast == 1 && app_locale == 1 && network_state == 1 && power == 1 && memory == 1 && external == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && retained == 1 && bound == 1 && payload == expected_receiver && received == expected_receiver && receiver_main == expected_receiver) }
+                END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && handler == 1 && handler_main == 1 && frame == 1 && frame_main == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && sensor == 1 && native_window == 1 && shared_memory == 1 && hardware_buffer == 1 && native_loop == 1 && audio == audio_expected && capacity == 1 && display == 1 && clocks == 1 && contrast == 1 && app_locale == 1 && network_state == 1 && power == 1 && memory == 1 && external == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && retained == 1 && bound == 1 && payload == expected_receiver && received == expected_receiver && receiver_main == expected_receiver) }
             ' <<< "$output"; then
                 # Wait briefly for a duplicate callback from the same launch.
                 sleep 1
@@ -108,7 +110,9 @@ check_callback() {
                     $3 == pid && index($0, "LutinRS verified parent-checked retained binding") { bound++ }
                     $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
                     $3 == pid && index($0, "LutinRS verified APK asset read, seek and directory") { assets++ }
-                    $3 == pid && index($0, "LutinRS verified direct NDK native window producer") { native_window++ }
+                    $3 == pid && index($0, "LutinRS verified virtual NDK sensor event batches") { sensor++ }
+            $3 == pid && index($0, "LutinRS verified direct NDK native window producer") { native_window++ }
+            $3 == pid && index($0, "LutinRS verified direct NDK SharedMemory mapping") { shared_memory++ }
             $3 == pid && index($0, "LutinRS verified direct NDK hardware buffer") { hardware_buffer++ }
             $3 == pid && index($0, "LutinRS verified direct NDK Looper fd and wake") { native_loop++ }
             $3 == pid && index($0, "LutinRS verified native AAudio silence output") { audio++ }
@@ -127,7 +131,7 @@ check_callback() {
                     $3 == pid && index($0, "LutinRS verified resource configuration") { configuration++ }
                     $3 == pid && index($0, "LutinRS verified app version and target SDK") { version++ }
                     $3 == pid && index($0, "LutinRS verified app-private preferences") { prefs++ }
-                    END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && handler == 1 && handler_main == 1 && frame == 1 && frame_main == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && native_window == 1 && hardware_buffer == 1 && native_loop == 1 && audio == audio_expected && capacity == 1 && display == 1 && clocks == 1 && contrast == 1 && app_locale == 1 && network_state == 1 && power == 1 && memory == 1 && external == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && retained == 1 && bound == 1 && payload == expected_receiver && received == expected_receiver && receiver_main == expected_receiver) }
+                    END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && handler == 1 && handler_main == 1 && frame == 1 && frame_main == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && sensor == 1 && native_window == 1 && shared_memory == 1 && hardware_buffer == 1 && native_loop == 1 && audio == audio_expected && capacity == 1 && display == 1 && clocks == 1 && contrast == 1 && app_locale == 1 && network_state == 1 && power == 1 && memory == 1 && external == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && retained == 1 && bound == 1 && payload == expected_receiver && received == expected_receiver && receiver_main == expected_receiver) }
                 ' <<< "$output"; then
                     printf '%s\n' "$output" >&2
                     printf '%s\n' "$pid"
@@ -192,7 +196,7 @@ check_activity_replacement() {
     local pid=$1 output='' start=''
     start=$(adb_cmd shell am start -W -f 0x10008000 -n "$launch" \
         -a dev.lutinrs.SMOKE -d lutinrs-smoke://fixture -t text/plain \
-        --ez lutinrs-smoke-bool true --ez lutinrs-smoke-false false \
+        --ez lutinrs-test-virtual-sensor true --ez lutinrs-smoke-bool true --ez lutinrs-smoke-false false \
         --el lutinrs-smoke-long -9876543210123 \
         --ei lutinrs-smoke-count -17 --es lutinrs-smoke-text callback-fixture | tr -d '\r')
     printf '%s\n' "$start" >&2
@@ -214,7 +218,9 @@ check_activity_replacement() {
             $3 == pid && index($0, "LutinRS verified Intent extras") { extras++ }
             $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
             $3 == pid && index($0, "LutinRS verified APK asset read, seek and directory") { assets++ }
+            $3 == pid && index($0, "LutinRS verified virtual NDK sensor event batches") { sensor++ }
             $3 == pid && index($0, "LutinRS verified direct NDK native window producer") { native_window++ }
+            $3 == pid && index($0, "LutinRS verified direct NDK SharedMemory mapping") { shared_memory++ }
             $3 == pid && index($0, "LutinRS verified direct NDK hardware buffer") { hardware_buffer++ }
             $3 == pid && index($0, "LutinRS verified direct NDK Looper fd and wake") { native_loop++ }
             $3 == pid && index($0, "LutinRS verified native AAudio silence output") { audio++ }
@@ -239,7 +245,7 @@ check_activity_replacement() {
             $3 == pid && index($0, marker) { callbacks++; if ($4 == pid) main++ }
             $3 == pid && index($0, "LutinRS verified typed app-local Intent payload") { payload++ }
                 $3 == pid && index($0, receiver_marker) { received++; if ($4 == pid) receiver_main++ }
-            END { exit !(destroyed == 1 && new_instance == 1 && created == 2 && callbacks == 2 && main == 2 && primitives == 2 && handler == 2 && handler_main == 2 && frame == 2 && frame_main == 2 && main_looper == 2 && worker == 2 && metadata == 2 && extras == 2 && context == 2 && assets == 2 && native_window == 2 && hardware_buffer == 2 && native_loop == 2 && audio == 2 * audio_expected && capacity == 2 && display == 2 && clocks == 2 && contrast == 2 && app_locale == 2 && network_state == 2 && power == 2 && memory == 2 && external == 2 && permission == 2 && resources == 2 && metrics == 2 && configuration == 2 && version == 2 && prefs == 2 && storage == 2 && retained == 2 && bound == 2 && payload == 2 * expected_receiver && received == 2 * expected_receiver && receiver_main == 2 * expected_receiver) }
+            END { exit !(destroyed == 1 && new_instance == 1 && created == 2 && callbacks == 2 && main == 2 && primitives == 2 && handler == 2 && handler_main == 2 && frame == 2 && frame_main == 2 && main_looper == 2 && worker == 2 && metadata == 2 && extras == 2 && context == 2 && assets == 2 && sensor == 2 && native_window == 2 && shared_memory == 2 && hardware_buffer == 2 && native_loop == 2 && audio == 2 * audio_expected && capacity == 2 && display == 2 && clocks == 2 && contrast == 2 && app_locale == 2 && network_state == 2 && power == 2 && memory == 2 && external == 2 && permission == 2 && resources == 2 && metrics == 2 && configuration == 2 && version == 2 && prefs == 2 && storage == 2 && retained == 2 && bound == 2 && payload == 2 * expected_receiver && received == 2 * expected_receiver && receiver_main == 2 * expected_receiver) }
         ' <<< "$output"; then
             # Observe a second sample, to reject late double registration.
             if [[ $matched == 1 ]]; then
@@ -281,7 +287,9 @@ check_plain_cloud_launch() {
                 $3 == pid && index($0, "LutinRS verified app storage directories") { storage++ }
                 $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
             $3 == pid && index($0, "LutinRS verified APK asset read, seek and directory") { assets++ }
+            $3 == pid && index($0, "LutinRS verified virtual NDK sensor event batches") { sensor++ }
             $3 == pid && index($0, "LutinRS verified direct NDK native window producer") { native_window++ }
+            $3 == pid && index($0, "LutinRS verified direct NDK SharedMemory mapping") { shared_memory++ }
             $3 == pid && index($0, "LutinRS verified direct NDK hardware buffer") { hardware_buffer++ }
             $3 == pid && index($0, "LutinRS verified direct NDK Looper fd and wake") { native_loop++ }
             $3 == pid && index($0, "LutinRS verified native AAudio silence output") { audio++ }
@@ -303,7 +311,7 @@ check_plain_cloud_launch() {
                 $3 == pid && index($0, "LutinRS verified parent-checked retained binding") { bound++ }
                 $3 == pid && index($0, "LutinRS verified retained class across attachments") { retained++ }
                 $3 == pid && index($0, "LutinRS verified Intent extras") { extras++ }
-                END { exit !(callbacks == 1 && main == 1 && payload == 1 && received == 1 && receiver_main == 1 && handler == 1 && handler_main == 1 && frame == 1 && frame_main == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && native_window == 1 && hardware_buffer == 1 && native_loop == 1 && audio == audio_expected && capacity == 1 && display == 1 && clocks == 1 && contrast == 1 && app_locale == 1 && network_state == 1 && power == 1 && memory == 1 && external == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && bound == 1 && retained == 1 && extras == 0) }
+                END { exit !(callbacks == 1 && main == 1 && payload == 1 && received == 1 && receiver_main == 1 && handler == 1 && handler_main == 1 && frame == 1 && frame_main == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && native_window == 1 && shared_memory == 1 && hardware_buffer == 1 && native_loop == 1 && audio == audio_expected && capacity == 1 && display == 1 && clocks == 1 && contrast == 1 && app_locale == 1 && network_state == 1 && power == 1 && memory == 1 && external == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && bound == 1 && retained == 1 && extras == 0 && sensor == 0) }
             ' <<< "$output"; then
                 printf '%s\n' "$output" >&2
                 printf 'Plain cloud launcher verified in fresh process %s.\n' "$pid"

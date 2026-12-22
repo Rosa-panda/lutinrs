@@ -158,6 +158,93 @@ extern "system" fn Java_dev_lutinrs_runnable_CloudReceiver_onReceive(
     log::info!("Android delivered app-local manifest receiver to Rust");
 }
 
+// Smoke harness only: never allow the synthetic motion flag on physical
+// hardware. Android NDK's public system property API reads one emulator
+// boolean, not hardware serials or other device identifiers.
+#[link(name = "c")]
+unsafe extern "C" {
+    fn __system_property_get(name: *const core::ffi::c_char, out: *mut core::ffi::c_char) -> i32;
+}
+fn is_virtual_smoke_device() -> bool {
+    const PROPERTY_VALUE_MAX: usize = 92;
+    let mut value = [0u8; PROPERTY_VALUE_MAX];
+    // SAFETY: fixed property name, API's documented minimum buffer capacity.
+    let len =
+        unsafe { __system_property_get(c"ro.kernel.qemu".as_ptr(), value.as_mut_ptr().cast()) };
+    len == 1 && value[0] == b'1'
+}
+fn verify_virtual_motion_sensor(
+    env: &Env<'_>,
+    activity: NonNull<c_void>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{MotionSample, MotionSensor, NativeLooper, PollEvent};
+    use std::time::{Duration, Instant};
+    // SAFETY: own app Context. No sensor sampling on a real device by
+    // default: CI alone supplies a synthetic virtual-sensor test flag.
+    let sensors = unsafe { env.app_motion_sensors(activity) }?;
+    std::thread::spawn(move || -> Result<(), String> {
+        let mut owner = NativeLooper::prepare().map_err(|e| e.to_string())?;
+        let mut queue = sensors.open(&mut owner).map_err(|e| e.to_string())?;
+        queue
+            .enable(MotionSensor::Accelerometer, Duration::from_millis(20))
+            .map_err(|e| e.to_string())?;
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        let mut samples = [MotionSample::default(); 16];
+        let mut received = false;
+        while Instant::now() < deadline {
+            let poll = queue
+                .poll_once(Duration::from_millis(100))
+                .map_err(|e| e.to_string())?;
+            if let PollEvent::SensorQueue { token } = poll.event {
+                if token == queue.token() {
+                    let batch = queue.read_batch(&mut samples).map_err(|e| e.to_string())?;
+                    if batch.samples > 0 {
+                        received = samples[..batch.samples]
+                            .iter()
+                            .all(|x| x.sensor == MotionSensor::Accelerometer);
+                        break;
+                    }
+                }
+            }
+        }
+        queue.close().map_err(|e| e.to_string())?;
+        if !received {
+            return Err("virtual motion sensor queue no events".into());
+        }
+        Ok(())
+    })
+    .join()
+    .map_err(|_| "sensor fixture worker panicked")??;
+    log::info!("LutinRS verified virtual NDK sensor event batches");
+    Ok(())
+}
+
+fn verify_native_shared_memory() -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{SharedMemory, SharedMemoryError};
+    let mut memory = SharedMemory::create(c"lutinrs-smoke", 4096)?;
+    // SAFETY: fresh app-owned region never exported or shared externally.
+    let mut mapping = unsafe { memory.map_mut() }?;
+    mapping.write_at(128, b"Rust shared memory")?;
+    if unsafe { mapping.bytes(128, 18) }? != b"Rust shared memory" {
+        return Err("shared memory byte mismatch".into());
+    }
+    mapping.close()?;
+    memory.restrict_read_only()?;
+    if !matches!(
+        unsafe { memory.map_mut() },
+        Err(SharedMemoryError::ReadOnly)
+    ) {
+        return Err("write protection not enforced".into());
+    }
+    // SAFETY: same app-owned region initialized above, no other writers.
+    let mapping = unsafe { memory.map_read() }?;
+    if unsafe { mapping.bytes(128, 18) }? != b"Rust shared memory" {
+        return Err("shared mapping persistence mismatch".into());
+    }
+    mapping.close()?;
+    log::info!("LutinRS verified direct NDK SharedMemory mapping");
+    Ok(())
+}
 fn verify_hardware_buffer() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{HardwareBuffer, HardwareBufferUsage, PixelFormat};
     let buffer = HardwareBuffer::allocate(
@@ -582,6 +669,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
             // A plain cloud Robo launch still exercises the resources,
             // preferences and retained-class diagnostics without Intent extras.
             let mut verify_retention = cloud_launcher;
+            let mut verify_virtual_sensor = false;
             // SAFETY: NativeActivity owns this live Activity reference.
             if let Some(intent) = unsafe { env.activity_intent(activity) }? {
                 if intent.int_extra("lutinrs-smoke-count", 0)? == -17
@@ -607,6 +695,8 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                     log::info!("LutinRS verified Intent metadata");
                     log::info!("LutinRS verified Intent extras");
                     verify_retention = true;
+                    verify_virtual_sensor =
+                        intent.bool_extra("lutinrs-test-virtual-sensor", false)?;
                 }
             }
             // A cloud Robo launcher need not supply Intent extras. Run the
@@ -722,8 +812,15 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 if env.android_api_level()? >= 28 {
                     verify_native_audio_output()?;
                 }
+                if verify_virtual_sensor {
+                    if !is_virtual_smoke_device() {
+                        return Err("sensor fixture is restricted to virtual devices".into());
+                    }
+                    verify_virtual_motion_sensor(env, activity)?;
+                }
                 verify_native_looper()?;
                 verify_hardware_buffer()?;
+                verify_native_shared_memory()?;
                 verify_app_assets(env, activity)?;
                 verify_app_metadata(env, activity, cloud_launcher)?;
                 verify_app_resources(env, activity)?;

@@ -1,0 +1,48 @@
+# Native shared memory and bounded motion event queues
+
+## Shared memory
+
+ASharedMemory creates an app-owned anonymous region. Rust owns the
+returned Unix descriptor, can make an explicitly synchronized mmap
+view, and unmaps with a guard. Checked offset/length access prevents
+overflow and out-of-bounds views. Writable bytes are either initialized
+by the app or represented as MaybeUninit. No executable mappings,
+arbitrary pointers, other-process memory or automatic IPC export.
+Borrowed descriptor is the extension seam for app-controlled zero-copy
+IPC; any external sharing requires explicit synchronization.
+Read-only attenuation uses Android's setProt for future mappings; it
+does not claim to revoke existing exported mappings.
+
+[NDK shared memory](https://developer.android.com/ndk/reference/group/memory)
+and [Android SharedMemory contract](https://developer.android.com/reference/android/os/SharedMemory)
+define the fd and protection model. NDK C prototypes, mmap flags and
+platform offset width are verified across all four supported ABIs.
+The Android fixture writes fixed synthetic bytes to an app-created
+region, unmaps, restricts future write access and checks a new read
+mapping; no external process is involved.
+
+## Motion sensor data path
+
+The app's own package token is derived from its Context. On a dedicated
+native Looper, ASensorManager creates a bounded app queue, no Java event
+bridge or system-wide sensor observation. Explicit app foreground
+motion feature chooses accelerometer or gyroscope, with normal capped
+sampling rate and hardware minimum interval. No background listener,
+location, body sensor, identifiers or ongoing collection. The caller
+disables and closes when the feature ends. Native callback ident is
+unique to the owner loop; stale events cannot be reinterpreted as a
+new queue. Native reads batch up to 32 events into stack storage,
+using only initialized documented components of the C union, and write
+typed accelerometer / gyro vectors into caller-provided storage.
+Unknown or unexpected types are skipped. Timestamps use Android's
+sensor monotonic domain.
+
+[NDK sensor reference](https://developer.android.com/ndk/reference/group/sensor)
+and [Android motion sensor guide](https://developer.android.com/develop/sensors-and-location/sensors/sensors_motion)
+define fields, units, sensor queue lifecycle and rate constraints.
+NDK checks verify the entire used struct layout and prototypes across
+four ABIs. Host tests verify the accepted motion sensor types.
+Only an explicitly flagged disposable **virtual emulator** runs the
+native acceleration queue test, with an emulator check in the sample.
+No real physical motion samples are taken or logged by the ordinary
+smoke launcher.

@@ -1,0 +1,24 @@
+#!/usr/bin/env sh
+set -eu
+: "${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME}"
+bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+src=$(mktemp)
+trap 'rm -f "$src"' EXIT
+cat > "$src" <<'C'
+#include <android/sharedmem.h>
+#include <sys/mman.h>
+#include <stddef.h>
+#include <stdint.h>
+#define TYPE(fn,sig) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn),sig),#fn " prototype")
+_Static_assert(PROT_READ==1&&PROT_WRITE==2&&MAP_SHARED==1,"mapping flags");
+_Static_assert(sizeof(off_t)==sizeof(void*),"native mmap offset width");
+TYPE(ASharedMemory_create,int(*)(const char*,size_t));
+TYPE(ASharedMemory_getSize,size_t(*)(int));
+TYPE(ASharedMemory_setProt,int(*)(int,int));
+TYPE(mmap,void*(*)(void*,size_t,int,int,int,off_t));
+TYPE(munmap,int(*)(void*,size_t));
+C
+for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26; do
+ "$bin/$triple-clang" -x c -std=c11 -fsyntax-only "$src"
+ printf 'ASharedMemory/mmap ABI matched: %s\n' "$triple"
+done

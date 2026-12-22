@@ -2,12 +2,22 @@
 #[cfg(target_os = "android")]
 mod activity;
 mod event;
+mod sensor_types;
+#[cfg(target_os = "android")]
+mod shared_memory;
+pub use sensor_types::{MotionSample, MotionSensor, SensorBatch, SensorError};
+#[cfg(target_os = "android")]
+pub use shared_memory::{SharedMapping, SharedMemory, SharedMemoryError};
+#[cfg(target_os = "android")]
+mod sensors;
 #[cfg(target_os = "android")]
 pub use activity::{
     install_native_activity, ActivityEvent, ActivityInputQueue, ActivityWindow, ContentRect,
     InputQueueEvent, NativeActivityContext, NativeActivityError, NativeActivityHandler,
     SurfaceEvent,
 };
+#[cfg(target_os = "android")]
+pub use sensors::{AppMotionSensors, MotionSensorQueue};
 mod input_types;
 pub use input_types::{InputError, KeyDetails, MotionAction, PointerSample};
 #[cfg(target_os = "android")]

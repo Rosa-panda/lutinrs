@@ -81,7 +81,7 @@ and matching JNI exports. The disposable cloud smoke package exercises
 a generated non-exported app-local receiver; the minimal starter does
 not include that receiver.
 
-See [direct NativeActivity lifecycle](docs/native-activity.md) for the Rust-only bootstrap (separate example, no android-activity dependency). See [native event loop and graphics ownership](docs/native-event-graphics.md) and the [native subsystem roadmap](docs/native-subsystems.md) for deep extension boundaries.
+See [direct NativeActivity lifecycle](docs/native-activity.md) for the Rust-only bootstrap (separate example, no android-activity dependency). See [native shared memory and motion sensors](docs/native-memory-sensors.md). See [native event loop and graphics ownership](docs/native-event-graphics.md) and the [native subsystem roadmap](docs/native-subsystems.md) for deep extension boundaries.
 
 See [Rust native audio architecture](docs/native-audio.md) for the data plane and call-layer boundaries.
 

@@ -15,9 +15,9 @@ subject to normal Android permissions and policy.
 | Native graphics / surfaces | ANativeWindow ownership and checked producer lock/post; AHardwareBuffer allocation/write/sync-fence ownership; EGL/Vulkan interop seam | Native resource layer implemented; next explicit GPU import and frame timing |
 | Input | App-owned NDK input queue/event lifetime, typed key/touch queries and historical pointer batches, checked pre-dispatch/finish and dedicated-looper registration | Implemented direct layer; native Activity integration in progress |
 | Core Android service calls | Typed public framework contracts and explicit callback/resource ownership; ordinary app-only phone/VoIP integration, OS dialer and Telecom app-call lifecycle | In progress |
-| Storage and memory | App-owned dirs and assets, user-selected grant-scoped descriptors, mapped/buffered I/O and shared memory ownership; no other-process traversal | Existing primitives; deepen native ownership |
+| Storage and memory | App-owned dirs/assets, user-selected grant-scoped descriptors, direct ASharedMemory allocation/mmap/protection ownership, app-synchronized zero-copy seam | Native shared-memory layer in use; additional explicit IPC integration |
 | Network | Rust sockets/event integration and platform capabilities, app-owned connection lifecycle; not network discovery, device identifiers or third-party probing | Later |
-| Sensors | NDK sensor manager/queue with explicit app lifecycle and normal permission/foreground checks, typed event batches; no continuous tracking by default | Later |
+| Sensors | Direct NDK app-selected acceleration/gyro queue, owner Looper token, bounded typed batches, explicit foreground enable/disable; no continuous tracking | Core implemented; actual disposable virtual sensor test |
 | Packaging / lifecycle | Direct Rust ANativeActivity entry & lifecycle callback table, no third-party bootstrap in standalone example; existing app-owned DEX callbacks and CLI | Direct native entry implemented, actual lifecycle test added |
 
 Each subsystem should distinguish:

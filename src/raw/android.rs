@@ -117,6 +117,16 @@ impl<'thread> Env<'thread> {
         window.ok_or(crate::native::WindowError::NullWindow)
     }
 
+    /// Prepare this app's own motion-sensor manager token. No sensors
+    /// enabled, no sampling, and no other package names are accepted.
+    /// # Safety
+    /// context is a live app-owned Android Context in this JNI frame.
+    #[cfg(target_os="android")]
+    pub unsafe fn app_motion_sensors(&self,context:NonNull<c_void>)->Result<crate::native::AppMotionSensors,Error>{
+        let package=unsafe{self.app_package_name(context)}?;
+        crate::native::AppMotionSensors::own_package(package).map_err(|_|Error::InvalidComponentName)
+    }
+
     /// Read Android's running framework API level (Build.VERSION.SDK_INT).
     /// This is the device SDK level, not the app target SDK or a feature
     /// probe for optional vendor APIs.
