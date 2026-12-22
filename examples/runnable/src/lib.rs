@@ -1981,12 +1981,13 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                                 {
                                     if found == token && events.readable() && !events.error() {
                                         looper.remove(token)?;
-                                        if combined.status()? != SyncFenceStatus::Signaled
-                                            || early.status()? != SyncFenceStatus::Signaled
+                                        if combined.wait_for_signal(std::time::Duration::ZERO)? != SyncFenceStatus::Signaled
+                                            || early.wait_for_signal(std::time::Duration::from_millis(80))? != SyncFenceStatus::Signaled
                                             || fence.status()? != SyncFenceStatus::Signaled
                                         {
                                             return Err("merged GPU sync-file did not preserve both dependencies".into());
                                         }
+                                        log::info!("LutinRS verified native sync-fence polling and terminal status");
                                         return Ok(combined);
                                     }
                                 }

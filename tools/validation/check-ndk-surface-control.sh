@@ -7,6 +7,7 @@ trap 'rm -f "$src"' EXIT
 cat > "$src" <<'C'
 #include <android/surface_control.h>
 #include <android/sync.h>
+#include <poll.h>
 #include <cstddef>
 #include <type_traits>
 #define TYPE(fn,sig) static_assert(std::is_same_v<decltype(&fn),sig>,#fn " prototype")
@@ -34,6 +35,9 @@ TYPE(ASurfaceTransactionStats_getPreviousReleaseFenceFd,int(*)(ASurfaceTransacti
 TYPE(sync_merge,int32_t(*)(const char*,int32_t,int32_t));
 TYPE(sync_file_info,struct sync_file_info*(*)(int32_t));
 TYPE(sync_file_info_free,void(*)(struct sync_file_info*));
+TYPE(poll,int(*)(struct pollfd*,unsigned int,int));
+static_assert(sizeof(struct pollfd)==8 && offsetof(struct pollfd,events)==4 && offsetof(struct pollfd,revents)==6);
+static_assert(POLLIN==1 && POLLERR==8 && POLLHUP==16 && POLLNVAL==32);
 static_assert(sizeof(struct sync_file_info)==56);
 static_assert(offsetof(struct sync_file_info,status)==32);
 static_assert(offsetof(struct sync_file_info,sync_fence_info)==48);

@@ -207,6 +207,8 @@ pub use surface_control::{AppSurfaceLayer, RetiredSurfaceBuffer, SurfaceCommit, 
 mod surface_commit_state;
 #[cfg(any(target_os = "android", test))]
 pub use surface_commit_state::{SurfaceCommitStatus, SyncFenceStatus, SyncFenceStatus as SurfaceReleaseStatus};
+#[cfg(any(target_os = "android", test))]
+mod fence_wait;
 #[cfg(target_os = "android")]
 mod sync_fence;
 #[cfg(target_os = "android")]

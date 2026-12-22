@@ -1,5 +1,5 @@
 //! Owned sync-file descriptors emitted by this app's native graphics APIs.
-use super::SyncFenceStatus;
+use super::{fence_wait::wait_until_ready, SyncFenceStatus};
 use core::{
     ffi::{c_char, CStr},
     ptr::{self, NonNull},
@@ -7,6 +7,7 @@ use core::{
 use std::{
     io,
     os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
+    time::{Duration, Instant},
 };
 
 // Public API26 libsync. Read aggregate status only, not native driver data.
@@ -25,6 +26,21 @@ unsafe extern "C" {
     fn sync_file_info(fd: i32) -> *mut SyncFileInfo;
     fn sync_file_info_free(info: *mut SyncFileInfo);
 }
+
+#[repr(C)]
+struct PollFd {
+    fd: i32,
+    events: i16,
+    returned: i16,
+}
+#[link(name = "c")]
+unsafe extern "C" {
+    fn poll(fds: *mut PollFd, count: u32, timeout_ms: i32) -> i32;
+}
+const POLLIN: i16 = 1;
+const POLLERR: i16 = 8;
+const POLLHUP: i16 = 16;
+const POLLNVAL: i16 = 32;
 
 /// One independently owned descriptor for an app GPU, CPU-unlock or
 /// compositor fence. It is not proof that any particular resource is ready.
@@ -66,6 +82,46 @@ impl NativeSyncFence {
         }
         // SAFETY: sync_merge returned a distinct owned descriptor.
         Ok(Self(unsafe { OwnedFd::from_raw_fd(fd) }))
+    }
+
+    /// Wait at most the given monotonic duration, rounded up to poll's
+    /// millisecond resolution; scheduling may delay return. A zero
+    /// timeout is a nonblocking readiness probe. Keep blocking waits on
+    /// a worker, not the Android UI or a real-time audio callback.
+    ///
+    /// Readiness alone is not success: consult the actual libsync status
+    /// after readiness, because an errored dma-fence also wakes poll.
+    pub fn wait_for_signal(&self, timeout: Duration) -> io::Result<SyncFenceStatus> {
+        let ready = wait_until_ready(timeout, Instant::now, |timeout_ms| {
+            let mut fd = PollFd {
+                fd: self.0.as_raw_fd(),
+                events: POLLIN,
+                returned: 0,
+            };
+            // SAFETY: exactly one writable pollfd; the owned fence remains live.
+            let result = unsafe { poll(&mut fd, 1, timeout_ms) };
+            if result < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if result == 0 {
+                return Ok(false);
+            }
+            if fd.returned & POLLNVAL != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "invalid native fence descriptor",
+                ));
+            }
+            if fd.returned & (POLLIN | POLLERR | POLLHUP) == 0 {
+                return Err(io::Error::other("unexpected native fence readiness"));
+            }
+            Ok(true)
+        })?;
+        if ready {
+            self.status()
+        } else {
+            Ok(SyncFenceStatus::Pending)
+        }
     }
 
     /// Query the aggregate status without blocking for signal. This may

@@ -334,3 +334,21 @@ transaction completion, and actual presentation remain distinct.
 
 References: [NDK Choreographer API](https://developer.android.com/ndk/reference/group/choreographer)
 and [AOSP Choreographer contract](https://android.googlesource.com/platform/frameworks/native/+/refs/heads/main/include/android/choreographer.h).
+
+### Wait on an owned graphics fence without guessing its terminal status
+
+`NativeSyncFence::wait_for_signal` waits on one app-owned native fence
+descriptor with a monotonic CPU-side time bound. A zero duration checks
+without sleeping; a nonzero budget belongs on a worker, never on the
+Android UI or audio callback. Interrupted syscalls recalculate the time
+remaining. The Android kernel can make a failed fence readable. The Rust
+bridge therefore asks libsync for the terminal status after readiness,
+rather than treating a readable descriptor as successful rendering.
+Timeout reports `Pending`, not a failed or reusable graphics allocation.
+
+The existing own-GPU fixture verifies this path on real simulator
+sync-file descriptors after the Looper observes readiness. Host tests
+check timeout and interruption accounting, not actual GPU execution.
+
+References: [public Android libsync](https://developer.android.com/ndk/reference/group/sync)
+and [Android common kernel sync-file polling](https://android.googlesource.com/kernel/common/+/b18aa09ef8e78438227d33ab5e938145332e0e03/drivers/dma-buf/sync_file.c).
