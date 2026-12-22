@@ -291,6 +291,13 @@ impl HardwareWrite<'_> {
     pub fn unlock_fence(mut self) -> Result<Option<OwnedFd>, HardwareBufferError> {
         self.unlock(true)
     }
+    /// Return a typed sync fence for this CPU write when Android needs
+    /// asynchronous completion. None means the native unlock completed.
+    pub fn unlock_sync_fence(self) -> Result<Option<super::NativeSyncFence>, HardwareBufferError> {
+        self.unlock_fence()
+            .map(|fd| fd.map(super::NativeSyncFence::from_native_owned))
+    }
+
     fn unlock(&mut self, with_fence: bool) -> Result<Option<OwnedFd>, HardwareBufferError> {
         if !self.locked {
             return Ok(None);

@@ -2,7 +2,9 @@
 //! Only this application's NativeWindow and HardwareBuffer are accepted;
 //! no display capture, external layers, or access to system compositor state.
 use super::surface_commit_state::State;
-use super::{HardwareBuffer, NativeWindow, SurfaceCommitStatus, SurfaceReleaseStatus};
+use super::{
+    HardwareBuffer, NativeSyncFence, NativeWindow, SurfaceCommitStatus, SurfaceReleaseStatus,
+};
 use core::{
     ffi::{c_char, c_void},
     marker::PhantomData,
@@ -11,7 +13,7 @@ use core::{
 };
 use std::{
     collections::HashMap,
-    os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd},
+    os::fd::{AsFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd},
     sync::{Arc, Mutex, OnceLock, Weak},
 };
 #[repr(C)]
@@ -253,27 +255,11 @@ impl core::fmt::Display for SurfaceSubmitError {
     }
 }
 impl std::error::Error for SurfaceSubmitError {}
-// Public API26 libsync. Read only the aggregate status, never the driver
-// strings or array of individual fences.
-#[repr(C)]
-struct SyncFileInfo {
-    name: [u8; 32],
-    status: i32,
-    flags: u32,
-    num_fences: u32,
-    pad: u32,
-    fence_infos: u64,
-}
-#[link(name = "sync")]
-unsafe extern "C" {
-    fn sync_file_info(fd: i32) -> *mut SyncFileInfo;
-    fn sync_file_info_free(info: *mut SyncFileInfo);
-}
 /// A previous app buffer paired with the compositor's separately owned
 /// release fence. It is not the buffer displayed by the current transaction.
 pub struct RetiredSurfaceBuffer {
     buffer: HardwareBuffer,
-    release_fence: OwnedFd,
+    release_fence: NativeSyncFence,
 }
 impl RetiredSurfaceBuffer {
     /// The fence may still be unsignaled. Borrow it to establish completion.
@@ -284,15 +270,7 @@ impl RetiredSurfaceBuffer {
     /// recurring work, wait on FD readiness first; this diagnostic query
     /// can allocate native metadata. Only Signaled indicates success.
     pub fn release_status(&self) -> std::io::Result<SurfaceReleaseStatus> {
-        let info = NonNull::new(unsafe { sync_file_info(self.release_fence.as_raw_fd()) })
-            .ok_or_else(std::io::Error::last_os_error)?;
-        // SAFETY: libsync returned a fresh, live info object. Copy the single
-        // initialized status field before releasing libsync's allocation.
-        let status = unsafe { ptr::addr_of!((*info.as_ptr()).status).read() };
-        unsafe {
-            sync_file_info_free(info.as_ptr());
-        }
-        Ok(SurfaceReleaseStatus::from_native(status))
+        self.release_fence.status()
     }
     /// # Safety
     /// The caller must have verified successful release-fence completion
@@ -442,7 +420,7 @@ impl<'window> AppSurfaceLayer<'window> {
         let (buffer, _) = pending.previous.take()?;
         Some(RetiredSurfaceBuffer {
             buffer,
-            release_fence,
+            release_fence: NativeSyncFence::from_native_owned(release_fence),
         })
     }
 

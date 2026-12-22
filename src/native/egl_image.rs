@@ -302,6 +302,13 @@ impl EglHardwareTexture<'_, '_> {
         // Destruction of the original EGLSync does not close this duplicate.
         Ok(unsafe { OwnedFd::from_raw_fd(fd) })
     }
+    /// Create a typed, app-owned native GPU completion fence that can be
+    /// queried for successful signal independently of readiness.
+    pub fn completion_sync_fence(&mut self) -> Result<super::NativeSyncFence, EglImageError> {
+        self.completion_fence()
+            .map(super::NativeSyncFence::from_native_owned)
+    }
+
     /// Explicit synchronous GPU completion for CPU handoff. No implicit
     /// per-frame stall; applications should prefer native fences where useful.
     pub fn finish_gpu(&mut self) -> Result<(), EglImageError> {

@@ -59,5 +59,11 @@ application buffers or display acquisition are exposed.
 The optional emulator fixture fills a private RGBA allocation, imports it,
 then reads a single pixel via its own framebuffer. Unavailable extensions
 are recorded distinctly rather than claimed as successful GPU import.
+The typed `NativeSyncFence` owns an independently closeable descriptor.
+The fixture gives a duplicate to its native Looper and checks the original
+fence via [public libsync](https://developer.android.com/ndk/reference/group/sync)
+after readiness, because readiness alone does not establish success. The
+same typed fence is used for CPU unlock and compositor retirement when
+those APIs provide a descriptor.
 
 API33+ also exposes a one-shot preferred frame timeline (vsync identity, expected presentation and deadline) through the direct NDK callback. The callback validates its preferred index, copies only these scalars before platform data becomes invalid, and uses the same single generation slot. Timeline values are scheduling predictions, not measured frame rates. The app can explicitly fall back to timestamp-only mode on older releases.

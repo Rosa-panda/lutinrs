@@ -26,13 +26,13 @@ impl State {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SurfaceReleaseStatus {
+pub enum SyncFenceStatus {
     Pending,
     Signaled,
     FenceError(i32),
     Unrecognized(i32),
 }
-impl SurfaceReleaseStatus {
+impl SyncFenceStatus {
     pub(super) fn from_native(value: i32) -> Self {
         match value {
             0 => Self::Pending,
@@ -47,21 +47,15 @@ mod tests {
     use super::*;
     #[test]
     fn only_exact_sync_success_is_signaled() {
+        assert_eq!(SyncFenceStatus::from_native(0), SyncFenceStatus::Pending);
+        assert_eq!(SyncFenceStatus::from_native(1), SyncFenceStatus::Signaled);
         assert_eq!(
-            SurfaceReleaseStatus::from_native(0),
-            SurfaceReleaseStatus::Pending
+            SyncFenceStatus::from_native(-5),
+            SyncFenceStatus::FenceError(-5)
         );
         assert_eq!(
-            SurfaceReleaseStatus::from_native(1),
-            SurfaceReleaseStatus::Signaled
-        );
-        assert_eq!(
-            SurfaceReleaseStatus::from_native(-5),
-            SurfaceReleaseStatus::FenceError(-5)
-        );
-        assert_eq!(
-            SurfaceReleaseStatus::from_native(2),
-            SurfaceReleaseStatus::Unrecognized(2)
+            SyncFenceStatus::from_native(2),
+            SyncFenceStatus::Unrecognized(2)
         );
     }
     #[test]

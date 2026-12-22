@@ -709,15 +709,15 @@ fn verify_gpu_import() -> Result<(), Box<dyn std::error::Error>> {
             if unsafe { glGetError() } != 0 || status != 0x8cd5 || pixel != [0, 255, 0, 255] {
                 return Err("app-owned EGLImage texture readback mismatch".into());
             }
-            match texture.completion_fence() {
-                Ok(fd) => {
+            match texture.completion_sync_fence() {
+                Ok(fence) => {
                     // A fresh worker owns this duplicate and waits for its
                     // signal through the existing direct native Looper.
                     std::thread::spawn(move || -> Result<(), String> {
-                        use lutin_android_bridge::native::{FdInterest, NativeLooper, PollEvent};
+                        use lutin_android_bridge::native::{FdInterest, NativeLooper, PollEvent, SyncFenceStatus};
                         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
                             let mut looper = NativeLooper::prepare()?;
-                            let token = looper.register(fd, FdInterest::Read)?;
+                            let token = looper.register(fence.try_clone()?.into_fd(), FdInterest::Read)?;
                             for _ in 0..20 {
                                 let event =
                                     looper.poll_once(std::time::Duration::from_millis(100))?;
@@ -728,6 +728,9 @@ fn verify_gpu_import() -> Result<(), Box<dyn std::error::Error>> {
                                 {
                                     if found == token && events.readable() && !events.error() {
                                         looper.remove(token)?;
+                                        if fence.status()? != SyncFenceStatus::Signaled {
+                                            return Err("GPU sync-file readiness was not a successful signal".into());
+                                        }
                                         return Ok(());
                                     }
                                 }
@@ -738,7 +741,7 @@ fn verify_gpu_import() -> Result<(), Box<dyn std::error::Error>> {
                     })
                     .join()
                     .map_err(|_| "native fence worker panicked")??;
-                    log::info!("LutinRS verified own GPU completion fence fd");
+                    log::info!("LutinRS verified own GPU completion fence fd and sync status");
                 }
                 Err(EglImageError::Unsupported) => {
                     texture.finish_gpu()?;
