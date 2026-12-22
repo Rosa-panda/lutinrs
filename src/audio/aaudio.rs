@@ -4,7 +4,7 @@
 use super::ring::{pcm_ring, PcmConsumer, PcmProducer, PcmRingError, PcmSample};
 use super::{
     stream_notices::{self, Publisher},
-    AudioCallbackFault, AudioOutputNotices, HardwareOutputFormat, PlaybackTimestamp,
+    AudioCallbackFault, AudioOutputNotices, HardwareOutputFormat, OutputChannelLayout, PlaybackTimestamp,
 };
 use core::{
     cell::UnsafeCell,
@@ -207,6 +207,7 @@ pub enum AudioError {
     InvalidConfig,
     UnsupportedVoiceUsage,
     UnsupportedEffectSession,
+    UnsupportedChannelLayout,
     InvalidEffectSession(i32),
     NullBuilder,
     NullStream,
@@ -307,6 +308,31 @@ impl EffectSessionApi {
         })
     }
 }
+struct ChannelLayoutApi {
+    _library: AudioLibrary,
+    set: unsafe extern "C" fn(*mut Builder, u32),
+    get: unsafe extern "C" fn(*mut Stream) -> u32,
+}
+impl ChannelLayoutApi {
+    fn load() -> Result<Self, AudioError> {
+        let library = AudioLibrary::open().ok_or(AudioError::UnsupportedChannelLayout)?;
+        let set = library.symbol(c"AAudioStreamBuilder_setChannelMask");
+        let get = library.symbol(c"AAudioStream_getChannelMask");
+        if set.is_null() || get.is_null() {
+            return Err(AudioError::UnsupportedChannelLayout);
+        }
+        // SAFETY: these exact public API-32 signatures are checked against
+        // the NDK headers. Keep the library live through both native calls.
+        Ok(unsafe {
+            Self {
+                _library: library,
+                set: core::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut Builder, u32)>(set),
+                get: core::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut Stream) -> u32>(get),
+            }
+        })
+    }
+}
+
 /// Fixed public API28 setters, without an API28 link-time requirement.
 fn voice_usage(builder: NonNull<Builder>) -> Result<(), AudioError> {
     let handle = AudioLibrary::open().ok_or(AudioError::UnsupportedVoiceUsage)?;
@@ -514,6 +540,7 @@ pub struct AudioOutputStream<T: PcmSample> {
     callback: Option<Box<CallbackState<T>>>,
     format: OutputFormat,
     effect_session: Option<NonZeroI32>,
+    layout: Option<OutputChannelLayout>,
 }
 
 /// ID of a session newly allocated to this app-owned output stream.
@@ -564,6 +591,13 @@ impl<T: PcmSample> AudioOutputStream<T> {
     pub fn format(&self) -> OutputFormat {
         self.format
     }
+    /// Exact native app PCM layout requested and verified at open time.
+    /// None indicates count-only configuration; this is not the active
+    /// physical speaker arrangement or a guarantee of downstream spatialization.
+    pub fn channel_layout(&self) -> Option<OutputChannelLayout> {
+        self.layout
+    }
+
     /// The app-local effects session, only if requested when opening.
     pub fn effect_session(&self) -> Option<OutputEffectSession<'_>> {
         self.effect_session.map(|id| OutputEffectSession {
@@ -825,7 +859,7 @@ impl<T: PcmSample> Drop for AudioOutputStream<T> {
 pub fn open_output<T: PcmSample>(
     config: OutputConfig,
 ) -> Result<(PcmProducer<T>, AudioOutputStream<T>), AudioError> {
-    open_output_inner(config, None, None)
+    open_output_inner(config, OpenExtensions::default())
 }
 
 /// Open an output with a newly allocated app audio effect session (API 28+).
@@ -835,7 +869,10 @@ pub fn open_output<T: PcmSample>(
 pub fn open_output_with_effect_session<T: PcmSample>(
     config: OutputConfig,
 ) -> Result<(PcmProducer<T>, AudioOutputStream<T>), AudioError> {
-    open_output_inner(config, Some(EffectSessionApi::load()?), None)
+    open_output_inner(config, OpenExtensions {
+        effects: Some(EffectSessionApi::load()?),
+        ..OpenExtensions::default()
+    })
 }
 
 /// Open ordinary app-owned output with optional pollable error/retirement
@@ -846,15 +883,40 @@ pub fn open_output_with_notices<T: PcmSample>(
 ) -> Result<(PcmProducer<T>, AudioOutputStream<T>, AudioOutputNotices), AudioError> {
     let (publisher, notices) = stream_notices::channel()
         .map_err(|error| AudioError::NoticeIo(error.raw_os_error()))?;
-    let (producer, stream) = open_output_inner(config, None, Some(publisher))?;
+    let (producer, stream) = open_output_inner(config, OpenExtensions {
+        notices: Some(publisher),
+        ..OpenExtensions::default()
+    })?;
     Ok((producer, stream, notices))
 }
 
+/// Open an app-owned stream with an explicit Android positional PCM mask.
+/// Requires the API 32 setter and getter. Fails if the mask's capacity
+/// disagrees with config.channels or if Android negotiates a different mask.
+pub fn open_output_with_channel_layout<T: PcmSample>(
+    config: OutputConfig,
+    layout: OutputChannelLayout,
+) -> Result<(PcmProducer<T>, AudioOutputStream<T>), AudioError> {
+    if config.channels != layout.channels() {
+        return Err(AudioError::InvalidConfig);
+    }
+    open_output_inner(config, OpenExtensions {
+        layout: Some((layout, ChannelLayoutApi::load()?)),
+        ..OpenExtensions::default()
+    })
+}
+
+#[derive(Default)]
+struct OpenExtensions {
+    effects: Option<EffectSessionApi>,
+    notices: Option<Publisher>,
+    layout: Option<(OutputChannelLayout, ChannelLayoutApi)>,
+}
 fn open_output_inner<T: PcmSample>(
     config: OutputConfig,
-    effect_api: Option<EffectSessionApi>,
-    notices: Option<Publisher>,
+    extensions: OpenExtensions,
 ) -> Result<(PcmProducer<T>, AudioOutputStream<T>), AudioError> {
+    let OpenExtensions { effects: effect_api, notices, layout } = extensions;
     if config.sample_rate_hz == 0 || config.sample_rate_hz > i32::MAX as u32 {
         return Err(AudioError::InvalidConfig);
     }
@@ -880,7 +942,12 @@ fn open_output_inner<T: PcmSample>(
     unsafe {
         AAudioStreamBuilder_setDirection(ptr, OUTPUT);
         AAudioStreamBuilder_setFormat(ptr, T::FORMAT);
-        AAudioStreamBuilder_setChannelCount(ptr, config.channels as i32);
+        if let Some((layout, api)) = &layout {
+            // Do not set both int channels and a mask: the last setter wins.
+            (api.set)(ptr, layout.mask());
+        } else {
+            AAudioStreamBuilder_setChannelCount(ptr, config.channels as i32);
+        }
         AAudioStreamBuilder_setSampleRate(ptr, config.sample_rate_hz as i32);
         AAudioStreamBuilder_setSharingMode(ptr, SHARED);
         AAudioStreamBuilder_setPerformanceMode(ptr, LOW_LATENCY);
@@ -922,6 +989,7 @@ fn open_output_inner<T: PcmSample>(
         callback: Some(callback),
         format,
         effect_session: None,
+        layout: None,
     };
     if owned.format.sample_rate_hz != config.sample_rate_hz as i32
         || owned.format.channels != config.channels as i32
@@ -930,6 +998,14 @@ fn open_output_inner<T: PcmSample>(
         || owned.format.sharing_mode != SHARED
     {
         return Err(AudioError::NegotiationMismatch);
+    }
+    if let Some((requested, api)) = layout {
+        // SAFETY: exact public getter and live stream. An error closes the
+        // constructed owner before any PCM callback can start.
+        if unsafe { (api.get)(raw) } != requested.mask() {
+            return Err(AudioError::NegotiationMismatch);
+        }
+        owned.layout = Some(requested);
     }
     if let Some(api) = &effect_api {
         // SAFETY: only query the exact newly opened stream. A failed result

@@ -246,3 +246,19 @@ state. The Android fixture opens a silent app-owned stream, validates
 normal operation and acknowledges exactly one clean retirement wake.
 It does not manufacture an Android routing failure or claim to simulate
 unplugging hardware.
+
+### Configure positional PCM instead of only a channel count
+
+`open_output_with_channel_layout` uses the public API 32 mask setter and
+getter to request a known Android speaker-position layout. It verifies
+the agreed mask as well as the PCM ring channel count; equally sized
+5.1 rear and 5.1 side layouts are not treated as interchangeable. The
+existing count-only opener stays unchanged and does not claim particular
+positions. Placement describes the app PCM buffer, not the hardware
+speaker map, spatialization, or a promise against device downmixing.
+
+The silent API 35 fixture opens a separate inactive stereo stream and
+verifies the exact returned positional mask plus ring geometry. It
+does not claim surround audio playback on physical speakers.
+
+References: [AAudio positional stream channel masks](https://developer.android.com/ndk/reference/group/audio#AAudioStreamBuilder_setChannelMask).

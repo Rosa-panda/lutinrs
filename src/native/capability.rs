@@ -40,6 +40,9 @@ pub enum NativeFacility {
     NativeImageDecode,
     NativePngEncode,
     AAudioOutput,
+    AAudioStartupObservation,
+    AAudioControlNotices,
+    AAudioPositionalOutput,
     AAudioPlaybackTimestamp,
     AAudioCommunicationAttributes,
     AAudioEffectSessionAllocation,
@@ -117,6 +120,9 @@ impl NativeFacility {
         Self::NativeImageDecode,
         Self::NativePngEncode,
         Self::AAudioOutput,
+        Self::AAudioStartupObservation,
+        Self::AAudioControlNotices,
+        Self::AAudioPositionalOutput,
         Self::AAudioPlaybackTimestamp,
         Self::AAudioCommunicationAttributes,
         Self::AAudioEffectSessionAllocation,
@@ -179,6 +185,9 @@ impl NativeFacility {
             Self::NativeImageDecode => "native-image-decode",
             Self::NativePngEncode => "native-png-encode",
             Self::AAudioOutput => "aaudio-output",
+            Self::AAudioStartupObservation => "aaudio-startup-observation",
+            Self::AAudioControlNotices => "aaudio-control-notices",
+            Self::AAudioPositionalOutput => "aaudio-positional-output",
             Self::AAudioPlaybackTimestamp => "aaudio-playback-timestamp",
             Self::AAudioCommunicationAttributes => "aaudio-communication-attributes",
             Self::AAudioEffectSessionAllocation => "aaudio-effect-session-allocation",
@@ -231,7 +240,11 @@ impl NativeFacility {
             }
             RgbaImageQueue | NativeYuvBufferRemovals | NativeYuvAsyncAcquire => (26, true),
             RgbaConsumerDefaultDataSpace | AAudioHardwareOutputFormat => (34, true),
-            AAudioOutput | AAudioPlaybackTimestamp => (26, true),
+            AAudioOutput
+            | AAudioPlaybackTimestamp
+            | AAudioStartupObservation
+            | AAudioControlNotices => (26, true),
+            AAudioPositionalOutput => (32, true),
             NativeImageDecode | NativePngEncode | AAudioResourceRelease => (30, true),
             AAudioCommunicationAttributes | AAudioEffectSessionAllocation => (28, true),
             AacCodec | AacMp4Muxer => (21, true),

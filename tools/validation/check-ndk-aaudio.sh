@@ -70,6 +70,13 @@ CTRL(AAudioStream_getBufferSizeInFrames);
 CTRL(AAudioStream_getXRunCount);
 TYPE(AAudioStream_setBufferSizeInFrames, int32_t (*)(AAudioStream*, int32_t));
 TYPE(AAudioStream_waitForStateChange, int32_t (*)(AAudioStream*, int32_t, int32_t*, int64_t));
+#if __ANDROID_API__ >= 32
+TYPE(AAudioStreamBuilder_setChannelMask, void (*)(AAudioStreamBuilder*,uint32_t));
+TYPE(AAudioStream_getChannelMask, uint32_t (*)(AAudioStream*));
+_Static_assert(AAUDIO_CHANNEL_MONO == 0x01 && AAUDIO_CHANNEL_STEREO == 0x03 && AAUDIO_CHANNEL_QUAD == 0x33 &&
+    AAUDIO_CHANNEL_5POINT1 == 0x3f && AAUDIO_CHANNEL_5POINT1_SIDE == 0x60f && AAUDIO_CHANNEL_7POINT1 == 0x63f,
+    "AAudio positional channel masks");
+#endif
 TYPE(AAudioStream_getFramesWritten, int64_t (*)(AAudioStream*));
 TYPE(AAudioStream_getFramesRead, int64_t (*)(AAudioStream*));
 TYPE(AAudioStream_getTimestamp, int32_t (*)(AAudioStream*, clockid_t, int64_t*, int64_t*));

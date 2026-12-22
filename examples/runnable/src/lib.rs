@@ -3662,6 +3662,31 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
         session_stream.close()?;
         log::info!("LutinRS verified opt-in native effects session on an inactive AAudio stream");
     }
+    if api_level >= 32 {
+        use lutin_android_bridge::audio::{open_output_with_channel_layout, AudioError, OutputChannelLayout};
+        let stereo = OutputConfig {
+            sample_rate_hz: 48000,
+            channels: 2,
+            ring_frames: 16,
+            usage: AudioUsage::Media,
+        };
+        if !matches!(
+            open_output_with_channel_layout::<i16>(stereo, OutputChannelLayout::Mono),
+            Err(AudioError::InvalidConfig)
+        ) {
+            return Err("AAudio positional mask accepted a mismatched PCM ring channel count".into());
+        }
+        let (stereo_pcm, stream) =
+            open_output_with_channel_layout::<i16>(stereo, OutputChannelLayout::Stereo)?;
+        if stream.channel_layout() != Some(OutputChannelLayout::Stereo)
+            || stream.format().channels != 2 || stereo_pcm.channels() != 2
+            || stream.state()? != PlaybackState::Open
+        {
+            return Err("AAudio did not preserve the exact positional mask on inactive output".into());
+        }
+        stream.close()?;
+        log::info!("LutinRS verified exact native AAudio stereo position mask");
+    }
     log::info!("LutinRS verified advancing native AAudio playback timestamp");
     log::info!("LutinRS verified native AAudio silence output");
     Ok(())

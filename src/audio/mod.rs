@@ -3,6 +3,8 @@
 #[cfg(any(target_os = "android", test))]
 mod buffer_growth;
 mod media_clock;
+mod channel_layout;
+pub use channel_layout::OutputChannelLayout;
 pub use media_clock::{AudioMediaClock, MediaClockError, PlaybackTimestamp};
 mod ring;
 pub use ring::{pcm_ring, PcmConsumer, PcmProducer, PcmRingError, PcmSample};
@@ -17,7 +19,7 @@ mod aaudio;
 mod hardware_format;
 #[cfg(target_os = "android")]
 pub use aaudio::{
-    open_output, open_output_with_effect_session, open_output_with_notices, AudioError, AudioOutputStream, AudioUsage,
+    open_output, open_output_with_effect_session, open_output_with_notices, open_output_with_channel_layout, AudioError, AudioOutputStream, AudioUsage,
     BufferTune, OutputBufferTuner, OutputConfig, OutputEffectSession, OutputFormat,
     OutputResourceRelease, PlaybackStartOutcome, PlaybackState, PlaybackStats, ReleasedAudioOutput,
 };
