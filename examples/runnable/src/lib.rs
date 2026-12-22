@@ -4935,7 +4935,60 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
         }
     }
     log::info!("LutinRS verified advancing native AAudio playback timestamp");
+    verify_native_audio_render_gate()?;
     log::info!("LutinRS verified native AAudio silence output");
+    Ok(())
+}
+
+fn verify_native_audio_render_gate() -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::audio::{
+        AudioOutputOptions, AudioUsage, OpenedAudioOutput, OutputConfig,
+        PlaybackStartOutcome, open_gated_output_with_options,
+    };
+    use std::time::{Duration, Instant};
+    let (OpenedAudioOutput { mut producer, mut stream, .. }, mut gate) =
+        open_gated_output_with_options::<i16>(
+            OutputConfig { sample_rate_hz: 48_000, channels: 2, ring_frames: 256, usage: AudioUsage::Media },
+            AudioOutputOptions::new(),
+        )?;
+    // Feed only silent application-owned samples. Gate statistics distinguish
+    // suppression from normal render without needing playback/capture content.
+    if gate.ready_for_new_pcm() || producer.push(&[0_i16; 64])? != 32 {
+        return Err("gated AAudio unexpectedly started open or refused fixture PCM".into());
+    }
+    stream.request_start()?;
+    if stream.wait_for_start(Duration::from_millis(750))? != PlaybackStartOutcome::Started {
+        return Err("gated AAudio startup failed".into());
+    }
+    let wait = |test: &mut dyn FnMut() -> bool| {
+        let deadline = Instant::now() + Duration::from_millis(700);
+        while !test() {
+            if Instant::now() >= deadline { return false; }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        true
+    };
+    if !wait(&mut || gate.suppressed_frames() > 0 && producer.free_frames() == 256) {
+        return Err("gated AAudio did not discard old queued PCM".into());
+    }
+    if !gate.resume() || !wait(&mut || gate.ready_for_new_pcm()) {
+        return Err("AAudio gate did not observe its resume boundary".into());
+    }
+    let before = gate.suppressed_frames();
+    if producer.push(&[0_i16; 64])? != 32 || !wait(&mut || producer.free_frames() == 256)
+        || gate.suppressed_frames() != before
+    {
+        return Err("gated AAudio did not permit fresh PCM after the observed boundary".into());
+    }
+    if !gate.suspend() || !wait(&mut || gate.suppressed_frames() > before)
+        || gate.ready_for_new_pcm()
+    {
+        return Err("gated AAudio callback did not return to deliberate silence".into());
+    }
+    gate.retire();
+    if gate.resume() { return Err("retired AAudio gate was reopened".into()); }
+    stream.close()?;
+    log::info!("LutinRS verified native AAudio gate drains older PCM and prevents retired resume");
     Ok(())
 }
 

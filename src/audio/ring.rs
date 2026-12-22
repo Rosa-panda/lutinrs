@@ -179,6 +179,15 @@ impl<T: PcmSample> PcmConsumer<T> {
     pub fn channels(&self) -> usize {
         self.0.channels
     }
+    /// Drop only frames already published by the producer at this point.
+    #[cfg(any(target_os = "android", test))]
+    pub(super) fn discard_pending(&mut self) {
+        let ring = &self.0;
+        let published = ring.head.0.load(Ordering::Acquire);
+        // Only this endpoint moves tail. No address or sample is read.
+        ring.tail.0.store(published, Ordering::Release);
+    }
+
     /// Fill the entire output slice, padding underruns with zero samples.
     /// Return real PCM frames consumed. Never block the audio callback.
     pub fn render(&mut self, output: &mut [T]) -> Result<usize, PcmRingError> {

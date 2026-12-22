@@ -19,6 +19,10 @@ pub use media_clock::{AudioMediaClock, ClockedPlaybackTimestamp, MediaClockError
 mod queue_depth;
 pub use queue_depth::{PendingFrameBounds, PlaybackQueueSample};
 mod ring;
+#[cfg(any(target_os = "android", test))]
+mod render_gate;
+#[cfg(target_os = "android")]
+pub use render_gate::AudioRenderControl;
 pub use ring::{pcm_ring, PcmConsumer, PcmProducer, PcmRingError, PcmSample};
 
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
@@ -33,7 +37,7 @@ mod hardware_format;
 pub use aaudio::{
     open_output, open_output_with_effect_session, open_output_with_notices, open_output_with_channel_layout, open_output_with_capture_restriction, AudioError, AudioOutputStream, AudioUsage,
     BufferTune, OutputBufferTuner, OutputConfig, OutputEffectSession, OutputFormat,
-    open_output_with_options, OpenedAudioOutput, OutputResourceRelease, PlaybackStartOutcome,
+    open_gated_output_with_options, open_output_with_options, OpenedAudioOutput, OutputResourceRelease, PlaybackStartOutcome,
     PlaybackState, PlaybackStats, ReleasedAudioOutput,
 };
 #[cfg(target_os = "android")]

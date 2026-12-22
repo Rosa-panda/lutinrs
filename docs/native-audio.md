@@ -368,3 +368,26 @@ This is the app stream's native endpoint timeline, not a wall clock or
 a substitute for an end-to-end latency measurement.
 
 Source: [AAudio timestamp clock contract](https://developer.android.com/ndk/reference/group/audio#AAudioStream_getTimestamp).
+
+### App-controlled gate at the native render boundary
+
+`open_gated_output_with_options` starts with the app PCM gate closed; it
+does not start the actual Android audio stream or request audio focus.
+A unique control handle can suspend, resume or retire that one output.
+The native callback uses fixed atomics and the existing lock-free ring:
+a closed callback emits zeroes and discards only already published frames.
+The first callback after a new resume also discards queued old frames
+and acknowledges the exact command before the app should feed fresh PCM.
+A permanent retire or dropped control cannot be resumed. Suppressed
+frames are distinct from underruns.
+
+The gate is evaluated at callback boundaries, so it cannot retract frames
+already copied or delivered to Android's playback queue. It discards only
+frames already published when it checks the ring. The application must
+stop or serialize old in-flight PCM producers before restarting and wait
+for the resume boundary before feeding the new generation. The app owns
+the focus/session decision and still closes the native stream explicitly.
+See the [Android NDK AAudio real-time callback contract](https://developer.android.com/ndk/reference/group/audio)
+and [Oboe's allocation-free callback guidance](https://github.com/google/oboe/blob/main/docs/FullGuide.md#data-callback---dos-and-donts).
+Tests use generated frames; the Android fixture only submits silence and
+never opens a microphone.

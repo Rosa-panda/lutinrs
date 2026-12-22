@@ -390,8 +390,11 @@ fn voice_usage(builder: NonNull<Builder>) -> Result<(), AudioError> {
     } // VOICE_COMMUNICATION / SPEECH
     Ok(())
 }
+use super::render_gate::{AudioRenderControl, AudioRenderGate, render_gate};
+
 struct CallbackState<T: PcmSample> {
     consumer: UnsafeCell<PcmConsumer<T>>,
+    gate: Option<AudioRenderGate>,
     fixed_frames: i32,
     channels: usize,
     callbacks: AtomicUsize,
@@ -417,6 +420,7 @@ impl<T: PcmSample> CallbackState<T> {
 
     fn begin_retirement(&self) {
         self.closing.store(true, Ordering::Release);
+        if let Some(gate) = &self.gate { gate.detach(); }
         if let Some(publisher) = &self.notices {
             publisher.retire();
         }
@@ -460,6 +464,13 @@ unsafe extern "C" fn data_callback<T: PcmSample, const FIXED: bool>(
     // SAFETY: native API guarantees sequential callbacks per stream;
     // consumer not touched by owner thread.
     let consumer = unsafe { &mut *state.consumer.get() };
+    if let Some(gate) = &state.gate {
+        if !gate.allow(consumer, frames as usize) {
+            out.fill(T::ZERO);
+            state.callbacks.fetch_add(1, Ordering::Relaxed);
+            return CONTINUE;
+        }
+    }
     match consumer.render(out) {
         Ok(rendered) => {
             state.callbacks.fetch_add(1, Ordering::Relaxed);
@@ -1047,6 +1058,25 @@ pub fn open_output_with_options<T: PcmSample>(
     config: OutputConfig,
     options: AudioOutputOptions,
 ) -> Result<OpenedAudioOutput<T>, AudioError> {
+    open_output_options_inner(config, options, None)
+}
+
+/// Open a gated output initially emitting silence, with its control handle.
+/// This never starts a stream, requests focus, or modifies Android routing.
+pub fn open_gated_output_with_options<T: PcmSample>(
+    config: OutputConfig,
+    options: AudioOutputOptions,
+) -> Result<(OpenedAudioOutput<T>, AudioRenderControl), AudioError> {
+    let (control, gate) = render_gate();
+    let opened = open_output_options_inner(config, options, Some(gate))?;
+    Ok((opened, control))
+}
+
+fn open_output_options_inner<T: PcmSample>(
+    config: OutputConfig,
+    options: AudioOutputOptions,
+    gate: Option<AudioRenderGate>,
+) -> Result<OpenedAudioOutput<T>, AudioError> {
     if options.native_buffer_capacity.is_some_and(|n| n.get() > i32::MAX as u32)
         || options.channel_layout.is_some_and(|layout| layout.channels() != config.channels)
     {
@@ -1068,6 +1098,7 @@ pub fn open_output_with_options<T: PcmSample>(
     };
     let (producer, stream) = open_output_inner(config, OpenExtensions {
         effects,
+        gate,
         notices: publisher,
         layout,
         capture_restriction,
@@ -1080,6 +1111,7 @@ pub fn open_output_with_options<T: PcmSample>(
 
 #[derive(Default)]
 struct OpenExtensions {
+    gate: Option<AudioRenderGate>,
     effects: Option<EffectSessionApi>,
     notices: Option<Publisher>,
     layout: Option<(OutputChannelLayout, ChannelLayoutApi)>,
@@ -1093,7 +1125,7 @@ fn open_output_inner<T: PcmSample>(
     extensions: OpenExtensions,
 ) -> Result<(PcmProducer<T>, AudioOutputStream<T>), AudioError> {
     let OpenExtensions {
-        effects: effect_api, notices, layout, capture_restriction, native_buffer_capacity, fixed_callback_frames, required_output_device,
+        effects: effect_api, gate, notices, layout, capture_restriction, native_buffer_capacity, fixed_callback_frames, required_output_device,
     } = extensions;
     let fixed_frames = fixed_callback_frames
         .map(|frames| {
@@ -1112,6 +1144,7 @@ fn open_output_inner<T: PcmSample>(
     let (producer, consumer) = pcm_ring::<T>(config.ring_frames, config.channels)?;
     let mut callback = Box::new(CallbackState {
         consumer: UnsafeCell::new(consumer),
+        gate,
         fixed_frames: fixed_frames.unwrap_or(0),
         channels: config.channels,
         callbacks: AtomicUsize::new(0),
