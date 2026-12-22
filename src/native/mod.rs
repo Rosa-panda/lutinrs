@@ -79,7 +79,9 @@ pub use image_reader::{AppRgbaImage, AppRgbaQueue, ImageQueueError};
 #[cfg(target_os = "android")]
 mod media_container;
 #[cfg(target_os = "android")]
-pub use media_container::{AacMediaExtractor, AacMp4Muxer, ExtractedSample, MediaContainerError};
+pub use media_container::{
+    AacDecodeInput, AacMediaExtractor, AacMp4Muxer, ExtractedSample, MediaContainerError,
+};
 #[cfg(target_os = "android")]
 mod local_binder;
 #[cfg(target_os = "android")]

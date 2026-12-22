@@ -275,6 +275,7 @@ pub struct NativeAudioCodec {
     raw: NonNull<Codec>,
     started: bool,
     poisoned: bool,
+    decoder: bool,
     input_eos: bool,
     output_eos: bool,
     pending_input: Option<usize>,
@@ -301,6 +302,7 @@ impl NativeAudioCodec {
             raw: NonNull::new(raw).ok_or(MediaCodecError::Unavailable)?,
             started: false,
             poisoned: false,
+            decoder: !encoder,
             input_eos: false,
             output_eos: false,
             pending_input: None,
@@ -372,6 +374,27 @@ impl NativeAudioCodec {
             unsafe { dest.add(offset).write(byte_at(offset)) };
         }
         self.submit_input(index, length, presentation_time_us, end_of_stream)
+    }
+
+    pub(super) fn accepts_aac_samples(&self) -> bool {
+        self.decoder
+    }
+
+    /// # Safety
+    /// On Ok the writer must initialize all requested bytes, and it must
+    /// never retain the pointer or access more than the requested length.
+    pub(super) unsafe fn queue_prepared<E: From<MediaCodecError>>(
+        &mut self,
+        length: usize,
+        time_us: u64,
+        wait: std::time::Duration,
+        writer: impl FnOnce(*mut u8) -> Result<(), E>,
+    ) -> Result<InputResult, E> {
+        let Some((index, dest)) = self.input_slot(length, time_us, wait)? else {
+            return Ok(InputResult::WouldBlock);
+        };
+        writer(dest)?;
+        Ok(self.submit_input(index, length, time_us, false)?)
     }
 
     fn input_slot(

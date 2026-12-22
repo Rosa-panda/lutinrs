@@ -928,7 +928,10 @@ fn verify_aac_container(
     format: &lutin_android_bridge::native::CodecFormat,
     packets: &[(Vec<u8>, u64)],
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::native::{AacMediaExtractor, AacMp4Muxer, MediaContainerError};
+    use lutin_android_bridge::native::{
+        AacAudioConfig, AacDecodeInput, AacMediaExtractor, AacMp4Muxer, CodecOutput, InputResult,
+        MediaContainerError, NativeAudioCodec,
+    };
     static NEXT_FILE: AtomicUsize = AtomicUsize::new(0);
     let sequence = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
     let path = cache.join(format!("lutinrs-aac-{}-{sequence}.mp4", std::process::id()));
@@ -967,7 +970,7 @@ fn verify_aac_container(
     ) {
         return Err("out-of-bounds extractor region was not rejected".into());
     }
-    let mut extractor = AacMediaExtractor::new(file, 0, length)?;
+    let mut extractor = AacMediaExtractor::new(file.try_clone()?, 0, length)?;
     if extractor.track_count() != 1 {
         return Err("MP4 track count".into());
     }
@@ -981,6 +984,7 @@ fn verify_aac_container(
     }
     let mut buffer = vec![0u8; 65536];
     let mut last_time = None;
+    let mut expected_samples = Vec::with_capacity(packets.len());
     for (expected, _) in packets {
         let sample = extractor
             .read_sample(&mut buffer)?
@@ -991,10 +995,77 @@ fn verify_aac_container(
             return Err("MP4 sample bytes or order mismatch".into());
         }
         last_time = Some(sample.presentation_time_us);
+        expected_samples.push(sample);
     }
     if extractor.read_sample(&mut buffer)?.is_some() {
         return Err("extra extracted sample".into());
     }
+    drop(extractor);
+    let mut extractor = AacMediaExtractor::new(file, 0, length)?;
+    let format = extractor.select_aac_track(0)?;
+    let csd = format
+        .buffer(c"csd-0", 1024)?
+        .ok_or("MP4 AAC configuration missing")?;
+    let config = AacAudioConfig {
+        sample_rate: 48_000,
+        channels: 1,
+        bitrate: 64_000,
+    };
+    {
+        let mut encoder = NativeAudioCodec::aac_encoder(config)?;
+        if !matches!(
+            extractor.queue_sample(&mut encoder, std::time::Duration::ZERO),
+            Err(MediaContainerError::DecoderRequired)
+        ) {
+            return Err("extractor did not reject an encoder".into());
+        }
+        encoder.close()?;
+    }
+    let mut decoder = NativeAudioCodec::aac_decoder(config, &csd)?;
+    let wait = std::time::Duration::from_millis(20);
+    let mut submitted = 0;
+    let mut submitted_eos = false;
+    let mut output_eos = false;
+    let mut decoded_bytes = 0usize;
+    for _ in 0..150 {
+        if !submitted_eos {
+            match extractor.queue_sample(&mut decoder, wait)? {
+                AacDecodeInput::Queued(sample) => {
+                    if expected_samples.get(submitted) != Some(&sample) {
+                        return Err("direct MP4 feed changed sample order or metadata".into());
+                    }
+                    submitted += 1;
+                }
+                AacDecodeInput::WouldBlock => {}
+                AacDecodeInput::EndOfStream => {
+                    let eos_time = last_time.ok_or("empty MP4 fixture")? as u64 + 1;
+                    submitted_eos =
+                        decoder.queue(&[], eos_time, true, wait)? == InputResult::Queued;
+                }
+            }
+        }
+        if let CodecOutput::Packet(packet) = decoder.output(wait)? {
+            if !packet.info().is_config() {
+                decoded_bytes = decoded_bytes
+                    .checked_add(packet.bytes().len())
+                    .ok_or("direct MP4 decoded byte overflow")?;
+            }
+            output_eos = packet.info().is_eos();
+            packet.release()?;
+            if output_eos {
+                break;
+            }
+        }
+    }
+    decoder.close()?;
+    if !output_eos
+        || !submitted_eos
+        || submitted != expected_samples.len()
+        || !(2048..=65536).contains(&decoded_bytes)
+    {
+        return Err("direct MP4 to AAC decoder did not drain".into());
+    }
+    log::info!("LutinRS verified direct AAC extractor-to-codec transfer");
     log::info!("LutinRS verified direct NDK own-file AAC MP4 container");
     Ok(())
 }

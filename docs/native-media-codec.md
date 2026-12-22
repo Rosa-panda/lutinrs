@@ -53,3 +53,21 @@ The disposable API28+ fixture exclusively creates an app-cache file from
 the synthetic AAC output, finalizes and extracts every access unit, checks
 byte identity and order plus too-small-buffer behavior, then deletes only
 the newly created file. No personal media or network input is accessed.
+
+### Direct extractor-to-decoder input
+
+After selecting an AAC track, pass its AudioSpecificConfig to an AAC decoder
+and use `AacMediaExtractor::queue_sample`. The extractor validates metadata
+and reads one complete unencrypted sample into the codec's dequeued native
+buffer. Rust adds no staging buffer or extra payload copy; Android's
+extractor still writes into the codec memory. WouldBlock, insufficient
+capacity and submission failure leave the extractor at the same sample.
+A short native read fails closed and is never submitted. EOF is reported
+separately; the caller drains the decoder and decides when to send EOS.
+An encoder is rejected before either native queue is touched.
+
+The disposable API35 fixture verifies this path on its own synthesized AAC
+file, checks that submitted sample lengths, timestamps and order match the
+ordinary extraction path, and drains decoded PCM. See the public
+[NDK media contract](https://developer.android.com/ndk/reference/group/media)
+and [AOSP extractor API implementation](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/main/media/ndk/NdkMediaExtractor.cpp).
