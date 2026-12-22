@@ -867,6 +867,7 @@ extern "system" fn Java_JniSmoke_communicationAudioFixture(
     );
     let prepared: raw::android::AudioSessionState = session.state();
     assert!(!prepared.focus_registered);
+    assert_eq!(session.route_callback_token(), None);
     assert_eq!(session.current_route_status(&main), Err(Error::CommunicationRouteUnavailable));
     assert!(matches!(
         unsafe { main.prepare_communication_audio(&vm, context, &listener) },
@@ -889,6 +890,7 @@ extern "system" fn Java_JniSmoke_communicationAudioFixture(
             Ok(true)
         );
         assert!(session.state().route_listener_registered);
+        let route_token = session.route_callback_token().unwrap();
         assert_eq!(
             unsafe { session.register_route_listener(&main, context, &route_callback) },
             Err(Error::CommunicationAudioBusy)
@@ -921,16 +923,16 @@ extern "system" fn Java_JniSmoke_communicationAudioFixture(
         let wrong_listener = unsafe { route_class.alloc_instance() }.unwrap();
         let wrong = NonNull::new(wrong_listener.as_raw()).unwrap();
         assert_eq!(
-            unsafe { session.observe_route_notification(&main, wrong, NonNull::new(exact)) },
+            unsafe { session.observe_route_notification(&main, route_token, wrong, NonNull::new(exact)) },
             Err(Error::CommunicationRouteUnavailable)
         );
-        let stale = unsafe { session.observe_route_notification(&main, receiver, NonNull::new(stale)) }.unwrap();
+        let stale = unsafe { session.observe_route_notification(&main, route_token, receiver, NonNull::new(stale)) }.unwrap();
         assert!(!stale.notification_matches_current);
         assert_eq!(stale.reported, Some(CommunicationRouteKind::Speaker));
         assert_eq!(stale.current.confirmation, CommunicationRouteConfirmation::Confirmed);
-        let exact = unsafe { session.observe_route_notification(&main, receiver, NonNull::new(exact)) }.unwrap();
+        let exact = unsafe { session.observe_route_notification(&main, route_token, receiver, NonNull::new(exact)) }.unwrap();
         assert!(exact.notification_matches_current);
-        let absent = unsafe { session.observe_route_notification(&main, receiver, None) }.unwrap();
+        let absent = unsafe { session.observe_route_notification(&main, route_token, receiver, None) }.unwrap();
         assert!(!absent.notification_matches_current && absent.reported.is_none());
         let wrong_focus_listener = unsafe { listener_class.alloc_instance() }.unwrap();
         let wrong_focus = NonNull::new(wrong_focus_listener.as_raw()).unwrap();
@@ -943,7 +945,7 @@ extern "system" fn Java_JniSmoke_communicationAudioFixture(
             .unwrap();
         assert!(!session.state().focus_granted);
         assert_eq!(
-            unsafe { session.observe_route_notification(&main, receiver, None) },
+            unsafe { session.observe_route_notification(&main, route_token, receiver, None) },
             Err(Error::CommunicationRouteUnavailable)
         );
         assert_eq!(session.current_route_status(&main), Err(Error::CommunicationRouteUnavailable));
@@ -956,6 +958,7 @@ extern "system" fn Java_JniSmoke_communicationAudioFixture(
         session.close(&main).unwrap();
         session.close(&main).unwrap();
         assert_eq!(session.focus_callback_token(), None);
+        assert_eq!(session.route_callback_token(), None);
         assert_eq!(
             unsafe { session.observe_focus_notification(&main, focus_token, focus_receiver, -2) },
             Err(Error::CommunicationAudioClosed)
@@ -975,6 +978,15 @@ extern "system" fn Java_JniSmoke_communicationAudioFixture(
             Err(Error::CommunicationFocusCallbackUnavailable)
         );
         assert!(later.state().focus_granted);
+        assert_eq!(
+            unsafe { later.register_route_listener(&main, context, &route_callback) },
+            Ok(true)
+        );
+        assert_ne!(later.route_callback_token(), Some(route_token));
+        assert_eq!(
+            unsafe { later.observe_route_notification(&main, route_token, receiver, None) },
+            Err(Error::CommunicationRouteUnavailable)
+        );
         later.close(&main).unwrap();
     } else {
         assert_eq!(

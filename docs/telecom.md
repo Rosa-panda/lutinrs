@@ -405,13 +405,15 @@ private synthetic Consumer, and a local Rust session, never a live call.
 ### Recheck the app communication route at callback delivery
 
 `CommunicationAudioSession::observe_route_notification` verifies the
-exact retained listener instance and a healthy active session before
+exact retained listener instance, the route generation captured after
+registration, and a healthy active session before
 using the argument. It keeps the notified route category separate from
 a fresh `AudioManager.getCommunicationDevice` readback. Their private
 short-lived Android ID and exact type are used only to tell whether the
 notification still describes the current route. Confirmation of the
 app's own request remains based on the fresh readback, not a delayed
-event or a matching speaker category. This neither changes audio routing
+event or a matching speaker category. A reused Java listener cannot validate an
+older generation. This neither changes audio routing
 nor reports hardware activity.
 
 See the

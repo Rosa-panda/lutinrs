@@ -144,6 +144,10 @@ pub struct CommunicationRouteStatus {
     pub confirmation: CommunicationRouteConfirmation,
 }
 
+/// Identifies one app-owned registered route listener's session generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RouteCallbackToken(usize);
+
 /// A notification and a subsequent Android readback. A queued event is
 /// not evidence that the device is still current when the callback runs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -842,17 +846,28 @@ impl CommunicationAudioSession<'_, '_> {
         }
     }
 
+    /// Capture only after registration succeeds. The app binds this token
+    /// to deliveries from that registration, not to a later active session.
+    pub fn route_callback_token(&self) -> Option<RouteCallbackToken> {
+        if self.route_listener.is_none() || self.needs_cleanup {
+            return None;
+        }
+        self.lease.as_ref().map(|lease| RouteCallbackToken(lease.generation))
+    }
+
     /// Compare an own-session route notification against a fresh native
     /// framework read; a stale, same-category event cannot attest a route.
     /// Never requests a route or exposes its underlying ephemeral identifier.
     ///
     /// # Safety
     /// receiver is the actual registered listener from this callback frame.
+    /// token was captured for that exact app registration at creation.
     /// device, if present, is the live framework argument for that listener.
     /// Only forward events from this app's own listener, on its main executor.
     pub unsafe fn observe_route_notification(
         &self,
         main: &MainThread<'_, '_>,
+        token: RouteCallbackToken,
         receiver: NonNull<c_void>,
         device: Option<NonNull<c_void>>,
     ) -> Result<CommunicationRouteObservation, Error> {
@@ -861,7 +876,7 @@ impl CommunicationAudioSession<'_, '_> {
         if self.needs_cleanup {
             return Err(Error::CommunicationCleanupRequired);
         }
-        if !self.focus_granted || !self.mode_request_accepted {
+        if !self.focus_granted || !self.mode_request_accepted || self.route_callback_token() != Some(token) {
             return Err(Error::CommunicationRouteUnavailable);
         }
         let listener = self.route_listener.as_ref().ok_or(Error::CommunicationRouteUnavailable)?;

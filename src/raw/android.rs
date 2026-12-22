@@ -112,7 +112,7 @@ mod documents;
 pub use communication_audio::{
     AudioSessionState, CommunicationAudioSession, CommunicationRoute, CommunicationRouteConfirmation,
     CommunicationRouteKind, CommunicationRouteObservation, CommunicationRouteStatus,
-    FocusCallbackToken, FocusChange, FocusDecision,
+    FocusCallbackToken, FocusChange, FocusDecision, RouteCallbackToken,
 };
 #[path = "handler.rs"]
 mod handler;
