@@ -4694,6 +4694,8 @@ fn verify_native_directory_watch(
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             const BEFORE: &str = "before";
             const AFTER: &str = "after";
+            const LEASE_DIR: &str = "app-lease-test";
+            const LEASE_ANCHOR: &str = "anchor";
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = cache.join(format!("lutinrs-watch-{}-{sequence}", std::process::id()));
@@ -4703,6 +4705,9 @@ fn verify_native_directory_watch(
                 fn drop(&mut self) {
                     let _ = fs::remove_file(self.0.join(BEFORE));
                     let _ = fs::remove_file(self.0.join(AFTER));
+                    let lease_dir = self.0.join(LEASE_DIR);
+                    let _ = fs::remove_file(lease_dir.join(LEASE_ANCHOR));
+                    let _ = fs::remove_dir(lease_dir);
                     let _ = fs::remove_dir(&self.0);
                 }
             }
@@ -4778,11 +4783,30 @@ fn verify_native_directory_watch(
                     if stage.try_stage_pipe(&mut pipe_in, 12)? != StagedPipeProgress::WouldBlock {
                         return Err("empty app pipe was treated as closed".into());
                     }
+                    use std::os::fd::AsFd;
+                    let pipe_token = looper.register(pipe_in.as_fd().try_clone_to_owned()?, FdInterest::Read)?;
+                    let await_pipe = |looper: &mut NativeLooper, hangup| -> Result<(), Box<dyn std::error::Error>> {
+                        for _ in 0..10 {
+                            let event = looper.poll_once(Duration::from_millis(100))?;
+                            if matches!(event.event, PollEvent::Ready { token: ready, events }
+                                if ready == pipe_token && !events.error() && !events.invalid()
+                                    && if hangup { events.hangup() } else { events.readable() && !events.hangup() })
+                            {
+                                return Ok(());
+                            }
+                        }
+                        Err("app pipe Looper readiness or hangup missing".into())
+                    };
                     pipe_out.write_all(b"replacement")?;
+                    await_pipe(&mut looper, false)?;
                     let first = stage.try_stage_pipe(&mut pipe_in, 4)?;
                     drop(pipe_out);
+                    await_pipe(&mut looper, true)?;
                     let last = stage.try_stage_pipe(&mut pipe_in, 12)?;
                     let eof = stage.try_stage_pipe(&mut pipe_in, 12)?;
+                    if looper.remove(pipe_token)?.is_none() {
+                        return Err("app pipe poll alias was not registered".into());
+                    }
                     if !matches!(first, StagedPipeProgress::Bytes(n) if n.get() == 4)
                         || !matches!(last, StagedPipeProgress::Bytes(n) if n.get() == 7)
                         || eof != StagedPipeProgress::EndOfStream
@@ -4840,10 +4864,10 @@ fn verify_native_directory_watch(
                     }
                     use lutin_android_bridge::native::try_app_file_lease;
                     use std::os::unix::fs::MetadataExt;
-                    let lease_dir = path.join("app-lease-test");
+                    let lease_dir = path.join(LEASE_DIR);
                     fs::create_dir(&lease_dir)?;
                     let leases = fs::File::open(&lease_dir)?;
-                    let name = OsStr::new("anchor");
+                    let name = OsStr::new(LEASE_ANCHOR);
                     let held = try_app_file_lease(&leases, name)?.ok_or("first app file lease contended")?;
                     let inode = fs::metadata(lease_dir.join(name))?.ino();
                     if try_app_file_lease(&leases, name)?.is_some() {
@@ -4859,6 +4883,7 @@ fn verify_native_directory_watch(
                     log::info!("LutinRS verified atomic app-file replacement and abort");
                     log::info!("LutinRS verified app-stage reservation preserves cursor and published bytes");
                     log::info!("LutinRS verified native app pipe staging distinguishes partial progress and EOF");
+                    log::info!("LutinRS verified Looper app pipe hangup still drains staged bytes");
                     log::info!(
                         "LutinRS verified app-file reload after atomic publish notification"
                     );

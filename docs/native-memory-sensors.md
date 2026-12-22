@@ -242,6 +242,16 @@ and [Linux splice(2) blocking behavior](https://man7.org/linux/man-pages/man2/sp
 The fixtures use a disposable private pipe and cache staging file only,
 and check the exact final bytes and unchanged pre-publication destination.
 
+The runnable integration also registers an owned poll-only alias of its
+pipe read end with its private native Looper. An input event is a hint
+to try transfer. Hangup is not proof that no bytes remain: only the
+actual pipe transfer can distinguish a final data prefix from EOF.
+The integration closes the producer with seven real fixture bytes still
+queued, drains them, and unregisters the poll alias before publishing.
+See the [public Looper event flags](https://developer.android.com/ndk/reference/group/looper)
+and [Android 15 Looper epoll translation](https://github.com/aosp-mirror/platform_system_core/blob/android-15.0.0_r1/libutils/Looper.cpp).
+
+
 ### App-owned stable advisory lease
 
 `try_app_file_lease` is a nonwaiting exclusive Linux/Bionic `flock` on
