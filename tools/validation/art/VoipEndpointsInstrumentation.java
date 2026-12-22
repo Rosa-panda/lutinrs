@@ -13,6 +13,8 @@ import android.hardware.SyncFence;
 import android.graphics.ImageFormat;
 import android.media.Image;
 import android.media.ImageWriter;
+import android.media.AudioManager;
+import android.media.AudioDeviceInfo;
 import android.opengl.EGL14;
 import android.opengl.EGL15;
 import android.opengl.EGLConfig;
@@ -307,6 +309,15 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                             .getReturnType() != void.class) {
                 throw new IllegalStateException("CallControl signatures");
             }
+            if (AudioManager.OnCommunicationDeviceChangedListener.class
+                    .getMethod("onCommunicationDeviceChanged", AudioDeviceInfo.class)
+                    .getReturnType() != void.class
+                    || AudioManager.class.getMethod("getCommunicationDevice")
+                            .getReturnType() != AudioDeviceInfo.class
+                    || AudioDeviceInfo.class.getMethod("getId").getReturnType() != int.class
+                    || AudioDeviceInfo.class.getMethod("getType").getReturnType() != int.class) {
+                throw new IllegalStateException("app communication route ABI");
+            }
             Class<?> service = Class.forName("dev.lutinrs.runnable.InertTelecomBindingService",
                     true, getContext().getClassLoader());
             if (service.getSuperclass() != ConnectionService.class || Modifier.isAbstract(service.getModifiers())
@@ -396,6 +407,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 result.putString("lutinrs_network_dex", "verified Rust-generated NetworkCallback construction and dispatch on ART");
                 result.putString("lutinrs_network_callback", "verified default-network ABI and permission refusal on ART");
                 result.putString("lutinrs_voip", "verified exact native VoIP endpoint choices on ART");
+                result.putString("lutinrs_communication_route_abi", "verified public AudioManager route observation signatures without audio");
                 result.putString("lutinrs_voip_control_abi", "verified CallControl descriptors on ART");
                 result.putString("lutinrs_voip_catalog", "verified fresh app VoIP route choices on ART");
                 result.putString("lutinrs_voip_current_endpoint", "matched opaque endpoint identity across wrappers and rejected ambiguous choices");

@@ -831,11 +831,13 @@ extern "system" fn Java_JniSmoke_notifications(
 }
 
 #[no_mangle]
-extern "system" fn Java_JniSmoke_communicationAudio(
+extern "system" fn Java_JniSmoke_communicationAudioFixture(
     ptr: *mut c_void,
     _: *mut c_void,
     context: *mut c_void,
     mode: i32,
+    exact: *mut c_void,
+    stale: *mut c_void,
 ) -> i32 {
     // SAFETY: actual JVM fixture with synthetic app AudioManager and callback.
     let env = unsafe { Env::from_raw(ptr) }.unwrap();
@@ -886,7 +888,7 @@ extern "system" fn Java_JniSmoke_communicationAudio(
             Err(Error::CommunicationAudioBusy)
         );
         assert_eq!(unsafe { session.route_change_kind(&main, None) }, Ok(None));
-        drop(route_callback);
+        let receiver = NonNull::new(route_callback.as_raw()).unwrap();
         let routes: Vec<CommunicationRoute> = session.available_routes(&main).unwrap().unwrap();
         assert_eq!(routes.len(), 2);
         let speaker = routes
@@ -910,10 +912,28 @@ extern "system" fn Java_JniSmoke_communicationAudio(
             requested: Some(CommunicationRouteKind::Speaker),
             confirmation: CommunicationRouteConfirmation::Confirmed,
         }));
+        let wrong_listener = unsafe { route_class.alloc_instance() }.unwrap();
+        let wrong = NonNull::new(wrong_listener.as_raw()).unwrap();
+        assert_eq!(
+            unsafe { session.observe_route_notification(&main, wrong, NonNull::new(exact)) },
+            Err(Error::CommunicationRouteUnavailable)
+        );
+        let stale = unsafe { session.observe_route_notification(&main, receiver, NonNull::new(stale)) }.unwrap();
+        assert!(!stale.notification_matches_current);
+        assert_eq!(stale.reported, Some(CommunicationRouteKind::Speaker));
+        assert_eq!(stale.current.confirmation, CommunicationRouteConfirmation::Confirmed);
+        let exact = unsafe { session.observe_route_notification(&main, receiver, NonNull::new(exact)) }.unwrap();
+        assert!(exact.notification_matches_current);
+        let absent = unsafe { session.observe_route_notification(&main, receiver, None) }.unwrap();
+        assert!(!absent.notification_matches_current && absent.reported.is_none());
         session
             .on_focus_change(&main, FocusChange::LossTransient)
             .unwrap();
         assert!(!session.state().focus_granted);
+        assert_eq!(
+            unsafe { session.observe_route_notification(&main, receiver, None) },
+            Err(Error::CommunicationRouteUnavailable)
+        );
         assert_eq!(session.current_route_status(&main), Err(Error::CommunicationRouteUnavailable));
         assert_eq!(
             session.select_route(&main, speaker),

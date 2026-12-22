@@ -400,3 +400,25 @@ Sources: the [Android callback contract](https://developer.android.com/reference
 and [AOSP DisconnectCause code values](https://android.googlesource.com/platform/frameworks/base/+/master/telecomm/java/android/telecom/DisconnectCause.java).
 The disposable emulator fixture uses a real Android value object, a
 private synthetic Consumer, and a local Rust session, never a live call.
+
+
+### Recheck the app communication route at callback delivery
+
+`CommunicationAudioSession::observe_route_notification` verifies the
+exact retained listener instance and a healthy active session before
+using the argument. It keeps the notified route category separate from
+a fresh `AudioManager.getCommunicationDevice` readback. Their private
+short-lived Android ID and exact type are used only to tell whether the
+notification still describes the current route. Confirmation of the
+app's own request remains based on the fresh readback, not a delayed
+event or a matching speaker category. This neither changes audio routing
+nor reports hardware activity.
+
+See the
+[public API 31 listener](https://developer.android.com/reference/android/media/AudioManager.OnCommunicationDeviceChangedListener)
+and [AOSP AudioManager listener dispatch](https://android.googlesource.com/platform/frameworks/base/+/master/media/java/android/media/AudioManager.java).
+The CheckJNI fixture compares distinct synthetic same-type device values,
+an unexpected listener instance, a null notification, and loss of focus.
+The Android ART fixture checks the real platform signatures without
+registering a listener or touching audio. Neither fixture exercises a live
+route change.

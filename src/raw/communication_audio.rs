@@ -139,6 +139,17 @@ pub struct CommunicationRouteStatus {
     pub confirmation: CommunicationRouteConfirmation,
 }
 
+/// A notification and a subsequent Android readback. A queued event is
+/// not evidence that the device is still current when the callback runs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CommunicationRouteObservation {
+    pub reported: Option<CommunicationRouteKind>,
+    pub current: CommunicationRouteStatus,
+    /// True only when the optional notified and freshly read devices
+    /// agree on their exact live ID and type, or both are absent.
+    pub notification_matches_current: bool,
+}
+
 /// Sole Rust lease of the app's own communication audio policy. Prepared
 /// without requesting focus or setting mode; explicit start changes them.
 /// Callback loss must be forwarded by the app's generated listener. This
@@ -735,6 +746,10 @@ impl CommunicationAudioSession<'_, '_> {
         if env.android_api_level()? < 31 {
             return Ok(None);
         }
+        Ok(Some(self.route_status(self.read_current_route(env)?)))
+    }
+
+    fn read_current_route(&self, env: &Env<'_>) -> Result<Option<(i32, i32)>, Error> {
         let manager = self.manager.local(env)?;
         let class = env.find_class(c"android/media/AudioManager")?;
         let get = method_id(
@@ -745,29 +760,33 @@ impl CommunicationAudioSession<'_, '_> {
             "AudioManager.getCommunicationDevice",
         )?;
         let manager = NonNull::new(manager.as_raw()).ok_or(Error::NullResult("AudioManager"))?;
-        let current = match unsafe { object(env, manager, get, &[], "current communication device") } {
-            Ok(device) => {
-                let class = env.find_class(c"android/media/AudioDeviceInfo")?;
-                if !unsafe { class.is_instance(device.ptr) }? {
-                    return Err(Error::UnexpectedJavaType("AudioDeviceInfo"));
-                }
-                let get_id = method_id(env, &class, c"getId", c"()I", "communication device identity")?;
-                let get_type = method_id(env, &class, c"getType", c"()I", "communication category")?;
-                let table = env.ready_table()?;
-                let call = unsafe { addr_of!((*table).call_int_method_a).read() }
-                    .ok_or(Error::MissingFunction("CallIntMethodA"))?;
-                let read = |method: NonNull<c_void>| {
-                    // SAFETY: exact live app framework AudioDeviceInfo, scalar access only.
-                    let value = unsafe {
-                        call(env.ptr.as_ptr(), device.ptr.as_ptr(), method.as_ptr(), core::ptr::null())
-                    };
-                    if env.exception_pending()? { Err(Error::PendingException) } else { Ok(value) }
-                };
-                Some((read(get_id)?, read(get_type)?))
-            }
-            Err(Error::NullResult(_)) => None,
-            Err(error) => return Err(error),
+        match unsafe { object(env, manager, get, &[], "current communication device") } {
+            Ok(device) => unsafe { Self::route_identity(env, device.ptr) }.map(Some),
+            Err(Error::NullResult(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    unsafe fn route_identity(env: &Env<'_>, device: NonNull<c_void>) -> Result<(i32, i32), Error> {
+        let class = env.find_class(c"android/media/AudioDeviceInfo")?;
+        if !unsafe { class.is_instance(device) }? {
+            return Err(Error::UnexpectedJavaType("AudioDeviceInfo"));
+        }
+        let get_id = method_id(env, &class, c"getId", c"()I", "communication device identity")?;
+        let get_type = method_id(env, &class, c"getType", c"()I", "communication category")?;
+        let table = env.ready_table()?;
+        let call = unsafe { addr_of!((*table).call_int_method_a).read() }
+            .ok_or(Error::MissingFunction("CallIntMethodA"))?;
+        let read = |method: NonNull<c_void>| {
+            let value = unsafe {
+                call(env.ptr.as_ptr(), device.as_ptr(), method.as_ptr(), core::ptr::null())
+            };
+            if env.exception_pending()? { Err(Error::PendingException) } else { Ok(value) }
         };
+        Ok((read(get_id)?, read(get_type)?))
+    }
+
+    fn route_status(&self, current: Option<(i32, i32)>) -> CommunicationRouteStatus {
         let confirmation = match self.requested_route {
             None => CommunicationRouteConfirmation::NoRequest,
             Some(requested) if current == Some((requested.id, requested.raw_kind)) => {
@@ -775,11 +794,48 @@ impl CommunicationAudioSession<'_, '_> {
             }
             Some(_) => CommunicationRouteConfirmation::Unconfirmed,
         };
-        Ok(Some(CommunicationRouteStatus {
+        CommunicationRouteStatus {
             current: current.map(|(_, raw)| raw.into()),
             requested: self.requested_route.map(CommunicationRoute::kind),
             confirmation,
-        }))
+        }
+    }
+
+    /// Compare an own-session route notification against a fresh native
+    /// framework read; a stale, same-category event cannot attest a route.
+    /// Never requests a route or exposes its underlying ephemeral identifier.
+    ///
+    /// # Safety
+    /// receiver is the actual registered listener from this callback frame.
+    /// device, if present, is the live framework argument for that listener.
+    /// Only forward events from this app's own listener, on its main executor.
+    pub unsafe fn observe_route_notification(
+        &self,
+        main: &MainThread<'_, '_>,
+        receiver: NonNull<c_void>,
+        device: Option<NonNull<c_void>>,
+    ) -> Result<CommunicationRouteObservation, Error> {
+        let env = main.env();
+        self.check(env)?;
+        if self.needs_cleanup {
+            return Err(Error::CommunicationCleanupRequired);
+        }
+        if !self.focus_granted || !self.mode_request_accepted {
+            return Err(Error::CommunicationRouteUnavailable);
+        }
+        let listener = self.route_listener.as_ref().ok_or(Error::CommunicationRouteUnavailable)?;
+        let listener = listener.local(env)?;
+        let expected = NonNull::new(listener.as_raw()).ok_or(Error::NullResult("route listener"))?;
+        if !unsafe { env.is_same_object(expected, receiver) }? {
+            return Err(Error::CommunicationRouteUnavailable);
+        }
+        let reported = device.map(|device| unsafe { Self::route_identity(env, device) }).transpose()?;
+        let actual = self.read_current_route(env)?;
+        Ok(CommunicationRouteObservation {
+            reported: reported.map(|(_, kind)| kind.into()),
+            current: self.route_status(actual),
+            notification_matches_current: reported == actual,
+        })
     }
 
     fn release_route(&mut self, env: &Env<'_>) -> Result<(), Error> {

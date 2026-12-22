@@ -111,7 +111,7 @@ pub use dialer::{DialNumber, InvalidDialNumber, PreparedSystemDialer};
 mod documents;
 pub use communication_audio::{
     AudioSessionState, CommunicationAudioSession, CommunicationRoute, CommunicationRouteConfirmation,
-    CommunicationRouteKind, CommunicationRouteStatus,
+    CommunicationRouteKind, CommunicationRouteObservation, CommunicationRouteStatus,
     FocusChange, FocusDecision,
 };
 #[path = "handler.rs"]

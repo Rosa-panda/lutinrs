@@ -25,6 +25,7 @@ result=$(timeout 30 adb -s emulator-5554 shell am instrument -w -r "$component" 
 printf '%s\n' "$result"
 test "$(grep -Fxc "$marker" <<< "$result")" = 1
 test "$(grep -Fxc "$control_marker" <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_communication_route_abi=verified public AudioManager route observation signatures without audio' <<< "$result")" = 1
 test "$(grep -Fxc "$catalog_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$current_endpoint_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$route_marker" <<< "$result")" = 1

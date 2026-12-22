@@ -31,7 +31,12 @@ public final class JniSmoke {
     private static native int sharesheet(android.app.Activity activity);
     private static native int dialer(android.app.Activity activity, boolean prefill);
     private static native int notifications(android.app.Activity activity, boolean available);
-    private static native int communicationAudio(android.content.Context context, int mode);
+    private static native int communicationAudioFixture(android.content.Context context, int mode,
+            android.media.AudioDeviceInfo exact, android.media.AudioDeviceInfo stale);
+    private static int communicationAudio(android.content.Context context, int mode) {
+        return communicationAudioFixture(context, mode,
+                new android.media.AudioDeviceInfo(12, 2), new android.media.AudioDeviceInfo(99, 2));
+    }
     private static native int voipControl(
             android.telecom.CallControl control, java.util.concurrent.Executor executor,
             android.os.OutcomeReceiver<Void, android.telecom.CallException> activation,
