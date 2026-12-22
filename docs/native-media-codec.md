@@ -306,7 +306,9 @@ than claiming which surface retained the stream. Previously submitted images
 may remain with the old consumer and still need normal release.
 
 The disposable fixture decodes two app-synthetic frames onto one offscreen
-consumer and two onto a second consumer using one decoder, requiring correct
+consumer, withholds later access units until that consumer has delivered
+both old images and the switch completes, then decodes two onto a second
+consumer using one decoder. It requires correct
 timestamps and colors and no unexpected queued output. No camera, display
 capture, or protected buffer is used.
 

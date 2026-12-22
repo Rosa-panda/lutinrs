@@ -225,11 +225,16 @@ fn verify_encoded_colors(
             decoder = decoder
                 .retarget_output(next_target.take().ok_or("missing second app consumer")?)?;
             retargeted = true;
+            log::info!(
+                "LutinRS native AVC accepted a second app-owned Surface after output drained"
+            );
         }
         if Instant::now() >= deadline {
             return Err("fixture AVC roundtrip decoder timed out".into());
         }
-        if let Some((pts, bytes)) = frames.get(sent) {
+        // Do not queue any access unit intended for the new consumer until
+        // both old images have been observed and the live switch completed.
+        if let Some((pts, bytes)) = frames.get(sent).filter(|_| sent < 2 || retargeted) {
             if decoder.queue_access_unit(bytes, *pts as u64, Duration::ZERO)? == InputResult::Queued
             {
                 sent += 1;
@@ -264,7 +269,7 @@ fn verify_encoded_colors(
                         break image;
                     }
                     if Instant::now() >= deadline {
-                        return Err("no AVC encoder roundtrip image on app reader".into());
+                        return Err(format!("no AVC roundtrip image for PTS={pts}, retargeted={retargeted}, sent={sent}, received={received}").into());
                     }
                     std::thread::sleep(Duration::from_millis(4));
                 };
