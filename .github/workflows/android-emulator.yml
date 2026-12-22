@@ -225,6 +225,17 @@ jobs:
             examples/runnable/target/debug/apk/lutinrs-runnable-demo.apk \
             "$RUNNER_TEMP/consumer-smoke/target/debug/apk/consumer-smoke.apk" \
             examples/native-activity/target/debug/apk/lutinrs-native-core.apk
+      - name: Verify native producer transform provider in packaged Rust library
+        run: |
+          readelf="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          so="$RUNNER_TEMP/runnable-native-provider.so"
+          unzip -p examples/runnable/target/debug/apk/lutinrs-runnable-demo.apk \
+            lib/x86_64/liblutinrs_runnable_demo.so > "$so"
+          "$readelf" --dynamic "$so" > "$RUNNER_TEMP/runnable-native-dynamic.txt"
+          grep -F 'Shared library: [libnativewindow.so]' "$RUNNER_TEMP/runnable-native-dynamic.txt"
+          "$readelf" --dyn-syms --wide "$so" > "$RUNNER_TEMP/runnable-native-symbols.txt"
+          grep -E 'UND[[:space:]]+ANativeWindow_setBuffersTransform@LIBNATIVEWINDOW' \
+            "$RUNNER_TEMP/runnable-native-symbols.txt"
       - name: Verify Activity and app-local receiver callbacks
         run: |
           # Make avdmanager and the emulator resolve the same SDK user and

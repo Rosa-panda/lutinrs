@@ -33,7 +33,6 @@ const _: () = {
 unsafe extern "C" {
     fn ANativeWindow_acquire(window: *mut Window);
     fn ANativeWindow_release(window: *mut Window);
-    fn ANativeWindow_setBuffersTransform(window: *mut Window, transform: i32) -> i32;
     fn ANativeWindow_getWidth(window: *mut Window) -> i32;
     fn ANativeWindow_getHeight(window: *mut Window) -> i32;
     fn ANativeWindow_getFormat(window: *mut Window) -> i32;
@@ -51,6 +50,12 @@ unsafe extern "C" {
     fn ANativeWindow_unlockAndPost(window: *mut Window) -> i32;
     fn ANativeWindow_fromSurface(env: *mut c_void, surface: *mut c_void) -> *mut Window;
     fn ANativeWindow_toSurface(env: *mut c_void, window: *mut Window) -> *mut c_void;
+}
+// Unlike the legacy producer APIs re-exported by libandroid, this API
+// is defined only by the public API 26 libnativewindow provider.
+#[link(name = "nativewindow")]
+unsafe extern "C" {
+    fn ANativeWindow_setBuffersTransform(window: *mut Window, transform: i32) -> i32;
 }
 #[link(name = "dl")]
 unsafe extern "C" {

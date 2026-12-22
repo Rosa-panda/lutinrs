@@ -55,6 +55,7 @@ enum Phase {
     Replacement(SurfaceCommit),
     Release(RetiredSurfaceBuffer),
     Reused(SurfaceCommit),
+    FreshFull(SurfaceCommit),
     Finished,
 }
 pub(crate) struct Fixture(usize);
@@ -185,6 +186,7 @@ impl Probe {
             Phase::First(ticket) => (ticket.status(), 1),
             Phase::Replacement(ticket) => (ticket.status(), 2),
             Phase::Reused(ticket) => (ticket.status(), 3),
+            Phase::FreshFull(ticket) => (ticket.status(), 4),
             Phase::WaitingForNoBudget(_)
             | Phase::WaitingForBudget(_, _)
             | Phase::Release(_)
@@ -193,8 +195,14 @@ impl Probe {
         match status {
             SurfaceCommitStatus::Pending => true,
             SurfaceCommitStatus::Cancelled => false,
-            SurfaceCommitStatus::Completed if submission == 3 => {
-                marker("verified own SurfaceControl buffer reused", self.instance);
+            SurfaceCommitStatus::Completed if submission >= 3 => {
+                if submission == 3 {
+                    marker("verified own SurfaceControl buffer reused", self.instance);
+                }
+                marker(
+                    "verified own SurfaceControl full after partial completed",
+                    self.instance,
+                );
                 self.phase = Phase::Finished;
                 false
             }
@@ -292,13 +300,32 @@ impl Probe {
                     self.frames = 0;
                     true
                 } else {
-                    // No FD means no proof. This path must not rewrite a buffer.
+                    // No FD means no proof. Use a fresh, differently sized
+                    // buffer to exercise restoration without rewriting either.
                     marker(
                         "received no reusable previous SurfaceControl buffer",
                         self.instance,
                     );
-                    self.phase = Phase::Finished;
-                    false
+                    let next = HardwareBuffer::allocate(
+                        9,
+                        8,
+                        PixelFormat::Rgba8888,
+                        HardwareBufferUsage::GpuSampled,
+                    )
+                    .map_err(|_| ())
+                    .and_then(|buffer| submit_full(&mut self.layer, buffer));
+                    match next {
+                        Ok(ticket) => {
+                            self.phase = Phase::FreshFull(ticket);
+                            self.frames = 0;
+                            true
+                        }
+                        Err(()) => {
+                            log(c"LutinRS own SurfaceControl full submission failed");
+                            self.phase = Phase::Finished;
+                            false
+                        }
+                    }
                 }
             }
         }
@@ -364,13 +391,7 @@ impl Probe {
             "verified own previous SurfaceControl fence signaled",
             self.instance,
         );
-        match submit(
-            &mut self.layer,
-            buffer,
-            [0x60, 0x20, 0x50, 0xff],
-            None,
-            false,
-        ) {
+        match submit_full(&mut self.layer, buffer) {
             Ok(ticket) => {
                 self.phase = Phase::Reused(ticket);
                 self.frames = 0;
@@ -388,24 +409,14 @@ fn fresh_buffer() -> Result<HardwareBuffer, ()> {
     HardwareBuffer::allocate(8, 8, PixelFormat::Rgba8888, HardwareBufferUsage::GpuSampled)
         .map_err(|_| ())
 }
-fn submit(
+fn submit_full(
     child: &mut AppSurfaceLayer<'_>,
     mut buffer: HardwareBuffer,
-    rgba: [u8; 4],
-    timeline: Option<NativePresentationTarget>,
-    observe: bool,
 ) -> Result<SurfaceCommit, ()> {
-    let mut pixels = [0u8; 8 * 8 * 4];
-    pixels.as_chunks_mut::<4>().0.fill(rgba);
+    let mut pixels = vec![0; buffer.layout().packed_bytes()];
+    pixels.as_chunks_mut::<4>().0.fill([0x60, 0x20, 0x50, 0xff]);
     write_pixels(&mut buffer, &pixels)?;
-    unsafe {
-        if observe {
-            child.submit_observed(buffer, None, timeline)
-        } else {
-            child.submit(buffer, None)
-        }
-    }
-    .map_err(|_| ())
+    unsafe { child.submit(buffer, None) }.map_err(|_| ())
 }
 
 fn write_pixels(buffer: &mut HardwareBuffer, pixels: &[u8]) -> Result<(), ()> {

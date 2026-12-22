@@ -31,6 +31,14 @@ struct Stats {
 }
 type Complete = unsafe extern "C" fn(*mut c_void, *mut Stats);
 type FrameTimelineSetter = unsafe extern "C" fn(*mut Transaction, i64);
+// In AOSP's NDK binding, exactly one empty ARect clears the layer's
+// damage hint (the native INVALID_REGION/full-damage sentinel). Never send
+// a zero-count region; on some versions it denotes no new damage.
+static FULL_DAMAGE_RESET: [i32; 4] = [0; 4];
+const _: () = {
+    assert!(core::mem::size_of::<[i32; 4]>() == core::mem::size_of::<PixelRect>());
+    assert!(core::mem::align_of::<[i32; 4]>() == core::mem::align_of::<PixelRect>());
+};
 type DamageSetter = unsafe extern "C" fn(*mut Transaction, *mut Control, *const PixelRect, u32);
 type LatchGetter = unsafe extern "C" fn(*mut Stats) -> i64;
 type PresentFenceGetter = unsafe extern "C" fn(*mut Stats) -> i32;
@@ -518,13 +526,6 @@ impl<'window> AppSurfaceLayer<'window> {
         observe: bool,
         damage: Option<&[PixelRect]>,
     ) -> Result<SurfaceCommit, SurfaceSubmitError> {
-        let reset_damage = if damage.is_none() && self.current_has_damage_hint {
-            let layout = buffer.layout();
-            // Layout was constructed from positive i32 dimensions.
-            PixelRect::new(0, 0, layout.width() as i32, layout.height() as i32)
-        } else {
-            None
-        };
         let prepared = (|| {
             let control = self.control.ok_or(SurfaceLayerError::Closed)?;
             if self
@@ -568,12 +569,12 @@ impl<'window> AppSurfaceLayer<'window> {
                 .transpose()?;
             // SurfaceFlinger can retain the previous damage in layer state.
             // On the transition back to default, explicitly mark every pixel.
-            let region = if let Some(full) = reset_damage.as_ref() {
+            let region = if damage.is_none() && self.current_has_damage_hint {
                 let set = self
                     .api
                     .damage
                     .ok_or(SurfaceLayerError::DamageUnavailable)?;
-                Some((set, core::ptr::from_ref(full), 1))
+                Some((set, FULL_DAMAGE_RESET.as_ptr().cast(), 1))
             } else {
                 region
             };
