@@ -577,6 +577,91 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     })
 }
 
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_exportOwnP010Surface(
+    raw: *mut c_void,
+    _: *mut c_void,
+) -> *mut c_void {
+    use lutin_android_bridge::native::{AndroidDataSpace, AppYuvReader};
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return core::ptr::null_mut() };
+    let Ok(mut owner) = AppYuvReader::new_p010(32, 32, 2, AndroidDataSpace::from_raw(0))
+    else { return core::ptr::null_mut() };
+    let (window, _) = owner.split();
+    // SAFETY: private producer remains owned below for the Java fixture.
+    let Ok(surface) = (unsafe { env.java_surface_from_native_window(window) })
+    else { return core::ptr::null_mut() };
+    let _ = SURFACE_READER.with(|state| state.replace(Some(owner)));
+    surface.into_raw()
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyOwnP010Image(
+    _: *mut c_void,
+    _: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::native::{PackedRgba10, P010RgbaMatrix, YuvFrameWaitError};
+    use std::time::{Duration, Instant};
+    SURFACE_READER.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let Some(reader) = slot.as_mut() else { return 1 };
+        let (_, mut consumer) = reader.split();
+        let deadline = Instant::now() + Duration::from_millis(900);
+        let mut pending = loop {
+            match consumer.try_next_async() {
+                Ok(Some(image)) => break image,
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(2)),
+                Ok(None) => return 2,
+                Err(_) => return 3,
+            }
+        };
+        let mut frame = loop {
+            match pending.try_into_ready() {
+                Ok(frame) => break frame,
+                Err((owner, YuvFrameWaitError::Pending)) if Instant::now() < deadline => {
+                    pending = owner;
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err((_, YuvFrameWaitError::Pending)) => return 4,
+                Err(_) => return 5,
+            }
+        };
+        if frame.timestamp_nanos() != Ok(1_235_000_000) { return 6; }
+        let view = match frame.view_p010() {
+            Ok(view) => view,
+            Err(error) => {
+                log::info!("LutinRS actual queued P010 view error: {error:?}");
+                return 7;
+            }
+        };
+        if view.dimensions() != (32, 32) || view.sample(32, 0).is_some()
+            || view.sample(0, 0) != Some([64, 512, 512])
+            || view.sample(9, 11) != Some([146, 529, 506])
+            || view.sample(31, 31) != Some([312, 572, 497])
+        {
+            return 8;
+        }
+        let mut output = [0x123; 32 * 33];
+        if view.to_rgba10(P010RgbaMatrix::Bt709Limited, &mut output, 33) != Ok(1055)
+            || output[32] != 0x123 || output[1055] != 0x123
+            || PackedRgba10::from_word(output[0]) != (PackedRgba10 { red: 0, green: 0, blue: 0, alpha: 3 })
+        {
+            return 9;
+        }
+        drop(frame);
+        let empty = matches!(consumer.try_next(), Ok(None));
+        if empty { 0 } else { 10 }
+    })
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_closeOwnP010Fixture(
+    _: *mut c_void,
+    _: *mut c_void,
+) {
+    let _ = SURFACE_READER.with(|state| state.take());
+}
+
 #[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_checkSurfaceTextureProducer(
     raw: *mut c_void,

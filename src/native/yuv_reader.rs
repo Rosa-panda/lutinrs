@@ -19,6 +19,20 @@ use std::{
 
 const CPU_READ_OFTEN: u64 = 3;
 const YUV_420_888: i32 = 0x23;
+pub(super) const YUV_P010: u32 = 0x36;
+type NewWithDataSpace = unsafe extern "C" fn(i32, i32, u64, i32, u32, i32, *mut *mut Reader) -> i32;
+
+fn new_with_data_space_api() -> Option<NewWithDataSpace> {
+    use std::sync::OnceLock;
+    static SYMBOL: OnceLock<Option<NewWithDataSpace>> = OnceLock::new();
+    *SYMBOL.get_or_init(|| {
+        super::image_reader::lookup_optional(c"libmediandk.so", c"AImageReader_newWithDataSpace")
+            // SAFETY: fixed public API 34 NDK symbol, checked on all four ABIs.
+            .map(|symbol| unsafe {
+                core::mem::transmute::<*mut c_void, NewWithDataSpace>(symbol.as_ptr())
+            })
+    })
+}
 const NO_BUFFER_AVAILABLE: i32 = -30001;
 const PUBLIC_SLOT_LIMIT: i32 = 4;
 
@@ -34,6 +48,7 @@ unsafe extern "C" {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum YuvReaderError {
     InvalidConfiguration,
+    FormatApiUnavailable,
     NotificationUnavailable,
     NotificationIo(Option<i32>),
     RemovalListenerAlreadyAttached,
@@ -43,6 +58,7 @@ pub enum YuvReaderError {
     MissingOutput,
     Platform { function: &'static str, status: i32 },
     Planes(YuvPlaneError),
+    P010Planes(super::P010ImageError),
 }
 fn check(function: &'static str, status: i32) -> Result<(), YuvReaderError> {
     if status == 0 {
@@ -81,27 +97,44 @@ impl AppYuvReader {
     /// dimensions, crop and layout are checked per image. Native acquire
     /// methods can synchronize with native fences, never spin in Rust.
     pub fn new(width: i32, height: i32, slots: i32) -> Result<Self, YuvReaderError> {
+        Self::open(width, height, slots, None)
+    }
+
+    /// Own a CPU-readable P010 ImageReader using Android's API 34 native
+    /// descriptor constructor. The caller supplies the producer; requesting
+    /// this reader format does not negotiate a decoder or open a camera.
+    pub fn new_p010(
+        width: i32, height: i32, slots: i32, data_space: AndroidDataSpace,
+    ) -> Result<Self, YuvReaderError> {
+        Self::open(width, height, slots, Some(data_space))
+    }
+
+    fn open(
+        width: i32, height: i32, slots: i32, p010: Option<AndroidDataSpace>,
+    ) -> Result<Self, YuvReaderError> {
         if width <= 0
             || height <= 0
             || width % 2 != 0
             || height % 2 != 0
             || !(2..=PUBLIC_SLOT_LIMIT).contains(&slots)
-            || i64::from(width) * i64::from(height) > i64::from(i32::MAX) / 2
+            || i64::from(width) * i64::from(height) > i64::from(i32::MAX) / if p010.is_some() { 4 } else { 2 }
         {
             return Err(YuvReaderError::InvalidConfiguration);
         }
         let mut reader = core::ptr::null_mut();
-        // SAFETY: checked dimensions, CPU-readable YUV format, and exact output slot.
-        check("AImageReader_newWithUsage", unsafe {
-            AImageReader_newWithUsage(
-                width,
-                height,
-                YUV_420_888,
-                CPU_READ_OFTEN,
-                slots,
-                &mut reader,
-            )
-        })?;
+        if let Some(space) = p010 {
+            let open = new_with_data_space_api().ok_or(YuvReaderError::FormatApiUnavailable)?;
+            // SAFETY: checked dimensions, public P010 hardware format, CPU
+            // usage and initialized call arguments with a writable output.
+            check("AImageReader_newWithDataSpace", unsafe {
+                open(width, height, CPU_READ_OFTEN, slots, YUV_P010, space.raw(), &mut reader)
+            })?;
+        } else {
+            // SAFETY: checked dimensions, CPU-readable YUV and output.
+            check("AImageReader_newWithUsage", unsafe {
+                AImageReader_newWithUsage(width, height, YUV_420_888, CPU_READ_OFTEN, slots, &mut reader)
+            })?;
+        }
         let owner = ReaderOwner {
             raw: NonNull::new(reader).ok_or(YuvReaderError::MissingOutput)?,
             removals: None,
@@ -389,6 +422,15 @@ impl AppYuvFrame<'_> {
         // handling. The exclusive borrow prevents release/reuse until views
         // end, and the holder borrows the reader so it cannot be closed.
         unsafe { Yuv420View::from_ndk_image(self.image.cast()) }.map_err(YuvReaderError::Planes)
+    }
+
+    /// Borrow a CPU-readable P010 frame only when the acquired image
+    /// reports the expected format and all three sample footprints fit.
+    pub fn view_p010(&mut self) -> Result<super::P010ImageView<'_>, YuvReaderError> {
+        // SAFETY: only ready frames have this type; the exclusive frame
+        // borrow owns the image and prevents its release during projection.
+        unsafe { super::p010_image::from_image(&mut self.image) }
+            .map_err(YuvReaderError::P010Planes)
     }
 
     /// Get a borrowed hardware handle without creating a GPU import,

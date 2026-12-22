@@ -386,6 +386,11 @@ fn fixture(completed_release_fence: Option<NativeSyncFence>) -> Result<(), Strin
         }
     }
     let before = image.data_space().map_err(|e| format!("YUV native dataspace: {e:?}"))?;
+    if !matches!(image.view_p010(), Err(lutin_android_bridge::native::YuvReaderError::P010Planes(
+        lutin_android_bridge::native::P010ImageError::WrongFormat
+    ))) {
+        return Err("an 8-bit Android YUV slot was accepted as P010".into());
+    }
     let view = image.view().map_err(|e| format!("owned YUV view: {e:?}"))?;
     compare_yuv_projection(raw, view)?;
     let after = image.data_space().map_err(|e| format!("YUV native dataspace: {e:?}"))?;
@@ -395,6 +400,7 @@ fn fixture(completed_release_fence: Option<NativeSyncFence>) -> Result<(), Strin
     if after.is_some() {
         log::info!("LutinRS verified native YUV dataspace before and after mapping");
     }
+    verify_p010_reader_preflight()?;
     verify_synthetic_p010()?;
     verify_p010_hardware_mapping()?;
     log::info!("LutinRS verified borrowed native YUV planes and direct RGBA hardware conversion");
@@ -1180,5 +1186,27 @@ fn verify_p010_packed_destination(
     }
     read.unlock_sync().map_err(|e| e.to_string())?;
     log::info!("LutinRS verified direct packed RGBA10 hardware destination");
+    Ok(())
+}
+
+fn verify_p010_reader_preflight() -> Result<(), String> {
+    use lutin_android_bridge::native::{AndroidDataSpace, AppYuvReader, YuvReaderError};
+    let color = AndroidDataSpace::from_raw(0);
+    if !matches!(AppYuvReader::new_p010(31, 32, 2, color), Err(YuvReaderError::InvalidConfiguration)) {
+        return Err("P010 reader accepted odd dimensions".into());
+    }
+    let mut reader = match AppYuvReader::new_p010(32, 32, 2, color) {
+        Ok(reader) => reader,
+        Err(YuvReaderError::FormatApiUnavailable) => {
+            log::info!("LutinRS P010 image-reader format API is not exposed by this runtime");
+            return Ok(());
+        }
+        Err(error) => return Err(format!("native P010 reader creation: {error:?}")),
+    };
+    let (_, mut consumer) = reader.split();
+    if consumer.try_next_async().map_err(|e| format!("native P010 empty queue: {e:?}"))?.is_some() {
+        return Err("P010 reader delivered a frame without a producer".into());
+    }
+    log::info!("LutinRS verified native P010 image-reader construction and empty acquisition");
     Ok(())
 }

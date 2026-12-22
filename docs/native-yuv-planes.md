@@ -148,3 +148,22 @@ allocating any intermediate RGB frame. Output channel order agrees with
 and [Android's native bitmap format mapping](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android14-mainline-media-release/libs/hwui/HardwareBitmapUploader.cpp).
 The fixture only claims successful native output if the exact destination
 allocation is reported as supported and its active bytes round-trip.
+
+`AppYuvReader::new_p010` requests the P010 hardware format and explicit
+dataspace through the API 34 native reader constructor. It only configures
+an app-owned reader; it does not start a producer. Once a completed slot is
+acquired, `view_p010` validates its actual format and each plane's reported
+length, then borrows active ten-bit samples until slot release. It never
+treats an eight-bit slot as P010 and does not infer a YUV matrix from the
+queue's dataspace. A P010 frame source is not verified by creating an
+empty reader.
+
+References: [public NDK media header](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/main/media/ndk/include/media/NdkImageReader.h),
+[Android 15 native format validation](https://android.googlesource.com/platform/frameworks/av/+/refs/tags/android-security-15.0.0_r8/media/ndk/NdkImageReader.cpp),
+and [AOSP P010 plane sizing](https://android.googlesource.com/platform/frameworks/av/+/master/media/ndk/NdkImage.cpp).
+
+The ART integration fixture uses the public Android `ImageWriter` only
+as a disposable producer of generated ten-bit values. Rust owns the
+consumer and verifies timestamp, exact active words, out-of-bounds
+rejection, packed output and slot release. The library itself needs no
+Java writer, camera, display capture or network.

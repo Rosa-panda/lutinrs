@@ -92,7 +92,7 @@ See [direct NativeActivity lifecycle](docs/native-activity.md) for the Rust-only
 See [Rust native audio architecture](docs/native-audio.md) and [native media codec/container](docs/native-media-codec.md) for the data plane, [Telecom](docs/telecom.md) for the app-owned call-layer boundary, [EGL and native frame timing](docs/native-egl.md), [private RGBA image queue](docs/native-image-queue.md), [direct Vulkan](docs/native-vulkan.md), [app-owned SurfaceControl](docs/native-surface-control.md), [app-local Binder](docs/native-local-binder.md), and [native workload adaptation](docs/native-workload-adaptation.md).
 See [native default network callbacks](docs/native-connectivity.md) for the explicit Rust registration and cancellation contract.
 See [read-only native camera metadata](docs/native-camera-metadata.md) for the app-owned camera metadata ABI.
-See [borrowed native YUV planes](docs/native-yuv-planes.md) for CPU-readable app-owned images.
+See [borrowed native YUV and P010 planes](docs/native-yuv-planes.md) for scoped CPU reads, direct packed output, and optional app-owned image queues.
 See [direct hardware-buffer CPU reads](docs/native-hardware-buffer-read.md) for initialized app-owned packed buffers.
 See [native motion registration boundaries](docs/native-sensor-epochs.md) for app-scoped sensor restarts.
 See [native thermal-headroom thresholds](docs/native-thermal-thresholds.md) for borrowed Android 15 thermal estimates.

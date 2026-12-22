@@ -155,6 +155,52 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     }
 
     private static native int verifyFencedOwnYuvImage();
+    private static native Surface exportOwnP010Surface();
+    private static native int verifyOwnP010Image();
+    private static native void closeOwnP010Fixture();
+
+    static int checkOwnP010Producer() {
+        if (!HardwareBuffer.isSupported(32, 32, HardwareBuffer.YCBCR_P010, 1,
+                HardwareBuffer.USAGE_CPU_READ_OFTEN | HardwareBuffer.USAGE_CPU_WRITE_OFTEN)) {
+            return 100; // Explicitly unavailable before any queue allocation.
+        }
+        Surface surface = exportOwnP010Surface();
+        if (surface == null) return 11;
+        try (ImageWriter writer = new ImageWriter.Builder(surface)
+                .setImageFormat(ImageFormat.YCBCR_P010)
+                .setMaxImages(2).setUsage(HardwareBuffer.USAGE_CPU_WRITE_OFTEN).build()) {
+            Image frame = writer.dequeueInputImage();
+            boolean queued = false;
+            try {
+                Image.Plane[] planes = frame.getPlanes();
+                if (planes.length != 3) return 12;
+                for (int i = 0; i < 3; i++) {
+                    ByteBuffer bytes = planes[i].getBuffer();
+                    int side = i == 0 ? 32 : 16;
+                    for (int y = 0; y < side; y++) {
+                        for (int x = 0; x < side; x++) {
+                            int code = i == 0 ? 64 + 3 * x + 5 * y
+                                    : i == 1 ? 512 + 3 * x + y : 512 + x - 2 * y;
+                            int off = y * planes[i].getRowStride() + x * planes[i].getPixelStride();
+                            int word = code << 6;
+                            bytes.put(off, (byte) word);
+                            bytes.put(off + 1, (byte) (word >> 8));
+                        }
+                    }
+                }
+                frame.setTimestamp(1235000000L);
+                writer.queueInputImage(frame);
+                queued = true;
+                return verifyOwnP010Image();
+            } finally {
+                if (!queued) frame.close();
+            }
+        } finally {
+            surface.release();
+            closeOwnP010Fixture();
+        }
+    }
+
 
     // Test-only SDK producer. Java's public EGL<->SyncFence handoff is used
     // deliberately: SyncFence fd import/export helpers are hidden Android APIs.
@@ -369,6 +415,12 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             int surface = verifySurfaceHandoff();
             int texture = verifySurfaceTextureProducer();
             int producerFence = checkOwnYuvProducerFence();
+            int p010 = checkOwnP010Producer();
+            if (p010 == 0) {
+                result.putString("lutinrs_native_p010_queue", "verified actual app-written P010 slot on ART");
+            } else if (p010 == 100) {
+                result.putString("lutinrs_native_p010_queue_unavailable", "CPU allocation not advertised");
+            } else result.putInt("lutinrs_native_p010_queue_failure", p010);
             if (producerFence == 0) {
                 result.putString("lutinrs_yuv_producer_fence", "received a real producer sync-file before accessing the app YUV frame");
             } else result.putInt("lutinrs_yuv_producer_fence_failure", producerFence);
@@ -402,7 +454,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             } else {
                 result.putInt("camera_metadata_verification_status", camera);
             }
-            if (verification == 0 && failureVerification == 0 && disconnectVerification == 0 && network == 0 && producerFence == 0) {
+            if (verification == 0 && failureVerification == 0 && disconnectVerification == 0 && network == 0 && producerFence == 0 && (p010 == 0 || p010 == 100)) {
                 if (camera == 0 && memory == 0 && hardware == 0 && motion == 0 && surface == 0 && texture == 0) code = Activity.RESULT_OK;
                 result.putString("lutinrs_network_dex", "verified Rust-generated NetworkCallback construction and dispatch on ART");
                 result.putString("lutinrs_network_callback", "verified default-network ABI and permission refusal on ART");

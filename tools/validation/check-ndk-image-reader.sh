@@ -42,6 +42,7 @@ _Static_assert(AIMAGE_FORMAT_YUV_420_888==0x23,"YUV420 format");
 TYPE(AImage_getCropRect,media_status_t(*)(const AImage*,AImageCropRect*));
 TYPE(AImage_getTimestamp,media_status_t(*)(const AImage*,int64_t*));
 #if __ANDROID_API__ >= 34
+TYPE(AImageReader_newWithDataSpace,media_status_t(*)(int32_t,int32_t,uint64_t,int32_t,uint32_t,int32_t,AImageReader**));
 TYPE(ANativeWindow_setBuffersDataSpace,int32_t(*)(ANativeWindow*,int32_t));
 TYPE(ANativeWindow_getBuffersDataSpace,int32_t(*)(ANativeWindow*));
 TYPE(ANativeWindow_getBuffersDefaultDataSpace,int32_t(*)(ANativeWindow*));

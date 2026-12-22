@@ -157,6 +157,10 @@ mod positive_fd;
 
 mod p010;
 pub use p010::{P010Error, P010RgbaMatrix, P010Rows, P010View};
+#[cfg(target_os = "android")]
+mod p010_image;
+#[cfg(target_os = "android")]
+pub use p010_image::{P010ImageError, P010ImageView};
 pub use yuv_planes::{ConvertedYuvRgba, Yuv420View, YuvCrop, YuvPlane, YuvPlaneBytes, YuvPlaneError, YuvRgbaError, YuvRgbaMatrix};
 #[cfg(any(target_os = "android", test))]
 mod camera_metadata;

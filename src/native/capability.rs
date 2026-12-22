@@ -51,6 +51,8 @@ pub enum NativeFacility {
     RgbaImageQueue,
     NativeYuvBufferRemovals,
     NativeYuvAsyncAcquire,
+    NativeP010HardwarePlanes,
+    NativeP010ImageQueue,
     RgbaConsumerDefaultDataSpace,
     NativeImageDecode,
     NativeImageCrop,
@@ -164,6 +166,8 @@ impl NativeFacility {
         Self::RgbaImageQueue,
         Self::NativeYuvBufferRemovals,
         Self::NativeYuvAsyncAcquire,
+        Self::NativeP010HardwarePlanes,
+        Self::NativeP010ImageQueue,
         Self::RgbaConsumerDefaultDataSpace,
         Self::NativeImageDecode,
         Self::NativeImageCrop,
@@ -262,6 +266,8 @@ impl NativeFacility {
             Self::RgbaImageQueue => "rgba-image-queue",
             Self::NativeYuvBufferRemovals => "native-yuv-buffer-removals",
             Self::NativeYuvAsyncAcquire => "native-yuv-async-acquire",
+            Self::NativeP010HardwarePlanes => "native-p010-hardware-planes",
+            Self::NativeP010ImageQueue => "native-p010-image-queue",
             Self::RgbaConsumerDefaultDataSpace => "rgba-consumer-default-dataspace",
             Self::NativeImageDecode => "native-image-decode",
             Self::NativeImageCrop => "native-image-crop",
@@ -351,7 +357,8 @@ impl NativeFacility {
                 (33, true)
             }
             RgbaImageQueue | NativeYuvBufferRemovals | NativeYuvAsyncAcquire => (26, true),
-            RgbaConsumerDefaultDataSpace | AAudioHardwareOutputFormat => (34, true),
+            NativeP010HardwarePlanes => (33, true),
+            RgbaConsumerDefaultDataSpace | AAudioHardwareOutputFormat | NativeP010ImageQueue => (34, true),
             AAudioOutput
             | AAudioPlaybackTimestamp
             | AAudioExactOutputDevice
@@ -571,5 +578,16 @@ mod tests {
             NativeFacility::FrameTimestamp.eligibility(26, true),
             ApiEligibility::NeedsRuntimeProbe
         );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn p010_native_allocation_and_queue_have_distinct_api_floors() {
+    for lp64 in [false, true] {
+        let alloc = NativeFacility::NativeP010HardwarePlanes.requirement(lp64);
+        let queue = NativeFacility::NativeP010ImageQueue.requirement(lp64);
+        assert_eq!((alloc.min_api, queue.min_api), (33, 34));
+        assert!(alloc.runtime_probe && queue.runtime_probe);
     }
 }
