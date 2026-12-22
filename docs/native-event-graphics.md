@@ -198,3 +198,20 @@ you need to prevent that. Tests check reader visibility, staging abort
 and successful sync calls on disposable files, not power-loss recovery.
 References: [Bionic fcntl](https://android.googlesource.com/platform/bionic/+/3623d80675e5321b92c2d88a7b7ec6bd998d81d5/libc/include/fcntl.h)
 and [POSIX rename](https://pubs.opengroup.org/onlinepubs/9799919799/functions/rename.html).
+
+#### Reload after an atomic save
+
+Watch the **directory**, not a previously opened target inode. For a file
+written by `AtomicAppFile`, reload when a directory event has the target
+entry name and `DirectoryChangeFlags::MOVED_TO`. Reopen the target instead
+of rereading an old descriptor. Ignore temporary stage close/delete
+events: an aborted write has no move-in event for the destination. Do not
+require a matching move-out cookie in the same batch, and do not assume
+one notification per save if you only need the latest version.
+
+On `RescanRequired`, reread the current target state; on
+`DirectoryChanged`, first re-establish the watch on the intended
+directory. A move-in event proves the name became visible, not that the
+writer's directory sync finished. Keep `PublishedButUnsynced` distinct
+from a failure to publish. The disposable Android fixture exercises an
+abort and a successful reload through the native Looper.

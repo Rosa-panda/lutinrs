@@ -1684,6 +1684,30 @@ fn verify_native_directory_watch(
             time::Duration,
         };
 
+        fn target_published(
+            watch: &mut NativeDirectoryWatch,
+            scratch: &mut [u8],
+            target: &OsStr,
+        ) -> Result<bool, Box<dyn std::error::Error>> {
+            let mut published = false;
+            for event in watch.read_batch(scratch)? {
+                match event? {
+                    DirectoryChange::Entry { name, flags, .. }
+                        if name == target && flags.raw() & DirectoryChangeFlags::MOVED_TO != 0 =>
+                    {
+                        published = true;
+                    }
+                    DirectoryChange::Entry { .. } => {}
+                    // A real consumer reopens/rescans on overflow rather
+                    // than inferring that no publish happened.
+                    DirectoryChange::RescanRequired | DirectoryChange::DirectoryChanged => {
+                        return Err("fixture directory watch no longer authoritative".into());
+                    }
+                }
+            }
+            Ok(published)
+        }
+
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             const BEFORE: &str = "before";
             const AFTER: &str = "after";
@@ -1746,14 +1770,14 @@ fn verify_native_directory_watch(
                     }
                 }
                 if closed && from.is_some_and(|cookie| cookie != 0 && Some(cookie) == to) {
-                    looper.remove(token)?;
                     let target = path.join(AFTER);
                     let mut old_reader = fs::File::open(&target)?;
                     {
                         let mut staging = AtomicAppFile::begin(&root, OsStr::new(AFTER))?;
                         staging.write_all(b"discard this stage")?;
                     }
-                    if fs::read(&target)? != b"synthetic file event"
+                    if target_published(&mut watch, &mut scratch, OsStr::new(AFTER))?
+                        || fs::read(&target)? != b"synthetic file event"
                         || fs::read_dir(&path)?.count() != 1
                     {
                         return Err("app file abort changed the destination or left a stage".into());
@@ -1765,6 +1789,20 @@ fn verify_native_directory_watch(
                         return Err("app opened destination changed before publication".into());
                     }
                     stage.commit()?;
+                    let mut saw_publish = false;
+                    for _ in 0..10 {
+                        let event = looper.poll_once(Duration::from_millis(100))?;
+                        if matches!(event.event, PollEvent::Ready { token: found, events }
+                            if found == token && events.readable() && !events.error())
+                            && target_published(&mut watch, &mut scratch, OsStr::new(AFTER))?
+                        {
+                            saw_publish = true;
+                            break;
+                        }
+                    }
+                    if !saw_publish {
+                        return Err("atomic app-file target move-in event missing".into());
+                    }
                     let mut old_bytes = Vec::new();
                     old_reader.read_to_end(&mut old_bytes)?;
                     if old_bytes != b"synthetic file event"
@@ -1773,7 +1811,11 @@ fn verify_native_directory_watch(
                     {
                         return Err("app atomic replacement was not complete".into());
                     }
+                    looper.remove(token)?;
                     log::info!("LutinRS verified atomic app-file replacement and abort");
+                    log::info!(
+                        "LutinRS verified app-file reload after atomic publish notification"
+                    );
                     log::info!("LutinRS verified native app directory watch and rename cookie");
                     return Ok(());
                 }
