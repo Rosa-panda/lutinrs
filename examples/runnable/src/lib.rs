@@ -3211,6 +3211,18 @@ fn verify_native_work_timing() -> Result<(), Box<dyn std::error::Error>> {
         return Err("native elapsed versus calling-thread CPU clock mismatch".into());
     }
     log::info!("LutinRS verified native elapsed and calling-thread CPU timing");
+    use lutin_android_bridge::native::{NativeClockCorrelation, TimerClock};
+    let before = TimerClock::Monotonic.now()?;
+    let boot = TimerClock::BootTime.now()?;
+    let after = TimerClock::Monotonic.now()?;
+    let correlation = NativeClockCorrelation::sample(std::time::Duration::from_millis(250))?;
+    let projected = correlation.boot_to_monotonic(boot)
+        .ok_or("native boot timestamp did not fit monotonic clock")?;
+    if projected.earliest > after || before > projected.latest {
+        return Err("actual elapsed clocks did not overlap the sampled offset interval".into());
+    }
+    log::info!("LutinRS verified bounded correlation of native boot and monotonic clocks");
+
     Ok(())
 }
 

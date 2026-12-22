@@ -352,3 +352,16 @@ check timeout and interruption accounting, not actual GPU execution.
 
 References: [public Android libsync](https://developer.android.com/ndk/reference/group/sync)
 and [Android common kernel sync-file polling](https://android.googlesource.com/kernel/common/+/b18aa09ef8e78438227d33ab5e938145332e0e03/drivers/dma-buf/sync_file.c).
+
+### Correlate boot-time camera values with monotonic deadlines
+
+`NativeClockCorrelation` brackets two actual `CLOCK_BOOTTIME` readings with
+`CLOCK_MONOTONIC` and intersects their plausible offsets. The returned
+monotonic interval carries uncertainty instead of presenting an exact offset.
+Wide or inconsistent read windows fail explicitly. The observation is valid
+only for timestamps collected within the same no-suspend epoch; take a
+fresh sample after resume. This is particularly relevant when camera
+metadata advertises BOOTTIME but a Surface or audio scheduler uses
+MONOTONIC. It does not change either clock or measure physical latency.
+
+References: [Android elapsed-clock definitions](https://developer.android.com/reference/android/os/SystemClock).
