@@ -86,36 +86,35 @@ fn status(operation: &'static str, code: i32) -> Result<(), ImageQueueError> {
     }
 }
 
-/// Private Android producer/consumer queue with a small explicit backpressure
-/// budget. No external Surface or producer injection. The safe producer path
+/// Private Android producer/consumer queue with one in-flight frame.
+/// App-controlled Android BufferQueue may drop earlier posted buffers when
+/// multiple frames are pending, so lossless mode reserves exactly one slot. No external Surface or producer injection. The safe producer path
 /// writes every visible RGBA byte before handing a buffer to Android.
 pub struct AppRgbaQueue {
     reader: NonNull<Reader>,
     producer: Option<NativeWindow>,
     layout: BufferLayout,
-    max: usize,
     queued: usize,
     outstanding: bool,
     poisoned: bool,
     _thread: PhantomData<Rc<()>>,
 }
 impl AppRgbaQueue {
-    pub fn new(width: i32, height: i32, max_queued: i32) -> Result<Self, ImageQueueError> {
+    pub fn new(width: i32, height: i32, max_images: i32) -> Result<Self, ImageQueueError> {
         let layout = BufferLayout::new(width, height, width, PixelFormat::Rgba8888)
             .map_err(|_| ImageQueueError::InvalidConfig)?;
-        if !(2..=4).contains(&max_queued) || layout.total_bytes() > i32::MAX as usize {
+        if !(2..=4).contains(&max_images) || layout.total_bytes() > i32::MAX as usize {
             return Err(ImageQueueError::InvalidConfig);
         }
         let mut reader = ptr::null_mut();
         status("AImageReader_newWithUsage", unsafe {
-            AImageReader_newWithUsage(width, height, RGBA, CPU_READ_OFTEN, max_queued, &mut reader)
+            AImageReader_newWithUsage(width, height, RGBA, CPU_READ_OFTEN, max_images, &mut reader)
         })?;
         let reader = NonNull::new(reader).ok_or(ImageQueueError::InvalidConfig)?;
         let mut queue = Self {
             reader,
             producer: None,
             layout,
-            max: max_queued as usize,
             queued: 0,
             outstanding: false,
             poisoned: false,
@@ -147,6 +146,8 @@ impl AppRgbaQueue {
         }
     }
     /// Post a fully initialized tightly packed app-owned RGBA image.
+    /// A second post is rejected until the previous frame is acquired and
+    /// released; the native queue may otherwise drop an earlier frame.
     /// Exactly one copy per visible row; native producer lock may wait on
     /// the system, hence call only on an appropriate app worker thread.
     pub fn post_rgba(&mut self, bytes: &[u8]) -> Result<(), ImageQueueError> {
@@ -154,7 +155,7 @@ impl AppRgbaQueue {
         if bytes.len() != self.layout.total_bytes() {
             return Err(ImageQueueError::InvalidFrame);
         }
-        if self.queued >= self.max {
+        if self.queued != 0 {
             return Err(ImageQueueError::QueueFull);
         }
         let result = (|| {

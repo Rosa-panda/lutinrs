@@ -337,7 +337,13 @@ fn verify_native_rgba_queue() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 for y in 0..rows.height() {
                     if image.row(y) != Some(&expected[y * 28..(y + 1) * 28]) {
-                        return Err("RGBA app queue visible rows".into());
+                        // Private deterministic test bytes only, never user pixels.
+                        let got = image.row(y).and_then(|row| row.get(..4));
+                        return Err(format!(
+                            "RGBA synthetic row {y} first four={got:?}, expected={:?}",
+                            &expected[y * 28..y * 28 + 4]
+                        )
+                        .into());
                     }
                 }
                 return Ok(());
@@ -360,15 +366,18 @@ fn verify_native_rgba_queue() -> Result<(), Box<dyn std::error::Error>> {
                 return Err("initial RGBA queue state".into());
             }
             queue.post_rgba(&first)?;
-            queue.post_rgba(&second)?;
-            if !matches!(queue.post_rgba(&first), Err(ImageQueueError::QueueFull))
-                || queue.queued() != 2
+            if !matches!(queue.post_rgba(&second), Err(ImageQueueError::QueueFull))
+                || queue.queued() != 1
             {
                 return Err("RGBA native queue backpressure".into());
             }
             receive(&mut queue, &first)?;
-            queue.post_rgba(&first)?;
+            queue.post_rgba(&second)?;
+            if !matches!(queue.post_rgba(&first), Err(ImageQueueError::QueueFull)) {
+                return Err("RGBA native queue single-flight guarantee".into());
+            }
             receive(&mut queue, &second)?;
+            queue.post_rgba(&first)?;
             receive(&mut queue, &first)?;
             if queue.try_acquire()?.is_some() || queue.queued() != 0 {
                 return Err("RGBA queue drain".into());
@@ -567,10 +576,88 @@ fn verify_native_frame_ticket() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn verify_native_codec() -> Result<(), Box<dyn std::error::Error>> {
+fn verify_aac_container(
+    cache: &std::path::Path,
+    format: &lutin_android_bridge::native::CodecFormat,
+    packets: &[(Vec<u8>, u64)],
+) -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{AacMediaExtractor, AacMp4Muxer, MediaContainerError};
+    static NEXT_FILE: AtomicUsize = AtomicUsize::new(0);
+    let sequence = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
+    let path = cache.join(format!("lutinrs-aac-{}-{sequence}.mp4", std::process::id()));
+    // This file is created exclusively in the fixture's own cache. Never
+    // overwrite an existing file or read personal media.
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(path);
+    let mut muxer = AacMp4Muxer::new(file, format)?;
+    for (bytes, time) in packets {
+        muxer.write_sample(bytes, *time as i64, true)?;
+    }
+    let file = muxer.finish()?;
+    let length = file.metadata()?.len();
+    if length == 0 {
+        return Err("empty app-owned MP4 fixture".into());
+    }
+    if !matches!(
+        AacMp4Muxer::new(file.try_clone()?, format),
+        Err(MediaContainerError::InvalidFile)
+    ) {
+        return Err("nonempty target was not rejected".into());
+    }
+    if !matches!(
+        AacMediaExtractor::new(file.try_clone()?, length, 1),
+        Err(MediaContainerError::InvalidFile)
+    ) {
+        return Err("out-of-bounds extractor region was not rejected".into());
+    }
+    let mut extractor = AacMediaExtractor::new(file, 0, length)?;
+    if extractor.track_count() != 1 {
+        return Err("MP4 track count".into());
+    }
+    let format = extractor.select_aac_track(0)?;
+    if format.int(c"sample-rate") != Some(48_000) || format.int(c"channel-count") != Some(1) {
+        return Err("MP4 AAC track metadata".into());
+    }
+    if !matches!(extractor.read_sample(&mut []), Err(MediaContainerError::BufferTooSmall { required }) if required == packets[0].0.len())
+    {
+        return Err("extractor capacity handshake".into());
+    }
+    let mut buffer = vec![0u8; 65536];
+    let mut last_time = None;
+    for (expected, _) in packets {
+        let sample = extractor
+            .read_sample(&mut buffer)?
+            .ok_or("missing extracted AAC sample")?;
+        if &buffer[..sample.len] != expected.as_slice()
+            || last_time.is_some_and(|last| last > sample.presentation_time_us)
+        {
+            return Err("MP4 sample bytes or order mismatch".into());
+        }
+        last_time = Some(sample.presentation_time_us);
+    }
+    if extractor.read_sample(&mut buffer)?.is_some() {
+        return Err("extra extracted sample".into());
+    }
+    log::info!("LutinRS verified direct NDK own-file AAC MP4 container");
+    Ok(())
+}
+
+fn verify_native_codec(
+    cache: Option<std::path::PathBuf>,
+) -> Result<(), Box<dyn std::error::Error>> {
     // NDK AAC encoding/decoding of a fixed, synthetic PCM fixture only.
     // No microphone, media device, playback, network or personal media.
-    std::thread::spawn(|| -> Result<(), String> {
+    std::thread::spawn(move || -> Result<(), String> {
         use lutin_android_bridge::native::{
             AacAudioConfig, CodecOutput, InputResult, NativeAudioCodec,
         };
@@ -587,6 +674,7 @@ fn verify_native_codec() -> Result<(), Box<dyn std::error::Error>> {
             let mut sent_eos = false;
             let mut got_eos = false;
             let mut csd = None;
+            let mut output_format = None;
             let mut packets = Vec::new();
             for _ in 0..150 {
                 if submitted < 4 {
@@ -606,6 +694,7 @@ fn verify_native_codec() -> Result<(), Box<dyn std::error::Error>> {
                         if let Some(bytes) = format.buffer(c"csd-0", 1024)? {
                             csd = Some(bytes);
                         }
+                        output_format = Some(format);
                     }
                     CodecOutput::Packet(packet) => {
                         let info = packet.info();
@@ -632,6 +721,13 @@ fn verify_native_codec() -> Result<(), Box<dyn std::error::Error>> {
             encoder.close()?;
             if !sent_eos || !got_eos || packets.is_empty() {
                 return Err("AAC encoder did not drain".into());
+            }
+            if let Some(cache) = cache.as_deref() {
+                verify_aac_container(
+                    cache,
+                    output_format.as_ref().ok_or("AAC output format missing")?,
+                    &packets,
+                )?;
             }
             let csd = csd.ok_or("AAC configuration missing")?;
             let mut decoder = NativeAudioCodec::aac_decoder(config, &csd)?;
@@ -1338,7 +1434,12 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 verify_native_egl()?;
                 verify_gpu_import()?;
                 verify_native_rgba_queue()?;
-                verify_native_codec()?;
+                let codec_cache = if env.android_api_level()? >= 28 {
+                    Some(unsafe { env.app_cache_dir(activity) }?)
+                } else {
+                    None
+                };
+                verify_native_codec(codec_cache)?;
                 if env.android_api_level()? >= 29 || cfg!(target_pointer_width = "64") {
                     verify_native_frame_ticket()?;
                 }

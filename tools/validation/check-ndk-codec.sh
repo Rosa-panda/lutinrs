@@ -7,6 +7,8 @@ trap 'rm -f "$src"' EXIT
 cat > "$src" <<'C'
 #include <media/NdkMediaCodec.h>
 #include <media/NdkMediaFormat.h>
+#include <media/NdkMediaExtractor.h>
+#include <media/NdkMediaMuxer.h>
 #include <stddef.h>
 #define TYPE(fn,sig) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn),sig),#fn " signature")
 _Static_assert(offsetof(AMediaCodecBufferInfo,offset)==0 && offsetof(AMediaCodecBufferInfo,size)==4 && offsetof(AMediaCodecBufferInfo,presentationTimeUs)==8 && offsetof(AMediaCodecBufferInfo,flags)==16,"AMediaCodecBufferInfo offsets");
@@ -16,6 +18,7 @@ TYPE(AMediaFormat_delete,media_status_t(*)(AMediaFormat*));
 TYPE(AMediaFormat_setInt32,void(*)(AMediaFormat*,const char*,int32_t));
 TYPE(AMediaFormat_setString,void(*)(AMediaFormat*,const char*,const char*));
 TYPE(AMediaFormat_setBuffer,void(*)(AMediaFormat*,const char*,const void*,size_t));
+TYPE(AMediaFormat_getString,bool(*)(AMediaFormat*,const char*,const char**));
 TYPE(AMediaFormat_getInt32,bool(*)(AMediaFormat*,const char*,int32_t*));
 TYPE(AMediaFormat_getBuffer,bool(*)(AMediaFormat*,const char*,void**,size_t*));
 TYPE(AMediaCodec_createEncoderByType,AMediaCodec*(*)(const char*));
@@ -32,8 +35,31 @@ TYPE(AMediaCodec_dequeueOutputBuffer,ssize_t(*)(AMediaCodec*,AMediaCodecBufferIn
 TYPE(AMediaCodec_getOutputBuffer,uint8_t*(*)(AMediaCodec*,size_t,size_t*));
 TYPE(AMediaCodec_getOutputFormat,AMediaFormat*(*)(AMediaCodec*));
 TYPE(AMediaCodec_releaseOutputBuffer,media_status_t(*)(AMediaCodec*,size_t,bool));
+_Static_assert(AMEDIAMUXER_OUTPUT_FORMAT_MPEG_4==0 && AMEDIAEXTRACTOR_SAMPLE_FLAG_SYNC==1 && AMEDIAEXTRACTOR_SAMPLE_FLAG_ENCRYPTED==2,"media container constants");
+_Static_assert(sizeof(off64_t)==8 && sizeof(OutputFormat)==4,"container offset and enum ABI");
+TYPE(AMediaMuxer_new,AMediaMuxer*(*)(int,OutputFormat));
+TYPE(AMediaMuxer_delete,media_status_t(*)(AMediaMuxer*));
+TYPE(AMediaMuxer_addTrack,ssize_t(*)(AMediaMuxer*,const AMediaFormat*));
+TYPE(AMediaMuxer_start,media_status_t(*)(AMediaMuxer*));
+TYPE(AMediaMuxer_stop,media_status_t(*)(AMediaMuxer*));
+TYPE(AMediaMuxer_writeSampleData,media_status_t(*)(AMediaMuxer*,size_t,const uint8_t*,const AMediaCodecBufferInfo*));
+TYPE(AMediaExtractor_new,AMediaExtractor*(*)(void));
+TYPE(AMediaExtractor_delete,media_status_t(*)(AMediaExtractor*));
+TYPE(AMediaExtractor_setDataSourceFd,media_status_t(*)(AMediaExtractor*,int,off64_t,off64_t));
+TYPE(AMediaExtractor_getTrackCount,size_t(*)(AMediaExtractor*));
+TYPE(AMediaExtractor_getTrackFormat,AMediaFormat*(*)(AMediaExtractor*,size_t));
+TYPE(AMediaExtractor_selectTrack,media_status_t(*)(AMediaExtractor*,size_t));
+TYPE(AMediaExtractor_getSampleTrackIndex,int(*)(AMediaExtractor*));
+TYPE(AMediaExtractor_getSampleTime,int64_t(*)(AMediaExtractor*));
+TYPE(AMediaExtractor_getSampleFlags,uint32_t(*)(AMediaExtractor*));
+TYPE(AMediaExtractor_readSampleData,ssize_t(*)(AMediaExtractor*,uint8_t*,size_t));
+TYPE(AMediaExtractor_advance,bool(*)(AMediaExtractor*));
+#if __ANDROID_API__ >= 28
+TYPE(AMediaExtractor_getSampleSize,ssize_t(*)(AMediaExtractor*));
+#endif
+
 C
-for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26; do
+for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26 aarch64-linux-android28 armv7a-linux-androideabi28 i686-linux-android28 x86_64-linux-android28; do
  "$bin/$triple-clang" -x c -std=c11 -fsyntax-only "$src"
  printf 'AMediaCodec ABI matched: %s\n' "$triple"
 done

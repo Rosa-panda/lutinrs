@@ -52,6 +52,11 @@ unsafe extern "C" {
         data: *mut *mut c_void,
         size: *mut usize,
     ) -> bool;
+    fn AMediaFormat_getString(
+        format: *mut Format,
+        name: *const c_char,
+        out: *mut *const c_char,
+    ) -> bool;
     fn AMediaFormat_getInt32(format: *mut Format, name: *const c_char, value: *mut i32) -> bool;
     fn AMediaCodec_createEncoderByType(mime: *const c_char) -> *mut Codec;
     fn AMediaCodec_createDecoderByType(mime: *const c_char) -> *mut Codec;
@@ -130,6 +135,23 @@ pub struct CodecFormat {
 impl CodecFormat {
     fn new() -> Result<Self, MediaCodecError> {
         Self::from_raw(unsafe { AMediaFormat_new() })
+    }
+    pub(super) fn as_raw(&self) -> *const c_void {
+        self.raw.as_ptr().cast()
+    }
+    /// The caller transfers a fresh NDK AMediaFormat ownership reference.
+    pub(super) unsafe fn from_owned_raw(raw: *mut c_void) -> Result<Self, MediaCodecError> {
+        Self::from_raw(raw.cast())
+    }
+    pub(super) fn is_aac(&self) -> bool {
+        let mut value = ptr::null();
+        if !unsafe { AMediaFormat_getString(self.raw.as_ptr(), c"mime".as_ptr(), &mut value) }
+            || value.is_null()
+        {
+            return false;
+        }
+        // Native string remains valid for this immediate comparison.
+        (unsafe { CStr::from_ptr(value) }) == c"audio/mp4a-latm"
     }
     fn from_raw(raw: *mut Format) -> Result<Self, MediaCodecError> {
         Ok(Self {

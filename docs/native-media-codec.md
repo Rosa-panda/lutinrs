@@ -30,3 +30,24 @@ Four NDK ABI header checks are in CI. The disposable Android fixture
 encodes four synthetic silent PCM buffers and decodes the resulting AAC
 packets to EOS, verifying nonempty and bounded decoded PCM. No real audio,
 hardware codec performance or timing result is inferred.
+
+## App-owned AAC container I/O
+
+The direct MP4 muxer consumes a caller-authorized **empty** regular file,
+validates the AAC output format, writes encoded access units in timestamp
+order, and returns the original file only after explicit stop/delete.
+It never opens paths, appends, truncates existing files or supplies geodata.
+The extractor owns a bounded file descriptor region, validates track count,
+selects a single AAC track, and reads complete unencrypted samples directly
+into caller storage. A too-small destination leaves the sample pending,
+without a partial read or advance. API28's public sample-size symbol is
+resolved once; older platforms without it return unavailable instead of
+guessing sample size.
+
+Sources: [NDK MediaExtractor and Muxer reference](https://developer.android.com/ndk/reference/group/media),
+[AOSP muxer implementation](https://android.googlesource.com/platform/frameworks/av/+/e1368e4257fa747e78eee204f136e67e176fbef9/media/ndk/NdkMediaMuxer.cpp)
+and [AOSP MediaSampleReaderNDK](https://android.googlesource.com/platform/frameworks/av/+/92da43cc21656232d89cd886e504e69bafd39128/media/libmediatranscoding/transcoder/MediaSampleReaderNDK.cpp).
+The disposable API28+ fixture exclusively creates an app-cache file from
+the synthetic AAC output, finalizes and extracts every access unit, checks
+byte identity and order plus too-small-buffer behavior, then deletes only
+the newly created file. No personal media or network input is accessed.

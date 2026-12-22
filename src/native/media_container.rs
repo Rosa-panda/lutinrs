@@ -1,0 +1,420 @@
+//! Direct NDK AAC-in-MP4 container data path on app-owned regular files.
+//! No paths, network URLs, protected media, append or arbitrary overwrite.
+use super::{CodecFormat, MediaCodecError};
+use core::{
+    ffi::{c_char, c_void},
+    marker::PhantomData,
+    ptr::NonNull,
+};
+use std::{
+    fs::File,
+    io::{Seek, SeekFrom},
+    os::fd::AsRawFd,
+    rc::Rc,
+    sync::OnceLock,
+};
+
+#[repr(C)]
+struct Muxer {
+    _opaque: [u8; 0],
+}
+#[repr(C)]
+struct Extractor {
+    _opaque: [u8; 0],
+}
+#[repr(C)]
+struct SampleBufferInfo {
+    offset: i32,
+    size: i32,
+    time_us: i64,
+    flags: u32,
+}
+const _: () = {
+    assert!(core::mem::offset_of!(SampleBufferInfo, time_us) == 8);
+    assert!(core::mem::offset_of!(SampleBufferInfo, flags) == 16);
+};
+const SAMPLE_SYNC: u32 = 1;
+const SAMPLE_ENCRYPTED: u32 = 2;
+type SampleSize = unsafe extern "C" fn(*mut Extractor) -> isize;
+
+#[link(name = "mediandk")]
+unsafe extern "C" {
+    fn AMediaMuxer_new(fd: i32, format: u32) -> *mut Muxer;
+    fn AMediaMuxer_delete(muxer: *mut Muxer) -> i32;
+    fn AMediaMuxer_addTrack(muxer: *mut Muxer, format: *const c_void) -> isize;
+    fn AMediaMuxer_start(muxer: *mut Muxer) -> i32;
+    fn AMediaMuxer_stop(muxer: *mut Muxer) -> i32;
+    fn AMediaMuxer_writeSampleData(
+        muxer: *mut Muxer,
+        index: usize,
+        data: *const u8,
+        info: *const SampleBufferInfo,
+    ) -> i32;
+    fn AMediaExtractor_new() -> *mut Extractor;
+    fn AMediaExtractor_delete(extractor: *mut Extractor) -> i32;
+    fn AMediaExtractor_setDataSourceFd(
+        extractor: *mut Extractor,
+        fd: i32,
+        offset: i64,
+        length: i64,
+    ) -> i32;
+    fn AMediaExtractor_getTrackCount(extractor: *mut Extractor) -> usize;
+    fn AMediaExtractor_getTrackFormat(extractor: *mut Extractor, index: usize) -> *mut c_void;
+    fn AMediaExtractor_selectTrack(extractor: *mut Extractor, index: usize) -> i32;
+    fn AMediaExtractor_getSampleTrackIndex(extractor: *mut Extractor) -> i32;
+    fn AMediaExtractor_getSampleFlags(extractor: *mut Extractor) -> u32;
+    fn AMediaExtractor_getSampleTime(extractor: *mut Extractor) -> i64;
+    fn AMediaExtractor_readSampleData(
+        extractor: *mut Extractor,
+        buffer: *mut u8,
+        capacity: usize,
+    ) -> isize;
+    fn AMediaExtractor_advance(extractor: *mut Extractor) -> bool;
+}
+#[link(name = "dl")]
+unsafe extern "C" {
+    fn dlopen(name: *const c_char, flags: i32) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    fn dlclose(handle: *mut c_void) -> i32;
+}
+static GET_SIZE: OnceLock<Option<SampleSize>> = OnceLock::new();
+fn sample_size() -> Option<SampleSize> {
+    *GET_SIZE.get_or_init(|| {
+        let library = NonNull::new(unsafe { dlopen(c"libmediandk.so".as_ptr(), 2) })?;
+        let symbol = NonNull::new(unsafe {
+            dlsym(library.as_ptr(), c"AMediaExtractor_getSampleSize".as_ptr())
+        });
+        if symbol.is_none() {
+            unsafe {
+                dlclose(library.as_ptr());
+            }
+        }
+        // Retain one process-lifetime link reference for the exact public API28 symbol.
+        symbol.map(|ptr| unsafe { core::mem::transmute::<*mut c_void, SampleSize>(ptr.as_ptr()) })
+    })
+}
+#[derive(Debug)]
+pub enum MediaContainerError {
+    Unsupported,
+    InvalidFile,
+    InvalidFormat,
+    InvalidTrack,
+    InvalidPacket,
+    NoTrackSelected,
+    AlreadySelected,
+    EncryptedSample,
+    BufferTooSmall {
+        required: usize,
+    },
+    Poisoned,
+    Native {
+        operation: &'static str,
+        code: isize,
+    },
+    Io(std::io::Error),
+    Codec(MediaCodecError),
+}
+impl From<std::io::Error> for MediaContainerError {
+    fn from(value: std::io::Error) -> Self {
+        Self::Io(value)
+    }
+}
+impl From<MediaCodecError> for MediaContainerError {
+    fn from(value: MediaCodecError) -> Self {
+        Self::Codec(value)
+    }
+}
+impl core::fmt::Display for MediaContainerError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for MediaContainerError {}
+fn check(operation: &'static str, code: i32) -> Result<(), MediaContainerError> {
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(MediaContainerError::Native {
+            operation,
+            code: code as isize,
+        })
+    }
+}
+
+/// Explicit new AAC MP4 output on an empty app-owned regular file. The caller
+/// transfers a file with read/write access and exclusive ownership. We never
+/// open paths, truncate a file, append, or write protected media.
+pub struct AacMp4Muxer {
+    raw: Option<NonNull<Muxer>>,
+    file: Option<File>,
+    track: usize,
+    started: bool,
+    poisoned: bool,
+    last_time: Option<i64>,
+    _thread: PhantomData<Rc<()>>,
+}
+impl AacMp4Muxer {
+    pub fn new(mut file: File, format: &CodecFormat) -> Result<Self, MediaContainerError> {
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.len() != 0 {
+            return Err(MediaContainerError::InvalidFile);
+        }
+        if !format.is_aac()
+            || !format.int(c"sample-rate").is_some_and(|s| s > 0)
+            || !format
+                .int(c"channel-count")
+                .is_some_and(|c| matches!(c, 1 | 2))
+        {
+            return Err(MediaContainerError::InvalidFormat);
+        }
+        file.seek(SeekFrom::Start(0))?;
+        let raw = NonNull::new(unsafe { AMediaMuxer_new(file.as_raw_fd(), 0) })
+            .ok_or(MediaContainerError::Unsupported)?;
+        let mut result = Self {
+            raw: Some(raw),
+            file: Some(file),
+            track: 0,
+            started: false,
+            poisoned: false,
+            last_time: None,
+            _thread: PhantomData,
+        };
+        let track = unsafe { AMediaMuxer_addTrack(raw.as_ptr(), format.as_raw()) };
+        if track < 0 {
+            return Err(MediaContainerError::Native {
+                operation: "AMediaMuxer_addTrack",
+                code: track,
+            });
+        }
+        result.track = track as usize;
+        check("AMediaMuxer_start", unsafe {
+            AMediaMuxer_start(raw.as_ptr())
+        })?;
+        result.started = true;
+        Ok(result)
+    }
+    /// Write one encoded AAC access unit after codec configuration. The
+    /// native muxer receives the existing caller bytes synchronously.
+    pub fn write_sample(
+        &mut self,
+        bytes: &[u8],
+        presentation_time_us: i64,
+        is_sync: bool,
+    ) -> Result<(), MediaContainerError> {
+        if self.poisoned || !self.started {
+            return Err(MediaContainerError::Poisoned);
+        }
+        if bytes.is_empty()
+            || presentation_time_us < 0
+            || self
+                .last_time
+                .is_some_and(|last| last > presentation_time_us)
+        {
+            return Err(MediaContainerError::InvalidPacket);
+        }
+        let size = i32::try_from(bytes.len()).map_err(|_| MediaContainerError::InvalidPacket)?;
+        let info = SampleBufferInfo {
+            offset: 0,
+            size,
+            time_us: presentation_time_us,
+            flags: if is_sync { SAMPLE_SYNC } else { 0 },
+        };
+        let raw = self.raw.ok_or(MediaContainerError::Poisoned)?;
+        let result = check("AMediaMuxer_writeSampleData", unsafe {
+            AMediaMuxer_writeSampleData(raw.as_ptr(), self.track, bytes.as_ptr(), &info)
+        });
+        if result.is_err() {
+            self.poisoned = true;
+        } else {
+            self.last_time = Some(presentation_time_us);
+        }
+        result
+    }
+    /// Finalize and return the original file only after native stop/delete
+    /// succeed. No success is inferred from Drop or a partial output.
+    pub fn finish(mut self) -> Result<File, MediaContainerError> {
+        if self.poisoned || !self.started || self.last_time.is_none() {
+            return Err(MediaContainerError::Poisoned);
+        }
+        self.close_native()?;
+        self.file.take().ok_or(MediaContainerError::InvalidFile)
+    }
+    fn close_native(&mut self) -> Result<(), MediaContainerError> {
+        let Some(raw) = self.raw.take() else {
+            return Ok(());
+        };
+        let result = if self.started {
+            check("AMediaMuxer_stop", unsafe {
+                AMediaMuxer_stop(raw.as_ptr())
+            })
+        } else {
+            Ok(())
+        };
+        self.started = false;
+        let delete = check("AMediaMuxer_delete", unsafe {
+            AMediaMuxer_delete(raw.as_ptr())
+        });
+        result.and(delete)
+    }
+}
+impl Drop for AacMp4Muxer {
+    fn drop(&mut self) {
+        let _ = self.close_native();
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ExtractedSample {
+    pub len: usize,
+    pub presentation_time_us: i64,
+    pub is_sync: bool,
+}
+/// Read a caller-authorized bounded region of a regular file. Only AAC track
+/// selection and unencrypted sample extraction are exposed. The actual
+/// sample size is available via public API28; old devices fail closed.
+pub struct AacMediaExtractor {
+    raw: NonNull<Extractor>,
+    file: File,
+    get_size: SampleSize,
+    selected: Option<usize>,
+    tracks: usize,
+    ended: bool,
+    poisoned: bool,
+    _thread: PhantomData<Rc<()>>,
+}
+impl AacMediaExtractor {
+    pub fn new(file: File, offset: u64, length: u64) -> Result<Self, MediaContainerError> {
+        let metadata = file.metadata()?;
+        if !metadata.is_file()
+            || length == 0
+            || offset
+                .checked_add(length)
+                .is_none_or(|end| end > metadata.len() || end > i64::MAX as u64)
+        {
+            return Err(MediaContainerError::InvalidFile);
+        }
+        let get_size = sample_size().ok_or(MediaContainerError::Unsupported)?;
+        let raw = NonNull::new(unsafe { AMediaExtractor_new() })
+            .ok_or(MediaContainerError::Unsupported)?;
+        let mut result = Self {
+            raw,
+            file,
+            get_size,
+            selected: None,
+            tracks: 0,
+            ended: false,
+            poisoned: false,
+            _thread: PhantomData,
+        };
+        check("AMediaExtractor_setDataSourceFd", unsafe {
+            AMediaExtractor_setDataSourceFd(
+                raw.as_ptr(),
+                result.file.as_raw_fd(),
+                offset as i64,
+                length as i64,
+            )
+        })?;
+        let tracks = unsafe { AMediaExtractor_getTrackCount(raw.as_ptr()) };
+        if tracks == 0 || tracks > 64 {
+            return Err(MediaContainerError::InvalidFormat);
+        }
+        result.tracks = tracks;
+        Ok(result)
+    }
+    pub fn track_count(&self) -> usize {
+        self.tracks
+    }
+    pub fn track_format(&self, index: usize) -> Result<CodecFormat, MediaContainerError> {
+        if index >= self.tracks {
+            return Err(MediaContainerError::InvalidTrack);
+        }
+        let raw = unsafe { AMediaExtractor_getTrackFormat(self.raw.as_ptr(), index) };
+        // SAFETY: this is a new NDK-owned format reference transferred to us.
+        Ok(unsafe { CodecFormat::from_owned_raw(raw) }?)
+    }
+    pub fn select_aac_track(&mut self, index: usize) -> Result<CodecFormat, MediaContainerError> {
+        if self.poisoned {
+            return Err(MediaContainerError::Poisoned);
+        }
+        if self.selected.is_some() {
+            return Err(MediaContainerError::AlreadySelected);
+        }
+        let format = self.track_format(index)?;
+        if !format.is_aac() {
+            return Err(MediaContainerError::InvalidFormat);
+        }
+        if let Err(error) = check("AMediaExtractor_selectTrack", unsafe {
+            AMediaExtractor_selectTrack(self.raw.as_ptr(), index)
+        }) {
+            self.poisoned = true;
+            return Err(error);
+        }
+        self.selected = Some(index);
+        Ok(format)
+    }
+    /// Read one complete sample into caller storage, without allocation.
+    /// On insufficient capacity, do not read or advance that sample.
+    pub fn read_sample(
+        &mut self,
+        destination: &mut [u8],
+    ) -> Result<Option<ExtractedSample>, MediaContainerError> {
+        if self.poisoned {
+            return Err(MediaContainerError::Poisoned);
+        }
+        let selected = self.selected.ok_or(MediaContainerError::NoTrackSelected)?;
+        if self.ended {
+            return Ok(None);
+        }
+        let index = unsafe { AMediaExtractor_getSampleTrackIndex(self.raw.as_ptr()) };
+        if index == -1 {
+            self.ended = true;
+            return Ok(None);
+        }
+        if index < 0 || index as usize != selected {
+            self.poisoned = true;
+            return Err(MediaContainerError::InvalidTrack);
+        }
+        let flags = unsafe { AMediaExtractor_getSampleFlags(self.raw.as_ptr()) };
+        if flags & SAMPLE_ENCRYPTED != 0 {
+            self.poisoned = true;
+            return Err(MediaContainerError::EncryptedSample);
+        }
+        let size = unsafe { (self.get_size)(self.raw.as_ptr()) };
+        if size <= 0 {
+            self.poisoned = true;
+            return Err(MediaContainerError::InvalidPacket);
+        }
+        let size = size as usize;
+        if size > destination.len() {
+            return Err(MediaContainerError::BufferTooSmall { required: size });
+        }
+        let time = unsafe { AMediaExtractor_getSampleTime(self.raw.as_ptr()) };
+        if time < 0 {
+            self.poisoned = true;
+            return Err(MediaContainerError::InvalidPacket);
+        }
+        let read = unsafe {
+            AMediaExtractor_readSampleData(self.raw.as_ptr(), destination.as_mut_ptr(), size)
+        };
+        if read != size as isize {
+            self.poisoned = true;
+            return Err(MediaContainerError::Native {
+                operation: "AMediaExtractor_readSampleData size",
+                code: read,
+            });
+        }
+        self.ended = !unsafe { AMediaExtractor_advance(self.raw.as_ptr()) };
+        Ok(Some(ExtractedSample {
+            len: size,
+            presentation_time_us: time,
+            is_sync: flags & SAMPLE_SYNC != 0,
+        }))
+    }
+}
+impl Drop for AacMediaExtractor {
+    fn drop(&mut self) {
+        unsafe {
+            AMediaExtractor_delete(self.raw.as_ptr());
+        }
+    }
+}
