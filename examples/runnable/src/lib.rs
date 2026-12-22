@@ -1661,7 +1661,53 @@ fn verify_native_png_encode() -> Result<(), Box<dyn std::error::Error>> {
         return Err("native PNG premultiplied roundtrip mismatch".into());
     }
     verify_native_jpeg_webp_encode()?;
-    log::info!("LutinRS verified native PNG JPEG and both WebP modes via bounded stream");
+    verify_native_png16_encode()?;
+    log::info!("LutinRS verified native PNG PNG16 JPEG and both WebP modes via bounded stream");
+    Ok(())
+}
+
+fn verify_native_png16_encode() -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{
+        encode_native_linear_png16, ImageDecodeTargetSpace, ImageEncodeError, NativeImageDecoder,
+    };
+    let pack = |channels: [u16; 4]| {
+        let mut bytes = [0; 8];
+        for (index, channel) in channels.into_iter().enumerate() {
+            bytes[index * 2..index * 2 + 2].copy_from_slice(&channel.to_ne_bytes());
+        }
+        u64::from_ne_bytes(bytes)
+    };
+    let mut output = Vec::new();
+    let pixels = [
+        pack([0x241f, 0, 0, 0x3c00]),
+        pack([0, 0, 0x3c00, 0x3c00]),
+        u64::MAX, // Complete stride includes padding, which is not a pixel.
+    ];
+    if !matches!(encode_native_linear_png16(&pixels, 2, 1, 24, 8, &mut output),
+        Err(ImageEncodeError::OutputLimit)) || !output.is_empty()
+    {
+        return Err("native PNG16 output limit leaked its buffered header".into());
+    }
+    if !matches!(encode_native_linear_png16(&[pack([0,0,0,0x7e00])], 1, 1, 8, 4096, &mut output),
+        Err(ImageEncodeError::NonNormalizedF16Pixel)) || !output.is_empty()
+    {
+        return Err("native PNG16 accepted a NaN alpha".into());
+    }
+    let count = encode_native_linear_png16(&pixels, 2, 1, 24, 4096, &mut output)?;
+    if count != output.len() || output.get(24) != Some(&16) {
+        return Err("native half-float encoder did not emit a PNG16 stream".into());
+    }
+    let mut decoder = NativeImageDecoder::from_bytes(&output, 16)?
+        .into_f16()?
+        .into_target_space(ImageDecodeTargetSpace::ExtendedLinearSrgb)?;
+    let mut restored = [0; 2];
+    let view = decoder.decode_into(&mut restored, 16)?;
+    let dark = view.pixel_bits(0, 0).ok_or("missing native PNG16 pixel")?;
+    if dark[0].abs_diff(0x241f) > 6 || dark[1..] != [0,0,0x3c00]
+        || view.pixel_bits(1, 0) != Some([0, 0, 0x3c00, 0x3c00])
+    {
+        return Err(format!("native PNG16 linear roundtrip mismatch: {dark:04x?}").into());
+    }
     Ok(())
 }
 

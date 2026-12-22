@@ -130,7 +130,7 @@ pub use egl_image::{EglHardwareTexture, EglImageError};
 #[cfg(any(target_os = "android", test))]
 mod image_encode;
 #[cfg(target_os = "android")]
-pub use image_encode::{encode_native_image, encode_native_png};
+pub use image_encode::{encode_native_image, encode_native_linear_png16, encode_native_png};
 #[cfg(any(target_os = "android", test))]
 pub use image_encode::{ImageCompressionLevel, ImageEncodeError, NativeImageEncoding};
 mod data_space;

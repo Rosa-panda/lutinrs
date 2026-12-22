@@ -11,6 +11,8 @@ pub enum ImageEncodeError {
     InvalidGeometry,
     InputTooSmall { required: usize },
     JpegRequiresOpaquePixels,
+    NonNormalizedF16Pixel,
+    UnexpectedPngDepth,
     OutputLimit,
     Writer(io::Error),
     InvalidCallback,
@@ -74,12 +76,23 @@ fn jpeg_is_opaque(pixels: &[u8], width: u32, stride: u32) -> bool {
 }
 
 fn input_len(width: u32, height: u32, stride: u32) -> Result<usize, ImageEncodeError> {
+    input_len_for(width, height, stride, 4)
+}
+
+fn input_len_for(
+    width: u32,
+    height: u32,
+    stride: u32,
+    bytes_per_pixel: u32,
+) -> Result<usize, ImageEncodeError> {
     if width == 0
         || height == 0
         || width > i32::MAX as u32
         || height > i32::MAX as u32
-        || width.checked_mul(4).is_none_or(|row| stride < row)
-        || !stride.is_multiple_of(4)
+        || width
+            .checked_mul(bytes_per_pixel)
+            .is_none_or(|row| stride < row)
+        || !stride.is_multiple_of(bytes_per_pixel)
     {
         return Err(ImageEncodeError::InvalidGeometry);
     }
@@ -88,6 +101,75 @@ fn input_len(width: u32, height: u32, stride: u32) -> Result<usize, ImageEncodeE
         .checked_mul(height as usize)
         .filter(|n| *n <= isize::MAX as usize)
         .ok_or(ImageEncodeError::InvalidGeometry)
+}
+
+fn normalized_premul_f16(pixels: &[u64], width: u32, stride_words: usize) -> bool {
+    pixels.chunks_exact(stride_words).all(|row| {
+        row[..width as usize].iter().all(|pixel| {
+            let bytes = pixel.to_ne_bytes();
+            let bits = |i| {
+                let value = u16::from_ne_bytes([bytes[i], bytes[i + 1]]);
+                if value == 0x8000 {
+                    0
+                } else {
+                    value
+                }
+            };
+            let alpha = bits(6);
+            alpha <= 0x3c00 && [0, 2, 4].into_iter().all(|i| bits(i) <= alpha)
+        })
+    })
+}
+
+const PNG_HEADER_DEPTH: usize = 25;
+struct Png16Header<'writer> {
+    writer: &'writer mut dyn Write,
+    prefix: [u8; PNG_HEADER_DEPTH],
+    got: usize,
+    verified: bool,
+    invalid: bool,
+}
+
+impl<'writer> Png16Header<'writer> {
+    fn new(writer: &'writer mut dyn Write) -> Self {
+        Self {
+            writer,
+            prefix: [0; PNG_HEADER_DEPTH],
+            got: 0,
+            verified: false,
+            invalid: false,
+        }
+    }
+}
+impl Write for Png16Header<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let mut offset = 0;
+        if !self.verified {
+            offset = (PNG_HEADER_DEPTH - self.got).min(bytes.len());
+            self.prefix[self.got..self.got + offset].copy_from_slice(&bytes[..offset]);
+            self.got += offset;
+            if self.got < PNG_HEADER_DEPTH {
+                return Ok(bytes.len());
+            }
+            if !self.prefix.starts_with(b"\x89PNG\r\n\x1a\n")
+                || self.prefix[8..16] != *b"\x00\x00\x00\x0dIHDR"
+                || self.prefix[24] != 16
+            {
+                self.invalid = true;
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "native encoder did not emit a PNG16 header",
+                ));
+            }
+            self.writer.write_all(&self.prefix)?;
+            self.verified = true;
+        }
+        self.writer.write_all(&bytes[offset..])?;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.writer.flush()
+    }
 }
 
 struct EncodeStream<'writer> {
@@ -130,7 +212,10 @@ impl EncodeStream<'_> {
 
 #[cfg(target_os = "android")]
 mod android {
-    use super::{input_len, jpeg_is_opaque, EncodeStream, ImageEncodeError, NativeImageEncoding};
+    use super::{
+        input_len, input_len_for, jpeg_is_opaque, normalized_premul_f16, EncodeStream,
+        ImageEncodeError, NativeImageEncoding, Png16Header,
+    };
     use core::{
         ffi::{c_char, c_void},
         ptr::NonNull,
@@ -150,6 +235,8 @@ mod android {
         assert!(core::mem::offset_of!(BitmapInfo, flags) == 16);
     };
     const RGBA_8888: i32 = 1;
+    const RGBA_F16: i32 = 9;
+    const SRGB_LINEAR: i32 = 138_477_568;
     const PREMULTIPLIED: u32 = 0;
     const OPAQUE: u32 = 1;
     const JPEG: i32 = 0;
@@ -272,7 +359,6 @@ mod android {
                 (WEBP_LOSSLESS, i32::from(effort.get()), PREMULTIPLIED)
             }
         };
-        let compress = compress_api().ok_or(ImageEncodeError::Unavailable)?;
         let info = BitmapInfo {
             width,
             height,
@@ -280,6 +366,67 @@ mod android {
             format: RGBA_8888,
             flags,
         };
+        compress_pixels(&info, SRGB, pixels, format, level, output_limit, output)
+    }
+
+    /// Encode normalized, premultiplied linear-sRGB half-float pixels using
+    /// Android's PNG encoder. Extra row padding is not inspected. The sink
+    /// receives nothing if Android chooses a non-PNG16 output header.
+    /// This does not preserve HDR/extended values or promise bit-exact roundtrip.
+    pub fn encode_native_linear_png16(
+        pixels: &[u64],
+        width: u32,
+        height: u32,
+        stride: u32,
+        output_limit: usize,
+        output: &mut dyn Write,
+    ) -> Result<usize, ImageEncodeError> {
+        let required = input_len_for(width, height, stride, 8)?;
+        let pixels = pixels
+            .get(..required / 8)
+            .ok_or(ImageEncodeError::InputTooSmall { required })?;
+        if output_limit == 0 {
+            return Err(ImageEncodeError::OutputLimit);
+        }
+        if !normalized_premul_f16(pixels, width, (stride / 8) as usize) {
+            return Err(ImageEncodeError::NonNormalizedF16Pixel);
+        }
+        // SAFETY: all u64 words are initialized, aligned and borrowed for
+        // synchronous native encoding; byte length is the checked row span.
+        let pixels = unsafe { core::slice::from_raw_parts(pixels.as_ptr().cast::<u8>(), required) };
+        let info = BitmapInfo {
+            width,
+            height,
+            stride,
+            format: RGBA_F16,
+            flags: PREMULTIPLIED,
+        };
+        let mut header = Png16Header::new(output);
+        let result = compress_pixels(
+            &info,
+            SRGB_LINEAR,
+            pixels,
+            PNG,
+            100,
+            output_limit,
+            &mut header,
+        );
+        if header.invalid || (result.is_ok() && !header.verified) {
+            return Err(ImageEncodeError::UnexpectedPngDepth);
+        }
+        result
+    }
+
+    fn compress_pixels(
+        info: &BitmapInfo,
+        dataspace: i32,
+        pixels: &[u8],
+        format: i32,
+        level: i32,
+        output_limit: usize,
+        output: &mut dyn Write,
+    ) -> Result<usize, ImageEncodeError> {
+        let compress = compress_api().ok_or(ImageEncodeError::Unavailable)?;
         let mut stream = EncodeStream {
             writer: output,
             maximum: output_limit,
@@ -291,8 +438,8 @@ mod android {
         // a stack context kept alive until synchronous encoding returns.
         let status = unsafe {
             compress(
-                &info,
-                SRGB,
+                info,
+                dataspace,
                 pixels.as_ptr().cast(),
                 format,
                 level,
@@ -313,11 +460,50 @@ mod android {
     }
 }
 #[cfg(target_os = "android")]
-pub use android::{encode_native_image, encode_native_png};
+pub use android::{encode_native_image, encode_native_linear_png16, encode_native_png};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_half_float_input_must_be_finite_normalized_and_premultiplied() {
+        let pixel = |r: u16, a: u16| {
+            let [r0, r1] = r.to_ne_bytes();
+            let [a0, a1] = a.to_ne_bytes();
+            u64::from_ne_bytes([r0, r1, 0, 0, 0, 0, a0, a1])
+        };
+        assert!(normalized_premul_f16(
+            &[pixel(0x3800, 0x3800), u64::MAX],
+            1,
+            2
+        ));
+        assert!(!normalized_premul_f16(&[pixel(0x3c00, 0x3800)], 1, 1));
+        assert!(!normalized_premul_f16(&[pixel(0, 0x7e00)], 1, 1));
+        assert!(!normalized_premul_f16(&[pixel(0xbc00, 0x3c00)], 1, 1));
+    }
+
+    #[test]
+    fn fragmented_png16_header_gates_every_byte_before_writer_dispatch() {
+        let mut prefix =
+            *b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x10";
+        let mut output = Vec::new();
+        {
+            let mut accepted = Png16Header::new(&mut output);
+            accepted.write_all(&prefix[..16]).unwrap();
+            assert!(!accepted.verified);
+            accepted.write_all(&prefix[16..]).unwrap();
+            accepted.write_all(b"next").unwrap();
+            assert!(accepted.verified);
+        }
+        assert_eq!(output, [prefix.as_slice(), b"next"].concat());
+        output.clear();
+        prefix[24] = 8;
+        let mut rejected = Png16Header::new(&mut output);
+        assert!(rejected.write_all(&prefix).is_err());
+        assert!(rejected.invalid);
+        assert!(output.is_empty());
+    }
 
     #[test]
     fn validates_full_input_rows_for_encoder() {

@@ -330,3 +330,20 @@ See [Android's API 33 packed pixel contract](https://developer.android.com/refer
 and the [native decoder format selection](https://android.googlesource.com/platform/frameworks/base/+/master/native/graphics/jni/imagedecoder.cpp).
 The emulator fixture uses known opaque colors, validates the byte budget
 before dispatch, and checks the returned visible rows and tail canary.
+
+
+### Stream normalized linear F16 as native PNG16
+
+`encode_native_linear_png16` takes aligned RGBA_F16 words in normalized
+linear sRGB. It checks visible binary16 channels are finite, nonnegative,
+at most one and premultiplied. Row padding is excluded from the scan.
+Android encodes the original rows; Rust does not build an intermediate
+8-bit image. A fixed 25-byte buffered prefix verifies the native PNG
+signature and 16-bit IHDR before forwarding any bytes to the caller.
+The existing encoded output budget and writer error handling still apply.
+
+Compare [NDK bitmap compression](https://developer.android.com/ndk/reference/group/bitmap#androidbitmap_compress)
+and [Skia's native PNG encoder](https://skia.googlesource.com/skia/+/786d3a4bb792/src/encode/SkPngEncoderImpl.cpp).
+The synthetic fixture compares a low-intensity half-float sample after
+native PNG16 encoding and decoding. The API does not preserve arbitrary
+HDR values, which normalized PNG16 cannot store.
