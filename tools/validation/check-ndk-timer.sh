@@ -25,7 +25,7 @@ _Static_assert(sizeof(pid_t)==4 && sizeof(__CPU_BITTYPE)==sizeof(void*),"worker 
 TYPE(timerfd_settime,int(*)(int,int,const struct itimerspec*,struct itimerspec*));
 TYPE(timerfd_gettime,int(*)(int,struct itimerspec*));
 TYPE(clock_gettime,int(*)(clockid_t,struct timespec*));
-_Static_assert(RUSAGE_SELF==0 && sizeof(struct timeval)==2*sizeof(long), "own resource selector and timeval size");
+_Static_assert(RUSAGE_SELF==0 && RUSAGE_THREAD==1 && sizeof(struct timeval)==2*sizeof(long), "own resource selector and timeval size");
 _Static_assert(offsetof(struct timeval,tv_sec)==0 && offsetof(struct timeval,tv_usec)==sizeof(long), "timeval offsets");
 _Static_assert(sizeof(struct rusage)==18*sizeof(long) && offsetof(struct rusage,ru_utime)==0 &&
                offsetof(struct rusage,ru_stime)==2*sizeof(long) && offsetof(struct rusage,ru_maxrss)==4*sizeof(long) &&

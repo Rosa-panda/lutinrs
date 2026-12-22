@@ -1,4 +1,4 @@
-//! Read-only resource accounting for this process through Bionic getrusage.
+//! Read-only Bionic/Linux resource accounting for the app process or calling worker.
 use core::{ffi::c_long, time::Duration};
 use std::io;
 
@@ -39,6 +39,7 @@ const _: () = {
 };
 
 const RUSAGE_SELF: i32 = 0;
+const RUSAGE_THREAD: i32 = 1;
 #[link(name = "c")]
 unsafe extern "C" {
     fn getrusage(who: i32, usage: *mut Usage) -> i32;
@@ -70,7 +71,7 @@ pub struct ProcessResourceDelta {
 fn malformed() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        "invalid native process resource accounting",
+        "invalid native resource accounting",
     )
 }
 fn nonnegative(value: c_long) -> io::Result<u64> {
@@ -87,12 +88,7 @@ fn time(value: Timeval) -> io::Result<Duration> {
 
 impl ProcessResourceUsage {
     pub fn snapshot() -> io::Result<Self> {
-        let mut usage = Usage::default();
-        // SAFETY: fixed own-process selector and a live NDK-compatible output.
-        if unsafe { getrusage(RUSAGE_SELF, &mut usage) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Self::decode(usage)
+        Self::decode(read_own_usage(RUSAGE_SELF)?)
     }
 
     fn decode(usage: Usage) -> io::Result<Self> {
@@ -130,9 +126,106 @@ impl ProcessResourceUsage {
     }
 }
 
+fn read_own_usage(who: i32) -> io::Result<Usage> {
+    let mut usage = Usage::default();
+    // SAFETY: private caller supplies only fixed own-process or own-thread
+    // selectors, and a live NDK-compatible output lives for the whole call.
+    if unsafe { getrusage(who, &mut usage) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(usage)
+}
+
+/// One window of this worker's CPU time, faults and context switches.
+/// Process-wide peak RSS is deliberately not a worker metric.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WorkerResourceDelta {
+    pub user_cpu: Duration,
+    pub kernel_cpu: Duration,
+    pub minor_faults: u64,
+    pub major_faults: u64,
+    pub voluntary_switches: u64,
+    pub involuntary_switches: u64,
+}
+
+/// Immutable measurement tied to one Rust thread identity. It can be
+/// sent to another thread for analysis, but subtraction never crosses workers.
+#[derive(Clone, Debug)]
+pub struct WorkerResourceUsage {
+    thread: std::thread::ThreadId,
+    values: WorkerResourceDelta,
+}
+
+impl WorkerResourceUsage {
+    /// Observe only the calling worker; no OS thread ID is accepted.
+    pub fn snapshot() -> io::Result<Self> {
+        let usage = read_own_usage(RUSAGE_THREAD)?;
+        Ok(Self {
+            thread: std::thread::current().id(),
+            values: WorkerResourceDelta {
+                user_cpu: time(usage.user)?,
+                kernel_cpu: time(usage.system)?,
+                minor_faults: nonnegative(usage.minor_faults)?,
+                major_faults: nonnegative(usage.major_faults)?,
+                voluntary_switches: nonnegative(usage.voluntary_switches)?,
+                involuntary_switches: nonnegative(usage.involuntary_switches)?,
+            },
+        })
+    }
+
+    pub fn since(&self, earlier: &Self) -> io::Result<WorkerResourceDelta> {
+        if self.thread != earlier.thread {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "resource samples belong to different workers",
+            ));
+        }
+        let (now, before) = (self.values, earlier.values);
+        let count = |current: u64, old| current.checked_sub(old).ok_or_else(malformed);
+        Ok(WorkerResourceDelta {
+            user_cpu: now
+                .user_cpu
+                .checked_sub(before.user_cpu)
+                .ok_or_else(malformed)?,
+            kernel_cpu: now
+                .kernel_cpu
+                .checked_sub(before.kernel_cpu)
+                .ok_or_else(malformed)?,
+            minor_faults: count(now.minor_faults, before.minor_faults)?,
+            major_faults: count(now.major_faults, before.major_faults)?,
+            voluntary_switches: count(now.voluntary_switches, before.voluntary_switches)?,
+            involuntary_switches: count(now.involuntary_switches, before.involuntary_switches)?,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compares_actual_thread_counters_without_mixing_workers() {
+        let (first, last) = std::thread::spawn(|| {
+            let first = WorkerResourceUsage::snapshot().unwrap();
+            std::thread::yield_now();
+            let last = WorkerResourceUsage::snapshot().unwrap();
+            (first, last)
+        })
+        .join()
+        .unwrap();
+        last.since(&first).unwrap();
+        let other = WorkerResourceUsage::snapshot().unwrap();
+        assert_eq!(
+            other.since(&last).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        let mut inconsistent = last.clone();
+        inconsistent.values.voluntary_switches = u64::MAX;
+        assert_eq!(
+            last.since(&inconsistent).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
 
     #[test]
     fn usage_conversion_keeps_peak_separate_and_rejects_invalid_counters() {

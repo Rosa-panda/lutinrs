@@ -5167,20 +5167,25 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
         owner.remove(counter_token).map_err(|e| e.to_string())?;
         log::info!("LutinRS verified native Looper eventfd worker counts");
         use lutin_android_bridge::native::{
-            current_worker_cpu_mask, with_narrowed_worker_affinity, WorkerCpuMask,
+            current_worker_cpu_mask, with_narrowed_worker_affinity, WorkerCpuMask, WorkerResourceUsage,
         };
         let original = current_worker_cpu_mask().map_err(|e| e.to_string())?;
         let first_cpu = original.cpus().next().ok_or("native worker has no allowed CPU")?;
         let target = WorkerCpuMask::from_cpus(&[first_cpu]).map_err(|e| e.to_string())?;
-        let scoped = with_narrowed_worker_affinity(&target, current_worker_cpu_mask)
-            .map_err(|e| format!("{e}; restore after apply: {:?}", e.restoration))?;
+        let before_cpu_scope = WorkerResourceUsage::snapshot().map_err(|e| e.to_string())?;
+        let scoped = with_narrowed_worker_affinity(&target, || {
+            Ok::<_, std::io::Error>((current_worker_cpu_mask()?, WorkerResourceUsage::snapshot()?))
+        }).map_err(|e| format!("{e}; restore after apply: {:?}", e.restoration))?;
         scoped.restoration.map_err(|e| e.to_string())?;
-        if scoped.result.map_err(|e| e.to_string())? != target
+        let (effective, in_cpu_scope) = scoped.result.map_err(|e| e.to_string())?;
+        in_cpu_scope.since(&before_cpu_scope).map_err(|e| e.to_string())?;
+        if effective != target
             || current_worker_cpu_mask().map_err(|e| e.to_string())? != original
         {
             return Err("native worker CPU allowance did not narrow and restore exactly".into());
         }
         log::info!("LutinRS verified scoped native worker CPU allowance readback and restoration");
+        log::info!("LutinRS verified resource delta for the same native worker");
 
         // An app-local one-shot timer must wake the native Looper, and
         // its owner (not a duplicate poll fd) consumes the kernel count.

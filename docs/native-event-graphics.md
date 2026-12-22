@@ -480,3 +480,13 @@ and [Linux v6.12 scheduler implementation](https://github.com/torvalds/linux/blo
 A bounded 1024-bit native-word buffer uses the size-aware API. NDK C
 checks verify the prototypes and word representation separately. Do not
 infer a processor-performance benefit from an affinity test.
+
+`WorkerResourceUsage` samples `getrusage(RUSAGE_THREAD)` on the calling
+worker, distinct from the existing process-wide account. It returns
+CPU-time, fault and switch deltas only for the same Rust thread identity,
+rejecting two unrelated workers or counter underflow. Per-process peak
+RSS is deliberately excluded. The Android fixture takes measurements
+before and inside a scoped affinity operation on that same worker, with
+no inferred speedup. See [getrusage(2) caller selectors](https://man7.org/linux/man-pages/man2/getrusage.2.html),
+[Bionic Android 15 resource ABI](https://github.com/aosp-mirror/platform_bionic/blob/android-15.0.0_r1/libc/include/sys/resource.h)
+and [Linux v6.12 native accounting](https://github.com/torvalds/linux/blob/v6.12/kernel/sys.c).
