@@ -106,8 +106,12 @@ allocation. Register a duplicate for Looper readiness; consume the count
 from the timer owner, not from the duplicate. Disarm clears the old
 schedule, and Drop disarms even when the Looper still holds a duplicate.
 Monotonic excludes suspend, while BootTime counts it; neither clock wakes
-the device. The disposable emulator validates own one-shot wake, drain,
-period interval and disarm without starting a persistent timer.
+the device. `TimerDeadline` tags an absolute elapsed timestamp with its clock
+domain. `arm_at` rejects mismatches and schedules the kernel deadline
+directly, rather than recalculating a delay after app work. This is not a
+realtime alarm or a scheduling-performance claim. The disposable emulator
+validates relative and absolute wake, drain, period interval and disarm
+without starting a persistent timer.
 
 ## App motion-axis projection
 

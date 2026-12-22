@@ -1262,7 +1262,7 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
     // Dedicated Rust native thread: never poll NativeActivity/main Looper.
     let result = std::thread::spawn(|| -> Result<(), String> {
         use lutin_android_bridge::native::{
-            FdInterest, NativeLooper, NativeTimer, PollEvent, TimerClock,
+            FdInterest, NativeLooper, NativeTimer, PollEvent, TimerClock, TimerDeadline,
         };
         use std::{
             io::{Read, Write},
@@ -1355,6 +1355,35 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
         {
             return Err("native timer expiration did not drain exactly once".into());
         }
+        let wrong = TimerDeadline::after(TimerClock::BootTime, Duration::from_secs(1))
+            .map_err(|e| e.to_string())?;
+        if timer.arm_at(wrong, None).is_ok() {
+            return Err("absolute timer accepted a different clock domain".into());
+        }
+        let deadline = TimerDeadline::after(timer.clock(), Duration::from_millis(2))
+            .map_err(|e| e.to_string())?;
+        timer.arm_at(deadline, None).map_err(|e| e.to_string())?;
+        let mut absolute_ready = false;
+        for _ in 0..10 {
+            let event = owner
+                .poll_once(Duration::from_millis(100))
+                .map_err(|e| e.to_string())?;
+            if matches!(event.event, PollEvent::Ready { token, events }
+                if token == timer_token && events.readable() && !events.error())
+            {
+                absolute_ready = true;
+                break;
+            }
+        }
+        if !absolute_ready
+            || timer
+                .read_expirations()
+                .map_err(|e| e.to_string())?
+                .map(|count| count.get())
+                != Some(1)
+        {
+            return Err("absolute native timer expiration missing".into());
+        }
         let mut boot = NativeTimer::new(TimerClock::BootTime).map_err(|e| e.to_string())?;
         boot.arm_after(Duration::from_secs(30), Some(Duration::from_secs(5)))
             .map_err(|e| e.to_string())?;
@@ -1392,7 +1421,7 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
     .join()
     .map_err(|_| "native looper test thread panicked")?;
     result?;
-    log::info!("LutinRS verified direct NDK Looper fd, timer and wake");
+    log::info!("LutinRS verified direct NDK Looper fd, relative/absolute timer and wake");
     Ok(())
 }
 

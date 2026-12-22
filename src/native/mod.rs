@@ -118,4 +118,4 @@ pub use sync_fence::NativeSyncFence;
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_pointer_width = "64")))]
 mod timer;
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_pointer_width = "64")))]
-pub use timer::{NativeTimer, TimerClock, TimerSchedule};
+pub use timer::{NativeTimer, TimerClock, TimerDeadline, TimerSchedule};

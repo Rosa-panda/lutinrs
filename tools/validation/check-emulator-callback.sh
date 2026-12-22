@@ -130,7 +130,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified local app VoIP attributes") { voip_attr++ }
             $3 == pid && index($0, "LutinRS verified synthetic VoIP Boolean handshake") { voip_ack++ }
             $3 == pid && index($0, "LutinRS verified direct NDK hardware buffer") { hardware_buffer++ }
-            $3 == pid && index($0, "LutinRS verified direct NDK Looper fd, timer and wake") { native_loop++ }
+            $3 == pid && index($0, "LutinRS verified direct NDK Looper fd, relative/absolute timer and wake") { native_loop++ }
             $3 == pid && index($0, "LutinRS verified native AAudio silence output") { audio++ }
             $3 == pid && index($0, "LutinRS verified app storage capacity") { capacity++ }
             $3 == pid && index($0, "LutinRS verified own display mode") { display++ }
@@ -197,7 +197,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified local app VoIP attributes") { voip_attr++ }
             $3 == pid && index($0, "LutinRS verified synthetic VoIP Boolean handshake") { voip_ack++ }
             $3 == pid && index($0, "LutinRS verified direct NDK hardware buffer") { hardware_buffer++ }
-            $3 == pid && index($0, "LutinRS verified direct NDK Looper fd, timer and wake") { native_loop++ }
+            $3 == pid && index($0, "LutinRS verified direct NDK Looper fd, relative/absolute timer and wake") { native_loop++ }
             $3 == pid && index($0, "LutinRS verified native AAudio silence output") { audio++ }
             $3 == pid && index($0, "LutinRS verified app storage capacity") { capacity++ }
             $3 == pid && index($0, "LutinRS verified own display mode") { display++ }
@@ -330,7 +330,7 @@ check_activity_replacement() {
             $3 == pid && index($0, "LutinRS verified local app VoIP attributes") { voip_attr++ }
             $3 == pid && index($0, "LutinRS verified synthetic VoIP Boolean handshake") { voip_ack++ }
             $3 == pid && index($0, "LutinRS verified direct NDK hardware buffer") { hardware_buffer++ }
-            $3 == pid && index($0, "LutinRS verified direct NDK Looper fd, timer and wake") { native_loop++ }
+            $3 == pid && index($0, "LutinRS verified direct NDK Looper fd, relative/absolute timer and wake") { native_loop++ }
             $3 == pid && index($0, "LutinRS verified native AAudio silence output") { audio++ }
             $3 == pid && index($0, "LutinRS verified app storage capacity") { capacity++ }
             $3 == pid && index($0, "LutinRS verified own display mode") { display++ }
@@ -424,7 +424,7 @@ check_plain_cloud_launch() {
             $3 == pid && index($0, "LutinRS verified local app VoIP attributes") { voip_attr++ }
             $3 == pid && index($0, "LutinRS verified synthetic VoIP Boolean handshake") { voip_ack++ }
             $3 == pid && index($0, "LutinRS verified direct NDK hardware buffer") { hardware_buffer++ }
-            $3 == pid && index($0, "LutinRS verified direct NDK Looper fd, timer and wake") { native_loop++ }
+            $3 == pid && index($0, "LutinRS verified direct NDK Looper fd, relative/absolute timer and wake") { native_loop++ }
             $3 == pid && index($0, "LutinRS verified native AAudio silence output") { audio++ }
             $3 == pid && index($0, "LutinRS verified app storage capacity") { capacity++ }
             $3 == pid && index($0, "LutinRS verified own display mode") { display++ }
