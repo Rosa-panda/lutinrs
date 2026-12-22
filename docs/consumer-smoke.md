@@ -150,3 +150,16 @@ normal MAIN/LAUNCHER Intent. It requires preference/resource/retention/storage
 and both callback markers, with no explicit-Intent-extras success marker.
 Thus the plain Robo test shape can be checked for free before using
 physical-device quota, although it is still not a physical test.
+
+### 16 KiB alignment of 64-bit APKs
+
+For the pinned Android NDK r27c, app build scripts apply both
+[Android's recommended 16 KiB link arguments](https://developer.android.com/guide/practices/page-sizes#compile-r27)
+to the final 64-bit Android shared library, not to host builds or consumers'
+dependencies. A stock ARM64 build of the generated consumer, Runnable and
+standalone NativeActivity used 4 KiB ELF LOAD alignment before this change,
+even though their signed archives already passed 16 KiB ZIP alignment. Both
+conditions now have an independent acceptance check using NDK readelf and
+SDK zipalign. Binary alignment is not runtime testing on a 16 KiB device.
+Existing applications linking the library should set their own final native
+linker flags if their build system does not already handle this.

@@ -31,6 +31,7 @@ on:
       - 'tools/validation/build_cloud_smoke_apk.py'
       - 'tools/validation/test_build_cloud_smoke_apk.py'
       - 'tools/validation/art/**'
+      - 'tools/validation/check-android-page-size.py'
       - 'tools/lutinrs/specs/cloud-*.toml'
       - 'tools/lutinrs/src/**'
       - 'tools/lutinrs/templates/**'
@@ -163,6 +164,14 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
           cargo fetch --locked --target x86_64-linux-android
           CARGO_NET_OFFLINE=true cargo apk build --target x86_64-linux-android
+      - name: Check 64-bit APK load and ZIP alignment
+        run: |
+          readelf="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          zipalign="$ANDROID_HOME/build-tools/35.0.0/zipalign"
+          python3 tools/validation/check-android-page-size.py "$readelf" "$zipalign" x86_64 \
+            examples/runnable/target/debug/apk/lutinrs-runnable-demo.apk \
+            "$RUNNER_TEMP/consumer-smoke/target/debug/apk/consumer-smoke.apk" \
+            examples/native-activity/target/debug/apk/lutinrs-native-core.apk
       - name: Verify Activity and app-local receiver callbacks
         run: |
           # Make avdmanager and the emulator resolve the same SDK user and
