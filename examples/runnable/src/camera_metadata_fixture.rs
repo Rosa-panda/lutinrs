@@ -48,6 +48,12 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
             return Ok(27);
         };
         let expected_ae_rates: Vec<_> = ae_rates.collect();
+        let Some(capacity) = view.output_capacity()? else {
+            return Ok(30);
+        };
+        if !capacity.check_output_counts(capacity).within_counts() {
+            return Ok(31);
+        }
         let mut known_timing = None;
         for mode in expected
             .iter()
@@ -82,6 +88,9 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         if !second.ae_rate_ranges()?.is_some_and(|rates| rates.eq(expected_ae_rates)) {
             return Ok(28);
         }
+        if second.output_capacity()? != Some(capacity) {
+            return Ok(32);
+        }
         if second.output_timing(mode)? != Some(timing) {
             return Ok(8);
         }
@@ -110,5 +119,6 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         Err(CameraMetadataError::MalformedOrientationMap) => 23,
         Err(CameraMetadataError::MalformedTimestampSource) => 26,
         Err(CameraMetadataError::MalformedAeRates) => 29,
+        Err(CameraMetadataError::MalformedOutputCapacity) => 33,
     }
 }

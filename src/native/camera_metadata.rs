@@ -52,6 +52,7 @@ pub enum CameraMetadataError {
     MalformedStreamCatalog,
     MalformedOutputTiming,
     MalformedAeRates,
+    MalformedOutputCapacity,
     MalformedPlacement,
     MalformedOrientationMap,
     MalformedTimestampSource,
@@ -234,6 +235,82 @@ impl Iterator for CameraStreamCatalog<'_> {
 }
 impl ExactSizeIterator for CameraStreamCatalog<'_> {}
 
+/// Counts of camera outputs in the three categories defined by the NDK.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CameraOutputCounts {
+    pub raw: u32,
+    pub processed_nonstalling: u32,
+    pub processed_stalling: u32,
+}
+
+#[cfg(any(target_os = "android", test))]
+fn output_capacity(raw: &[i32]) -> Result<CameraOutputCounts, CameraMetadataError> {
+    let &[raw, nonstalling, stalling] = raw else {
+        return Err(CameraMetadataError::MalformedOutputCapacity);
+    };
+    let checked =
+        |count| u32::try_from(count).map_err(|_| CameraMetadataError::MalformedOutputCapacity);
+    Ok(CameraOutputCounts {
+        raw: checked(raw)?,
+        processed_nonstalling: checked(nonstalling)?,
+        processed_stalling: checked(stalling)?,
+    })
+}
+
+/// Necessary per-category capacity check. No session is configured and a
+/// count fit does not guarantee that a concrete format/size combination works.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CameraOutputCapacityCheck {
+    pub available_after_request: CameraOutputCounts,
+    pub over_capacity: CameraOutputCounts,
+}
+
+impl CameraOutputCounts {
+    /// When `self` is the advertised capacity, compare a caller-classified
+    /// set of outputs. Slack in one category cannot pay for another.
+    pub fn check_output_counts(self, requested: Self) -> CameraOutputCapacityCheck {
+        fn positive_difference(a: CameraOutputCounts, b: CameraOutputCounts) -> CameraOutputCounts {
+            CameraOutputCounts {
+                raw: a.raw.saturating_sub(b.raw),
+                processed_nonstalling: a
+                    .processed_nonstalling
+                    .saturating_sub(b.processed_nonstalling),
+                processed_stalling: a.processed_stalling.saturating_sub(b.processed_stalling),
+            }
+        }
+        CameraOutputCapacityCheck {
+            available_after_request: positive_difference(self, requested),
+            over_capacity: positive_difference(requested, self),
+        }
+    }
+}
+impl CameraOutputCapacityCheck {
+    pub fn within_counts(self) -> bool {
+        self.over_capacity == CameraOutputCounts::default()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn native_output_caps_preserve_zero_and_never_share_category_slack() {
+    let cap = output_capacity(&[0, 3, 2]).unwrap();
+    let check = cap.check_output_counts(output_capacity(&[1, 2, 4]).unwrap());
+    assert!(!check.within_counts());
+    assert_eq!(check.over_capacity, output_capacity(&[1, 0, 2]).unwrap());
+    assert_eq!(
+        check.available_after_request,
+        output_capacity(&[0, 1, 0]).unwrap()
+    );
+    assert!(cap.check_output_counts(cap).within_counts());
+    assert!(output_capacity(&[0, 0, 0]).is_ok());
+    for invalid in [&[][..], &[1, 2], &[1, 2, 3, 4], &[0, -1, 1]] {
+        assert_eq!(
+            output_capacity(invalid),
+            Err(CameraMetadataError::MalformedOutputCapacity)
+        );
+    }
+}
+
 /// A target capture-FPS range advertised for auto-exposure (AE).
 /// Not an observed rate or a guarantee for any combination of streams.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -311,6 +388,104 @@ pub struct CameraOutputTiming {
     pub minimum_frame: Option<core::time::Duration>,
     /// Some(Duration::ZERO) means an explicit zero-stall entry.
     pub maximum_stall: Option<core::time::Duration>,
+}
+
+/// Static preflight for one desired integer FPS. None of these outcomes
+/// reports a hardware measurement or certifies a stream combination.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CameraAeTargetAssessment {
+    OutsideAdvertisedRange,
+    NoOutputs,
+    ExceedsKnownOutputLimit {
+        slowest_minimum: core::time::Duration,
+    },
+    MissingOutputTiming,
+    WithinStaticBounds {
+        slowest_minimum: core::time::Duration,
+    },
+}
+
+impl CameraAeRateRange {
+    /// Compare an integer rate against this advertised range and the longest
+    /// documented output minimum-frame duration. A zero or missing native
+    /// timing is unknown; a known violated bound is still conclusive.
+    /// Uses a ceiling-rounded request period to tolerate one nanosecond of
+    /// nominal frame-period quantization. Stall durations are intentionally
+    /// not folded into this continuous-frame estimate.
+    pub fn assess_target(
+        self,
+        fps: u32,
+        outputs: &[CameraOutputTiming],
+    ) -> CameraAeTargetAssessment {
+        use CameraAeTargetAssessment::*;
+        if fps == 0
+            || self.minimum_fps == 0
+            || !(self.minimum_fps..=self.maximum_fps).contains(&fps)
+        {
+            return OutsideAdvertisedRange;
+        }
+        if outputs.is_empty() {
+            return NoOutputs;
+        }
+        let mut slowest_minimum = core::time::Duration::ZERO;
+        let mut unknown = false;
+        for output in outputs {
+            match output.minimum_frame {
+                Some(duration) if !duration.is_zero() => {
+                    slowest_minimum = slowest_minimum.max(duration)
+                }
+                _ => unknown = true,
+            }
+        }
+        let target_period =
+            core::time::Duration::from_nanos(1_000_000_000_u64.div_ceil(u64::from(fps)));
+        if slowest_minimum > target_period {
+            ExceedsKnownOutputLimit { slowest_minimum }
+        } else if unknown {
+            MissingOutputTiming
+        } else {
+            WithinStaticBounds { slowest_minimum }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn metadata_rate_preflight_uses_slowest_output_and_never_assumes_missing_timing() {
+    use CameraAeTargetAssessment::*;
+    use core::time::Duration;
+    let range = CameraAeRateRange {
+        minimum_fps: 15,
+        maximum_fps: 60,
+    };
+    let timing = |ns: Option<u64>| CameraOutputTiming {
+        minimum_frame: ns.map(Duration::from_nanos),
+        maximum_stall: Some(Duration::from_secs(1)),
+    };
+    let quantized = 33_333_334;
+    let slowest = Duration::from_nanos(quantized);
+    assert_eq!(
+        range.assess_target(30, &[timing(Some(10_000_000)), timing(Some(quantized))]),
+        WithinStaticBounds {
+            slowest_minimum: slowest
+        }
+    );
+    assert_eq!(
+        range.assess_target(60, &[timing(None), timing(Some(quantized))]),
+        ExceedsKnownOutputLimit {
+            slowest_minimum: slowest
+        }
+    );
+    assert_eq!(
+        range.assess_target(30, &[timing(Some(0))]),
+        MissingOutputTiming
+    );
+    assert_eq!(range.assess_target(30, &[]), NoOutputs);
+    assert_eq!(range.assess_target(0, &[]), OutsideAdvertisedRange);
+    assert_eq!(
+        range.assess_target(120, &[timing(Some(1))]),
+        OutsideAdvertisedRange
+    );
 }
 
 fn duration_for(
@@ -606,6 +781,20 @@ mod android {
         }
 
         /// Validate and iterate the camera's standard stream tuple list.
+        /// Read native counts of simultaneous raw, processed non-stalling,
+        /// and processed stalling outputs, in that order. No permission
+        /// request or session operation is performed by this lookup.
+        pub fn output_capacity(
+            &mut self,
+        ) -> Result<Option<CameraOutputCounts>, CameraMetadataError> {
+            const REQUEST_MAX_NUM_OUTPUT_STREAMS: u32 = 0x000c_0006;
+            match self.entry(REQUEST_MAX_NUM_OUTPUT_STREAMS)? {
+                Some(CameraMetadataValues::Int32(raw)) => output_capacity(raw).map(Some),
+                Some(_) => Err(CameraMetadataError::MalformedOutputCapacity),
+                None => Ok(None),
+            }
+        }
+
         /// Static AE ranges; absence differs from malformed metadata.
         /// Available output streams can impose a stricter frame-duration cap.
         pub fn ae_rate_ranges(

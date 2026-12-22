@@ -125,3 +125,26 @@ even that calculation is not a physical frame-rate measurement.
 
 Sources: [AOSP NDK tag declaration](https://android.googlesource.com/platform/frameworks/av/+/397435cb3e8fb9955a7691530aacb39187f09604/camera/ndk/include/camera/NdkCameraMetadataTags.h),
 [Android AE target and stream duration constraints](https://developer.android.com/reference/android/hardware/camera2/CaptureRequest#CONTROL_AE_TARGET_FPS_RANGE).
+
+
+### Output stream count preflight
+
+`CameraMetadataRef::output_capacity` reads the native maximum count tuple
+for RAW, non-stalling processed, and stalling processed output streams.
+Zero counts are meaningful; missing, negative, short, and oversized tuples
+are distinguished. `CameraOutputCounts::check_output_counts` compares a
+caller-classified request and returns per-category slack and excess without
+allocating. It does not decide whether a stream actually stalls, open a camera,
+or certify a combination of formats, resolutions, and physical cameras.
+
+Sources: [NDK tuple order and categories](https://android.googlesource.com/platform/frameworks/av/+/ae5a5f9/include/camera/ndk/NdkCameraMetadataTags.h),
+[Android stream output limits](https://developer.android.com/reference/android/hardware/camera2/CameraCharacteristics#REQUEST_MAX_NUM_OUTPUT_PROC_STALLING).
+
+
+For an advertised AE interval, `assess_target` checks an integer rate
+against the slowest known output minimum. If a known timing rules the rate
+out, missing timings do not hide it. Otherwise a missing or zero timing
+still yields unknown. For integer nominal rates it rounds the period up to
+the nearest nanosecond (e.g. 30 FPS may be stored as 33,333,334 ns).
+This is an early static check, not evidence that a session can be created
+or that stalling outputs can sustain the requested rate.
