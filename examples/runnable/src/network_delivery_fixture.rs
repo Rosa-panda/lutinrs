@@ -284,7 +284,7 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateD
     _: *mut core::ffi::c_void,
     _: *mut core::ffi::c_void,
 ) -> i32 {
-    use lutin_android_bridge::native::{DatagramQueueDrops, DatagramStamp, TimestampedUdp};
+    use lutin_android_bridge::native::{ConnectedUdpBatchSender, DatagramParts, DatagramQueueDrops, DatagramStamp, TimestampedUdp};
     use std::os::fd::AsRawFd;
     #[link(name = "c")]
     unsafe extern "C" {
@@ -337,9 +337,13 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateD
         {
             return Err(24);
         }
-        for sample in [b"wide".as_slice(), b"".as_slice(), b"ok".as_slice()] {
-            sender.send(sample).map_err(|_| 25)?;
-        }
+        let mut sender = ConnectedUdpBatchSender::new(sender).map_err(|_| 25)?;
+        let parts = [
+            DatagramParts { header: b"w", payload: b"ide" },
+            DatagramParts { header: b"", payload: b"" },
+            DatagramParts { header: b"o", payload: b"k" },
+        ];
+        if sender.try_send_batch(&parts).map_err(|_| 28)? != 3 { return Err(29); }
         let (mut a, mut b, mut c, mut d) = ([0_u8; 2], [0_u8; 2], [0_u8; 2], [0x77_u8; 2]);
         let mut reports = [None; 4];
         let batch = receiver.try_receive_batch(&mut [&mut a, &mut b, &mut c, &mut d], &mut reports).map_err(|_| 26)?;
@@ -350,6 +354,22 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateD
             || reports[3].is_some()
         {
             return Err(27);
+        }
+
+        // The oversized middle datagram never enters the loopback queue.
+        // Only the prefix is accepted, and the later datagram stays unsent.
+        let oversized = vec![0_u8; 65_536];
+        let invalid = DatagramParts { header: b"", payload: &oversized };
+        if sender.try_send_batch(&[parts[2], invalid, parts[0]]).map_err(|_| 30)? != 1
+            || sender.try_send_batch(&[invalid]).is_ok()
+        {
+            return Err(31);
+        }
+        if receiver.try_receive_batch(&mut [&mut a, &mut b, &mut c, &mut d], &mut reports).map_err(|_| 32)? != 1
+            || a != *b"ok" || !matches!(reports[0], Some(p) if p.copied == 2 && !p.payload_truncated)
+            || reports[1..].iter().any(Option::is_some)
+        {
+            return Err(33);
         }
 
         Ok(())

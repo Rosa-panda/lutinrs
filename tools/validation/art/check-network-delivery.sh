@@ -21,14 +21,17 @@ binding='INSTRUMENTATION_RESULT: lutinrs_network_socket=bound and cleared one id
 timestamp='INSTRUMENTATION_RESULT: lutinrs_udp_ingress_clock=verified time64 ingress on private loopback only'
 overflow='INSTRUMENTATION_RESULT: lutinrs_udp_queue_overflow=verified cumulative overflow on private loopback only'
 batch='INSTRUMENTATION_RESULT: lutinrs_udp_receive_batch=verified bounded recvmmsg on private loopback only'
+send_batch='INSTRUMENTATION_RESULT: lutinrs_udp_send_batch=verified scatter-gather datagrams and accepted prefix on private loopback only'
 if [[ "$mode" == socket ]]; then
     test "$(grep -Fxc "$binding" <<< "$result")" = 1
     test "$(grep -Fxc "$timestamp" <<< "$result")" = 1
     test "$(grep -Fxc "$overflow" <<< "$result")" = 1
     test "$(grep -Fxc "$batch" <<< "$result")" = 1
+    test "$(grep -Fxc "$send_batch" <<< "$result")" = 1
 else
     ! grep -Fxq "$binding" <<< "$result"
     ! grep -Fxq "$timestamp" <<< "$result"
     ! grep -Fxq "$overflow" <<< "$result"
     ! grep -Fxq "$batch" <<< "$result"
+    ! grep -Fxq "$send_batch" <<< "$result"
 fi

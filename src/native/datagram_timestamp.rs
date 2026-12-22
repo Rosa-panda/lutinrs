@@ -38,7 +38,7 @@ struct Message {
 #[repr(C)]
 struct MultiMessage {
     message: Message,
-    received: u32,
+    transferred: u32,
 }
 impl Message {
     const EMPTY: Self = Self {
@@ -56,7 +56,7 @@ const _: () = {
     assert!(size_of::<Iovec>() == 2 * word);
     assert!(size_of::<Message>() == 7 * word);
     assert!(size_of::<MultiMessage>() == 8 * word);
-    assert!(core::mem::offset_of!(MultiMessage, received) == 7 * word);
+    assert!(core::mem::offset_of!(MultiMessage, transferred) == 7 * word);
     assert!(core::mem::offset_of!(Message, iov) == 2 * word);
     assert!(core::mem::offset_of!(Message, ancillary) == 4 * word);
     assert!(core::mem::offset_of!(Message, flags) == 6 * word);
@@ -65,6 +65,7 @@ const _: () = {
 #[link(name = "c")]
 unsafe extern "C" {
     fn setsockopt(fd: i32, level: i32, option: i32, value: *const c_void, length: u32) -> i32;
+    fn sendmmsg(fd: i32, messages: *const MultiMessage, count: u32, flags: i32) -> i32;
     fn recvmsg(fd: i32, message: *mut Message, flags: i32) -> isize;
     // Only a null timeout is used: no platform time_t layout is assumed.
     fn recvmmsg(
@@ -192,7 +193,7 @@ impl TimestampedUdp {
         let mut controls = [[0_usize; CONTROL_WORDS]; MAX_TIMESTAMPED_DATAGRAM_BATCH];
         let mut batch = [MultiMessage {
             message: Message::EMPTY,
-            received: 0,
+            transferred: 0,
         }; MAX_TIMESTAMPED_DATAGRAM_BATCH];
         for (i, buffer) in buffers.iter_mut().enumerate() {
             vectors[i] = Iovec {
@@ -237,7 +238,7 @@ impl TimestampedUdp {
         let mut decoded = [None; MAX_TIMESTAMPED_DATAGRAM_BATCH];
         for i in 0..received {
             decoded[i] = Some(decode_datagram(
-                batch[i].received as usize,
+                batch[i].transferred as usize,
                 buffers[i].len(),
                 &batch[i].message,
                 &controls[i],
@@ -248,6 +249,100 @@ impl TimestampedUdp {
     }
 }
 impl AsFd for TimestampedUdp {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+/// Maximum number of messages per native send, independent of socket buffer size.
+pub const MAX_CONNECTED_DATAGRAM_SEND_BATCH: usize = 8;
+
+/// A single UDP datagram assembled by the OS from two borrowed slices.
+/// Two empty slices request a valid zero-length datagram.
+#[derive(Debug, Clone, Copy)]
+pub struct DatagramParts<'a> {
+    pub header: &'a [u8],
+    pub payload: &'a [u8],
+}
+
+/// Send only to the peer of an application-owned, already-connected socket.
+pub struct ConnectedUdpBatchSender(UdpSocket);
+
+impl ConnectedUdpBatchSender {
+    /// On failure returns the original socket. The wrapper does not connect,
+    /// change the socket's flags, capture traffic, or choose destinations.
+    pub fn new(socket: UdpSocket) -> Result<Self, (UdpSocket, io::Error)> {
+        if let Err(error) = socket.peer_addr() {
+            return Err((socket, error));
+        }
+        Ok(Self(socket))
+    }
+
+    /// Offer one to eight datagrams to the kernel with one nonblocking call.
+    ///
+    /// A success value is the accepted prefix (not remote delivery); offer
+    /// only the remaining suffix after partial progress. Zero means the
+    /// socket would block. A later error may be masked by a nonempty prefix.
+    /// Do not configure duplicated aliases (e.g. UDP cork/GSO) concurrently
+    /// or otherwise use settings that change datagram boundaries.
+    pub fn try_send_batch(&mut self, datagrams: &[DatagramParts<'_>]) -> io::Result<usize> {
+        let count = datagrams.len();
+        if count == 0 || count > MAX_CONNECTED_DATAGRAM_SEND_BATCH {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected one to eight datagrams",
+            ));
+        }
+        let empty = Iovec {
+            base: ptr::null_mut(),
+            len: 0,
+        };
+        let mut vectors = [[empty; 2]; MAX_CONNECTED_DATAGRAM_SEND_BATCH];
+        let mut batch = [MultiMessage {
+            message: Message::EMPTY,
+            transferred: 0,
+        }; MAX_CONNECTED_DATAGRAM_SEND_BATCH];
+        for (i, packet) in datagrams.iter().enumerate() {
+            for (vector, bytes) in vectors[i].iter_mut().zip([packet.header, packet.payload]) {
+                *vector = Iovec {
+                    base: bytes.as_ptr().cast_mut().cast(),
+                    len: bytes.len(),
+                };
+            }
+            batch[i].message.iov = vectors[i].as_mut_ptr();
+            batch[i].message.iov_len = 2;
+        }
+        // SAFETY: exact C layouts; the OS reads live iovecs and the immutable
+        // byte slices, and writes message counts into our writable stack batch.
+        // Bionic declares a const mmsghdr pointer despite this output.
+        let messages = batch.as_mut_ptr();
+        let accepted = unsafe {
+            sendmmsg(
+                self.0.as_raw_fd(),
+                messages.cast_const(),
+                count as u32,
+                MSG_DONTWAIT,
+            )
+        };
+        if accepted < 0 {
+            let error = io::Error::last_os_error();
+            return if error.kind() == io::ErrorKind::WouldBlock {
+                Ok(0)
+            } else {
+                Err(error)
+            };
+        }
+        if accepted as usize > count {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "native datagram send exceeded request",
+            ));
+        }
+        Ok(accepted as usize)
+    }
+}
+
+impl AsFd for ConnectedUdpBatchSender {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.0.as_fd()
     }
@@ -360,6 +455,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn batch_send_keeps_scatter_gather_boundaries_and_exact_partial_prefix() {
+        use std::{net::Ipv4Addr, time::Duration};
+        let receiver = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        receiver
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let sender = match ConnectedUdpBatchSender::new(sender) {
+            Err((socket, _)) => socket,
+            Ok(_) => panic!("accepted unconnected UDP"),
+        };
+        let address = receiver.local_addr().unwrap();
+        sender.connect(address).unwrap();
+        let mut sender = ConnectedUdpBatchSender::new(sender).ok().unwrap();
+        let first = DatagramParts {
+            header: b"ab",
+            payload: b"c",
+        };
+        let empty = DatagramParts {
+            header: b"",
+            payload: b"",
+        };
+        let tail = DatagramParts {
+            header: b"d",
+            payload: b"ef",
+        };
+        assert!(sender.try_send_batch(&[]).is_err());
+        assert!(sender.try_send_batch(&[first; 9]).is_err());
+        assert_eq!(sender.try_send_batch(&[first, empty]).unwrap(), 2);
+        let oversized = vec![0; 65_536];
+        let invalid = DatagramParts {
+            header: b"",
+            payload: &oversized,
+        };
+        assert_eq!(sender.try_send_batch(&[tail, invalid, first]).unwrap(), 1);
+        assert!(sender.try_send_batch(&[invalid]).is_err());
+        let mut data = [0_u8; 4];
+        for expected in [b"abc".as_slice(), b"", b"def"] {
+            let len = receiver.recv(&mut data).unwrap();
+            assert_eq!(&data[..len], expected);
+        }
+        receiver.set_nonblocking(true).unwrap();
+        assert_eq!(
+            receiver.recv(&mut data).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
     fn checks_ancillary_length_duplicates_and_timestamp_domain() {
         let mut record = Vec::new();
         record.extend((CMSG_HEADER + 16).to_ne_bytes());
@@ -439,9 +583,11 @@ mod tests {
         assert!(reports[0].unwrap().payload_truncated);
         assert_eq!(reports[1].unwrap().copied, 0);
         assert_eq!(reports[2].unwrap().copied, 4);
-        assert!(reports[..3]
-            .iter()
-            .all(|r| matches!(r.unwrap().stamp, DatagramStamp::Realtime(_))));
+        assert!(
+            reports[..3]
+                .iter()
+                .all(|r| matches!(r.unwrap().stamp, DatagramStamp::Realtime(_)))
+        );
         assert_eq!(reports[3], None);
         assert_eq!(
             receive
@@ -450,9 +596,11 @@ mod tests {
             0
         );
         assert_eq!(reports, [None; 4]);
-        assert!(receive
-            .try_receive_batch(&mut [&mut a], &mut reports)
-            .is_err());
+        assert!(
+            receive
+                .try_receive_batch(&mut [&mut a], &mut reports)
+                .is_err()
+        );
     }
 
     #[test]

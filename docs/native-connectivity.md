@@ -127,3 +127,26 @@ packet. See [Bionic's recvmmsg ABI](https://android.googlesource.com/platform/bi
 and [the kernel nonblocking receive loop](https://android.googlesource.com/kernel/common/+/refs/heads/android12-5.10/net/socket.c).
 This reduces native calls for queued bursts; no latency or throughput
 benchmark is claimed.
+
+### Connected, bounded scatter/gather send
+
+`ConnectedUdpBatchSender` accepts an already-connected, application-owned
+UDP socket. It offers at most eight datagrams in one `sendmmsg` call.
+Each datagram can carry a fixed header and a borrowed payload without first
+joining them in a Rust buffer. This does not eliminate the kernel's copy.
+A zero-length message is valid. No endpoint is selected by the bridge.
+The wrapper does not change the descriptor's nonblocking mode.
+
+Only the accepted prefix may have entered the local stack. Callers should
+reoffer only the suffix; a nonempty prefix can mask a later error. Nothing
+here confirms delivery. Use it with ordinary UDP datagram settings, not
+UDP corking or segmentation that intentionally changes message boundaries.
+The host and socket-enabled Android fixtures are private loopback only.
+They check exact message boundaries and the accepted prefix by following a
+valid datagram with one that is larger than UDP permits. The observer APK
+still does not need socket permission.
+
+ABI: [Bionic Android 15 socket header](https://github.com/aosp-mirror/platform_bionic/blob/android-15.0.0_r1/libc/include/sys/socket.h)
+and NDK r27c checks for all four Android targets. Partial progress follows
+[Linux sendmmsg(2)](https://man7.org/linux/man-pages/man2/sendmmsg.2.html)
+and the [Linux v6.12 native send loop](https://github.com/torvalds/linux/blob/v6.12/net/socket.c).
