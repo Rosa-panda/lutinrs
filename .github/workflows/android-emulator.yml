@@ -208,7 +208,8 @@ jobs:
           emulator="$ANDROID_HOME/emulator/emulator"
           test -s "$ANDROID_AVD_HOME/lutinrs-smoke.ini"
           "$emulator" -list-avds | grep -Fxq lutinrs-smoke
-          "$emulator" -avd lutinrs-smoke -port 5554 \
+          # One software camera supplies static NDK metadata; no webcam or capture.
+          "$emulator" -avd lutinrs-smoke -port 5554 -camera-back emulated -camera-front none \
             -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on > emulator.log 2>&1 &
           emulator_pid=$!
           trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT

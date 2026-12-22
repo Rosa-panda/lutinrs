@@ -34,3 +34,12 @@ exposing an exact-size allocation-free iterator. Individual supported
 modes are not proof that a combination is accepted by the capture stack.
 The NDK prototypes and tag/direction constants are checked on all four
 ABIs; tuple parsing is covered by host tests.
+
+
+The API 35 disposable emulator starts with one software-emulated back
+camera and no front camera. Its instrumentation reads static configuration,
+drops the camera manager, copies the metadata, drops the original metadata
+and compares the validated stream tuples. It does not grant `CAMERA`, open
+a device, connect a webcam or retrieve individual frames. This checks actual
+NDK metadata behavior, not physical sensor behavior or session support.
+See [emulator camera options](https://developer.android.com/studio/run/emulator-commandline).
