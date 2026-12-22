@@ -137,7 +137,7 @@ pub use yuv_reader::{
 };
 #[cfg(any(target_os = "android", test))]
 mod acquire_fence_status;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", all(target_os = "linux", test)))]
 mod positive_fd;
 
 pub use yuv_planes::{Yuv420View, YuvCrop, YuvPlane, YuvPlaneBytes, YuvPlaneError};

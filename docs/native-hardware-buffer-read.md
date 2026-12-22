@@ -143,3 +143,9 @@ hidden Java sync-fence FD constructor or accessor is used.
 
 References: [SDK EGL fence duplication](https://developer.android.com/reference/android/opengl/EGLExt)
 and [SDK Image.setFence](https://developer.android.com/reference/android/media/Image#setFence(android.hardware.SyncFence)).
+
+A separate Linux child-process regression forces a private local socket to
+occupy descriptor 0, then checks that the reserved positive descriptor
+still carries the same data and is close-on-exec. It never alters the
+test runner's standard input, and it tests descriptor ownership rather
+than claiming a device-generated graphics fence on descriptor 0.
