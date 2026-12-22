@@ -268,8 +268,8 @@ pub enum CodecOutput<'a> {
     Packet(CodecPacket<'a>),
 }
 
-/// Synchronous audio codec on one application worker thread. One copy from
-/// app input into the NDK buffer; output borrowed directly until release.
+/// Synchronous audio codec on one application worker thread. Input can be
+/// copied or generated into the NDK buffer; output is borrowed until release.
 /// All timeouts are bounded by the caller, never an implicit infinite wait.
 pub struct NativeAudioCodec {
     raw: NonNull<Codec>,
@@ -339,6 +339,47 @@ impl NativeAudioCodec {
         end_of_stream: bool,
         wait: std::time::Duration,
     ) -> Result<InputResult, MediaCodecError> {
+        let Some((index, dest)) = self.input_slot(bytes.len(), presentation_time_us, wait)? else {
+            return Ok(InputResult::WouldBlock);
+        };
+        if !bytes.is_empty() {
+            // SAFETY: this app exclusively owns the dequeued input slot; the
+            // length fits and the app's source cannot alias codec storage.
+            unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), dest, bytes.len()) };
+        }
+        self.submit_input(index, bytes.len(), presentation_time_us, end_of_stream)
+    }
+
+    /// Produce exactly `length` initialized bytes directly in a dequeued
+    /// native codec slot. The producer runs once for each byte in ascending
+    /// order, only after capacity and timestamp checks succeed. The producer
+    /// is never called on WouldBlock or invalid input. A panic before submit
+    /// keeps the slot pending for retry; no partial bytes are sent.
+    pub fn queue_generated(
+        &mut self,
+        length: usize,
+        presentation_time_us: u64,
+        end_of_stream: bool,
+        wait: std::time::Duration,
+        mut byte_at: impl FnMut(usize) -> u8,
+    ) -> Result<InputResult, MediaCodecError> {
+        let Some((index, dest)) = self.input_slot(length, presentation_time_us, wait)? else {
+            return Ok(InputResult::WouldBlock);
+        };
+        for offset in 0..length {
+            // SAFETY: the app owns this slot until submit; capacity was
+            // checked, offset is in bounds, and a byte is always initialized.
+            unsafe { dest.add(offset).write(byte_at(offset)) };
+        }
+        self.submit_input(index, length, presentation_time_us, end_of_stream)
+    }
+
+    fn input_slot(
+        &mut self,
+        length: usize,
+        presentation_time_us: u64,
+        wait: std::time::Duration,
+    ) -> Result<Option<(usize, *mut u8)>, MediaCodecError> {
         self.ready()?;
         if self.input_eos {
             return Err(MediaCodecError::InputEnded);
@@ -346,13 +387,16 @@ impl NativeAudioCodec {
         if presentation_time_us > i64::MAX as u64 {
             return Err(MediaCodecError::InvalidTimestamp);
         }
+        if length > isize::MAX as usize {
+            return Err(MediaCodecError::InvalidBuffer);
+        }
         let timeout = timeout(wait)?;
         let index = match self.pending_input {
             Some(index) => index,
             None => {
                 let result = unsafe { AMediaCodec_dequeueInputBuffer(self.raw.as_ptr(), timeout) };
                 if result == AGAIN {
-                    return Ok(InputResult::WouldBlock);
+                    return Ok(None);
                 }
                 if result < 0 {
                     self.poisoned = true;
@@ -368,26 +412,28 @@ impl NativeAudioCodec {
         };
         let mut capacity = 0;
         let dest = unsafe { AMediaCodec_getInputBuffer(self.raw.as_ptr(), index, &mut capacity) };
-        if dest.is_null() && !bytes.is_empty() {
+        if dest.is_null() && length != 0 {
             self.poisoned = true;
             return Err(MediaCodecError::InvalidBuffer);
         }
-        if bytes.len() > capacity {
+        if length > capacity {
             return Err(MediaCodecError::InputTooLarge { capacity });
         }
-        if !bytes.is_empty() {
-            // SAFETY: this app exclusively owns the dequeued input slot, bytes
-            // are initialized and their length fits the native capacity.
-            unsafe {
-                ptr::copy_nonoverlapping(bytes.as_ptr(), dest, bytes.len());
-            }
-        }
+        Ok(Some((index, dest)))
+    }
+    fn submit_input(
+        &mut self,
+        index: usize,
+        length: usize,
+        presentation_time_us: u64,
+        end_of_stream: bool,
+    ) -> Result<InputResult, MediaCodecError> {
         let result = check("AMediaCodec_queueInputBuffer", unsafe {
             AMediaCodec_queueInputBuffer(
                 self.raw.as_ptr(),
                 index,
                 0,
-                bytes.len(),
+                length,
                 presentation_time_us,
                 if end_of_stream { EOS } else { 0 },
             )

@@ -8,8 +8,10 @@ included. The PCM data plane can be composed with the separate native audio
 module without using Java callbacks for each audio packet.
 
 - Configuration and output formats have independent RAII ownership.
-- Input queue performs one checked memcpy into an exclusive native slot.
-  A too-large input retains the slot for a retry, rather than dropping it.
+- Input can use one checked memcpy or generate initialized bytes directly
+  inside the exclusive native codec slot with no app staging buffer. A
+  too-large input or an unwinding generator retains the slot for retry and
+  never submits a partial packet.
 - Output packets borrow the actual NDK memory while exclusively borrowing the
   codec, explicitly release or release at drop, and fail closed after a
   native error. The legacy Java-style `offset` must not be applied: NDK

@@ -1006,7 +1006,7 @@ fn verify_native_codec(
     // No microphone, media device, playback, network or personal media.
     std::thread::spawn(move || -> Result<(), String> {
         use lutin_android_bridge::native::{
-            AacAudioConfig, CodecOutput, InputResult, NativeAudioCodec,
+            AacAudioConfig, CodecOutput, InputResult, MediaCodecError, NativeAudioCodec,
         };
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             let config = AacAudioConfig {
@@ -1016,7 +1016,15 @@ fn verify_native_codec(
             };
             let wait = std::time::Duration::from_millis(20);
             let mut encoder = NativeAudioCodec::aac_encoder(config)?;
-            let pcm = [0u8; 2048];
+            const PCM_BYTES: usize = 2048;
+            let mut produced_bytes = 0;
+            let overflow = encoder.queue_generated(PCM_BYTES, u64::MAX, false, wait, |_| {
+                produced_bytes += 1;
+                0
+            });
+            if !matches!(overflow, Err(MediaCodecError::InvalidTimestamp)) || produced_bytes != 0 {
+                return Err("invalid AAC input timestamp invoked generator".into());
+            }
             let mut submitted = 0u64;
             let mut sent_eos = false;
             let mut got_eos = false;
@@ -1025,10 +1033,24 @@ fn verify_native_codec(
             let mut packets = Vec::new();
             for _ in 0..150 {
                 if submitted < 4 {
-                    if encoder.queue(&pcm, submitted * 1024 * 1_000_000 / 48_000, false, wait)?
-                        == InputResult::Queued
-                    {
+                    let before = produced_bytes;
+                    let result = encoder.queue_generated(
+                        PCM_BYTES,
+                        submitted * 1024 * 1_000_000 / 48_000,
+                        false,
+                        wait,
+                        |_| {
+                            produced_bytes += 1;
+                            0
+                        },
+                    )?;
+                    if result == InputResult::Queued {
+                        if produced_bytes - before != PCM_BYTES {
+                            return Err("AAC native generator wrote the wrong length".into());
+                        }
                         submitted += 1;
+                    } else if produced_bytes != before {
+                        return Err("AAC input would-block invoked generator".into());
                     }
                 } else if !sent_eos
                     && encoder.queue(&[], 4 * 1024 * 1_000_000 / 48_000, true, wait)?
@@ -1106,8 +1128,7 @@ fn verify_native_codec(
                 }
             }
             decoder.close()?;
-            if !decoded_eos || !submitted_eos || decoded_bytes < pcm.len() || decoded_bytes > 65536
-            {
+            if !decoded_eos || !submitted_eos || !(PCM_BYTES..=65536).contains(&decoded_bytes) {
                 return Err("AAC decoder did not drain synthetic PCM".into());
             }
             Ok(())
