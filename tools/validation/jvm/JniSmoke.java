@@ -27,6 +27,7 @@ public final class JniSmoke {
     private static native int sharesheet(android.app.Activity activity);
     private static native int notifications(android.app.Activity activity, boolean available);
     private static native int communicationAudio(android.content.Context context, int mode);
+    private static native int voipEndpointList(Object list, int mode);
     private static native int voipAck(java.util.function.Consumer<Boolean> callback, int mode);
     public static final class RouteFixture implements android.media.AudioManager.OnCommunicationDeviceChangedListener { public void onCommunicationDeviceChanged(android.media.AudioDeviceInfo device) {} }
     public static final class FocusFixture implements android.media.AudioManager.OnAudioFocusChangeListener {
@@ -346,6 +347,25 @@ public final class JniSmoke {
         if (communicationAudio(retryContext, 3) != 0 || retryContext.audio.abandons != 2 || retryContext.audio.active != null)
             throw new AssertionError("focus cleanup retry mismatch");
         java.util.ArrayList<Boolean> callbackResults = new java.util.ArrayList<>();
+        var speaker = new android.telecom.CallEndpoint(4);
+        var speakerAgain = new android.telecom.CallEndpoint(4);
+        var future = new android.telecom.CallEndpoint(99);
+        if (voipEndpointList(java.util.List.of(speaker, speakerAgain, future), 0) != 0
+                || voipEndpointList(java.util.List.of(), 1) != 0
+                || voipEndpointList(java.util.List.of("not an endpoint"), 2) != 0
+                || voipEndpointList("not a list", 3) != 0
+                || voipEndpointList(java.util.Collections.nCopies(65, speaker), 4) != 0)
+            throw new AssertionError("bounded own-call endpoint list");
+        var brokenEndpoints = new java.util.AbstractList<Object>() {
+            @Override public int size() { return 1; }
+            @Override public Object get(int index) { throw new IllegalStateException("endpoint fixture"); }
+        };
+        try {
+            voipEndpointList(brokenEndpoints, 5);
+            throw new AssertionError("endpoint list exception was lost");
+        } catch (IllegalStateException expected) {
+            if (!"endpoint fixture".equals(expected.getMessage())) throw expected;
+        }
         if (voipAck(callbackResults::add, 0) != 0 || voipAck(callbackResults::add, 1) != 0
                 || !callbackResults.equals(java.util.List.of(true, false)))
             throw new AssertionError("VoIP synthetic Consumer outcome mismatch");

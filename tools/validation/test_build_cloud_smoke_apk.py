@@ -5,7 +5,7 @@ import zipfile
 
 from build_cloud_smoke_apk import (
     DEFLATED_MP4, STORED_MP4, bundled_mp4, check_bundled_pair, check_receiver_manifest,
-    DEFLATED_PNG, STORED_PNG, bundled_png,
+    DEFLATED_PNG, STORED_PNG, bundled_png, check_voip_instrumentation,
 )
 
 VALID = '''      E: receiver (line=13)
@@ -32,6 +32,21 @@ class ReceiverManifestTests(unittest.TestCase):
     def test_rejects_any_permission(self):
         with self.assertRaises(ValueError):
             check_receiver_manifest(VALID, "uses-permission: name='android.permission.INTERNET'\n")
+
+class VoipInstrumentationManifestTests(unittest.TestCase):
+    def test_optional_same_package_only(self):
+        entry = (
+            '    E: instrumentation (line=19)\n'
+            '      A: android:name(0x01010003)="dev.lutinrs.runnable.VoipEndpointsInstrumentation"\n'
+            '      A: android:targetPackage(0x01010021)="dev.lutinrs.runnable"\n'
+        )
+        check_voip_instrumentation("", False)
+        check_voip_instrumentation(entry, True)
+        for invalid, expected in ((entry, False), ("", True), (entry + entry, True),
+                                  (entry.replace('runnable"','other"'), True)):
+            with self.subTest(invalid=invalid, expected=expected), self.assertRaises(ValueError):
+                check_voip_instrumentation(invalid, expected)
+
 
 class BundledAssetTests(unittest.TestCase):
     def test_required_storage_and_nonzero_archive_offsets(self):

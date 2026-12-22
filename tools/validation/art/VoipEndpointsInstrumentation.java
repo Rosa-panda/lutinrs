@@ -1,0 +1,44 @@
+package dev.lutinrs.runnable;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.os.Bundle;
+import android.os.ParcelUuid;
+import android.telecom.CallEndpoint;
+import java.util.Arrays;
+import java.util.List;
+
+/** Disposable API 34+ fixture: no Telecom service, permissions or call. */
+public final class VoipEndpointsInstrumentation extends Instrumentation {
+    private static native int verifyChoices(List<?> available, CallEndpoint first,
+            CallEndpoint second, CallEndpoint third);
+
+    @Override public void onCreate(Bundle arguments) {
+        super.onCreate(arguments);
+        start();
+    }
+
+    @Override public void onStart() {
+        Bundle result = new Bundle();
+        int code = Activity.RESULT_CANCELED;
+        try {
+            System.loadLibrary("lutinrs_runnable_demo");
+            CallEndpoint first = new CallEndpoint("test speaker 1", CallEndpoint.TYPE_SPEAKER,
+                    ParcelUuid.fromString("00000000-0000-0000-0000-000000000001"));
+            CallEndpoint second = new CallEndpoint("test speaker 2", CallEndpoint.TYPE_SPEAKER,
+                    ParcelUuid.fromString("00000000-0000-0000-0000-000000000002"));
+            CallEndpoint third = new CallEndpoint("test handset", CallEndpoint.TYPE_EARPIECE,
+                    ParcelUuid.fromString("00000000-0000-0000-0000-000000000003"));
+            int verification = verifyChoices(Arrays.asList(first, second, third), first, second, third);
+            if (verification == 0) {
+                code = Activity.RESULT_OK;
+                result.putString("lutinrs_voip", "verified exact native VoIP endpoint choices on ART");
+            } else {
+                result.putInt("native_verification_status", verification);
+            }
+        } catch (RuntimeException | LinkageError exception) {
+            result.putString("failure", exception.getClass().getSimpleName());
+        }
+        finish(code, result);
+    }
+}

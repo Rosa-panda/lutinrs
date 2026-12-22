@@ -56,6 +56,49 @@ extern "system" fn voip_fixture_ack(env: *mut c_void, _this: *mut c_void, value:
         Err(error) => log::error!("synthetic Boolean Consumer: {error:?}"),
     }
 }
+// Used only by the instrumentation class packaged into the disposable
+// cloud APK. The production bridge does not construct synthetic endpoints.
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyChoices(
+    env: *mut c_void,
+    _class: *mut c_void,
+    choices: *mut c_void,
+    first: *mut c_void,
+    second: *mut c_void,
+    third: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::android::VoipEndpointKind;
+    let result = (|| -> Result<i32, Box<dyn std::error::Error>> {
+        // SAFETY: all pointers come from the fixture's current JNI frame.
+        let env = unsafe { Env::from_raw(env) }?;
+        let choices = NonNull::new(choices).ok_or("missing test list")?;
+        let routes = unsafe { env.voip_endpoint_list(choices) }?;
+        if routes.len() != 3 || routes.get(3)?.is_some() {
+            return Ok(1);
+        }
+        let expected = [
+            (first, VoipEndpointKind::Speaker),
+            (second, VoipEndpointKind::Speaker),
+            (third, VoipEndpointKind::Earpiece),
+        ];
+        for (index, (expected, kind)) in expected.into_iter().enumerate() {
+            let choice = routes.get(index)?.ok_or("missing test route")?;
+            let expected = NonNull::new(expected).ok_or("missing test endpoint")?;
+            if choice.kind() != kind || !unsafe { env.is_same_object(choice.as_raw(), expected) }? {
+                return Ok(2);
+            }
+            if index == 0 {
+                let other = NonNull::new(second).ok_or("missing second test endpoint")?;
+                if unsafe { env.is_same_object(choice.as_raw(), other) }? {
+                    return Ok(3);
+                }
+            }
+        }
+        Ok(0)
+    })();
+    result.unwrap_or(4)
+}
+
 fn verify_voip_handshake(
     vm: &Vm<'_>,
     env: &Env<'_>,

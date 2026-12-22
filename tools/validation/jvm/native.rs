@@ -1599,6 +1599,36 @@ extern "system" fn Java_JniSmoke_storage(
 
 // Strictly synthetic Java Consumer, not a Telecom service or actual call.
 #[no_mangle]
+extern "system" fn Java_JniSmoke_voipEndpointList(
+    ptr: *mut c_void, _: *mut c_void, list: *mut c_void, mode: i32,
+) -> i32 {
+    use raw::android::{VoipAccountError, VoipEndpointKind};
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return -1 };
+    let Some(list) = NonNull::new(list) else { return -2 };
+    let result = unsafe { env.voip_endpoint_list(list) };
+    let matches = match (mode, result) {
+        (0, Ok(options)) => {
+            options.len() == 3
+                && matches!(options.get(0), Ok(Some(choice)) if choice.kind() == VoipEndpointKind::Speaker)
+                && matches!(options.get(1), Ok(Some(choice)) if choice.kind() == VoipEndpointKind::Speaker)
+                && matches!(options.get(2), Ok(Some(choice)) if choice.kind() == VoipEndpointKind::Unknown(99))
+                && matches!(options.get(3), Ok(None))
+        }
+        (1, Ok(options)) => options.is_empty() && matches!(options.get(0), Ok(None)),
+        (2, Ok(options)) => matches!(options.get(0), Err(VoipAccountError::InvalidPlatformResult)),
+        (3, Err(VoipAccountError::InvalidPlatformResult)) => true,
+        (4, Err(VoipAccountError::TooManyEndpoints)) => true,
+        (5, Ok(options)) => {
+            return if matches!(options.get(0), Err(VoipAccountError::Jni(Error::PendingException)))
+                && matches!(env.exception_pending(), Ok(true))
+            { 0 } else { -4 };
+        }
+        _ => false,
+    };
+    if matches && matches!(env.exception_pending(), Ok(false)) { 0 } else { -3 }
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_voipAck(ptr: *mut c_void, _: *mut c_void, consumer: *mut c_void, mode: i32) -> i32 {
     use raw::android::VoipHandshakeError;
     use telecom_state::{AppCallSession, CallDirection, CallOrigin, CallPhase, CallTransition, Completion};

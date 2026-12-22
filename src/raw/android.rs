@@ -71,7 +71,10 @@ mod voip_handshake;
 pub use voip_handshake::{VoipHandshake, VoipHandshakeError};
 #[path = "voip_account.rs"]
 mod voip_account;
-pub use voip_account::{PreparedVoipAccount, PreparedVoipCallAttributes, VoipAccountError, VoipAttributeSummary, VoipEndpointKind};
+pub use voip_account::{
+    PreparedVoipAccount, PreparedVoipCallAttributes, VoipAccountError, VoipAttributeSummary,
+    VoipEndpointChoice, VoipEndpointKind, VoipEndpointList,
+};
 #[path = "communication_audio.rs"]
 mod communication_audio;
 #[path = "documents.rs"]

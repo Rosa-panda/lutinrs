@@ -19,6 +19,7 @@ type DeleteRefFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void);
 type RegisterNativesFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, *const NativeMethod, i32) -> i32;
 type IsSameObjectFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void) -> u8;
+type IsInstanceOfFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void) -> u8;
 type GetMethodIdFn = unsafe extern "system" fn(
     *mut RawEnv,
     *mut c_void,
@@ -129,7 +130,8 @@ struct NativeInterface {
     alloc_object: Option<AllocObjectFn>,
     _before_new_object_a: [Slot; 2],
     new_object_a: Option<NewObjectAFn>,
-    _before_get_method_id: [Slot; 2],
+    _get_object_class: Slot,
+    is_instance_of: Option<IsInstanceOfFn>,
     get_method_id: Option<GetMethodIdFn>,
     _before_call_object: [Slot; 2],
     call_object_method_a: Option<CallObjectMethodAFn>,
@@ -780,6 +782,23 @@ impl<'decl> NativeMethod<'decl> {
 }
 
 impl LocalClass<'_, '_> {
+    /// Check assignability using JNI slot 32 without invoking Java code.
+    ///
+    /// # Safety
+    /// The non-null object must be a live, strong reference in this class's VM,
+    /// usable by the current thread.
+    pub unsafe fn is_instance(&self, object: NonNull<c_void>) -> Result<bool, Error> {
+        let env = self.0.env;
+        let table = env.ready_table()?;
+        let test = unsafe { core::ptr::addr_of!((*table).is_instance_of).read() }
+            .ok_or(Error::MissingFunction("IsInstanceOf"))?;
+        let matches = unsafe { test(env.ptr.as_ptr(), object.as_ptr(), self.0.ptr.as_ptr()) };
+        if env.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        Ok(matches != 0)
+    }
+
     /// Read a Java static int field by ASCII name and exact JNI descriptor
     /// `I`. The JVM may initialize the class as part of field lookup.
     /// Exceptions, including missing/wrong-type fields, are preserved.
@@ -928,6 +947,26 @@ impl<'thread> Env<'thread> {
             return Err(Error::PendingException);
         }
         self.table()
+    }
+
+    /// Compare two live strong references in this VM without resolving
+    /// identifiers or invoking Java equality methods.
+    ///
+    /// # Safety
+    /// Both objects must be valid strong JNI references on this thread.
+    pub unsafe fn is_same_object(
+        &self,
+        first: NonNull<c_void>,
+        second: NonNull<c_void>,
+    ) -> Result<bool, Error> {
+        let table = self.ready_table()?;
+        let compare = unsafe { core::ptr::addr_of!((*table).is_same_object).read() }
+            .ok_or(Error::MissingFunction("IsSameObject"))?;
+        let same = unsafe { compare(self.ptr.as_ptr(), first.as_ptr(), second.as_ptr()) };
+        if self.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        Ok(same != 0)
     }
 
     /// Get the live VM underlying this current JNI environment. The handle
@@ -1306,6 +1345,10 @@ mod tests {
             25 * size
         );
         assert_eq!(
+            core::mem::offset_of!(NativeInterface, is_instance_of),
+            32 * size
+        );
+        assert_eq!(
             core::mem::offset_of!(NativeInterface, is_same_object),
             24 * size
         );
@@ -1520,7 +1563,8 @@ mod tests {
             alloc_object: None,
             _before_new_object_a: [None; 2],
             new_object_a: None,
-            _before_get_method_id: [None; 2],
+            _get_object_class: None,
+            is_instance_of: None,
             get_method_id: None,
             _before_call_object: [None; 2],
             call_object_method_a: None,
@@ -1633,7 +1677,8 @@ mod tests {
             alloc_object: None,
             _before_new_object_a: [None; 2],
             new_object_a: None,
-            _before_get_method_id: [None; 2],
+            _get_object_class: None,
+            is_instance_of: None,
             get_method_id: None,
             _before_call_object: [None; 2],
             call_object_method_a: None,

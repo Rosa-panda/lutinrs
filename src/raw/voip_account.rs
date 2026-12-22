@@ -14,6 +14,7 @@ pub enum VoipAccountError {
     UnsupportedApi,
     InvalidAccount,
     InvalidCall,
+    TooManyEndpoints,
     InvalidPlatformResult,
     PermissionUnavailable,
     Jni(Error),
@@ -474,6 +475,14 @@ unsafe fn read_int(
     name: &CStr,
 ) -> Result<i32, Error> {
     let method = method_id(env, class, name, c"()I", "VoIP typed descriptor")?;
+    unsafe { read_int_id(env, receiver, method) }
+}
+
+unsafe fn read_int_id(
+    env: &Env<'_>,
+    receiver: NonNull<c_void>,
+    method: NonNull<c_void>,
+) -> Result<i32, Error> {
     let table = env.ready_table()?;
     let call = unsafe { addr_of!((*table).call_int_method_a).read() }
         .ok_or(Error::MissingFunction("CallIntMethodA"))?;
@@ -550,7 +559,141 @@ impl Env<'_> {
             return Err(VoipAccountError::UnsupportedApi);
         }
         let class = self.find_class(c"android/telecom/CallEndpoint")?;
+        if !unsafe { class.is_instance(endpoint)? } {
+            return Err(VoipAccountError::InvalidPlatformResult);
+        }
         Ok(unsafe { read_int(self, endpoint, &class, c"getEndpointType") }?.into())
+    }
+}
+/// The list from one available-endpoints callback. This guard is JNI-frame
+/// local and does not cache choices across a subsequent platform event.
+pub struct VoipEndpointList<'env, 'thread> {
+    env: &'env Env<'thread>,
+    list: OwnedRef<'env, 'thread>,
+    endpoint_class: LocalClass<'env, 'thread>,
+    get: NonNull<c_void>,
+    get_kind: NonNull<c_void>,
+    len: usize,
+}
+
+/// A single exact platform endpoint, retained only for the current list guard.
+/// Two choices can have the same kind without being the same platform object.
+pub struct VoipEndpointChoice<'list, 'thread> {
+    endpoint: OwnedRef<'list, 'thread>,
+    kind: VoipEndpointKind,
+}
+
+impl VoipEndpointChoice<'_, '_> {
+    pub fn kind(&self) -> VoipEndpointKind {
+        self.kind
+    }
+
+    /// Borrow the exact endpoint for app-owned JNI integration. Do not keep
+    /// this reference or reuse it after the current endpoint-list event.
+    pub fn as_raw(&self) -> NonNull<c_void> {
+        self.endpoint.ptr
+    }
+}
+
+impl<'thread> Env<'thread> {
+    /// Borrow the available route choices from this app's own API 34+
+    /// CallEventCallback. No account, call or route is changed.
+    ///
+    /// # Safety
+    /// list is the live callback's java.util.List in this VM and JNI frame.
+    /// The caller must serialize access with the callback and not mutate it
+    /// while using the guard. This does not fetch endpoints from Android.
+    pub unsafe fn voip_endpoint_list(
+        &self,
+        list: NonNull<c_void>,
+    ) -> Result<VoipEndpointList<'_, 'thread>, VoipAccountError> {
+        const MAX_ENDPOINTS: i32 = 64;
+        if self.android_api_level()? < 34 {
+            return Err(VoipAccountError::UnsupportedApi);
+        }
+        let list_class = self.find_class(c"java/util/List")?;
+        if !unsafe { list_class.is_instance(list)? } {
+            return Err(VoipAccountError::InvalidPlatformResult);
+        }
+        let count = unsafe { read_int(self, list, &list_class, c"size")? };
+        if count < 0 {
+            return Err(VoipAccountError::InvalidPlatformResult);
+        }
+        if count > MAX_ENDPOINTS {
+            return Err(VoipAccountError::TooManyEndpoints);
+        }
+        let get = method_id(
+            self,
+            &list_class,
+            c"get",
+            c"(I)Ljava/lang/Object;",
+            "VoIP endpoint list get",
+        )?;
+        let endpoint_class = self.find_class(c"android/telecom/CallEndpoint")?;
+        let get_kind = method_id(
+            self,
+            &endpoint_class,
+            c"getEndpointType",
+            c"()I",
+            "VoIP endpoint kind",
+        )?;
+        let table = self.ready_table()?;
+        let (duplicate, delete) = unsafe {
+            (
+                addr_of!((*table).new_local_ref).read(),
+                addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let duplicate = duplicate.ok_or(Error::MissingFunction("NewLocalRef"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        let list = self.owned_ref(
+            unsafe { duplicate(self.ptr.as_ptr(), list.as_ptr()) },
+            delete,
+            "VoIP endpoint list",
+        )?;
+        Ok(VoipEndpointList {
+            env: self,
+            list,
+            endpoint_class,
+            get,
+            get_kind,
+            len: count as usize,
+        })
+    }
+}
+
+impl<'thread> VoipEndpointList<'_, 'thread> {
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Read one choice without allocating a Rust vector or retaining all
+    /// list members. An out-of-range index makes no Java call.
+    pub fn get(
+        &self,
+        index: usize,
+    ) -> Result<Option<VoipEndpointChoice<'_, 'thread>>, VoipAccountError> {
+        if index >= self.len {
+            return Ok(None);
+        }
+        let endpoint = unsafe {
+            object(
+                self.env,
+                self.list.ptr,
+                self.get,
+                &[JValue { int: index as i32 }],
+                "VoIP endpoint",
+            )
+        }?;
+        if !unsafe { self.endpoint_class.is_instance(endpoint.ptr)? } {
+            return Err(VoipAccountError::InvalidPlatformResult);
+        }
+        let kind = unsafe { read_int_id(self.env, endpoint.ptr, self.get_kind) }?.into();
+        Ok(Some(VoipEndpointChoice { endpoint, kind }))
     }
 }
 #[cfg(test)]

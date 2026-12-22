@@ -22,6 +22,7 @@ STORED_PNG = "assets/lutinrs-rgba-stored.png"
 DEFLATED_PNG = "assets/lutinrs-rgba-deflated.png"
 CLASS = f"{PACKAGE}.CloudActivity"
 RECEIVER = f"{PACKAGE}.CloudReceiver"
+VOIP_INSTRUMENTATION = f"{PACKAGE}.VoipEndpointsInstrumentation"
 MANIFEST = f'''<manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="{PACKAGE}" android:versionCode="1" android:versionName="1">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
@@ -37,6 +38,7 @@ MANIFEST = f'''<manifest xmlns:android="http://schemas.android.com/apk/res/andro
         </activity>
         <receiver android:name="{RECEIVER}" android:exported="false" />
     </application>
+    <!--instrumentation-fixtures-->
 </manifest>
 '''
 
@@ -55,6 +57,39 @@ def check_receiver_manifest(tree, badging):
         raise ValueError("signed APK does not declare exactly one non-exported test receiver")
     if re.search(r"(?m)^uses-permission", badging):
         raise ValueError("unexpected permission in disposable smoke APK")
+
+
+def check_voip_instrumentation(tree, expected):
+    matches = re.findall(r"(?m)^ *E: instrumentation[^\n]*\n((?: +A:[^\n]*\n)*)", tree)
+    if not expected and not matches:
+        return
+    if not expected or len(matches) != 1:
+        raise ValueError("unexpected instrumentation declaration")
+    for key, value in (("name", VOIP_INSTRUMENTATION), ("targetPackage", PACKAGE)):
+        pattern = rf'android:{key}[^=]*="{re.escape(value)}"(?:\s|$)'
+        if not re.search(pattern, matches[0]):
+            raise ValueError(f"incorrect test instrumentation {key}")
+
+
+def add_voip_fixture(root, sdk, platform):
+    source = Path(__file__).with_name("art") / "VoipEndpointsInstrumentation.java"
+    compiled = root / "voip-fixture"
+    compiled.mkdir()
+    run("javac", "-source", "8", "-target", "8", "-bootclasspath", platform, "-d", compiled, source)
+    cls = compiled / Path(*VOIP_INSTRUMENTATION.split(".")).with_suffix(".class")
+    run(sdk / "d8", "--min-api", "26", "--lib", platform, "--output", compiled, cls)
+    dex = compiled / "classes.dex"
+    description = run(sdk / "dexdump", dex, capture=True)
+    if (not 0x70 <= dex.stat().st_size <= LIMIT_DEX
+            or f"L{VOIP_INSTRUMENTATION.replace('.', '/')};" not in description
+            or "Landroid/app/Instrumentation;" not in description):
+        raise ValueError("unexpected VoIP instrumentation DEX")
+    shutil.copyfile(dex, root / "classes3.dex")
+    return (
+        f'<instrumentation android:name="{VOIP_INSTRUMENTATION}" '
+        f'android:targetPackage="{PACKAGE}" />'
+    )
+
 
 
 def bundled_mp4():
@@ -82,7 +117,7 @@ def check_bundled_pair(apk, fixture, stored, deflated):
             raise ValueError(f"incorrect APK extent for {name}")
 
 
-def build(source, callback, cli, sdk, platform, abi, output):
+def build(source, callback, cli, sdk, platform, abi, output, voip_art=False):
     if output.exists():
         raise ValueError("refusing to overwrite an existing output APK")
     with callback.open("rb") as f:
@@ -110,7 +145,12 @@ def build(source, callback, cli, sdk, platform, abi, output):
             if f"L{class_name.replace('.', '/')};" not in description or superclass not in description:
                 raise ValueError(f"{filename} does not describe the expected component")
         manifest = root / "AndroidManifest.xml"
-        manifest.write_text(MANIFEST, encoding="utf-8")
+        components = [filename for filename, *_ in classes]
+        instruments = add_voip_fixture(root, sdk, platform) if voip_art else ""
+        if voip_art:
+            components.append("classes3.dex")
+        manifest.write_text(MANIFEST.replace("<!--instrumentation-fixtures-->", instruments),
+                            encoding="utf-8")
         unsigned = root / "unsigned.apk"
         run(sdk / "aapt", "package", "-f", "-M", manifest, "-I", platform,
             "-F", unsigned)
@@ -135,7 +175,7 @@ def build(source, callback, cli, sdk, platform, abi, output):
             result.writestr(DEFLATED_MP4, bundled, compress_type=zipfile.ZIP_DEFLATED)
             result.writestr(STORED_PNG, png, compress_type=zipfile.ZIP_STORED)
             result.writestr(DEFLATED_PNG, png, compress_type=zipfile.ZIP_DEFLATED)
-            for filename, *_ in classes:
+            for filename in components:
                 result.write(root / filename, filename, compress_type=zipfile.ZIP_STORED)
         aligned = root / "aligned.apk"
         run(sdk / "zipalign", "-P", "16", "-f", "4", unsigned, aligned)
@@ -157,6 +197,7 @@ def build(source, callback, cli, sdk, platform, abi, output):
             raise ValueError("signed APK lacks the generated launcher")
         tree = run(sdk / "aapt", "dump", "xmltree", signed, "AndroidManifest.xml", capture=True)
         check_receiver_manifest(tree, badging)
+        check_voip_instrumentation(tree, voip_art)
         check_packaging(signed, abi, LIBRARY, expected)
         with zipfile.ZipFile(signed) as final:
             check_bundled_pair(final, bundled, STORED_MP4, DEFLATED_MP4)
@@ -167,7 +208,7 @@ def build(source, callback, cli, sdk, platform, abi, output):
                     or final.read(assets[0]) != fixture or len(stored) != 1
                     or stored[0].compress_type != zipfile.ZIP_STORED or final.read(stored[0]) != fixture):
                 raise ValueError("signed APK asset fixtures differ from expected storage and bytes")
-            for filename, *_ in classes:
+            for filename in components:
                 entries = [i for i in final.infolist() if i.filename == filename]
                 if len(entries) != 1 or final.read(entries[0]) != (root / filename).read_bytes():
                     raise ValueError(f"signed APK {filename} differs from generated component")
@@ -192,11 +233,12 @@ def main():
     parser.add_argument("--android-jar", type=Path, required=True)
     parser.add_argument("--abi", choices=("arm64-v8a", "x86_64"), required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--voip-art", action="store_true", help="embed disposable API 34+ instrumentation")
     args = parser.parse_args()
     try:
         build(args.source_apk.resolve(), args.callback_dex.resolve(),
               args.lutinrs.resolve(), args.build_tools.resolve(),
-              args.android_jar.resolve(), args.abi, args.output.absolute())
+              args.android_jar.resolve(), args.abi, args.output.absolute(), args.voip_art)
     except (OSError, ValueError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
         print(f"Cloud smoke packaging failed: {error}", file=sys.stderr)
         return 1

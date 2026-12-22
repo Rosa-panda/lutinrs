@@ -61,3 +61,36 @@ by apps that do not implement streaming; the library does not enable it.
 The synthetic on-device Consumer fixture receives boxed true and false outcomes, rejects a different session and duplicate/late acknowledgement, and exercises retained JNI reference identity. The standalone host CheckJNI fixture additionally verifies a throwing Consumer transitions to uncertain and is never retried. No Telecom call is created or registered. The adapter must serialize session access, respect the platform callback deadline, and invoke acknowledgement only after actual app operation completion.
 
 The same prepared account can construct a local API34 audio `CallAttributes` with an app SIP peer key, direction, and optional hold capability. No carrier address, video/streaming flag, log suppression or call initiation is provided. The descriptor summary checks only direction, audio and hold. The separate event decoder reads the route *category* from an already delivered own-call endpoint and does not expose the endpoint identity, device label or address or request a route. Sources: [CallAttributes.Builder](https://developer.android.com/reference/android/telecom/CallAttributes.Builder) and [CallEndpoint](https://developer.android.com/reference/android/telecom/CallEndpoint). The disposable Android fixture constructs only a local synthetic call description; it never registers or creates a call.
+
+
+### Available-endpoint callback payload
+
+`Env::voip_endpoint_list` reads the bounded, application-owned
+[`onAvailableCallEndpointsChanged`](https://developer.android.com/reference/android/telecom/CallEventCallback#onAvailableCallEndpointsChanged(java.util.List%3Candroid.telecom.CallEndpoint%3E))
+payload without a Rust copy of the list. It checks List and CallEndpoint
+assignability through [JNI slot 32](https://docs.oracle.com/en/java/javase/25/docs/specs/jni/functions.html#isinstanceof)
+before dispatch, caches local method IDs for this guard, and reads choices
+one at a time. Two entries can share the same route type; the borrowed
+reference retains the exact platform object for this callback, without
+extracting endpoint names, identifiers or device addresses. Choice indices
+are not durable keys. An app must not reuse a choice after a new list event.
+
+This follows the platform distinction between current and available endpoints
+and preserves the exact available-list object needed by a later
+[`CallControl`](https://developer.android.com/reference/android/telecom/CallControl)
+adapter. Compare the pinned [AndroidX CallSession](https://android.googlesource.com/platform/frameworks/support/+/46d66f49c9f153bf54cf090e44494519f96214f5/core/core-telecom/src/main/java/androidx/core/telecom/internal/CallSession.kt),
+which consumes platform endpoint-list updates independently of requests.
+This path does not invoke a route request or register an account.
+Linux CheckJNI exercises range bounds, two same-kind entries, unknown kinds,
+wrong object type, oversized lists, and original exception propagation
+against synthetic callback payloads. Actual Android Telecom delivery is not
+covered by that host fixture.
+
+The optional disposable cloud APK instrumentation also constructs three actual
+[API 34 CallEndpoint](https://developer.android.com/reference/android/telecom/CallEndpoint)
+objects on ART. Two share a type. Rust verifies that each guarded reference is
+the exact expected object using JNI IsSameObject, and rejects an absent index
+without making a Java list call. This fixture uses
+[Android Instrumentation](https://developer.android.com/reference/android/app/Instrumentation)
+in its own app package and does not start, register or route a call. No
+fixture is included unless the cloud smoke build opts in.
