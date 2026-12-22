@@ -7,7 +7,14 @@ use core::{ffi::c_void, ptr::NonNull};
 use raw::{Env, Error, NativeMethod};
 
 #[no_mangle]
-extern "system" fn Java_JniSmoke_bind(ptr: *mut c_void, _: *mut c_void) -> i32 {
+extern "system" fn Java_JniSmoke_bind(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    loader: *mut c_void,
+) -> i32 {
+    let Some(loader) = NonNull::new(loader) else {
+        return 1;
+    };
     // SAFETY: invoked by the JVM on the attached thread with its current env.
     let run = || -> Result<(), Error> {
         let env = unsafe { Env::from_raw(ptr) }?;
@@ -18,7 +25,8 @@ extern "system" fn Java_JniSmoke_bind(ptr: *mut c_void, _: *mut c_void) -> i32 {
             drop(class);
             assert!(!global.as_raw().is_null());
         }
-        let class = env.find_class(c"JniSmoke")?;
+        // SAFETY: the JVM supplied a ClassLoader reference for this call.
+        let class = unsafe { env.load_owned_class(loader, c"JniSmoke") }?;
         let method = NativeMethod::new(
             c"callback",
             c"(I)I",
@@ -56,4 +64,38 @@ extern "system" fn Java_JniSmoke_missingClass(ptr: *mut c_void, _: *mut c_void) 
     }
     drop(holder); // DeleteLocalRef must remain valid with the exception pending.
     0
+}
+
+#[no_mangle]
+extern "system" fn Java_JniSmoke_loadClass(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    loader: *mut c_void,
+    mode: i32,
+) -> i32 {
+    // SAFETY: JVM passed an environment for this native call.
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else {
+        return 1;
+    };
+    let Some(loader) = NonNull::new(loader) else {
+        return 2;
+    };
+    let name = match mode {
+        0 | 1 => c"JniSmoke",
+        2 => c"java.lang.String",
+        3 => c"java/lang/String",
+        4 => c"lutinrs.IntentionallyAbsent",
+        _ => return 3,
+    };
+    // SAFETY: JVM passed a live non-null reference with declared ClassLoader type.
+    let outcome = unsafe { env.load_owned_class(loader, name) };
+    match (mode, outcome.map(drop)) {
+        (0, Ok(_))
+        | (1 | 2, Err(Error::WrongDefiningLoader))
+        | (3, Err(Error::InvalidClassName))
+        | (4, Err(Error::PendingException)) => 0,
+        // Abort so that a pending exception cannot hide a wrong Rust result.
+        (4, _) => std::process::abort(),
+        _ => 4,
+    }
 }

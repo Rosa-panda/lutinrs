@@ -8,7 +8,7 @@ System-provided JVM/Android and SDK/NDK tooling remain prerequisites.
 | Area | Works in this draft | Fill next, in this order |
 | --- | --- | --- |
 | Direct JNI ABI | Thread-bound environment, GetVersion, ExceptionCheck, FindClass, and scoped local/global class references | Process-lifetime references with VM-owned cleanup; typed calls and object references |
-| Native registration | Shared declaration and DEX generation; direct RegisterNatives for a known class | Direct class loading with loader identity and binding lifecycle; remove the adapter from examples |
+| Native registration | Shared declaration and DEX generation; direct RegisterNatives and explicit class loading with defining-loader checks | Direct allocation of the DEX byte buffer and Android loader, followed by VM-owned binding lifecycle and example migration |
 | Threading and Activity | Runnable smoke example; no separate task runtime | Direct VM attach ownership, main-thread dispatch, Activity recreation and cleanup |
 | Framework components | Interface callbacks; manifest subclass DEX output | Manifest receiver packaging and device acceptance; then services/components when an app needs them |
 | Framework and NDK calls | No broad convenience wrappers yet | Add small API-level-checked modules from actual app needs, e.g. system information, Intent extras and scoped file access |
@@ -60,3 +60,14 @@ attached native thread. Compared with [jni-rs](https://github.com/jni-rs/jni-rs)
 and its VM-aware global references, these first guards borrow the current
 environment to keep teardown explicit without implicit thread attachment.
 They are not yet suitable as a process-wide cache.
+
+### Explicit class loader
+
+The direct API accepts a caller-owned JNI reference to an existing
+ClassLoader. It uses the public virtual
+[ClassLoader.loadClass](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/ClassLoader.html#loadClass(java.lang.String))
+method, then checks the defining loader using JNI object identity. The
+OpenJDK fixture checks that exact loader succeeds, parent delegation and
+bootstrap classes are rejected, and missing-class exceptions propagate.
+This slice does not yet construct Android's InMemoryDexClassLoader; the
+APK still uses the transitional runtime for the embedded DEX path.

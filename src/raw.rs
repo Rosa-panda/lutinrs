@@ -15,6 +15,24 @@ type NewGlobalRefFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void) -> *mu
 type DeleteRefFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void);
 type RegisterNativesFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, *const NativeMethod, i32) -> i32;
+type IsSameObjectFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void) -> u8;
+type GetMethodIdFn = unsafe extern "system" fn(
+    *mut RawEnv,
+    *mut c_void,
+    *const c_char,
+    *const c_char,
+) -> *mut c_void;
+type CallObjectMethodAFn =
+    unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void, *const JValue) -> *mut c_void;
+type NewStringUtfFn = unsafe extern "system" fn(*mut RawEnv, *const c_char) -> *mut c_void;
+
+#[repr(C)]
+union JValue {
+    object: *mut c_void,
+    long: i64,
+    double: f64,
+}
+
 type Slot = Option<unsafe extern "system" fn()>;
 type ExceptionCheckFn = unsafe extern "system" fn(*mut RawEnv) -> u8;
 
@@ -28,7 +46,14 @@ struct NativeInterface {
     new_global_ref: Option<NewGlobalRefFn>,
     delete_global_ref: Option<DeleteRefFn>,
     delete_local_ref: Option<DeleteRefFn>,
-    _before_register_natives: [Slot; 191],
+    is_same_object: Option<IsSameObjectFn>,
+    _before_get_method_id: [Slot; 8],
+    get_method_id: Option<GetMethodIdFn>,
+    _before_call_object: [Slot; 2],
+    call_object_method_a: Option<CallObjectMethodAFn>,
+    _before_new_string_utf: [Slot; 130],
+    new_string_utf: Option<NewStringUtfFn>,
+    _before_register_natives: [Slot; 47],
     register_natives: Option<RegisterNativesFn>,
     _before_exception_check: [Slot; 12],
     exception_check: Option<ExceptionCheckFn>,
@@ -43,6 +68,7 @@ pub enum Error {
     NullResult(&'static str),
     InvalidClassName,
     TooManyNativeMethods,
+    WrongDefiningLoader,
     RegisterNativesFailed(i32),
 }
 
@@ -56,6 +82,9 @@ impl core::fmt::Display for Error {
             Self::NullResult(name) => write!(f, "{name} returned null without a Java exception"),
             Self::InvalidClassName => f.write_str("expected a non-empty ASCII JNI class name"),
             Self::TooManyNativeMethods => f.write_str("too many native methods for JNI jint count"),
+            Self::WrongDefiningLoader => {
+                f.write_str("class was not defined by the supplied loader")
+            }
             Self::RegisterNativesFailed(code) => {
                 write!(f, "RegisterNatives failed with status {code}")
             }
@@ -79,20 +108,20 @@ pub struct Env<'thread> {
 
 /// A class reference local to the current JNI call and local reference frame.
 /// Dropping it releases the reference, even during a pending Java exception.
-pub struct LocalClass<'env, 'thread>(OwnedClass<'env, 'thread>);
+pub struct LocalClass<'env, 'thread>(OwnedRef<'env, 'thread>);
 
 /// A global class reference that keeps the class reachable until dropped.
 /// This initial API ties cleanup to the creating environment. It is not
 /// a cross-thread or cross-attachment cache.
-pub struct GlobalClass<'env, 'thread>(OwnedClass<'env, 'thread>);
+pub struct GlobalClass<'env, 'thread>(OwnedRef<'env, 'thread>);
 
-struct OwnedClass<'env, 'thread> {
+struct OwnedRef<'env, 'thread> {
     env: &'env Env<'thread>,
     ptr: NonNull<c_void>,
     delete: DeleteRefFn,
 }
 
-impl Drop for OwnedClass<'_, '_> {
+impl Drop for OwnedRef<'_, '_> {
     fn drop(&mut self) {
         // SAFETY: this is the matching deletion operation for the owned
         // reference. Both deletion operations are allowed during exceptions.
@@ -112,8 +141,7 @@ impl<'env, 'thread> LocalClass<'env, 'thread> {
             .ok_or(Error::MissingFunction("DeleteGlobalRef"))?;
         // SAFETY: self owns a valid local reference in this environment.
         let ptr = unsafe { new(env.ptr.as_ptr(), self.0.ptr.as_ptr()) };
-        env.owned_class(ptr, delete, "NewGlobalRef")
-            .map(GlobalClass)
+        env.owned_ref(ptr, delete, "NewGlobalRef").map(GlobalClass)
     }
 }
 
@@ -252,16 +280,122 @@ impl<'thread> Env<'thread> {
             .ok_or(Error::MissingFunction("DeleteLocalRef"))?;
         // SAFETY: the C string is live and ASCII is valid modified UTF-8.
         let ptr = unsafe { find(self.ptr.as_ptr(), name.as_ptr()) };
-        self.owned_class(ptr, delete, "FindClass").map(LocalClass)
+        self.owned_ref(ptr, delete, "FindClass").map(LocalClass)
     }
 
-    fn owned_class(
+    /// Load an ASCII binary name (for example `c"dev.example.Callback"`)
+    /// with an explicit class loader and require that exact loader to be
+    /// its defining loader. A parent-provided class is rejected.
+    ///
+    /// # Safety
+    /// `loader` must be a live, non-null JNI reference to a
+    /// `java.lang.ClassLoader` in this VM, usable on the current thread
+    /// throughout this call.
+    pub unsafe fn load_owned_class(
+        &self,
+        loader: NonNull<c_void>,
+        binary_name: &CStr,
+    ) -> Result<LocalClass<'_, 'thread>, Error> {
+        if binary_name.to_bytes().split(|b| *b == b'.').any(|part| {
+            part.is_empty()
+                || part
+                    .iter()
+                    .any(|b| !b.is_ascii_alphanumeric() && !matches!(*b, b'_' | b'$'))
+        }) {
+            return Err(Error::InvalidClassName);
+        }
+
+        let table = self.ready_table()?;
+        // SAFETY: all of these exact JNI slots are checked against the headers.
+        let (new_string, get_method, call, same, delete) = unsafe {
+            (
+                core::ptr::addr_of!((*table).new_string_utf).read(),
+                core::ptr::addr_of!((*table).get_method_id).read(),
+                core::ptr::addr_of!((*table).call_object_method_a).read(),
+                core::ptr::addr_of!((*table).is_same_object).read(),
+                core::ptr::addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let new_string = new_string.ok_or(Error::MissingFunction("NewStringUTF"))?;
+        let get_method = get_method.ok_or(Error::MissingFunction("GetMethodID"))?;
+        let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
+        let same = same.ok_or(Error::MissingFunction("IsSameObject"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+
+        let loader_class = self.find_class(c"java/lang/ClassLoader")?;
+        let class_class = self.find_class(c"java/lang/Class")?;
+        let env = self.ptr.as_ptr();
+
+        // SAFETY: both classes were found above; signatures correspond to
+        // their Java declarations. Results are used only without an exception.
+        let load = unsafe {
+            get_method(
+                env,
+                loader_class.0.ptr.as_ptr(),
+                c"loadClass".as_ptr(),
+                c"(Ljava/lang/String;)Ljava/lang/Class;".as_ptr(),
+            )
+        };
+        let load = self.checked_pointer(load, "ClassLoader.loadClass method ID")?;
+        let owner_of = unsafe {
+            get_method(
+                env,
+                class_class.0.ptr.as_ptr(),
+                c"getClassLoader".as_ptr(),
+                c"()Ljava/lang/ClassLoader;".as_ptr(),
+            )
+        };
+        let owner_of = self.checked_pointer(owner_of, "Class.getClassLoader method ID")?;
+        // SAFETY: ASCII is valid modified UTF-8 and the C string is live.
+        let name = unsafe { new_string(env, binary_name.as_ptr()) };
+        let name = self.owned_ref(name, delete, "NewStringUTF")?;
+        let args = [JValue {
+            object: name.ptr.as_ptr(),
+        }];
+        // SAFETY: caller guarantees loader type and validity; the single
+        // argument is a Java String of the type expected by loadClass.
+        let class = unsafe { call(env, loader.as_ptr(), load.as_ptr(), args.as_ptr()) };
+        let class = self.owned_ref(class, delete, "ClassLoader.loadClass")?;
+        // SAFETY: class is the Java Class returned above. No arguments needed.
+        let defining = unsafe {
+            call(
+                env,
+                class.ptr.as_ptr(),
+                owner_of.as_ptr(),
+                core::ptr::null(),
+            )
+        };
+        // A null defining loader is valid for bootstrap classes. It can never
+        // match the non-null supplied loader, but preserve exceptions first.
+        let defining = match self.owned_ref(defining, delete, "Class.getClassLoader") {
+            Err(Error::NullResult(_)) => return Err(Error::WrongDefiningLoader),
+            other => other?,
+        };
+        // SAFETY: both references are valid; JNI identity is not pointer equality.
+        if unsafe { same(env, loader.as_ptr(), defining.ptr.as_ptr()) } == 0 {
+            return Err(Error::WrongDefiningLoader);
+        }
+        Ok(LocalClass(class))
+    }
+
+    fn checked_pointer(
+        &self,
+        ptr: *mut c_void,
+        name: &'static str,
+    ) -> Result<NonNull<c_void>, Error> {
+        if self.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        NonNull::new(ptr).ok_or(Error::NullResult(name))
+    }
+
+    fn owned_ref(
         &self,
         ptr: *mut c_void,
         delete: DeleteRefFn,
         name: &'static str,
-    ) -> Result<OwnedClass<'_, 'thread>, Error> {
-        let owned = NonNull::new(ptr).map(|ptr| OwnedClass {
+    ) -> Result<OwnedRef<'_, 'thread>, Error> {
+        let owned = NonNull::new(ptr).map(|ptr| OwnedRef {
             env: self,
             ptr,
             delete,
@@ -330,6 +464,27 @@ mod tests {
             core::mem::offset_of!(NativeInterface, register_natives),
             215 * size
         );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, is_same_object),
+            24 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, get_method_id),
+            33 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, call_object_method_a),
+            36 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, new_string_utf),
+            167 * size
+        );
+        assert_eq!(core::mem::size_of::<JValue>(), 8);
+        assert_eq!(
+            core::mem::align_of::<JValue>(),
+            core::mem::align_of::<i64>()
+        );
         assert_eq!(core::mem::size_of::<NativeMethod<'_>>(), 3 * size);
         assert_eq!(core::mem::offset_of!(NativeMethod<'_>, name), 0);
         assert_eq!(core::mem::offset_of!(NativeMethod<'_>, descriptor), size);
@@ -351,7 +506,14 @@ mod tests {
             new_global_ref: None,
             delete_global_ref: None,
             delete_local_ref: None,
-            _before_register_natives: [None; 191],
+            is_same_object: None,
+            _before_get_method_id: [None; 8],
+            get_method_id: None,
+            _before_call_object: [None; 2],
+            call_object_method_a: None,
+            _before_new_string_utf: [None; 130],
+            new_string_utf: None,
+            _before_register_natives: [None; 47],
             register_natives: None,
             _before_exception_check: [None; 12],
             exception_check: Some(fake_exception),
@@ -390,7 +552,14 @@ mod tests {
             new_global_ref: None,
             delete_global_ref: None,
             delete_local_ref: None,
-            _before_register_natives: [None; 191],
+            is_same_object: None,
+            _before_get_method_id: [None; 8],
+            get_method_id: None,
+            _before_call_object: [None; 2],
+            call_object_method_a: None,
+            _before_new_string_utf: [None; 130],
+            new_string_utf: None,
+            _before_register_natives: [None; 47],
             register_natives: None,
             _before_exception_check: [None; 12],
             exception_check: None,
