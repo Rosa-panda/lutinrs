@@ -1717,6 +1717,26 @@ fn verify_native_image_decode(api_level: i32) -> Result<(), Box<dyn std::error::
         return Err("native F16 decoder wrote before rejecting its stride".into());
     }
     let f16 = f16_decoder.decode_into(&mut half, 32)?;
+    {
+        use lutin_android_bridge::native::PackedRgba10;
+        const CANARY: u32 = 0x3a3a_5a5a;
+        let mut projected = [CANARY; 8];
+        if !matches!(f16.write_packed_rgba10(&mut projected[..6], 4),
+            Err(ImageDecodeError::DestinationTooSmall { required: 28 }))
+            || projected != [CANARY; 8]
+        {
+            return Err("F16 packed projection touched an undersized destination".into());
+        }
+        if f16.write_packed_rgba10(&mut projected, 4)? != 7
+            || projected[0] != PackedRgba10::word_from_f16([0x3c00, 0, 0, 0x3c00])
+            || projected[2] != PackedRgba10::word_from_f16([0, 0, 0x3c00, 0x3c00])
+            || projected[3] != CANARY || projected[7] != CANARY
+        {
+            return Err("numeric F16 to packed RGBA10 output or padding changed".into());
+        }
+        log::info!("LutinRS verified Rust numeric packed RGBA10 from native F16 decode");
+    }
+
     if f16.color_space() != lutin_android_bridge::native::DecodedColorSpace::Srgb
         || f16.alpha_mode() != DecodedAlphaMode::Premultiplied
         || f16.row_words(1).map(<[u64]>::len) != Some(3)
@@ -1897,6 +1917,16 @@ fn verify_native_png16_encode() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err(format!("native PNG16 linear roundtrip mismatch: {dark:04x?}").into());
     }
+    let mut words = [0xaaa5_555a; 3];
+    if view.write_packed_rgba10(&mut words, 3)? != 2
+        || !matches!(words[0] & 0x3ff, 16 | 17)
+        || words[0] & !0x3ff != 3 << 30
+        || words[1] != ((3 << 30) | (1023 << 20))
+        || words[2] != 0xaaa5_555a
+    {
+        return Err("native PNG16 half-float packed projection mismatch".into());
+    }
+    log::info!("LutinRS verified native PNG16 to numeric packed RGBA10");
     Ok(())
 }
 

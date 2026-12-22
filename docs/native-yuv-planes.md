@@ -167,3 +167,15 @@ as a disposable producer of generated ten-bit values. Rust owns the
 consumer and verifies timestamp, exact active words, out-of-bounds
 rejection, packed output and slot release. The library itself needs no
 Java writer, camera, display capture or network.
+
+`DecodedRgbaF16::write_packed_rgba10` is an explicit Rust numeric
+projection of already decoded native half-float channels, independent
+of whether Android can decode the source directly as packed RGB10.
+It rounds the exact binary16 value to the nearest even unsigned
+code, clamps each channel, maps NaNs to zero, and leaves row padding
+untouched. It does not re-associate alpha, change transfer functions,
+or perform HDR tone mapping. No decoder silently calls this method.
+See [Android's native bitmap format enums](https://android.googlesource.com/platform/frameworks/native/+/master/include/android/bitmap.h)
+and [Khronos packed format reference](https://registry.khronos.org/VulkanSC/specs/latest-ratified/pdf/vkspec.pdf#page=1506).
+The host checks every half-float bit pattern; the emulator fixture uses
+the app's existing generated PNG, not a real image stream.
