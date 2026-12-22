@@ -9,15 +9,15 @@ use core::{
 use lutin_android_bridge::native::{
     AppSurfaceLayer, HardwareBuffer, HardwareBufferUsage, NativeFrameBudgetResult,
     NativeFrameBudgetTicket, NativePresentationTarget, NativeSyncFence, NativeWindow, PixelFormat,
-    RetiredSurfaceBuffer, SurfaceCommit, SurfaceCommitStatus, SurfaceReclaim, SurfaceReleaseStatus,
-    SyncFenceStatus, TimerClock,
+    PixelRect, RetiredSurfaceBuffer, SurfaceCommit, SurfaceCommitStatus, SurfaceLayerError,
+    SurfaceReclaim, SurfaceReleaseStatus, SyncFenceStatus, TimerClock,
 };
 use std::{
     collections::HashMap,
     ffi::CString,
     sync::{
-        atomic::{AtomicUsize, Ordering},
         OnceLock,
+        atomic::{AtomicUsize, Ordering},
     },
 };
 
@@ -37,6 +37,7 @@ static NEXT: AtomicUsize = AtomicUsize::new(1);
 thread_local! {
     static ACTIVE: RefCell<HashMap<usize, Probe>> = RefCell::new(HashMap::new());
 }
+const FIRST_COLOR: [u8; 4] = [0x20, 0x40, 0x60, 0xff];
 struct Probe {
     instance: usize,
     layer: AppSurfaceLayer<'static>,
@@ -271,6 +272,10 @@ impl Probe {
                     return false;
                 }
                 marker("verified own SurfaceControl replacement", self.instance);
+                marker(
+                    "verified own SurfaceControl partial damage completed",
+                    self.instance,
+                );
                 if self.attach_timeline {
                     marker(
                         "verified own SurfaceControl timeline-tagged completion",
@@ -300,14 +305,23 @@ impl Probe {
     }
 
     fn submit_replacement(&mut self, timeline: Option<NativePresentationTarget>) -> bool {
-        match fresh_buffer().and_then(|buffer| {
-            submit(
-                &mut self.layer,
-                buffer,
-                [0x30, 0x70, 0x20, 0xff],
-                timeline,
-                true,
-            )
+        match fresh_buffer().and_then(|mut buffer| {
+            let damage = PixelRect::new(2, 3, 4, 5).ok_or(())?;
+            let mut pixels = [0u8; 8 * 8 * 4];
+            let packed = pixels.as_chunks_mut::<4>().0;
+            packed.fill(FIRST_COLOR);
+            for y in damage.y() {
+                let x = damage.x();
+                packed[(y * 8 + x.start)..(y * 8 + x.end)].fill([0x30, 0x70, 0x20, 0xff]);
+            }
+            // Fresh app allocation, fully initialized. Pixels outside the
+            // advertised rectangle match the previous submitted buffer.
+            write_pixels(&mut buffer, &pixels)?;
+            unsafe {
+                self.layer
+                    .submit_damaged(buffer, None, timeline, true, &[damage])
+            }
+            .map_err(|_| ())
         }) {
             Ok(ticket) => {
                 self.phase = Phase::Replacement(ticket);
@@ -381,12 +395,9 @@ fn submit(
     timeline: Option<NativePresentationTarget>,
     observe: bool,
 ) -> Result<SurfaceCommit, ()> {
-    // App-only allocation: fresh or returned after proven release.
-    let mut writer = unsafe { buffer.lock_write() }.map_err(|_| ())?;
     let mut pixels = [0u8; 8 * 8 * 4];
     pixels.as_chunks_mut::<4>().0.fill(rgba);
-    writer.write_packed(&pixels).map_err(|_| ())?;
-    writer.unlock_sync().map_err(|_| ())?;
+    write_pixels(&mut buffer, &pixels)?;
     unsafe {
         if observe {
             child.submit_observed(buffer, None, timeline)
@@ -395,6 +406,13 @@ fn submit(
         }
     }
     .map_err(|_| ())
+}
+
+fn write_pixels(buffer: &mut HardwareBuffer, pixels: &[u8]) -> Result<(), ()> {
+    // App-only allocation: fresh or returned after proven release.
+    let mut writer = unsafe { buffer.lock_write() }.map_err(|_| ())?;
+    writer.write_packed(pixels).map_err(|_| ())?;
+    writer.unlock_sync().map_err(|_| ())
 }
 
 pub(crate) fn start(
@@ -408,7 +426,27 @@ pub(crate) fn start(
     let mut layer = AppSurfaceLayer::from_owned_window(window).map_err(|_| ())?;
     let buffer = fresh_buffer()?;
     let first_allocation = buffer.as_raw().as_ptr().addr();
-    let first = submit(&mut layer, buffer, [0x20, 0x40, 0x60, 0xff], None, false)?;
+    let damage = PixelRect::new(0, 0, 1, 1).ok_or(())?;
+    // Initialize even for the negative submission: if the rejection regresses,
+    // the test must not hand Android an uninitialized image.
+    let mut buffer = buffer;
+    let mut first_pixels = [0u8; 8 * 8 * 4];
+    first_pixels.as_chunks_mut::<4>().0.fill(FIRST_COLOR);
+    write_pixels(&mut buffer, &first_pixels)?;
+    let buffer = match unsafe { layer.submit_damaged(buffer, None, None, false, &[damage]) } {
+        Err(rejected)
+            if rejected.error == SurfaceLayerError::InvalidDamage
+                && rejected.buffer.as_raw().as_ptr().addr() == first_allocation =>
+        {
+            rejected.buffer
+        }
+        _ => return Err(()),
+    };
+    marker(
+        "verified own SurfaceControl first partial damage rejected",
+        instance,
+    );
+    let first = unsafe { layer.submit(buffer, None) }.map_err(|_| ())?;
     ACTIVE.with(|active| {
         active.borrow_mut().insert(
             token,

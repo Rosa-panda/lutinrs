@@ -79,6 +79,45 @@ const _: () = {
     assert!(core::mem::offset_of!(PixelRect, bottom) == 12);
 };
 
+/// Check before C allocation or acquire-fence ownership transfer. Stride can
+/// differ between buffers; damage is expressed in visible pixels.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn damage_count(
+    previous: Option<BufferLayout>,
+    next: BufferLayout,
+    rectangles: &[PixelRect],
+) -> Option<u32> {
+    let previous = previous?;
+    if !(1..=8).contains(&rectangles.len())
+        || (previous.width(), previous.height(), previous.format())
+            != (next.width(), next.height(), next.format())
+        || rectangles
+            .iter()
+            .any(|r| !r.fits_in(next.width(), next.height()))
+    {
+        return None;
+    }
+    Some(rectangles.len() as u32)
+}
+#[cfg(test)]
+#[test]
+fn partial_damage_requires_a_known_compatible_previous_frame() {
+    let a = BufferLayout::new(8, 6, 8, PixelFormat::Rgba8888).unwrap();
+    let b = BufferLayout::new(8, 6, 16, PixelFormat::Rgba8888).unwrap();
+    let resized = BufferLayout::new(9, 6, 16, PixelFormat::Rgba8888).unwrap();
+    let reformatted = BufferLayout::new(8, 6, 16, PixelFormat::Rgb565).unwrap();
+    let rect = PixelRect::new(6, 4, 8, 6).unwrap();
+    let outside = PixelRect::new(6, 4, 9, 6).unwrap();
+    assert_eq!(damage_count(Some(a), b, &[rect]), Some(1));
+    assert_eq!(damage_count(Some(a), b, &[rect; 8]), Some(8));
+    assert_eq!(damage_count(None, b, &[rect]), None);
+    assert_eq!(damage_count(Some(a), b, &[]), None);
+    assert_eq!(damage_count(Some(a), b, &[rect; 9]), None);
+    assert_eq!(damage_count(Some(a), b, &[rect, outside]), None);
+    assert_eq!(damage_count(Some(a), resized, &[rect]), None);
+    assert_eq!(damage_count(Some(a), reformatted, &[rect]), None);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BufferLayout {
     width: usize,
@@ -275,9 +314,11 @@ mod tests {
                         &destination[visible.clone()],
                         &source[row * layout.row_bytes()..(row + 1) * layout.row_bytes()]
                     );
-                    assert!(destination[visible.end..(row + 1) * layout.stride_bytes()]
-                        .iter()
-                        .all(|x| *x == 0xA5));
+                    assert!(
+                        destination[visible.end..(row + 1) * layout.stride_bytes()]
+                            .iter()
+                            .all(|x| *x == 0xA5)
+                    );
                 }
                 assert_eq!(layout.is_tightly_packed(), stride == 3);
             }
@@ -319,6 +360,11 @@ impl BufferRotation {
 #[cfg(test)]
 #[test]
 fn right_angle_buffer_transforms_are_exact() {
-    assert_eq!([0, 90, 180, 270].map(|angle| BufferRotation::from_clockwise_degrees(angle).unwrap().native_bits()), [0, 4, 3, 7]);
+    assert_eq!(
+        [0, 90, 180, 270].map(|angle| BufferRotation::from_clockwise_degrees(angle)
+            .unwrap()
+            .native_bits()),
+        [0, 4, 3, 7]
+    );
     assert_eq!(BufferRotation::from_clockwise_degrees(45), None);
 }

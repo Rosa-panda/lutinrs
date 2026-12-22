@@ -104,6 +104,10 @@ if (( api >= 29 )); then
     done
     if (( ! composed )); then printf '%s\n' "$output" >&2; exit 1; fi
     grep -E "LutinRS (received own previous SurfaceControl release fence|received no reusable previous SurfaceControl buffer|verified own previous SurfaceControl fence signaled|verified own SurfaceControl buffer reused) instance=$instance$" <<< "$output"
+    grep -E "LutinRS verified own SurfaceControl first partial damage rejected instance=$instance$" <<< "$output" ||
+        { printf '%s\n' "$output" >&2; exit 1; }
+    grep -E "LutinRS verified own SurfaceControl partial damage completed instance=$instance$" <<< "$output" ||
+        { printf '%s\n' "$output" >&2; exit 1; }
     printf 'Own SurfaceControl first and replacement transactions completed PID %s instance %s.\n' "$pid" "$instance"
     grep -E "LutinRS verified own SurfaceControl latch report instance=$instance$" <<< "$output" ||
         { printf '%s\n' "$output" >&2; exit 1; }

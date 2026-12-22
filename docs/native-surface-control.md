@@ -87,3 +87,26 @@ The fixture queries only completion-time data for its own replacement
 transaction, after checking completion. It requires the reported latch
 and either a successful present-fence signal or an explicit unavailable
 result. See the [NDK present fence contract](https://developer.android.com/ndk/reference/group/native-activity#ASurfaceTransactionStats_getPresentFenceFd).
+
+
+## Replacement buffer damage (API 29+)
+
+`AppSurfaceLayer::submit_damaged` passes one to eight nonempty buffer-pixel
+rectangles to `ASurfaceTransaction_setDamageRegion` in the same transaction
+as the app's buffer and optional timeline target. Rectangles are borrowed only
+for the call; no heap allocation for the Rust region and no Java trampoline.
+The explicit path rejects first frames, format or dimension changes, and
+out-of-bounds rectangles before native dispatch or fence transfer. Ordinary
+submission defaults to full damage. The first ordinary submission after a
+partial one explicitly marks the full incoming buffer: AOSP retains a damage
+region in the layer state on some implementations.
+
+Damage describes **all** differences from the last submitted image, not the
+last contents of a recycled allocation; the incoming buffer must be fully
+initialized and synchronized. Completion confirms the native transaction
+finished, not that fewer pixels were composed or an FPS improvement.
+
+References: [public NDK transaction API](https://developer.android.com/ndk/reference/group/native-activity#ASurfaceTransaction_setDamageRegion),
+[AOSP native region union and empty-region behavior](https://android.googlesource.com/platform/frameworks/base/+/b2a805df9f44/native/android/surface_control.cpp),
+[SurfaceFlinger layer state](https://android.googlesource.com/platform/frameworks/native/+/aedcfe8397afed5eb5f823e5fe40b7cbf3c1c908/services/surfaceflinger/BufferStateLayer.cpp),
+[AndroidX previous-buffer contract](https://android.googlesource.com/platform/frameworks/support/+/ca605bb8252537ca981b60ec9d6ea341d7a9512c/graphics/graphics-core/src/main/java/androidx/graphics/surface/SurfaceControlCompat.kt).

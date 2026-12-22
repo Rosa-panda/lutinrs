@@ -21,6 +21,10 @@ TYPE(ASurfaceTransaction_delete,void(*)(ASurfaceTransaction*));
 TYPE(ASurfaceTransaction_apply,void(*)(ASurfaceTransaction*));
 TYPE(ASurfaceTransaction_reparent,void(*)(ASurfaceTransaction*,ASurfaceControl*,ASurfaceControl*));
 TYPE(ASurfaceTransaction_setVisibility,void(*)(ASurfaceTransaction*,ASurfaceControl*,ASurfaceTransactionVisibility));
+static_assert(sizeof(ARect)==16 && alignof(ARect)==alignof(int32_t));
+static_assert(offsetof(ARect,left)==0 && offsetof(ARect,top)==4);
+static_assert(offsetof(ARect,right)==8 && offsetof(ARect,bottom)==12);
+TYPE(ASurfaceTransaction_setDamageRegion,void(*)(ASurfaceTransaction*,ASurfaceControl*,const ARect*,uint32_t));
 TYPE(ASurfaceTransaction_setBuffer,void(*)(ASurfaceTransaction*,ASurfaceControl*,AHardwareBuffer*,int));
 TYPE(ASurfaceTransaction_setOnComplete,void(*)(ASurfaceTransaction*,void*,ASurfaceTransaction_OnComplete));
 #if __ANDROID_API__ >= 33

@@ -3,8 +3,8 @@
 //! no display capture, external layers, or access to system compositor state.
 use super::surface_commit_state::State;
 use super::{
-    HardwareBuffer, NativePresentationTarget, NativeSyncFence, NativeWindow, SurfaceCommitStatus,
-    SurfaceReleaseStatus,
+    HardwareBuffer, NativePresentationTarget, NativeSyncFence, NativeWindow, PixelRect,
+    SurfaceCommitStatus, SurfaceReleaseStatus,
 };
 use core::{
     ffi::{c_char, c_void},
@@ -31,6 +31,7 @@ struct Stats {
 }
 type Complete = unsafe extern "C" fn(*mut c_void, *mut Stats);
 type FrameTimelineSetter = unsafe extern "C" fn(*mut Transaction, i64);
+type DamageSetter = unsafe extern "C" fn(*mut Transaction, *mut Control, *const PixelRect, u32);
 type LatchGetter = unsafe extern "C" fn(*mut Stats) -> i64;
 type PresentFenceGetter = unsafe extern "C" fn(*mut Stats) -> i32;
 struct Api {
@@ -40,6 +41,7 @@ struct Api {
     delete_transaction: unsafe extern "C" fn(*mut Transaction),
     apply: unsafe extern "C" fn(*mut Transaction),
     timeline: Option<FrameTimelineSetter>,
+    damage: Option<DamageSetter>,
     presentation: Option<(LatchGetter, PresentFenceGetter)>,
     reparent: unsafe extern "C" fn(*mut Transaction, *mut Control, *mut Control),
     visibility: unsafe extern "C" fn(*mut Transaction, *mut Control, i8),
@@ -116,6 +118,13 @@ fn api() -> Result<&'static Api, SurfaceLayerError> {
             .map(|ptr| unsafe {
                 core::mem::transmute::<*mut c_void, FrameTimelineSetter>(ptr.as_ptr())
             }),
+            damage: NonNull::new(unsafe {
+                dlsym(
+                    handle.as_ptr(),
+                    c"ASurfaceTransaction_setDamageRegion".as_ptr(),
+                )
+            })
+            .map(|ptr| unsafe { core::mem::transmute::<*mut c_void, DamageSetter>(ptr.as_ptr()) }),
             presentation: latch
                 .zip(present_fence)
                 .map(|(latch, present_fence)| unsafe {
@@ -167,6 +176,8 @@ pub enum SurfaceLayerError {
     Closed,
     Pending,
     InvalidBuffer,
+    InvalidDamage,
+    DamageUnavailable,
     FrameTimelineUnavailable,
     PresentationStatsUnavailable,
     AllocationFailed,
@@ -405,6 +416,7 @@ pub struct AppSurfaceLayer<'window> {
     control: Option<NonNull<Control>>,
     pending: Option<Pending>,
     current: Option<HardwareBuffer>,
+    current_has_damage_hint: bool,
     _parent: PhantomData<&'window mut NativeWindow>,
     _owned_parent: Option<NativeWindow>,
 }
@@ -421,6 +433,7 @@ impl<'window> AppSurfaceLayer<'window> {
             control: Some(NonNull::new(raw).ok_or(SurfaceLayerError::Unavailable)?),
             pending: None,
             current: None,
+            current_has_damage_hint: false,
             _parent: PhantomData,
             _owned_parent: None,
         })
@@ -439,7 +452,7 @@ impl<'window> AppSurfaceLayer<'window> {
         buffer: HardwareBuffer,
         acquire_fence: Option<OwnedFd>,
     ) -> Result<SurfaceCommit, SurfaceSubmitError> {
-        unsafe { self.submit_inner(buffer, acquire_fence, None, false) }
+        unsafe { self.submit_inner(buffer, acquire_fence, None, false, None) }
     }
 
     /// Submit with a fresh API33 Choreographer frame-timeline target.
@@ -456,7 +469,7 @@ impl<'window> AppSurfaceLayer<'window> {
         acquire_fence: Option<OwnedFd>,
         target: NativePresentationTarget,
     ) -> Result<SurfaceCommit, SurfaceSubmitError> {
-        unsafe { self.submit_inner(buffer, acquire_fence, Some(target), false) }
+        unsafe { self.submit_inner(buffer, acquire_fence, Some(target), false, None) }
     }
 
     /// Submit and opt in to completion-time latch and presentation evidence.
@@ -471,7 +484,30 @@ impl<'window> AppSurfaceLayer<'window> {
         acquire_fence: Option<OwnedFd>,
         target: Option<NativePresentationTarget>,
     ) -> Result<SurfaceCommit, SurfaceSubmitError> {
-        unsafe { self.submit_inner(buffer, acquire_fence, target, true) }
+        unsafe { self.submit_inner(buffer, acquire_fence, target, true, None) }
+    }
+
+    /// Submit a replacement with an explicit compositor damage hint on API 29+.
+    /// Rectangles use incoming buffer coordinates (right/bottom exclusive).
+    /// Requires 1–8 in-bounds rectangles and a completed previous buffer with
+    /// the same dimensions and pixel format. Use ordinary submit for the first
+    /// frame, a layout change, or if the changed pixels are not known.
+    /// Latch/present observation and the optional timeline target work as in
+    /// submit_observed. Damage is a hint, not evidence of reduced work.
+    ///
+    /// # Safety
+    /// The buffer ownership and producer-fence requirements of submit apply.
+    /// Initialize the entire buffer; all differences from the last submitted
+    /// frame must be covered even when reusing an older allocation.
+    pub unsafe fn submit_damaged(
+        &mut self,
+        buffer: HardwareBuffer,
+        acquire_fence: Option<OwnedFd>,
+        target: Option<NativePresentationTarget>,
+        observe: bool,
+        rectangles: &[PixelRect],
+    ) -> Result<SurfaceCommit, SurfaceSubmitError> {
+        unsafe { self.submit_inner(buffer, acquire_fence, target, observe, Some(rectangles)) }
     }
 
     unsafe fn submit_inner(
@@ -480,7 +516,15 @@ impl<'window> AppSurfaceLayer<'window> {
         acquire_fence: Option<OwnedFd>,
         target: Option<NativePresentationTarget>,
         observe: bool,
+        damage: Option<&[PixelRect]>,
     ) -> Result<SurfaceCommit, SurfaceSubmitError> {
+        let reset_damage = if damage.is_none() && self.current_has_damage_hint {
+            let layout = buffer.layout();
+            // Layout was constructed from positive i32 dimensions.
+            PixelRect::new(0, 0, layout.width() as i32, layout.height() as i32)
+        } else {
+            None
+        };
         let prepared = (|| {
             let control = self.control.ok_or(SurfaceLayerError::Closed)?;
             if self
@@ -503,6 +547,36 @@ impl<'window> AppSurfaceLayer<'window> {
             {
                 return Err(SurfaceLayerError::InvalidBuffer);
             }
+            let region = damage
+                .map(|rectangles| {
+                    let previous = self.current.as_ref().map(HardwareBuffer::layout);
+                    let completed = self.pending.as_ref().is_some_and(|pending| {
+                        pending.state.status() == SurfaceCommitStatus::Completed
+                    });
+                    let count = super::surface_layout::damage_count(
+                        previous.filter(|_| completed),
+                        buffer.layout(),
+                        rectangles,
+                    )
+                    .ok_or(SurfaceLayerError::InvalidDamage)?;
+                    let set = self
+                        .api
+                        .damage
+                        .ok_or(SurfaceLayerError::DamageUnavailable)?;
+                    Ok((set, rectangles.as_ptr(), count))
+                })
+                .transpose()?;
+            // SurfaceFlinger can retain the previous damage in layer state.
+            // On the transition back to default, explicitly mark every pixel.
+            let region = if let Some(full) = reset_damage.as_ref() {
+                let set = self
+                    .api
+                    .damage
+                    .ok_or(SurfaceLayerError::DamageUnavailable)?;
+                Some((set, core::ptr::from_ref(full), 1))
+            } else {
+                region
+            };
             let timeline = target
                 .map(|target| {
                     self.api
@@ -541,16 +615,25 @@ impl<'window> AppSurfaceLayer<'window> {
                         presentation: presentation.as_ref().map(Arc::downgrade),
                     },
                 );
-            Ok((control, tx, token, state, release, timeline, presentation))
+            Ok((
+                control,
+                tx,
+                token,
+                state,
+                release,
+                timeline,
+                presentation,
+                region,
+            ))
         })();
-        let (control, tx, token, state, release, timeline, presentation) = match prepared {
+        let (control, tx, token, state, release, timeline, presentation, region) = match prepared {
             Ok(value) => value,
             Err(error) => {
                 return Err(SurfaceSubmitError {
                     error,
                     buffer,
                     acquire_fence,
-                })
+                });
             }
         };
         let fence = acquire_fence.map(IntoRawFd::into_raw_fd).unwrap_or(-1);
@@ -566,6 +649,10 @@ impl<'window> AppSurfaceLayer<'window> {
                 buffer.as_raw().as_ptr(),
                 fence,
             );
+            if let Some((set, rectangles, count)) = region {
+                // The NDK copies the region synchronously into the transaction.
+                set(tx.raw.as_ptr(), control.as_ptr(), rectangles, count);
+            }
             (self.api.visibility)(tx.raw.as_ptr(), control.as_ptr(), 1);
             (self.api.complete)(
                 tx.raw.as_ptr(),
@@ -575,6 +662,7 @@ impl<'window> AppSurfaceLayer<'window> {
             (self.api.apply)(tx.raw.as_ptr());
         }
         let previous = self.current.replace(buffer).zip(release);
+        self.current_has_damage_hint = damage.is_some();
         self.pending = Some(Pending {
             token,
             state: state.clone(),
