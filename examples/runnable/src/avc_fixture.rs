@@ -1,8 +1,8 @@
 //! Only the disposable app's own synthesized video and offscreen reader.
 use core::{ffi::c_void, marker::PhantomData, ptr::NonNull};
 use lutin_android_bridge::native::{
-    AvcDecodeInput, AvcMediaExtractor, AvcSurfaceConfig, InputResult, NativeAvcSurfaceDecoder,
-    NativeWindow, SurfaceVideoOutput, TimerClock, TimerDeadline,
+    AvcDecodeInput, AvcMediaExtractor, AvcSurfaceConfig, AvcSyncSeek, InputResult, MediaCodecError,
+    NativeAvcSurfaceDecoder, NativeWindow, SurfaceVideoOutput, TimerClock, TimerDeadline,
 };
 use std::time::{Duration, Instant};
 
@@ -235,6 +235,12 @@ fn fixture_mp4(cache: &std::path::Path) -> Result<(), String> {
     let (reader, mut window) = offscreen()?;
     let mut decoder = NativeAvcSurfaceDecoder::from_track_format(&mut window, &format)
         .map_err(|e| e.to_string())?;
+    if !matches!(
+        decoder.flush_for_seek(),
+        Err(MediaCodecError::FlushNotReady)
+    ) {
+        return Err("AVC decoder allowed an early flush that can lose codec configuration".into());
+    }
     let mut queued = Vec::new();
     let mut ready = Vec::new();
     let mut input_ended = false;
@@ -310,8 +316,97 @@ fn fixture_mp4(cache: &std::path::Path) -> Result<(), String> {
     if reader.try_acquire()?.is_some() {
         return Err("discarded AVC MP4 frame appeared at the consumer".into());
     }
+    verify_seek_resume(&mut extractor, &mut decoder, &reader)?;
     decoder.close().map_err(|e| e.to_string())?;
     log::info!("LutinRS verified direct MP4 AVC extractor-to-surface transfer");
+    Ok(())
+}
+
+fn verify_seek_resume(
+    extractor: &mut AvcMediaExtractor,
+    decoder: &mut NativeAvcSurfaceDecoder<'_>,
+    reader: &FixtureReader,
+) -> Result<(), String> {
+    decoder.flush_for_seek().map_err(|e| e.to_string())?;
+    let target = Duration::from_millis(150);
+    let next = extractor
+        .seek_sync(target, AvcSyncSeek::Next)
+        .map_err(|e| e.to_string())?
+        .ok_or("missing next AVC sync sample")?;
+    let earlier = extractor
+        .seek_sync(target, AvcSyncSeek::Previous)
+        .map_err(|e| e.to_string())?
+        .ok_or("missing previous AVC sync sample")?;
+    if (next.presentation_time_us, earlier.presentation_time_us) != (200_000, 0) {
+        return Err("native AVC seek did not select the expected adjacent sync frames".into());
+    }
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut queued = false;
+    let mut ended = false;
+    let mut submitted = None;
+    loop {
+        if Instant::now() >= deadline {
+            return Err("AVC native seek fixture deadline".into());
+        }
+        if !queued {
+            match extractor
+                .queue_sample(decoder, Duration::ZERO)
+                .map_err(|e| e.to_string())?
+            {
+                AvcDecodeInput::WouldBlock => {}
+                AvcDecodeInput::Queued(sample) if sample == earlier => queued = true,
+                _ => {
+                    return Err(
+                        "first sample after seek did not match the actual sync point".into(),
+                    )
+                }
+            }
+        } else if !ended {
+            ended = decoder
+                .finish_input(Duration::ZERO)
+                .map_err(|e| e.to_string())?
+                == InputResult::Queued;
+        }
+        match decoder
+            .poll_output(Duration::from_millis(20))
+            .map_err(|e| e.to_string())?
+        {
+            SurfaceVideoOutput::EndOfStream => break,
+            SurfaceVideoOutput::Frame(frame) => {
+                if frame.info().presentation_time_us != 0 || submitted.is_some() {
+                    return Err(
+                        "stream after flush emitted a stale frame or wrong timestamp".into(),
+                    );
+                }
+                let target = TimerDeadline::after(TimerClock::Monotonic, Duration::from_millis(10))
+                    .map_err(|e| e.to_string())?;
+                submitted = Some(target.elapsed_timestamp().as_nanos());
+                frame.submit_at(target).map_err(|e| e.to_string())?;
+            }
+            _ => {}
+        }
+    }
+    if !ended {
+        return Err("AVC seek replay did not finish input".into());
+    }
+    let stamp = submitted.ok_or("AVC seek replay did not submit a frame")?;
+    let image = loop {
+        if Instant::now() >= deadline {
+            return Err("app reader did not receive the post-seek AVC frame".into());
+        }
+        if let Some(image) = reader.try_acquire()? {
+            break image;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let mut observed = -1;
+    status("AVC seek output timestamp", unsafe {
+        AImage_getTimestamp(image.0.as_ptr(), &mut observed)
+    })?;
+    if observed as u128 != stamp {
+        return Err("app reader saw stale pixels/timing from before the AVC seek".into());
+    }
+    log::info!("LutinRS verified native AVC sync seek and clean output after flush");
     Ok(())
 }
 

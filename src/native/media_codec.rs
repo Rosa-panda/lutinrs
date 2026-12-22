@@ -94,6 +94,7 @@ unsafe extern "C" {
 pub enum MediaCodecError {
     InvalidConfig,
     InvalidTimeout,
+    FlushNotReady,
     InvalidTimestamp,
     Unavailable,
     InputEnded,

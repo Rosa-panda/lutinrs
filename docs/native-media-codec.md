@@ -132,3 +132,15 @@ dequeued codec slot without a Rust payload buffer. Backpressure leaves the
 current extractor sample unconsumed. The caller still queues EOS and drains
 output. The API 35 fixture checks the order and timestamps of two synthetic
 MP4 frames and observes the selected frame in the app's own consumer.
+
+
+### Seeking without re-creating the decoder
+
+For the same coded format, first account for frames already submitted to the
+app's Surface, then use `flush_for_seek` and `seek_sync`. The extractor returns
+the actual previous, next, or closest sync sample without consuming it. Decoder
+flush drops pending native input/output and clears EOS. Flush before the first
+observed output or format change is rejected to avoid Android's early-flush
+codec-specific-data loss. Queue the returned sync sample to resume. Decoder
+flush does not drain previously submitted Surface images or support switching
+the media format. See [Android MediaCodec seeking guidance](https://developer.android.com/reference/android/media/MediaCodec#seeking-adaptive-playback-support).

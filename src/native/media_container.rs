@@ -66,6 +66,7 @@ unsafe extern "C" {
     fn AMediaExtractor_getTrackCount(extractor: *mut Extractor) -> usize;
     fn AMediaExtractor_getTrackFormat(extractor: *mut Extractor, index: usize) -> *mut c_void;
     fn AMediaExtractor_selectTrack(extractor: *mut Extractor, index: usize) -> i32;
+    fn AMediaExtractor_seekTo(extractor: *mut Extractor, time_us: i64, mode: i32) -> i32;
     fn AMediaExtractor_getSampleTrackIndex(extractor: *mut Extractor) -> i32;
     fn AMediaExtractor_getSampleFlags(extractor: *mut Extractor) -> u32;
     fn AMediaExtractor_getSampleTime(extractor: *mut Extractor) -> i64;
@@ -110,6 +111,7 @@ pub enum MediaContainerError {
     InvalidFormat,
     InvalidTrack,
     InvalidPacket,
+    InvalidTimestamp,
     DecoderRequired,
     NoTrackSelected,
     AlreadySelected,
@@ -439,6 +441,23 @@ pub enum AvcDecodeInput {
     EndOfStream,
 }
 
+/// Which native sync sample to choose around a requested media time.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AvcSyncSeek {
+    Previous,
+    Next,
+    Closest,
+}
+impl AvcSyncSeek {
+    fn native(self) -> i32 {
+        match self {
+            Self::Previous => 0,
+            Self::Next => 1,
+            Self::Closest => 2,
+        }
+    }
+}
+
 /// Bounded, caller-owned regular-file or stored-APK source for AVC video.
 /// The underlying platform may accept MP4 and other supported containers.
 pub struct AvcMediaExtractor(RegularMediaExtractor);
@@ -459,6 +478,39 @@ impl AvcMediaExtractor {
 
     pub fn select_avc_track(&mut self, index: usize) -> Result<CodecFormat, MediaContainerError> {
         self.0.select_track(index, c"video/avc")
+    }
+
+    /// Reposition the selected AVC track and report the actual sync sample
+    /// without consuming it. This does not flush or rewind any decoder.
+    /// Keep the decoder and its output surface stopped/drained as appropriate.
+    pub fn seek_sync(
+        &mut self,
+        position: std::time::Duration,
+        mode: AvcSyncSeek,
+    ) -> Result<Option<ExtractedSample>, MediaContainerError> {
+        let ext = &mut self.0;
+        if ext.poisoned {
+            return Err(MediaContainerError::Poisoned);
+        }
+        if ext.selected.is_none() {
+            return Err(MediaContainerError::NoTrackSelected);
+        }
+        let time = i64::try_from(position.as_micros())
+            .map_err(|_| MediaContainerError::InvalidTimestamp)?;
+        // SAFETY: live owned extractor, checked media offset, fixed NDK enum.
+        if let Err(error) = check("AMediaExtractor_seekTo", unsafe {
+            AMediaExtractor_seekTo(ext.raw.as_ptr(), time, mode.native())
+        }) {
+            ext.poisoned = true;
+            return Err(error);
+        }
+        ext.ended = false;
+        let sample = ext.current_sample()?;
+        if sample.is_some_and(|sample| !sample.is_sync) {
+            ext.poisoned = true;
+            return Err(MediaContainerError::InvalidPacket);
+        }
+        Ok(sample)
     }
 
     /// Feed directly into the codec-owned input slot. Before submitting, use

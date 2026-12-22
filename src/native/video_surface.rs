@@ -10,6 +10,7 @@ use std::time::Duration;
 
 #[link(name = "mediandk")]
 unsafe extern "C" {
+    fn AMediaCodec_flush(codec: *mut Codec) -> i32;
     fn AMediaCodec_releaseOutputBufferAtTime(codec: *mut Codec, index: usize, time_ns: i64) -> i32;
 }
 
@@ -53,6 +54,7 @@ pub struct NativeAvcSurfaceDecoder<'window> {
     // Reuse the private native owner/input-slot machinery. Its audio output
     // methods are not exposed for a surface codec.
     core: NativeAudioCodec,
+    saw_output: bool,
     _window: PhantomData<&'window mut NativeWindow>,
 }
 
@@ -84,6 +86,7 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
                 false,
                 window.as_raw().as_ptr(),
             )?,
+            saw_output: false,
             _window: PhantomData,
         })
     }
@@ -154,6 +157,31 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
         self.core.queue(&[], 0, true, wait)
     }
 
+    /// Abandon codec buffers before seeking in the same stream format.
+    /// A fresh codec or a post-flush decoder without observed output must
+    /// not be flushed: Android can lose early codec-specific data. Start
+    /// the new input sequence at a sync frame. Already submitted images
+    /// can remain at the Surface consumer and must be handled by the app.
+    pub fn flush_for_seek(&mut self) -> Result<(), MediaCodecError> {
+        self.core.ready()?;
+        if !self.saw_output {
+            return Err(MediaCodecError::FlushNotReady);
+        }
+        // SAFETY: synchronous codec, no outstanding output guard, owned producer.
+        if let Err(error) = check("AMediaCodec_flush AVC", unsafe {
+            AMediaCodec_flush(self.core.raw.as_ptr())
+        }) {
+            self.core.poisoned = true;
+            return Err(error);
+        }
+        self.core.pending_input = None;
+        self.core.pending_output = None;
+        self.core.input_eos = false;
+        self.core.output_eos = false;
+        self.saw_output = false;
+        Ok(())
+    }
+
     /// Poll the exclusive output slot. The app must service its surface
     /// consumer and treat submission, visibility and display as separate.
     pub fn poll_output(
@@ -172,10 +200,11 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
         match index {
             AGAIN => return Ok(SurfaceVideoOutput::WouldBlock),
             FORMAT_CHANGED => {
-                return CodecFormat::from_raw(unsafe {
+                let format = CodecFormat::from_raw(unsafe {
                     AMediaCodec_getOutputFormat(core.raw.as_ptr())
-                })
-                .map(SurfaceVideoOutput::FormatChanged)
+                })?;
+                self.saw_output = true;
+                return Ok(SurfaceVideoOutput::FormatChanged(format));
             }
             BUFFERS_CHANGED => return Ok(SurfaceVideoOutput::BuffersChanged),
             code if code < 0 => {
@@ -205,6 +234,7 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
                 SurfaceVideoOutput::WouldBlock
             });
         }
+        self.saw_output = true;
         Ok(SurfaceVideoOutput::Frame(SurfaceVideoFrame {
             core,
             index,
