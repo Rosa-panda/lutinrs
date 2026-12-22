@@ -1,7 +1,11 @@
 """Pure tests of the manifest acceptance check (no SDK or device needed)."""
+import io
 import unittest
+import zipfile
 
-from build_cloud_smoke_apk import check_receiver_manifest
+from build_cloud_smoke_apk import (
+    DEFLATED_MP4, STORED_MP4, bundled_mp4, check_bundled_mp4, check_receiver_manifest,
+)
 
 VALID = '''      E: receiver (line=13)
         A: android:name(0x01010003)="dev.lutinrs.runnable.CloudReceiver" (Raw: "dev.lutinrs.runnable.CloudReceiver")
@@ -27,3 +31,23 @@ class ReceiverManifestTests(unittest.TestCase):
     def test_rejects_any_permission(self):
         with self.assertRaises(ValueError):
             check_receiver_manifest(VALID, "uses-permission: name='android.permission.INTERNET'\n")
+
+class BundledAssetTests(unittest.TestCase):
+    def test_required_storage_and_nonzero_archive_offsets(self):
+        for stored_encoding, prefixed, accepted in (
+            (zipfile.ZIP_STORED, True, True),
+            (zipfile.ZIP_DEFLATED, True, False),
+            (zipfile.ZIP_STORED, False, False),
+        ):
+            with self.subTest(stored_encoding=stored_encoding, prefixed=prefixed):
+                fixture = bundled_mp4()
+                with zipfile.ZipFile(io.BytesIO(), "w") as apk:
+                    if prefixed:
+                        apk.writestr("prefix", b"fixture archive prefix")
+                    apk.writestr(STORED_MP4, fixture, compress_type=stored_encoding)
+                    apk.writestr(DEFLATED_MP4, fixture, compress_type=zipfile.ZIP_DEFLATED)
+                    if accepted:
+                        check_bundled_mp4(apk, fixture)
+                    else:
+                        with self.assertRaises(ValueError):
+                            check_bundled_mp4(apk, fixture)

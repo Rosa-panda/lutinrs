@@ -1,6 +1,7 @@
 //! Direct NDK AAC-in-MP4 container data path on app-owned regular files.
 //! No paths, network URLs, protected media, append or arbitrary overwrite.
 use super::{CodecFormat, InputResult, MediaCodecError, NativeAudioCodec};
+use crate::raw::android::AssetRegion;
 use core::{
     ffi::{c_char, c_void},
     marker::PhantomData,
@@ -291,6 +292,15 @@ pub struct AacMediaExtractor {
     _thread: PhantomData<Rc<()>>,
 }
 impl AacMediaExtractor {
+    /// Open an uncompressed APK media asset without copying it to a file.
+    /// Use the region from AppAsset::try_region. The extent is transferred
+    /// unchanged; a prior seek on the Rust reader does not change it.
+    /// The surrounding APK descriptor is never made available to the caller.
+    pub fn from_asset_region(region: AssetRegion) -> Result<Self, MediaContainerError> {
+        let (file, start, length) = region.into_file_extent();
+        Self::new(file, start, length)
+    }
+
     pub fn new(file: File, offset: u64, length: u64) -> Result<Self, MediaContainerError> {
         let metadata = file.metadata()?;
         if !metadata.is_file()

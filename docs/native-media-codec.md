@@ -71,3 +71,25 @@ file, checks that submitted sample lengths, timestamps and order match the
 ordinary extraction path, and drains decoded PCM. See the public
 [NDK media contract](https://developer.android.com/ndk/reference/group/media)
 and [AOSP extractor API implementation](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/main/media/ndk/NdkMediaExtractor.cpp).
+
+### Decode a stored APK asset
+
+For an uncompressed media asset, call `AppAsset::try_region` then pass the
+owned extent to `AacMediaExtractor::from_asset_region`. This opens the
+asset's start and length in the installed APK without exposing the APK
+descriptor or copying the asset to a temporary file. A prior Rust reader
+seek does not alter the native extent. Deflated APK entries cannot supply
+a region; use a stored entry for this path.
+
+The cloud fixture packages a small synthetic silent clip
+as both a stored and a deflated APK entry. The fixture reads the stored
+nonzero archive offset, decodes all five AAC access units to PCM, and
+requires that the deflated entry cannot supply a native descriptor. To
+regenerate the fixture, use system FFmpeg, then base64-encode the output:
+
+```sh
+ffmpeg -f lavfi -i anullsrc=r=48000:cl=mono -t 0.085333 \
+  -map_metadata -1 -fflags +bitexact -flags:a +bitexact -c:a aac -b:a 48k \
+  -movflags +faststart -use_editlist 0 fixture.mp4
+base64 fixture.mp4 > tools/validation/bundled-aac.mp4.b64
+```

@@ -960,8 +960,7 @@ fn verify_aac_container(
     packets: &[(Vec<u8>, u64)],
 ) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
-        AacAudioConfig, AacDecodeInput, AacMediaExtractor, AacMp4Muxer, CodecOutput, InputResult,
-        MediaContainerError, NativeAudioCodec,
+        AacAudioConfig, AacMediaExtractor, AacMp4Muxer, MediaContainerError, NativeAudioCodec,
     };
     static NEXT_FILE: AtomicUsize = AtomicUsize::new(0);
     let sequence = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
@@ -1052,24 +1051,38 @@ fn verify_aac_container(
         }
         encoder.close()?;
     }
-    let mut decoder = NativeAudioCodec::aac_decoder(config, &csd)?;
+    let decoder = NativeAudioCodec::aac_decoder(config, &csd)?;
+    let decoded_samples = drain_aac_extractor(extractor, decoder)?;
+    if decoded_samples != expected_samples {
+        return Err("direct MP4 feed changed sample order or metadata".into());
+    }
+    log::info!("LutinRS verified direct AAC extractor-to-codec transfer");
+    log::info!("LutinRS verified direct NDK own-file AAC MP4 container");
+    Ok(())
+}
+
+fn drain_aac_extractor(
+    mut extractor: lutin_android_bridge::native::AacMediaExtractor,
+    mut decoder: lutin_android_bridge::native::NativeAudioCodec,
+) -> Result<Vec<lutin_android_bridge::native::ExtractedSample>, Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{AacDecodeInput, CodecOutput, InputResult};
     let wait = std::time::Duration::from_millis(20);
-    let mut submitted = 0;
+    let mut submitted = Vec::new();
     let mut submitted_eos = false;
     let mut output_eos = false;
     let mut decoded_bytes = 0usize;
     for _ in 0..150 {
         if !submitted_eos {
             match extractor.queue_sample(&mut decoder, wait)? {
-                AacDecodeInput::Queued(sample) => {
-                    if expected_samples.get(submitted) != Some(&sample) {
-                        return Err("direct MP4 feed changed sample order or metadata".into());
-                    }
-                    submitted += 1;
-                }
+                AacDecodeInput::Queued(sample) if submitted.len() < 32 => submitted.push(sample),
+                AacDecodeInput::Queued(_) => return Err("too many AAC fixture samples".into()),
                 AacDecodeInput::WouldBlock => {}
                 AacDecodeInput::EndOfStream => {
-                    let eos_time = last_time.ok_or("empty MP4 fixture")? as u64 + 1;
+                    let eos_time = submitted
+                        .last()
+                        .ok_or("empty MP4 fixture")?
+                        .presentation_time_us as u64
+                        + 1;
                     submitted_eos =
                         decoder.queue(&[], eos_time, true, wait)? == InputResult::Queued;
                 }
@@ -1089,15 +1102,63 @@ fn verify_aac_container(
         }
     }
     decoder.close()?;
-    if !output_eos
-        || !submitted_eos
-        || submitted != expected_samples.len()
-        || !(2048..=65536).contains(&decoded_bytes)
-    {
+    if !output_eos || !submitted_eos || !(2048..=65536).contains(&decoded_bytes) {
         return Err("direct MP4 to AAC decoder did not drain".into());
     }
-    log::info!("LutinRS verified direct AAC extractor-to-codec transfer");
-    log::info!("LutinRS verified direct NDK own-file AAC MP4 container");
+    Ok(submitted)
+}
+
+fn verify_bundled_aac(
+    manager: &lutin_android_bridge::raw::android::AppAssets<'_, '_>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{AacAudioConfig, AacMediaExtractor, NativeAudioCodec};
+    use std::io::{Seek, SeekFrom};
+    if manager
+        .open("lutinrs-silent-deflated.mp4")?
+        .try_region()?
+        .is_some()
+    {
+        return Err("compressed APK AAC unexpectedly offered a descriptor".into());
+    }
+    let mut region = {
+        let asset = manager.open("lutinrs-silent-stored.mp4")?;
+        asset
+            .try_region()?
+            .ok_or("undelimited stored APK AAC asset")?
+    };
+    let mut header = [0; 12];
+    if region.read_at(0, &mut header)? != header.len() || &header[4..8] != b"ftyp" {
+        return Err("stored APK AAC did not expose its bounded MP4 header".into());
+    }
+    region.seek(SeekFrom::End(0))?;
+    let mut extractor = AacMediaExtractor::from_asset_region(region)?;
+    if extractor.track_count() != 1 {
+        return Err("APK AAC track count".into());
+    }
+    let track = extractor.select_aac_track(0)?;
+    if track.int(c"sample-rate") != Some(48_000) || track.int(c"channel-count") != Some(1) {
+        return Err("APK AAC track format".into());
+    }
+    let csd = track
+        .buffer(c"csd-0", 1024)?
+        .ok_or("APK AAC configuration missing")?;
+    let decoder = NativeAudioCodec::aac_decoder(
+        AacAudioConfig {
+            sample_rate: 48_000,
+            channels: 1,
+            bitrate: 48_000,
+        },
+        &csd,
+    )?;
+    let samples = drain_aac_extractor(extractor, decoder)?;
+    if samples.len() != 5
+        || samples
+            .windows(2)
+            .any(|pair| pair[0].presentation_time_us >= pair[1].presentation_time_us)
+    {
+        return Err("APK AAC samples did not retain order and count".into());
+    }
+    log::info!("LutinRS verified direct AAC decode from stored APK asset extent");
     Ok(())
 }
 
@@ -1728,6 +1789,9 @@ fn verify_app_assets(
         region.read_to_end(&mut region_bytes)?;
         if region_bytes != FIXTURE {
             return Err("APK asset descriptor bytes mismatch".into());
+        }
+        if env.android_api_level()? >= 28 {
+            verify_bundled_aac(&manager)?;
         }
         log::info!("LutinRS verified bounded APK asset descriptor");
     }

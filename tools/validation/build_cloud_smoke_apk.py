@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build a disposable cloud-test launcher for the in-tree LutinRS demo only."""
 import argparse
+import base64
 from pathlib import Path
 import re
 import shutil
@@ -15,6 +16,8 @@ PACKAGE = "dev.lutinrs.runnable"
 LIBRARY = "liblutinrs_runnable_demo.so"
 ASSET = "assets/lutinrs-smoke.txt"
 STORED_ASSET = "assets/lutinrs-smoke-stored.bin"
+STORED_MP4 = "assets/lutinrs-silent-stored.mp4"
+DEFLATED_MP4 = "assets/lutinrs-silent-deflated.mp4"
 CLASS = f"{PACKAGE}.CloudActivity"
 RECEIVER = f"{PACKAGE}.CloudReceiver"
 MANIFEST = f'''<manifest xmlns:android="http://schemas.android.com/apk/res/android"
@@ -51,6 +54,23 @@ def check_receiver_manifest(tree, badging):
         raise ValueError("unexpected permission in disposable smoke APK")
 
 
+def bundled_mp4():
+    fixture = Path(__file__).with_name("bundled-aac.mp4.b64").read_bytes()
+    payload = base64.b64decode(b"".join(fixture.splitlines()), validate=True)
+    if not 12 <= len(payload) <= 4096 or payload[4:8] != b"ftyp":
+        raise ValueError("invalid bundled silent AAC MP4 fixture")
+    return payload
+
+
+def check_bundled_mp4(apk, fixture):
+    for name, encoding in ((STORED_MP4, zipfile.ZIP_STORED),
+                           (DEFLATED_MP4, zipfile.ZIP_DEFLATED)):
+        entries = [entry for entry in apk.infolist() if entry.filename == name]
+        if (len(entries) != 1 or entries[0].header_offset <= 0
+                or entries[0].compress_type != encoding or apk.read(entries[0]) != fixture):
+            raise ValueError(f"incorrect APK extent for {name}")
+
+
 def build(source, callback, cli, sdk, platform, abi, output):
     if output.exists():
         raise ValueError("refusing to overwrite an existing output APK")
@@ -61,6 +81,7 @@ def build(source, callback, cli, sdk, platform, abi, output):
                    PACKAGE, 26, abi)
     run(sdk / "apksigner", "verify", source)
     native_path = f"lib/{abi}/{LIBRARY}"
+    bundled = bundled_mp4()
     with tempfile.TemporaryDirectory(prefix="lutinrs-cloud-smoke-") as scratch:
         root = Path(scratch)
         spec_root = Path(__file__).resolve().parents[1] / "lutinrs/specs"
@@ -98,6 +119,8 @@ def build(source, callback, cli, sdk, platform, abi, output):
                 raise ValueError("source APK asset differs from the build fixture")
             result.writestr(ASSET, fixture, compress_type=zipfile.ZIP_DEFLATED)
             result.writestr(STORED_ASSET, fixture, compress_type=zipfile.ZIP_STORED)
+            result.writestr(STORED_MP4, bundled, compress_type=zipfile.ZIP_STORED)
+            result.writestr(DEFLATED_MP4, bundled, compress_type=zipfile.ZIP_DEFLATED)
             for filename, *_ in classes:
                 result.write(root / filename, filename, compress_type=zipfile.ZIP_STORED)
         aligned = root / "aligned.apk"
@@ -122,6 +145,7 @@ def build(source, callback, cli, sdk, platform, abi, output):
         check_receiver_manifest(tree, badging)
         check_packaging(signed, abi, LIBRARY, expected)
         with zipfile.ZipFile(signed) as final:
+            check_bundled_mp4(final, bundled)
             assets = [i for i in final.infolist() if i.filename == ASSET]
             stored = [i for i in final.infolist() if i.filename == STORED_ASSET]
             if (len(assets) != 1 or assets[0].compress_type != zipfile.ZIP_DEFLATED
