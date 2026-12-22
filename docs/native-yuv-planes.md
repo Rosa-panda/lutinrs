@@ -179,3 +179,13 @@ See [Android's native bitmap format enums](https://android.googlesource.com/plat
 and [Khronos packed format reference](https://registry.khronos.org/VulkanSC/specs/latest-ratified/pdf/vkspec.pdf#page=1506).
 The host checks every half-float bit pattern; the emulator fixture uses
 the app's existing generated PNG, not a real image stream.
+
+A caller with an exact, exclusively CPU-locked `PixelFormat::Rgba1010102`
+destination may use `DecodedRgbaF16::write_hardware_rgba10` instead of
+creating a temporary packed frame. It validates the geometry and mapped
+output span before writing only active bytes; the app still owns the
+color interpretation and completion fence. Android maps the matching
+packed format to native bitmap storage in
+[HardwareBitmapUploader](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android14-mainline-media-release/libs/hwui/HardwareBitmapUploader.cpp).
+The runtime smoke compares a native buffer readback to separately
+projected words, without activating a display or GPU consumer.

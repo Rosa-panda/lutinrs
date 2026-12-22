@@ -1246,6 +1246,43 @@ mod android {
             Ok(span / 4)
         }
 
+        /// Pack numeric F16 codes directly into an exclusively CPU-locked,
+        /// exactly sized Android R10G10B10A2 buffer. This allocates no
+        /// temporary packed frame and does not initialize row padding.
+        /// The caller still controls color interpretation and unlocks the buffer.
+        pub fn write_hardware_rgba10(
+            &self,
+            destination: &mut HardwareWrite<'_>,
+        ) -> Result<(), ImageDecodeError> {
+            let layout = destination.layout();
+            if layout.format() != PixelFormat::Rgba1010102
+                || (layout.width(), layout.height()) != (self.layout.width(), self.layout.height())
+            {
+                return Err(ImageDecodeError::IncompatibleHardwareDestination);
+            }
+            let stride = layout.stride_bytes();
+            let length = (layout.height() - 1).checked_mul(stride)
+                .and_then(|offset| offset.checked_add(layout.row_bytes()))
+                .ok_or(ImageDecodeError::ExceedsOutputBudget)?;
+            if length > self.layout.byte_limit {
+                return Err(ImageDecodeError::ExceedsOutputBudget);
+            }
+            let bytes = destination.native_write_bytes(length)
+                .ok_or(ImageDecodeError::IncompatibleHardwareDestination)?;
+            for y in 0..layout.height() {
+                let start = y * stride;
+                let source = self.row_words(y).ok_or(ImageDecodeError::InvalidGeometry)?;
+                let row = &mut bytes[start..start + layout.row_bytes()];
+                for (packed, source) in row.as_chunks_mut::<4>().0.iter_mut().zip(source) {
+                    let word = PackedRgba10::word_from_f16(f16_channel_words(*source));
+                    for (slot, byte) in packed.iter_mut().zip(word.to_le_bytes()) {
+                        slot.write(byte);
+                    }
+                }
+            }
+            Ok(())
+        }
+
         pub fn pixel_bits(&self, x: usize, y: usize) -> Option<[u16; 4]> {
             self.row_words(y)?.get(x).copied().map(f16_channel_words)
         }

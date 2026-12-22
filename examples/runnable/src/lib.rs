@@ -1926,6 +1926,32 @@ fn verify_native_png16_encode() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("native PNG16 half-float packed projection mismatch".into());
     }
+    {
+        use lutin_android_bridge::native::{HardwareAllocationSupport, HardwareBuffer, HardwareBufferUsage, PixelFormat};
+        let format = PixelFormat::Rgba1010102;
+        let usage = HardwareBufferUsage::CpuReadWrite;
+        match HardwareBuffer::allocation_support(2, 1, format, usage)? {
+            HardwareAllocationSupport::Supported => {
+                let mut native = HardwareBuffer::allocate(2, 1, format, usage)?;
+                // SAFETY: sole fresh allocation, no GPU or producer aliases.
+                let mut write = unsafe { native.lock_write() }?;
+                view.write_hardware_rgba10(&mut write)?;
+                write.unlock_sync()?;
+                // SAFETY: wrote all visible words before synchronous unlock.
+                let read = unsafe { native.lock_read() }?;
+                let row = read.row(0).ok_or("native packed output row missing")?;
+                let (pixels, padding) = row.as_chunks::<4>();
+                if !padding.is_empty() || pixels.len() != 2
+                    || pixels.iter().zip(&words[..2]).any(|(bytes, word)| u32::from_le_bytes(*bytes) != *word)
+                {
+                    return Err("F16 directly packed hardware bytes do not match Rust words".into());
+                }
+                read.unlock_sync()?;
+                log::info!("LutinRS verified native F16 packed projection to own Android hardware buffer");
+            }
+            _ => log::info!("LutinRS F16 packed hardware destination is not exposed by this runtime"),
+        }
+    }
     log::info!("LutinRS verified native PNG16 to numeric packed RGBA10");
     Ok(())
 }
