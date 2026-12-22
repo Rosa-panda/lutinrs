@@ -2137,7 +2137,68 @@ fn verify_native_png16_encode() -> Result<(), Box<dyn std::error::Error>> {
             _ => log::info!("LutinRS Android F16 CPU buffer allocation unavailable"),
         }
     }
+    let mut reversed = Vec::new();
+    encode_native_linear_png16(&[pixels[1], pixels[0]], 2, 1, 16, 4096, &mut reversed)?;
+    verify_vulkan_f16_roundtrip([output.as_slice(), reversed.as_slice()])?;
     log::info!("LutinRS verified native PNG16 to numeric packed RGBA10");
+    Ok(())
+}
+
+fn verify_vulkan_f16_roundtrip(pngs: [&[u8]; 2]) -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{
+        ImageDecodeTargetSpace, NativeImageDecoder, NativeVulkanInstance,
+        VulkanError, VulkanF16TransferError, VulkanFenceWait,
+    };
+    use std::time::Duration;
+    let instance = match NativeVulkanInstance::for_hardware_images() {
+        Ok(x) => x,
+        Err(VulkanError::Unavailable) => {
+            log::info!("LutinRS Vulkan decoder-backed F16 round trip unavailable");
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let mut transfer = match instance.prepare_f16_transfer(2, 1) {
+        Ok(x) => x,
+        Err(VulkanF16TransferError::Vulkan(VulkanError::Unavailable)) => {
+            log::info!("LutinRS Vulkan decoder-backed F16 round trip unavailable");
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let decoder = |encoded| NativeImageDecoder::from_bytes(encoded, 16)?
+        .into_f16()?.into_target_space(ImageDecodeTargetSpace::ExtendedLinearSrgb);
+    if !matches!(transfer.decode(&mut decoder(pngs[0])?), Err(VulkanF16TransferError::WrongPhase))
+        || transfer.pixels().is_some()
+        || transfer.wait(Duration::from_secs(2))? != VulkanFenceWait::Signaled {
+        return Err("Vulkan failed the initial Android ownership handoff".into());
+    }
+    let mut previous = None;
+    for png in pngs {
+        let mut reference = [0u64; 2];
+        let expected = decoder(png)?.decode_into(&mut reference, 16)?;
+        let row = expected.row_words(0).ok_or("F16 CPU reference row missing")?;
+        if previous.as_ref().is_some_and(|prior: &[u64; 2]| prior == row) {
+            return Err("F16 reference patterns were not distinct".into());
+        }
+        let metadata = transfer.decode(&mut decoder(png)?)?;
+        if metadata.color_space != expected.color_space() || metadata.alpha_mode != expected.alpha_mode() {
+            return Err("F16 GPU input metadata mismatch".into());
+        }
+        transfer.submit_copy()?;
+        if transfer.pixels().is_some()
+            || !matches!(transfer.decode(&mut decoder(png)?), Err(VulkanF16TransferError::WrongPhase))
+            || transfer.wait(Duration::from_secs(2))? != VulkanFenceWait::Signaled {
+            return Err("Vulkan failed a finite F16 copy / release handoff".into());
+        }
+        let actual = transfer.pixels().ok_or("F16 Vulkan transfer lacks host pixels")?;
+        if actual.len() != 2
+            || actual.iter().zip(row).any(|(bytes, expected)| u64::from_ne_bytes(*bytes) != *expected) {
+            return Err("Vulkan readback differs from Android-decoded F16 pixels".into());
+        }
+        previous = Some(reference);
+    }
+    log::info!("LutinRS verified exact Android-decoded F16 pixels through Vulkan foreign ownership and copy");
     Ok(())
 }
 

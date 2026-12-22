@@ -10,7 +10,7 @@ const HOST_READ: u32 = 0x2000;
 const MAX_WORDS: usize = 65_536;
 #[path = "vulkan_image_copy.rs"]
 mod image_copy;
-pub(super) use image_copy::ImageTransfer;
+pub(super) use image_copy::{ImageTransfer, copy_foreign_f16_image, release_uninitialized_image};
 
 pub(super) enum Command {
     Fill(u32),
@@ -127,7 +127,7 @@ pub(super) struct Readback {
 }
 
 impl Readback {
-    fn new(device: Handle, physical: Handle, words: usize) -> Result<Self, VulkanError> {
+    pub(super) fn new(device: Handle, physical: Handle, words: usize) -> Result<Self, VulkanError> {
         if !(1..=MAX_WORDS).contains(&words) {
             return Err(VulkanError::ResourceLimit);
         }
@@ -230,6 +230,18 @@ impl Readback {
                 ptr::null(),
             );
         }
+    }
+
+    pub(super) fn f16_pixels(&self) -> &[[u8; 8]] {
+        // The owner uses two words for every pixel and allows this borrow
+        // only after the copy, host dependency and completion fence.
+        let (pixels, trailing) = {
+            let words = self.words();
+            // SAFETY: u32 consists of four initialized bytes.
+            unsafe { core::slice::from_raw_parts(words.as_ptr().cast::<u8>(), words.len() * 4) }
+        }.as_chunks::<8>();
+        debug_assert!(trailing.is_empty());
+        pixels
     }
 
     fn words(&self) -> &[u32] {

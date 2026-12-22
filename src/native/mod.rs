@@ -232,7 +232,7 @@ pub use capability::{ApiEligibility, NativeFacility, NativeRequirement};
 #[cfg(target_os = "android")]
 mod vulkan;
 #[cfg(target_os = "android")]
-pub use vulkan::{NativeVulkanImageDevice, NativeVulkanInstance, NativeVulkanQueue, VulkanError, VulkanFenceWait, VulkanHardwareImage};
+pub use vulkan::{NativeVulkanF16Transfer, VulkanF16TransferError, NativeVulkanImageDevice, NativeVulkanInstance, NativeVulkanQueue, VulkanError, VulkanFenceWait, VulkanHardwareImage};
 #[cfg(target_os = "android")]
 mod surface_control;
 #[cfg(target_os = "android")]

@@ -98,6 +98,11 @@ SIZE(VkBufferImageCopy,struct ReadbackImageCopy);FIELD(VkBufferImageCopy,struct 
 _Static_assert(sizeof(VkClearColorValue)==sizeof(float[4]) && _Alignof(VkClearColorValue)==_Alignof(float[4]),"clear color pointer ABI");
 TYPE(vkGetImageMemoryRequirements);TYPE(vkCmdClearColorImage);TYPE(vkCmdCopyImageToBuffer);
 
+_Static_assert(VK_QUEUE_FAMILY_FOREIGN_EXT == (~2U) && VK_IMAGE_LAYOUT_GENERAL == 1 &&
+ VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT == 1 && VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT == 0x2000 &&
+ VK_PIPELINE_STAGE_ALL_COMMANDS_BIT == 0x10000 && VK_ACCESS_MEMORY_WRITE_BIT == 0x10000,
+ "foreign ownership handoff constants");
+
 C
 for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26; do
  "$bin/$triple-clang" -x c -std=c11 -fsyntax-only "$src"

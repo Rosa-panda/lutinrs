@@ -338,7 +338,7 @@ fn graphics_family(physical: Handle) -> Result<Option<u32>, VulkanError> {
 }
 #[path = "vulkan_external.rs"]
 mod external;
-pub use external::{NativeVulkanImageDevice, VulkanHardwareImage};
+pub use external::{NativeVulkanF16Transfer, NativeVulkanImageDevice, VulkanF16TransferError, VulkanHardwareImage};
 #[path = "vulkan_readback.rs"]
 mod readback;
 

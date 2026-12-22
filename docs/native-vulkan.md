@@ -125,3 +125,17 @@ device. This separates command recording from ownership of image and
 staging resources without exporting raw command handles. It also gives a
 later Android external-image queue the same error and timeout discipline
 instead of rebuilding a second fence lifecycle.
+
+### Controlled F16 decoder-to-Vulkan transfer
+
+This separate, bounded producer owns both the app's Android allocation and
+its dedicated Vulkan image. It discards undefined contents only once, before
+the first producer write, establishes GENERAL and releases to the foreign
+queue family. A confirmed fence permits synchronous Android CPU decode and
+unlock. A subsequent Vulkan acquisition uses GENERAL as its old layout,
+copies exact F16 image data to the device's coherent staging allocation,
+and returns the source to Android before exposing a borrowed result. A
+pending copy or uncertain failure cannot grant CPU/write or result access.
+The fixture uses two distinct synthetic PNG16 patterns in succession and
+compares both to independent CPU decoding. This is not a test of arbitrary
+foreign buffers, display/HDR presentation, or rendering performance.

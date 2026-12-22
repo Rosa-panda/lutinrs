@@ -304,6 +304,7 @@ impl NativeVulkanInstance {
                 _instance: self.0.clone(),
                 physical,
                 device,
+                family,
                 get_image_format,
                 get_buffer,
                 active_image: null_non_dispatch(),
@@ -319,6 +320,7 @@ pub struct NativeVulkanImageDevice {
     _instance: Rc<InstanceInner>,
     physical: Handle,
     device: NonNull<c_void>,
+    family: u32,
     get_image_format: GetImageFormat,
     get_buffer: GetBufferProps,
     active_image: NonDispatch,
@@ -542,16 +544,44 @@ impl NativeVulkanImageDevice {
             return Err(VulkanError::HardwareImageOutstanding);
         }
         let layout = buffer.layout();
-        let (allocation_size, memory_types) =
-            self.packed_binding_info(buffer, pixel_format, vk_format, SAMPLED)?;
-        let raw = self.device.as_ptr();
-        let guard = VulkanHardwareImage {
+        let allocation_size = self.install_packed_color(buffer, pixel_format, vk_format, SAMPLED)?;
+        Ok(VulkanHardwareImage {
             device: self,
             allocation_size,
             dimensions: (layout.width(), layout.height()),
             pixel_format,
             _buffer: PhantomData,
-        };
+        })
+    }
+
+    fn install_packed_color(
+        &mut self,
+        buffer: &HardwareBuffer,
+        pixel_format: PixelFormat,
+        vk_format: u32,
+        usage_flags: u32,
+    ) -> Result<u64, VulkanError> {
+        if self.active_image != null_non_dispatch() || self.active_memory != null_non_dispatch() {
+            return Err(VulkanError::HardwareImageOutstanding);
+        }
+        let result = self.install_new_packed_color(buffer, pixel_format, vk_format, usage_flags);
+        if result.is_err() {
+            self.reclaim_unclaimed_binding();
+        }
+        result
+    }
+
+    fn install_new_packed_color(
+        &mut self,
+        buffer: &HardwareBuffer,
+        pixel_format: PixelFormat,
+        vk_format: u32,
+        usage_flags: u32,
+    ) -> Result<u64, VulkanError> {
+        let layout = buffer.layout();
+        let (allocation_size, memory_types) =
+            self.packed_binding_info(buffer, pixel_format, vk_format, usage_flags)?;
+        let raw = self.device.as_ptr();
         let external_create = ExternalCreate {
             stype: 1000072001,
             next: ptr::null(),
@@ -572,7 +602,7 @@ impl NativeVulkanImageDevice {
             array_layers: 1,
             samples: 1,
             tiling: 0,
-            usage: SAMPLED,
+            usage: usage_flags,
             sharing: 0,
             queue_count: 0,
             queues: ptr::null(),
@@ -585,7 +615,7 @@ impl NativeVulkanImageDevice {
         if image == null_non_dispatch() {
             return Err(VulkanError::NullResult);
         }
-        guard.device.active_image = image;
+        self.active_image = image;
         // Vulkan forbids querying image memory requirements before a
         // hardware-buffer image is bound. Use actual AHB allocation size and
         // import-compatible memoryTypeBits with a dedicated image allocation.
@@ -613,10 +643,14 @@ impl NativeVulkanImageDevice {
         if memory == null_non_dispatch() {
             return Err(VulkanError::NullResult);
         }
-        guard.device.active_memory = memory;
+        self.active_memory = memory;
         check("vkBindImageMemory AHB", unsafe {
             vkBindImageMemory(raw, image, memory, 0)
         })?;
-        Ok(guard)
+        Ok(allocation_size)
     }
 }
+
+#[path = "vulkan_f16_roundtrip.rs"]
+mod f16_roundtrip;
+pub use f16_roundtrip::{NativeVulkanF16Transfer, VulkanF16TransferError};

@@ -289,3 +289,63 @@ impl Drop for ImageTransfer {
         }
     }
 }
+
+const LAYOUT_GENERAL: u32 = 1;
+const QUEUE_FAMILY_FOREIGN: u32 = !2;
+const TOP_OF_PIPE: u32 = 1;
+const BOTTOM_OF_PIPE: u32 = 0x2000;
+const ALL_COMMANDS: u32 = 0x10000;
+const MEMORY_WRITE: u32 = 0x10000;
+
+fn color_range() -> ImageRange {
+    ImageRange { aspect: 1, base_mip: 0, level_count: 1, base_layer: 0, layer_count: 1 }
+}
+fn image_barrier(command: Handle, stages: (u32, u32), barrier: &ImageBarrier) {
+    unsafe {
+        vkCmdPipelineBarrier(command, stages.0, stages.1, 0, 0, ptr::null(),
+            0, ptr::null(), 1, (barrier as *const ImageBarrier).cast());
+    }
+}
+
+pub(in crate::native::vulkan) fn release_uninitialized_image(
+    command: Handle, image: NonDispatch, family: u32,
+) {
+    let initial = ImageBarrier {
+        stype: 45, next: ptr::null(), from_access: 0, to_access: 0,
+        old: 0, new: LAYOUT_GENERAL, from_family: QUEUE_FAMILY_FOREIGN,
+        to_family: family, image, range: color_range(),
+    };
+    image_barrier(command, (TOP_OF_PIPE, ALL_COMMANDS), &initial);
+    let release = ImageBarrier {
+        from_access: MEMORY_WRITE, to_access: 0,
+        old: LAYOUT_GENERAL, new: LAYOUT_GENERAL, from_family: family,
+        to_family: QUEUE_FAMILY_FOREIGN, ..initial
+    };
+    image_barrier(command, (ALL_COMMANDS, BOTTOM_OF_PIPE), &release);
+}
+
+pub(in crate::native::vulkan) fn copy_foreign_f16_image(
+    command: Handle, image: NonDispatch, family: u32, extent: Extent, output: &Readback,
+) {
+    let acquire = ImageBarrier {
+        stype: 45, next: ptr::null(), from_access: 0, to_access: TRANSFER_READ,
+        old: LAYOUT_GENERAL, new: TRANSFER_SRC_LAYOUT, from_family: QUEUE_FAMILY_FOREIGN,
+        to_family: family, image, range: color_range(),
+    };
+    image_barrier(command, (TOP_OF_PIPE, TRANSFER_STAGE), &acquire);
+    let copy = ImageCopy {
+        buffer_offset: 0, row_length: 0, image_height: 0,
+        layers: ImageLayers { aspect: 1, mip: 0, base_layer: 0, layer_count: 1 },
+        image_offset: [0; 3], extent,
+    };
+    unsafe {
+        vkCmdCopyImageToBuffer(command, image, TRANSFER_SRC_LAYOUT, output.buffer, 1, &copy);
+    }
+    let release = ImageBarrier {
+        from_access: TRANSFER_READ, to_access: 0,
+        old: TRANSFER_SRC_LAYOUT, new: LAYOUT_GENERAL, from_family: family,
+        to_family: QUEUE_FAMILY_FOREIGN, ..acquire
+    };
+    image_barrier(command, (TRANSFER_STAGE, BOTTOM_OF_PIPE), &release);
+    Readback::record_host_visibility(command);
+}
