@@ -12,6 +12,7 @@ public final class JniSmoke {
     private static native int readInt(boolean wrongType);
     private static native int preferences(android.content.Context context, boolean wrongType);
     private static native int appInfo(android.content.Context context, boolean legacy);
+    private static native int externalPaths(android.content.Context context);
     private static native int metrics(android.content.Context context);
     private static native int configuration(android.content.Context context);
     private static native int activityThread(android.app.Activity activity);
@@ -188,6 +189,8 @@ public final class JniSmoke {
                 || !java.util.Arrays.equals(fixtureActivity.requested,
                     new String[]{"dev.fixture.ONE", "dev.fixture.TWO"}))
             throw new AssertionError("UI interaction ABI mismatch");
+
+        if (externalPaths(prefsContext) != 0) throw new AssertionError("external app paths mismatch");
 
         ClassLoader own = JniSmoke.class.getClassLoader();
         ClassLoader platform = java.sql.Driver.class.getClassLoader();

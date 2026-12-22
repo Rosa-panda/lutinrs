@@ -491,3 +491,21 @@ permissions results and request delivery to a verification-only Activity
 stub, without real prompts. The disposable Android demo checks only the
 absence of its own undeclared INTERNET permission. It does not request any
 permission or read protected user data.
+
+### App-specific external paths
+
+The library also returns primary app-specific external files/cache paths
+and all current external volume paths. These are nullable rather than
+invented or assumed to be writable; plural getters preserve framework
+ordering and null entries. No shared storage root, media database query
+or broad storage permission is involved. The getters can request that
+Android provide the app's directories, but the library does not enumerate
+or open their contents. Paths can change when volumes are removed.
+
+[Android app-specific storage](https://developer.android.com/training/data-storage/app-specific)
+documents the app-scoped external directories and availability caution.
+[AndroidX ContextCompat](https://github.com/androidx/androidx/blob/ce4a69f26b7a715e92d02c4e8885f6d55a3e77fd/core/core/src/main/java/androidx/core/content/ContextCompat.java)
+delegates its multiple-volume helpers directly to Context. The host ABI
+fixture checks actual JNI File[] length and element calls, a missing
+primary cache, and mixed present/null secondary volume entries. Android
+smoke calls only the app's own path getters; no files are read or written.

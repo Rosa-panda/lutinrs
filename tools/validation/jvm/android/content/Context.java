@@ -3,6 +3,17 @@ package android.content;
 import java.util.HashMap;
 import java.util.Map;
 public class Context {
+    public java.io.File getExternalFilesDir(String type) {
+        if (type != null) throw new IllegalArgumentException("expected base external files");
+        return new java.io.File("/fixture/external/files");
+    }
+    public java.io.File getExternalCacheDir() { return null; }
+    public java.io.File[] getExternalFilesDirs(String type) {
+        return new java.io.File[]{getExternalFilesDir(type), null, new java.io.File("/fixture/secondary/文件")};
+    }
+    public java.io.File[] getExternalCacheDirs() {
+        return new java.io.File[]{null, new java.io.File("/fixture/secondary/cache")};
+    }
     public int checkSelfPermission(String permission) {
         return permission.equals("dev.fixture.GRANTED") ? 0 : -1;
     }

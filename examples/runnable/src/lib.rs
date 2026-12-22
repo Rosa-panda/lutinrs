@@ -317,6 +317,26 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                     return Err("unexpected permission in the smoke APK".into());
                 }
                 log::info!("LutinRS verified passive self-permission query");
+                // SAFETY: current Context owns these app-specific directory paths.
+                // Do not enumerate, open or write files on external storage.
+                let (files, cache, all_files, all_cache) = unsafe {
+                    (
+                        env.app_external_files_dir(activity)?,
+                        env.app_external_cache_dir(activity)?,
+                        env.app_external_files_dirs(activity)?,
+                        env.app_external_cache_dirs(activity)?,
+                    )
+                };
+                if files
+                    .iter()
+                    .chain(cache.iter())
+                    .chain(all_files.iter().flatten())
+                    .chain(all_cache.iter().flatten())
+                    .any(|path| !path.is_absolute())
+                {
+                    return Err("Android returned a relative external app path".into());
+                }
+                log::info!("LutinRS verified app-specific external directories");
                 verify_app_assets(env, activity)?;
                 verify_app_metadata(env, activity, cloud_launcher)?;
                 verify_app_resources(env, activity)?;

@@ -592,6 +592,32 @@ extern "system" fn Java_JniSmoke_appInfo(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_externalPaths(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+) -> i32 {
+    use std::path::PathBuf;
+    // SAFETY: the actual JVM fixture supplies its app Context ABI stub.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let receiver = NonNull::new(context).unwrap();
+    // SAFETY: exact Android Context methods implemented by the fixture.
+    let ok = unsafe {
+        env.app_external_files_dir(receiver) == Ok(Some(PathBuf::from("/fixture/external/files")))
+            && env.app_external_cache_dir(receiver) == Ok(None)
+            && env.app_external_files_dirs(receiver)
+                == Ok(vec![
+                    Some("/fixture/external/files".into()),
+                    None,
+                    Some("/fixture/secondary/文件".into()),
+                ])
+            && env.app_external_cache_dirs(receiver)
+                == Ok(vec![None, Some("/fixture/secondary/cache".into())])
+    };
+    i32::from(!ok)
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_preferences(
     ptr: *mut c_void,
     _: *mut c_void,

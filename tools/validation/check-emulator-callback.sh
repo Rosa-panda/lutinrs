@@ -63,13 +63,14 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified parent-checked retained binding") { bound++ }
                 $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
             $3 == pid && index($0, "LutinRS verified APK asset read, seek and directory") { assets++ }
+            $3 == pid && index($0, "LutinRS verified app-specific external directories") { external++ }
             $3 == pid && index($0, "LutinRS verified passive self-permission query") { permission++ }
             $3 == pid && index($0, "LutinRS verified Context resources") { resources++ }
             $3 == pid && index($0, "LutinRS verified resource metrics and SP conversion") { metrics++ }
             $3 == pid && index($0, "LutinRS verified resource configuration") { configuration++ }
             $3 == pid && index($0, "LutinRS verified app version and target SDK") { version++ }
             $3 == pid && index($0, "LutinRS verified app-private preferences") { prefs++ }
-                END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && retained == 1 && bound == 1 && received == expected_receiver && receiver_main == expected_receiver) }
+                END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && external == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && retained == 1 && bound == 1 && received == expected_receiver && receiver_main == expected_receiver) }
             ' <<< "$output"; then
                 # Wait briefly for a duplicate callback from the same launch.
                 sleep 1
@@ -87,13 +88,14 @@ check_callback() {
                     $3 == pid && index($0, "LutinRS verified parent-checked retained binding") { bound++ }
                     $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
                     $3 == pid && index($0, "LutinRS verified APK asset read, seek and directory") { assets++ }
+                    $3 == pid && index($0, "LutinRS verified app-specific external directories") { external++ }
                     $3 == pid && index($0, "LutinRS verified passive self-permission query") { permission++ }
                     $3 == pid && index($0, "LutinRS verified Context resources") { resources++ }
                     $3 == pid && index($0, "LutinRS verified resource metrics and SP conversion") { metrics++ }
                     $3 == pid && index($0, "LutinRS verified resource configuration") { configuration++ }
                     $3 == pid && index($0, "LutinRS verified app version and target SDK") { version++ }
                     $3 == pid && index($0, "LutinRS verified app-private preferences") { prefs++ }
-                    END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && retained == 1 && bound == 1 && received == expected_receiver && receiver_main == expected_receiver) }
+                    END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && external == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && retained == 1 && bound == 1 && received == expected_receiver && receiver_main == expected_receiver) }
                 ' <<< "$output"; then
                     printf '%s\n' "$output" >&2
                     printf '%s\n' "$pid"
@@ -175,6 +177,7 @@ check_activity_replacement() {
             $3 == pid && index($0, "LutinRS verified Intent extras") { extras++ }
             $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
             $3 == pid && index($0, "LutinRS verified APK asset read, seek and directory") { assets++ }
+            $3 == pid && index($0, "LutinRS verified app-specific external directories") { external++ }
             $3 == pid && index($0, "LutinRS verified passive self-permission query") { permission++ }
             $3 == pid && index($0, "LutinRS verified Context resources") { resources++ }
             $3 == pid && index($0, "LutinRS verified resource metrics and SP conversion") { metrics++ }
@@ -186,7 +189,7 @@ check_activity_replacement() {
             $3 == pid && index($0, "LutinRS verified parent-checked retained binding") { bound++ }
             $3 == pid && index($0, marker) { callbacks++; if ($4 == pid) main++ }
             $3 == pid && index($0, receiver_marker) { received++; if ($4 == pid) receiver_main++ }
-            END { exit !(destroyed == 1 && new_instance == 1 && created == 2 && callbacks == 2 && main == 2 && primitives == 2 && main_looper == 2 && worker == 2 && metadata == 2 && extras == 2 && context == 2 && assets == 2 && permission == 2 && resources == 2 && metrics == 2 && configuration == 2 && version == 2 && prefs == 2 && storage == 2 && retained == 2 && bound == 2 && received == 2 * expected_receiver && receiver_main == 2 * expected_receiver) }
+            END { exit !(destroyed == 1 && new_instance == 1 && created == 2 && callbacks == 2 && main == 2 && primitives == 2 && main_looper == 2 && worker == 2 && metadata == 2 && extras == 2 && context == 2 && assets == 2 && external == 2 && permission == 2 && resources == 2 && metrics == 2 && configuration == 2 && version == 2 && prefs == 2 && storage == 2 && retained == 2 && bound == 2 && received == 2 * expected_receiver && receiver_main == 2 * expected_receiver) }
         ' <<< "$output"; then
             # Observe a second sample, to reject late double registration.
             if [[ $matched == 1 ]]; then
@@ -225,6 +228,7 @@ check_plain_cloud_launch() {
                 $3 == pid && index($0, "LutinRS verified app storage directories") { storage++ }
                 $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
             $3 == pid && index($0, "LutinRS verified APK asset read, seek and directory") { assets++ }
+            $3 == pid && index($0, "LutinRS verified app-specific external directories") { external++ }
             $3 == pid && index($0, "LutinRS verified passive self-permission query") { permission++ }
                 $3 == pid && index($0, "LutinRS verified Context resources") { resources++ }
             $3 == pid && index($0, "LutinRS verified resource metrics and SP conversion") { metrics++ }
@@ -234,7 +238,7 @@ check_plain_cloud_launch() {
                 $3 == pid && index($0, "LutinRS verified parent-checked retained binding") { bound++ }
                 $3 == pid && index($0, "LutinRS verified retained class across attachments") { retained++ }
                 $3 == pid && index($0, "LutinRS verified Intent extras") { extras++ }
-                END { exit !(callbacks == 1 && main == 1 && received == 1 && receiver_main == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && bound == 1 && retained == 1 && extras == 0) }
+                END { exit !(callbacks == 1 && main == 1 && received == 1 && receiver_main == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && external == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && bound == 1 && retained == 1 && extras == 0) }
             ' <<< "$output"; then
                 printf '%s\n' "$output" >&2
                 printf 'Plain cloud launcher verified in fresh process %s.\n' "$pid"

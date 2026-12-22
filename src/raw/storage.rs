@@ -1,9 +1,9 @@
 //! Files and cache directories inside the supplied Android Context's app sandbox.
-use super::super::{Env, Error, LocalClass};
-use super::calls::{copy_string, object_no_args};
+use super::super::{Env, Error, JValue, LocalClass, OwnedRef};
+use super::calls::{copy_string, method_id, object_no_args};
 use core::{
     ffi::{c_void, CStr},
-    ptr::NonNull,
+    ptr::{addr_of, NonNull},
 };
 use std::path::PathBuf;
 
@@ -84,6 +84,53 @@ impl Env<'_> {
         unsafe { read_directory(self, context, &class, c"getDataDir", "Context.getDataDir") }
     }
 
+    /// App-specific primary external files directory (no media subtype).
+    /// None means Android could not provide a directory now, e.g. volume unavailable.
+    /// This is not the shared external-storage root.
+    /// # Safety
+    /// context must be a live app-owned Context in this VM and current thread.
+    pub unsafe fn app_external_files_dir(
+        &self,
+        context: NonNull<c_void>,
+    ) -> Result<Option<PathBuf>, Error> {
+        // SAFETY: caller guarantees Context and known nullable File signature.
+        unsafe { optional_external(self, context, true) }
+    }
+
+    /// App-specific primary external cache path, if currently provided.
+    /// # Safety
+    /// context must be a live app-owned Context in this VM and current thread.
+    pub unsafe fn app_external_cache_dir(
+        &self,
+        context: NonNull<c_void>,
+    ) -> Result<Option<PathBuf>, Error> {
+        // SAFETY: caller guarantees Context and known nullable File signature.
+        unsafe { optional_external(self, context, false) }
+    }
+
+    /// App-specific files paths across Android's current external volumes.
+    /// Preserve the framework's order and unavailable (None) entries.
+    /// # Safety
+    /// context must be a live app-owned Context in this VM and current thread.
+    pub unsafe fn app_external_files_dirs(
+        &self,
+        context: NonNull<c_void>,
+    ) -> Result<Vec<Option<PathBuf>>, Error> {
+        // SAFETY: caller guarantees Context and known File[] signature.
+        unsafe { external_paths(self, context, true) }
+    }
+
+    /// App-specific cache paths across current external volumes.
+    /// # Safety
+    /// context must be a live app-owned Context in this VM and current thread.
+    pub unsafe fn app_external_cache_dirs(
+        &self,
+        context: NonNull<c_void>,
+    ) -> Result<Vec<Option<PathBuf>>, Error> {
+        // SAFETY: caller guarantees Context and known File[] signature.
+        unsafe { external_paths(self, context, false) }
+    }
+
     /// Read the Android package name of this Context, not the process name.
     /// No package enumeration or additional permission is involved.
     ///
@@ -109,12 +156,20 @@ pub(crate) unsafe fn read_directory(
     let file =
         unsafe { object_no_args(env, receiver, class, getter, c"()Ljava/io/File;", operation) }?;
     let file_class = env.find_class(c"java/io/File")?;
-    // SAFETY: the exact getter signature guarantees a live File local reference.
+    file_path(env, file, &file_class)
+}
+
+fn file_path(
+    env: &Env<'_>,
+    file: OwnedRef<'_, '_>,
+    file_class: &LocalClass<'_, '_>,
+) -> Result<PathBuf, Error> {
+    // SAFETY: private callers obtain a live File through an exact descriptor.
     let path = unsafe {
         object_no_args(
             env,
             file.ptr,
-            &file_class,
+            file_class,
             c"getAbsolutePath",
             c"()Ljava/lang/String;",
             "File.getAbsolutePath",
@@ -129,6 +184,113 @@ pub(crate) unsafe fn read_directory(
         return Err(Error::InvalidDirectoryPath);
     }
     Ok(path)
+}
+
+/// Resolve the exact Context File/File[] getter, with null media type for
+/// the files methods and no arguments for cache methods.
+unsafe fn external_object<'env, 'thread>(
+    env: &'env Env<'thread>,
+    context: NonNull<c_void>,
+    files: bool,
+    plural: bool,
+) -> Result<OwnedRef<'env, 'thread>, Error> {
+    let class = env.find_class(c"android/content/Context")?;
+    let (name, signature) = match (files, plural) {
+        (true, false) => (
+            c"getExternalFilesDir",
+            c"(Ljava/lang/String;)Ljava/io/File;",
+        ),
+        (false, false) => (c"getExternalCacheDir", c"()Ljava/io/File;"),
+        (true, true) => (
+            c"getExternalFilesDirs",
+            c"(Ljava/lang/String;)[Ljava/io/File;",
+        ),
+        (false, true) => (c"getExternalCacheDirs", c"()[Ljava/io/File;"),
+    };
+    let id = method_id(
+        env,
+        &class,
+        name,
+        signature,
+        "Context external directory method ID",
+    )?;
+    let table = env.ready_table()?;
+    // SAFETY: exact object call and local deletion JNI slots.
+    let (call, delete) = unsafe {
+        (
+            addr_of!((*table).call_object_method_a).read(),
+            addr_of!((*table).delete_local_ref).read(),
+        )
+    };
+    let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
+    let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+    let args = [JValue {
+        object: core::ptr::null_mut(),
+    }];
+    let args_ptr = if files {
+        args.as_ptr()
+    } else {
+        core::ptr::null()
+    };
+    // SAFETY: context is live; selected signature determines whether it
+    // receives the nullable String argument or no arguments.
+    let value = unsafe { call(env.ptr.as_ptr(), context.as_ptr(), id.as_ptr(), args_ptr) };
+    env.owned_ref(value, delete, "Context external directory")
+}
+
+unsafe fn optional_external(
+    env: &Env<'_>,
+    context: NonNull<c_void>,
+    files: bool,
+) -> Result<Option<PathBuf>, Error> {
+    // SAFETY: known nullable File result and live Context.
+    match unsafe { external_object(env, context, files, false) } {
+        Ok(file) => {
+            let class = env.find_class(c"java/io/File")?;
+            file_path(env, file, &class).map(Some)
+        }
+        Err(Error::NullResult(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+unsafe fn external_paths(
+    env: &Env<'_>,
+    context: NonNull<c_void>,
+    files: bool,
+) -> Result<Vec<Option<PathBuf>>, Error> {
+    // SAFETY: Context's plural getters return File[].
+    let array = unsafe { external_object(env, context, files, true) }?;
+    let table = env.ready_table()?;
+    // SAFETY: exact GetArrayLength, GetObjectArrayElement and DeleteLocalRef slots.
+    let (len, get, delete) = unsafe {
+        (
+            addr_of!((*table).get_array_length).read(),
+            addr_of!((*table).get_object_array_element).read(),
+            addr_of!((*table).delete_local_ref).read(),
+        )
+    };
+    let len = len.ok_or(Error::MissingFunction("GetArrayLength"))?;
+    let get = get.ok_or(Error::MissingFunction("GetObjectArrayElement"))?;
+    let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+    // SAFETY: array is a live File[] returned by the exact API.
+    let count = unsafe { len(env.ptr.as_ptr(), array.ptr.as_ptr()) };
+    if env.exception_pending()? {
+        return Err(Error::PendingException);
+    }
+    let count = usize::try_from(count).map_err(|_| Error::InvalidDirectoryPath)?;
+    let mut paths = Vec::with_capacity(count);
+    let file_class = env.find_class(c"java/io/File")?;
+    for index in 0..count {
+        // SAFETY: index is less than the Java jint array length.
+        let value = unsafe { get(env.ptr.as_ptr(), array.ptr.as_ptr(), index as i32) };
+        match env.owned_ref(value, delete, "GetObjectArrayElement") {
+            Ok(file) => paths.push(Some(file_path(env, file, &file_class)?)),
+            Err(Error::NullResult(_)) => paths.push(None),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(paths)
 }
 
 /// Caller supplies a live instance of class with the matching String getter.

@@ -66,6 +66,9 @@ union JValue {
 type AllocObjectFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void) -> *mut c_void;
 type NewObjectAFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void, *const JValue) -> *mut c_void;
+type GetArrayLengthFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void) -> i32;
+type GetObjectArrayElementFn =
+    unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32) -> *mut c_void;
 type NewObjectArrayFn =
     unsafe extern "system" fn(*mut RawEnv, i32, *mut c_void, *mut c_void) -> *mut c_void;
 type SetObjectArrayElementFn =
@@ -147,9 +150,10 @@ struct NativeInterface {
     get_string_length: Option<GetStringLengthFn>,
     _before_new_string_utf: [Slot; 2],
     new_string_utf: Option<NewStringUtfFn>,
-    _before_new_object_array: [Slot; 4],
+    _before_array_length: [Slot; 3],
+    get_array_length: Option<GetArrayLengthFn>,
     new_object_array: Option<NewObjectArrayFn>,
-    _get_object_array_element: Slot,
+    get_object_array_element: Option<GetObjectArrayElementFn>,
     set_object_array_element: Option<SetObjectArrayElementFn>,
     _new_boolean_array: Slot,
     new_byte_array: Option<NewByteArrayFn>,
@@ -1188,6 +1192,14 @@ mod tests {
             116 * size
         );
         assert_eq!(
+            core::mem::offset_of!(NativeInterface, get_array_length),
+            171 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, get_object_array_element),
+            173 * size
+        );
+        assert_eq!(
             core::mem::offset_of!(NativeInterface, new_object_array),
             172 * size
         );
@@ -1332,9 +1344,10 @@ mod tests {
             get_string_length: None,
             _before_new_string_utf: [None; 2],
             new_string_utf: None,
-            _before_new_object_array: [None; 4],
+            _before_array_length: [None; 3],
+            get_array_length: None,
             new_object_array: None,
-            _get_object_array_element: None,
+            get_object_array_element: None,
             set_object_array_element: None,
             _new_boolean_array: None,
             new_byte_array: None,
@@ -1424,9 +1437,10 @@ mod tests {
             get_string_length: None,
             _before_new_string_utf: [None; 2],
             new_string_utf: None,
-            _before_new_object_array: [None; 4],
+            _before_array_length: [None; 3],
+            get_array_length: None,
             new_object_array: None,
-            _get_object_array_element: None,
+            get_object_array_element: None,
             set_object_array_element: None,
             _new_boolean_array: None,
             new_byte_array: None,
