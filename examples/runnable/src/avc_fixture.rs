@@ -31,16 +31,34 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-struct FixtureReader(NonNull<c_void>);
+pub(super) struct FixtureReader(NonNull<c_void>);
 impl Drop for FixtureReader {
     fn drop(&mut self) {
         unsafe { AImageReader_delete(self.0.as_ptr()) };
     }
 }
-struct FixtureImage<'a>(NonNull<c_void>, PhantomData<&'a FixtureReader>);
+pub(super) struct FixtureImage<'a>(NonNull<c_void>, PhantomData<&'a FixtureReader>);
 impl Drop for FixtureImage<'_> {
     fn drop(&mut self) {
         unsafe { AImage_delete(self.0.as_ptr()) };
+    }
+}
+impl FixtureImage<'_> {
+    pub(super) fn first_yuv_samples(&self) -> Result<[u8; 3], String> {
+        let mut samples = [0; 3];
+        for (i, sample) in samples.iter_mut().enumerate() {
+            let mut data = core::ptr::null_mut();
+            let mut len = 0;
+            status("sample own YUV plane", unsafe {
+                AImage_getPlaneData(self.0.as_ptr(), i as i32, &mut data, &mut len)
+            })?;
+            if len <= 0 || data.is_null() {
+                return Err("missing visible byte in synthetic YUV plane".into());
+            }
+            // SAFETY: one visible sample in a live native plane, no stride assumption.
+            *sample = unsafe { data.read() };
+        }
+        Ok(samples)
     }
 }
 fn status(api: &str, code: i32) -> Result<(), String> {
@@ -51,7 +69,7 @@ fn status(api: &str, code: i32) -> Result<(), String> {
     }
 }
 impl FixtureReader {
-    fn try_acquire(&self) -> Result<Option<FixtureImage<'_>>, String> {
+    pub(super) fn try_acquire(&self) -> Result<Option<FixtureImage<'_>>, String> {
         let mut image = core::ptr::null_mut();
         let code = unsafe { AImageReader_acquireNextImage(self.0.as_ptr(), &mut image) };
         if code == -30001 {
@@ -70,7 +88,7 @@ pub fn verify() -> Result<(), String> {
         .map_err(|_| "AVC fixture worker panicked".to_owned())?
 }
 
-fn offscreen() -> Result<(FixtureReader, NativeWindow), String> {
+pub(super) fn offscreen() -> Result<(FixtureReader, NativeWindow), String> {
     // CPU-read YUV_420_888, exactly two slots. The app owns this offscreen
     // consumer and the codec is the only producer; no physical capture.
     let mut pointer = core::ptr::null_mut();

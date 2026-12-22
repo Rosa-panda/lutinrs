@@ -2,7 +2,10 @@
 //! EGL displays are process-global and therefore are never auto-terminated
 //! by this module. Contexts and surfaces have independent Rust ownership.
 use super::NativeWindow;
-use core::{ffi::c_void, ptr};
+use core::{
+    ffi::{c_char, c_void, CStr},
+    ptr,
+};
 use std::{marker::PhantomData, rc::Rc};
 
 type Handle = *mut c_void;
@@ -22,6 +25,10 @@ const GREEN_SIZE: i32 = 0x3023;
 const BLUE_SIZE: i32 = 0x3022;
 const ALPHA_SIZE: i32 = 0x3021;
 const NATIVE_VISUAL_ID: i32 = 0x302e;
+const EXTENSIONS: i32 = 0x3055;
+const RECORDABLE_ANDROID: i32 = 0x3142;
+type EglProc = unsafe extern "C" fn();
+type PresentationTime = unsafe extern "C" fn(Handle, Handle, i64) -> EglBoolean;
 
 #[link(name = "EGL")]
 unsafe extern "C" {
@@ -63,11 +70,15 @@ unsafe extern "C" {
     fn eglSwapBuffers(display: Handle, surface: Handle) -> EglBoolean;
     fn eglQuerySurface(display: Handle, surface: Handle, attr: i32, value: *mut i32) -> EglBoolean;
     fn eglTerminate(display: Handle) -> EglBoolean;
+    fn eglQueryString(display: Handle, name: i32) -> *const c_char;
+    fn eglGetProcAddress(name: *const c_char) -> Option<EglProc>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EglError {
     InvalidSize,
+    InvalidTimestamp,
+    UnsupportedExtension,
     NoConfiguration,
     ContextAlreadyCurrent,
     SurfaceMismatch,
@@ -99,6 +110,18 @@ fn handle(operation: &'static str, ptr: Handle) -> Result<Handle, EglError> {
     } else {
         Ok(ptr)
     }
+}
+
+fn has_extension(display: Handle, name: &[u8]) -> bool {
+    let value = unsafe { eglQueryString(display, EXTENSIONS) };
+    if value.is_null() {
+        return false;
+    }
+    // SAFETY: EGL owns the live extension string; only compare it here.
+    unsafe { CStr::from_ptr(value) }
+        .to_bytes()
+        .split(|b| b.is_ascii_whitespace())
+        .any(|item| item == name)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,6 +162,22 @@ impl EglDisplay {
     }
     /// Select an ES2 configuration with at least eight bits per RGBA channel.
     pub fn rgba8_config(&self, kind: EglSurfaceKind) -> Result<EglConfig<'_>, EglError> {
+        self.choose_rgba_config(kind, false)
+    }
+
+    /// Select a video-encoder compatible ES2 window configuration.
+    pub fn recordable_window_config(&self) -> Result<EglConfig<'_>, EglError> {
+        if !has_extension(self.raw, b"EGL_ANDROID_recordable") {
+            return Err(EglError::UnsupportedExtension);
+        }
+        self.choose_rgba_config(EglSurfaceKind::Window, true)
+    }
+
+    fn choose_rgba_config(
+        &self,
+        kind: EglSurfaceKind,
+        recordable: bool,
+    ) -> Result<EglConfig<'_>, EglError> {
         let bit = match kind {
             EglSurfaceKind::Pbuffer => PBUFFER_BIT,
             EglSurfaceKind::Window => WINDOW_BIT,
@@ -155,7 +194,9 @@ impl EglDisplay {
             BLUE_SIZE,
             8,
             ALPHA_SIZE,
-            8,
+            if recordable { 0 } else { 8 },
+            if recordable { RECORDABLE_ANDROID } else { NONE },
+            1,
             NONE,
         ];
         let mut raw = ptr::null_mut();
@@ -236,6 +277,7 @@ impl<'d> EglConfig<'d> {
             display: self.display,
             config: self.raw,
             raw,
+            kind: EglSurfaceKind::Pbuffer,
             _window: PhantomData,
         })
     }
@@ -257,6 +299,7 @@ impl<'d> EglConfig<'d> {
             display: self.display,
             config: self.raw,
             raw,
+            kind: EglSurfaceKind::Window,
             _window: PhantomData,
         })
     }
@@ -266,6 +309,7 @@ pub struct EglSurface<'d, 'w> {
     display: &'d EglDisplay,
     config: Handle,
     raw: Handle,
+    kind: EglSurfaceKind,
     _window: PhantomData<&'w mut NativeWindow>,
 }
 impl EglSurface<'_, '_> {
@@ -355,6 +399,28 @@ impl CurrentEgl<'_, '_, '_> {
             eglSwapBuffers(self.context.display.raw, self.surface.raw)
         })
     }
+    /// Tag and submit a window frame to EGL with an encoder media
+    /// timestamp. On a display surface use CLOCK_MONOTONIC instead; this
+    /// does not guarantee physical presentation at that time.
+    pub fn swap_at_presentation_time(&mut self, time: std::time::Duration) -> Result<(), EglError> {
+        if self.surface.kind != EglSurfaceKind::Window {
+            return Err(EglError::SurfaceMismatch);
+        }
+        let nanos = i64::try_from(time.as_nanos()).map_err(|_| EglError::InvalidTimestamp)?;
+        let display = self.context.display.raw;
+        if !has_extension(display, b"EGL_ANDROID_presentation_time") {
+            return Err(EglError::UnsupportedExtension);
+        }
+        let func = unsafe { eglGetProcAddress(c"eglPresentationTimeANDROID".as_ptr()) }
+            .ok_or(EglError::UnsupportedExtension)?;
+        // SAFETY: fixed Khronos signature, current owned window surface.
+        let set = unsafe { core::mem::transmute::<EglProc, PresentationTime>(func) };
+        check("eglPresentationTimeANDROID", unsafe {
+            set(display, self.surface.raw, nanos)
+        })?;
+        self.swap()
+    }
+
     /// Borrow the native display, context and surface handles for the current
     /// renderer. Caller must not destroy or rebind them through external GL.
     pub fn raw_handles(&self) -> (Handle, Handle, Handle) {

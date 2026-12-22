@@ -144,3 +144,20 @@ observed output or format change is rejected to avoid Android's early-flush
 codec-specific-data loss. Queue the returned sync sample to resume. Decoder
 flush does not drain previously submitted Surface images or support switching
 the media format. See [Android MediaCodec seeking guidance](https://developer.android.com/reference/android/media/MediaCodec#seeking-adaptive-playback-support).
+
+
+### EGL into the native AVC encoder
+
+A native surface encoder owns its generated input window and a separate
+bounded codec output side. Borrow them together via `split`, choose
+`EglDisplay::recordable_window_config`, and submit a rendered frame using
+`swap_at_presentation_time`. Drain codec output while feeding the producer;
+the Surface can block when output isn't serviced. Release the producer
+borrow before EOS, then continue draining. The encoded packet guard owns its
+slot until release. This path never stages raw app pixels in Rust; the smoke
+fixture holds only two compressed test packets for an independent decode.
+
+The [Khronos recordable config](https://registry.khronos.org/EGL/extensions/ANDROID/EGL_ANDROID_recordable.txt)
+and [presentation-time extension](https://registry.khronos.org/EGL/extensions/ANDROID/EGL_ANDROID_presentation_time.txt)
+are checked at runtime. Encoder availability and actual timestamps vary by
+platform; the sample uses media-relative input timestamps, no display timing.

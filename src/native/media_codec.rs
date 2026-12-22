@@ -305,12 +305,22 @@ impl NativeAudioCodec {
         encoder: bool,
         window: *mut c_void,
     ) -> Result<Self, MediaCodecError> {
+        let mut codec = Self::configure(format, mime, encoder, window)?;
+        codec.start()?;
+        Ok(codec)
+    }
+    fn configure(
+        format: CodecFormat,
+        mime: &CStr,
+        encoder: bool,
+        window: *mut c_void,
+    ) -> Result<Self, MediaCodecError> {
         let raw = if encoder {
             unsafe { AMediaCodec_createEncoderByType(mime.as_ptr()) }
         } else {
             unsafe { AMediaCodec_createDecoderByType(mime.as_ptr()) }
         };
-        let mut codec = Self {
+        let codec = Self {
             raw: NonNull::new(raw).ok_or(MediaCodecError::Unavailable)?,
             started: false,
             poisoned: false,
@@ -330,11 +340,14 @@ impl NativeAudioCodec {
                 if encoder { ENCODE } else { 0 },
             )
         })?;
-        check("AMediaCodec_start", unsafe {
-            AMediaCodec_start(codec.raw.as_ptr())
-        })?;
-        codec.started = true;
         Ok(codec)
+    }
+    fn start(&mut self) -> Result<(), MediaCodecError> {
+        check("AMediaCodec_start", unsafe {
+            AMediaCodec_start(self.raw.as_ptr())
+        })?;
+        self.started = true;
+        Ok(())
     }
     fn ready(&self) -> Result<(), MediaCodecError> {
         if self.poisoned || !self.started || self.pending_output.is_some() {
@@ -616,3 +629,7 @@ mod video_surface;
 pub use video_surface::{
     AvcSurfaceConfig, NativeAvcSurfaceDecoder, SurfaceVideoFrame, SurfaceVideoOutput,
 };
+
+#[path = "video_encoder.rs"]
+mod video_encoder;
+pub use video_encoder::{AvcSurfaceEncodeConfig, AvcSurfaceEncoderOutput, NativeAvcSurfaceEncoder};

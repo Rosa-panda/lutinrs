@@ -21,6 +21,7 @@ use frames::{
     ACCEPT_BOOLEAN, BOOLEAN_CONSUMER_SPEC, DO_FRAME, FRAME_SPEC, HANDLER_SPEC, RUN_HANDLER,
 };
 
+mod avc_encode_fixture;
 mod avc_fixture;
 
 const APP_PACKAGE: &str = "dev.lutinrs.runnable";
@@ -3144,6 +3145,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 };
                 verify_native_codec(codec_cache)?;
                 avc_fixture::verify()?;
+                avc_encode_fixture::verify()?;
                 if env.android_api_level()? >= 29 || cfg!(target_pointer_width = "64") {
                     verify_native_frame_ticket(env.android_api_level()?, env.java_vm()?)?;
                 }

@@ -1,0 +1,167 @@
+//! App-generated EGL colors encoded and decoded without physical capture.
+use lutin_android_bridge::native::{
+    AvcSurfaceEncodeConfig, CodecFormat, CodecOutput, EglDisplay, InputResult,
+    NativeAvcSurfaceDecoder, NativeAvcSurfaceEncoder, SurfaceVideoOutput,
+};
+use std::time::{Duration, Instant};
+
+#[link(name = "GLESv2")]
+unsafe extern "C" {
+    fn glClearColor(r: f32, g: f32, b: f32, a: f32);
+    fn glClear(mask: u32);
+    fn glGetError() -> u32;
+}
+
+#[derive(Default)]
+struct FixturePackets {
+    format: Option<CodecFormat>,
+    frames: Vec<(i64, Vec<u8>)>,
+    output_ended: bool,
+}
+impl FixturePackets {
+    fn accept(&mut self, output: CodecOutput<'_>) -> Result<bool, Box<dyn std::error::Error>> {
+        match output {
+            CodecOutput::WouldBlock => return Ok(false),
+            CodecOutput::BuffersChanged => {}
+            CodecOutput::FormatChanged(format) => {
+                self.format = Some(format);
+            }
+            CodecOutput::Packet(packet) => {
+                let info = packet.info();
+                if !info.is_config() && !packet.bytes().is_empty() {
+                    if self.frames.len() >= 2 || packet.bytes().len() > 65_536 {
+                        return Err("unexpected synthetic AVC encoder payload".into());
+                    }
+                    // Fixture owns two tiny compressed samples for independent
+                    // readback; no raw RGBA/YUV is copied into the encoder.
+                    self.frames
+                        .push((info.presentation_time_us, packet.bytes().to_vec()));
+                }
+                self.output_ended |= info.is_eos();
+                packet.release()?;
+            }
+        }
+        Ok(true)
+    }
+}
+
+pub fn verify() -> Result<(), String> {
+    std::thread::spawn(|| -> Result<(), String> { encode_and_decode().map_err(|e| e.to_string()) })
+        .join()
+        .map_err(|_| "AVC Surface encoder worker panicked".to_owned())?
+}
+
+fn encode_and_decode() -> Result<(), Box<dyn std::error::Error>> {
+    let mut encoder = NativeAvcSurfaceEncoder::new(AvcSurfaceEncodeConfig {
+        width: 32,
+        height: 32,
+        bitrate: 150_000,
+        frames_per_second: 20,
+        keyframe_seconds: 1,
+    })?;
+    let mut output = FixturePackets::default();
+    {
+        let (window, mut drain) = encoder.split()?;
+        let display = EglDisplay::initialize_default()?;
+        let config = display.recordable_window_config()?;
+        let mut surface = config.window(window)?;
+        if surface.size()? != (32, 32) {
+            return Err("recordable EGL Surface dimensions differ from encoder".into());
+        }
+        let mut ctx = config.context()?;
+        let mut current = ctx.bind(&mut surface)?;
+        for ((r, g, b), at) in [((1.0, 0.0, 0.0), 30), ((0.0, 0.0, 1.0), 80)] {
+            // SAFETY: current context owns the fixture Surface exclusively.
+            unsafe {
+                glClearColor(r, g, b, 1.0);
+                glClear(0x4000);
+                if glGetError() != 0 {
+                    return Err("recordable EGL synthetic clear failed".into());
+                }
+            }
+            current.swap_at_presentation_time(Duration::from_millis(at))?;
+            for _ in 0..6 {
+                if !output.accept(drain.poll(Duration::ZERO)?)? {
+                    break;
+                }
+            }
+        }
+        current.unbind()?;
+    }
+    encoder.finish_input()?;
+    if encoder.split().is_ok() {
+        return Err("encoder still offers a producer borrow after EOS".into());
+    }
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while !output.output_ended {
+        if Instant::now() >= deadline {
+            return Err("native AVC Surface encoder did not drain".into());
+        }
+        output.accept(encoder.poll_output(Duration::from_millis(20))?)?;
+    }
+    encoder.close()?;
+    let actual: Vec<_> = output.frames.iter().map(|(t, _)| *t).collect();
+    if actual != [30_000, 80_000] {
+        return Err(format!("AVC encoder timestamp mismatch: {actual:?}").into());
+    }
+    let format = output
+        .format
+        .ok_or("missing native AVC encoder output format")?;
+    verify_encoded_colors(&format, &output.frames)?;
+    log::info!("LutinRS verified native EGL Surface AVC encoding and YUV roundtrip");
+    Ok(())
+}
+
+fn verify_encoded_colors(
+    format: &CodecFormat,
+    frames: &[(i64, Vec<u8>)],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (reader, mut window) = super::avc_fixture::offscreen()?;
+    let mut decoder = NativeAvcSurfaceDecoder::from_track_format(&mut window, format)?;
+    let (mut sent, mut received, mut eos) = (0, 0, false);
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        if Instant::now() >= deadline {
+            return Err("fixture AVC roundtrip decoder timed out".into());
+        }
+        if let Some((pts, bytes)) = frames.get(sent) {
+            if decoder.queue_access_unit(bytes, *pts as u64, Duration::ZERO)? == InputResult::Queued
+            {
+                sent += 1;
+            }
+        } else if !eos {
+            eos = decoder.finish_input(Duration::ZERO)? == InputResult::Queued;
+        }
+        match decoder.poll_output(Duration::from_millis(20))? {
+            SurfaceVideoOutput::EndOfStream => break,
+            SurfaceVideoOutput::Frame(frame) => {
+                let pts = frame.info().presentation_time_us;
+                frame.submit()?;
+                let image = loop {
+                    if let Some(image) = reader.try_acquire()? {
+                        break image;
+                    }
+                    if Instant::now() >= deadline {
+                        return Err("no AVC encoder roundtrip image on app reader".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(4));
+                };
+                let [_, u, v] = image.first_yuv_samples()?;
+                if !match (received, pts) {
+                    (0, 30_000) => v.saturating_sub(u) > 30,
+                    (1, 80_000) => u.saturating_sub(v) > 30,
+                    _ => false,
+                } {
+                    return Err(format!("AVC encoder frame mismatch PTS={pts} U={u} V={v}").into());
+                }
+                received += 1;
+            }
+            _ => {}
+        }
+    }
+    if !eos || received != 2 {
+        return Err("incorrect AVC roundtrip output count".into());
+    }
+    decoder.close()?;
+    Ok(())
+}
