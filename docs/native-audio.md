@@ -107,3 +107,17 @@ Host CheckJNI covers no permission, denied focus, duplicate owner, focus
 loss/gain, route token selection, listener identity, ordered cleanup and
 retry after failed focus abandon. No real call, microphone capture or
 user audio route modification occurs in verification.
+
+
+### Native playback timeline
+
+On the stream's control thread, `AudioOutputStream::playback_timestamp` queries
+the frame index and its paired `CLOCK_MONOTONIC` time directly from AAudio.
+It has no callback-arrival or write-counter fallback. Android's transient
+invalid-state response during startup is exposed as `None`, while disconnection
+and other errors stay distinguishable. This can anchor app-owned audio/video
+sync in the same time domain as native monotonic deadlines. It is not a
+latency estimate and has no guarantees about an external audio device.
+The [NDK AAudio contract](https://developer.android.com/ndk/reference/group/audio#aaudiostream_gettimestamp)
+and [Oboe AAudio adapter](https://android.googlesource.com/platform/external/oboe/+/refs/tags/android-cts-14.0_r2/src/aaudio/AudioStreamAAudio.cpp)
+describe/query this same platform stream clock.

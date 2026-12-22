@@ -2236,21 +2236,42 @@ fn verify_native_audio_output() -> Result<(), Box<dyn std::error::Error>> {
         ring_frames: 4096,
         usage: AudioUsage::VoiceCommunication,
     })?;
+    if stream.playback_timestamp()?.is_some() {
+        return Err("AAudio reported a timestamp before the stream was started".into());
+    }
     let silence = [0_i16; 1024];
     producer.push(&silence)?;
     stream.request_start()?;
-    let deadline = Instant::now() + Duration::from_millis(1500);
+    let deadline = Instant::now() + Duration::from_millis(2500);
+    let mut first = None;
     loop {
         if let Some(error) = stream.callback_error() {
             return Err(error.into());
         }
         let stats = stream.stats()?;
-        if stats.callbacks >= 2 {
-            break;
+        if let Some(timestamp) = stream.playback_timestamp()? {
+            let initial = first.get_or_insert(timestamp);
+            if timestamp.frame_position < initial.frame_position
+                || timestamp.monotonic_nanos < initial.monotonic_nanos
+            {
+                return Err("AAudio timestamp regressed".into());
+            }
+            if stats.callbacks >= 2
+                && timestamp.frame_position > initial.frame_position
+                && timestamp.monotonic_nanos > initial.monotonic_nanos
+            {
+                let now = lutin_android_bridge::native::TimerClock::Monotonic
+                    .now()?
+                    .as_nanos();
+                if now.abs_diff(u128::from(timestamp.monotonic_nanos)) > 2_000_000_000 {
+                    return Err("AAudio timestamp did not use the native monotonic clock".into());
+                }
+                break;
+            }
         }
         if Instant::now() >= deadline {
             return Err(format!(
-                "AAudio fixture callback deadline, state {:?}",
+                "AAudio fixture output/timestamp deadline, state {:?}",
                 stream.state()?
             )
             .into());
@@ -2266,6 +2287,7 @@ fn verify_native_audio_output() -> Result<(), Box<dyn std::error::Error>> {
         let _ = stream.wait_state_change(state, Duration::from_millis(500));
     }
     stream.close()?;
+    log::info!("LutinRS verified advancing native AAudio playback timestamp");
     log::info!("LutinRS verified native AAudio silence output");
     Ok(())
 }

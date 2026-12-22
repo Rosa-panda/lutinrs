@@ -66,6 +66,12 @@ unsafe extern "C" {
     fn AAudioStream_getXRunCount(stream: *mut Stream) -> i32;
     fn AAudioStream_getFramesWritten(stream: *mut Stream) -> i64;
     fn AAudioStream_getFramesRead(stream: *mut Stream) -> i64;
+    fn AAudioStream_getTimestamp(
+        stream: *mut Stream,
+        clock_id: i32,
+        frame_position: *mut i64,
+        time_nanoseconds: *mut i64,
+    ) -> i32;
 }
 #[link(name = "dl")]
 unsafe extern "C" {
@@ -80,6 +86,8 @@ const LOW_LATENCY: i32 = 12;
 const CONTINUE: i32 = 0;
 const STOP: i32 = 1;
 const DISCONNECTED: i32 = -899;
+const INVALID_STATE: i32 = -895;
+const CLOCK_MONOTONIC: i32 = 1;
 #[cfg(target_pointer_width = "64")]
 const RTLD_NOW: i32 = 2;
 #[cfg(target_pointer_width = "32")]
@@ -109,6 +117,15 @@ pub struct OutputFormat {
     pub sharing_mode: i32,
     pub performance_mode: i32,
 }
+/// One audio device timeline anchor in Android's monotonic clock domain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaybackTimestamp {
+    /// Stream frame index, not an interleaved sample count.
+    pub frame_position: u64,
+    /// Native CLOCK_MONOTONIC elapsed time, not wall time or callback arrival.
+    pub monotonic_nanos: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaybackState {
     Uninitialized,
@@ -178,6 +195,7 @@ pub enum AudioError {
     NegotiationMismatch,
     DelayOverflow,
     InvalidCallbackBuffer,
+    InvalidPlaybackTimestamp,
     Native { operation: &'static str, code: i32 },
 }
 impl AudioError {
@@ -434,6 +452,32 @@ impl<T: PcmSample> AudioOutputStream<T> {
             code: result,
         })
     }
+    /// Query the output device timeline on the stream's control thread.
+    /// `None` means Android has not published a timestamp in the current
+    /// state (including asynchronous startup); other native errors are kept.
+    /// Never call from a real-time audio callback. The same clock as native
+    /// monotonic frame and timer deadlines is used; it excludes suspend.
+    pub fn playback_timestamp(&self) -> Result<Option<PlaybackTimestamp>, AudioError> {
+        let stream = self.pointer()?;
+        let mut frame = -1;
+        let mut nanos = -1;
+        // SAFETY: live owned stream, fixed supported clock and writable
+        // out-parameters. They're used only after native success.
+        let result = unsafe {
+            AAudioStream_getTimestamp(stream.as_ptr(), CLOCK_MONOTONIC, &mut frame, &mut nanos)
+        };
+        if result == INVALID_STATE {
+            return Ok(None);
+        }
+        status("AAudioStream_getTimestamp", result)?;
+        Ok(Some(PlaybackTimestamp {
+            frame_position: u64::try_from(frame)
+                .map_err(|_| AudioError::InvalidPlaybackTimestamp)?,
+            monotonic_nanos: u64::try_from(nanos)
+                .map_err(|_| AudioError::InvalidPlaybackTimestamp)?,
+        }))
+    }
+
     pub fn stats(&self) -> Result<PlaybackStats, AudioError> {
         let stream = self.pointer()?;
         let state = self.callback.as_ref().ok_or(AudioError::Closed)?;

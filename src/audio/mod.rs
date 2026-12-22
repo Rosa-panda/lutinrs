@@ -8,5 +8,5 @@ mod aaudio;
 #[cfg(target_os = "android")]
 pub use aaudio::{
     open_output, AudioError, AudioOutputStream, AudioUsage, OutputConfig, OutputFormat,
-    PlaybackState, PlaybackStats,
+    PlaybackState, PlaybackStats, PlaybackTimestamp,
 };
