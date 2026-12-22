@@ -294,3 +294,21 @@ does not expose pixels or establish effective bitrate.
 
 Sources: [public NDK codec format getters](https://developer.android.com/ndk/reference/group/media#AMediaCodec_getBufferFormat),
 [AOSP returned native format ownership](https://android.googlesource.com/platform/frameworks/av/+/2c97e3371f0d33cf7805c48c4b89534841afc781/media/ndk/NdkMediaCodec.cpp).
+
+
+### Handover between app-owned decoder Surfaces
+
+`retarget_output` uses the public API 21 NDK switch without reopening the
+AVC decoder. The Rust owner takes a new compatible window borrow on success
+and no longer retains the old one. It refuses a held slot, active render
+observation, or end-of-input; on native failure it closes the decoder rather
+than claiming which surface retained the stream. Previously submitted images
+may remain with the old consumer and still need normal release.
+
+The disposable fixture decodes two app-synthetic frames onto one offscreen
+consumer and two onto a second consumer using one decoder, requiring correct
+timestamps and colors and no unexpected queued output. No camera, display
+capture, or protected buffer is used.
+
+Sources: [NDK Surface switch](https://developer.android.com/ndk/reference/group/media#AMediaCodec_setOutputSurface),
+[Android compatibility and decoder state contract](https://developer.android.com/reference/android/media/MediaCodec#setOutputSurface(android.view.Surface)).

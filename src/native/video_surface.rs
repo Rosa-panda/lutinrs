@@ -6,11 +6,12 @@ use super::{
     MediaCodecError, NativeAudioCodec, AGAIN, BUFFERS_CHANGED, FORMAT_CHANGED,
 };
 use crate::native::{NativeWindow, TimerClock, TimerDeadline};
-use core::marker::PhantomData;
+use core::{ffi::c_void, marker::PhantomData};
 use std::time::Duration;
 
 #[link(name = "mediandk")]
 unsafe extern "C" {
+    fn AMediaCodec_setOutputSurface(codec: *mut Codec, window: *mut c_void) -> i32;
     fn AMediaCodec_flush(codec: *mut Codec) -> i32;
     fn AMediaCodec_releaseOutputBufferAtTime(codec: *mut Codec, index: usize, time_ns: i64) -> i32;
 }
@@ -185,6 +186,44 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
             Subscription::clear(self.core.raw)?;
         }
         Ok(())
+    }
+
+    /// Move this running decoder to a different compatible app-owned Surface.
+    /// The old borrow ends on success and the returned decoder borrows only
+    /// the new producer. Android may still have frames already submitted to
+    /// the old consumer; the caller owns their draining and release.
+    ///
+    /// Do not use this to switch between incompatible usage types. There must
+    /// be no held input/output slot, active render observation, or input EOS.
+    /// A failure consumes and closes the decoder rather than guessing which
+    /// Surface the native codec kept.
+    pub fn retarget_output<'next>(
+        self,
+        next: &'next mut NativeWindow,
+    ) -> Result<NativeAvcSurfaceDecoder<'next>, MediaCodecError> {
+        self.core.ready()?;
+        if self.render_subscription.is_some() {
+            return Err(MediaCodecError::RenderObservationActive);
+        }
+        if self.core.input_eos {
+            return Err(MediaCodecError::InputEnded);
+        }
+        if self.core.pending_input.is_some() {
+            return Err(MediaCodecError::InvalidBuffer);
+        }
+        // SAFETY: both windows are owned by the app and their lifetime
+        // guards extend through the synchronous native setter. On failure
+        // self is dropped before returning; the new borrow is still alive.
+        check("AMediaCodec_setOutputSurface", unsafe {
+            AMediaCodec_setOutputSurface(self.core.raw.as_ptr(), next.as_raw().as_ptr())
+        })?;
+        Ok(NativeAvcSurfaceDecoder {
+            render_subscription: self.render_subscription,
+            render_registered: self.render_registered,
+            core: self.core,
+            saw_output: self.saw_output,
+            _window: PhantomData,
+        })
     }
 
     /// Abandon codec buffers before seeking in the same stream format.

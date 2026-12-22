@@ -199,6 +199,8 @@ fn verify_encoded_colors(
     frames: &[(i64, Vec<u8>)],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (reader, mut window) = super::avc_fixture::offscreen()?;
+    let (next_reader, mut next_window) = super::avc_fixture::offscreen()?;
+    let mut next_target = Some(&mut next_window);
     let mut decoder = NativeAvcSurfaceDecoder::from_track_format(&mut window, format)?;
     {
         let name = decoder
@@ -209,9 +211,14 @@ fn verify_encoded_colors(
         }
     }
     log::info!("LutinRS verified app AVC component diagnostics without logging names");
-    let (mut sent, mut received, mut eos) = (0, 0, false);
+    let (mut sent, mut received, mut eos, mut retargeted) = (0, 0, false, false);
     let deadline = Instant::now() + Duration::from_secs(4);
     loop {
+        if received == 2 && !retargeted {
+            decoder = decoder
+                .retarget_output(next_target.take().ok_or("missing second app consumer")?)?;
+            retargeted = true;
+        }
         if Instant::now() >= deadline {
             return Err("fixture AVC roundtrip decoder timed out".into());
         }
@@ -220,7 +227,7 @@ fn verify_encoded_colors(
             {
                 sent += 1;
             }
-        } else if !eos {
+        } else if !eos && retargeted {
             eos = decoder.finish_input(Duration::ZERO)? == InputResult::Queued;
         }
         match decoder.poll_output(Duration::from_millis(20))? {
@@ -244,8 +251,9 @@ fn verify_encoded_colors(
                         "LutinRS verified native accepted input and exact output slot formats"
                     );
                 }
+                let consumer = if retargeted { &next_reader } else { &reader };
                 let image = loop {
-                    if let Some(image) = reader.try_acquire()? {
+                    if let Some(image) = consumer.try_acquire()? {
                         break image;
                     }
                     if Instant::now() >= deadline {
@@ -267,9 +275,13 @@ fn verify_encoded_colors(
             _ => {}
         }
     }
-    if !eos || received != 4 {
+    if !eos || !retargeted || received != 4 {
         return Err("incorrect AVC roundtrip output count".into());
     }
     decoder.close()?;
+    if reader.try_acquire()?.is_some() || next_reader.try_acquire()?.is_some() {
+        return Err("AVC Surface handover left unexpected queued output".into());
+    }
+    log::info!("LutinRS observed one native AVC decoder hand over to a second app-owned Surface");
     Ok(())
 }
