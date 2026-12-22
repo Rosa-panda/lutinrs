@@ -320,3 +320,11 @@ does not edit a manifest, obtain MANAGE_OWN_CALLS, authorize background
 launches or register a service. The disposable Android fixture packs the
 DEX without any service declaration and only loads and checks the class;
 it never instantiates or binds the service.
+
+The positive emulator check uses a **separate, disposable package** whose
+only manifest permission is MANAGE_OWN_CALLS and whose generated service
+requires BIND_TELECOM_CONNECTION_SERVICE. Its instrumentation calls the
+read-only Rust preflight, verifying the real package manager can resolve the
+exact enabled, exported and protected class. It never binds the service,
+asks for signature permissions, registers an account, adds a call or opens
+any audio. The existing negative smoke APK remains permission-free.

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Installs only the isolated, disposable CI fixture on its own emulator.
+set -euo pipefail
+apk=${1:?Pass the sandbox binding probe APK}
+readonly component=dev.lutinrs.bindingprobe/dev.lutinrs.runnable.TelecomBindingProbe
+readonly marker='INSTRUMENTATION_RESULT: lutinrs_binding=verified own protected Telecom service resolution on ART'
+timeout 30 adb -s emulator-5554 install -r "$apk"
+result=$(timeout 30 adb -s emulator-5554 shell am instrument -w -r "$component" | tr -d '\r')
+printf '%s\n' "$result"
+test "$(grep -Fxc "$marker" <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1

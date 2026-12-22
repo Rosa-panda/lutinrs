@@ -178,6 +178,30 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     0
 }
 
+// Isolated positive ART fixture: only resolve metadata in its own package.
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkProtectedBinding(
+    env: *mut c_void,
+    _class: *mut c_void,
+    context: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::android::VoipBindingReadiness;
+    let Ok(env) = (unsafe { Env::from_raw(env) }) else {
+        return 1;
+    };
+    let Some(context) = NonNull::new(context) else {
+        return 2;
+    };
+    if unsafe {
+        env.inspect_voip_binding_service(context, "dev.lutinrs.bindingprobe.InertConnectionService")
+    } == Ok(VoipBindingReadiness::Ready)
+    {
+        0
+    } else {
+        3
+    }
+}
+
 fn verify_voip_handshake(
     vm: &Vm<'_>,
     env: &Env<'_>,

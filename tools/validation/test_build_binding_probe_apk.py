@@ -1,0 +1,53 @@
+"""Host-only tests for the isolated conventionally permissioned probe."""
+from pathlib import Path
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+
+from build_binding_probe_apk import (
+    ANDROID, BIND_TELECOM, OWN_CALLS, PACKAGE, PROBE, SERVICE,
+    manifest_from_overlay, verify_manifest,
+)
+
+
+class BindingProbeManifestTests(unittest.TestCase):
+    def test_manifest_extends_only_the_protected_overlay(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            overlay = root / "overlay.xml"
+            target = root / "AndroidManifest.xml"
+            overlay.write_text(f'''<manifest xmlns:android="{ANDROID}" package="{PACKAGE}">
+<application><service android:name="{SERVICE}" android:exported="true"
+ android:permission="{BIND_TELECOM}">
+<intent-filter><action android:name="android.telecom.ConnectionService"/></intent-filter>
+</service></application></manifest>''')
+            manifest_from_overlay(overlay, target)
+            xml = ET.parse(target).getroot()
+            self.assertEqual([c.tag for c in xml], ["uses-sdk", "uses-permission", "application", "instrumentation"])
+            self.assertEqual(xml.find("uses-permission").attrib, {f"{{{ANDROID}}}name": OWN_CALLS})
+            self.assertEqual(xml.find(".//service").get(f"{{{ANDROID}}}permission"), BIND_TELECOM)
+
+    def test_signed_tree_rejects_weakened_or_additional_components(self):
+        tree = f'''    E: service (line=8)
+      A: android:name(0x01010003)="{SERVICE}"
+      A: android:permission(0x01010006)="{BIND_TELECOM}"
+      A: android:exported(0x01010010)=(type 0x12)0xffffffff
+      E: intent-filter (line=9)
+        E: action (line=10)
+          A: android:name(0x01010003)="android.telecom.ConnectionService"
+    E: instrumentation (line=14)
+      A: android:name(0x01010003)="{PROBE}"
+      A: android:targetPackage(0x01010021)="{PACKAGE}"
+'''
+        badging = f"package: name='{PACKAGE}'\nsdkVersion:'34'\nuses-permission: name='{OWN_CALLS}'\nnative-code: 'x86_64'\n"
+        verify_manifest(tree, badging, "x86_64")
+        for invalid in (
+            tree.replace("0xffffffff", "0x0"),
+            tree.replace(BIND_TELECOM, "android.permission.INTERNET"),
+            tree.replace(PACKAGE, "dev.foreign"),
+            tree + "    E: receiver (line=20)\n",
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                verify_manifest(invalid, badging, "x86_64")
+        with self.assertRaises(ValueError):
+            verify_manifest(tree, badging + "uses-permission: name='android.permission.INTERNET'\n", "x86_64")
