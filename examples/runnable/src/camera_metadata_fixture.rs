@@ -36,13 +36,42 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         {
             return Ok(4);
         }
+        let mut known_timing = None;
+        for mode in expected
+            .iter()
+            .copied()
+            .filter(|mode| mode.direction == CameraStreamDirection::Output)
+        {
+            if let Some(timing) = view.output_timing(mode)? {
+                if timing.minimum_frame.is_some() {
+                    known_timing = Some((mode, timing));
+                    break;
+                }
+            }
+        }
+        let Some((mode, timing)) = known_timing else {
+            return Ok(7);
+        };
         let mut copied = view.try_snapshot()?;
         drop(catalog);
         let mut second = copied.view();
         let Some(modes) = second.stream_catalog()? else {
             return Ok(5);
         };
-        Ok(if modes.eq(expected) { 0 } else { 6 })
+        if !modes.eq(expected) {
+            return Ok(6);
+        }
+        if second.output_timing(mode)? != Some(timing) {
+            return Ok(8);
+        }
+        let input = CameraStreamMode {
+            direction: CameraStreamDirection::Input,
+            ..mode
+        };
+        if second.output_timing(input)?.is_some() {
+            return Ok(9);
+        }
+        Ok(0)
     };
     match checked() {
         Ok(status) => status,
@@ -55,5 +84,6 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         Err(CameraMetadataError::InvalidStorage) => 16,
         Err(CameraMetadataError::MalformedStreamCatalog) => 17,
         Err(CameraMetadataError::InvalidCameraId) => 18,
+        Err(CameraMetadataError::MalformedOutputTiming) => 19,
     }
 }

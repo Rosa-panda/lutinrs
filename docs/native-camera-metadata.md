@@ -44,3 +44,17 @@ and compares the validated stream tuples. It does not grant `CAMERA`, open
 a device, connect a webcam or retrieve individual frames. This checks actual
 NDK metadata behavior, not physical sensor behavior or session support.
 See [emulator camera options](https://developer.android.com/studio/run/emulator-commandline).
+
+
+`output_timing` distinguishes exact native format/size combinations and
+requires an advertised output stream. It validates the NDK four-element
+64-bit duration rows and keeps their nanosecond precision. Absent or zero
+minimum is unknown; explicitly zero stall is preserved separately from
+absent stall information. Conflicting entries for the requested mode are
+rejected. These are static per-stream values from the
+[NDK metadata tags](https://android.googlesource.com/platform/frameworks/av/+/397435cb3e8fb9955a7691530aacb39187f09604/camera/ndk/include/camera/NdkCameraMetadataTags.h),
+not runtime throughput, a recommended capture rate, or proof of a
+multi-stream combination.
+The software-camera fixture expects at least one advertised output with a
+nonzero minimum. It confirms the copied metadata preserves timing for the
+same format and dimensions and does not accept the corresponding input mode.

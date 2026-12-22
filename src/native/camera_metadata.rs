@@ -50,6 +50,7 @@ pub enum CameraMetadataError {
     MissingOutput,
     InvalidCameraId,
     MalformedStreamCatalog,
+    MalformedOutputTiming,
     InconsistentTag,
     UnknownType(u8),
     InvalidStorage,
@@ -116,6 +117,47 @@ impl Iterator for CameraStreamCatalog<'_> {
 }
 impl ExactSizeIterator for CameraStreamCatalog<'_> {}
 
+/// Per-output static timing. This is not a measured frame rate or a
+/// promise about concurrent streams or a device's current processing mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CameraOutputTiming {
+    /// A zero or absent minimum is not a usable duration.
+    pub minimum_frame: Option<core::time::Duration>,
+    /// Some(Duration::ZERO) means an explicit zero-stall entry.
+    pub maximum_stall: Option<core::time::Duration>,
+}
+
+fn duration_for(
+    rows: &[i64],
+    mode: CameraStreamMode,
+) -> Result<Option<core::time::Duration>, CameraMetadataError> {
+    let (rows, remainder) = rows.as_chunks::<4>();
+    if !remainder.is_empty() {
+        return Err(CameraMetadataError::MalformedOutputTiming);
+    }
+    let mut result = None;
+    for &[format, width, height, duration] in rows {
+        let format =
+            i32::try_from(format).map_err(|_| CameraMetadataError::MalformedOutputTiming)?;
+        let width = u32::try_from(width).map_err(|_| CameraMetadataError::MalformedOutputTiming)?;
+        let height =
+            u32::try_from(height).map_err(|_| CameraMetadataError::MalformedOutputTiming)?;
+        if width == 0 || height == 0 {
+            return Err(CameraMetadataError::MalformedOutputTiming);
+        }
+        let duration =
+            u64::try_from(duration).map_err(|_| CameraMetadataError::MalformedOutputTiming)?;
+        if (format, width, height) == (mode.format, mode.width, mode.height) {
+            let duration = core::time::Duration::from_nanos(duration);
+            if result.is_some_and(|previous| previous != duration) {
+                return Err(CameraMetadataError::MalformedOutputTiming);
+            }
+            result = Some(duration);
+        }
+    }
+    Ok(result)
+}
+
 // Safety: actual allocation bounds, initialization and immutability across
 // the returned borrow are supplied by the enclosing NDK API contract.
 unsafe fn borrowed_values<'a, T>(
@@ -164,6 +206,8 @@ mod android {
 
     const METADATA_NOT_FOUND: i32 = -10004;
     const STREAM_CONFIGURATIONS: u32 = 0x000d_000a;
+    const MIN_FRAME_DURATIONS: u32 = 0x000d_000b;
+    const STALL_DURATIONS: u32 = 0x000d_000c;
 
     #[allow(non_snake_case)]
     #[link(name = "camera2ndk")]
@@ -312,6 +356,42 @@ mod android {
             }
         }
 
+        /// Look up timing for an exact advertised output format and size.
+        /// Input modes and absent catalog entries return None. The nullable
+        /// timing fields separately distinguish missing information.
+        pub fn output_timing(
+            &mut self,
+            mode: CameraStreamMode,
+        ) -> Result<Option<CameraOutputTiming>, CameraMetadataError> {
+            if mode.direction != CameraStreamDirection::Output
+                || !self
+                    .stream_catalog()?
+                    .is_some_and(|mut modes| modes.any(|candidate| candidate == mode))
+            {
+                return Ok(None);
+            }
+            let minimum_frame = self
+                .output_duration(MIN_FRAME_DURATIONS, mode)?
+                .filter(|duration| !duration.is_zero());
+            let maximum_stall = self.output_duration(STALL_DURATIONS, mode)?;
+            Ok(Some(CameraOutputTiming {
+                minimum_frame,
+                maximum_stall,
+            }))
+        }
+
+        fn output_duration(
+            &mut self,
+            tag: u32,
+            mode: CameraStreamMode,
+        ) -> Result<Option<core::time::Duration>, CameraMetadataError> {
+            match self.entry(tag)? {
+                Some(CameraMetadataValues::Int64(rows)) => duration_for(rows, mode),
+                Some(_) => Err(CameraMetadataError::MalformedOutputTiming),
+                None => Ok(None),
+            }
+        }
+
         /// Copy metadata when it must outlive this callback; the result owns
         /// its independent allocation and does not retain the source pointer.
         pub fn try_snapshot(&mut self) -> Result<CameraMetadataSnapshot, CameraMetadataError> {
@@ -346,6 +426,56 @@ pub use android::{CameraCharacteristicsSource, CameraMetadataRef, CameraMetadata
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_timing_preserves_nanoseconds_and_matches_exact_mode() {
+        use core::time::Duration;
+        let mode = CameraStreamMode {
+            format: 35,
+            width: 1280,
+            height: 720,
+            direction: CameraStreamDirection::Output,
+        };
+        let data = [
+            35,
+            640,
+            480,
+            17,
+            35,
+            1280,
+            720,
+            9_000_000_001,
+            36,
+            1280,
+            720,
+            20,
+        ];
+        assert_eq!(
+            duration_for(&data, mode),
+            Ok(Some(Duration::from_nanos(9_000_000_001)))
+        );
+        assert_eq!(duration_for(&data[..4], mode), Ok(None));
+        assert_eq!(
+            duration_for(&[35, 1280, 720, 0], mode),
+            Ok(Some(Duration::ZERO))
+        );
+        assert_eq!(
+            duration_for(&[35, 1280, 720, 0, 35, 1280, 720, 0], mode),
+            Ok(Some(Duration::ZERO))
+        );
+        for malformed in [
+            &[35, 1280, 720][..],
+            &[35, 1280, -720, 0],
+            &[35, 1280, 720, -1],
+            &[35, 1280, 720, 0, 35, 1280, 720, 1],
+            &[i64::MAX, 1280, 720, 1],
+        ] {
+            assert_eq!(
+                duration_for(malformed, mode),
+                Err(CameraMetadataError::MalformedOutputTiming)
+            );
+        }
+    }
 
     #[test]
     fn catalog_validates_complete_tuples_before_iteration() {
