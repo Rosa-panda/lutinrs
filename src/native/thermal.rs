@@ -21,28 +21,109 @@ type Callback = unsafe extern "C" fn(*mut c_void, i32);
 type Headroom = unsafe extern "C" fn(*mut Manager, i32) -> f32;
 struct Api {
     acquire: unsafe extern "C" fn() -> *mut Manager,
-    release: unsafe extern "C" fn(*mut Manager),
     current: unsafe extern "C" fn(*mut Manager) -> i32,
     register: unsafe extern "C" fn(*mut Manager, Callback, *mut c_void) -> i32,
-    unregister: unsafe extern "C" fn(*mut Manager, Callback, *mut c_void) -> i32,
     headroom: Option<Headroom>,
 }
+#[repr(C)]
+struct DlInfo {
+    filename: *const c_char,
+    base: *mut c_void,
+    symbol_name: *const c_char,
+    symbol_address: *mut c_void,
+}
+const RTLD_NOW: i32 = if cfg!(target_pointer_width = "64") {
+    2
+} else {
+    0
+};
+const RTLD_NOLOAD: i32 = 4;
 #[link(name = "dl")]
 unsafe extern "C" {
     fn dlopen(name: *const c_char, flags: i32) -> *mut c_void;
     fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
     fn dlclose(handle: *mut c_void) -> i32;
+    fn dladdr(address: *const c_void, info: *mut DlInfo) -> i32;
 }
 static API: OnceLock<Option<Api>> = OnceLock::new();
 static NEXT_TOKEN: AtomicUsize = AtomicUsize::new(1);
-static LISTENERS: OnceLock<Mutex<HashMap<usize, Weak<ThermalState>>>> = OnceLock::new();
+#[derive(Default)]
+struct ListenerRegistry {
+    latest: Option<i32>,
+    observers: HashMap<usize, Weak<ThermalState>>,
+}
+static LISTENERS: OnceLock<Mutex<ListenerRegistry>> = OnceLock::new();
 static HEADROOM_LAST: Mutex<Option<Instant>> = Mutex::new(None);
-fn listeners() -> &'static Mutex<HashMap<usize, Weak<ThermalState>>> {
-    LISTENERS.get_or_init(|| Mutex::new(HashMap::new()))
+fn listeners() -> &'static Mutex<ListenerRegistry> {
+    LISTENERS.get_or_init(|| Mutex::new(ListenerRegistry::default()))
+}
+
+struct ManagerHandle(NonNull<Manager>);
+// SAFETY: the process owns one permanent handle. All explicit calls on it
+// after construction take the mutex. Its native callback never uses it.
+unsafe impl Send for ManagerHandle {}
+struct ProcessThermal {
+    api: &'static Api,
+    manager: Mutex<ManagerHandle>,
+}
+static PROCESS: OnceLock<Result<ProcessThermal, NativeThermalError>> = OnceLock::new();
+fn process() -> Result<&'static ProcessThermal, NativeThermalError> {
+    PROCESS
+        .get_or_init(|| {
+            let api = api()?;
+            // Hold an extra reference to the module containing our callback,
+            // even if the embedding app unloads its own explicit reference.
+            let pin = pin_callback_module()?;
+            let Some(manager) = NonNull::new(unsafe { (api.acquire)() }) else {
+                unsafe {
+                    dlclose(pin.as_ptr());
+                }
+                return Err(NativeThermalError::Unavailable);
+            };
+            // Keep exactly one process-lifetime manager after attempting
+            // registration. Activity teardown must not tear down Android's
+            // shared native callback infrastructure.
+            check("AThermal_registerThermalStatusListener", unsafe {
+                (api.register)(manager.as_ptr(), changed, core::ptr::null_mut())
+            })?;
+            Ok(ProcessThermal {
+                api,
+                manager: Mutex::new(ManagerHandle(manager)),
+            })
+        })
+        .as_ref()
+        .map_err(|error| *error)
+}
+impl ProcessThermal {
+    fn with_manager<T>(
+        &self,
+        call: impl FnOnce(*mut Manager) -> T,
+    ) -> Result<T, NativeThermalError> {
+        let manager = self
+            .manager
+            .lock()
+            .map_err(|_| NativeThermalError::RegistryUnavailable)?;
+        Ok(call(manager.0.as_ptr()))
+    }
+}
+fn pin_callback_module() -> Result<NonNull<c_void>, NativeThermalError> {
+    let mut info = core::mem::MaybeUninit::<DlInfo>::uninit();
+    let found = unsafe { dladdr(changed as Callback as *const c_void, info.as_mut_ptr()) };
+    if found == 0 {
+        return Err(NativeThermalError::CallbackModuleUnavailable);
+    }
+    let info = unsafe { info.assume_init() };
+    if info.filename.is_null() || info.base.is_null() {
+        return Err(NativeThermalError::CallbackModuleUnavailable);
+    }
+    // No user-supplied path, no loading a new object. The returned reference
+    // is intentionally held until process exit after registration is attempted.
+    NonNull::new(unsafe { dlopen(info.filename, RTLD_NOW | RTLD_NOLOAD) })
+        .ok_or(NativeThermalError::CallbackModuleUnavailable)
 }
 fn api() -> Result<&'static Api, NativeThermalError> {
     API.get_or_init(|| {
-        let handle = NonNull::new(unsafe { dlopen(c"libandroid.so".as_ptr(), 2) })?;
+        let handle = NonNull::new(unsafe { dlopen(c"libandroid.so".as_ptr(), RTLD_NOW) })?;
         struct Guard(NonNull<c_void>);
         impl Drop for Guard {
             fn drop(&mut self) {
@@ -67,20 +148,12 @@ fn api() -> Result<&'static Api, NativeThermalError> {
                 c"AThermal_acquireManager",
                 unsafe extern "C" fn() -> *mut Manager
             ),
-            release: get!(
-                c"AThermal_releaseManager",
-                unsafe extern "C" fn(*mut Manager)
-            ),
             current: get!(
                 c"AThermal_getCurrentThermalStatus",
                 unsafe extern "C" fn(*mut Manager) -> i32
             ),
             register: get!(
                 c"AThermal_registerThermalStatusListener",
-                unsafe extern "C" fn(*mut Manager, Callback, *mut c_void) -> i32
-            ),
-            unregister: get!(
-                c"AThermal_unregisterThermalStatusListener",
                 unsafe extern "C" fn(*mut Manager, Callback, *mut c_void) -> i32
             ),
             headroom,
@@ -91,21 +164,25 @@ fn api() -> Result<&'static Api, NativeThermalError> {
     .as_ref()
     .ok_or(NativeThermalError::Unavailable)
 }
-unsafe extern "C" fn changed(data: *mut c_void, status: i32) {
-    // Opaque never-reused token, not a dereferenceable pointer. Removal
-    // precedes final cleanup; an in-flight callback's upgraded Arc has a
-    // packed closed bit that prevents late publication.
-    let observer = listeners()
-        .lock()
-        .ok()
-        .and_then(|map| map.get(&data.addr()).and_then(Weak::upgrade));
-    if let Some(observer) = observer {
-        observer.update(status);
+unsafe extern "C" fn changed(_data: *mut c_void, status: i32) {
+    // Static callback storage and only weak Rust observers. No app code,
+    // manager call or native deregistration occurs on this callback thread.
+    if let Ok(mut registry) = listeners().lock() {
+        registry.latest = Some(status);
+        registry.observers.retain(|_, weak| {
+            if let Some(observer) = weak.upgrade() {
+                observer.update(status);
+                true
+            } else {
+                false
+            }
+        });
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativeThermalError {
     Unavailable,
+    CallbackModuleUnavailable,
     Closed,
     RegistryUnavailable,
     TokenExhausted,
@@ -134,68 +211,68 @@ impl ThermalObserver {
         self.0.snapshot()
     }
 }
-/// Native listener registration with exact callback/token identity and
-/// explicit retryable removal. The app decides if/how to adapt workloads.
+/// An app-owned subscription to one process-lifetime public NDK listener.
+/// Closing a monitor stops its Rust delivery, not the global service callback.
 pub struct NativeThermalMonitor {
-    api: &'static Api,
-    manager: Option<NonNull<Manager>>,
+    process: &'static ProcessThermal,
+    running: bool,
     token: usize,
-    attempted: bool,
     state: Arc<ThermalState>,
     _thread: PhantomData<Rc<()>>,
 }
 impl NativeThermalMonitor {
     pub fn open() -> Result<Self, NativeThermalError> {
-        let api = api()?;
+        let process = process()?;
         let token = NEXT_TOKEN
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| NativeThermalError::TokenExhausted)?;
-        let manager =
-            NonNull::new(unsafe { (api.acquire)() }).ok_or(NativeThermalError::Unavailable)?;
         let state = Arc::new(ThermalState::new());
-        let mut monitor = Self {
-            api,
-            manager: Some(manager),
+        let initial = process.with_manager(|manager| unsafe { (process.api.current)(manager) })?;
+        let mut registry = listeners()
+            .lock()
+            .map_err(|_| NativeThermalError::RegistryUnavailable)?;
+        // Serialize seeded state with publication. An already delivered
+        // event takes precedence over the query performed before this lock.
+        if let Some(status) = registry
+            .latest
+            .or_else(|| (initial != -1).then_some(initial))
+        {
+            state.update(status);
+        }
+        registry.observers.insert(token, Arc::downgrade(&state));
+        Ok(Self {
+            process,
+            running: true,
             token,
-            attempted: false,
             state,
             _thread: PhantomData,
-        };
-        // Initial query precedes listener registration, so it cannot
-        // overwrite an already delivered newer event.
-        let initial = unsafe { (api.current)(manager.as_ptr()) };
-        if initial != -1 {
-            monitor.state.update(initial);
-        }
-        listeners()
-            .lock()
-            .map_err(|_| NativeThermalError::RegistryUnavailable)?
-            .insert(token, Arc::downgrade(&monitor.state));
-        monitor.attempted = true;
-        check("AThermal_registerThermalStatusListener", unsafe {
-            (api.register)(manager.as_ptr(), changed, monitor.data())
-        })?;
-        Ok(monitor)
-    }
-    fn data(&self) -> *mut c_void {
-        core::ptr::without_provenance_mut(self.token)
+        })
     }
     pub fn observer(&self) -> ThermalObserver {
         ThermalObserver(self.state.clone())
     }
     /// Explicit coarse device status query. Does not replace callback data.
     pub fn current_status(&self) -> Result<NativeThermalStatus, NativeThermalError> {
-        let manager = self.manager.ok_or(NativeThermalError::Closed)?;
-        Ok(unsafe { (self.api.current)(manager.as_ptr()) }.into())
+        if !self.running {
+            return Err(NativeThermalError::Closed);
+        }
+        self.process
+            .with_manager(|manager| unsafe { (self.process.api.current)(manager).into() })
     }
     /// Optional API31 estimate, rate limited per process (10 seconds).
     /// Does not automatically schedule polling. Values >1 are valid.
     pub fn headroom(&mut self, forecast_seconds: u8) -> Result<f32, NativeThermalError> {
-        let manager = self.manager.ok_or(NativeThermalError::Closed)?;
+        if !self.running {
+            return Err(NativeThermalError::Closed);
+        }
         if forecast_seconds > 60 {
             return Err(NativeThermalError::InvalidForecast);
         }
-        let headroom = self.api.headroom.ok_or(NativeThermalError::Unavailable)?;
+        let headroom = self
+            .process
+            .api
+            .headroom
+            .ok_or(NativeThermalError::Unavailable)?;
         {
             let mut last = HEADROOM_LAST
                 .lock()
@@ -206,52 +283,30 @@ impl NativeThermalMonitor {
             }
             *last = Some(now);
         }
-        let value = unsafe { headroom(manager.as_ptr(), i32::from(forecast_seconds)) };
+        let value = self
+            .process
+            .with_manager(|manager| unsafe { headroom(manager, i32::from(forecast_seconds)) })?;
         if !value.is_finite() || value < 0.0 {
             Err(NativeThermalError::Unavailable)
         } else {
             Ok(value)
         }
     }
-    fn disable_publication(&self) {
-        self.state.close();
-        if let Ok(mut map) = listeners().lock() {
-            map.remove(&self.token);
-        }
-    }
-    /// Explicitly remove the listener. Failure is reported and the same
-    /// manager/callback remains available for a retry. Drop closes locally
-    /// even if the platform returns an error.
+    /// Stop delivering status to this observer and freeze its snapshot.
+    /// The one native process listener is intentionally kept alive.
     pub fn stop(&mut self) -> Result<(), NativeThermalError> {
-        let Some(manager) = self.manager else {
-            return Ok(());
-        };
-        if self.attempted {
-            check("AThermal_unregisterThermalStatusListener", unsafe {
-                (self.api.unregister)(manager.as_ptr(), changed, self.data())
-            })?;
-        }
-        self.disable_publication();
-        self.attempted = false;
-        self.manager = None;
-        unsafe {
-            (self.api.release)(manager.as_ptr());
+        if self.running {
+            self.running = false;
+            self.state.close();
+            if let Ok(mut registry) = listeners().lock() {
+                registry.observers.remove(&self.token);
+            }
         }
         Ok(())
     }
 }
 impl Drop for NativeThermalMonitor {
     fn drop(&mut self) {
-        self.disable_publication();
-        if let Some(manager) = self.manager.take() {
-            if self.attempted {
-                unsafe {
-                    (self.api.unregister)(manager.as_ptr(), changed, self.data());
-                }
-            }
-            unsafe {
-                (self.api.release)(manager.as_ptr());
-            }
-        }
+        let _ = self.stop();
     }
 }

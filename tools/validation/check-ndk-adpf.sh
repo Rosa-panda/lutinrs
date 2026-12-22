@@ -6,12 +6,16 @@ src=$(mktemp)
 trap 'rm -f "$src"' EXIT
 cat > "$src" <<'C'
 #include <android/thermal.h>
+#include <dlfcn.h>
 #include <android/performance_hint.h>
 #include <unistd.h>
 #include <type_traits>
 #define TYPE(fn,sig) static_assert(std::is_same_v<decltype(&fn),sig>,#fn " prototype")
 static_assert(sizeof(AThermalStatus)==4 && ATHERMAL_STATUS_ERROR==-1 && ATHERMAL_STATUS_NONE==0 && ATHERMAL_STATUS_LIGHT==1 && ATHERMAL_STATUS_MODERATE==2 && ATHERMAL_STATUS_SEVERE==3 && ATHERMAL_STATUS_CRITICAL==4 && ATHERMAL_STATUS_EMERGENCY==5 && ATHERMAL_STATUS_SHUTDOWN==6,"thermal status");
 static_assert(std::is_same_v<AThermal_StatusCallback,void(*)(void*,AThermalStatus)>,"thermal callback");
+static_assert(sizeof(Dl_info)==4*sizeof(void*) && RTLD_NOLOAD==4);
+static_assert(RTLD_NOW==(sizeof(void*)==8?2:0));
+TYPE(dladdr,int(*)(const void*,Dl_info*));
 TYPE(AThermal_acquireManager,AThermalManager*(*)(void));
 TYPE(AThermal_releaseManager,void(*)(AThermalManager*));
 TYPE(AThermal_getCurrentThermalStatus,AThermalStatus(*)(AThermalManager*));

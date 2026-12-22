@@ -456,9 +456,21 @@ fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> 
                                 return Err("native thermal headroom rate limit".into());
                             }
                         }
+                        // A second local subscriber uses the same native
+                        // process listener, but owns its own close state.
+                        let second = NativeThermalMonitor::open()?;
+                        let second_observer = second.observer();
                         monitor.stop()?;
-                        if !observer.snapshot().closed {
-                            return Err("thermal observer not closed".into());
+                        if !observer.snapshot().closed
+                            || second_observer.snapshot().closed
+                            || monitor.current_status() != Err(NativeThermalError::Closed)
+                        {
+                            return Err("thermal observers did not close independently".into());
+                        }
+                        let _ = second.current_status()?;
+                        drop(second);
+                        if !second_observer.snapshot().closed {
+                            return Err("thermal observer not closed on drop".into());
                         }
                         log::info!("LutinRS verified native thermal listener lifecycle");
                     }

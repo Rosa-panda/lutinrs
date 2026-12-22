@@ -4,15 +4,20 @@ device warming or observation of other processes. This module provides
 normal application-facing Android Dynamic Performance Framework primitives.
 
 ## Thermal events
-`NativeThermalMonitor` directly loads the public API30 thermal manager
-functions, queries initial coarse status, registers the exact callback/token
-and explicitly unregisters it. The callback publishes one atomic packed
-snapshot (status, saturating change generation, closed bit) instead of
-allocating messages or invoking app logic. Observers can read it independent
-of the owning thread; they do not keep the manager alive. Failed cleanup
-is reported and retryable. Drop removes the unique opaque token and closes
-the atomic publication gate before best-effort platform cleanup, so a late
-callback cannot use freed Rust storage or update a closed observer.
+The first `NativeThermalMonitor::open` opts this app process into one public
+API30 native thermal listener. Its platform handle and registration are
+retained for the process lifetime, with an extra reference to the module
+containing the callback, rather than torn down when an Activity
+closes; this avoids unsafe platform callback teardown on affected Android
+builds. No listener is created before the first explicit open, and there is
+no background polling. A failed initial native registration is reported
+and not retried within that process.
+
+Each Rust monitor owns its subscription and a packed atomic snapshot.
+Stopping or dropping that monitor removes the local subscription and freezes
+the snapshot. Other monitors remain active. After all subscriptions close,
+the single native callback may still update its last coarse status, but
+no closed observer is notified and no app code runs on that callback.
 
 API31 headroom queries are opt-in and conservatively limited to once per
 10 seconds across the app process. Estimates can exceed 1.0; NaN or
