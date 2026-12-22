@@ -5,6 +5,8 @@ on:
       - 'src/**'
       - 'examples/runnable/**'
       - 'tools/validation/check-emulator-callback.sh'
+      - 'tools/validation/check_callback_apk.py'
+      - 'tools/validation/test_check_callback_apk.py'
       - '.github/workflows/android-emulator.yml'
   workflow_dispatch:
 permissions:
@@ -51,7 +53,16 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
           cargo fetch --locked --target x86_64-linux-android
           CARGO_NET_OFFLINE=true cargo apk build --target x86_64-linux-android
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify target/debug/apk/lutinrs-runnable-demo.apk
+          mapfile -t dex_files < <(find target/x86_64-linux-android/debug/build -type f -path '*/out/callback.dex')
+          if [[ ${#dex_files[@]} != 1 ]]; then
+            echo 'Expected exactly one fresh callback.dex in the emulator build.' >&2
+            exit 1
+          fi
+          python3 -m unittest discover -s ../../tools/validation -p 'test_check_callback_apk.py'
+          python3 ../../tools/validation/check_callback_apk.py \
+            --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --apk target/debug/apk/lutinrs-runnable-demo.apk --package dev.lutinrs.runnable \
+            --min-api 26 --abi x86_64 --library liblutinrs_runnable_demo.so --dex "${dex_files[0]}"
       - name: Cold launch twice and verify the Rust callback
         run: |
           # Make avdmanager and the emulator resolve the same SDK user and

@@ -83,3 +83,25 @@ an ART runtime/restart check, not an ARM64-device or performance test.
 The ARM64 package verdict and real-device verdict stay separate; running
 on a cloud physical device additionally requires access to a provider
 such as [Firebase Test Lab](https://firebase.google.com/docs/test-lab).
+
+## Verify the APK from a pinned standalone build
+
+This command uses the Android SDK's [apksigner](https://developer.android.com/tools/apksigner)
+and aapt, like the existing cargo-apk tooling, rather than implementing
+signing or Android manifest decoding again. It additionally checks the
+explicit package/API/ABI, ELF architecture, and exact callback DEX in the
+APK's native library. Pass the DEX from this same build, not a second
+regeneration or a file from a previous build.
+
+```sh
+python3 tools/validation/check_callback_apk.py \
+  --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+  --apk /path/to/demo.apk --package dev.lutinrs.runnable --min-api 26 \
+  --abi arm64-v8a --library liblutinrs_runnable_demo.so \
+  --dex /path/to/target/aarch64-linux-android/debug/build/BUILD_ID/out/callback.dex
+```
+
+For a standalone app, substitute the package ID and native library filename
+shown by its build. The command reads at most a 256 MiB APK, 128 MiB native
+library and 1 MiB callback DEX. It is read-only and does not install or run
+the APK. Bundle stale or differing DEX is an error, even when signing works.
