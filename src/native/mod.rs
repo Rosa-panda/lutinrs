@@ -230,7 +230,10 @@ pub use timer::{measure_native_work, NativeTimer, NativeWorkTiming, TimerClock, 
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_pointer_width = "64")))]
 mod clock_correlation;
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_pointer_width = "64")))]
-pub use clock_correlation::{MonotonicTimestampRange, NativeClockCorrelation};
+pub use clock_correlation::{
+    BootTimestampRange, CameraTimestampProjectionError, MonotonicTimestampRange,
+    NativeClockCorrelation,
+};
 
 #[cfg(any(target_os = "android", test))]
 mod trace;

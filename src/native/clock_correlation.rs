@@ -1,5 +1,5 @@
 //! Bounded correlation of app-owned Android elapsed clock readings.
-use super::TimerClock;
+use super::{CameraTimestampSource, TimerClock};
 use std::{io, time::Duration};
 
 /// Range of plausible CLOCK_MONOTONIC timestamps, not an exact instant.
@@ -7,6 +7,20 @@ use std::{io, time::Duration};
 pub struct MonotonicTimestampRange {
     pub earliest: Duration,
     pub latest: Duration,
+}
+
+/// Range of plausible Android elapsed-realtime / CLOCK_BOOTTIME values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BootTimestampRange {
+    pub earliest: Duration,
+    pub latest: Duration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CameraTimestampProjectionError {
+    MissingSource,
+    UnsupportedSource(CameraTimestampSource),
+    OutOfRange,
 }
 
 /// Short-lived observation of the offset between CLOCK_BOOTTIME and
@@ -44,6 +58,34 @@ impl NativeClockCorrelation {
             earliest: to_duration(boot.checked_sub(self.highest_offset_ns)?)?,
             latest: to_duration(boot.checked_sub(self.lowest_offset_ns)?)?,
         })
+    }
+
+    /// Translate an Android monotonic value, such as an app AAudio
+    /// timestamp, into the elapsed-realtime clock bound. The same
+    /// no-suspend-epoch constraint applies in both directions.
+    pub fn monotonic_to_boot(self, monotonic_time: Duration) -> Option<BootTimestampRange> {
+        let monotonic = ns(monotonic_time);
+        Some(BootTimestampRange {
+            earliest: to_duration(monotonic.checked_add(self.lowest_offset_ns)?)?,
+            latest: to_duration(monotonic.checked_add(self.highest_offset_ns)?)?,
+        })
+    }
+
+    /// Bridge a camera SENSOR_TIMESTAMP to the monotonic domain only when
+    /// its declared source is genuinely elapsed realtime. Missing or
+    /// camera-local sources cannot safely borrow this system correlation.
+    pub fn camera_to_monotonic(
+        self,
+        source: Option<CameraTimestampSource>,
+        timestamp: Duration,
+    ) -> Result<MonotonicTimestampRange, CameraTimestampProjectionError> {
+        match source {
+            Some(CameraTimestampSource::BootTime) => self
+                .boot_to_monotonic(timestamp)
+                .ok_or(CameraTimestampProjectionError::OutOfRange),
+            Some(other) => Err(CameraTimestampProjectionError::UnsupportedSource(other)),
+            None => Err(CameraTimestampProjectionError::MissingSource),
+        }
     }
 
     pub fn uncertainty(self) -> Duration {
@@ -117,6 +159,39 @@ mod tests {
             })
         );
         assert_eq!(clocks.boot_to_monotonic(n(50)), None);
+    }
+
+    #[test]
+    fn source_gate_and_reverse_projection_keep_distinct_clock_domains() {
+        let clocks = correlate([100, 202, 104, 208, 110].map(n), n(10)).unwrap();
+        assert_eq!(
+            clocks.monotonic_to_boot(n(108)),
+            Some(BootTimestampRange {
+                earliest: n(206),
+                latest: n(210),
+            })
+        );
+        assert_eq!(clocks.monotonic_to_boot(Duration::MAX), None);
+        assert_eq!(
+            clocks
+                .camera_to_monotonic(Some(CameraTimestampSource::BootTime), n(208))
+                .ok(),
+            clocks.boot_to_monotonic(n(208))
+        );
+        assert_eq!(
+            clocks.camera_to_monotonic(None, n(208)),
+            Err(CameraTimestampProjectionError::MissingSource)
+        );
+        assert_eq!(
+            clocks.camera_to_monotonic(Some(CameraTimestampSource::CameraLocal), n(208)),
+            Err(CameraTimestampProjectionError::UnsupportedSource(
+                CameraTimestampSource::CameraLocal
+            ))
+        );
+        assert_eq!(
+            clocks.camera_to_monotonic(Some(CameraTimestampSource::BootTime), n(10)),
+            Err(CameraTimestampProjectionError::OutOfRange)
+        );
     }
 
     #[test]

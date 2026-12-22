@@ -3221,6 +3221,20 @@ fn verify_native_work_timing() -> Result<(), Box<dyn std::error::Error>> {
     if projected.earliest > after || before > projected.latest {
         return Err("actual elapsed clocks did not overlap the sampled offset interval".into());
     }
+    use lutin_android_bridge::native::{CameraTimestampProjectionError, CameraTimestampSource};
+    let converted = correlation
+        .camera_to_monotonic(Some(CameraTimestampSource::BootTime), boot)
+        .map_err(|error| format!("boot-time camera projection: {error:?}"))?;
+    let reverse = correlation.monotonic_to_boot(before)
+        .ok_or("native monotonic timestamp did not fit boot clock")?;
+    if converted != projected || reverse.earliest > boot
+        || !matches!(
+            correlation.camera_to_monotonic(Some(CameraTimestampSource::CameraLocal), boot),
+            Err(CameraTimestampProjectionError::UnsupportedSource(CameraTimestampSource::CameraLocal))
+        )
+    {
+        return Err("native clock projection accepted an incompatible source or interval".into());
+    }
     log::info!("LutinRS verified bounded correlation of native boot and monotonic clocks");
 
     Ok(())

@@ -362,6 +362,10 @@ Wide or inconsistent read windows fail explicitly. The observation is valid
 only for timestamps collected within the same no-suspend epoch; take a
 fresh sample after resume. This is particularly relevant when camera
 metadata advertises BOOTTIME but a Surface or audio scheduler uses
-MONOTONIC. It does not change either clock or measure physical latency.
+MONOTONIC. Use `camera_to_monotonic` to require a declared BOOTTIME
+camera source; it rejects camera-local, unknown and missing sources.
+`monotonic_to_boot` offers the inverse bound for an app audio timestamp.
+Neither method changes a clock, measures physical latency or assigns an
+assumed clock domain to a timestamp.
 
 References: [Android elapsed-clock definitions](https://developer.android.com/reference/android/os/SystemClock).
