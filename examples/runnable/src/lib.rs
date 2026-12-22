@@ -1740,9 +1740,53 @@ fn verify_native_shared_memory() -> Result<(), Box<dyn std::error::Error>> {
         return Err("shared mapping persistence mismatch".into());
     }
     mapping.close()?;
+    verify_shared_snapshot()?;
     log::info!("LutinRS verified direct NDK SharedMemory mapping");
     Ok(())
 }
+fn verify_shared_snapshot() -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{SharedMemoryError, SharedSnapshot, SharedSnapshotError};
+    let snapshot = SharedSnapshot::try_generate(c"lutinrs-read-only-snapshot", 24, |writer| {
+        writer.append(b"alpha:")?;
+        if writer.append(&[0; 24]) != Err(SharedMemoryError::InvalidRange)
+            || writer.remaining() != 18
+        {
+            return Err(SharedMemoryError::InvalidRange);
+        }
+        writer.append(b"beta")
+    })?;
+    if snapshot.len() != 10 || snapshot.is_empty() {
+        return Err("snapshot did not preserve its initialized length".into());
+    }
+    let first = snapshot.read()?;
+    let worker = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                snapshot
+                    .read()
+                    .is_ok_and(|view| view.bytes() == b"alpha:beta")
+            })
+            .join()
+    });
+    if first.bytes() != b"alpha:beta" || !worker.is_ok_and(|verified| verified) {
+        return Err("snapshot byte mismatch across independent reader mappings".into());
+    }
+    let failed = SharedSnapshot::try_generate(c"lutinrs-abort-snapshot", 24, |writer| {
+        writer.append(b"not published")?;
+        Err(SharedMemoryError::InvalidRange)
+    });
+    if !matches!(
+        failed,
+        Err(SharedSnapshotError::Generate(
+            SharedMemoryError::InvalidRange
+        ))
+    ) {
+        return Err("generator failure did not abort snapshot publication".into());
+    }
+    log::info!("LutinRS verified sealed native shared snapshot on two reader threads");
+    Ok(())
+}
+
 fn verify_hardware_buffer() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{HardwareBuffer, HardwareBufferUsage, PixelFormat};
     let buffer = HardwareBuffer::allocate(

@@ -22,7 +22,10 @@ mod sensor_types;
 mod shared_memory;
 pub use sensor_types::{MotionSample, MotionSampling, MotionSensor, MotionSensorCapabilities, SensorBatch, SensorError};
 #[cfg(target_os = "android")]
-pub use shared_memory::{SharedMapping, SharedMemory, SharedMemoryError};
+pub use shared_memory::{
+    SharedMapping, SharedMemory, SharedMemoryError, SharedSnapshot, SharedSnapshotError,
+    SharedSnapshotRead, SharedSnapshotWriter,
+};
 #[cfg(target_os = "android")]
 mod sensors;
 #[cfg(target_os = "android")]

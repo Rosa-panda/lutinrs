@@ -58,3 +58,22 @@ passes both parameters to the sensor event queue. The normal 200 Hz cap remains,
 capacity is advisory; Android or an emulator may deliver without batching.
 The fixture checks the request path and ordinary virtual samples, not actual
 hardware FIFO timing or power savings. No automatic sampling is scheduled.
+
+
+### Read-only snapshot publication
+
+For a completed app-local dataset, `SharedSnapshot::try_generate` writes
+bounded chunks into a single temporary NDK shared-memory mapping. An append
+beyond capacity leaves the initialized prefix unchanged. A generator error
+returns no snapshot. On success the writer is unmapped first; the same region is
+then restricted to read-only with `ASharedMemory_setProt`. The descriptor stays
+private so no mapping can have been exported before this transition.
+
+`SharedSnapshot::read` maps the initialized prefix for each reader without
+copying the dataset into a Rust heap buffer. The view may not outlive its
+mapping or owner; readers can map independently from different Rust threads.
+Only data available before construction returns is visible; there is no
+incremental update, external descriptor import, or interprocess publishing
+protocol. Android's protection change does not affect existing mappings; that
+is why the writer is unmapped before protection and why the raw descriptor is
+not exposed. See the [NDK shared memory contract](https://developer.android.com/ndk/reference/group/memory).

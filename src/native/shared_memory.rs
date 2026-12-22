@@ -232,3 +232,112 @@ impl Drop for SharedMapping<'_> {
         let _ = self.unmap();
     }
 }
+
+/// A private native region with one initialized prefix and no writer or
+/// descriptor exposed. Readers can borrow that prefix without a buffer copy.
+pub struct SharedSnapshot {
+    memory: SharedMemory,
+    len: usize,
+}
+
+/// Append-only access to the temporary writable mapping of a snapshot.
+pub struct SharedSnapshotWriter<'mapping, 'memory> {
+    mapping: &'mapping mut SharedMapping<'memory>,
+    len: usize,
+}
+
+/// Owns a read-only mapping of an initialized snapshot prefix.
+pub struct SharedSnapshotRead<'memory> {
+    mapping: SharedMapping<'memory>,
+    len: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SharedSnapshotError<E> {
+    Native(SharedMemoryError),
+    Generate(E),
+}
+impl<E: core::fmt::Display> core::fmt::Display for SharedSnapshotError<E> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Native(error) => write!(f, "shared snapshot: {error}"),
+            Self::Generate(error) => write!(f, "shared snapshot generator: {error}"),
+        }
+    }
+}
+impl<E: std::error::Error + 'static> std::error::Error for SharedSnapshotError<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(match self {
+            Self::Native(error) => error,
+            Self::Generate(error) => error,
+        })
+    }
+}
+
+impl SharedSnapshot {
+    /// Build a bounded snapshot. Unmap the only writable view before asking
+    /// Android to restrict future maps to read-only. A generator error, panic,
+    /// unmap failure or protection failure cannot publish a partial snapshot.
+    pub fn try_generate<E>(
+        name: &CStr,
+        capacity: usize,
+        generate: impl FnOnce(&mut SharedSnapshotWriter<'_, '_>) -> Result<(), E>,
+    ) -> Result<Self, SharedSnapshotError<E>> {
+        let mut memory =
+            SharedMemory::create(name, capacity).map_err(SharedSnapshotError::Native)?;
+        // SAFETY: freshly created storage, its FD is never handed out, and
+        // generation owns the only writable mapping.
+        let mut mapping = unsafe { memory.map_mut() }.map_err(SharedSnapshotError::Native)?;
+        let mut writer = SharedSnapshotWriter {
+            mapping: &mut mapping,
+            len: 0,
+        };
+        generate(&mut writer).map_err(SharedSnapshotError::Generate)?;
+        let len = writer.len;
+        mapping.close().map_err(SharedSnapshotError::Native)?;
+        memory
+            .restrict_read_only()
+            .map_err(SharedSnapshotError::Native)?;
+        Ok(Self { memory, len })
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Map the snapshot on the calling thread without copying its bytes.
+    pub fn read(&self) -> Result<SharedSnapshotRead<'_>, SharedMemoryError> {
+        // SAFETY: prefix initialized by successful append operations; no
+        // writable mappings survive construction and the FD remains private.
+        let mapping = unsafe { self.memory.map_read()? };
+        Ok(SharedSnapshotRead {
+            mapping,
+            len: self.len,
+        })
+    }
+}
+
+impl SharedSnapshotWriter<'_, '_> {
+    pub fn remaining(&self) -> usize {
+        self.mapping.size() - self.len
+    }
+
+    /// Append all bytes or leave the initialized prefix unchanged.
+    pub fn append(&mut self, bytes: &[u8]) -> Result<(), SharedMemoryError> {
+        self.mapping.write_at(self.len, bytes)?;
+        self.len += bytes.len();
+        Ok(())
+    }
+}
+
+impl SharedSnapshotRead<'_> {
+    pub fn bytes(&self) -> &[u8] {
+        // SAFETY: every byte in the prefix was written before sealing; no
+        // caller can reopen a writable view or retain a mapping past this guard.
+        unsafe { self.mapping.bytes(0, self.len) }.expect("validated immutable shared prefix")
+    }
+}
