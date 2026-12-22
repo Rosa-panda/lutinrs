@@ -1,9 +1,9 @@
 # Private local NDK Binder
-LutinRS owns a **private application-local scalar endpoint** with Android's
-public API29 NDK Binder ABI. It defines a single fixed interface/transaction
-schema, creates its own class/object, receives and writes exact typed parcel
-fields, differentiates transport and app result, and owns all parcel and
-Binder references. The public Rust interface never accepts or exposes a
+LutinRS owns a **private application-local endpoint** with Android's
+public API29 NDK Binder ABI. It defines fixed internal transaction schemas,
+creates its own class/object, receives and writes exact typed parcel fields,
+differentiates transport and app result, and owns all parcel and Binder
+references. Scalar handling is the default; richer schemas are opt-in. The public Rust interface never accepts or exposes a
 foreign Binder handle, arbitrary transaction codes, system-service names,
 global service manager access, or cross-process publication. The caller's
 app-defined operation is a bounded scalar field in the fixed schema.
@@ -104,3 +104,13 @@ and [AOSP's length and callback handling](https://android.googlesource.com/platf
 The app-only emulator fixture checks high-bit bytes, empty payload,
 over-budget refusal before dispatch, nonzero application errors and
 continued scalar support.
+
+`with_byte_reply_handler` adds a separate request/reply schema with
+independent limits in both directions. The response envelope preserves
+a nonzero application error separately from the transport's response
+size error. An over-budget response is never written to the native parcel,
+and the caller checks the declared size again before allocating.
+`exchange_bytes` returns owned bytes, valid after the parcel or endpoint
+is dropped. The transport bounds don't constrain work within your handler.
+The emulator checks empty and binary replies, different request and
+response limits, oversized reply rejection, ownership and application status.

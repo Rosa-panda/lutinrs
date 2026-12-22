@@ -37,6 +37,10 @@ type Transaction = unsafe extern "C" fn(*mut Binder, u32, *const Parcel, *mut Pa
 const RTLD_NOW: i32 = 2;
 #[cfg(target_pointer_width = "32")]
 const RTLD_NOW: i32 = 0;
+const CALL_BYTE_REPLY: u32 = 4;
+const REPLY_OK: i32 = 0;
+const REPLY_REJECTED: i32 = 1;
+const REPLY_OVER_BUDGET: i32 = 2;
 const CALL_BYTES: u32 = 3; // private fixed bounded byte-array schema.
 const CALL_FD: u32 = 2; // private fixed ParcelFileDescriptor schema.
 const CALL: u32 = 1; // own private protocol; fixed public FIRST_CALL_TRANSACTION
@@ -47,15 +51,22 @@ const FAILED_TRANSACTION: i32 = i32::MIN + 2;
 type Handler = dyn Fn(u16, i64) -> Result<i64, NonZeroI32> + Send + Sync + 'static;
 type FdHandler = dyn Fn(u16, OwnedFd) -> Result<i64, NonZeroI32> + Send + Sync + 'static;
 type BytesHandler = dyn Fn(u16, &[u8]) -> Result<i64, NonZeroI32> + Send + Sync + 'static;
+type ByteReplyHandler = dyn Fn(u16, &[u8]) -> Result<Vec<u8>, NonZeroI32> + Send + Sync + 'static;
 const MAX_LOCAL_BYTES: usize = 64 * 1024;
 struct BoundedBytesHandler {
     handler: Box<BytesHandler>,
     maximum: usize,
 }
+struct BoundedByteReplyHandler {
+    handler: Box<ByteReplyHandler>,
+    request_maximum: usize,
+    reply_maximum: usize,
+}
 struct State {
     handler: Box<Handler>,
     fd_handler: Option<Box<FdHandler>>,
     bytes_handler: Option<BoundedBytesHandler>,
+    byte_reply_handler: Option<BoundedByteReplyHandler>,
 }
 
 #[link(name = "dl")]
@@ -234,9 +245,9 @@ unsafe extern "C" fn on_destroy(userdata: *mut c_void) {
         }
     }
 }
-fn invoke(
-    call: impl FnOnce() -> Result<i64, NonZeroI32>,
-) -> Result<Result<i64, NonZeroI32>, LocalBinderError> {
+fn invoke<T>(
+    call: impl FnOnce() -> Result<T, NonZeroI32>,
+) -> Result<Result<T, NonZeroI32>, LocalBinderError> {
     match catch_unwind(AssertUnwindSafe(call)) {
         Ok(result) => Ok(result),
         Err(payload) => {
@@ -277,13 +288,61 @@ unsafe extern "C" fn allocate_bytes(context: *mut c_void, length: i32, out: *mut
     true
 }
 
+fn read_bounded(parcel: *const Parcel, read: ReadBytes, maximum: usize) -> Result<Vec<u8>, i32> {
+    let mut state = ByteRead {
+        maximum,
+        value: None,
+    };
+    // Read only this live input/reply parcel using the synchronous allocator.
+    let status = unsafe { read(parcel, (&mut state as *mut ByteRead).cast(), allocate_bytes) };
+    if status != 0 {
+        return Err(status);
+    }
+    state.value.ok_or(BAD_VALUE)
+}
+
+fn write_byte_reply(
+    api: &Api,
+    input: *const Parcel,
+    output: *mut Parcel,
+    operation: u16,
+    handler: &BoundedByteReplyHandler,
+) -> i32 {
+    let Some((write, read)) = api.bytes else {
+        return UNKNOWN_TRANSACTION;
+    };
+    let bytes = match read_bounded(input, read, handler.request_maximum) {
+        Ok(bytes) => bytes,
+        Err(status) => return status,
+    };
+    let reply = invoke(|| (handler.handler)(operation, &bytes));
+    match reply {
+        Ok(Ok(bytes)) if bytes.len() <= handler.reply_maximum => {
+            let status = unsafe { (api.write32)(output, REPLY_OK) };
+            if status != 0 {
+                return status;
+            }
+            unsafe { write(output, bytes.as_ptr().cast(), bytes.len() as i32) }
+        }
+        Ok(Ok(_)) => unsafe { (api.write32)(output, REPLY_OVER_BUDGET) },
+        Ok(Err(code)) => {
+            let status = unsafe { (api.write32)(output, REPLY_REJECTED) };
+            if status != 0 {
+                return status;
+            }
+            unsafe { (api.write32)(output, code.get()) }
+        }
+        Err(_) => FAILED_TRANSACTION,
+    }
+}
+
 unsafe extern "C" fn on_transact(
     binder: *mut Binder,
     code: u32,
     input: *const Parcel,
     output: *mut Parcel,
 ) -> i32 {
-    if !matches!(code, CALL | CALL_FD | CALL_BYTES) {
+    if !matches!(code, CALL | CALL_FD | CALL_BYTES | CALL_BYTE_REPLY) {
         return UNKNOWN_TRANSACTION;
     }
     if binder.is_null() || input.is_null() || output.is_null() {
@@ -306,6 +365,12 @@ unsafe extern "C" fn on_transact(
     let Ok(operation) = u16::try_from(operation) else {
         return BAD_VALUE;
     };
+    if code == CALL_BYTE_REPLY {
+        let Some(handler) = &state.byte_reply_handler else {
+            return UNKNOWN_TRANSACTION;
+        };
+        return write_byte_reply(api, input, output, operation, handler);
+    }
     let response = if code == CALL {
         let mut value = 0;
         let status = unsafe { (api.read64)(input, &mut value) };
@@ -333,19 +398,9 @@ unsafe extern "C" fn on_transact(
         let (Some(handler), Some((_, read_bytes))) = (&state.bytes_handler, api.bytes) else {
             return UNKNOWN_TRANSACTION;
         };
-        let mut read = ByteRead {
-            maximum: handler.maximum,
-            value: None,
-        };
-        // SAFETY: the context and its allocation remain live until the
-        // synchronous callback/deserializer is done.
-        let status =
-            unsafe { read_bytes(input, (&mut read as *mut ByteRead).cast(), allocate_bytes) };
-        if status != 0 {
-            return status;
-        }
-        let Some(bytes) = read.value else {
-            return BAD_VALUE;
+        let bytes = match read_bounded(input, read_bytes, handler.maximum) {
+            Ok(bytes) => bytes,
+            Err(status) => return status,
         };
         invoke(|| (handler.handler)(operation, &bytes))
     };
@@ -368,6 +423,9 @@ pub enum LocalBinderError {
     HandlerPanicked,
     DescriptorHandlerNotConfigured,
     BytesHandlerNotConfigured,
+    ByteReplyHandlerNotConfigured,
+    ByteReplyTooLarge { maximum: usize },
+    InvalidByteReply,
     InvalidByteLimit,
     BytePayloadTooLarge { maximum: usize },
     Rejected(NonZeroI32),
@@ -487,6 +545,28 @@ impl AppLocalBinderBuilder {
         Ok(self)
     }
 
+    /// Enable a separate byte request/reply protocol with independent
+    /// transport limits. The application owns any work/allocations inside
+    /// its handler; an over-budget response is never written to a parcel.
+    pub fn with_byte_reply_handler(
+        mut self,
+        request_maximum: usize,
+        reply_maximum: usize,
+        handler: impl Fn(u16, &[u8]) -> Result<Vec<u8>, NonZeroI32> + Send + Sync + 'static,
+    ) -> Result<Self, LocalBinderError> {
+        if !(1..=MAX_LOCAL_BYTES).contains(&request_maximum)
+            || !(1..=MAX_LOCAL_BYTES).contains(&reply_maximum)
+        {
+            return Err(LocalBinderError::InvalidByteLimit);
+        }
+        self.state.byte_reply_handler = Some(BoundedByteReplyHandler {
+            handler: Box::new(handler),
+            request_maximum,
+            reply_maximum,
+        });
+        Ok(self)
+    }
+
     pub fn build(self) -> Result<AppLocalBinder, LocalBinderError> {
         AppLocalBinder::from_state(self.state)
     }
@@ -506,6 +586,7 @@ impl AppLocalBinder {
                 handler: Box::new(handler),
                 fd_handler: None,
                 bytes_handler: None,
+                byte_reply_handler: None,
             },
         }
     }
@@ -523,7 +604,8 @@ impl AppLocalBinder {
     fn from_state(state: State) -> Result<Self, LocalBinderError> {
         let api = api()?;
         if (state.fd_handler.is_some() && api.fd.is_none())
-            || (state.bytes_handler.is_some() && api.bytes.is_none())
+            || ((state.bytes_handler.is_some() || state.byte_reply_handler.is_some())
+                && api.bytes.is_none())
         {
             return Err(LocalBinderError::Unsupported);
         }
@@ -605,6 +687,57 @@ impl AppLocalBinder {
         self.transact(input, CALL_BYTES)
     }
 
+    /// Call the bounded same-process byte reply handler. A successful reply
+    /// owns its bytes independently of the native reply parcel and endpoint.
+    pub fn exchange_bytes(
+        &self,
+        operation: u16,
+        bytes: &[u8],
+    ) -> Result<Vec<u8>, LocalBinderError> {
+        let handler = self
+            .state
+            .byte_reply_handler
+            .as_ref()
+            .ok_or(LocalBinderError::ByteReplyHandlerNotConfigured)?;
+        if bytes.len() > handler.request_maximum {
+            return Err(LocalBinderError::BytePayloadTooLarge {
+                maximum: handler.request_maximum,
+            });
+        }
+        let (write, read) = self.api.bytes.ok_or(LocalBinderError::Unsupported)?;
+        let input = self.prepare(operation)?;
+        check("AParcel_writeByteArray", unsafe {
+            write(input.raw, bytes.as_ptr().cast(), bytes.len() as i32)
+        })?;
+        let output = self.transact_parcel(input, CALL_BYTE_REPLY)?;
+        let mut envelope = 0;
+        check("AParcel_readInt32 byte reply envelope", unsafe {
+            (self.api.read32)(output.raw, &mut envelope)
+        })?;
+        match envelope {
+            REPLY_OK => read_bounded(output.raw, read, handler.reply_maximum).map_err(|code| {
+                LocalBinderError::Native {
+                    operation: "AParcel_readByteArray reply",
+                    code,
+                }
+            }),
+            REPLY_REJECTED => {
+                let mut code = 0;
+                check("AParcel_readInt32 application status", unsafe {
+                    (self.api.read32)(output.raw, &mut code)
+                })?;
+                Err(NonZeroI32::new(code).map_or(
+                    LocalBinderError::InvalidByteReply,
+                    LocalBinderError::Rejected,
+                ))
+            }
+            REPLY_OVER_BUDGET => Err(LocalBinderError::ByteReplyTooLarge {
+                maximum: handler.reply_maximum,
+            }),
+            _ => Err(LocalBinderError::InvalidByteReply),
+        }
+    }
+
     fn prepare(&self, operation: u16) -> Result<OwnedParcel<'_>, LocalBinderError> {
         let mut input = OwnedParcel {
             api: self.api,
@@ -622,7 +755,11 @@ impl AppLocalBinder {
         Ok(input)
     }
 
-    fn transact(&self, mut input: OwnedParcel<'_>, code: u32) -> Result<i64, LocalBinderError> {
+    fn transact_parcel<'a>(
+        &'a self,
+        mut input: OwnedParcel<'a>,
+        code: u32,
+    ) -> Result<OwnedParcel<'a>, LocalBinderError> {
         let mut output = OwnedParcel {
             api: self.api,
             raw: ptr::null_mut(),
@@ -642,6 +779,11 @@ impl AppLocalBinder {
         if output.raw.is_null() {
             return Err(LocalBinderError::NullResult);
         }
+        Ok(output)
+    }
+
+    fn transact(&self, input: OwnedParcel<'_>, code: u32) -> Result<i64, LocalBinderError> {
+        let output = self.transact_parcel(input, code)?;
         let mut reply = 0;
         check("AParcel_readInt32", unsafe {
             (self.api.read32)(output.raw, &mut reply)

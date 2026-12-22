@@ -1352,7 +1352,7 @@ fn verify_local_binder() -> Result<(), Box<dyn std::error::Error>> {
     verify_local_binder_descriptor()?;
     verify_local_binder_bytes()?;
     log::info!("LutinRS verified native local Binder weak promotion and expiry");
-    log::info!("LutinRS verified direct NDK private local Binder descriptors and bounded bytes");
+    log::info!("LutinRS verified direct NDK private local Binder descriptors and bounded byte replies");
     Ok(())
 }
 
@@ -1427,6 +1427,12 @@ fn verify_local_binder_bytes() -> Result<(), Box<dyn std::error::Error>> {
                 _ => Err(reject),
             }
         })?
+        .with_byte_reply_handler(3, 4, move |operation, request| match operation {
+            1 => Ok(request.iter().rev().copied().collect()),
+            2 => Ok(vec![0x55; 5]),
+            3 => Err(reject),
+            _ => Ok(Vec::new()),
+        })?
         .build()?;
     if endpoint.call_with_bytes(1, &[0x00, 0x7f, 0x80, 0xff])? != 4
         || endpoint.call_with_bytes(2, &[])? != 0
@@ -1436,6 +1442,18 @@ fn verify_local_binder_bytes() -> Result<(), Box<dyn std::error::Error>> {
         || endpoint.call_serialized(7, -5)? != -5
     {
         return Err("native bounded Binder payload was truncated, accepted over budget, or dispatched incorrectly".into());
+    }
+    let reply = endpoint.exchange_bytes(1, &[0xff, 0, 0x80])?;
+    if !endpoint.exchange_bytes(9, &[])?.is_empty()
+        || !matches!(endpoint.exchange_bytes(2, &[]), Err(LocalBinderError::ByteReplyTooLarge { maximum: 4 }))
+        || !matches!(endpoint.exchange_bytes(3, &[]), Err(LocalBinderError::Rejected(code)) if code == reject)
+        || !matches!(endpoint.exchange_bytes(1, &[0; 4]), Err(LocalBinderError::BytePayloadTooLarge { maximum: 3 }))
+    {
+        return Err("native Binder byte reply envelope or independent bounds mismatch".into());
+    }
+    drop(endpoint);
+    if reply != [0x80, 0, 0xff] {
+        return Err("native Binder byte reply did not outlive its own parcel and endpoint".into());
     }
     Ok(())
 }
