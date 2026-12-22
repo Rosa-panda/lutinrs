@@ -566,14 +566,14 @@ fn verify_async_cancellation() -> Result<(), String> {
     Ok(())
 }
 
-pub fn verify_mp4(cache: &std::path::Path) -> Result<(), String> {
+pub fn verify_mp4(cache: &std::path::Path, api_level: i32) -> Result<(), String> {
     let cache = cache.to_path_buf();
-    std::thread::spawn(move || fixture_mp4(&cache))
+    std::thread::spawn(move || fixture_mp4(&cache, api_level))
         .join()
         .map_err(|_| "AVC file fixture worker panicked".to_owned())?
 }
 
-fn fixture_mp4(cache: &std::path::Path) -> Result<(), String> {
+fn fixture_mp4(cache: &std::path::Path, api_level: i32) -> Result<(), String> {
     use std::{
         fs,
         io::Write,
@@ -601,6 +601,10 @@ fn fixture_mp4(cache: &std::path::Path) -> Result<(), String> {
     }
     let _cleanup = Cleanup(path);
     file.write_all(MP4).map_err(|e| e.to_string())?;
+    if api_level >= 30 {
+        verify_sealed_avc(file.try_clone().map_err(|e| e.to_string())?, MP4)
+            .map_err(|e| e.to_string())?;
+    }
     let mut extractor =
         AvcMediaExtractor::new(file, 0, MP4.len() as u64).map_err(|e| e.to_string())?;
     if extractor.track_count() != 1 || extractor.select_avc_track(1).is_ok() {
@@ -694,6 +698,80 @@ fn fixture_mp4(cache: &std::path::Path) -> Result<(), String> {
     verify_seek_resume(&mut extractor, &mut decoder, &reader)?;
     decoder.close().map_err(|e| e.to_string())?;
     log::info!("LutinRS verified direct MP4 AVC extractor-to-surface transfer");
+    Ok(())
+}
+
+fn verify_sealed_avc(
+    file: std::fs::File,
+    payload: &[u8],
+) -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::SealedAppMemory;
+    const PREFIX: usize = 17;
+    const SUFFIX: usize = 31;
+    let file_end = PREFIX + payload.len();
+    let capacity = file_end + SUFFIX;
+    let source = SealedAppMemory::try_generate(c"lutinrs-avc-range", capacity, |staging| {
+        staging[..PREFIX].fill(0x5c);
+        staging[PREFIX..file_end].copy_from_slice(payload);
+        staging[file_end..capacity].fill(0xe3);
+        Ok::<usize, std::convert::Infallible>(capacity)
+    })?;
+    for (offset, length) in [
+        (PREFIX as u64, 0),
+        (u64::MAX, 2),
+        (file_end as u64, SUFFIX as u64 + 1),
+    ] {
+        if !matches!(
+            AvcMediaExtractor::from_sealed_memory(&source, offset, length),
+            Err(lutin_android_bridge::native::MediaContainerError::InvalidFile)
+        ) {
+            return Err("out-of-range sealed AVC descriptor was admitted".into());
+        }
+    }
+    let mut actual = AvcMediaExtractor::from_sealed_memory(
+        &source, PREFIX as u64, payload.len() as u64,
+    )?;
+    drop(source);
+    let mut expected = AvcMediaExtractor::new(file, 0, payload.len() as u64)?;
+    if actual.track_count() != 1 || expected.track_count() != 1 {
+        return Err("sealed AVC range track count differs".into());
+    }
+    let track = actual.select_avc_track(0)?;
+    let control = expected.select_avc_track(0)?;
+    for key in [c"width", c"height"] {
+        if track.int(key).is_none() || track.int(key) != control.int(key) {
+            return Err("sealed AVC range track geometry differs".into());
+        }
+    }
+    fn compare(
+        expected: &mut AvcMediaExtractor, actual: &mut AvcMediaExtractor,
+        stamp: i64,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut from_file = [0u8; 8192];
+        let mut from_seal = [0u8; 8192];
+        let control = expected.read_sample(&mut from_file)?.ok_or("missing AVC control")?;
+        let sample = actual.read_sample(&mut from_seal)?.ok_or("missing sealed AVC sample")?;
+        if sample != control || !sample.is_sync || sample.presentation_time_us != stamp
+            || from_seal[..sample.len] != from_file[..control.len] {
+            return Err("sealed AVC sample or timestamp differs".into());
+        }
+        Ok(())
+    }
+    compare(&mut expected, &mut actual, 0)?;
+    let midpoint = Duration::from_millis(100);
+    let reference = expected.seek_sync(midpoint, AvcSyncSeek::Next)?
+        .ok_or("missing next control sync sample")?;
+    if actual.seek_sync(midpoint, AvcSyncSeek::Next)? != Some(reference)
+        || reference.presentation_time_us != 200_000 {
+        return Err("sealed AVC range seek went to the wrong sample".into());
+    }
+    compare(&mut expected, &mut actual, 200_000)?;
+    let mut sentinel = [0xa1u8; 8];
+    if actual.read_sample(&mut sentinel)?.is_some() || expected.read_sample(&mut sentinel)?.is_some()
+        || sentinel != [0xa1; 8] {
+        return Err("sealed AVC extent did not end after the two synthetic samples".into());
+    }
+    log::info!("LutinRS verified sealed unaligned AVC extent with matching samples and seek");
     Ok(())
 }
 

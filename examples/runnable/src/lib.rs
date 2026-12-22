@@ -5885,7 +5885,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 }
                 let own_cache = unsafe { env.app_cache_dir(activity) }?;
                 if env.android_api_level()? >= 28 {
-                    avc_fixture::verify_mp4(&own_cache)?;
+                    avc_fixture::verify_mp4(&own_cache, env.android_api_level()?)?;
                     avc_fixture::verify_atomic_mux(&own_cache)?;
                 }
                 if env.android_api_level()? >= 30 {

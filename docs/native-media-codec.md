@@ -331,3 +331,12 @@ during development. This implementation does not use an unverified custom
 source, retry a private service, or represent anonymous descriptor extraction
 as callback validation. The disposable fixture compares the exact synthetic
 AAC access units and end of stream against the stored APK descriptor path.
+
+The AVC fixture writes the generated media into an anonymous memory extent
+between distinct sentinels, then opens the exact non-page-aligned offset and
+length. It drops the original descriptor, checks AVC track geometry and
+compares both packets and their timestamps byte-for-byte against a regular
+descriptor. It also checks sync seek from between the packets and a bounded
+end of stream. The immutable stored length is used to reject empty,
+overflowing, or out-of-range extents before duplicating the descriptor. This does not validate recording, playback to a display or
+arbitrary externally provided media.

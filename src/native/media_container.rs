@@ -621,8 +621,7 @@ impl AacMediaExtractor {
         offset: u64,
         length: u64,
     ) -> Result<Self, MediaContainerError> {
-        let file = File::from(memory.as_fd().try_clone_to_owned()?);
-        Self::new(file, offset, length)
+        RegularMediaExtractor::from_sealed_memory(memory, offset, length).map(Self)
     }
 
     pub fn track_count(&self) -> usize {
@@ -726,8 +725,7 @@ impl AvcMediaExtractor {
         offset: u64,
         length: u64,
     ) -> Result<Self, MediaContainerError> {
-        let file = File::from(memory.as_fd().try_clone_to_owned()?);
-        Self::new(file, offset, length)
+        RegularMediaExtractor::from_sealed_memory(memory, offset, length).map(Self)
     }
 
     pub fn track_count(&self) -> usize {
@@ -819,17 +817,44 @@ struct RegularMediaExtractor {
     poisoned: bool,
     _thread: PhantomData<Rc<()>>,
 }
-impl RegularMediaExtractor {
-    fn new(file: File, offset: u64, length: u64) -> Result<Self, MediaContainerError> {
-        let metadata = file.metadata()?;
-        if !metadata.is_file()
-            || length == 0
+#[derive(Clone, Copy)]
+struct ExtractorExtent {
+    offset: i64,
+    length: i64,
+}
+impl ExtractorExtent {
+    fn checked(size: u64, offset: u64, length: u64) -> Result<Self, MediaContainerError> {
+        if length == 0
             || offset
                 .checked_add(length)
-                .is_none_or(|end| end > metadata.len() || end > i64::MAX as u64)
+                .is_none_or(|end| end > size || end > i64::MAX as u64)
         {
             return Err(MediaContainerError::InvalidFile);
         }
+        Ok(Self { offset: offset as i64, length: length as i64 })
+    }
+}
+impl RegularMediaExtractor {
+    fn new(file: File, offset: u64, length: u64) -> Result<Self, MediaContainerError> {
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(MediaContainerError::InvalidFile);
+        }
+        let extent = ExtractorExtent::checked(metadata.len(), offset, length)?;
+        Self::open(file, extent)
+    }
+
+    fn from_sealed_memory(
+        memory: &SealedAppMemory, offset: u64, length: u64,
+    ) -> Result<Self, MediaContainerError> {
+        // The private sealed type has already proven the immutable regular
+        // file size. Check it before duplicating the descriptor; no second fstat.
+        let extent = ExtractorExtent::checked(memory.len() as u64, offset, length)?;
+        let file = File::from(memory.as_fd().try_clone_to_owned()?);
+        Self::open(file, extent)
+    }
+
+    fn open(file: File, extent: ExtractorExtent) -> Result<Self, MediaContainerError> {
         let get_size = sample_size().ok_or(MediaContainerError::Unsupported)?;
         let raw = NonNull::new(unsafe { AMediaExtractor_new() })
             .ok_or(MediaContainerError::Unsupported)?;
@@ -847,8 +872,8 @@ impl RegularMediaExtractor {
             AMediaExtractor_setDataSourceFd(
                 raw.as_ptr(),
                 result.file.as_raw_fd(),
-                offset as i64,
-                length as i64,
+                extent.offset,
+                extent.length,
             )
         })?;
         let tracks = unsafe { AMediaExtractor_getTrackCount(raw.as_ptr()) };
