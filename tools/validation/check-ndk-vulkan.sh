@@ -86,6 +86,18 @@ struct ReadbackBarrier {uint32_t stype;const void* next;uint32_t from,to;};
 SIZE(VkMemoryBarrier,struct ReadbackBarrier);FIELD(VkMemoryBarrier,struct ReadbackBarrier,dstAccessMask,to);
 TYPE(vkCreateBuffer);TYPE(vkDestroyBuffer);TYPE(vkGetBufferMemoryRequirements);TYPE(vkGetPhysicalDeviceMemoryProperties);TYPE(vkBindBufferMemory);TYPE(vkMapMemory);TYPE(vkUnmapMemory);TYPE(vkCmdFillBuffer);TYPE(vkCmdPipelineBarrier);
 
+_Static_assert(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER==45 && VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL==6 && VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL==7,"image copy layout");
+_Static_assert(VK_IMAGE_USAGE_TRANSFER_SRC_BIT==1 && VK_IMAGE_USAGE_TRANSFER_DST_BIT==2 && VK_IMAGE_ASPECT_COLOR_BIT==1 && VK_ACCESS_TRANSFER_READ_BIT==0x800,"image copy masks");
+struct CopyRange {uint32_t aspect,base_mip,levels,base_layer,layers;};
+SIZE(VkImageSubresourceRange,struct CopyRange);FIELD(VkImageSubresourceRange,struct CopyRange,layerCount,layers);
+struct CopyBarrier {uint32_t stype; const void* next;uint32_t from_access,to_access,old,new,from_family,to_family;VkImage image;struct CopyRange range;};
+SIZE(VkImageMemoryBarrier,struct CopyBarrier);FIELD(VkImageMemoryBarrier,struct CopyBarrier,image,image);FIELD(VkImageMemoryBarrier,struct CopyBarrier,subresourceRange,range);
+struct CopyLayers {uint32_t aspect,mip,base_layer,layers;};
+struct ReadbackImageCopy {uint64_t offset;uint32_t row_length,image_height;struct CopyLayers layers;int32_t image_offset[3];VkExtent3D extent;};
+SIZE(VkBufferImageCopy,struct ReadbackImageCopy);FIELD(VkBufferImageCopy,struct ReadbackImageCopy,imageSubresource,layers);FIELD(VkBufferImageCopy,struct ReadbackImageCopy,imageExtent,extent);
+_Static_assert(sizeof(VkClearColorValue)==sizeof(float[4]) && _Alignof(VkClearColorValue)==_Alignof(float[4]),"clear color pointer ABI");
+TYPE(vkGetImageMemoryRequirements);TYPE(vkCmdClearColorImage);TYPE(vkCmdCopyImageToBuffer);
+
 C
 for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26; do
  "$bin/$triple-clang" -x c -std=c11 -fsyntax-only "$src"

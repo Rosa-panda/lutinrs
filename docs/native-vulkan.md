@@ -99,3 +99,13 @@ execution speed.
 The host dependency follows [Vulkan synchronization examples](https://docs.vulkan.org/guide/latest/synchronization_examples.html)
 and the [vkCmdFillBuffer](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdFillBuffer.html)
 transfer access requirements.
+
+The private queue also supports an RGBA8 image clear followed by an
+image-to-host-buffer copy. Prior pixel values are discarded intentionally
+for this fully overwritten private image. The transfer-write to transfer-read
+image barrier and transfer-write to host-read memory barrier have distinct
+roles. The app borrows tightly packed RGBA bytes after a successful fence
+wait; the fixture uses a non-square 7×3 image and two distinct colors.
+This is not yet a copy from an Android hardware image and does not represent
+external queue ownership or an HDR path. See [Vulkan clear commands](https://docs.vulkan.org/spec/latest/chapters/clears.html)
+and [image-to-buffer transfer](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdCopyImageToBuffer.html).

@@ -8,6 +8,14 @@ const HOST_STAGE: u32 = 0x4000;
 const TRANSFER_WRITE: u32 = 0x1000;
 const HOST_READ: u32 = 0x2000;
 const MAX_WORDS: usize = 65_536;
+#[path = "vulkan_image_copy.rs"]
+mod image_copy;
+pub(super) use image_copy::ImageTransfer;
+
+pub(super) enum Command {
+    Fill(u32),
+    ClearImage([u8; 4]),
+}
 
 #[repr(C)]
 struct BufferCreate {
@@ -197,6 +205,11 @@ impl Readback {
     }
 
     fn record(&self, command: Handle, word: u32) {
+        unsafe { vkCmdFillBuffer(command, self.buffer, 0, (self.words * 4) as u64, word) };
+        Self::record_host_visibility(command);
+    }
+
+    fn record_host_visibility(command: Handle) {
         let barrier = MemoryBarrier {
             stype: 46,
             next: ptr::null(),
@@ -204,7 +217,6 @@ impl Readback {
             destination_access: HOST_READ,
         };
         unsafe {
-            vkCmdFillBuffer(command, self.buffer, 0, (self.words * 4) as u64, word);
             vkCmdPipelineBarrier(
                 command,
                 TRANSFER_STAGE,
@@ -255,6 +267,7 @@ impl NativeVulkanQueue {
             return Err(VulkanError::Pending);
         }
         self.readback = Some(Readback::new(self.device.as_ptr(), self.physical, words)?);
+        self.readback_image = None;
         self.readback_result = false;
         Ok(())
     }
@@ -262,7 +275,53 @@ impl NativeVulkanQueue {
     /// Submit a real GPU transfer across all words of the prepared buffer.
     /// The mapped contents are unavailable until a successful fence wait.
     pub fn submit_readback_fill(&mut self, word: u32) -> Result<(), VulkanError> {
-        self.submit_private(Some(word))
+        self.submit_private(Some(Command::Fill(word)))
+    }
+
+    /// Prepare an app-owned RGBA8 image with tightly packed coherent
+    /// readback storage. The image never becomes a foreign handle.
+    pub fn prepare_rgba8_image_readback(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> Result<(), VulkanError> {
+        if self.poisoned {
+            return Err(VulkanError::Poisoned);
+        }
+        if self.pending {
+            return Err(VulkanError::Pending);
+        }
+        // Keep a small, portable offline surface; total pixels also fit
+        // our separate readback allocation bound.
+        if !(1..=1024).contains(&width) || !(1..=1024).contains(&height) {
+            return Err(VulkanError::ResourceLimit);
+        }
+        let readback = Readback::new(
+            self.device.as_ptr(),
+            self.physical,
+            (width * height) as usize,
+        )?;
+        let image = ImageTransfer::new(self.device.as_ptr(), self.physical, width, height)?;
+        self.readback = Some(readback);
+        self.readback_image = Some(image);
+        self.readback_result = false;
+        Ok(())
+    }
+
+    /// Clear the private image and copy it to the fenced host-readback buffer.
+    /// Use `readback_words` after the completion fence, with `to_ne_bytes` to
+    /// interpret each native word as R, G, B and A bytes.
+    pub fn submit_rgba8_image_readback(&mut self, color: [u8; 4]) -> Result<(), VulkanError> {
+        if self.poisoned {
+            return Err(VulkanError::Poisoned);
+        }
+        if self.pending {
+            return Err(VulkanError::Pending);
+        }
+        if self.readback_image.is_none() {
+            return Err(VulkanError::ReadbackNotPrepared);
+        }
+        self.submit_private(Some(Command::ClearImage(color)))
     }
 
     /// Borrow the completed transfer without copying to a new Rust allocation.

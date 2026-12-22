@@ -1325,6 +1325,27 @@ fn verify_native_vulkan_queue() -> Result<(), Box<dyn std::error::Error>> {
                 Err(VulkanError::Unavailable) => log::info!("LutinRS Vulkan coherent readback unavailable"),
                 Err(error) => return Err(error.into()),
             }
+            match queue.prepare_rgba8_image_readback(7, 3) {
+                Ok(()) => {
+                    for color in [[0, 255, 0, 255], [255, 0, 255, 0]] {
+                        queue.submit_rgba8_image_readback(color)?;
+                        if queue.readback_words().is_some()
+                            || !matches!(queue.prepare_rgba8_image_readback(2, 3), Err(VulkanError::Pending)) {
+                            return Err("Vulkan accepted a pending private image replacement".into());
+                        }
+                        if queue.wait(std::time::Duration::from_secs(2))? != VulkanFenceWait::Signaled {
+                            return Err("private Vulkan image copy timed out".into());
+                        }
+                        let words = queue.readback_words().ok_or("private Vulkan image words missing")?;
+                        if words.len() != 21 || words.iter().any(|word| word.to_ne_bytes() != color) {
+                            return Err("private Vulkan image copy pixel mismatch".into());
+                        }
+                    }
+                    log::info!("LutinRS verified Vulkan private RGBA8 image clear and host copy");
+                }
+                Err(VulkanError::Unavailable) => log::info!("LutinRS Vulkan private RGBA8 image copy unavailable"),
+                Err(error) => return Err(error.into()),
+            }
             drop(queue);
             drop(instance);
             log::info!("LutinRS verified direct Vulkan own queue submission and fence");

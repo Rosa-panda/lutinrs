@@ -358,6 +358,7 @@ pub struct NativeVulkanQueue {
     queue: Handle,
     physical: Handle,
     readback: Option<readback::Readback>,
+    readback_image: Option<readback::ImageTransfer>,
     readback_result: bool,
     pool: NonDispatch,
     buffer: Handle,
@@ -403,6 +404,7 @@ impl NativeVulkanQueue {
             queue: ptr::null_mut(),
             physical,
             readback: None,
+            readback_image: None,
             readback_result: false,
             pool: null_non_dispatch(),
             buffer: ptr::null_mut(),
@@ -468,7 +470,7 @@ impl NativeVulkanQueue {
     pub fn submit_empty(&mut self) -> Result<(), VulkanError> {
         self.submit_private(None)
     }
-    fn submit_private(&mut self, fill: Option<u32>) -> Result<(), VulkanError> {
+    fn submit_private(&mut self, fill: Option<readback::Command>) -> Result<(), VulkanError> {
         if self.poisoned {
             return Err(VulkanError::Poisoned);
         }
@@ -496,8 +498,13 @@ impl NativeVulkanQueue {
             check("vkBeginCommandBuffer", unsafe {
                 vkBeginCommandBuffer(self.buffer, &begin)
             })?;
-            if let (Some(word), Some(buffer)) = (fill, &self.readback) {
-                readback::record_fill(buffer, self.buffer, word);
+            match (&fill, &self.readback, &self.readback_image) {
+                (Some(readback::Command::Fill(word)), Some(buffer), _) =>
+                    readback::record_fill(buffer, self.buffer, *word),
+                (Some(readback::Command::ClearImage(color)), Some(buffer), Some(image)) =>
+                    image.record(self.buffer, buffer, *color),
+                (None, _, _) => {},
+                _ => return Err(VulkanError::ReadbackNotPrepared),
             }
             check("vkEndCommandBuffer", unsafe {
                 vkEndCommandBuffer(self.buffer)
@@ -580,6 +587,9 @@ impl Drop for NativeVulkanQueue {
                 if let Some(buffer) = self.readback.take() {
                     core::mem::forget(buffer);
                 }
+                if let Some(image) = self.readback_image.take() {
+                    core::mem::forget(image);
+                }
                 return;
             }
         }
@@ -590,6 +600,7 @@ impl Drop for NativeVulkanQueue {
             if self.pool != null_non_dispatch() {
                 vkDestroyCommandPool(device, self.pool, ptr::null());
             }
+            drop(self.readback_image.take());
             drop(self.readback.take());
             vkDestroyDevice(device, ptr::null());
         }
