@@ -844,6 +844,64 @@ fn verify_native_png_file(cache: &std::path::Path) -> Result<(), Box<dyn std::er
     Ok(())
 }
 
+fn verify_native_latest_queue() -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{AppRgbaQueue, ImageQueueError, PixelRect};
+    let result = std::thread::spawn(|| -> Result<(), String> {
+        let earlier = [211, 31, 62, 255];
+        let latest = [17, 97, 199, 255];
+        let mut queue = AppRgbaQueue::new_latest(4, 3, 2).map_err(|e| e.to_string())?;
+        if !matches!(
+            queue.post_rgba_damage(
+                PixelRect::new(0, 0, 1, 1).ok_or("invalid synthetic damage rectangle")?,
+                |_, _| unreachable!()
+            ),
+            Err(ImageQueueError::DamageRequiresLosslessQueue)
+        ) {
+            return Err("preview queue did not reject damage updates".into());
+        }
+        queue
+            .post_rgba_generated(|_, _| earlier)
+            .map_err(|e| e.to_string())?;
+        queue
+            .post_rgba_generated(|_, _| latest)
+            .map_err(|e| e.to_string())?;
+        if queue.queued() != 2
+            || !matches!(
+                queue.post_rgba_generated(|_, _| unreachable!()),
+                Err(ImageQueueError::QueueFull)
+            )
+        {
+            return Err("preview producer exceeded its two-submission cap".into());
+        }
+        let frame = queue
+            .try_acquire()
+            .map_err(|e| e.to_string())?
+            .ok_or("missing newest native image")?;
+        for y in 0..3 {
+            let row = frame.row(y).ok_or("missing native preview row")?;
+            if row.len() != 16 || !row.as_chunks::<4>().0.iter().all(|pixel| *pixel == latest) {
+                return Err("preview consumer returned an older frame or malformed pixels".into());
+            }
+        }
+        drop(frame);
+        if queue.queued() != 0 || queue.try_discard().map_err(|e| e.to_string())? {
+            return Err("preview consumer did not drain older submissions".into());
+        }
+        queue
+            .post_rgba_generated(|_, _| earlier)
+            .map_err(|e| e.to_string())?;
+        if !queue.try_discard().map_err(|e| e.to_string())? || queue.queued() != 0 {
+            return Err("preview queue could not reuse/drain capacity".into());
+        }
+        Ok(())
+    })
+    .join()
+    .map_err(|_| "native preview worker failed")?;
+    result?;
+    log::info!("LutinRS verified newest native RGBA preview and bounded backlog");
+    Ok(())
+}
+
 fn verify_native_rgba_queue() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
         AppRgbaImage, AppRgbaQueue, FdInterest, FdToken, ImageQueueError, ImageReadiness,
@@ -2979,6 +3037,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 verify_native_egl()?;
                 verify_gpu_import()?;
                 verify_native_rgba_queue()?;
+                verify_native_latest_queue()?;
                 if env.android_api_level()? >= 30 {
                     verify_native_image_decode()?;
                     verify_native_png_encode()?;

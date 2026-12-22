@@ -59,6 +59,7 @@ unsafe extern "C" {
     fn AImageReader_setImageListener(reader: *mut Reader, listener: *mut ImageListener) -> i32;
     fn AImageReader_getWindow(reader: *mut Reader, out: *mut *mut c_void) -> i32;
     fn AImageReader_acquireNextImage(reader: *mut Reader, out: *mut *mut Image) -> i32;
+    fn AImageReader_acquireLatestImage(reader: *mut Reader, out: *mut *mut Image) -> i32;
     fn AImage_delete(image: *mut Image);
     fn AImage_getWidth(image: *const Image, out: *mut i32) -> i32;
     fn AImage_getHeight(image: *const Image, out: *mut i32) -> i32;
@@ -80,6 +81,7 @@ pub enum ImageQueueError {
     InvalidConfig,
     InvalidFrame,
     MissingInitialFrame,
+    DamageRequiresLosslessQueue,
     QueueFull,
     OutstandingImage,
     ReadinessAlreadyAttached,
@@ -136,16 +138,31 @@ impl Drop for ReadinessBinding {
         self.sender.close();
     }
 }
-/// Private Android producer/consumer queue with one in-flight frame.
-/// App-controlled Android BufferQueue may drop earlier posted buffers when
-/// multiple frames are pending, so lossless mode reserves exactly one slot. No external Surface or producer injection. The safe producer path
-/// writes every visible RGBA byte before handing a buffer to Android.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QueuePolicy {
+    Lossless,
+    Latest,
+}
+impl QueuePolicy {
+    fn max_pending(self) -> usize {
+        match self {
+            Self::Lossless => 1,
+            Self::Latest => 2,
+        }
+    }
+}
+
+/// Private native RGBA producer/consumer. The default is lossless and holds
+/// one pending submission; the opt-in preview policy can discard stale
+/// frames. No external surface or producer injection. Every published
+/// visible RGBA byte has been initialized by the app.
 pub struct AppRgbaQueue {
     reader: NonNull<Reader>,
     producer: Option<NativeWindow>,
     readiness: Option<ReadinessBinding>,
     layout: BufferLayout,
     queued: usize,
+    policy: QueuePolicy,
     has_baseline: bool,
     outstanding: bool,
     poisoned: bool,
@@ -153,6 +170,24 @@ pub struct AppRgbaQueue {
 }
 impl AppRgbaQueue {
     pub fn new(width: i32, height: i32, max_images: i32) -> Result<Self, ImageQueueError> {
+        Self::open(width, height, max_images, QueuePolicy::Lossless)
+    }
+
+    /// Build a bounded newest-frame preview queue. At most two submissions
+    /// can be pending, and acquisition releases any older image without mapping
+    /// it in Rust. Every submit must initialize the full visible frame; damage
+    /// updates are limited to the default lossless queue. Android may wait on
+    /// native producer/consumer fences.
+    pub fn new_latest(width: i32, height: i32, max_images: i32) -> Result<Self, ImageQueueError> {
+        Self::open(width, height, max_images, QueuePolicy::Latest)
+    }
+
+    fn open(
+        width: i32,
+        height: i32,
+        max_images: i32,
+        policy: QueuePolicy,
+    ) -> Result<Self, ImageQueueError> {
         let layout = BufferLayout::new(width, height, width, PixelFormat::Rgba8888)
             .map_err(|_| ImageQueueError::InvalidConfig)?;
         if !(2..=4).contains(&max_images) || layout.total_bytes() > i32::MAX as usize {
@@ -169,6 +204,7 @@ impl AppRgbaQueue {
             readiness: None,
             layout,
             queued: 0,
+            policy,
             has_baseline: false,
             outstanding: false,
             poisoned: false,
@@ -234,6 +270,8 @@ impl AppRgbaQueue {
     pub fn dimensions(&self) -> (usize, usize) {
         (self.layout.width(), self.layout.height())
     }
+    /// Submissions pending in Rust accounting, not an exact native count
+    /// in preview mode (Android may coalesce earlier buffers).
     pub fn queued(&self) -> usize {
         self.queued
     }
@@ -247,16 +285,15 @@ impl AppRgbaQueue {
         }
     }
     /// Post a fully initialized tightly packed app-owned RGBA image.
-    /// A second post is rejected until the previous frame is acquired and
-    /// released; the native queue may otherwise drop an earlier frame.
-    /// A tight buffer uses one copy; padded buffers copy visible rows only. Native producer lock may wait on
-    /// the system, hence call only on an appropriate app worker thread.
+    /// The lossless queue rejects a second pending post. The preview queue
+    /// accepts at most two pending posts and may discard the older image.
+    /// Native producer lock can wait, so post on an appropriate app worker.
     pub fn post_rgba(&mut self, bytes: &[u8]) -> Result<(), ImageQueueError> {
         self.ready()?;
         if bytes.len() != self.layout.total_bytes() {
             return Err(ImageQueueError::InvalidFrame);
         }
-        if self.queued != 0 {
+        if self.queued == self.policy.max_pending() {
             return Err(ImageQueueError::QueueFull);
         }
         self.post_visible(None, |frame| frame.write_packed(bytes))
@@ -265,7 +302,7 @@ impl AppRgbaQueue {
 
     /// Generate visible RGBA pixels directly in Android's locked native
     /// buffer, in row-major order, without a packed Rust staging image.
-    /// The callback is not invoked if the preceding image is still pending.
+    /// The callback is not invoked when the queue has reached its pending cap.
     /// On unwind the private frame is cleared before native unlock, and the
     /// queue does not make it available to the caller.
     pub fn post_rgba_generated(
@@ -273,7 +310,7 @@ impl AppRgbaQueue {
         pixel_at: impl FnMut(usize, usize) -> [u8; 4],
     ) -> Result<(), ImageQueueError> {
         self.ready()?;
-        if self.queued != 0 {
+        if self.queued == self.policy.max_pending() {
             return Err(ImageQueueError::QueueFull);
         }
         self.post_visible(None, |frame| generate_frame_pixels(frame, pixel_at))
@@ -291,6 +328,9 @@ impl AppRgbaQueue {
         pixel_at: impl FnMut(usize, usize) -> [u8; 4],
     ) -> Result<PixelRect, ImageQueueError> {
         self.ready()?;
+        if self.policy != QueuePolicy::Lossless {
+            return Err(ImageQueueError::DamageRequiresLosslessQueue);
+        }
         if self.queued != 0 {
             return Err(ImageQueueError::QueueFull);
         }
@@ -331,26 +371,26 @@ impl AppRgbaQueue {
         let redraw = frame.redraw_rect();
         write(&mut frame)?;
         frame.post()?;
-        self.queued = 1;
+        self.queued += 1;
         self.has_baseline = true;
         self.poisoned = false;
         Ok(redraw)
     }
-    /// Acquire and map the next fully posted app frame.
+    /// Acquire and map the next lossless frame or newest preview frame.
     /// Android may wait on the producer fence.
     pub fn try_acquire(&mut self) -> Result<Option<AppRgbaImage<'_>>, ImageQueueError> {
         self.try_acquire_frame()?.map(AppRgbaFrame::map).transpose()
     }
 
-    /// Acquire the next app frame and read metadata without mapping pixels.
+    /// Acquire according to queue policy and read metadata without mapping pixels.
     /// Drop the frame to release it, or call map to obtain visible rows.
     /// This uses the same native synchronization as try_acquire.
     pub fn try_acquire_frame(&mut self) -> Result<Option<AppRgbaFrame<'_>>, ImageQueueError> {
         self.acquire_slot()?.map(AppRgbaFrame::inspect).transpose()
     }
 
-    /// Release the next available app frame without projecting metadata or
-    /// mapping CPU pixels. False means there was nothing to discard.
+    /// Discard the next lossless image, or all pending preview submissions,
+    /// without projecting metadata or mapping CPU pixels. False means none.
     pub fn try_discard(&mut self) -> Result<bool, ImageQueueError> {
         Ok(self.acquire_slot()?.is_some())
     }
@@ -361,11 +401,24 @@ impl AppRgbaQueue {
             return Ok(None);
         }
         let mut image = ptr::null_mut();
-        let code = unsafe { AImageReader_acquireNextImage(self.reader.as_ptr(), &mut image) };
+        let (operation, acquire): (_, unsafe extern "C" fn(*mut Reader, *mut *mut Image) -> i32) =
+            match self.policy {
+                QueuePolicy::Lossless => (
+                    "AImageReader_acquireNextImage",
+                    AImageReader_acquireNextImage,
+                ),
+                QueuePolicy::Latest => (
+                    "AImageReader_acquireLatestImage",
+                    AImageReader_acquireLatestImage,
+                ),
+            };
+        // SAFETY: one Rust consumer with no live acquired image; max_images
+        // reserves at least two slots for the native newest-frame drain.
+        let code = unsafe { acquire(self.reader.as_ptr(), &mut image) };
         if code == NO_BUFFER {
             return Ok(None);
         }
-        if let Err(error) = status("AImageReader_acquireNextImage", code) {
+        if let Err(error) = status(operation, code) {
             self.poisoned = true;
             return Err(error);
         }
@@ -373,7 +426,7 @@ impl AppRgbaQueue {
             self.poisoned = true;
             return Err(ImageQueueError::InvalidFrame);
         };
-        self.queued -= 1;
+        self.queued = 0;
         self.outstanding = true;
         // This single guard owns native release in all access modes.
         Ok(Some(ImageSlot { owner: self, image }))

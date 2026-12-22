@@ -18,6 +18,7 @@ _Static_assert(__builtin_types_compatible_p(AImageReader_ImageCallback,void(*)(v
 _Static_assert(sizeof(AImageReader_ImageListener)==2*sizeof(void*) && offsetof(AImageReader_ImageListener,context)==0 && offsetof(AImageReader_ImageListener,onImageAvailable)==sizeof(void*),"image listener layout");
 TYPE(AImageReader_getWindow,media_status_t(*)(AImageReader*,ANativeWindow**));
 TYPE(AImageReader_acquireNextImage,media_status_t(*)(AImageReader*,AImage**));
+TYPE(AImageReader_acquireLatestImage,media_status_t(*)(AImageReader*,AImage**));
 TYPE(AImage_delete,void(*)(AImage*));
 TYPE(AImage_getWidth,media_status_t(*)(const AImage*,int32_t*));
 TYPE(AImage_getHeight,media_status_t(*)(const AImage*,int32_t*));

@@ -171,3 +171,16 @@ descriptor or copies all encoded bytes into a Rust buffer. Cloned descriptors
 can share an offset, so keep other reads/seeks and writers out of that interval.
 This complements atomic local PNG publication: commit first, then open the
 published entry as a fresh reader. See the [NDK file-source contract](https://developer.android.com/ndk/reference/group/image-decoder#aimagedecoder_createfromfd).
+
+
+### Latest-frame preview
+
+The default `AppRgbaQueue::new` keeps the lossless single-submission contract.
+For a preview where stale frames are disposable, `new_latest` permits two
+pending complete submissions, rejects the third before invoking its generator,
+and consumes the newest through `AImageReader_acquireLatestImage`. Android
+may coalesce older frames; Rust does not promise the exact number still in
+Android's queue or a bounded fence-wait duration. At least two acquisition
+slots are kept and no Rust image can remain live during acquisition. Preview
+mode does not accept damage writes, whose baseline is verified on the lossless
+path only. See the [NDK newest-image contract](https://developer.android.com/ndk/reference/group/media#aimagereader_acquirelatestimage).
