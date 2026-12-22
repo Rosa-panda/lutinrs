@@ -3469,6 +3469,39 @@ fn verify_shared_snapshot() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn verify_sealed_app_memory() -> Result<(), Box<dyn std::error::Error>> {
+    use core::num::NonZeroI32;
+    use lutin_android_bridge::native::{AppLocalBinder, SealedAppMemory};
+    use std::{fs::File, os::unix::fs::FileExt};
+
+    const BYTES: &[u8] = &[0x07, 0x80, 0xff];
+    let source = SealedAppMemory::from_bytes(c"lutinrs-sealed-app", BYTES, BYTES.len())?;
+    if source.len() != BYTES.len() || source.map()?.bytes() != BYTES {
+        return Err("initial native sealed mapping contents changed".into());
+    }
+    let duplicate = File::from(source.as_fd().try_clone_to_owned()?);
+    if duplicate.write_at(&[0], 0).err().and_then(|e| e.raw_os_error()) != Some(1)
+        || duplicate.set_len(1).err().and_then(|e| e.raw_os_error()) != Some(1)
+        || duplicate.set_len(4).err().and_then(|e| e.raw_os_error()) != Some(1)
+    {
+        return Err("native immutable seals did not deny write, shrink and grow".into());
+    }
+    if SealedAppMemory::from_owned_descriptor(duplicate.into(), 2).is_ok() {
+        return Err("sealed descriptor ignored the receiver size budget".into());
+    }
+    let reject = NonZeroI32::new(-13).ok_or("nonzero fixture status")?;
+    let endpoint = AppLocalBinder::new_with_fd_handler(|_, value| Ok(value), move |_, fd| {
+        let received = SealedAppMemory::from_owned_descriptor(fd, BYTES.len()).map_err(|_| reject)?;
+        let view = received.map().map_err(|_| reject)?;
+        if view.bytes() == BYTES { Ok(received.len() as i64) } else { Err(reject) }
+    })?;
+    if endpoint.call_with_fd(1, source.as_fd())? != BYTES.len() as i64 {
+        return Err("sealed descriptor did not preserve bytes across the private Binder".into());
+    }
+    log::info!("LutinRS verified kernel immutable memfd across private Binder descriptor handoff");
+    Ok(())
+}
+
 fn verify_hardware_buffer() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{HardwareBuffer, HardwareBufferUsage, PixelFormat};
     let buffer = HardwareBuffer::allocate(
@@ -4986,6 +5019,9 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 verify_native_work_timing()?;
                 verify_hardware_buffer()?;
                 verify_native_shared_memory()?;
+                if env.android_api_level()? >= 30 {
+                    verify_sealed_app_memory()?;
+                }
                 verify_native_egl()?;
                 let completed_release_fence = verify_gpu_import()?;
                 verify_owned_hardware_read(completed_release_fence.as_ref())?;

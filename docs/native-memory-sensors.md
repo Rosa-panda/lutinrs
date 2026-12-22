@@ -95,3 +95,21 @@ A disposable ART probe creates and seals its own memory, exercises
 wrong type and size rejection, reads the exact first bytes in Rust, then
 confirms the original Java memory can still be read after the Rust
 duplicate closes. No external data, processes, or writable shared reads.
+
+
+### Immutable data across app-owned descriptor handoff
+
+`SealedAppMemory` writes initialized bytes into an anonymous API 30
+memfd and installs WRITE, GROW, SHRINK and SEAL together before
+exposing a descriptor. A receiver independently checks the full kernel
+seals and a size cap before mapping read-only. Denial of future writes
+alone is insufficient: a pre-existing writable shared map would prevent
+the required full WRITE seal. Plain ASharedMemory is intentionally not a
+fallback for this contract.
+
+Compare [Linux memfd file sealing](https://man7.org/linux/man-pages/man2/memfd_create.2.html)
+and [AOSP's ashmem compatibility layer](https://android.googlesource.com/platform/system/core/+/android16-release/libcutils/ashmem-dev.cpp),
+which can use a future-write seal for a different mapping contract.
+The fixture checks write/grow/shrink denial, independent receiver limits,
+and native mapping on an app-owned local Binder transaction. This does
+not expose a peer service or map executable memory.

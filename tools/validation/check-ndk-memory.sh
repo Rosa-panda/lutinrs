@@ -5,9 +5,12 @@ bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
 src=$(mktemp)
 trap 'rm -f "$src"' EXIT
 cat > "$src" <<'C'
+#define _GNU_SOURCE
 #include <android/sharedmem.h>
 #include <android/sharedmem_jni.h>
 #include <sys/mman.h>
+#include <fcntl.h>
+#include <linux/memfd.h>
 #include <stddef.h>
 #include <stdint.h>
 #define TYPE(fn,sig) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn),sig),#fn " prototype")
@@ -17,12 +20,19 @@ TYPE(ASharedMemory_create,int(*)(const char*,size_t));
 #if __ANDROID_API__ >= 27
 TYPE(ASharedMemory_dupFromJava,int(*)(JNIEnv*,jobject));
 #endif
+#if __ANDROID_API__ >= 30
+TYPE(memfd_create,int(*)(const char*,unsigned));
+TYPE(fcntl,int(*)(int,int,...));
+_Static_assert(MFD_CLOEXEC==1 && MFD_ALLOW_SEALING==2,"memfd flags");
+_Static_assert(F_ADD_SEALS==1033 && F_GET_SEALS==1034 && F_SEAL_SEAL==1 && F_SEAL_SHRINK==2 &&
+               F_SEAL_GROW==4 && F_SEAL_WRITE==8,"full immutable memfd seals");
+#endif
 TYPE(ASharedMemory_getSize,size_t(*)(int));
 TYPE(ASharedMemory_setProt,int(*)(int,int));
 TYPE(mmap,void*(*)(void*,size_t,int,int,int,off_t));
 TYPE(munmap,int(*)(void*,size_t));
 C
-for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26 aarch64-linux-android27 armv7a-linux-androideabi27 i686-linux-android27 x86_64-linux-android27; do
+for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26 aarch64-linux-android27 armv7a-linux-androideabi27 i686-linux-android27 x86_64-linux-android27 aarch64-linux-android30 armv7a-linux-androideabi30 i686-linux-android30 x86_64-linux-android30; do
  "$bin/$triple-clang" -x c -std=c11 -fsyntax-only "$src"
  printf 'ASharedMemory/mmap ABI matched: %s\n' "$triple"
 done

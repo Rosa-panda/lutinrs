@@ -22,6 +22,7 @@ pub enum NativeFacility {
     SharedMemory,
     JavaSharedMemoryDuplication,
     ReadOnlySharedSnapshot,
+    SealedAppMemory,
     MotionSensors,
     MotionInactiveDirectChannel,
     HardwareBuffer,
@@ -130,6 +131,7 @@ impl NativeFacility {
         Self::SharedMemory,
         Self::JavaSharedMemoryDuplication,
         Self::ReadOnlySharedSnapshot,
+        Self::SealedAppMemory,
         Self::MotionSensors,
         Self::MotionInactiveDirectChannel,
         Self::HardwareBuffer,
@@ -223,6 +225,7 @@ impl NativeFacility {
             Self::SharedMemory => "shared-memory",
             Self::JavaSharedMemoryDuplication => "java-shared-memory-duplication",
             Self::ReadOnlySharedSnapshot => "read-only-shared-snapshot",
+            Self::SealedAppMemory => "sealed-app-memory",
             Self::MotionSensors => "motion-sensors",
             Self::MotionInactiveDirectChannel => "motion-inactive-direct-channel",
             Self::HardwareBuffer => "hardware-buffer",
@@ -361,7 +364,7 @@ impl NativeFacility {
             | DefaultNetworkPolicyCallback
             | SystemFontMatching
             | AppAsyncTrace => (29, true),
-            ThermalMonitor => (30, true),
+            ThermalMonitor | SealedAppMemory => (30, true),
             ThermalHeadroom | JavaMotionEventCopy | HardwareBufferIdentity | NativeImageAnimation => {
                 (31, true)
             }
