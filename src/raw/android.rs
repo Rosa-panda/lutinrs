@@ -13,6 +13,9 @@ pub(crate) mod intent;
 #[path = "preferences.rs"]
 mod preferences;
 pub use preferences::{AppPreferenceEditor, AppPreferences};
+#[path = "metrics.rs"]
+mod metrics;
+pub use metrics::ResourceMetrics;
 #[path = "resources.rs"]
 pub(crate) mod resources;
 #[path = "storage.rs"]

@@ -374,3 +374,19 @@ makes the same API-gated long/legacy distinction. The host test uses
 versioned ABI stubs at API 26 and 35 (no Android runtime implication).
 The controlled cloud APK verifies exactly its own manifest version name,
 code, package, and target SDK; callers receive metadata, not policy.
+
+### Resource density and SP conversion
+
+`Env::app_resource_metrics` returns current resource density, DPI and
+pixel dimensions as a small Rust snapshot; these are not necessarily the
+Activity's window bounds and are not atomic across configuration changes.
+`ResourceMetrics::dp_to_px` converts the linear DIP factor locally,
+avoiding a JNI call per value. `app_sp_to_px` delegates to Android
+TypedValue.applyDimension so Android 14+ nonlinear font scaling remains
+correct rather than approximating it with deprecated scaledDensity.
+[AndroidX TypedValueCompat](https://github.com/androidx/androidx/blob/ce4a69f26b7a715e92d02c4e8885f6d55a3e77fd/core/core/src/main/java/androidx/core/util/TypedValueCompat.java)
+uses that framework conversion for both DIP/SP;
+[DisplayMetrics](https://developer.android.com/reference/android/util/DisplayMetrics)
+documents its density and deprecated scaledDensity. The host CheckJNI
+fixture returns a distinctive SP result to verify exact delegation,
+and the Android smoke checks valid current metrics on the test Context.

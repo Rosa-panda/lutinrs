@@ -29,6 +29,8 @@ type CallObjectMethodAFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void, *const JValue) -> *mut c_void;
 type CallBooleanMethodAFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void, *const JValue) -> u8;
+type CallStaticFloatMethodAFn =
+    unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void, *const JValue) -> f32;
 type CallLongMethodAFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void, *const JValue) -> i64;
 type CallIntMethodAFn =
@@ -40,6 +42,7 @@ type CallVoidMethodAFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void, *const JValue);
 type GetObjectFieldFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void) -> *mut c_void;
+type GetFloatFieldFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void) -> f32;
 type GetIntFieldFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void) -> i32;
 type GetStaticFieldIdFn = unsafe extern "system" fn(
     *mut RawEnv,
@@ -56,6 +59,7 @@ union JValue {
     boolean: u8,
     int: i32,
     long: i64,
+    float: f32,
     double: f64,
 }
 
@@ -122,11 +126,15 @@ struct NativeInterface {
     get_object_field: Option<GetObjectFieldFn>,
     _before_get_int_field: [Slot; 4],
     get_int_field: Option<GetIntFieldFn>,
-    _before_get_static_method_id: [Slot; 12],
+    _before_get_float_field: Slot,
+    get_float_field: Option<GetFloatFieldFn>,
+    _before_get_static_method_id: [Slot; 10],
     get_static_method_id: Option<GetMethodIdFn>,
     _before_call_static_object: [Slot; 2],
     call_static_object_method_a: Option<CallObjectMethodAFn>,
-    _before_get_static_field_id: [Slot; 27],
+    _before_call_static_float: [Slot; 20],
+    call_static_float_method_a: Option<CallStaticFloatMethodAFn>,
+    _before_get_static_field_id: [Slot; 6],
     get_static_field_id: Option<GetStaticFieldIdFn>,
     _before_get_static_int_field: [Slot; 5],
     get_static_int_field: Option<GetStaticIntFieldFn>,
@@ -1152,6 +1160,14 @@ mod tests {
             100 * size
         );
         assert_eq!(
+            core::mem::offset_of!(NativeInterface, get_float_field),
+            102 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, call_static_float_method_a),
+            137 * size
+        );
+        assert_eq!(
             core::mem::offset_of!(NativeInterface, get_static_method_id),
             113 * size
         );
@@ -1279,11 +1295,15 @@ mod tests {
             get_object_field: None,
             _before_get_int_field: [None; 4],
             get_int_field: None,
-            _before_get_static_method_id: [None; 12],
+            _before_get_float_field: None,
+            get_float_field: None,
+            _before_get_static_method_id: [None; 10],
             get_static_method_id: None,
             _before_call_static_object: [None; 2],
             call_static_object_method_a: None,
-            _before_get_static_field_id: [None; 27],
+            _before_call_static_float: [None; 20],
+            call_static_float_method_a: None,
+            _before_get_static_field_id: [None; 6],
             get_static_field_id: None,
             _before_get_static_int_field: [None; 5],
             get_static_int_field: None,
@@ -1363,11 +1383,15 @@ mod tests {
             get_object_field: None,
             _before_get_int_field: [None; 4],
             get_int_field: None,
-            _before_get_static_method_id: [None; 12],
+            _before_get_float_field: None,
+            get_float_field: None,
+            _before_get_static_method_id: [None; 10],
             get_static_method_id: None,
             _before_call_static_object: [None; 2],
             call_static_object_method_a: None,
-            _before_get_static_field_id: [None; 27],
+            _before_call_static_float: [None; 20],
+            call_static_float_method_a: None,
+            _before_get_static_field_id: [None; 6],
             get_static_field_id: None,
             _before_get_static_int_field: [None; 5],
             get_static_int_field: None,

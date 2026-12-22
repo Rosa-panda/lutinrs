@@ -12,7 +12,10 @@ set -- "$root/tools/validation/jvm/android/content/SharedPreferences.java" \
     "$root/tools/validation/jvm/android/content/pm/ApplicationInfo.java" \
     "$root/tools/validation/jvm/android/content/pm/PackageInfo.java" \
     "$root/tools/validation/jvm/android/content/pm/PackageManager.java" \
-    "$root/tools/validation/jvm/android/os/Build.java"
+    "$root/tools/validation/jvm/android/os/Build.java" \
+    "$root/tools/validation/jvm/android/util/DisplayMetrics.java" \
+    "$root/tools/validation/jvm/android/util/TypedValue.java" \
+    "$root/tools/validation/jvm/android/content/res/Resources.java"
 if command -v javac >/dev/null 2>&1; then
     javac -d "$out" "$@"
 else

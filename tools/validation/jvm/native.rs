@@ -448,6 +448,28 @@ extern "system" fn Java_JniSmoke_resourceValues(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_metrics(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+) -> i32 {
+    // SAFETY: actual JVM frame and test-only matching Context ABI stub.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let receiver = NonNull::new(context).unwrap();
+    // SAFETY: the stub provides current Resources and matching metric signatures.
+    let metrics: raw::android::ResourceMetrics =
+        unsafe { env.app_resource_metrics(receiver) }.unwrap();
+    let sp = unsafe { env.app_sp_to_px(receiver, 12.0) }.unwrap();
+    let ok = metrics.density == 2.5
+        && metrics.density_dpi == 400
+        && metrics.width_pixels == 1080
+        && metrics.height_pixels == 1920
+        && metrics.dp_to_px(10.0) == 25.0
+        && sp == 30.75;
+    i32::from(!ok)
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_appInfo(
     ptr: *mut c_void,
     _: *mut c_void,

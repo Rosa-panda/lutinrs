@@ -123,6 +123,22 @@ fn verify_app_resources(
     {
         return Err("Android resource values differ from public framework fixtures".into());
     }
+    // SAFETY: same live Context; use current resource metrics rather than
+    // interpreting screen width as the Activity's actual window bounds.
+    let metrics = unsafe { env.app_resource_metrics(activity) }?;
+    let sp = unsafe { env.app_sp_to_px(activity, 12.0) }?;
+    if !metrics.density.is_finite()
+        || metrics.density <= 0.0
+        || metrics.density_dpi <= 0
+        || metrics.width_pixels <= 0
+        || metrics.height_pixels <= 0
+        || metrics.dp_to_px(10.0) <= 0.0
+        || !sp.is_finite()
+        || sp <= 0.0
+    {
+        return Err("Android resource display metrics are invalid".into());
+    }
+    log::info!("LutinRS verified resource metrics and SP conversion");
     log::info!("LutinRS verified Context resources");
     Ok(())
 }

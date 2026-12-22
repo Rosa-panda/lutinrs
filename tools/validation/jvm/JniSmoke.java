@@ -12,6 +12,7 @@ public final class JniSmoke {
     private static native int readInt(boolean wrongType);
     private static native int preferences(android.content.Context context, boolean wrongType);
     private static native int appInfo(android.content.Context context, boolean legacy);
+    private static native int metrics(android.content.Context context);
     static final int LEVEL = 42;
     static final long WRONG = 1;
     private static int constructions;
@@ -167,6 +168,8 @@ public final class JniSmoke {
         if (appInfo(prefsContext, true) != 0) throw new AssertionError("legacy package version mismatch");
         android.os.Build.VERSION.SDK_INT = 35;
         if (appInfo(prefsContext, false) != 0) throw new AssertionError("modern package version mismatch");
+
+        if (metrics(prefsContext) != 0) throw new AssertionError("resource metric signatures mismatch");
 
         ClassLoader own = JniSmoke.class.getClassLoader();
         ClassLoader platform = java.sql.Driver.class.getClassLoader();

@@ -113,7 +113,7 @@ impl Env<'_> {
     }
 }
 
-fn field_id(
+pub(super) fn field_id(
     env: &Env<'_>,
     class: &LocalClass<'_, '_>,
     name: &CStr,
@@ -135,7 +135,7 @@ fn field_id(
     env.checked_pointer(id, "GetFieldID")
 }
 
-unsafe fn int_field(
+pub(super) unsafe fn int_field(
     env: &Env<'_>,
     receiver: NonNull<c_void>,
     class: &LocalClass<'_, '_>,

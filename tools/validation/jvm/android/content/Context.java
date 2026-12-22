@@ -3,6 +3,7 @@ package android.content;
 import java.util.HashMap;
 import java.util.Map;
 public final class Context {
+    public android.content.res.Resources getResources() { return new android.content.res.Resources(); }
     public String getPackageName() { return "dev.lutinrs.fixture"; }
     public android.content.pm.ApplicationInfo getApplicationInfo() {
         return new android.content.pm.ApplicationInfo();
