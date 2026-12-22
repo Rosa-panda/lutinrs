@@ -31,6 +31,29 @@ unsafe extern "C" {
     fn sendfile64(out: i32, input: i32, offset: *mut i64, count: usize) -> isize;
 }
 
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+const RENAME_NOREPLACE: u32 = 1;
+
+#[cfg(target_os = "android")]
+fn rename_noreplace_api(
+) -> Option<unsafe extern "C" fn(i32, *const c_char, i32, *const c_char, u32) -> i32> {
+    use core::ffi::c_void;
+    use std::sync::OnceLock;
+    type Rename = unsafe extern "C" fn(i32, *const c_char, i32, *const c_char, u32) -> i32;
+    static API: OnceLock<Option<Rename>> = OnceLock::new();
+    *API.get_or_init(|| {
+        super::image_reader::lookup_optional(c"libc.so", c"renameat2")
+            // SAFETY: fixed API 30 public Bionic symbol with checked ABI.
+            .map(|symbol| unsafe { core::mem::transmute::<*mut c_void, Rename>(symbol.as_ptr()) })
+    })
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[link(name = "c")]
+unsafe extern "C" {
+    fn renameat2(old: i32, from: *const c_char, new: i32, to: *const c_char, flags: u32) -> i32;
+}
+
 fn entry_name(target: &OsStr) -> io::Result<CString> {
     let bytes = target.as_bytes();
     if bytes.is_empty()
@@ -209,22 +232,44 @@ impl<'directory> AtomicAppFile<'directory> {
     /// Sync the staged bytes, atomically publish the directory entry, then
     /// sync the directory. A post-publication error must not be treated as
     /// a rollback. This uses the local filesystem's guarantees.
-    pub fn commit(mut self) -> Result<(), AtomicFileCommitError> {
+    pub fn commit(self) -> Result<(), AtomicFileCommitError> {
+        self.commit_using(|directory, from, to| {
+            // SAFETY: relative names in a live caller-owned directory.
+            unsafe { renameat(directory, from, directory, to) }
+        })
+    }
+
+    /// Publish only when the destination does not exist, enforced by the
+    /// single kernel rename. An existing entry (including a symlink) is
+    /// left untouched. Android API or filesystem refusal fails closed;
+    /// a separate existence check and replacing rename are never used.
+    #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+    pub fn commit_if_absent(self) -> Result<(), AtomicFileCommitError> {
+        #[cfg(target_os = "android")]
+        let rename = rename_noreplace_api().ok_or_else(|| {
+            AtomicFileCommitError::BeforePublish(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "renameat2 unavailable",
+            ))
+        })?;
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        let rename = renameat2;
+        self.commit_using(|directory, from, to| {
+            // SAFETY: same-directory validated entries and the fixed
+            // public NDK flag. The target itself is not followed.
+            unsafe { rename(directory, from, directory, to, RENAME_NOREPLACE) }
+        })
+    }
+
+    fn commit_using(
+        mut self,
+        rename: impl FnOnce(i32, *const c_char, *const c_char) -> i32,
+    ) -> Result<(), AtomicFileCommitError> {
         self.file
             .sync_all()
             .map_err(AtomicFileCommitError::BeforePublish)?;
         let directory = self.directory.as_raw_fd();
-        // SAFETY: live relative entries within the same opened directory.
-        // renameat replaces a destination symlink itself, not its referent.
-        if unsafe {
-            renameat(
-                directory,
-                self.stage.as_ptr(),
-                directory,
-                self.target.as_ptr(),
-            )
-        } != 0
-        {
+        if rename(directory, self.stage.as_ptr(), self.target.as_ptr()) != 0 {
             return Err(AtomicFileCommitError::BeforePublish(
                 io::Error::last_os_error(),
             ));
@@ -264,6 +309,60 @@ mod tests {
             assert!(entry_name(OsStr::new(name)).is_err());
         }
         assert!(entry_name(OsStr::from_bytes(&[0xff])).is_ok());
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn no_replace_has_one_winner_and_refuses_to_follow_a_target_symlink() {
+        let path = std::env::temp_dir().join(format!("lutinrs-no-replace-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let directory = File::open(&path).unwrap();
+        let mut a = AtomicAppFile::begin(&directory, OsStr::new("winner")).unwrap();
+        let mut b = AtomicAppFile::begin(&directory, OsStr::new("winner")).unwrap();
+        a.write_all(b"one").unwrap();
+        b.write_all(b"two").unwrap();
+        let together = std::sync::Barrier::new(2);
+        let (first, second) = std::thread::scope(|s| {
+            let first = s.spawn(|| {
+                together.wait();
+                a.commit_if_absent()
+            });
+            let second = s.spawn(|| {
+                together.wait();
+                b.commit_if_absent()
+            });
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        let contents = fs::read(path.join("winner")).unwrap();
+        match (first, second) {
+            (Ok(()), Err(AtomicFileCommitError::BeforePublish(e))) => {
+                assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+                assert_eq!(&contents, b"one");
+            }
+            (Err(AtomicFileCommitError::BeforePublish(e)), Ok(())) => {
+                assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+                assert_eq!(&contents, b"two");
+            }
+            result => panic!("unexpected atomic race result: {result:?}"),
+        }
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
+        std::os::unix::fs::symlink("missing", path.join("link")).unwrap();
+        let mut rejected = AtomicAppFile::begin(&directory, OsStr::new("link")).unwrap();
+        rejected.write_all(b"not published").unwrap();
+        assert!(matches!(rejected.commit_if_absent(),
+            Err(AtomicFileCommitError::BeforePublish(e)) if e.kind() == io::ErrorKind::AlreadyExists));
+        assert_eq!(
+            fs::read_link(path.join("link")).unwrap(),
+            PathBuf::from("missing")
+        );
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 2);
     }
 
     #[test]

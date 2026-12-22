@@ -169,3 +169,18 @@ See the [Bionic positional 64-bit scatter contract](https://android.googlesource
 The local test covers a sparse >4 GiB offset; the Android fixture uses
 only the app's bundled stored asset and checks its exact tail, untouched
 caller suffix, and unchanged cursor.
+
+### Atomic first-writer-wins publication in app-private storage
+
+`AtomicAppFile::commit_if_absent` flushes the private staged file and
+uses directory-relative `renameat2(RENAME_NOREPLACE)` on Android API
+30+. An existing name, including a dangling symlink, is never replaced.
+An unavailable API or failing filesystem is reported without an
+existence-check fallback, which would be racy. Directory sync remains a
+separate post-publication outcome; if it fails, do not treat the new name
+as rolled back. Use the ordinary `commit` only when replacement is wanted.
+
+See [Bionic's public API](https://android.googlesource.com/platform/bionic/+/73ed0c4525121d5ba7c0326f348e780935e6f7cc/libc/include/stdio.h)
+and [the Linux kernel's atomic name check](https://android.googlesource.com/kernel/common/+/refs/heads/android15-6.6-2025-10/fs/namei.c).
+The host fixture races two independent stages and tests a symlink; the
+Android fixture uses only a disposable app-private cache directory.

@@ -5038,6 +5038,32 @@ fn verify_app_storage(
         .open(&probe)?;
     drop(file);
     std::fs::remove_file(probe)?;
+    if env.android_api_level()? >= 30 {
+        use lutin_android_bridge::native::{AtomicAppFile, AtomicFileCommitError};
+        use std::{ffi::OsStr, io::Write};
+        struct Clean(std::path::PathBuf);
+        impl Drop for Clean {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        let directory = cache.join(format!(".lutinrs-no-replace-{}", std::process::id()));
+        std::fs::create_dir(&directory)?;
+        let _cleanup = Clean(directory.clone());
+        let owned = std::fs::File::open(&directory)?;
+        let name = OsStr::new("native-winner");
+        let mut first = AtomicAppFile::begin(&owned, name)?;
+        let mut second = AtomicAppFile::begin(&owned, name)?;
+        first.write_all(b"winner")?;
+        second.write_all(b"loser")?;
+        first.commit_if_absent()?;
+        if !matches!(second.commit_if_absent(), Err(AtomicFileCommitError::BeforePublish(e))
+            if e.kind() == std::io::ErrorKind::AlreadyExists)
+            || std::fs::read(directory.join(name))? != b"winner"
+            || std::fs::read_dir(&directory)?.count() != 1
+        {
+            return Err("native no-replace publication lost its original entry".into());
+        }
+        log::info!("LutinRS verified native atomic no-replace app file publication");
+    }
     log::info!("LutinRS verified app storage directories");
     Ok(())
 }

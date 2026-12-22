@@ -10,6 +10,7 @@ cat > "$src" <<'C'
 #endif
 #include <android/asset_manager.h>
 #include <type_traits>
+#include <stdio.h>
 #include <sys/sendfile.h>
 #include <sys/uio.h>
 static_assert(sizeof(off64_t)==8);
@@ -23,6 +24,10 @@ static_assert(std::is_same_v<decltype(&sendfile64),ssize_t(*)(int,int,off64_t*,s
 static_assert(std::is_same_v<decltype(&AAsset_getBuffer),const void*(*)(AAsset*)>);
 static_assert(std::is_same_v<decltype(&AAsset_isAllocated),int(*)(AAsset*)>);
 static_assert(std::is_same_v<decltype(&AAsset_openFileDescriptor64),int(*)(AAsset*,off64_t*,off64_t*)>);
+#if __ANDROID_API__ >= 30
+static_assert(RENAME_NOREPLACE==1);
+static_assert(std::is_same_v<decltype(&renameat2),int(*)(int,const char*,int,const char*,unsigned)>);
+#endif
 C
 for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26; do
  "$bin/$triple-clang++" -x c++ -std=c++17 -fsyntax-only "$src"
