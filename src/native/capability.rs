@@ -9,6 +9,7 @@ pub enum NativeFacility {
     NativeTimer,
     ThreadWorkTiming,
     ProcessWorkTiming,
+    ProcessResourceAccounting,
     AppTrace,
     AppAsyncTrace,
     NativeWindow,
@@ -116,6 +117,7 @@ impl NativeFacility {
         Self::NativeTimer,
         Self::ThreadWorkTiming,
         Self::ProcessWorkTiming,
+        Self::ProcessResourceAccounting,
         Self::AppTrace,
         Self::AppAsyncTrace,
         Self::NativeWindow,
@@ -208,6 +210,7 @@ impl NativeFacility {
             Self::NativeTimer => "native-timer",
             Self::ThreadWorkTiming => "thread-work-timing",
             Self::ProcessWorkTiming => "process-work-timing",
+            Self::ProcessResourceAccounting => "process-resource-accounting",
             Self::AppTrace => "app-trace",
             Self::AppAsyncTrace => "app-async-trace",
             Self::NativeWindow => "native-window",
@@ -300,7 +303,7 @@ impl NativeFacility {
         use NativeFacility::*;
         let (min_api, runtime_probe) = match self {
             NativeActivity | NativeLooper | NativeWindow | NativeInputQueue => (9, false),
-            SharedMemory | NativeTimer | ThreadWorkTiming | ProcessWorkTiming | ReadOnlySharedSnapshot => (26, false),
+            SharedMemory | NativeTimer | ThreadWorkTiming | ProcessWorkTiming | ProcessResourceAccounting | ReadOnlySharedSnapshot => (26, false),
             // These checked direct symbols work at the toolkit's API 26
             // package floor; this does not date the matcher introduction.
             AppSurfaceJniHandoff | NativeResourceQualifierMatch => (26, false),

@@ -403,3 +403,13 @@ and the [Linux clock contract](https://man7.org/linux/man-pages/man3/clock_getti
 The Android smoke path includes another private Rust worker and checks
 that the process total and elapsed bracket include that actual work,
 without drawing any emulator performance conclusions.
+
+
+`ProcessResourceUsage::snapshot` separately reads current-process
+`getrusage(RUSAGE_SELF)` user/kernel CPU, faults, scheduler switches and
+the lifetime peak RSS converted from Linux KiB. Deltas reject counter
+regression; peak RSS is not a delta or a measurement of live memory.
+These counters include all app process threads and are not per-task
+attribution. No process/thread selector or scheduling change is exposed.
+See [Linux resource accounting](https://man7.org/linux/man-pages/man2/getrusage.2.html)
+and [Bionic's syscall declaration](https://android.googlesource.com/platform/bionic/+/master/libc/SYSCALLS.TXT).

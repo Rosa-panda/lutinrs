@@ -178,7 +178,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified hardware-buffer read after successful native fence status") { hardware_read_fence++ }
             $3 == pid && index($0, "LutinRS verified direct NDK Looper fd, relative/absolute timer and wake") { native_loop++ }
             $3 == pid && index($0, "LutinRS verified native Looper interest rearm with fresh owned token") { loop_rearm++ }
-            $3 == pid && index($0, "LutinRS verified native thread CPU and bracketed process worker CPU timing") { native_work_clock++ }
+            $3 == pid && index($0, "LutinRS verified native thread CPU and bracketed process resource accounting") { native_work_clock++ }
             $3 == pid && index($0, "LutinRS verified bounded correlation of native boot and monotonic clocks") { native_clock_correlation++ }
             $3 == pid && index($0, "LutinRS verified app-local descriptor transfer and native Looper readiness") { native_fd_channel++ }
             $3 == pid && index($0, "LutinRS verified native AVC surface timestamps and app-owned YUV output") { native_avc_surface++ }
@@ -320,7 +320,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified hardware-buffer read after successful native fence status") { hardware_read_fence++ }
             $3 == pid && index($0, "LutinRS verified direct NDK Looper fd, relative/absolute timer and wake") { native_loop++ }
             $3 == pid && index($0, "LutinRS verified native Looper interest rearm with fresh owned token") { loop_rearm++ }
-            $3 == pid && index($0, "LutinRS verified native thread CPU and bracketed process worker CPU timing") { native_work_clock++ }
+            $3 == pid && index($0, "LutinRS verified native thread CPU and bracketed process resource accounting") { native_work_clock++ }
             $3 == pid && index($0, "LutinRS verified bounded correlation of native boot and monotonic clocks") { native_clock_correlation++ }
             $3 == pid && index($0, "LutinRS verified app-local descriptor transfer and native Looper readiness") { native_fd_channel++ }
             $3 == pid && index($0, "LutinRS verified native AVC surface timestamps and app-owned YUV output") { native_avc_surface++ }
@@ -528,7 +528,7 @@ check_activity_replacement() {
             $3 == pid && index($0, "LutinRS verified hardware-buffer read after successful native fence status") { hardware_read_fence++ }
             $3 == pid && index($0, "LutinRS verified direct NDK Looper fd, relative/absolute timer and wake") { native_loop++ }
             $3 == pid && index($0, "LutinRS verified native Looper interest rearm with fresh owned token") { loop_rearm++ }
-            $3 == pid && index($0, "LutinRS verified native thread CPU and bracketed process worker CPU timing") { native_work_clock++ }
+            $3 == pid && index($0, "LutinRS verified native thread CPU and bracketed process resource accounting") { native_work_clock++ }
             $3 == pid && index($0, "LutinRS verified bounded correlation of native boot and monotonic clocks") { native_clock_correlation++ }
             $3 == pid && index($0, "LutinRS verified app-local descriptor transfer and native Looper readiness") { native_fd_channel++ }
             $3 == pid && index($0, "LutinRS verified native AVC surface timestamps and app-owned YUV output") { native_avc_surface++ }
@@ -697,7 +697,7 @@ check_plain_cloud_launch() {
             $3 == pid && index($0, "LutinRS verified hardware-buffer read after successful native fence status") { hardware_read_fence++ }
             $3 == pid && index($0, "LutinRS verified direct NDK Looper fd, relative/absolute timer and wake") { native_loop++ }
             $3 == pid && index($0, "LutinRS verified native Looper interest rearm with fresh owned token") { loop_rearm++ }
-            $3 == pid && index($0, "LutinRS verified native thread CPU and bracketed process worker CPU timing") { native_work_clock++ }
+            $3 == pid && index($0, "LutinRS verified native thread CPU and bracketed process resource accounting") { native_work_clock++ }
             $3 == pid && index($0, "LutinRS verified bounded correlation of native boot and monotonic clocks") { native_clock_correlation++ }
             $3 == pid && index($0, "LutinRS verified app-local descriptor transfer and native Looper readiness") { native_fd_channel++ }
             $3 == pid && index($0, "LutinRS verified native AVC surface timestamps and app-owned YUV output") { native_avc_surface++ }

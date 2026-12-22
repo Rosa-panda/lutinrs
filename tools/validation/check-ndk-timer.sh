@@ -6,6 +6,7 @@ src=$(mktemp)
 trap 'rm -f "$src"' EXIT
 cat > "$src" <<'C'
 #include <sys/timerfd.h>
+#include <sys/resource.h>
 #include <stddef.h>
 #define TYPE(fn,sig) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn),sig),#fn " prototype")
 _Static_assert(sizeof(struct timespec)==2*sizeof(long),"timespec size");
@@ -19,6 +20,14 @@ TYPE(timerfd_create,int(*)(int,int));
 TYPE(timerfd_settime,int(*)(int,int,const struct itimerspec*,struct itimerspec*));
 TYPE(timerfd_gettime,int(*)(int,struct itimerspec*));
 TYPE(clock_gettime,int(*)(clockid_t,struct timespec*));
+_Static_assert(RUSAGE_SELF==0 && sizeof(struct timeval)==2*sizeof(long), "own resource selector and timeval size");
+_Static_assert(offsetof(struct timeval,tv_sec)==0 && offsetof(struct timeval,tv_usec)==sizeof(long), "timeval offsets");
+_Static_assert(sizeof(struct rusage)==18*sizeof(long) && offsetof(struct rusage,ru_utime)==0 &&
+               offsetof(struct rusage,ru_stime)==2*sizeof(long) && offsetof(struct rusage,ru_maxrss)==4*sizeof(long) &&
+               offsetof(struct rusage,ru_minflt)==8*sizeof(long) && offsetof(struct rusage,ru_majflt)==9*sizeof(long) &&
+               offsetof(struct rusage,ru_nvcsw)==16*sizeof(long) && offsetof(struct rusage,ru_nivcsw)==17*sizeof(long),
+               "process resource layout");
+TYPE(getrusage,int(*)(int,struct rusage*));
 C
 for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26; do
  "$bin/$triple-clang" -x c -std=c11 -fsyntax-only "$src"
