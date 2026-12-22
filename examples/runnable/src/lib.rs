@@ -3810,7 +3810,29 @@ fn verify_native_work_timing() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("native elapsed versus calling-thread CPU clock mismatch".into());
     }
-    log::info!("LutinRS verified native elapsed and calling-thread CPU timing");
+    use lutin_android_bridge::native::ProcessCpuSample;
+    let process_before = ProcessCpuSample::now(Duration::from_millis(250))?;
+    let worker = std::thread::spawn(|| {
+        measure_native_work(|| {
+            let mut sum = 0_u64;
+            for i in 0..150_000_u64 {
+                sum = sum.wrapping_add(black_box(i));
+            }
+            black_box(sum)
+        })
+    });
+    let (worker_result, worker_timing) = worker.join().map_err(|_| "process CPU fixture worker panicked")?;
+    let worker_timing = worker_timing?;
+    let process = ProcessCpuSample::now(Duration::from_millis(250))?.since(process_before)?;
+    if worker_result != 11_249_925_000
+        || worker_timing.thread_cpu.is_zero()
+        || process.process_cpu < worker_timing.thread_cpu
+        || process.elapsed_max < worker_timing.elapsed
+        || !process.core_equivalents().is_some_and(|(low, high)| low > 0.0 && high >= low)
+    {
+        return Err("process CPU clock did not include the native worker or bound its elapsed time".into());
+    }
+    log::info!("LutinRS verified native thread CPU and bracketed process worker CPU timing");
     use lutin_android_bridge::native::{NativeClockCorrelation, TimerClock};
     let before = TimerClock::Monotonic.now()?;
     let boot = TimerClock::BootTime.now()?;

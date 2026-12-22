@@ -103,6 +103,99 @@ pub fn measure_native_work<T>(work: impl FnOnce() -> T) -> (T, io::Result<Native
     (result, measurement)
 }
 
+/// One process CPU timestamp bracketed by the Android monotonic clock.
+/// Summary CPU includes all threads in this process, not the whole system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessCpuSample {
+    monotonic_before: Duration,
+    process_cpu: Duration,
+    monotonic_after: Duration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessCpuInterval {
+    /// Exact difference of the two aggregate process CPU reads.
+    pub process_cpu: Duration,
+    /// Conservative wall-time bracket for those reads (excludes suspend).
+    pub elapsed_min: Duration,
+    pub elapsed_max: Duration,
+}
+
+impl ProcessCpuSample {
+    /// Bound the interval in which the process clock was sampled. A
+    /// preempted or delayed observation fails instead of implying precision.
+    /// Does not create work, observe another process, or modify scheduling.
+    pub fn now(max_probe_window: Duration) -> io::Result<Self> {
+        const CLOCK_PROCESS_CPUTIME_ID: i32 = 2;
+        let before = TimerClock::Monotonic.now()?;
+        let cpu = clock_now(CLOCK_PROCESS_CPUTIME_ID)?;
+        let after = TimerClock::Monotonic.now()?;
+        Self::checked(before, cpu, after, max_probe_window)
+    }
+
+    fn checked(
+        monotonic_before: Duration,
+        process_cpu: Duration,
+        monotonic_after: Duration,
+        max_probe_window: Duration,
+    ) -> io::Result<Self> {
+        let spread = monotonic_after
+            .checked_sub(monotonic_before)
+            .ok_or_else(regressed_clock)?;
+        if spread > max_probe_window {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "process CPU sample exceeded the probe window",
+            ));
+        }
+        Ok(Self {
+            monotonic_before,
+            process_cpu,
+            monotonic_after,
+        })
+    }
+
+    pub fn since(self, earlier: Self) -> io::Result<ProcessCpuInterval> {
+        let elapsed_min = self
+            .monotonic_before
+            .checked_sub(earlier.monotonic_after)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "process CPU samples overlap or are reversed",
+                )
+            })?;
+        let elapsed_max = self
+            .monotonic_after
+            .checked_sub(earlier.monotonic_before)
+            .ok_or_else(regressed_clock)?;
+        let process_cpu = self
+            .process_cpu
+            .checked_sub(earlier.process_cpu)
+            .ok_or_else(regressed_clock)?;
+        Ok(ProcessCpuInterval {
+            process_cpu,
+            elapsed_min,
+            elapsed_max,
+        })
+    }
+}
+
+impl ProcessCpuInterval {
+    /// CPU time divided by elapsed time in equivalent fully used cores.
+    /// Can exceed one. No utilization estimate when the lower elapsed
+    /// bound is zero. This is not Android ADPF work timing for one thread.
+    pub fn core_equivalents(self) -> Option<(f64, f64)> {
+        if self.elapsed_min.is_zero() || self.elapsed_min > self.elapsed_max {
+            return None;
+        }
+        Some((
+            self.process_cpu.as_secs_f64() / self.elapsed_max.as_secs_f64(),
+            self.process_cpu.as_secs_f64() / self.elapsed_min.as_secs_f64(),
+        ))
+    }
+}
+
 fn regressed_clock() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
@@ -298,6 +391,28 @@ impl Drop for NativeTimer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brackets_process_cpu_without_assuming_one_core_or_point_samples() {
+        let n = Duration::from_nanos;
+        let before = ProcessCpuSample::checked(n(100), n(250), n(103), n(3)).unwrap();
+        let after = ProcessCpuSample::checked(n(110), n(270), n(111), n(3)).unwrap();
+        let interval = after.since(before).unwrap();
+        assert_eq!(interval.process_cpu, n(20));
+        assert_eq!((interval.elapsed_min, interval.elapsed_max), (n(7), n(11)));
+        let (low, high) = interval.core_equivalents().unwrap();
+        assert!(low > 1.0 && high >= low);
+        assert!(before.since(after).is_err());
+        let touching = ProcessCpuSample::checked(n(103), n(251), n(104), n(3)).unwrap();
+        assert!(touching.since(before).unwrap().core_equivalents().is_none());
+        assert_eq!(
+            ProcessCpuSample::checked(n(100), n(3), n(104), n(3))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert!(ProcessCpuSample::checked(n(103), n(250), n(102), n(3)).is_err());
+    }
 
     #[test]
     fn absolute_deadlines_are_typed_and_expire() {

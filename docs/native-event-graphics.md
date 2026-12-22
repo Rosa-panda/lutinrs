@@ -386,3 +386,20 @@ Sources: [public native window dataspace ABI](https://android.googlesource.com/p
 [AOSP implementation](https://android.googlesource.com/platform/frameworks/native/+/refs/heads/main/libs/nativewindow/ANativeWindow.cpp).
 The disposable codec fixture applies and clears a tag before generating its
 own pixels; the RGBA queue fixture independently verifies image metadata.
+
+
+### Bracket combined CPU use across app workers
+
+`ProcessCpuSample::now` brackets a current-process Bionic CPU read with
+two monotonic reads. A delayed timestamp outside the caller's maximum
+sampling interval fails explicitly. The difference of two disjoint samples
+gives process CPU time and lower/upper elapsed-time bounds. Equivalent
+fully busy cores can exceed one; there is no utilization estimate for a
+zero lower elapsed bound. This is not a timing report for a particular
+Android performance-hint session or a measurement of another process.
+
+The clock ID is from NDK r27c. Compare [Bionic's own process CPU clock](https://android.googlesource.com/platform/bionic/+/master/libc/bionic/clock.cpp)
+and the [Linux clock contract](https://man7.org/linux/man-pages/man3/clock_gettime.3.html).
+The Android smoke path includes another private Rust worker and checks
+that the process total and elapsed bracket include that actual work,
+without drawing any emulator performance conclusions.

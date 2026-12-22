@@ -236,7 +236,7 @@ pub use sync_fence::NativeSyncFence;
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_pointer_width = "64")))]
 mod timer;
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_pointer_width = "64")))]
-pub use timer::{measure_native_work, NativeTimer, NativeWorkTiming, TimerClock, TimerDeadline, TimerSchedule};
+pub use timer::{measure_native_work, NativeTimer, NativeWorkTiming, ProcessCpuInterval, ProcessCpuSample, TimerClock, TimerDeadline, TimerSchedule};
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_pointer_width = "64")))]
 mod clock_correlation;
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_pointer_width = "64")))]
