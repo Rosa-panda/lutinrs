@@ -227,3 +227,20 @@ threads nor starts a recording; scope work is not delayed on a measurement
 error and its return value is always preserved. Nest it inside an app-local
 native trace section when both a timeline marker and a local quantitative
 sample are useful. See [Bionic clock APIs](https://android.googlesource.com/platform/bionic/+/refs/heads/main/libc/include/time.h).
+
+
+### Kernel file ranges into private staging
+
+`AtomicAppFile::begin_from_range` copies exactly a validated range of a stable,
+app-owned regular file into a new private staging inode via Bionic
+[`sendfile64`](https://android.googlesource.com/platform/bionic/+/f45bc14d5497c30bd43e22d025e3b88812b2baa4/libc/include/sys/sendfile.h).
+The [Bionic test](https://android.googlesource.com/platform/bionic/+/23bfed2a1/tests/sys_sendfile_test.cpp)
+also uses an explicit 64-bit source offset; the
+[Linux contract](https://www.man7.org/linux/man-pages/man2/sendfile.2.html) defines
+short progress, EOF and the per-call limit. Rust supplies an offset pointer so the
+source cursor is unchanged. It retries interruption, rejects premature EOF,
+and drops the private inode on any copy failure, including unsupported source
+filesystems. There is no automatic buffered fallback and no user-space payload
+roundtrip. Filesystem implementations may still copy internally. Use a worker
+thread and keep the source range stable; the method does not snapshot a writer.
+Commit remains explicit, with the existing sync and rename semantics.

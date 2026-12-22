@@ -25,6 +25,12 @@ unsafe extern "C" {
     fn unlinkat(dir: i32, path: *const c_char, flags: i32) -> i32;
 }
 
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+#[link(name = "c")]
+unsafe extern "C" {
+    fn sendfile64(out: i32, input: i32, offset: *mut i64, count: usize) -> isize;
+}
+
 fn entry_name(target: &OsStr) -> io::Result<CString> {
     let bytes = target.as_bytes();
     if bytes.is_empty()
@@ -124,6 +130,73 @@ impl<'directory> AtomicAppFile<'directory> {
             io::ErrorKind::AlreadyExists,
             "no unused app staging name",
         ))
+    }
+
+    /// Stage exactly a byte range from a stable app-owned regular file via
+    /// the kernel, without a userspace payload buffer. The source cursor is
+    /// unchanged. The caller must prevent writes to the range during the call
+    /// and should use a worker thread (regular file I/O may block).
+    ///
+    /// On failure any partial staging file is discarded. On success the
+    /// caller can append more bytes, then explicitly commit as usual.
+    #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+    pub fn begin_from_range(
+        directory: &'directory File,
+        target: &OsStr,
+        source: &File,
+        offset: u64,
+        len: u64,
+    ) -> io::Result<Self> {
+        const MAX_TRANSFER: u64 = 0x7fff_f000;
+        let metadata = source.metadata()?;
+        if !metadata.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected an app regular file",
+            ));
+        }
+        let end = offset
+            .checked_add(len)
+            .filter(|end| *end <= i64::MAX as u64)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "file range overflow"))?;
+        if end > metadata.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "source range past EOF",
+            ));
+        }
+        let stage = Self::begin(directory, target)?;
+        let mut cursor = offset as i64;
+        let mut left = len;
+        while left != 0 {
+            let count = left.min(MAX_TRANSFER) as usize;
+            // SAFETY: both descriptors are live for the call, the output is a
+            // newly opened private staging file, and cursor is a live off64_t.
+            let copied = unsafe {
+                sendfile64(
+                    stage.file.as_raw_fd(),
+                    source.as_raw_fd(),
+                    &mut cursor,
+                    count,
+                )
+            };
+            match copied {
+                0 => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "source shortened during copy",
+                    ))
+                }
+                n if n < 0 => {
+                    let err = io::Error::last_os_error();
+                    if err.kind() != io::ErrorKind::Interrupted {
+                        return Err(err);
+                    }
+                }
+                n => left -= n as u64,
+            }
+        }
+        Ok(stage)
     }
 
     /// In-crate native writers hold this private staging inode, never the
@@ -227,6 +300,46 @@ mod tests {
         assert_eq!(old_bytes, b"original");
         assert_eq!(fs::read(&target).unwrap(), b"complete");
         assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
+
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        {
+            use std::io::{Seek, SeekFrom};
+            let source_path = path.join("referent");
+            fs::write(&source_path, b"before-PAYLOAD-after").unwrap();
+            let mut source = File::open(source_path).unwrap();
+            source.seek(SeekFrom::Start(2)).unwrap();
+            let error = AtomicAppFile::begin_from_range(&dir, OsStr::new("record"), &source, 7, 80)
+                .err()
+                .unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+            assert_eq!(fs::read_dir(&path).unwrap().count(), 2);
+            let mut stage =
+                AtomicAppFile::begin_from_range(&dir, OsStr::new("record"), &source, 7, 7).unwrap();
+            stage.write_all(b"!").unwrap();
+            assert_eq!(source.stream_position().unwrap(), 2);
+            assert_eq!(fs::read(&target).unwrap(), b"complete");
+            stage.commit().unwrap();
+            assert_eq!(fs::read(&target).unwrap(), b"PAYLOAD!");
+            // A sparse source catches an accidental narrow off_t without
+            // writing or allocating the gap before the chosen bytes.
+            use std::os::unix::fs::FileExt;
+            let sparse = fs::OpenOptions::new()
+                .write(true)
+                .open(path.join("referent"))
+                .unwrap();
+            let large_offset = (1_u64 << 31) + 9;
+            sparse.write_all_at(b"upper", large_offset).unwrap();
+            let stage = AtomicAppFile::begin_from_range(
+                &dir,
+                OsStr::new("record"),
+                &source,
+                large_offset,
+                5,
+            )
+            .unwrap();
+            stage.commit().unwrap();
+            assert_eq!(fs::read(&target).unwrap(), b"upper");
+        }
 
         // Replacing a symlink changes that entry, not the referenced inode.
         let referent = path.join("referent");

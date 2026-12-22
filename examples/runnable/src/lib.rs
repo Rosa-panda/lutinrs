@@ -2177,7 +2177,7 @@ fn verify_native_directory_watch(
         use std::{
             ffi::OsStr,
             fs,
-            io::{Read, Write},
+            io::{Read, Seek, SeekFrom, Write},
             path::PathBuf,
             time::Duration,
         };
@@ -2310,6 +2310,29 @@ fn verify_native_directory_watch(
                         return Err("app atomic replacement was not complete".into());
                     }
                     looper.remove(token)?;
+                    let mut source = fs::File::open(&target)?;
+                    source.seek(SeekFrom::Start(2))?;
+                    if AtomicAppFile::begin_from_range(&root, OsStr::new(AFTER), &source, 7, 20)
+                        .err()
+                        .map(|err| err.kind())
+                        != Some(std::io::ErrorKind::UnexpectedEof)
+                    {
+                        return Err("native range beyond EOF was not rejected".into());
+                    }
+                    let mut range =
+                        AtomicAppFile::begin_from_range(&root, OsStr::new(AFTER), &source, 7, 11)?;
+                    range.write_all(b"!")?;
+                    if source.stream_position()? != 2 || fs::read(&target)? != b"atomic replacement"
+                    {
+                        return Err(
+                            "native range copy changed the source cursor or published early".into(),
+                        );
+                    }
+                    range.commit()?;
+                    if fs::read(&target)? != b"replacement!" || fs::read_dir(&path)?.count() != 1 {
+                        return Err("native range copy bytes or cleanup did not match".into());
+                    }
+                    log::info!("LutinRS verified direct native app-file range publication");
                     log::info!("LutinRS verified atomic app-file replacement and abort");
                     log::info!(
                         "LutinRS verified app-file reload after atomic publish notification"
