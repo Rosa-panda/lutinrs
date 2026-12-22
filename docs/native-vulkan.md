@@ -118,3 +118,10 @@ usage flags against that allocation. This is not a queue acquisition,
 transfer operation, or evidence that previously written pixels survive a
 layout transition. See the
 [Android hardware buffer usage and import rules](https://docs.vulkan.org/spec/latest/chapters/memory.html#memory-external-android-hardware-buffer).
+
+The queue's private recorder now settles its fence before the resource
+owner destroys the command pool, readback allocation, image or logical
+device. This separates command recording from ownership of image and
+staging resources without exporting raw command handles. It also gives a
+later Android external-image queue the same error and timeout discipline
+instead of rebuilding a second fence lifecycle.

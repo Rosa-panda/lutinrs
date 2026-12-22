@@ -260,12 +260,7 @@ impl NativeVulkanQueue {
     /// Configure a bounded private host-visible, host-coherent readback
     /// allocation. Replacing it is only allowed when no commands are pending.
     pub fn prepare_readback(&mut self, words: usize) -> Result<(), VulkanError> {
-        if self.poisoned {
-            return Err(VulkanError::Poisoned);
-        }
-        if self.pending {
-            return Err(VulkanError::Pending);
-        }
+        self.ensure_idle()?;
         self.readback = Some(Readback::new(self.device.as_ptr(), self.physical, words)?);
         self.readback_image = None;
         self.readback_result = false;
@@ -285,12 +280,7 @@ impl NativeVulkanQueue {
         width: u32,
         height: u32,
     ) -> Result<(), VulkanError> {
-        if self.poisoned {
-            return Err(VulkanError::Poisoned);
-        }
-        if self.pending {
-            return Err(VulkanError::Pending);
-        }
+        self.ensure_idle()?;
         // Keep a small, portable offline surface; total pixels also fit
         // our separate readback allocation bound.
         if !(1..=1024).contains(&width) || !(1..=1024).contains(&height) {
@@ -312,12 +302,7 @@ impl NativeVulkanQueue {
     /// Use `readback_words` after the completion fence, with `to_ne_bytes` to
     /// interpret each native word as R, G, B and A bytes.
     pub fn submit_rgba8_image_readback(&mut self, color: [u8; 4]) -> Result<(), VulkanError> {
-        if self.poisoned {
-            return Err(VulkanError::Poisoned);
-        }
-        if self.pending {
-            return Err(VulkanError::Pending);
-        }
+        self.ensure_idle()?;
         if self.readback_image.is_none() {
             return Err(VulkanError::ReadbackNotPrepared);
         }
@@ -326,7 +311,7 @@ impl NativeVulkanQueue {
 
     /// Borrow the completed transfer without copying to a new Rust allocation.
     pub fn readback_words(&self) -> Option<&[u32]> {
-        if self.poisoned || self.pending || !self.readback_result {
+        if self.ensure_idle().is_err() || !self.readback_result {
             return None;
         }
         self.readback.as_ref().map(Readback::words)

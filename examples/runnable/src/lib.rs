@@ -1282,6 +1282,10 @@ fn verify_native_vulkan_queue() -> Result<(), Box<dyn std::error::Error>> {
                 if !matches!(queue.submit_empty(), Err(VulkanError::Pending)) {
                     return Err("Vulkan reused a pending command buffer".into());
                 }
+                if !matches!(queue.wait(std::time::Duration::MAX), Err(VulkanError::InvalidTimeout))
+                    || !matches!(queue.submit_empty(), Err(VulkanError::Pending)) {
+                    return Err("invalid Vulkan wait changed pending command ownership".into());
+                }
                 let mut complete = false;
                 for _ in 0..20 {
                     if queue.wait(std::time::Duration::from_millis(100))?

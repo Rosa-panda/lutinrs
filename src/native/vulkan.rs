@@ -349,203 +349,112 @@ pub enum VulkanFenceWait {
     TimedOut,
 }
 
-/// A single app-owned logical GPU device/queue, reusable command pool,
-/// command buffer and completion fence. No arbitrary foreign queues.
-/// Explicit finite wait before drop avoids an implicit device-idle wait.
-pub struct NativeVulkanQueue {
-    owner: Rc<InstanceInner>,
+/// Queue objects are reusable for a device created by this module. Retiring
+/// them is separate from destroying the device or releasing any resource a
+/// submitted command may still reference.
+struct DeviceCommands {
     device: NonNull<c_void>,
     queue: Handle,
-    physical: Handle,
-    readback: Option<readback::Readback>,
-    readback_image: Option<readback::ImageTransfer>,
-    readback_result: bool,
     pool: NonDispatch,
     buffer: Handle,
     fence: NonDispatch,
-    family: u32,
     pending: bool,
     poisoned: bool,
 }
-impl NativeVulkanQueue {
-    fn create(
-        owner: Rc<InstanceInner>,
-        physical: Handle,
-        family: u32,
-    ) -> Result<Self, VulkanError> {
-        let priority = 1.0f32;
-        let qinfo = DeviceQueueCreate {
-            stype: 2,
-            next: ptr::null(),
-            flags: 0,
-            family,
-            count: 1,
-            priorities: &priority,
-        };
-        let info = DeviceCreate {
-            stype: 3,
-            next: ptr::null(),
-            flags: 0,
-            queue_count: 1,
-            queues: &qinfo,
-            layers: 0,
-            layer_names: ptr::null(),
-            extensions: 0,
-            extension_names: ptr::null(),
-            enabled_features: ptr::null(),
-        };
-        let mut device = ptr::null_mut();
-        check("vkCreateDevice", unsafe {
-            vkCreateDevice(physical, &info, ptr::null(), &mut device)
-        })?;
+impl DeviceCommands {
+    fn new(device: NonNull<c_void>, family: u32) -> Result<Self, VulkanError> {
+        let raw = device.as_ptr();
         let mut result = Self {
-            owner,
-            device: NonNull::new(device).ok_or(VulkanError::NullResult)?,
+            device,
             queue: ptr::null_mut(),
-            physical,
-            readback: None,
-            readback_image: None,
-            readback_result: false,
             pool: null_non_dispatch(),
             buffer: ptr::null_mut(),
             fence: null_non_dispatch(),
-            family,
             pending: false,
             poisoned: false,
         };
-        unsafe {
-            vkGetDeviceQueue(device, family, 0, &mut result.queue);
-        }
+        unsafe { vkGetDeviceQueue(raw, family, 0, &mut result.queue) };
         if result.queue.is_null() {
             return Err(VulkanError::NullResult);
         }
         let pool_info = CommandPoolCreate {
-            stype: 39,
-            next: ptr::null(),
-            flags: 1,
-            family,
+            stype: 39, next: ptr::null(), flags: 1, family,
         };
         let mut pool = null_non_dispatch();
         check("vkCreateCommandPool", unsafe {
-            vkCreateCommandPool(device, &pool_info, ptr::null(), &mut pool)
+            vkCreateCommandPool(raw, &pool_info, ptr::null(), &mut pool)
         })?;
-        result.pool = pool;
-        if result.pool == null_non_dispatch() {
+        if pool == null_non_dispatch() {
             return Err(VulkanError::NullResult);
         }
-        let alloc = CommandBufferAllocate {
-            stype: 40,
-            next: ptr::null(),
-            pool: result.pool,
-            level: 0,
-            count: 1,
+        result.pool = pool;
+        let allocate = CommandBufferAllocate {
+            stype: 40, next: ptr::null(), pool, level: 0, count: 1,
         };
         check("vkAllocateCommandBuffers", unsafe {
-            vkAllocateCommandBuffers(device, &alloc, &mut result.buffer)
+            vkAllocateCommandBuffers(raw, &allocate, &mut result.buffer)
         })?;
         if result.buffer.is_null() {
             return Err(VulkanError::NullResult);
         }
-        let fence_info = FenceCreate {
-            stype: 8,
-            next: ptr::null(),
-            flags: 0,
-        };
+        let fence_info = FenceCreate { stype: 8, next: ptr::null(), flags: 0 };
         let mut fence = null_non_dispatch();
         check("vkCreateFence", unsafe {
-            vkCreateFence(device, &fence_info, ptr::null(), &mut fence)
+            vkCreateFence(raw, &fence_info, ptr::null(), &mut fence)
         })?;
-        result.fence = fence;
-        if result.fence == null_non_dispatch() {
+        if fence == null_non_dispatch() {
             return Err(VulkanError::NullResult);
         }
+        result.fence = fence;
         Ok(result)
     }
-    pub fn family_index(&self) -> u32 {
-        self.family
-    }
-    /// Execute an empty, real command buffer on our private graphics queue.
-    /// Establishes the reusable command/fence ownership seam without shaders,
-    /// external memory, other queues or any externally supplied GPU command.
-    pub fn submit_empty(&mut self) -> Result<(), VulkanError> {
-        self.submit_private(None)
-    }
-    fn submit_private(&mut self, fill: Option<readback::Command>) -> Result<(), VulkanError> {
+
+    fn ensure_idle(&self) -> Result<(), VulkanError> {
         if self.poisoned {
-            return Err(VulkanError::Poisoned);
+            Err(VulkanError::Poisoned)
+        } else if self.pending {
+            Err(VulkanError::Pending)
+        } else {
+            Ok(())
         }
-        if self.pending {
-            return Err(VulkanError::Pending);
-        }
-        if fill.is_some() && self.readback.is_none() {
-            return Err(VulkanError::ReadbackNotPrepared);
-        }
-        self.readback_result = false;
+    }
+
+    /// Internal only: the enclosing resource owner keeps everything
+    /// mentioned by the recorder alive until this queue is settled.
+    fn submit(
+        &mut self,
+        record: impl FnOnce(Handle) -> Result<(), VulkanError>,
+    ) -> Result<(), VulkanError> {
+        self.ensure_idle()?;
         let device = self.device.as_ptr();
         let result = (|| {
-            check("vkResetFences", unsafe {
-                vkResetFences(device, 1, &self.fence)
-            })?;
-            check("vkResetCommandPool", unsafe {
-                vkResetCommandPool(device, self.pool, 0)
-            })?;
+            check("vkResetFences", unsafe { vkResetFences(device, 1, &self.fence) })?;
+            check("vkResetCommandPool", unsafe { vkResetCommandPool(device, self.pool, 0) })?;
             let begin = CommandBufferBegin {
-                stype: 42,
-                next: ptr::null(),
-                flags: 1,
-                inheritance: ptr::null(),
+                stype: 42, next: ptr::null(), flags: 1, inheritance: ptr::null(),
             };
-            check("vkBeginCommandBuffer", unsafe {
-                vkBeginCommandBuffer(self.buffer, &begin)
-            })?;
-            match (&fill, &self.readback, &self.readback_image) {
-                (Some(readback::Command::Fill(word)), Some(buffer), _) =>
-                    readback::record_fill(buffer, self.buffer, *word),
-                (Some(readback::Command::ClearImage(color)), Some(buffer), Some(image)) =>
-                    image.record(self.buffer, buffer, *color),
-                (None, _, _) => {},
-                _ => return Err(VulkanError::ReadbackNotPrepared),
-            }
-            check("vkEndCommandBuffer", unsafe {
-                vkEndCommandBuffer(self.buffer)
-            })?;
+            check("vkBeginCommandBuffer", unsafe { vkBeginCommandBuffer(self.buffer, &begin) })?;
+            record(self.buffer)?;
+            check("vkEndCommandBuffer", unsafe { vkEndCommandBuffer(self.buffer) })?;
             let submit = SubmitInfo {
-                stype: 4,
-                next: ptr::null(),
-                wait_count: 0,
-                wait_semaphores: ptr::null(),
-                wait_stages: ptr::null(),
-                command_count: 1,
-                commands: &self.buffer,
-                signal_count: 0,
-                signal_semaphores: ptr::null(),
+                stype: 4, next: ptr::null(), wait_count: 0, wait_semaphores: ptr::null(),
+                wait_stages: ptr::null(), command_count: 1, commands: &self.buffer,
+                signal_count: 0, signal_semaphores: ptr::null(),
             };
-            // If a driver error makes submission outcome uncertain, Drop
-            // still waits for this private device before freeing resources.
+            // Even an error may leave submission outcome uncertain.
             self.pending = true;
-            check("vkQueueSubmit", unsafe {
-                vkQueueSubmit(self.queue, 1, &submit, self.fence)
-            })
+            check("vkQueueSubmit", unsafe { vkQueueSubmit(self.queue, 1, &submit, self.fence) })
         })();
         if result.is_err() {
             self.poisoned = true;
-        } else {
-            self.readback_result = fill.is_some();
         }
         result
     }
-    /// Explicit caller-controlled timeout; the pending resource remains
-    /// owned on timeout. It cannot be reset/submitted again until complete.
-    pub fn wait(&mut self, timeout: Duration) -> Result<VulkanFenceWait, VulkanError> {
-        if self.poisoned {
-            return Err(VulkanError::Poisoned);
-        }
-        if !self.pending {
-            return Ok(VulkanFenceWait::Idle);
-        }
+
+    fn wait(&mut self, timeout: Duration) -> Result<VulkanFenceWait, VulkanError> {
+        if self.poisoned { return Err(VulkanError::Poisoned); }
+        if !self.pending { return Ok(VulkanFenceWait::Idle); }
         let nanos = u64::try_from(timeout.as_nanos()).map_err(|_| VulkanError::InvalidTimeout)?;
-        // Reserve UINT64_MAX (infinite) for the explicit final cleanup, not
-        // normal wait. A caller may use Duration::ZERO to poll.
         if nanos == u64::MAX {
             return Err(VulkanError::InvalidTimeout);
         }
@@ -556,43 +465,34 @@ impl NativeVulkanQueue {
                 Ok(VulkanFenceWait::Signaled)
             }
             TIMEOUT => Ok(VulkanFenceWait::TimedOut),
-            DEVICE_LOST => {
-                self.pending = false;
-                self.poisoned = true;
-                Err(VulkanError::Native {
-                    operation: "vkWaitForFences",
-                    code: status,
-                })
-            }
             code => {
+                if code == DEVICE_LOST {
+                    self.pending = false;
+                }
                 self.poisoned = true;
-                Err(VulkanError::Native {
-                    operation: "vkWaitForFences",
-                    code,
-                })
+                Err(VulkanError::Native { operation: "vkWaitForFences", code })
             }
         }
     }
-}
-impl Drop for NativeVulkanQueue {
-    fn drop(&mut self) {
-        let device = self.device.as_ptr();
+
+    /// The overall resource owner calls this before dropping any child of
+    /// the device. Failure means it must retain all potentially live handles.
+    fn settle_for_drop(&mut self) -> bool {
         if self.pending {
-            let status = unsafe { vkDeviceWaitIdle(device) };
-            if status != SUCCESS && status != DEVICE_LOST {
-                // A driver has not established completion. Do not destroy
-                // potentially in-use GPU objects or their instance parent.
-                // Exceptional fail-closed leak, never a normal frame path.
-                core::mem::forget(self.owner.clone());
-                if let Some(buffer) = self.readback.take() {
-                    core::mem::forget(buffer);
-                }
-                if let Some(image) = self.readback_image.take() {
-                    core::mem::forget(image);
-                }
-                return;
+            let result = unsafe { vkDeviceWaitIdle(self.device.as_ptr()) };
+            if result != SUCCESS && result != DEVICE_LOST {
+                return false;
             }
+            self.pending = false;
         }
+        true
+    }
+}
+impl Drop for DeviceCommands {
+    fn drop(&mut self) {
+        // Normal owners settle first. A partially built recorder never has work.
+        if self.pending { return; }
+        let device = self.device.as_ptr();
         unsafe {
             if self.fence != null_non_dispatch() {
                 vkDestroyFence(device, self.fence, ptr::null());
@@ -600,9 +500,101 @@ impl Drop for NativeVulkanQueue {
             if self.pool != null_non_dispatch() {
                 vkDestroyCommandPool(device, self.pool, ptr::null());
             }
-            drop(self.readback_image.take());
-            drop(self.readback.take());
-            vkDestroyDevice(device, ptr::null());
         }
+    }
+}
+
+/// A single app-owned logical GPU device/queue, reusable command pool,
+/// command buffer and completion fence. No arbitrary foreign queues.
+/// Explicit finite wait before drop avoids an implicit device-idle wait.
+pub struct NativeVulkanQueue {
+    owner: Rc<InstanceInner>,
+    device: NonNull<c_void>,
+    physical: Handle,
+    readback: Option<readback::Readback>,
+    readback_image: Option<readback::ImageTransfer>,
+    readback_result: bool,
+    commands: Option<DeviceCommands>,
+    family: u32,
+}
+impl NativeVulkanQueue {
+    fn create(
+        owner: Rc<InstanceInner>,
+        physical: Handle,
+        family: u32,
+    ) -> Result<Self, VulkanError> {
+        let priority = 1.0f32;
+        let qinfo = DeviceQueueCreate {
+            stype: 2, next: ptr::null(), flags: 0, family, count: 1, priorities: &priority,
+        };
+        let info = DeviceCreate {
+            stype: 3, next: ptr::null(), flags: 0, queue_count: 1, queues: &qinfo,
+            layers: 0, layer_names: ptr::null(), extensions: 0, extension_names: ptr::null(),
+            enabled_features: ptr::null(),
+        };
+        let mut raw = ptr::null_mut();
+        check("vkCreateDevice", unsafe { vkCreateDevice(physical, &info, ptr::null(), &mut raw) })?;
+        let device = NonNull::new(raw).ok_or(VulkanError::NullResult)?;
+        let mut result = Self {
+            owner, device, physical, family, commands: None,
+            readback: None, readback_image: None, readback_result: false,
+        };
+        result.commands = Some(DeviceCommands::new(device, family)?);
+        Ok(result)
+    }
+    pub fn family_index(&self) -> u32 {
+        self.family
+    }
+    /// Execute an empty command buffer on the private graphics queue.
+    pub fn submit_empty(&mut self) -> Result<(), VulkanError> {
+        self.submit_private(None)
+    }
+    fn submit_private(&mut self, fill: Option<readback::Command>) -> Result<(), VulkanError> {
+        let commands = self.commands.as_mut().expect("returned queue has command resources");
+        commands.ensure_idle()?;
+        let output = self.readback.as_ref();
+        let image = self.readback_image.as_ref();
+        if fill.is_some() && output.is_none() {
+            return Err(VulkanError::ReadbackNotPrepared);
+        }
+        self.readback_result = false;
+        commands.submit(|command| {
+            match (&fill, output, image) {
+                (Some(readback::Command::Fill(word)), Some(buffer), _) =>
+                    readback::record_fill(buffer, command, *word),
+                (Some(readback::Command::ClearImage(color)), Some(buffer), Some(image)) =>
+                    image.record(command, buffer, *color),
+                (None, _, _) => {},
+                _ => return Err(VulkanError::ReadbackNotPrepared),
+            }
+            Ok(())
+        })?;
+        self.readback_result = fill.is_some();
+        Ok(())
+    }
+    /// Explicit finite wait; work remains pending on timeout.
+    pub fn wait(&mut self, timeout: Duration) -> Result<VulkanFenceWait, VulkanError> {
+        self.commands.as_mut().expect("returned queue has command resources").wait(timeout)
+    }
+    fn ensure_idle(&self) -> Result<(), VulkanError> {
+        self.commands.as_ref().expect("returned queue has command resources").ensure_idle()
+    }
+}
+impl Drop for NativeVulkanQueue {
+    fn drop(&mut self) {
+        if let Some(mut commands) = self.commands.take() {
+            if !commands.settle_for_drop() {
+                // Don't destroy potentially in-use GPU objects or their
+                // device and instance parents if completion is unknown.
+                core::mem::forget(self.owner.clone());
+                core::mem::forget(self.readback.take());
+                core::mem::forget(self.readback_image.take());
+                core::mem::forget(commands);
+                return;
+            }
+        }
+        drop(self.readback_image.take());
+        drop(self.readback.take());
+        unsafe { vkDestroyDevice(self.device.as_ptr(), ptr::null()); }
     }
 }
