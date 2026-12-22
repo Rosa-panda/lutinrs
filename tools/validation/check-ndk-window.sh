@@ -74,6 +74,15 @@ _Static_assert(sizeof(ARect)==16&&_Alignof(ARect)==4&&offsetof(ARect,bottom)==12
 TYPE(AImageDecoder_setCrop,int(*)(AImageDecoder*,ARect));
 TYPE(AImageDecoder_getMinimumStride,size_t(*)(AImageDecoder*));
 TYPE(AImageDecoder_decodeImage,int(*)(AImageDecoder*,void*,size_t,size_t));
+_Static_assert(ANDROID_IMAGE_DECODER_FINISHED==-10&&ANDROID_IMAGE_DECODER_INFINITE==INT32_MAX,"image animation statuses");
+TYPE(AImageDecoder_isAnimated,bool(*)(AImageDecoder*));
+TYPE(AImageDecoder_getRepeatCount,int32_t(*)(AImageDecoder*));
+TYPE(AImageDecoder_advanceFrame,int(*)(AImageDecoder*));
+TYPE(AImageDecoder_rewind,int(*)(AImageDecoder*));
+TYPE(AImageDecoderFrameInfo_create,AImageDecoderFrameInfo*(*)(void));
+TYPE(AImageDecoderFrameInfo_delete,void(*)(AImageDecoderFrameInfo*));
+TYPE(AImageDecoder_getFrameInfo,int(*)(AImageDecoder*,AImageDecoderFrameInfo*));
+TYPE(AImageDecoderFrameInfo_getDuration,int64_t(*)(const AImageDecoderFrameInfo*));
 TYPE(ANativeWindow_setFrameRate,int32_t(*)(ANativeWindow*,float,int8_t));
 TYPE(ANativeWindow_setFrameRateWithChangeStrategy,int32_t(*)(ANativeWindow*,float,int8_t,int8_t));
 #endif

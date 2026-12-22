@@ -8,6 +8,10 @@ pub enum ImageDecodeError {
     FileSeekFailed(std::io::ErrorKind),
     InvalidGeometry,
     InvalidCrop,
+    NotAnimated,
+    FrameInfoAllocationFailed,
+    InvalidFrameDuration(i64),
+    AnimationFaulted,
     InvalidStride,
     ExceedsOutputBudget,
     ExceedsSourcePixelBudget,
@@ -156,10 +160,18 @@ pub enum DecodedColorSpace {
     Srgb,
 }
 
+/// Number of repeats *after* the first play-through. Does not auto-loop.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AnimatedImageRepeat {
+    Finite(u32),
+    Infinite,
+}
+
 #[cfg(target_os = "android")]
 mod android {
     use super::{
-        DecodedColorSpace, ImageCrop, ImageDecodeError, RgbaDecodeLayout, SampledImageDecode,
+        AnimatedImageRepeat, DecodedColorSpace, ImageCrop, ImageDecodeError, RgbaDecodeLayout,
+        SampledImageDecode,
     };
     use crate::raw::android::AppAsset;
     use core::{
@@ -173,6 +185,7 @@ mod android {
         os::fd::AsRawFd,
         rc::Rc,
         sync::OnceLock,
+        time::Duration,
     };
 
     type Open = unsafe extern "C" fn(*const c_void, usize, *mut *mut c_void) -> i32;
@@ -193,6 +206,23 @@ mod android {
     type MinStride = unsafe extern "C" fn(*mut c_void) -> usize;
     type Decode = unsafe extern "C" fn(*mut c_void, *mut c_void, usize, usize) -> i32;
 
+    type IsAnimated = unsafe extern "C" fn(*mut c_void) -> bool;
+    type AnimationOp = unsafe extern "C" fn(*mut c_void) -> i32;
+    type NewFrameInfo = unsafe extern "C" fn() -> *mut c_void;
+    type GetFrameInfo = unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32;
+    type FrameDuration = unsafe extern "C" fn(*const c_void) -> i64;
+
+    struct AnimationApi {
+        animated: IsAnimated,
+        repeat: AnimationOp,
+        advance: AnimationOp,
+        rewind: AnimationOp,
+        create_info: NewFrameInfo,
+        delete_info: Delete,
+        get_info: GetFrameInfo,
+        duration: FrameDuration,
+    }
+
     struct Api {
         open: Open,
         open_asset: Option<OpenAsset>,
@@ -208,6 +238,7 @@ mod android {
         set_crop: Option<SetCrop>,
         min_stride: MinStride,
         decode: Decode,
+        animation: Option<AnimationApi>,
     }
 
     #[link(name = "dl")]
@@ -243,6 +274,18 @@ mod android {
                     )
                 }};
             }
+            let animation = (|| {
+                Some(AnimationApi {
+                    animated: opt_sym!(c"AImageDecoder_isAnimated", IsAnimated)?,
+                    repeat: opt_sym!(c"AImageDecoder_getRepeatCount", AnimationOp)?,
+                    advance: opt_sym!(c"AImageDecoder_advanceFrame", AnimationOp)?,
+                    rewind: opt_sym!(c"AImageDecoder_rewind", AnimationOp)?,
+                    create_info: opt_sym!(c"AImageDecoderFrameInfo_create", NewFrameInfo)?,
+                    delete_info: opt_sym!(c"AImageDecoderFrameInfo_delete", Delete)?,
+                    get_info: opt_sym!(c"AImageDecoder_getFrameInfo", GetFrameInfo)?,
+                    duration: opt_sym!(c"AImageDecoderFrameInfo_getDuration", FrameDuration)?,
+                })
+            })();
             let result = Api {
                 open: sym!(c"AImageDecoder_createFromBuffer", Open),
                 open_asset: NonNull::new(unsafe {
@@ -261,6 +304,7 @@ mod android {
                 set_crop: opt_sym!(c"AImageDecoder_setCrop", SetCrop),
                 min_stride: sym!(c"AImageDecoder_getMinimumStride", MinStride),
                 decode: sym!(c"AImageDecoder_decodeImage", Decode),
+                animation,
             };
             // Function pointers are process-lifetime once resolved.
             core::mem::forget(guard);
@@ -593,6 +637,57 @@ mod android {
             Ok(self)
         }
 
+        /// Switch to sequential API31+ animation decoding. The exact same
+        /// caller-owned storage is kept exclusively borrowed across dependent
+        /// frames. Android handles disposal of previous frames by default.
+        /// This can allocate Android-owned scratch memory; the output limit
+        /// still bounds only the caller's pixel span.
+        pub fn into_animation<'output>(
+            self,
+            destination: &'output mut [u8],
+            stride: usize,
+        ) -> Result<NativeImageAnimation<'encoded, 'output>, ImageDecodeError> {
+            let required = self.layout.required_bytes(stride)?;
+            let output = destination
+                .get_mut(..required)
+                .ok_or(ImageDecodeError::DestinationTooSmall { required })?;
+            let api = self
+                .handle
+                .api
+                .animation
+                .as_ref()
+                .ok_or(ImageDecodeError::Unavailable)?;
+            let decoder = self.handle.raw.as_ptr();
+            if !unsafe { (api.animated)(decoder) } {
+                return Err(ImageDecodeError::NotAnimated);
+            }
+            let repeat = match unsafe { (api.repeat)(decoder) } {
+                i32::MAX => AnimatedImageRepeat::Infinite,
+                n if n >= 0 => AnimatedImageRepeat::Finite(n as u32),
+                status => {
+                    return Err(ImageDecodeError::Native {
+                        operation: "AImageDecoder_getRepeatCount",
+                        status,
+                    })
+                }
+            };
+            check("AImageDecoder_rewind", unsafe { (api.rewind)(decoder) })?;
+            let info = AnimationFrameInfo {
+                raw: NonNull::new(unsafe { (api.create_info)() })
+                    .ok_or(ImageDecodeError::FrameInfoAllocationFailed)?,
+                delete: api.delete_info,
+            };
+            Ok(NativeImageAnimation {
+                info,
+                decoder: self,
+                api,
+                output,
+                stride,
+                repeat,
+                state: AnimationState::First,
+            })
+        }
+
         /// Decode directly into the declared visible output span. Invalid
         /// destination geometry is rejected before the native decode. A
         /// native decode error can leave partial bytes but returns no view.
@@ -624,6 +719,91 @@ mod android {
         }
     }
 
+    struct AnimationFrameInfo {
+        raw: NonNull<c_void>,
+        delete: Delete,
+    }
+    impl Drop for AnimationFrameInfo {
+        fn drop(&mut self) {
+            unsafe { (self.delete)(self.raw.as_ptr()) }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum AnimationState {
+        First,
+        Advance,
+        Ended,
+        Faulted,
+    }
+
+    /// Sequential native animation cursor. A returned frame borrows the
+    /// cursor so the next decode cannot overwrite pixels still in use.
+    pub struct NativeImageAnimation<'encoded, 'output> {
+        info: AnimationFrameInfo,
+        decoder: NativeImageDecoder<'encoded>,
+        api: &'static AnimationApi,
+        output: &'output mut [u8],
+        stride: usize,
+        repeat: AnimatedImageRepeat,
+        state: AnimationState,
+    }
+
+    pub struct NativeAnimatedImageFrame<'frame> {
+        pub duration: Duration,
+        pub pixels: DecodedRgba<'frame>,
+    }
+
+    impl NativeImageAnimation<'_, '_> {
+        pub fn repeat(&self) -> AnimatedImageRepeat {
+            self.repeat
+        }
+
+        /// Explicitly go back to the first frame, including after an error.
+        pub fn rewind(&mut self) -> Result<(), ImageDecodeError> {
+            self.state = AnimationState::Faulted;
+            check("AImageDecoder_rewind", unsafe {
+                (self.api.rewind)(self.decoder.handle.raw.as_ptr())
+            })?;
+            self.state = AnimationState::First;
+            Ok(())
+        }
+
+        /// Decode and yield the next frame, or None until explicitly rewound.
+        /// A native error faults this cursor rather than exposing partial
+        /// composited pixels or advancing across a broken frame dependency.
+        pub fn next_frame(
+            &mut self,
+        ) -> Result<Option<NativeAnimatedImageFrame<'_>>, ImageDecodeError> {
+            let decoder = self.decoder.handle.raw.as_ptr();
+            match self.state {
+                AnimationState::Ended => return Ok(None),
+                AnimationState::Faulted => return Err(ImageDecodeError::AnimationFaulted),
+                AnimationState::First => self.state = AnimationState::Faulted,
+                AnimationState::Advance => {
+                    self.state = AnimationState::Faulted;
+                    let status = unsafe { (self.api.advance)(decoder) };
+                    const FINISHED: i32 = -10;
+                    if status == FINISHED {
+                        self.state = AnimationState::Ended;
+                        return Ok(None);
+                    }
+                    check("AImageDecoder_advanceFrame", status)?;
+                }
+            }
+            check("AImageDecoder_getFrameInfo", unsafe {
+                (self.api.get_info)(decoder, self.info.raw.as_ptr())
+            })?;
+            let nanos = unsafe { (self.api.duration)(self.info.raw.as_ptr()) };
+            let duration = u64::try_from(nanos)
+                .map(Duration::from_nanos)
+                .map_err(|_| ImageDecodeError::InvalidFrameDuration(nanos))?;
+            let pixels = self.decoder.decode_into(self.output, self.stride)?;
+            self.state = AnimationState::Advance;
+            Ok(Some(NativeAnimatedImageFrame { duration, pixels }))
+        }
+    }
+
     /// Borrowed decoded visible rows; never includes row padding.
     pub struct DecodedRgba<'output> {
         output: &'output [u8],
@@ -647,7 +827,9 @@ mod android {
 }
 
 #[cfg(target_os = "android")]
-pub use android::{DecodedRgba, NativeImageDecoder};
+pub use android::{
+    DecodedRgba, NativeAnimatedImageFrame, NativeImageAnimation, NativeImageDecoder,
+};
 
 #[cfg(test)]
 mod tests {

@@ -1619,6 +1619,85 @@ fn verify_native_region_decode() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn verify_native_animation_decode() -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{AnimatedImageRepeat, NativeImageDecoder};
+    use std::time::Duration;
+
+    // Synthetic 4×3 GIF: an all-red frame, a one-pixel blue update with
+    // restore-previous disposal, then a different one-pixel green update.
+    const GIF: &[u8] = &[
+        0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x04, 0x00, 0x03, 0x00, 0x81, 0x00, 0x00, 0xff, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x21, 0xff, 0x0b, 0x4e, 0x45,
+        0x54, 0x53, 0x43, 0x41, 0x50, 0x45, 0x32, 0x2e, 0x30, 0x03, 0x01, 0x02, 0x00, 0x00, 0x21,
+        0xf9, 0x04, 0x04, 0x0c, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x03,
+        0x00, 0x00, 0x08, 0x08, 0x00, 0x01, 0x08, 0x1c, 0x48, 0x50, 0x60, 0x40, 0x00, 0x21, 0xf9,
+        0x04, 0x0d, 0x16, 0x00, 0x02, 0x00, 0x2c, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00,
+        0x81, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x04,
+        0x00, 0x03, 0x04, 0x04, 0x00, 0x21, 0xf9, 0x04, 0x05, 0x22, 0x00, 0x02, 0x00, 0x2c, 0x03,
+        0x00, 0x02, 0x00, 0x01, 0x00, 0x01, 0x00, 0x81, 0xff, 0x00, 0x00, 0x00, 0xff, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x04, 0x00, 0x03, 0x04, 0x04, 0x00, 0x3b,
+    ];
+    let mut output = [0x7f; 60];
+    {
+        let decoder = NativeImageDecoder::from_bytes(GIF, 56)?;
+        let mut animation = decoder.into_animation(&mut output, 20)?;
+        if animation.repeat() != AnimatedImageRepeat::Finite(2) {
+            return Err("native GIF repeat count mismatch".into());
+        }
+        for (index, millis) in [120, 220, 340].into_iter().enumerate() {
+            let frame = animation
+                .next_frame()?
+                .ok_or("missing native animation frame")?;
+            if frame.duration != Duration::from_millis(millis) {
+                return Err("native animation frame duration mismatch".into());
+            }
+            for y in 0..3 {
+                let row = frame.pixels.row(y).ok_or("missing native animation row")?;
+                if row.len() != 16 {
+                    return Err("native animation output stride mismatch".into());
+                }
+                for (x, px) in row.as_chunks::<4>().0.iter().enumerate() {
+                    let expected = match (index, x, y) {
+                        (1, 1, 1) => [0, 0, 255, 255],
+                        (2, 3, 2) => [0, 255, 0, 255],
+                        _ => [255, 0, 0, 255],
+                    };
+                    if *px != expected {
+                        return Err(
+                            "native animation composition or prior-frame restoration mismatch"
+                                .into(),
+                        );
+                    }
+                }
+            }
+        }
+        if animation.next_frame()?.is_some() || animation.next_frame()?.is_some() {
+            return Err("native animation did not remain ended".into());
+        }
+        animation.rewind()?;
+        let first = animation
+            .next_frame()?
+            .ok_or("native animation rewind lost first frame")?;
+        if first.duration != Duration::from_millis(120)
+            || !first.pixels.row(2).is_some_and(|row| {
+                row.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|&pixel| pixel == [255, 0, 0, 255])
+            })
+        {
+            return Err(
+                "native animation rewind leaked pixels from the previous play-through".into(),
+            );
+        }
+    }
+    if output[56..] != [0x7f; 4] {
+        return Err("native animation wrote past the authorized output span".into());
+    }
+    log::info!("LutinRS verified native GIF prior-frame restoration and rewind");
+    Ok(())
+}
+
 fn verify_native_srgb_decode() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{DecodedColorSpace, NativeImageDecoder};
     // Synthetic one-pixel PNG: gamma 1.0 and sRGB chromaticities.
@@ -4717,6 +4796,9 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                     verify_native_png_encode()?;
                     verify_native_sampled_decode()?;
                     verify_native_srgb_decode()?;
+                    if env.android_api_level()? >= 31 {
+                        verify_native_animation_decode()?;
+                    }
                 }
                 verify_native_adpf(env.android_api_level()?)?;
                 verify_native_vulkan_queue()?;

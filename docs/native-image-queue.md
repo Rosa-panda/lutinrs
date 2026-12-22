@@ -122,6 +122,24 @@ dimensions from the crop. The emulator fixture verifies distinct
 coordinate-dependent pixels, padded stride and a tail canary, source
 budget rejection, and the crop coordinate system after native sampling.
 
+### Decode dependent animation frames into one borrowed span
+
+`NativeImageDecoder::into_animation` resolves the API 31 NDK animation
+symbols as a group and uses one exclusive caller pixel span for the entire
+cursor. The next frame cannot overwrite a view still borrowed by Rust.
+Each succeeding frame is advanced and decoded exactly once so the
+platform always sees the correct predecessor. The NDK still owns the
+optional scratch copy for restore-previous disposal. Duration and repeat
+count come from Android; ending does not loop automatically. Native
+failures stop the cursor until an explicit successful rewind.
+
+The design follows the
+[NDK decoder's frame advancement and buffer contract](https://developer.android.com/ndk/reference/group/image-decoder#aimagedecoder_advanceframe)
+and [AOSP native animation entry points](https://android.googlesource.com/platform/frameworks/base/+/android14-qpr2-release/native/graphics/jni/imagedecoder.cpp).
+The emulator fixture uses three synthetic GIF frames, two partial updates,
+an actual restore-previous disposal operation, distinct delays, a fixed
+padded output stride, saturating end, and explicit rewind.
+
 ### Stream app-owned RGBA to PNG, JPEG, or WebP
 
 `encode_native_png` uses the public API30 Android bitmap compressor on
