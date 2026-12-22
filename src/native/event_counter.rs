@@ -1,0 +1,142 @@
+//! App-owned Linux/Android eventfd counter. No Java or replacement Looper.
+use core::num::NonZeroU64;
+use std::{
+    io,
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+};
+
+const EFD_NONBLOCK: i32 = 0x800;
+const EFD_CLOEXEC: i32 = 0x80000;
+#[link(name = "c")]
+unsafe extern "C" {
+    fn eventfd(initial_value: u32, flags: i32) -> i32;
+    fn eventfd_read(fd: i32, value: *mut u64) -> i32;
+    fn eventfd_write(fd: i32, value: u64) -> i32;
+}
+
+/// Result of one nonblocking addition to the app's native counter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EventNotify {
+    Added,
+    /// This addition would exceed the kernel counter's limit. Nothing was added.
+    CounterFull,
+}
+
+/// One app-owned consumer for a coalescing kernel counter.
+/// No worker thread or callback is created by opening it.
+pub struct NativeEventCounter(OwnedFd);
+
+/// An independently owned producer for the same counter. Can move to a
+/// different Rust thread and never blocks on a full counter.
+pub struct NativeEventSender(OwnedFd);
+
+impl NativeEventCounter {
+    /// Create an empty, nonblocking counter with close-on-exec set atomically.
+    pub fn new() -> io::Result<Self> {
+        // SAFETY: exact Bionic/Linux prototype, constant public flags.
+        let fd = unsafe { eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: successful eventfd transfers a new owned descriptor.
+        Ok(Self(unsafe { OwnedFd::from_raw_fd(fd) }))
+    }
+
+    /// Duplicate only for poll registration; consume via the owning counter.
+    pub fn try_clone_poll_fd(&self) -> io::Result<OwnedFd> {
+        self.0.try_clone()
+    }
+
+    pub fn sender(&self) -> io::Result<NativeEventSender> {
+        self.0.try_clone().map(NativeEventSender)
+    }
+
+    /// Drain the accumulated count in one native read. None means empty.
+    /// Dropping all senders does not generate EOF; use a separate shutdown signal.
+    pub fn try_take(&mut self) -> io::Result<Option<NonZeroU64>> {
+        let mut value = 0;
+        // SAFETY: owned live fd, initialized writable eventfd_t slot.
+        if unsafe { eventfd_read(self.0.as_raw_fd(), &mut value) } == 0 {
+            return NonZeroU64::new(value)
+                .map(Some)
+                .ok_or_else(|| io::Error::other("eventfd returned an empty count"));
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::WouldBlock {
+            Ok(None)
+        } else {
+            Err(err)
+        }
+    }
+}
+impl NativeEventSender {
+    pub fn try_clone(&self) -> io::Result<Self> {
+        self.0.try_clone().map(Self)
+    }
+
+    /// Add an exact positive count. One nonblocking native operation: an
+    /// interrupted write is returned as an error, not silently retried.
+    pub fn notify(&self, count: NonZeroU64) -> io::Result<EventNotify> {
+        if count.get() == u64::MAX {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "reserved eventfd value",
+            ));
+        }
+        // SAFETY: the owned descriptor is a live counter and the value is valid.
+        if unsafe { eventfd_write(self.0.as_raw_fd(), count.get()) } == 0 {
+            return Ok(EventNotify::Added);
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::WouldBlock {
+            Ok(EventNotify::CounterFull)
+        } else {
+            Err(err)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn count(n: u64) -> NonZeroU64 {
+        NonZeroU64::new(n).unwrap()
+    }
+
+    #[test]
+    fn actual_kernel_counter_batches_two_workers_and_drains_once() {
+        let mut counter = NativeEventCounter::new().unwrap();
+        assert!(counter.try_take().unwrap().is_none());
+        let tx = counter.sender().unwrap();
+        let tx2 = tx.try_clone().unwrap();
+        let workers = [(tx, 3), (tx2, 4)].map(|(tx, n)| {
+            std::thread::spawn(move || {
+                for _ in 0..100 {
+                    assert_eq!(tx.notify(count(n)).unwrap(), EventNotify::Added);
+                }
+            })
+        });
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        assert_eq!(counter.try_take().unwrap(), Some(count(700)));
+        assert_eq!(counter.try_take().unwrap(), None);
+    }
+
+    #[test]
+    fn reserved_input_and_counter_backpressure_have_no_side_effect() {
+        let mut counter = NativeEventCounter::new().unwrap();
+        let tx = counter.sender().unwrap();
+        assert_eq!(
+            tx.notify(count(u64::MAX)).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(counter.try_take().unwrap(), None);
+        assert_eq!(tx.notify(count(u64::MAX - 1)).unwrap(), EventNotify::Added);
+        assert_eq!(tx.notify(count(1)).unwrap(), EventNotify::CounterFull);
+        assert_eq!(counter.try_take().unwrap(), Some(count(u64::MAX - 1)));
+        assert_eq!(tx.notify(count(1)).unwrap(), EventNotify::Added);
+        assert_eq!(counter.try_take().unwrap(), Some(count(1)));
+    }
+}

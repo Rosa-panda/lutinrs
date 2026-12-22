@@ -1597,7 +1597,8 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
     // Dedicated Rust native thread: never poll NativeActivity/main Looper.
     let result = std::thread::spawn(|| -> Result<(), String> {
         use lutin_android_bridge::native::{
-            FdInterest, NativeLooper, NativeTimer, PollEvent, TimerClock, TimerDeadline,
+            EventNotify, FdInterest, NativeEventCounter, NativeLooper, NativeTimer, PollEvent,
+            TimerClock, TimerDeadline,
         };
         use std::{
             io::{Read, Write},
@@ -1641,6 +1642,58 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
         if byte != *b"x" || owner.descriptor(token).is_some() {
             return Err("stale descriptor token or wrong byte".into());
         }
+
+        // Two ordinary Rust worker senders share one app counter. The
+        // owning Looper watches a duplicate but the counter consumes it.
+        let mut counter = NativeEventCounter::new().map_err(|e| e.to_string())?;
+        let sender = counter.sender().map_err(|e| e.to_string())?;
+        let also = sender.try_clone().map_err(|e| e.to_string())?;
+        let counter_token = owner
+            .register(
+                counter.try_clone_poll_fd().map_err(|e| e.to_string())?,
+                FdInterest::Read,
+            )
+            .map_err(|e| e.to_string())?;
+        let first =
+            std::thread::spawn(move || sender.notify(std::num::NonZeroU64::new(3).unwrap()));
+        let second = std::thread::spawn(move || also.notify(std::num::NonZeroU64::new(4).unwrap()));
+        if first
+            .join()
+            .map_err(|_| "first eventfd producer panicked")?
+            .map_err(|e| e.to_string())?
+            != EventNotify::Added
+            || second
+                .join()
+                .map_err(|_| "second eventfd producer panicked")?
+                .map_err(|e| e.to_string())?
+                != EventNotify::Added
+        {
+            return Err("native eventfd did not add the worker counts".into());
+        }
+        let mut counted = false;
+        for _ in 0..5 {
+            let event = owner
+                .poll_once(Duration::from_millis(100))
+                .map_err(|e| e.to_string())?;
+            if matches!(event.event, PollEvent::Ready { token, events }
+                if token == counter_token && events.readable() && !events.error())
+            {
+                counted = true;
+                break;
+            }
+        }
+        if !counted
+            || counter
+                .try_take()
+                .map_err(|e| e.to_string())?
+                .map(|n| n.get())
+                != Some(7)
+            || counter.try_take().map_err(|e| e.to_string())?.is_some()
+        {
+            return Err("native eventfd did not coalesce and drain exactly once".into());
+        }
+        owner.remove(counter_token).map_err(|e| e.to_string())?;
+        log::info!("LutinRS verified native Looper eventfd worker counts");
         // An app-local one-shot timer must wake the native Looper, and
         // its owner (not a duplicate poll fd) consumes the kernel count.
         let mut timer = NativeTimer::new(TimerClock::Monotonic).map_err(|e| e.to_string())?;

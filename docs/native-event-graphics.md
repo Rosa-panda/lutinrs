@@ -147,3 +147,19 @@ The disposable emulator fixture subscribes, receives the initial period,
 unregisters and repeats without changing the display mode. The
 [NDK registration contract](https://developer.android.com/ndk/reference/group/choreographer#AChoreographer_registerRefreshRateCallback)
 defines callback delivery and removal.
+
+### Coalesce native worker notifications
+
+`NativeEventCounter` creates one app-owned nonblocking
+[Bionic eventfd](https://android.googlesource.com/platform/bionic/+/e0848bbf/libc/include/sys/eventfd.h).
+Register its duplicate with a `NativeLooper`. Worker-owned
+`NativeEventSender` values add positive counts; the owner drains their
+total in one read. There is no payload queue or Java callback. A full
+counter returns explicit backpressure without dropping any previously
+added count. The kernel reserves the all-ones value. Dropping the senders
+does not signal EOF; arrange shutdown separately.
+
+Host Linux tests use the actual eventfd for concurrent counters, exact
+drain and saturation. The disposable Android fixture checks Looper
+readiness for two Rust workers totaling seven notifications and a
+second empty read. These are correctness checks, not a throughput claim.
