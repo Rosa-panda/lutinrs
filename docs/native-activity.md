@@ -119,8 +119,9 @@ a successful hint is not proof of a refresh-rate change. Adaptive and
 fixed-source compatibility are explicit, and potentially disruptive
 switches require an explicit opt-in. API 30 can submit seamless hints;
 API 31 adds change strategies. The library resolves the public symbols
-once, clears an existing request explicitly, and does not silently
-downgrade a requested switching strategy.
+once, clears an existing request with the documented zero rate instead of
+requiring a separate clear symbol, and does not silently downgrade a
+requested switching strategy.
 
 The independent NativeActivity applies and clears a seamless hint on its
 own settled window only. It checks Android's return status, not display

@@ -58,11 +58,9 @@ unsafe extern "C" {
 }
 type SetRate = unsafe extern "C" fn(*mut Window, f32, i8) -> i32;
 type SetRateWithStrategy = unsafe extern "C" fn(*mut Window, f32, i8, i8) -> i32;
-type ClearRate = unsafe extern "C" fn(*mut Window) -> i32;
 struct RateApi {
     set: Option<SetRate>,
     set_with_strategy: Option<SetRateWithStrategy>,
-    clear: Option<ClearRate>,
 }
 fn rate_api() -> Option<&'static RateApi> {
     static API: OnceLock<Option<RateApi>> = OnceLock::new();
@@ -77,7 +75,6 @@ fn rate_api() -> Option<&'static RateApi> {
                 c"ANativeWindow_setFrameRateWithChangeStrategy".as_ptr(),
             )
         };
-        let clear = unsafe { dlsym(lib.as_ptr(), c"ANativeWindow_clearFrameRate".as_ptr()) };
         if set.is_null() && set_with_strategy.is_null() {
             unsafe {
                 dlclose(lib.as_ptr());
@@ -90,8 +87,6 @@ fn rate_api() -> Option<&'static RateApi> {
             set_with_strategy: NonNull::new(set_with_strategy).map(|p| unsafe {
                 core::mem::transmute::<*mut c_void, SetRateWithStrategy>(p.as_ptr())
             }),
-            clear: NonNull::new(clear)
-                .map(|p| unsafe { core::mem::transmute::<*mut c_void, ClearRate>(p.as_ptr()) }),
         })
     })
     .as_ref()
@@ -245,9 +240,8 @@ impl NativeWindow {
         }
         let api = rate_api().ok_or(WindowError::FrameRateUnsupported)?;
         let window = self.ptr.as_ptr();
-        if let Some(clear) = api.clear {
-            return status("ANativeWindow_clearFrameRate", unsafe { clear(window) });
-        }
+        // Zero is the public clearing contract, including on platforms
+        // whose NDK header provides clearFrameRate only as an inline helper.
         if let Some(set) = api.set_with_strategy {
             return status("ANativeWindow_setFrameRateWithChangeStrategy", unsafe {
                 set(window, 0.0, 0, 0)

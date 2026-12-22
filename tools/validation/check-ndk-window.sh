@@ -28,7 +28,6 @@ _Static_assert(ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT==0&&ANATIVEWINDOW_
 _Static_assert(ANATIVEWINDOW_CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS==0&&ANATIVEWINDOW_CHANGE_FRAME_RATE_ALWAYS==1,"frame rate strategy");
 TYPE(ANativeWindow_setFrameRate,int32_t(*)(ANativeWindow*,float,int8_t));
 TYPE(ANativeWindow_setFrameRateWithChangeStrategy,int32_t(*)(ANativeWindow*,float,int8_t,int8_t));
-TYPE(ANativeWindow_clearFrameRate,int32_t(*)(ANativeWindow*));
 #endif
 TYPE(ANativeWindow_fromSurface,ANativeWindow*(*)(JNIEnv*,jobject));
 _Static_assert(AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN==(3UL<<4)&&AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE==(1UL<<8)&&AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT==(1UL<<9),"hardware usage bits");
