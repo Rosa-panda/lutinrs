@@ -12,6 +12,7 @@ pub enum ImageDecodeError {
     FrameInfoAllocationFailed,
     InvalidFrameDuration(i64),
     AnimationFaulted,
+    AnimationRequiresPremultipliedAlpha,
     InvalidStride,
     ExceedsOutputBudget,
     ExceedsSourcePixelBudget,
@@ -160,6 +161,13 @@ pub enum DecodedColorSpace {
     Srgb,
 }
 
+/// Relationship between RGB and alpha in the returned RGBA samples.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DecodedAlphaMode {
+    Premultiplied,
+    Straight,
+}
+
 /// Number of repeats *after* the first play-through. Does not auto-loop.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AnimatedImageRepeat {
@@ -170,8 +178,8 @@ pub enum AnimatedImageRepeat {
 #[cfg(target_os = "android")]
 mod android {
     use super::{
-        AnimatedImageRepeat, DecodedColorSpace, ImageCrop, ImageDecodeError, RgbaDecodeLayout,
-        SampledImageDecode,
+        AnimatedImageRepeat, DecodedAlphaMode, DecodedColorSpace, ImageCrop, ImageDecodeError,
+        RgbaDecodeLayout, SampledImageDecode,
     };
     use crate::raw::android::AppAsset;
     use core::{
@@ -202,6 +210,7 @@ mod android {
         assert!(core::mem::align_of::<ImageCrop>() == 4);
         assert!(core::mem::offset_of!(ImageCrop, bottom) == 12);
     };
+    type SetAlpha = unsafe extern "C" fn(*mut c_void, bool) -> i32;
     type SetCrop = unsafe extern "C" fn(*mut c_void, ImageCrop) -> i32;
     type MinStride = unsafe extern "C" fn(*mut c_void) -> usize;
     type Decode = unsafe extern "C" fn(*mut c_void, *mut c_void, usize, usize) -> i32;
@@ -233,6 +242,7 @@ mod android {
         height: Dimension,
         set_format: SetFormat,
         set_dataspace: Option<SetFormat>,
+        set_alpha: Option<SetAlpha>,
         compute_sample: Option<ComputeSample>,
         set_target: Option<SetTarget>,
         set_crop: Option<SetCrop>,
@@ -299,6 +309,7 @@ mod android {
                 height: sym!(c"AImageDecoderHeaderInfo_getHeight", Dimension),
                 set_format: sym!(c"AImageDecoder_setAndroidBitmapFormat", SetFormat),
                 set_dataspace: opt_sym!(c"AImageDecoder_setDataSpace", SetFormat),
+                set_alpha: opt_sym!(c"AImageDecoder_setUnpremultipliedRequired", SetAlpha),
                 compute_sample: opt_sym!(c"AImageDecoder_computeSampledSize", ComputeSample),
                 set_target: opt_sym!(c"AImageDecoder_setTargetSize", SetTarget),
                 set_crop: opt_sym!(c"AImageDecoder_setCrop", SetCrop),
@@ -358,6 +369,7 @@ mod android {
         handle: DecoderHandle,
         layout: RgbaDecodeLayout,
         color_space: DecodedColorSpace,
+        alpha_mode: DecodedAlphaMode,
         _input: PhantomData<&'encoded [u8]>,
         _thread: PhantomData<Rc<()>>,
     }
@@ -607,6 +619,7 @@ mod android {
                 handle,
                 layout,
                 color_space: DecodedColorSpace::Native,
+                alpha_mode: DecodedAlphaMode::Premultiplied,
                 _input: PhantomData,
                 _thread: PhantomData,
             })
@@ -637,6 +650,26 @@ mod android {
             Ok(self)
         }
 
+        /// Require native straight-alpha RGBA before decoding. Android can
+        /// reject this when the selected scaling needs premultiplied samples.
+        /// No fallback silently changes the requested alpha interpretation.
+        pub fn into_straight_alpha(mut self) -> Result<Self, ImageDecodeError> {
+            if self.alpha_mode == DecodedAlphaMode::Straight {
+                return Ok(self);
+            }
+            let set = self
+                .handle
+                .api
+                .set_alpha
+                .ok_or(ImageDecodeError::Unavailable)?;
+            // SAFETY: sole owner of an API30+ first-frame decoder.
+            check("AImageDecoder_setUnpremultipliedRequired", unsafe {
+                set(self.handle.raw.as_ptr(), true)
+            })?;
+            self.alpha_mode = DecodedAlphaMode::Straight;
+            Ok(self)
+        }
+
         /// Switch to sequential API31+ animation decoding. The exact same
         /// caller-owned storage is kept exclusively borrowed across dependent
         /// frames. Android handles disposal of previous frames by default.
@@ -647,6 +680,9 @@ mod android {
             destination: &'output mut [u8],
             stride: usize,
         ) -> Result<NativeImageAnimation<'encoded, 'output>, ImageDecodeError> {
+            if self.alpha_mode != DecodedAlphaMode::Premultiplied {
+                return Err(ImageDecodeError::AnimationRequiresPremultipliedAlpha);
+            }
             let required = self.layout.required_bytes(stride)?;
             let output = destination
                 .get_mut(..required)
@@ -715,6 +751,7 @@ mod android {
                 stride,
                 layout: self.layout,
                 color_space: self.color_space,
+                alpha_mode: self.alpha_mode,
             })
         }
     }
@@ -810,10 +847,15 @@ mod android {
         stride: usize,
         layout: RgbaDecodeLayout,
         color_space: DecodedColorSpace,
+        alpha_mode: DecodedAlphaMode,
     }
     impl DecodedRgba<'_> {
         pub fn color_space(&self) -> DecodedColorSpace {
             self.color_space
+        }
+
+        pub fn alpha_mode(&self) -> DecodedAlphaMode {
+            self.alpha_mode
         }
 
         pub fn row(&self, index: usize) -> Option<&[u8]> {

@@ -103,6 +103,18 @@ and checks that bytes beyond the permitted span remain unchanged.
 See [Android NDK image decoding](https://developer.android.com/ndk/reference/group/image-decoder)
 and the [AOSP native library exports](https://android.googlesource.com/platform/frameworks/base/+/adb9ce4ffe87c91cd0cc35ac1d30bc17ce316661/native/graphics/jni/libjnigraphics.map.txt).
 
+### Request straight-alpha RGBA directly from Android
+
+`into_straight_alpha` selects the NDK decoder's native unpremultiplied
+output before pixels are written. `DecodedRgba::alpha_mode()` describes
+the resulting channel interpretation; the default remains premultiplied.
+Android may refuse transforms that require premultiplication, and the
+library propagates the native error rather than falling back. The
+sequential animation API explicitly retains premultiplied composition.
+The emulator compares a half-transparent pixel in both modes, including
+opaque neighbors and the original output span canary. See the
+[Android NDK straight-alpha contract](https://developer.android.com/ndk/reference/group/image-decoder#aimagedecoder_setunpremultipliedrequired).
+
 ### Decode a bounded region without a full Rust output image
 
 `NativeImageDecoder::cropped_from_bytes`, `cropped_from_asset`, and

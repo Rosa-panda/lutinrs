@@ -1299,7 +1299,7 @@ fn verify_local_binder() -> Result<(), Box<dyn std::error::Error>> {
 
 // Tiny synthetic 3x2 RGBA PNG. No storage, network, or user pixels.
 fn verify_native_image_decode() -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::native::{ImageDecodeError, NativeImageDecoder};
+    use lutin_android_bridge::native::{DecodedAlphaMode, ImageDecodeError, NativeImageDecoder};
     const PNG: &[u8] = &[
         137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 3, 0, 0, 0, 2, 8, 6,
         0, 0, 0, 157, 116, 102, 26, 0, 0, 0, 26, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 240,
@@ -1330,14 +1330,24 @@ fn verify_native_image_decode() -> Result<(), Box<dyn std::error::Error>> {
         return Err("native image decode wrote after rejecting output dimensions".into());
     }
     let image = decoder.decode_into(&mut output, 16)?;
-    if image.row(0) != Some(&[255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255])
+    if image.alpha_mode() != DecodedAlphaMode::Premultiplied
+        || image.row(0) != Some(&[255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255])
         || image.row(1) != Some(&[128, 0, 0, 128, 7, 17, 29, 255, 0, 0, 0, 0])
         || image.row(2).is_some()
         || output[28..] != [0x55; 4]
     {
         return Err("native PNG visible rows or premultiplied alpha mismatch".into());
     }
-    log::info!("LutinRS verified bounded native RGBA decode into caller rows");
+    output.fill(0x55);
+    let mut decoder = NativeImageDecoder::from_bytes(PNG, 28)?.into_straight_alpha()?;
+    let image = decoder.decode_into(&mut output, 16)?;
+    if image.alpha_mode() != DecodedAlphaMode::Straight
+        || image.row(1).and_then(|row| row.get(..8)) != Some(&[255, 0, 0, 128, 7, 17, 29, 255])
+        || output[28..] != [0x55; 4]
+    {
+        return Err("native PNG did not preserve straight RGB and independent alpha".into());
+    }
+    log::info!("LutinRS verified bounded native premultiplied and straight RGBA rows");
     Ok(())
 }
 

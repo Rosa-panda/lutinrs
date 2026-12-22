@@ -134,7 +134,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified native RGBA producer tags and separate consumer reporting") { image_color++ }
             $3 == pid && index($0, "LutinRS verified native RGBA damage redraw") { image_damage++ }
             $3 == pid && index($0, "LutinRS verified native RGBA metadata, discard and on-demand mapping") { image_metadata++ }
-            $3 == pid && index($0, "LutinRS verified bounded native RGBA decode into caller rows") { native_image_decode++ }
+            $3 == pid && index($0, "LutinRS verified bounded native premultiplied and straight RGBA rows") { native_image_decode++ }
             $3 == pid && index($0, "LutinRS verified native PNG JPEG and both WebP modes via bounded stream") { native_image_encode++ }
             $3 == pid && index($0, "LutinRS verified native sampled and cropped RGBA decode with separate budgets") { native_image_sample++ }
             $3 == pid && index($0, "LutinRS verified native GIF prior-frame restoration and rewind") { native_image_animation++ }
@@ -276,7 +276,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified native RGBA producer tags and separate consumer reporting") { image_color++ }
             $3 == pid && index($0, "LutinRS verified native RGBA damage redraw") { image_damage++ }
             $3 == pid && index($0, "LutinRS verified native RGBA metadata, discard and on-demand mapping") { image_metadata++ }
-            $3 == pid && index($0, "LutinRS verified bounded native RGBA decode into caller rows") { native_image_decode++ }
+            $3 == pid && index($0, "LutinRS verified bounded native premultiplied and straight RGBA rows") { native_image_decode++ }
             $3 == pid && index($0, "LutinRS verified native PNG JPEG and both WebP modes via bounded stream") { native_image_encode++ }
             $3 == pid && index($0, "LutinRS verified native sampled and cropped RGBA decode with separate budgets") { native_image_sample++ }
             $3 == pid && index($0, "LutinRS verified native GIF prior-frame restoration and rewind") { native_image_animation++ }
@@ -484,7 +484,7 @@ check_activity_replacement() {
             $3 == pid && index($0, "LutinRS verified native RGBA producer tags and separate consumer reporting") { image_color++ }
             $3 == pid && index($0, "LutinRS verified native RGBA damage redraw") { image_damage++ }
             $3 == pid && index($0, "LutinRS verified native RGBA metadata, discard and on-demand mapping") { image_metadata++ }
-            $3 == pid && index($0, "LutinRS verified bounded native RGBA decode into caller rows") { native_image_decode++ }
+            $3 == pid && index($0, "LutinRS verified bounded native premultiplied and straight RGBA rows") { native_image_decode++ }
             $3 == pid && index($0, "LutinRS verified native PNG JPEG and both WebP modes via bounded stream") { native_image_encode++ }
             $3 == pid && index($0, "LutinRS verified native sampled and cropped RGBA decode with separate budgets") { native_image_sample++ }
             $3 == pid && index($0, "LutinRS verified native GIF prior-frame restoration and rewind") { native_image_animation++ }
@@ -653,7 +653,7 @@ check_plain_cloud_launch() {
             $3 == pid && index($0, "LutinRS verified native RGBA producer tags and separate consumer reporting") { image_color++ }
             $3 == pid && index($0, "LutinRS verified native RGBA damage redraw") { image_damage++ }
             $3 == pid && index($0, "LutinRS verified native RGBA metadata, discard and on-demand mapping") { image_metadata++ }
-            $3 == pid && index($0, "LutinRS verified bounded native RGBA decode into caller rows") { native_image_decode++ }
+            $3 == pid && index($0, "LutinRS verified bounded native premultiplied and straight RGBA rows") { native_image_decode++ }
             $3 == pid && index($0, "LutinRS verified native PNG JPEG and both WebP modes via bounded stream") { native_image_encode++ }
             $3 == pid && index($0, "LutinRS verified native sampled and cropped RGBA decode with separate budgets") { native_image_sample++ }
             $3 == pid && index($0, "LutinRS verified native GIF prior-frame restoration and rewind") { native_image_animation++ }
