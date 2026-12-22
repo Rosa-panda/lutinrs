@@ -2,7 +2,11 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use android_activity::{AndroidApp, MainEvent, PollEvent};
-use core::{ffi::c_void, ptr::NonNull};
+use core::{
+    ffi::c_void,
+    ptr::NonNull,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 use lutin_android_bridge::{
     binding,
     raw::{Env, Vm},
@@ -118,15 +122,31 @@ fn android_main(app: AndroidApp) {
             .with_tag("lutinrs-demo")
             .with_max_level(log::LevelFilter::Info),
     );
+    static NEXT_INSTANCE: AtomicUsize = AtomicUsize::new(1);
+    // Only a diagnostic identity, not an Activity reference or synchronization primitive.
+    let instance = NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed);
+    log::info!("LutinRS activity instance {instance} created");
     let mut done = false;
     let mut submitted = false;
     while !done {
         app.poll_events(None, |event| match event {
-            PollEvent::Main(MainEvent::Resume { .. }) if !submitted => match submit(&app) {
-                Ok(()) => submitted = true,
-                Err(error) => log::error!("Could not submit bridge callback: {error:?}"),
-            },
-            PollEvent::Main(MainEvent::Destroy) => done = true,
+            PollEvent::Main(MainEvent::Resume { .. }) => {
+                if submitted {
+                    log::info!("LutinRS activity instance {instance} resumed without resubmission");
+                } else {
+                    match submit(&app) {
+                        Ok(()) => submitted = true,
+                        Err(error) => log::error!("Could not submit bridge callback: {error:?}"),
+                    }
+                }
+            }
+            PollEvent::Main(MainEvent::Pause) => {
+                log::info!("LutinRS activity instance {instance} paused");
+            }
+            PollEvent::Main(MainEvent::Destroy) => {
+                log::info!("LutinRS activity instance {instance} destroyed");
+                done = true;
+            }
             _ => {}
         });
     }

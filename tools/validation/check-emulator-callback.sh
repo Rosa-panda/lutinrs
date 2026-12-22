@@ -45,7 +45,7 @@ check_callback() {
                 if awk -v pid="$pid" -v marker="$marker" '
                     index($0, marker) && $3 == pid { count++; if ($4 == pid) main++ }
                     $3 == pid && index($0, "LutinRS verified Intent extras") { extras++ }
-                $3 == pid && index($0, "LutinRS verified app storage directories") { storage++ }
+                    $3 == pid && index($0, "LutinRS verified app storage directories") { storage++ }
                     $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
                     END { exit !(count == 1 && main == 1 && extras == 1 && storage == 1 && context == 1) }
                 ' <<< "$output"; then
@@ -63,6 +63,43 @@ check_callback() {
     return 1
 }
 
+# Prove a warm resume separately from a cold launch. No force-stop, clear-task,
+# or process restart is allowed here. Require an observed pause and resume.
+check_warm_resume() {
+    local pid=$1 output='' pauses_before
+    output=$(adb_cmd logcat -d --pid="$pid" -v threadtime -s 'lutinrs-demo:I' '*:S')
+    pauses_before=$(awk 'index($0, "LutinRS activity instance 1 paused") { n++ } END { print n+0 }' <<< "$output")
+    adb_cmd shell input keyevent KEYCODE_HOME
+    for (( attempt=0; attempt<20; attempt++ )); do
+        output=$(adb_cmd logcat -d --pid="$pid" -v threadtime -s 'lutinrs-demo:I' '*:S')
+        if awk -v before="$pauses_before" 'index($0, "LutinRS activity instance 1 paused") { n++ } END { exit !(n > before) }' <<< "$output"; then break; fi
+        sleep 1
+    done
+    awk -v before="$pauses_before" 'index($0, "LutinRS activity instance 1 paused") { n++ } END { exit !(n > before) }' <<< "$output"
+    # Count existing warm resumes so a stale log line cannot pass this gate.
+    local before
+    before=$(awk 'index($0, "LutinRS activity instance 1 resumed without resubmission") { n++ } END { print n+0 }' <<< "$output")
+    adb_cmd shell am start -W --activity-single-top -n "$launch" >&2
+    for (( attempt=0; attempt<20; attempt++ )); do
+        [[ $(adb_cmd shell pidof -s "$package" | tr -d '\r') == "$pid" ]] || return 1
+        output=$(adb_cmd logcat -d --pid="$pid" -v threadtime -s 'lutinrs-demo:I' '*:S')
+        if awk -v pid="$pid" -v marker="$marker" -v before="$before" '
+            $3 == pid && index($0, "LutinRS activity instance 1 resumed without resubmission") { resumes++ }
+            $3 == pid && index($0, "LutinRS activity instance") && index($0, "created") { created++ }
+            $3 == pid && index($0, marker) { callbacks++; if ($4 == pid) main++ }
+            END { exit !(resumes > before && created == 1 && callbacks == 1 && main == 1) }
+        ' <<< "$output"; then
+            printf '%s\n' "$output" >&2
+            printf 'Warm resume verified in process %s; no second callback.\n' "$pid"
+            return 0
+        fi
+        sleep 1
+    done
+    printf 'Warm resume did not preserve the Activity/callback count (pid=%s).\n%s\n' "$pid" "$output" >&2
+    return 1
+}
+
 first=$(check_callback '')
+check_warm_resume "$first"
 second=$(check_callback "$first")
 printf 'App context, storage, Intent read and Rust main-thread callback verified after both cold launches (%s, %s).\n' "$first" "$second"

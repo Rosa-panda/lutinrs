@@ -185,3 +185,14 @@ all four distinct subdirectories against the actual data root.
 [AndroidX ContextCompat, ce4a69f](https://github.com/androidx/androidx/blob/ce4a69f26b7a715e92d02c4e8885f6d55a3e77fd/core/core/src/main/java/androidx/core/content/ContextCompat.java)
 also delegates no-backup/code-cache paths to Context and gates getDataDir
 at API 24; the LutinRS API 26 floor makes a legacy fallback unnecessary.
+
+### Warm-resume acceptance
+
+The example now logs a process-local Activity instance sequence and whether a
+resume reused its submitted callback. The emulator backgrounds the first
+cold-start instance with Home, waits for its Pause, and brings it back with
+single-top launch. It requires the same process and instance, a fresh resume
+marker, and exactly one main-thread callback. This validates only warm resume;
+recreation with a new instance in the same process remains a separate gate.
+See [Android lifecycle](https://developer.android.com/guide/components/activities/activity-lifecycle)
+and [android-activity v0.6.2 MainEvent](https://github.com/rust-mobile/android-activity/blob/v0.6.2/android-activity/src/lib.rs).
