@@ -28,6 +28,7 @@ static_assert(sizeof(ADataSpace)==sizeof(uint32_t), "ADataSpace ABI");
 static_assert(ADATASPACE_SRGB==142671872 && ADATASPACE_SRGB_LINEAR==138477568
     && ADATASPACE_DISPLAY_P3==143261696 && ADATASPACE_BT709==281083904
     && ADATASPACE_BT2020_PQ==163971072);
+TYPE(ASurfaceTransaction_setBufferAlpha,void(*)(ASurfaceTransaction*,ASurfaceControl*,float));
 TYPE(ASurfaceTransaction_setBufferDataSpace,void(*)(ASurfaceTransaction*,ASurfaceControl*,ADataSpace));
 TYPE(ASurfaceTransaction_setDamageRegion,void(*)(ASurfaceTransaction*,ASurfaceControl*,const ARect*,uint32_t));
 TYPE(ASurfaceTransaction_setBuffer,void(*)(ASurfaceTransaction*,ASurfaceControl*,AHardwareBuffer*,int));

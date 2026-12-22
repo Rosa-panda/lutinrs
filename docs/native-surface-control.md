@@ -165,3 +165,16 @@ window or the physical display mode.
 
 Source: [NDK position and scale](https://developer.android.com/ndk/reference/group/native-activity#ASurfaceTransaction_setPosition)
 and [AOSP transaction implementation](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/native/android/surface_control.cpp).
+
+
+### Layer-wide premultiplied opacity
+
+`submit_composition` also accepts an explicit normalized alpha multiplier
+using public API-29 `ASurfaceTransaction_setBufferAlpha`. The input pixels
+must already use premultiplied alpha. The same complete transaction contains
+the app buffer and its style/placement. Ordinary submission restores full
+opacity; partial hints require a new ordinary full baseline after a fade.
+The fixture verifies half-opacity and restoration transactions complete but
+does not claim to measure display blending or acquire any screen pixels.
+
+Source: [NDK buffer alpha contract](https://developer.android.com/ndk/reference/group/native-activity#ASurfaceTransaction_setBufferAlpha).

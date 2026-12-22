@@ -8,10 +8,11 @@ use core::{
 };
 use lutin_android_bridge::native::{
     AppSurfaceLayer, BufferRotation, HardwareBuffer, HardwareBufferUsage, LayerColorSpace,
-    LayerPlacement, NativeFrameBudgetResult, NativeFrameBudgetTicket, NativePresentationTarget,
-    NativeSyncFence, NativeWindow, PixelFormat, PixelRect, RetiredSurfaceBuffer,
-    SurfaceBufferStyle, SurfaceCommit, SurfaceCommitStatus, SurfaceLayerError, SurfaceReclaim,
-    SurfaceReleaseStatus, SyncFenceStatus, TimerClock,
+    LayerOpacity, LayerPlacement, NativeFrameBudgetResult, NativeFrameBudgetTicket,
+    NativePresentationTarget, NativeSyncFence, NativeWindow, PixelFormat, PixelRect,
+    RetiredSurfaceBuffer, SurfaceBufferStyle, SurfaceCommit, SurfaceCommitStatus,
+    SurfaceComposition, SurfaceLayerError, SurfaceReclaim, SurfaceReleaseStatus, SyncFenceStatus,
+    TimerClock,
 };
 use std::{
     collections::HashMap,
@@ -62,6 +63,8 @@ enum Phase {
     IdentityRestored(SurfaceCommit),
     Placed(SurfaceCommit),
     PlacementRestored(SurfaceCommit),
+    Faded(SurfaceCommit),
+    OpacityRestored(SurfaceCommit),
     Finished,
 }
 pub(crate) struct Fixture(usize);
@@ -198,6 +201,8 @@ impl Probe {
             Phase::IdentityRestored(ticket) => (ticket.status(), 7),
             Phase::Placed(ticket) => (ticket.status(), 8),
             Phase::PlacementRestored(ticket) => (ticket.status(), 9),
+            Phase::Faded(ticket) => (ticket.status(), 10),
+            Phase::OpacityRestored(ticket) => (ticket.status(), 11),
             Phase::WaitingForNoBudget(_)
             | Phase::WaitingForBudget(_, _)
             | Phase::Release(_)
@@ -258,6 +263,24 @@ impl Probe {
             SurfaceCommitStatus::Completed if submission == 9 => {
                 marker(
                     "verified own SurfaceControl default placement restored",
+                    self.instance,
+                );
+                if !self.layer.supports_opacity() {
+                    self.phase = Phase::Finished;
+                    return false;
+                }
+                self.opacity_fixture(false)
+            }
+            SurfaceCommitStatus::Completed if submission == 10 => {
+                marker(
+                    "verified own SurfaceControl opacity transaction completed",
+                    self.instance,
+                );
+                self.opacity_fixture(true)
+            }
+            SurfaceCommitStatus::Completed if submission == 11 => {
+                marker(
+                    "verified own SurfaceControl opaque default restored",
                     self.instance,
                 );
                 self.phase = Phase::Finished;
@@ -511,6 +534,57 @@ impl Probe {
             }
             Err(()) => {
                 log(c"LutinRS own SurfaceControl placement submission failed");
+                self.phase = Phase::Finished;
+                false
+            }
+        }
+    }
+
+    fn opacity_fixture(&mut self, restoring: bool) -> bool {
+        let result = fresh_buffer().and_then(|mut buffer| {
+            let mut pixels = [0u8; 8 * 8 * 4];
+            pixels.as_chunks_mut::<4>().0.fill([0x40, 0x80, 0x70, 0xff]);
+            write_pixels(&mut buffer, &pixels)?;
+            if restoring {
+                let changed = PixelRect::new(1, 1, 2, 2).ok_or(())?;
+                let buffer = match unsafe {
+                    self.layer
+                        .submit_damaged(buffer, None, None, false, &[changed])
+                } {
+                    Err(rejected) if rejected.error == SurfaceLayerError::InvalidDamage => {
+                        rejected.buffer
+                    }
+                    _ => return Err(()),
+                };
+                marker(
+                    "verified own SurfaceControl partial damage after opacity rejected",
+                    self.instance,
+                );
+                unsafe { self.layer.submit(buffer, None) }.map_err(|_| ())
+            } else {
+                let composition = SurfaceComposition {
+                    opacity: LayerOpacity::new(0.5).ok_or(())?,
+                    ..SurfaceComposition::default()
+                };
+                unsafe {
+                    self.layer
+                        .submit_composition(buffer, None, composition, None, false)
+                }
+                .map_err(|_| ())
+            }
+        });
+        match result {
+            Ok(ticket) => {
+                self.phase = if restoring {
+                    Phase::OpacityRestored(ticket)
+                } else {
+                    Phase::Faded(ticket)
+                };
+                self.frames = 0;
+                true
+            }
+            Err(()) => {
+                log(c"LutinRS own SurfaceControl opacity submission failed");
                 self.phase = Phase::Finished;
                 false
             }

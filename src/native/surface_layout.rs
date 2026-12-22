@@ -326,6 +326,74 @@ mod tests {
     }
 }
 
+/// Layer-wide alpha multiplier for Android's premultiplied blending.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayerOpacity(f32);
+
+impl LayerOpacity {
+    pub const OPAQUE: Self = Self(1.0);
+    pub const TRANSPARENT: Self = Self(0.0);
+
+    pub fn new(alpha: f32) -> Option<Self> {
+        (0.0..=1.0).contains(&alpha).then_some(Self(alpha))
+    }
+    pub const fn value(self) -> f32 {
+        self.0
+    }
+}
+impl Default for LayerOpacity {
+    fn default() -> Self {
+        Self::OPAQUE
+    }
+}
+
+/// State of one complete app layer buffer transaction.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SurfaceComposition {
+    pub style: SurfaceBufferStyle,
+    pub placement: LayerPlacement,
+    pub opacity: LayerOpacity,
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn layer_opacity_update(
+    previous: LayerOpacity,
+    next: LayerOpacity,
+    partial: bool,
+) -> Result<Option<LayerOpacity>, ()> {
+    if partial && (previous != LayerOpacity::OPAQUE || next != LayerOpacity::OPAQUE) {
+        return Err(());
+    }
+    Ok((previous != next).then_some(next))
+}
+
+#[cfg(test)]
+#[test]
+fn layer_opacity_rejects_nonfinite_values_and_restores_opaque() {
+    assert!(LayerOpacity::new(f32::NAN).is_none());
+    assert!(LayerOpacity::new(f32::NEG_INFINITY).is_none());
+    assert!(LayerOpacity::new(1.01).is_none());
+    assert!(LayerOpacity::new(-0.01).is_none());
+    let half = LayerOpacity::new(0.5).unwrap();
+    assert_eq!(LayerOpacity::new(0.0), Some(LayerOpacity::TRANSPARENT));
+    assert_eq!(
+        layer_opacity_update(LayerOpacity::OPAQUE, half, false),
+        Ok(Some(half))
+    );
+    assert_eq!(
+        layer_opacity_update(half, LayerOpacity::OPAQUE, false),
+        Ok(Some(LayerOpacity::OPAQUE))
+    );
+    assert_eq!(
+        layer_opacity_update(half, LayerOpacity::OPAQUE, true),
+        Err(())
+    );
+    assert_eq!(
+        layer_opacity_update(LayerOpacity::OPAQUE, LayerOpacity::OPAQUE, true),
+        Ok(None)
+    );
+}
+
 /// App child placement in the parent layer's coordinate space.
 /// No allocation, pixel resampling in Rust, mirroring, or display mutation.
 #[derive(Clone, Copy, Debug, PartialEq)]

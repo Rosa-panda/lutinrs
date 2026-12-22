@@ -59,7 +59,7 @@ pub use hardware_buffer::{
     HardwareAllocationSupport, HardwareBuffer, HardwareBufferError, HardwareBufferUsage, HardwareRead, HardwareWrite,
     HardwareBufferId, JavaHardwareBuffer, JavaHardwareBufferDescription,
 };
-pub use surface_layout::{BufferLayout, BufferRotation, LayerColorSpace, LayerPlacement, SurfaceBufferStyle, LayoutError, PixelFormat, PixelRect};
+pub use surface_layout::{BufferLayout, BufferRotation, LayerColorSpace, LayerOpacity, LayerPlacement, SurfaceComposition, SurfaceBufferStyle, LayoutError, PixelFormat, PixelRect};
 #[cfg(target_os = "android")]
 mod window;
 pub use event::{FdInterest, FdToken, LoopError, PollEvent, PollOutcome, ReadyFlags};
