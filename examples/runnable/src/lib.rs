@@ -3128,6 +3128,9 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
         ring_frames: 4096,
         usage: AudioUsage::VoiceCommunication,
     })?;
+    if stream.effect_session().is_some() {
+        return Err("default AAudio stream unexpectedly opted in to an effects session".into());
+    }
     if stream.playback_timestamp()?.is_some() {
         return Err("AAudio reported a timestamp before the stream was started".into());
     }
@@ -3221,6 +3224,22 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
         }
         (false, OutputResourceRelease::Unsupported(output)) => output.close()?,
         _ => return Err("unexpected AAudio release availability".into()),
+    }
+    if api_level >= 28 {
+        use lutin_android_bridge::audio::open_output_with_effect_session;
+        let (_producer, session_stream) = open_output_with_effect_session::<i16>(OutputConfig {
+            sample_rate_hz: 48000,
+            channels: 1,
+            ring_frames: 16,
+            usage: AudioUsage::Media,
+        })?;
+        if session_stream.effect_session().map(|session| session.as_android_id() > 0) != Some(true)
+            || session_stream.state()? != PlaybackState::Open
+        {
+            return Err("AAudio did not allocate a session on the new inactive own stream".into());
+        }
+        session_stream.close()?;
+        log::info!("LutinRS verified opt-in native effects session on an inactive AAudio stream");
     }
     log::info!("LutinRS verified advancing native AAudio playback timestamp");
     log::info!("LutinRS verified native AAudio silence output");

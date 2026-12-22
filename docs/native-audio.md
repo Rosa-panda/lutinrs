@@ -191,3 +191,23 @@ and [AOSP stream release and close ordering](https://android.googlesource.com/pl
 The emulator checks release, the closing state, readable negotiated
 format, and final close on the app's silent stream. This does not prove
 immediate release of physical audio resources on a legacy route.
+
+### Explicit output effects session (API 28+)
+
+`open_output_with_effect_session` requests AAudio's own allocation
+sentinel, opens an ordinary app-owned output, and checks that Android
+assigned a positive session ID. The default constructor remains unchanged.
+The typed session borrows the stream and disappears once the stream is
+consumed. It does not accept raw session IDs or attach effects. Use the
+integer for Android interoperability only while the original stream lives.
+Allocating a session can change AAudio's backend and latency, so the app
+must opt in instead of assuming the default low-latency path.
+
+See [NDK session allocation and lookup](https://developer.android.com/ndk/reference/group/audio#aaudiostreambuilder_setsessionid)
+and the [AOSP AAudio API](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/main/media/libaaudio/src/core/AAudioAudio.cpp).
+The API35 test opens a second stream without starting it, checks that only
+this opted-in stream has a positive ID, and closes it without applying an
+effect, acquiring microphone input or measuring latency.
+A separate x86-64 Android-target compiler check proves that the borrowed
+session is usable before close but cannot be used after consuming the
+stream for native release.

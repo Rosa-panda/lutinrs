@@ -29,6 +29,7 @@ pub enum NativeFacility {
     AAudioOutput,
     AAudioPlaybackTimestamp,
     AAudioCommunicationAttributes,
+    AAudioEffectSessionAllocation,
     AAudioResourceRelease,
     AAudioHardwareOutputFormat,
     AacCodec,
@@ -88,6 +89,7 @@ impl NativeFacility {
         Self::AAudioOutput,
         Self::AAudioPlaybackTimestamp,
         Self::AAudioCommunicationAttributes,
+        Self::AAudioEffectSessionAllocation,
         Self::AAudioResourceRelease,
         Self::AAudioHardwareOutputFormat,
         Self::AacCodec,
@@ -132,6 +134,7 @@ impl NativeFacility {
             Self::AAudioOutput => "aaudio-output",
             Self::AAudioPlaybackTimestamp => "aaudio-playback-timestamp",
             Self::AAudioCommunicationAttributes => "aaudio-communication-attributes",
+            Self::AAudioEffectSessionAllocation => "aaudio-effect-session-allocation",
             Self::AAudioResourceRelease => "aaudio-resource-release",
             Self::AAudioHardwareOutputFormat => "aaudio-hardware-output-format",
             Self::AacCodec => "aac-codec",
@@ -170,7 +173,7 @@ impl NativeFacility {
             RgbaConsumerDefaultDataSpace | AAudioHardwareOutputFormat => (34, true),
             AAudioOutput | AAudioPlaybackTimestamp => (26, true),
             NativeImageDecode | NativePngEncode | AAudioResourceRelease => (30, true),
-            AAudioCommunicationAttributes => (28, true),
+            AAudioCommunicationAttributes | AAudioEffectSessionAllocation => (28, true),
             AacCodec | AacMp4Muxer => (21, true),
             AacMediaExtractor => (28, true),
             LocalBinder | LocalBinderWeakOwnership => (29, true),
@@ -204,6 +207,7 @@ mod tests {
     #[test]
     fn new_native_seams_keep_separate_minimums_and_runtime_checks() {
         for (facility, floor) in [
+            (NativeFacility::AAudioEffectSessionAllocation, 28),
             (NativeFacility::LocalBinderWeakOwnership, 29),
             (NativeFacility::AAudioResourceRelease, 30),
             (NativeFacility::AAudioHardwareOutputFormat, 34),

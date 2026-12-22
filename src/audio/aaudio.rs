@@ -6,6 +6,8 @@ use super::{HardwareOutputFormat, PlaybackTimestamp};
 use core::{
     cell::UnsafeCell,
     ffi::{c_char, c_void},
+    marker::PhantomData,
+    num::NonZeroI32,
     ptr::{self, NonNull},
     sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering},
     time::Duration,
@@ -81,6 +83,7 @@ unsafe extern "C" {
     fn dlclose(handle: *mut c_void) -> i32;
 }
 const OK: i32 = 0;
+const ALLOCATE_EFFECT_SESSION: i32 = 0;
 const OUTPUT: i32 = 0;
 const SHARED: i32 = 1;
 const LOW_LATENCY: i32 = 12;
@@ -181,6 +184,8 @@ pub enum AudioError {
     Ring(PcmRingError),
     InvalidConfig,
     UnsupportedVoiceUsage,
+    UnsupportedEffectSession,
+    InvalidEffectSession(i32),
     NullBuilder,
     NullStream,
     Closed,
@@ -249,6 +254,34 @@ impl Drop for AudioLibrary {
         unsafe {
             dlclose(self.0.as_ptr());
         }
+    }
+}
+struct EffectSessionApi {
+    _library: AudioLibrary,
+    set: unsafe extern "C" fn(*mut Builder, i32),
+    get: unsafe extern "C" fn(*mut Stream) -> i32,
+}
+impl EffectSessionApi {
+    fn load() -> Result<Self, AudioError> {
+        let library = AudioLibrary::open().ok_or(AudioError::UnsupportedEffectSession)?;
+        let set = library.symbol(c"AAudioStreamBuilder_setSessionId");
+        let get = library.symbol(c"AAudioStream_getSessionId");
+        if set.is_null() || get.is_null() {
+            return Err(AudioError::UnsupportedEffectSession);
+        }
+        // SAFETY: fixed public API28 NDK ABI, not caller-chosen symbols.
+        // Hold the dlopen reference through both calls below.
+        Ok(unsafe {
+            Self {
+                _library: library,
+                set: core::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut Builder, i32)>(
+                    set,
+                ),
+                get: core::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut Stream) -> i32>(
+                    get,
+                ),
+            }
+        })
     }
 }
 /// Fixed public API28 setters, without an API28 link-time requirement.
@@ -438,7 +471,23 @@ pub struct AudioOutputStream<T: PcmSample> {
     stream: Option<NonNull<Stream>>,
     callback: Option<Box<CallbackState<T>>>,
     format: OutputFormat,
+    effect_session: Option<NonZeroI32>,
 }
+
+/// ID of a session newly allocated to this app-owned output stream.
+/// It borrows the owning stream and does not enable an effect by itself.
+pub struct OutputEffectSession<'stream> {
+    id: NonZeroI32,
+    _stream: PhantomData<&'stream ()>,
+}
+impl OutputEffectSession<'_> {
+    /// For interoperability with Android AudioEffect. Do not cache or use
+    /// this integer after the stream begins release.
+    pub fn as_android_id(&self) -> i32 {
+        self.id.get()
+    }
+}
+
 /// Result of an explicit two-phase native output shutdown.
 pub enum OutputResourceRelease<T: PcmSample> {
     /// No API 30 release symbol. The original stream is unmodified.
@@ -473,6 +522,14 @@ impl<T: PcmSample> AudioOutputStream<T> {
     pub fn format(&self) -> OutputFormat {
         self.format
     }
+    /// The app-local effects session, only if requested when opening.
+    pub fn effect_session(&self) -> Option<OutputEffectSession<'_>> {
+        self.effect_session.map(|id| OutputEffectSession {
+            id,
+            _stream: PhantomData,
+        })
+    }
+
     /// Query native hardware geometry (API 34+) separately from app PCM.
     ///
     /// `None` means the required public symbols are not available together.
@@ -702,6 +759,23 @@ impl<T: PcmSample> Drop for AudioOutputStream<T> {
 pub fn open_output<T: PcmSample>(
     config: OutputConfig,
 ) -> Result<(PcmProducer<T>, AudioOutputStream<T>), AudioError> {
+    open_output_inner(config, None)
+}
+
+/// Open an output with a newly allocated app audio effect session (API 28+).
+/// This is explicit because Android can change the stream's performance
+/// mode or latency when a session is allocated. It never starts playback
+/// or attaches an effect, and does not accept an arbitrary session ID.
+pub fn open_output_with_effect_session<T: PcmSample>(
+    config: OutputConfig,
+) -> Result<(PcmProducer<T>, AudioOutputStream<T>), AudioError> {
+    open_output_inner(config, Some(EffectSessionApi::load()?))
+}
+
+fn open_output_inner<T: PcmSample>(
+    config: OutputConfig,
+    effect_api: Option<EffectSessionApi>,
+) -> Result<(PcmProducer<T>, AudioOutputStream<T>), AudioError> {
     if config.sample_rate_hz == 0 || config.sample_rate_hz > i32::MAX as u32 {
         return Err(AudioError::InvalidConfig);
     }
@@ -734,6 +808,10 @@ pub fn open_output<T: PcmSample>(
     if config.usage == AudioUsage::VoiceCommunication {
         voice_usage(builder.0)?;
     }
+    if let Some(api) = &effect_api {
+        // SAFETY: this builder is exclusively owned and not yet opened.
+        unsafe { (api.set)(ptr, ALLOCATE_EFFECT_SESSION) };
+    }
     // SAFETY: stable heap callback state survives successful open until
     // native close; state remains live during builder destruction.
     let user = (&mut *callback as *mut CallbackState<T>).cast::<c_void>();
@@ -759,10 +837,11 @@ pub fn open_output<T: PcmSample>(
             performance_mode: AAudioStream_getPerformanceMode(raw),
         }
     };
-    let owned = AudioOutputStream {
+    let mut owned = AudioOutputStream {
         stream: Some(stream),
         callback: Some(callback),
         format,
+        effect_session: None,
     };
     if owned.format.sample_rate_hz != config.sample_rate_hz as i32
         || owned.format.channels != config.channels as i32
@@ -771,6 +850,16 @@ pub fn open_output<T: PcmSample>(
         || owned.format.sharing_mode != SHARED
     {
         return Err(AudioError::NegotiationMismatch);
+    }
+    if let Some(api) = &effect_api {
+        // SAFETY: only query the exact newly opened stream. A failed result
+        // drops the already constructed owner through normal native close.
+        let id = unsafe { (api.get)(raw) };
+        owned.effect_session = Some(
+            NonZeroI32::new(id)
+                .filter(|id| id.get() > 0)
+                .ok_or(AudioError::InvalidEffectSession(id))?,
+        );
     }
     Ok((producer, owned))
 }

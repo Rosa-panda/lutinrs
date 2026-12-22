@@ -22,6 +22,7 @@ on:
       - 'tools/validation/check-ndk-codec.sh'
       - 'tools/validation/check-ndk-image-reader.sh'
       - 'tools/validation/check-yuv-lifetimes.sh'
+      - 'tools/validation/check-aaudio-session-lifetime.sh'
       - 'tools/validation/check-ndk-local-binder.sh'
       - 'tools/validation/check-ndk-adpf.sh'
       - 'tools/validation/check-ndk-vulkan.sh'
@@ -123,6 +124,8 @@ jobs:
           CARGO_TARGET_DIR="$lifetime_target" CARGO_NET_OFFLINE=true cargo build \
             --manifest-path ../../Cargo.toml --locked --lib -p lutin-android-bridge --target x86_64-linux-android
           sh ../../tools/validation/check-yuv-lifetimes.sh x86_64-linux-android \
+            "$lifetime_target/x86_64-linux-android/debug/liblutin_android_bridge.rlib"
+          sh ../../tools/validation/check-aaudio-session-lifetime.sh x86_64-linux-android \
             "$lifetime_target/x86_64-linux-android/debug/liblutin_android_bridge.rlib"
           mapfile -t dex_files < <(find target/x86_64-linux-android/debug/build -type f -path '*/out/callback.dex')
           if [[ ${#dex_files[@]} != 1 ]]; then
