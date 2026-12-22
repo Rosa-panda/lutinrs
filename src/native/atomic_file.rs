@@ -1,0 +1,235 @@
+//! Stream a new app-local file and publish it with directory-relative rename.
+use core::sync::atomic::{AtomicUsize, Ordering};
+use std::{
+    ffi::{c_char, CString, OsStr},
+    fs::File,
+    io::{self, Write},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::ffi::OsStrExt,
+    },
+};
+
+const WRITE_ONLY: i32 = 1;
+const CREATE: i32 = 0x40;
+const EXCLUSIVE: i32 = 0x80;
+const CLOSE_ON_EXEC: i32 = 0x80000;
+const PREFIX: &str = ".lutinrs-stage-";
+const ATTEMPTS: usize = 16;
+static NEXT: AtomicUsize = AtomicUsize::new(1);
+
+#[link(name = "c")]
+unsafe extern "C" {
+    fn openat(dir: i32, path: *const c_char, flags: i32, ...) -> i32;
+    fn renameat(old_dir: i32, from: *const c_char, new_dir: i32, to: *const c_char) -> i32;
+    fn unlinkat(dir: i32, path: *const c_char, flags: i32) -> i32;
+}
+
+fn entry_name(target: &OsStr) -> io::Result<CString> {
+    let bytes = target.as_bytes();
+    if bytes.is_empty()
+        || bytes.len() > 255
+        || matches!(bytes, b"." | b"..")
+        || bytes.contains(&b'/')
+        || bytes.starts_with(PREFIX.as_bytes())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a single app file name",
+        ));
+    }
+    CString::new(bytes)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid app file name"))
+}
+
+/// A failure either prevented publication or occurred while syncing the
+/// directory after the new name was already made visible.
+#[derive(Debug)]
+pub enum AtomicFileCommitError {
+    BeforePublish(io::Error),
+    PublishedButUnsynced(io::Error),
+}
+impl core::fmt::Display for AtomicFileCommitError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::BeforePublish(error) => write!(f, "app file not published: {error}"),
+            Self::PublishedButUnsynced(error) => {
+                write!(f, "app file published, directory not synced: {error}")
+            }
+        }
+    }
+}
+impl std::error::Error for AtomicFileCommitError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        let (Self::BeforePublish(error) | Self::PublishedButUnsynced(error)) = self;
+        Some(error)
+    }
+}
+
+/// Exclusive private staging file for a single entry in an already-open
+/// app-owned local directory. The application must control that directory's
+/// entries; callers should serialize competing writers if last-writer-wins
+/// is not acceptable. Dropping without commit removes only the staging file.
+/// A process crash can leave a staging file, never a half-written target.
+pub struct AtomicAppFile<'directory> {
+    directory: &'directory File,
+    stage: CString,
+    target: CString,
+    file: File,
+    unpublished: bool,
+}
+
+impl<'directory> AtomicAppFile<'directory> {
+    /// Stream to a new private file without opening the target for writing.
+    /// Target is one relative entry, never a path or a followed symlink.
+    pub fn begin(directory: &'directory File, target: &OsStr) -> io::Result<Self> {
+        let target = entry_name(target)?;
+        if !directory.metadata()?.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected an app directory",
+            ));
+        }
+        for _ in 0..ATTEMPTS {
+            let sequence = NEXT
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                .map_err(|_| io::Error::other("staging file IDs exhausted"))?;
+            let stage = CString::new(format!("{PREFIX}{}-{sequence}", std::process::id()))
+                .map_err(|_| io::Error::other("invalid staging file name"))?;
+            // SAFETY: both descriptors/names are live, O_CREAT|O_EXCL refuses
+            // any existing entry without following it; mode is a promoted int.
+            let fd = unsafe {
+                openat(
+                    directory.as_raw_fd(),
+                    stage.as_ptr(),
+                    WRITE_ONLY | CREATE | EXCLUSIVE | CLOSE_ON_EXEC,
+                    0o600_i32,
+                )
+            };
+            if fd >= 0 {
+                return Ok(Self {
+                    directory,
+                    stage,
+                    target,
+                    file: unsafe { File::from_raw_fd(fd) },
+                    unpublished: true,
+                });
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::AlreadyExists {
+                return Err(error);
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "no unused app staging name",
+        ))
+    }
+
+    /// Sync the staged bytes, atomically publish the directory entry, then
+    /// sync the directory. A post-publication error must not be treated as
+    /// a rollback. This uses the local filesystem's guarantees.
+    pub fn commit(mut self) -> Result<(), AtomicFileCommitError> {
+        self.file
+            .sync_all()
+            .map_err(AtomicFileCommitError::BeforePublish)?;
+        let directory = self.directory.as_raw_fd();
+        // SAFETY: live relative entries within the same opened directory.
+        // renameat replaces a destination symlink itself, not its referent.
+        if unsafe {
+            renameat(
+                directory,
+                self.stage.as_ptr(),
+                directory,
+                self.target.as_ptr(),
+            )
+        } != 0
+        {
+            return Err(AtomicFileCommitError::BeforePublish(
+                io::Error::last_os_error(),
+            ));
+        }
+        self.unpublished = false;
+        self.directory
+            .sync_all()
+            .map_err(AtomicFileCommitError::PublishedButUnsynced)
+    }
+}
+impl Write for AtomicAppFile<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.file.write(data)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+impl Drop for AtomicAppFile<'_> {
+    fn drop(&mut self) {
+        if self.unpublished {
+            // SAFETY: only the uniquely created staging entry in the
+            // caller-controlled directory can be removed, never the target.
+            unsafe { unlinkat(self.directory.as_raw_fd(), self.stage.as_ptr(), 0) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, io::Read, path::PathBuf};
+
+    #[test]
+    fn rejects_paths_and_the_reserved_staging_namespace() {
+        for name in ["", ".", "..", "a/b", "/a", "a\0b", ".lutinrs-stage-X"] {
+            assert!(entry_name(OsStr::new(name)).is_err());
+        }
+        assert!(entry_name(OsStr::from_bytes(&[0xff])).is_ok());
+    }
+
+    #[test]
+    fn abort_and_publish_have_distinct_reader_visibility() {
+        let path = std::env::temp_dir().join(format!("lutinrs-atomic-test-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(self.0.join("record"));
+                let _ = fs::remove_file(self.0.join("referent"));
+                let _ = fs::remove_dir(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let target = path.join("record");
+        fs::write(&target, b"original").unwrap();
+        let mut old = File::open(&target).unwrap();
+        let dir = File::open(&path).unwrap();
+        {
+            let mut staged = AtomicAppFile::begin(&dir, OsStr::new("record")).unwrap();
+            staged.write_all(b"incomplete").unwrap();
+        }
+        assert_eq!(fs::read(&target).unwrap(), b"original");
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
+        {
+            let mut staged = AtomicAppFile::begin(&dir, OsStr::new("record")).unwrap();
+            staged.write_all(b"complete").unwrap();
+            assert_eq!(fs::read(&target).unwrap(), b"original");
+            staged.commit().unwrap();
+        }
+        let mut old_bytes = Vec::new();
+        old.read_to_end(&mut old_bytes).unwrap();
+        assert_eq!(old_bytes, b"original");
+        assert_eq!(fs::read(&target).unwrap(), b"complete");
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
+
+        // Replacing a symlink changes that entry, not the referenced inode.
+        let referent = path.join("referent");
+        fs::write(&referent, b"leave intact").unwrap();
+        fs::remove_file(&target).unwrap();
+        std::os::unix::fs::symlink(&referent, &target).unwrap();
+        let mut staged = AtomicAppFile::begin(&dir, OsStr::new("record")).unwrap();
+        staged.write_all(b"regular data").unwrap();
+        staged.commit().unwrap();
+        assert!(!fs::symlink_metadata(&target).unwrap().is_symlink());
+        assert_eq!(fs::read(&referent).unwrap(), b"leave intact");
+    }
+}

@@ -180,3 +180,21 @@ Host tests cover malformed records, overflow, byte-preserving names and
 real local close-after-write. The Android fixture watches only a freshly
 created disposable cache directory and checks a matched rename cookie
 through the native Looper before removing its own files.
+
+### Stream and atomically publish an app file
+
+`AtomicAppFile` takes an already-open, app-controlled local directory
+and one relative entry name. It streams into a new private staging file,
+syncs the file, publishes it with directory-relative `renameat`, then
+syncs the directory. An existing reader sees the same old inode while new
+readers open the replacement. Dropping an uncommitted writer removes its
+own staging entry. A process crash can leave a staging file, and a failure
+syncing the directory after publication is explicitly reported as
+published, not rolled back.
+
+Use this only for local storage controlled by the app. Concurrent writes
+to the same entry are last-writer-wins; use application coordination if
+you need to prevent that. Tests check reader visibility, staging abort
+and successful sync calls on disposable files, not power-loss recovery.
+References: [Bionic fcntl](https://android.googlesource.com/platform/bionic/+/3623d80675e5321b92c2d88a7b7ec6bd998d81d5/libc/include/fcntl.h)
+and [POSIX rename](https://pubs.opengroup.org/onlinepubs/9799919799/functions/rename.html).

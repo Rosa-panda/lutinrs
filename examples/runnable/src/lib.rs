@@ -1599,10 +1599,16 @@ fn verify_native_directory_watch(
     let cache = cache.to_path_buf();
     std::thread::spawn(move || -> Result<(), String> {
         use lutin_android_bridge::native::{
-            DirectoryChange, DirectoryChangeFlags, FdInterest, NativeDirectoryWatch, NativeLooper,
-            PollEvent,
+            AtomicAppFile, DirectoryChange, DirectoryChangeFlags, FdInterest, NativeDirectoryWatch,
+            NativeLooper, PollEvent,
         };
-        use std::{fs, io::Write, path::PathBuf, time::Duration};
+        use std::{
+            ffi::OsStr,
+            fs,
+            io::{Read, Write},
+            path::PathBuf,
+            time::Duration,
+        };
 
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             const BEFORE: &str = "before";
@@ -1667,6 +1673,33 @@ fn verify_native_directory_watch(
                 }
                 if closed && from.is_some_and(|cookie| cookie != 0 && Some(cookie) == to) {
                     looper.remove(token)?;
+                    let target = path.join(AFTER);
+                    let mut old_reader = fs::File::open(&target)?;
+                    {
+                        let mut staging = AtomicAppFile::begin(&root, OsStr::new(AFTER))?;
+                        staging.write_all(b"discard this stage")?;
+                    }
+                    if fs::read(&target)? != b"synthetic file event"
+                        || fs::read_dir(&path)?.count() != 1
+                    {
+                        return Err("app file abort changed the destination or left a stage".into());
+                    }
+                    let mut stage = AtomicAppFile::begin(&root, OsStr::new(AFTER))?;
+                    stage.write_all(b"atomic ")?;
+                    stage.write_all(b"replacement")?;
+                    if fs::read(&target)? != b"synthetic file event" {
+                        return Err("app opened destination changed before publication".into());
+                    }
+                    stage.commit()?;
+                    let mut old_bytes = Vec::new();
+                    old_reader.read_to_end(&mut old_bytes)?;
+                    if old_bytes != b"synthetic file event"
+                        || fs::read(&target)? != b"atomic replacement"
+                        || fs::read_dir(&path)?.count() != 1
+                    {
+                        return Err("app atomic replacement was not complete".into());
+                    }
+                    log::info!("LutinRS verified atomic app-file replacement and abort");
                     log::info!("LutinRS verified native app directory watch and rename cookie");
                     return Ok(());
                 }
