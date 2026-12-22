@@ -485,6 +485,12 @@ fn verify_virtual_motion_sensor(
         let capability = queue
             .capabilities(MotionSensor::Accelerometer)
             .map_err(|e| e.to_string())?;
+        use lutin_android_bridge::native::MotionReportingMode;
+        let properties = queue.properties(MotionSensor::Accelerometer).map_err(|e| e.to_string())?;
+        if properties.reporting_mode != MotionReportingMode::Continuous {
+            return Err("unexpected reporting mode for the virtual accelerometer".into());
+        }
+        log::info!("LutinRS verified native virtual motion properties before sensor registration");
         if !matches!(queue.set_streaming_period(MotionSensor::Accelerometer, Duration::from_millis(35)), Err(SensorError::InactiveSensor)) {
             return Err("sensor period changed without a registration".into());
         }

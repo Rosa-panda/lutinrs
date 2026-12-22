@@ -39,3 +39,19 @@ Unknown values remain lossless. Neither the reserved fields, the
 sensor name nor the driver-local identity are exposed. The simpler
 `read_batch` remains available without an accuracy field; both use
 the same bounded, heap-free decoder.
+
+### Static properties and direct-channel readiness
+
+`MotionSensorQueue::properties` reads the public nonidentifying
+resolution, reporting mode, wake-up flag, and advertised direct-rate and
+transport support on the same selected app sensor, before activating
+sampling. It does not return sensor names or handles. Reported resolution is
+separate from per-sample status; nominal direct-rate categories are not
+measured cadence. Each transport support bit remains separate from
+Android's rate report. This API does not allocate a shared memory channel,
+increase the sampling rate, wake the device, or infer permissions.
+
+See [NDK sensor declarations](https://developer.android.com/ndk/reference/group/sensor)
+and [AOSP native getters](https://android.googlesource.com/platform/frameworks/base/+/main/native/android/sensor.cpp).
+The API35 test checks that Android reports a continuous virtual
+accelerometer before registering the existing synthetic sample queue.

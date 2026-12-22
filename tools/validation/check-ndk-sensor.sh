@@ -6,6 +6,7 @@ src=$(mktemp)
 trap 'rm -f "$src"' EXIT
 cat > "$src" <<'C'
 #include <android/sensor.h>
+#include <stdbool.h>
 #include <stddef.h>
 #define TYPE(fn,sig) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn),sig),#fn " prototype")
 _Static_assert(ASENSOR_TYPE_ACCELEROMETER==1&&ASENSOR_TYPE_GYROSCOPE==4,"sensor types");
@@ -23,6 +24,16 @@ _Static_assert(ASENSOR_STATUS_NO_CONTACT==-1 && ASENSOR_STATUS_UNRELIABLE==0 &&
     ASENSOR_STATUS_ACCURACY_LOW==1 && ASENSOR_STATUS_ACCURACY_MEDIUM==2 &&
     ASENSOR_STATUS_ACCURACY_HIGH==3,"native motion accuracy constants");
 TYPE(ASensor_getMinDelay,int(*)(ASensor const*));
+TYPE(ASensor_getResolution,float(*)(ASensor const*));
+TYPE(ASensor_getReportingMode,int(*)(ASensor const*));
+TYPE(ASensor_isWakeUpSensor,bool(*)(ASensor const*));
+TYPE(ASensor_getHighestDirectReportRateLevel,int(*)(ASensor const*));
+TYPE(ASensor_isDirectChannelTypeSupported,bool(*)(ASensor const*,int));
+_Static_assert(AREPORTING_MODE_INVALID == -1 && AREPORTING_MODE_CONTINUOUS == 0 &&
+ AREPORTING_MODE_ON_CHANGE == 1 && AREPORTING_MODE_ONE_SHOT == 2 && AREPORTING_MODE_SPECIAL_TRIGGER == 3, "reporting mode ABI");
+_Static_assert(ASENSOR_DIRECT_RATE_STOP == 0 && ASENSOR_DIRECT_RATE_NORMAL == 1 &&
+ ASENSOR_DIRECT_RATE_FAST == 2 && ASENSOR_DIRECT_RATE_VERY_FAST == 3, "direct rate ABI");
+_Static_assert(ASENSOR_DIRECT_CHANNEL_TYPE_SHARED_MEMORY == 1 && ASENSOR_DIRECT_CHANNEL_TYPE_HARDWARE_BUFFER == 2, "direct channel ABI");
 TYPE(ASensor_getFifoMaxEventCount,int(*)(ASensor const*));
 TYPE(ASensor_getFifoReservedEventCount,int(*)(ASensor const*));
 TYPE(ASensorEventQueue_registerSensor,int(*)(ASensorEventQueue*,ASensor const*,int32_t,int64_t));

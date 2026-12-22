@@ -148,6 +148,84 @@ impl SensorEpoch {
     }
 }
 
+/// Native reporting mode, not an active subscription or measured cadence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MotionReportingMode {
+    Unavailable,
+    Continuous,
+    OnChange,
+    OneShot,
+    SpecialTrigger,
+    Other(i32),
+}
+impl From<i32> for MotionReportingMode {
+    fn from(raw: i32) -> Self {
+        match raw {
+            -1 => Self::Unavailable,
+            0 => Self::Continuous,
+            1 => Self::OnChange,
+            2 => Self::OneShot,
+            3 => Self::SpecialTrigger,
+            code => Self::Other(code),
+        }
+    }
+}
+
+/// Highest direct-channel rate class advertised by Android, not actual Hz.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MotionDirectRate {
+    Unsupported,
+    Normal,
+    Fast,
+    VeryFast,
+    Other(i32),
+}
+impl From<i32> for MotionDirectRate {
+    fn from(raw: i32) -> Self {
+        match raw {
+            0 => Self::Unsupported,
+            1 => Self::Normal,
+            2 => Self::Fast,
+            3 => Self::VeryFast,
+            code => Self::Other(code),
+        }
+    }
+}
+
+/// Static, nonidentifying metadata from the app-selected motion sensor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MotionSensorProperties {
+    /// Positive platform resolution in the sensor's native unit, if reported.
+    /// This is not sample accuracy.
+    pub resolution: Option<f32>,
+    pub reporting_mode: MotionReportingMode,
+    /// An advertised property, never a request to wake a device.
+    pub wake_up_sensor: bool,
+    pub highest_direct_rate: MotionDirectRate,
+    pub shared_memory_direct_channel: bool,
+    pub hardware_buffer_direct_channel: bool,
+}
+impl MotionSensorProperties {
+    #[cfg(any(target_os = "android", test))]
+    pub(super) fn from_native(
+        resolution: f32,
+        reporting_mode: i32,
+        wake_up_sensor: bool,
+        highest_direct_rate: i32,
+        shared_memory: bool,
+        hardware_buffer: bool,
+    ) -> Self {
+        Self {
+            resolution: (resolution.is_finite() && resolution > 0.0).then_some(resolution),
+            reporting_mode: reporting_mode.into(),
+            wake_up_sensor,
+            highest_direct_rate: highest_direct_rate.into(),
+            shared_memory_direct_channel: shared_memory,
+            hardware_buffer_direct_channel: hardware_buffer,
+        }
+    }
+}
+
 /// Public motion sensor timing and FIFO information, without hardware
 /// names, serials, or other identifying metadata. Zero FIFO capacity means
 /// no hardware batching capacity is advertised.
@@ -183,6 +261,26 @@ impl std::error::Error for SensorError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn static_sensor_metadata_does_not_invent_rate_or_resolution() {
+        for invalid in [f32::NAN, f32::INFINITY, 0.0, -1.0] {
+            let properties =
+                MotionSensorProperties::from_native(invalid, -1, false, 0, false, false);
+            assert_eq!(properties.resolution, None);
+            assert_eq!(properties.reporting_mode, MotionReportingMode::Unavailable);
+            assert_eq!(
+                properties.highest_direct_rate,
+                MotionDirectRate::Unsupported
+            );
+        }
+        let properties = MotionSensorProperties::from_native(0.25, 17, true, 4, true, false);
+        assert_eq!(properties.resolution, Some(0.25));
+        assert_eq!(properties.reporting_mode, MotionReportingMode::Other(17));
+        assert_eq!(properties.highest_direct_rate, MotionDirectRate::Other(4));
+        assert!(properties.shared_memory_direct_channel);
+        assert!(!properties.hardware_buffer_direct_channel);
+    }
+
     #[test]
     fn native_accuracy_uses_an_exact_lossless_signed_byte() {
         for code in i8::MIN..=i8::MAX {

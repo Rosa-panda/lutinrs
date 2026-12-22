@@ -3,7 +3,7 @@
 use super::sensor_types::SensorEpoch;
 use super::{
     FdToken, LoopError, MotionAccuracy, MotionSample, MotionSampleWithAccuracy, MotionSampling,
-    MotionSensor, MotionSensorCapabilities, NativeLooper, PollOutcome, SensorBatch, SensorError,
+    MotionSensor, MotionSensorCapabilities, MotionSensorProperties, NativeLooper, PollOutcome, SensorBatch, SensorError,
     TimerClock,
 };
 use core::{
@@ -70,6 +70,11 @@ unsafe extern "C" {
     ) -> *mut Queue;
     fn ASensorManager_destroyEventQueue(manager: *mut Manager, queue: *mut Queue) -> i32;
     fn ASensor_getMinDelay(sensor: *const Sensor) -> i32;
+    fn ASensor_getResolution(sensor: *const Sensor) -> f32;
+    fn ASensor_getReportingMode(sensor: *const Sensor) -> i32;
+    fn ASensor_isWakeUpSensor(sensor: *const Sensor) -> bool;
+    fn ASensor_getHighestDirectReportRateLevel(sensor: *const Sensor) -> i32;
+    fn ASensor_isDirectChannelTypeSupported(sensor: *const Sensor, channel_type: i32) -> bool;
     fn ASensor_getFifoMaxEventCount(sensor: *const Sensor) -> i32;
     fn ASensor_getFifoReservedEventCount(sensor: *const Sensor) -> i32;
     fn ASensorEventQueue_registerSensor(
@@ -212,6 +217,26 @@ impl MotionSensorQueue<'_> {
             minimum_period: (minimum > 0).then(|| Duration::from_micros(minimum as u64)),
             fifo_capacity: capacity as u32,
             fifo_reserved: reserved as u32,
+        })
+    }
+
+    /// Observe the selected sensor without enabling it or creating a direct
+    /// channel. Advertised support is not permission or sampling evidence.
+    pub fn properties(&self, kind: MotionSensor) -> Result<MotionSensorProperties, SensorError> {
+        let sensor = self.default_sensor(kind)?.as_ptr();
+        const SHARED_MEMORY: i32 = 1;
+        const HARDWARE_BUFFER: i32 = 2;
+        // SAFETY: all queries use the same borrowed default sensor from
+        // our live app manager and the fixed public NDK channel constants.
+        Ok(unsafe {
+            MotionSensorProperties::from_native(
+                ASensor_getResolution(sensor),
+                ASensor_getReportingMode(sensor),
+                ASensor_isWakeUpSensor(sensor),
+                ASensor_getHighestDirectReportRateLevel(sensor),
+                ASensor_isDirectChannelTypeSupported(sensor, SHARED_MEMORY),
+                ASensor_isDirectChannelTypeSupported(sensor, HARDWARE_BUFFER),
+            )
         })
     }
 
