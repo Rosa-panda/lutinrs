@@ -1832,10 +1832,40 @@ fn verify_local_binder_bytes() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("native Binder byte reply envelope or independent bounds mismatch".into());
     }
+    let mut short = [core::mem::MaybeUninit::new(0x22); 2];
+    if !matches!(
+        endpoint.exchange_bytes_into(1, &[0xff, 0, 0x80], &mut short),
+        Err(LocalBinderError::ByteReplyDestinationTooSmall { required: 3 })
+    ) {
+        return Err("private Binder accepted undersized caller reply storage".into());
+    }
+    // The allocator rejected the short buffer before offering its pointer.
+    if short.iter().any(|byte| unsafe { byte.assume_init() } != 0x22) {
+        return Err("private Binder wrote into a refused destination".into());
+    }
+    let mut storage = [core::mem::MaybeUninit::new(0x31); 5];
+    if !endpoint.exchange_bytes_into(9, &[], &mut [])?.is_empty() {
+        return Err("private Binder empty reply was not empty".into());
+    }
+    if !matches!(
+        endpoint.exchange_bytes_into(3, &[], &mut storage),
+        Err(LocalBinderError::Rejected(code)) if code == reject
+    ) || !matches!(
+        endpoint.exchange_bytes_into(2, &[], &mut storage),
+        Err(LocalBinderError::ByteReplyTooLarge { maximum: 4 })
+    ) {
+        return Err("private Binder caller storage changed typed error handling".into());
+    }
+    let copied = endpoint.exchange_bytes_into(1, &[0xff, 0, 0x80], &mut storage)?;
     drop(endpoint);
-    if reply != [0x80, 0, 0xff] {
+    if reply != [0x80, 0, 0xff] || copied != [0x80, 0, 0xff] {
         return Err("native Binder byte reply did not outlive its own parcel and endpoint".into());
     }
+    // The allocator offered only three bytes to the native reader.
+    if storage[3..].iter().any(|byte| unsafe { byte.assume_init() } != 0x31) {
+        return Err("private Binder caller reply touched its unused tail".into());
+    }
+    log::info!("LutinRS verified direct private Binder reply into caller-owned storage");
     Ok(())
 }
 

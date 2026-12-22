@@ -4,6 +4,7 @@
 use core::{
     ffi::{c_char, c_void},
     marker::PhantomData,
+    mem::MaybeUninit,
     num::NonZeroI32,
     ptr::{self, NonNull},
 };
@@ -301,6 +302,60 @@ fn read_bounded(parcel: *const Parcel, read: ReadBytes, maximum: usize) -> Resul
     state.value.ok_or(BAD_VALUE)
 }
 
+struct CallerReplyBuffer {
+    ptr: *mut i8,
+    capacity: usize,
+    maximum: usize,
+    offered: Option<usize>,
+    insufficient: Option<usize>,
+}
+unsafe extern "C" fn allocate_caller_reply(
+    context: *mut c_void, length: i32, out: *mut *mut i8,
+) -> bool {
+    // SAFETY: synchronous NDK allocator, with the stack state and native
+    // pointer slot valid for the duration of AParcel_readByteArray.
+    let Some(context) = (unsafe { context.cast::<CallerReplyBuffer>().as_mut() }) else {
+        return false;
+    };
+    let Ok(length) = usize::try_from(length) else { return false; };
+    if out.is_null() || context.offered.is_some() || context.insufficient.is_some()
+        || length > context.maximum {
+        return false;
+    }
+    if length > context.capacity {
+        context.insufficient = Some(length);
+        return false;
+    }
+    context.offered = Some(length);
+    unsafe { out.write(context.ptr) };
+    true
+}
+
+fn read_reply_into(
+    parcel: *const Parcel,
+    read: ReadBytes,
+    maximum: usize,
+    storage: &mut [MaybeUninit<u8>],
+) -> Result<&[u8], LocalBinderError> {
+    let mut state = CallerReplyBuffer {
+        ptr: storage.as_mut_ptr().cast(),
+        capacity: storage.len(),
+        maximum,
+        offered: None,
+        insufficient: None,
+    };
+    let code = unsafe { read(parcel, (&mut state as *mut CallerReplyBuffer).cast(), allocate_caller_reply) };
+    if let Some(required) = state.insufficient {
+        return Err(LocalBinderError::ByteReplyDestinationTooSmall { required });
+    }
+    check("AParcel_readByteArray caller reply", code)?;
+    let valid = state.offered.ok_or(LocalBinderError::InvalidByteReply)?;
+    // SAFETY: exact successful AParcel_readByteArray after offering the
+    // checked destination. Native filled this prefix synchronously; the
+    // unused suffix might still be uninitialized and is not exposed.
+    Ok(unsafe { core::slice::from_raw_parts(storage.as_ptr().cast(), valid) })
+}
+
 fn write_byte_reply(
     api: &Api,
     input: *const Parcel,
@@ -425,6 +480,7 @@ pub enum LocalBinderError {
     BytesHandlerNotConfigured,
     ByteReplyHandlerNotConfigured,
     ByteReplyTooLarge { maximum: usize },
+    ByteReplyDestinationTooSmall { required: usize },
     InvalidByteReply,
     InvalidByteLimit,
     BytePayloadTooLarge { maximum: usize },
@@ -694,6 +750,35 @@ impl AppLocalBinder {
         operation: u16,
         bytes: &[u8],
     ) -> Result<Vec<u8>, LocalBinderError> {
+        self.exchange_bytes_using(operation, bytes, |parcel, read, maximum| {
+            read_bounded(parcel, read, maximum).map_err(|code| LocalBinderError::Native {
+                operation: "AParcel_readByteArray reply",
+                code,
+            })
+        })
+    }
+
+    /// Copy a bounded same-process reply directly into caller storage,
+    /// without allocating a Rust reply vector. Only a successful native
+    /// copy returns an initialized prefix. Do not assume a returned error
+    /// initializes any portion of the destination; the unused tail is never read.
+    pub fn exchange_bytes_into<'out>(
+        &self,
+        operation: u16,
+        bytes: &[u8],
+        reply: &'out mut [MaybeUninit<u8>],
+    ) -> Result<&'out [u8], LocalBinderError> {
+        self.exchange_bytes_using(operation, bytes, |parcel, read, maximum| {
+            read_reply_into(parcel, read, maximum, reply)
+        })
+    }
+
+    fn exchange_bytes_using<T>(
+        &self,
+        operation: u16,
+        bytes: &[u8],
+        receive: impl FnOnce(*const Parcel, ReadBytes, usize) -> Result<T, LocalBinderError>,
+    ) -> Result<T, LocalBinderError> {
         let handler = self
             .state
             .byte_reply_handler
@@ -715,12 +800,7 @@ impl AppLocalBinder {
             (self.api.read32)(output.raw, &mut envelope)
         })?;
         match envelope {
-            REPLY_OK => read_bounded(output.raw, read, handler.reply_maximum).map_err(|code| {
-                LocalBinderError::Native {
-                    operation: "AParcel_readByteArray reply",
-                    code,
-                }
-            }),
+            REPLY_OK => receive(output.raw, read, handler.reply_maximum),
             REPLY_REJECTED => {
                 let mut code = 0;
                 check("AParcel_readInt32 application status", unsafe {

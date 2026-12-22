@@ -114,3 +114,12 @@ and the caller checks the declared size again before allocating.
 is dropped. The transport bounds don't constrain work within your handler.
 The emulator checks empty and binary replies, different request and
 response limits, oversized reply rejection, ownership and application status.
+
+`exchange_bytes_into` reuses caller-provided `MaybeUninit<u8>` storage
+for a successful bounded same-process reply. The public
+[NDK AParcel_readByteArray](https://developer.android.com/ndk/reference/group/ndk-binder#aparcel_readbytearray)
+allocator sees the length first and refuses a destination that is too
+small before providing a writable pointer. The borrowed reply is only the
+initialized prefix after a successful read. The unused tail never becomes
+part of the reply, and no bytes are promised on error. It avoids allocating
+a Rust reply vector; it does not remove Binder parcel serialization.
