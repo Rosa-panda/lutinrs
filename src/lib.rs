@@ -82,7 +82,29 @@ pub fn manifest_class(
 /// does not declare, start or bind the component, or grant permissions.
 pub fn telecom_binding_class(class: &str) -> Result<Vec<u8>, Error> {
     const PARENT: &str = "Landroid/telecom/ConnectionService;";
-    validate_classes(class, PARENT)?;
+    validate_app_subclass(class, PARENT)?;
+    Ok(dex::constructor_only_class(class, PARENT))
+}
+
+/// Emit a final app-owned Android NetworkCallback with a real super()
+/// constructor and exact native overrides for available, capabilities, and
+/// lost notifications. No initializer or native library loader is emitted.
+/// Load it with the app's loader as parent and register the methods before
+/// constructing or handing the instance to Android.
+pub fn default_network_callback_class(class: &str) -> Result<Vec<u8>, Error> {
+    const PARENT: &str = "Landroid/net/ConnectivityManager$NetworkCallback;";
+    const NETWORK: &str = "Landroid/net/Network;";
+    const CAPABILITIES: &str = "Landroid/net/NetworkCapabilities;";
+    validate_app_subclass(class, PARENT)?;
+    Ok(dex::registered_subclass(class, PARENT, &[
+        Method { name: "onAvailable", ret: "V", params: &[NETWORK] },
+        Method { name: "onCapabilitiesChanged", ret: "V", params: &[NETWORK, CAPABILITIES] },
+        Method { name: "onLost", ret: "V", params: &[NETWORK] },
+    ]))
+}
+
+fn validate_app_subclass(class: &str, parent: &str) -> Result<(), Error> {
+    validate_classes(class, parent)?;
     if !class.contains('/')
         || ["Landroid/", "Ljava/", "Ljavax/", "Ldalvik/", "Lcom/android/"]
             .iter()
@@ -90,7 +112,7 @@ pub fn telecom_binding_class(class: &str) -> Result<Vec<u8>, Error> {
     {
         return Err(Error::InvalidClass);
     }
-    Ok(dex::constructor_only_class(class, PARENT))
+    Ok(())
 }
 
 fn validate_classes(class: &str, parent: &str) -> Result<(), Error> {
@@ -206,6 +228,24 @@ mod tests {
             interface(CLASS, RUNNABLE, &[m]),
             Err(Error::InvalidMethodName)
         );
+    }
+
+    #[test]
+    fn network_callback_class_has_native_methods_and_no_library_loader() {
+        let dex = default_network_callback_class("Ldev/example/Callback;").unwrap();
+        assert_eq!(dex, default_network_callback_class("Ldev/example/Callback;").unwrap());
+        assert_eq!(default_network_callback_class("Landroid/net/Callback;"), Err(Error::InvalidClass));
+        for plain in [
+            "Landroid/net/ConnectivityManager$NetworkCallback;",
+            "onAvailable",
+            "onCapabilitiesChanged",
+            "onLost",
+        ] {
+            assert!(dex.windows(plain.len()).any(|w| w == plain.as_bytes()));
+        }
+        for forbidden in ["<clinit>", "loadLibrary"] {
+            assert!(!dex.windows(forbidden.len()).any(|w| w == forbidden.as_bytes()));
+        }
     }
 
     #[test]

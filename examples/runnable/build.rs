@@ -37,4 +37,9 @@ fn main() {
             .expect("emit synthetic VoIP Consumer"),
     )
     .expect("write private Consumer fixture");
+    let network = lutin_android_bridge::default_network_callback_class(
+        "Ldev/lutinrs/runnable/NetworkFixtureCallback;",
+    ).expect("emit owned NetworkCallback subclass");
+    std::fs::write(out.join("network-callback.dex"), network)
+        .expect("write private NetworkCallback fixture");
 }

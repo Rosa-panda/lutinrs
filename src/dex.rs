@@ -232,6 +232,11 @@ pub fn constructor_only_class(class: &str, superclass: &str) -> Vec<u8> {
     component_class(class, superclass, None, &[])
 }
 
+/// App-owned subclass whose native methods are explicitly registered by Rust.
+pub(crate) fn registered_subclass(class: &str, superclass: &str, methods: &[Method]) -> Vec<u8> {
+    component_class(class, superclass, None, methods)
+}
+
 fn component_class(class: &str, superclass: &str, library: Option<&str>, methods: &[Method]) -> Vec<u8> {
     const SYSTEM: &str = "Ljava/lang/System;";
     const STRING: &str = "Ljava/lang/String;";

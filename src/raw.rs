@@ -838,6 +838,40 @@ impl LocalClass<'_, '_> {
         }
     }
 
+    /// Invoke this exact class's no-argument constructor with JNI NewObjectA.
+    /// Keeps any Java exception pending. No reference escapes on failure.
+    ///
+    /// # Safety
+    /// The caller must authorize executing this class's Java constructor
+    /// and initialization and uphold its app-thread and reentrancy contract.
+    pub unsafe fn construct_no_args(&self) -> Result<LocalInstance<'_, '_>, Error> {
+        let env = self.0.env;
+        let table = env.ready_table()?;
+        // SAFETY: exact constructor lookup, allocation, and deletion slots.
+        let (get_method, new, delete) = unsafe {
+            (
+                core::ptr::addr_of!((*table).get_method_id).read(),
+                core::ptr::addr_of!((*table).new_object_a).read(),
+                core::ptr::addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let get_method = get_method.ok_or(Error::MissingFunction("GetMethodID"))?;
+        let new = new.ok_or(Error::MissingFunction("NewObjectA"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        // SAFETY: the constructor and signature are resolved on this exact class.
+        let ctor = unsafe {
+            get_method(
+                env.ptr.as_ptr(), self.0.ptr.as_ptr(), c"<init>".as_ptr(), c"()V".as_ptr(),
+            )
+        };
+        let ctor = env.checked_pointer(ctor, "no-arg constructor")?;
+        // SAFETY: exact constructor with no arguments and current env.
+        let object = unsafe {
+            new(env.ptr.as_ptr(), self.0.ptr.as_ptr(), ctor.as_ptr(), core::ptr::null())
+        };
+        env.owned_ref(object, delete, "NewObjectA").map(LocalInstance)
+    }
+
     /// Allocate an instance without executing any Java constructor.
     ///
     /// # Safety

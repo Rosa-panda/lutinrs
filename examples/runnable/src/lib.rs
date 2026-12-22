@@ -23,6 +23,7 @@ use frames::{
 
 mod avc_encode_fixture;
 mod avc_fixture;
+mod network_fixture;
 
 const APP_PACKAGE: &str = "dev.lutinrs.runnable";
 static DEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/callback.dex"));

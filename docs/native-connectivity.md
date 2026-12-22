@@ -23,3 +23,14 @@ exception-after-effect cases using local stubs. The permission-free ART
 fixture checks descriptors and permission refusal; it does not register a real
 subscription or use the network. Capability parsing is covered by the
 CheckJNI fixture, not by real callback delivery yet.
+
+
+`default_network_callback_class` builds an app-owned concrete class with the
+framework constructor and three exact overrides. Load this trusted DEX using
+the app loader as parent, register the native ABIs before exposing the object,
+then call `LocalClass::construct_no_args`. Never use `AllocObject` here:
+the public framework class constructor must establish its own lifecycle state.
+The generated class does not load a native library. Reject old generations in
+the Rust receiver; JNI methods must never unwind or hold a mutable receiver
+borrow across Android calls. The ART fixture constructs the class and checks
+synthetic virtual dispatch. It does not constitute real framework delivery.

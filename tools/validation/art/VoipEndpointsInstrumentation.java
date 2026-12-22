@@ -31,6 +31,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
     private static native int verifyNetworkRefusal(Context context,
             ConnectivityManager.NetworkCallback callback);
 
+    private static native ConnectivityManager.NetworkCallback newNetworkFixture(ClassLoader loader);
+    private static native int networkFixtureCount();
+
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
         start();
@@ -82,10 +85,22 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
                         ConnectivityManager.NetworkCallback.class).getReturnType() != void.class) {
                 throw new IllegalStateException("default network callback ABI");
             }
-            int network = verifyNetworkRefusal(getTargetContext(),
-                    new ConnectivityManager.NetworkCallback());
+            ConnectivityManager.NetworkCallback callback = newNetworkFixture(getContext().getClassLoader());
+            if (callback == null || callback.getClass().getSuperclass() != ConnectivityManager.NetworkCallback.class) {
+                throw new IllegalStateException("generated network superclass or JNI construction");
+            }
+            // Deliberately synthetic: verify only virtual dispatch and ABI
+            // order, not a network or framework callback delivery.
+            callback.onAvailable(null);
+            callback.onCapabilitiesChanged(null, null);
+            callback.onLost(null);
+            if (networkFixtureCount() != 3) {
+                throw new IllegalStateException("generated network dispatch");
+            }
+            int network = verifyNetworkRefusal(getTargetContext(), callback);
             if (verification == 0 && failureVerification == 0 && network == 0) {
                 code = Activity.RESULT_OK;
+                result.putString("lutinrs_network_dex", "verified Rust-generated NetworkCallback construction and dispatch on ART");
                 result.putString("lutinrs_network_callback", "verified default-network ABI and permission refusal on ART");
                 result.putString("lutinrs_voip", "verified exact native VoIP endpoint choices on ART");
                 result.putString("lutinrs_voip_control_abi", "verified CallControl descriptors on ART");
