@@ -5,6 +5,8 @@ mod activity;
 mod atomic_file;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 pub use atomic_file::{AtomicAppFile, AtomicFileCommitError, open_published_app_file};
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+pub use atomic_file::StagedPipeProgress;
 mod event;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 mod event_counter;

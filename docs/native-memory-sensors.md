@@ -226,3 +226,18 @@ and [the KEEP_SIZE contract](https://man7.org/linux/man-pages/man2/fallocate.2.h
 The host and Android fixtures use a bounded 8 KiB reservation on a
 disposable app file and check overflow, original visibility and exact
 final bytes. This is not a storage throughput measurement.
+
+`AtomicAppFile::try_stage_pipe` feeds a caller-owned anonymous
+`PipeReader` into the unpublished inode using native Linux/Bionic
+`splice`. Only one bounded transfer is attempted. Empty-but-open,
+positive partial progress, and drained-and-closed are separate outcomes.
+The pipe read does not wait for data, but the file write may block;
+run it on a worker. It removes the Rust payload buffer, not necessarily
+all internal kernel copies. The ordinary explicit commit and cleanup
+rules still apply.
+
+References: [Bionic Android 15 splice ABI](https://github.com/aosp-mirror/platform_bionic/blob/android-15.0.0_r1/libc/include/fcntl.h),
+[Linux v6.12 splice implementation](https://github.com/torvalds/linux/blob/v6.12/fs/splice.c)
+and [Linux splice(2) blocking behavior](https://man7.org/linux/man-pages/man2/splice.2.html).
+The fixtures use a disposable private pipe and cache staging file only,
+and check the exact final bytes and unchanged pre-publication destination.

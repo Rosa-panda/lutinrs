@@ -4773,7 +4773,22 @@ fn verify_native_directory_watch(
                         return Err("native app-stage reservation accepted an overflowing range".into());
                     }
                     stage.reserve_range(0, 8192)?;
-                    stage.write_all(b"replacement")?;
+                    use lutin_android_bridge::native::StagedPipeProgress;
+                    let (mut pipe_in, mut pipe_out) = std::io::pipe()?;
+                    if stage.try_stage_pipe(&mut pipe_in, 12)? != StagedPipeProgress::WouldBlock {
+                        return Err("empty app pipe was treated as closed".into());
+                    }
+                    pipe_out.write_all(b"replacement")?;
+                    let first = stage.try_stage_pipe(&mut pipe_in, 4)?;
+                    drop(pipe_out);
+                    let last = stage.try_stage_pipe(&mut pipe_in, 12)?;
+                    let eof = stage.try_stage_pipe(&mut pipe_in, 12)?;
+                    if !matches!(first, StagedPipeProgress::Bytes(n) if n.get() == 4)
+                        || !matches!(last, StagedPipeProgress::Bytes(n) if n.get() == 7)
+                        || eof != StagedPipeProgress::EndOfStream
+                    {
+                        return Err("app pipe staging progress or EOF did not match".into());
+                    }
                     if fs::read(&target)? != b"synthetic file event" {
                         return Err("app opened destination changed before publication".into());
                     }
@@ -4826,6 +4841,7 @@ fn verify_native_directory_watch(
                     log::info!("LutinRS verified direct native app-file range publication");
                     log::info!("LutinRS verified atomic app-file replacement and abort");
                     log::info!("LutinRS verified app-stage reservation preserves cursor and published bytes");
+                    log::info!("LutinRS verified native app pipe staging distinguishes partial progress and EOF");
                     log::info!(
                         "LutinRS verified app-file reload after atomic publish notification"
                     );

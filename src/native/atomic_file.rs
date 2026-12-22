@@ -36,6 +36,14 @@ unsafe extern "C" {
 unsafe extern "C" {
     fn sendfile64(out: i32, input: i32, offset: *mut i64, count: usize) -> isize;
     fn fallocate64(fd: i32, mode: i32, offset: i64, length: i64) -> i32;
+    fn splice(
+        input: i32,
+        input_offset: *mut i64,
+        output: i32,
+        output_offset: *mut i64,
+        length: usize,
+        flags: u32,
+    ) -> isize;
 }
 
 #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
@@ -168,6 +176,17 @@ pub struct AtomicAppFile<'directory> {
     unpublished: bool,
 }
 
+/// Result of one bounded pipe transfer into an unpublished stage.
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StagedPipeProgress {
+    Bytes(core::num::NonZeroUsize),
+    /// The kernel couldn't make progress without waiting. This is not EOF.
+    WouldBlock,
+    /// The pipe is drained and all its write handles have closed.
+    EndOfStream,
+}
+
 impl<'directory> AtomicAppFile<'directory> {
     /// Stream to a new private file without opening the target for writing.
     /// Target is one relative entry, never a path or a followed symlink.
@@ -250,6 +269,58 @@ impl<'directory> AtomicAppFile<'directory> {
             return Err(io::Error::last_os_error());
         }
         Ok(())
+    }
+
+    /// Move up to one MiB from an application-owned anonymous pipe at
+    /// the stage's current cursor. No payload passes through a Rust buffer
+    /// and no publication is implied. A positive result may be short.
+    ///
+    /// This does not wait for pipe input, but the filesystem write itself
+    /// can block. Call only on a worker and serialize readers of any pipe
+    /// aliases. On error the app still owns both the stage and the pipe.
+    #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+    pub fn try_stage_pipe(
+        &mut self,
+        source: &mut io::PipeReader,
+        limit: usize,
+    ) -> io::Result<StagedPipeProgress> {
+        use core::{num::NonZeroUsize, ptr};
+        const SPLICE_F_NONBLOCK: u32 = 2;
+        const MAX_PIPE_TRANSFER: usize = 1024 * 1024;
+        if limit == 0 || limit > MAX_PIPE_TRANSFER {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected one byte to one MiB",
+            ));
+        }
+        // SAFETY: valid live pipe and stage fds; null offsets specify
+        // consumption from the pipe and use the stage's current cursor.
+        let moved = unsafe {
+            splice(
+                source.as_raw_fd(),
+                ptr::null_mut(),
+                self.file.as_raw_fd(),
+                ptr::null_mut(),
+                limit,
+                SPLICE_F_NONBLOCK,
+            )
+        };
+        if moved < 0 {
+            let error = io::Error::last_os_error();
+            return if error.kind() == io::ErrorKind::WouldBlock {
+                Ok(StagedPipeProgress::WouldBlock)
+            } else {
+                Err(error)
+            };
+        }
+        if moved as usize > limit {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "splice returned more than requested",
+            ));
+        }
+        Ok(NonZeroUsize::new(moved as usize)
+            .map_or(StagedPipeProgress::EndOfStream, StagedPipeProgress::Bytes))
     }
 
     /// Stage exactly a byte range from a stable app-owned regular file via
@@ -401,6 +472,51 @@ mod tests {
     use std::{fs, io::Read, path::PathBuf};
 
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn app_pipe_stage_distinguishes_would_block_short_transfer_and_eof() {
+        let path = std::env::temp_dir().join(format!("lutinrs-pipe-stage-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let directory = File::open(&path).unwrap();
+        let target = OsStr::new("target");
+        fs::write(path.join(target), b"published").unwrap();
+        let (mut reader, mut writer) = io::pipe().unwrap();
+        let mut stage = AtomicAppFile::begin(&directory, target).unwrap();
+        assert!(stage.try_stage_pipe(&mut reader, 0).is_err());
+        assert!(stage.try_stage_pipe(&mut reader, 1024 * 1024 + 1).is_err());
+        assert_eq!(
+            stage.try_stage_pipe(&mut reader, 8).unwrap(),
+            StagedPipeProgress::WouldBlock
+        );
+        stage.write_all(b"[").unwrap();
+        writer.write_all(b"rust").unwrap();
+        for limit in [2, 8] {
+            assert!(
+                matches!(stage.try_stage_pipe(&mut reader, limit).unwrap(), StagedPipeProgress::Bytes(n) if n.get() == 2)
+            );
+        }
+        assert_eq!(
+            stage.try_stage_pipe(&mut reader, 8).unwrap(),
+            StagedPipeProgress::WouldBlock
+        );
+        drop(writer);
+        assert_eq!(
+            stage.try_stage_pipe(&mut reader, 8).unwrap(),
+            StagedPipeProgress::EndOfStream
+        );
+        stage.write_all(b"]").unwrap();
+        assert_eq!(fs::read(path.join(target)).unwrap(), b"published");
+        stage.commit().unwrap();
+        assert_eq!(fs::read(path.join(target)).unwrap(), b"[rust]");
+    }
+
     #[test]
     fn stage_reservation_never_moves_cursor_extends_eof_or_touches_the_published_inode() {
         use std::io::Seek;
