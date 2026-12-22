@@ -3475,9 +3475,20 @@ fn verify_sealed_app_memory() -> Result<(), Box<dyn std::error::Error>> {
     use std::{fs::File, os::unix::fs::FileExt};
 
     const BYTES: &[u8] = &[0x07, 0x80, 0xff];
-    let source = SealedAppMemory::from_bytes(c"lutinrs-sealed-app", BYTES, BYTES.len())?;
-    if source.len() != BYTES.len() || source.map()?.bytes() != BYTES {
+    let immutable = SealedAppMemory::from_bytes(c"lutinrs-sealed-copy", BYTES, BYTES.len())?;
+    if immutable.len() != BYTES.len() || immutable.map()?.bytes() != BYTES {
         return Err("initial native sealed mapping contents changed".into());
+    }
+    let source = SealedAppMemory::try_generate(c"lutinrs-sealed-direct", 32, |staging| {
+        if staging != [0; 32] {
+            return Err(std::io::Error::other("new memfd staging was not zero-initialized"));
+        }
+        staging[..BYTES.len()].copy_from_slice(BYTES);
+        staging[31] = 0x87;
+        Ok(BYTES.len())
+    })?;
+    if source.len() != BYTES.len() || source.map()?.bytes() != BYTES {
+        return Err("native generated sealed mapping retained bytes outside its declared prefix".into());
     }
     let duplicate = File::from(source.as_fd().try_clone_to_owned()?);
     if duplicate.write_at(&[0], 0).err().and_then(|e| e.raw_os_error()) != Some(1)
@@ -3498,7 +3509,7 @@ fn verify_sealed_app_memory() -> Result<(), Box<dyn std::error::Error>> {
     if endpoint.call_with_fd(1, source.as_fd())? != BYTES.len() as i64 {
         return Err("sealed descriptor did not preserve bytes across the private Binder".into());
     }
-    log::info!("LutinRS verified kernel immutable memfd across private Binder descriptor handoff");
+    log::info!("LutinRS verified kernel immutable generated memfd across private Binder handoff");
     Ok(())
 }
 

@@ -21,7 +21,7 @@ mod sensor_types;
 #[cfg(any(target_os = "android", all(target_os = "linux", test)))]
 mod sealed_memory;
 #[cfg(any(target_os = "android", all(target_os = "linux", test)))]
-pub use sealed_memory::{SealedAppMemory, SealedAppMemoryView};
+pub use sealed_memory::{SealedAppMemory, SealedAppMemoryView, SealedMemoryGenerationError};
 #[cfg(target_os = "android")]
 mod shared_memory;
 pub use sensor_types::{

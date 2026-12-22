@@ -15,6 +15,7 @@ const MFD_ALLOW_SEALING: u32 = 2;
 const ADD_SEALS: i32 = 1033;
 const GET_SEALS: i32 = 1034;
 const PROT_READ: i32 = 1;
+const PROT_WRITE: i32 = 2;
 const MAP_SHARED: i32 = 1;
 const IMMUTABLE_SEALS: i32 = 0x0f; // SEAL, SHRINK, GROW, WRITE; not just FUTURE_WRITE.
 
@@ -82,6 +83,123 @@ fn seal_error() -> io::Error {
     )
 }
 
+/// Failure before publishing an immutable generated region.
+#[derive(Debug)]
+pub enum SealedMemoryGenerationError<E> {
+    Generate(E),
+    LengthOutOfBounds,
+    Native(io::Error),
+}
+
+impl<E: core::fmt::Display> core::fmt::Display for SealedMemoryGenerationError<E> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Generate(error) => write!(f, "sealed data generator: {error}"),
+            Self::LengthOutOfBounds => f.write_str("sealed data length exceeds staging capacity"),
+            Self::Native(error) => write!(f, "native sealed data: {error}"),
+        }
+    }
+}
+impl<E: std::error::Error + 'static> std::error::Error for SealedMemoryGenerationError<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Generate(error) => Some(error),
+            Self::Native(error) => Some(error),
+            Self::LengthOutOfBounds => None,
+        }
+    }
+}
+impl<E> From<io::Error> for SealedMemoryGenerationError<E> {
+    fn from(error: io::Error) -> Self {
+        Self::Native(error)
+    }
+}
+
+fn private_file(name: &CStr) -> io::Result<File> {
+    let create = memfd_api().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::Unsupported, "memfd_create is not available")
+    })?;
+    let raw = unsafe { create(name.as_ptr(), MFD_CLOEXEC | MFD_ALLOW_SEALING) };
+    if raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: success transfers a new descriptor not yet exposed to any peer.
+    Ok(File::from(unsafe { OwnedFd::from_raw_fd(raw) }))
+}
+
+fn publish_file(file: File, maximum: usize) -> io::Result<SealedAppMemory> {
+    if unsafe { fcntl(file.as_raw_fd(), ADD_SEALS, IMMUTABLE_SEALS) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    SealedAppMemory::from_owned_descriptor(file.into(), maximum)
+}
+
+struct WritableStaging<'file> {
+    _file: &'file mut File,
+    pointer: Option<NonNull<u8>>,
+    size: usize,
+}
+impl<'file> WritableStaging<'file> {
+    fn map(file: &'file mut File, size: usize) -> io::Result<Self> {
+        if size == 0 {
+            return Ok(Self {
+                _file: file,
+                pointer: None,
+                size,
+            });
+        }
+        let raw = unsafe {
+            mmap(
+                ptr::null_mut(),
+                size,
+                PROT_READ | PROT_WRITE,
+                MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        if raw as usize == usize::MAX {
+            return Err(io::Error::last_os_error());
+        }
+        let Some(pointer) = NonNull::new(raw.cast()) else {
+            unsafe { munmap(raw, size) };
+            return Err(io::Error::other("native staging mapping is null"));
+        };
+        Ok(Self {
+            _file: file,
+            pointer: Some(pointer),
+            size,
+        })
+    }
+
+    fn bytes(&mut self) -> &mut [u8] {
+        match self.pointer {
+            // SAFETY: zero-filled fresh file mapped for its checked size. The
+            // only descriptor remains private and the exclusive borrow controls the view.
+            Some(pointer) => unsafe {
+                core::slice::from_raw_parts_mut(pointer.as_ptr(), self.size)
+            },
+            None => &mut [],
+        }
+    }
+
+    fn unmap(&mut self) -> io::Result<()> {
+        if let Some(pointer) = self.pointer {
+            if unsafe { munmap(pointer.as_ptr().cast(), self.size) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            self.pointer = None;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for WritableStaging<'_> {
+    fn drop(&mut self) {
+        let _ = self.unmap();
+    }
+}
+
 /// An app-owned immutable data descriptor. The kernel rejects all shared
 /// writes and length changes; this is stronger than future-map write denial.
 pub struct SealedAppMemory {
@@ -97,20 +215,36 @@ impl SealedAppMemory {
         if bytes.len() > maximum || bytes.len() > isize::MAX as usize {
             return Err(size_error());
         }
-        let create = memfd_api().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::Unsupported, "memfd_create is not available")
-        })?;
-        let raw = unsafe { create(name.as_ptr(), MFD_CLOEXEC | MFD_ALLOW_SEALING) };
-        if raw < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: create success transfers the new file descriptor.
-        let mut file = File::from(unsafe { OwnedFd::from_raw_fd(raw) });
+        let mut file = private_file(name)?;
         file.write_all(bytes)?;
-        if unsafe { fcntl(file.as_raw_fd(), ADD_SEALS, IMMUTABLE_SEALS) } < 0 {
-            return Err(io::Error::last_os_error());
+        publish_file(file, maximum)
+    }
+
+    /// Write directly into fresh, private, zero-initialized mapped pages.
+    /// Only the returned prefix is kept. The writable map is released and
+    /// the file truncated before full seals are applied; on any error or
+    /// unwinding, nothing is published.
+    pub fn try_generate<E>(
+        name: &CStr,
+        capacity: usize,
+        generate: impl FnOnce(&mut [u8]) -> Result<usize, E>,
+    ) -> Result<Self, SealedMemoryGenerationError<E>> {
+        if capacity > isize::MAX as usize {
+            return Err(SealedMemoryGenerationError::LengthOutOfBounds);
         }
-        Self::from_owned_descriptor(file.into(), maximum)
+        let mut file = private_file(name)?;
+        file.set_len(capacity as u64)?;
+        let used = {
+            let mut map = WritableStaging::map(&mut file, capacity)?;
+            let used = generate(map.bytes()).map_err(SealedMemoryGenerationError::Generate)?;
+            if used > capacity {
+                return Err(SealedMemoryGenerationError::LengthOutOfBounds);
+            }
+            map.unmap()?;
+            used
+        };
+        file.set_len(used as u64)?;
+        Ok(publish_file(file, capacity)?)
     }
 
     /// Adopt a descriptor delivered by the app's own native handoff.
@@ -208,6 +342,39 @@ impl Drop for SealedAppMemoryView<'_> {
 mod tests {
     use super::*;
     use std::os::unix::fs::FileExt;
+
+    #[test]
+    fn generates_into_new_pages_and_seals_only_the_declared_prefix() {
+        let generated = SealedAppMemory::try_generate(c"generated", 16, |bytes| {
+            assert_eq!(bytes, [0; 16]);
+            bytes[..3].copy_from_slice(b"abc");
+            bytes[8] = 125;
+            Ok::<_, io::Error>(3)
+        })
+        .unwrap();
+        assert_eq!(generated.map().unwrap().bytes(), b"abc");
+        assert_eq!(
+            File::from(generated.as_fd().try_clone_to_owned().unwrap())
+                .metadata()
+                .unwrap()
+                .len(),
+            3
+        );
+        assert!(matches!(
+            SealedAppMemory::try_generate(c"abort", 16, |_| Err::<usize, _>("cancelled")),
+            Err(SealedMemoryGenerationError::Generate("cancelled")),
+        ));
+        assert!(matches!(
+            SealedAppMemory::try_generate(c"oversize", 4, |_| Ok::<_, io::Error>(5)),
+            Err(SealedMemoryGenerationError::LengthOutOfBounds),
+        ));
+        let empty = SealedAppMemory::try_generate(c"empty", 0, |bytes| {
+            assert!(bytes.is_empty());
+            Ok::<_, io::Error>(0)
+        })
+        .unwrap();
+        assert!(empty.is_empty());
+    }
 
     #[test]
     fn checks_immutability_after_independent_descriptor_adoption() {

@@ -113,3 +113,12 @@ which can use a future-write seal for a different mapping contract.
 The fixture checks write/grow/shrink denial, independent receiver limits,
 and native mapping on an app-owned local Binder transaction. This does
 not expose a peer service or map executable memory.
+
+
+`SealedAppMemory::try_generate` exposes fresh zeroed writable pages only
+inside a caller closure. No Rust staging buffer or descriptor is exposed.
+The bridge unmaps that writer, discards bytes outside the declared prefix,
+then seals and verifies the exact size before returning a read-only owner.
+An error, oversize return or unwind drops the staging region. The native
+fixture generates into a larger region, confirms only the declared prefix
+survives, and passes the sealed descriptor through the same private Binder.
