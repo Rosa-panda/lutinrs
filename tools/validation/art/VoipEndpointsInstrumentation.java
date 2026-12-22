@@ -70,6 +70,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
     private static native int holdOwnHardwareBuffer(Object buffer, Object wrong);
     private static native int inspectRetainedHardwareBuffer();
     private static native HardwareBuffer exportOwnHardwareBuffer();
+    private static native int inspectExportedHardwareIdentity(Object buffer);
 
     private static int checkHardwareBufferHandoff() {
         try (HardwareBuffer original = HardwareBuffer.create(7, 3, HardwareBuffer.RGBA_8888, 1,
@@ -84,8 +85,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
                     || exported.getLayers() != 1 || exported.getFormat() != HardwareBuffer.RGBA_8888) {
                 return 9;
             }
+            return inspectExportedHardwareIdentity(exported);
         }
-        return 0;
     }
 
     private static native int copyOwnMotionEvent(Object event, Object wrong);
@@ -233,8 +234,10 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
             else result.putInt("lutinrs_java_surface_failure", surface);
             if (motion == 0) result.putString("lutinrs_java_motion", "verified native app MotionEvent copy and history after recycle on ART");
             else result.putInt("lutinrs_java_motion_failure", motion);
-            if (hardware == 0) result.putString("lutinrs_java_hardware_buffer", "verified independent app HardwareBuffer owners across JNI on ART");
-            else result.putInt("lutinrs_java_hardware_buffer_failure", hardware);
+            if (hardware == 0) {
+                result.putString("lutinrs_java_hardware_buffer", "verified independent app HardwareBuffer owners across JNI on ART");
+                result.putString("lutinrs_hardware_buffer_identity", "same allocation across JNI handoffs with different identity for a separate allocation");
+            } else result.putInt("lutinrs_java_hardware_buffer_failure", hardware);
             if (memory == 0) result.putString("lutinrs_java_shared_memory", "verified independent native duplicate of app-owned Java SharedMemory on ART");
             else result.putInt("lutinrs_java_shared_memory_failure", memory);
             if (camera == 0) {

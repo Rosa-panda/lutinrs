@@ -166,6 +166,13 @@ pub struct BorrowedYuvHardwareBuffer<'frame> {
 }
 
 impl BorrowedYuvHardwareBuffer<'_> {
+    /// Correlate this allocation without extending the frame lease or
+    /// mapping the image. An allocation ID does not identify a frame.
+    pub fn allocation_id(&self) -> Result<Option<super::HardwareBufferId>, super::HardwareBufferError> {
+        // SAFETY: the enclosing AppYuvFrame borrow keeps the buffer live.
+        unsafe { super::hardware_buffer::allocation_id(self.buffer) }
+    }
+
     /// Borrow the raw Android handle without transferring a reference.
     ///
     /// # Safety

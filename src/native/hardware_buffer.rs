@@ -89,6 +89,31 @@ fn is_supported_api() -> Option<IsSupported> {
     })
 }
 
+/// Equality token for an app-owned native allocation, not a capability,
+/// pixel-lock, producer generation, or disk-persistent key. Use only to
+/// correlate resources in the lifetime of the owning app.
+#[derive(Clone, Copy, Eq, PartialEq, Hash)]
+pub struct HardwareBufferId(u64);
+
+type GetId = unsafe extern "C" fn(*const Buffer, *mut u64) -> i32;
+
+/// SAFETY: raw must point to a live native AHardwareBuffer for this call.
+pub(super) unsafe fn allocation_id(
+    raw: NonNull<c_void>,
+) -> Result<Option<HardwareBufferId>, HardwareBufferError> {
+    static API: OnceLock<Option<GetId>> = OnceLock::new();
+    let get = API.get_or_init(|| {
+        super::image_reader::lookup_optional(c"libandroid.so", c"AHardwareBuffer_getId")
+            // SAFETY: public API-31 symbol with exact checked NDK prototype.
+            .map(|symbol| unsafe { core::mem::transmute::<*mut c_void, GetId>(symbol.as_ptr()) })
+    });
+    let Some(get) = get else { return Ok(None) };
+    let mut id = 0;
+    // SAFETY: live buffer, writable u64 output; no access to buffer pixels.
+    status("AHardwareBuffer_getId", unsafe { get(raw.as_ptr().cast(), &mut id) })?;
+    Ok(Some(HardwareBufferId(id)))
+}
+
 const CPU_WRITE_OFTEN: u64 = 3 << 4;
 const CPU_READ_OFTEN: u64 = 3;
 const GPU_SAMPLED: u64 = 1 << 8;
@@ -201,6 +226,13 @@ impl JavaHardwareBuffer {
         // SAFETY: the caller keeps the original strong owner live here.
         unsafe { AHardwareBuffer_acquire(ptr.as_ptr()) };
         Self { ptr, _thread: PhantomData }
+    }
+
+    /// Compare this native owner with another owner of the same allocation.
+    /// Returns None when the platform lacks the API-31 query.
+    pub fn allocation_id(&self) -> Result<Option<HardwareBufferId>, HardwareBufferError> {
+        // SAFETY: the independent native reference is held by self.
+        unsafe { allocation_id(self.ptr.cast()) }
     }
 
     pub fn describe(&self) -> JavaHardwareBufferDescription {
@@ -317,6 +349,13 @@ impl HardwareBuffer {
     pub(super) fn gpu_importable(&self) -> bool {
         !self.poisoned && self.usage & GPU_SAMPLED != 0
     }
+    /// Native identity of this allocation (API 31+), independent of its
+    /// JNI wrapper or dimensions. This makes no claim about pixel readiness.
+    pub fn allocation_id(&self) -> Result<Option<HardwareBufferId>, HardwareBufferError> {
+        // SAFETY: self owns its native reference until drop.
+        unsafe { allocation_id(self.ptr.cast()) }
+    }
+
     pub fn usage_flags(&self) -> u64 {
         self.usage
     }

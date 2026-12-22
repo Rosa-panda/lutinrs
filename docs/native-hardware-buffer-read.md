@@ -59,3 +59,21 @@ The isolated ART fixture rejects a wrong JNI type, retains its own
 synthetic buffer from Java, closes the Java owner, then reads the
 original descriptor from Rust and releases the native ref. It does
 not map the buffer or capture anything.
+
+### Compare allocation identity without mapping pixels
+
+On API 31+, `AHardwareBuffer_getId` gives comparable identity for the
+Rust allocation, a retained app Java HardwareBuffer, and a borrowed native
+reader buffer while its frame stays live. `allocation_id()` returns `None`
+when the symbol is unavailable. The typed ID is an equality token, not an
+owning handle: it does not pin a buffer, identify a frame, imply producer
+completion, or authorize access. Keep the original ownership/fence rules.
+No raw identifier is exported or logged by these wrappers.
+
+The ART fixture compares two retained views of one allocation, a separate
+same-size native allocation, the retained view after the original Java
+owner closes, and the original Rust allocation with a new native view of
+its Java export. It does not map or inspect pixels.
+
+References: [Android NDK hardware buffers](https://developer.android.com/ndk/reference/group/a-hardware-buffer)
+and [AOSP native implementation](https://android.googlesource.com/platform/frameworks/native/+/refs/heads/main/libs/nativewindow/AHardwareBuffer.cpp).

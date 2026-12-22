@@ -252,9 +252,16 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     0
 }
 
+type RetainedHardware = (
+    lutin_android_bridge::native::JavaHardwareBuffer,
+    lutin_android_bridge::native::HardwareBufferId,
+);
+
 thread_local! {
-    static RETAINED_JAVA_HARDWARE: std::cell::RefCell<Option<lutin_android_bridge::native::JavaHardwareBuffer>> =
+    static RETAINED_JAVA_HARDWARE: std::cell::RefCell<Option<RetainedHardware>> =
         const { std::cell::RefCell::new(None) };
+    static EXPORTED_HARDWARE_ID: std::cell::Cell<Option<lutin_android_bridge::native::HardwareBufferId>> =
+        const { std::cell::Cell::new(None) };
 }
 
 #[no_mangle]
@@ -274,7 +281,19 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_holdOw
         return 3;
     }
     let Ok(owned) = (unsafe { env.retain_app_hardware_buffer(buffer) }) else { return 4 };
-    let _ = RETAINED_JAVA_HARDWARE.with(|state| state.replace(Some(owned)));
+    let Ok(Some(id)) = owned.allocation_id() else { return 5 };
+    let Ok(second) = (unsafe { env.retain_app_hardware_buffer(buffer) }) else { return 6 };
+    if !matches!(second.allocation_id(), Ok(Some(other)) if other == id) {
+        return 7;
+    }
+    use lutin_android_bridge::native::{HardwareBuffer, HardwareBufferUsage, PixelFormat};
+    let Ok(separate) =
+        HardwareBuffer::allocate(7, 3, PixelFormat::Rgba8888, HardwareBufferUsage::CpuReadWrite)
+    else { return 8 };
+    if !matches!(separate.allocation_id(), Ok(Some(other)) if other != id) {
+        return 10;
+    }
+    let _ = RETAINED_JAVA_HARDWARE.with(|state| state.replace(Some((owned, id))));
     0
 }
 
@@ -285,7 +304,10 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspec
 ) -> i32 {
     // The Java fixture already closed its reference, and calls back on the
     // same instrumentation thread. Taking the Rust slot also releases it.
-    let Some(owner) = RETAINED_JAVA_HARDWARE.with(|state| state.take()) else { return 1 };
+    let Some((owner, id)) = RETAINED_JAVA_HARDWARE.with(|state| state.take()) else { return 1 };
+    if !matches!(owner.allocation_id(), Ok(Some(retained_id)) if retained_id == id) {
+        return 11;
+    }
     let got = owner.describe();
     if (got.width, got.height, got.layers, got.raw_format) != (7, 3, 1, 1) || got.stride_pixels < got.width {
         return 2;
@@ -302,9 +324,29 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_export
     let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return core::ptr::null_mut() };
     let Ok(buffer) = HardwareBuffer::allocate(9, 5, PixelFormat::Rgba8888, HardwareBufferUsage::CpuReadWrite)
     else { return core::ptr::null_mut() };
+    let Ok(Some(id)) = buffer.allocation_id() else { return core::ptr::null_mut() };
+    EXPORTED_HARDWARE_ID.with(|slot| slot.set(Some(id)));
     // SAFETY: just allocated by this fixture, no CPU/GPU access was started.
     unsafe { env.export_app_hardware_buffer(buffer) }
         .map_or(core::ptr::null_mut(), |object| object.into_raw())
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspectExportedHardwareIdentity(
+    raw: *mut c_void,
+    _: *mut c_void,
+    java: *mut c_void,
+) -> i32 {
+    let Some(expected) = EXPORTED_HARDWARE_ID.with(|slot| slot.take()) else { return 12 };
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 13 };
+    let Some(java) = NonNull::new(java) else { return 14 };
+    // The app-owned Java export is still open on the instrumentation thread.
+    let Ok(retained) = (unsafe { env.retain_app_hardware_buffer(java) }) else { return 15 };
+    if matches!(retained.allocation_id(), Ok(Some(actual)) if actual == expected) {
+        0
+    } else {
+        16
+    }
 }
 
 thread_local! {

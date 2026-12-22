@@ -73,6 +73,9 @@ TYPE(AHardwareBuffer_release,void(*)(AHardwareBuffer*));
 TYPE(AHardwareBuffer_fromHardwareBuffer,AHardwareBuffer*(*)(JNIEnv*,jobject));
 TYPE(AHardwareBuffer_toHardwareBuffer,jobject(*)(JNIEnv*,AHardwareBuffer*));
 TYPE(AHardwareBuffer_describe,void(*)(const AHardwareBuffer*,AHardwareBuffer_Desc*));
+#if __ANDROID_API__ >= 31
+TYPE(AHardwareBuffer_getId,int(*)(const AHardwareBuffer*,uint64_t*));
+#endif
 TYPE(AHardwareBuffer_lock,int(*)(AHardwareBuffer*,uint64_t,int32_t,const ARect*,void**));
 TYPE(AHardwareBuffer_unlock,int(*)(AHardwareBuffer*,int32_t*));
 #if __ANDROID_API__ >= 29
