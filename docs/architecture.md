@@ -1,19 +1,26 @@
 # Architecture and acceptance criteria
 
-LutinRS is an Android-to-Rust bridge, not a UI framework or a replacement for
-the NDK or jni-rs. An application should be able to consume it without copying
+LutinRS is a Rust implementation of the Android framework bridge, not a UI
+framework or a replacement for the Android SDK or NDK. Its owned low-level
+layer calls only the system-provided ABI. The existing feature-gated jni-rs
+adapter is transitional; it remains the comparison path until a direct Rust
+replacement passes the same Android acceptance checks. An application should be able to consume it without copying
 Lutin code or adding Java/Kotlin source for the supported callback shapes.
 
 | Boundary | Responsibility | Verification |
 | --- | --- | --- |
 | `spec` (host and Android, default features) | Validate method and class descriptors; derive binary name and JNI signatures from the same declaration | Host unit tests, malformed input, 16-bit format limits |
 | `dex` (internal, host-friendly) | Produce deterministic DEX for an interface implementation or manifest subclass | Original format tests, binary equality for unchanged fixtures, Android build-tools parser |
-| `runtime` (optional) | Load the app-owned image, prepare and register native bindings, retain the class and allocate instances | Host binding validation; ARM64 compile; true Android callback/lifecycle checks before stable release |
+| `raw` (dependency-free Rust) | System JNI ABI; initially only version and pending-exception queries | JNI spec plus actual NDK headers for supported ABIs; thread-affinity contract tests |
+| `runtime` (transitional optional adapter) | Load the app-owned image, prepare and register native bindings, retain the class and allocate instances | Host binding validation; ARM64 compile; true Android callback/lifecycle checks before stable release |
+| Host CLI (separate workspace package) | Validate and emit from TOML; generate a pinned stand-alone template | CLI end-to-end tests, no overwrite; scaffold into a fresh directory and build from Git |
 | Consumer/packaging (outside core) | Own Android thread/lifecycle policy, manifest, packaging, signing and app behavior | Standalone APK, manifest/signature inspection, clean project integration, device smoke |
 | Measurement (before performance claims) | Separate build-time emission, cold load/register and hot callback delivery | Same device, APK profile, API level and callback workload; report count, median and tail |
 
 ## Invariants
 
+- The owned ABI code is Rust-only and must not link a third-party bridge.
+  Verify each slot and calling convention against the Android NDK headers.
 - Build scripts work without the `runtime` feature. No Gradle or platform
   coupling in class/method declarations or format validation.
 - Load only DEX emitted from trusted declarations bundled with the app.
@@ -40,6 +47,11 @@ external code loading, or GUI backend is in scope.
 
 ## Upstream sources reviewed for this slice
 
+- [JNI function table specification](https://docs.oracle.com/en/java/javase/25/docs/specs/jni/functions.html)
+  and [Android JNI guidance](https://developer.android.com/ndk/guides/jni-tips):
+  the direct layer uses GetVersion at slot 4 and ExceptionCheck at slot 228,
+  and keeps the environment on its attached thread. Compare this against
+  the NDK `jni.h` rather than inferring the offsets from third-party code.
 - [JNI RegisterNatives specification](https://docs.oracle.com/en/java/javase/25/docs/specs/jni/functions.html#registernatives):
   registration is a table of name, signature and function pointer; method
   lookup does not make a mismatched native function ABI safe.
@@ -59,6 +71,29 @@ external code loading, or GUI backend is in scope.
 - [Android loader API](https://developer.android.com/reference/dalvik/system/InMemoryDexClassLoader)
   and [cargo-apk](https://github.com/rust-mobile/cargo-apk): set the runtime
   floor and use standard APK tooling, owned by the sample rather than the core.
+
+## Scope and fill order
+
+1. **Foundation:** project scaffolding, typed declarations, host emission and
+   an independent Android sample. Keep the low-level JNI escape hatch; do
+   implement the required system ABI, not unrelated convenience APIs.
+2. **Framework calls and lifetime:** API-level requirements, Activity/context
+   ownership, UI-thread work and callback cleanup. Keep Android policy,
+   app state and privileged features outside the emitter. Validate lifecycle
+   changes such as rotation, stop, recreation and duplicate registration.
+3. **Components:** separate examples for interface callbacks and manifest-
+   instantiated receivers. Add packaging validation before supporting
+   additional component shapes; never auto-change permissions.
+4. **Conveniences:** only add specific typed platform wrappers after comparing
+   AOSP behavior and existing Rust libraries. Keep new APIs feature-scoped
+   and benchmark cold registrations separately from callback dispatch.
+
+The first CLI reads Clap's [derive subcommand examples](https://docs.rs/clap/latest/clap/_derive/_tutorial/)
+and takes the scaffold idea from [cargo-generate](https://github.com/cargo-generate/cargo-generate).
+Unlike a general template runner, the starter uses audited, local files,
+substitutes only a valid package name and fixed public Git revision, and
+does not run template hooks. Cargo's [workspace](https://doc.rust-lang.org/cargo/reference/workspaces.html)
+keeps host tooling separate from the target library.
 
 ## Future changes
 

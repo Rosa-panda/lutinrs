@@ -12,3 +12,8 @@ runtime = ["dep:jni"]
 
 [dependencies]
 jni = { version = "0.22", optional = true, default-features = false }
+
+[workspace]
+members = ["tools/lutinrs"]
+exclude = ["examples/runnable"]
+resolver = "2"

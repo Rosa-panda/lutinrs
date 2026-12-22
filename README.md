@@ -1,8 +1,40 @@
-# LutinRS: Android bridge for Rust
+# LutinRS: Rust Android integration toolkit
 
-Initial version for apps that use the Android system APIs directly. Reuse the
-Android callback bridge rather than copying Lutin's Android code. No app
-UI toolkit, app state, network behavior, or user permissions are included.
+LutinRS connects Rust applications to the Android framework without copying
+JNI bridges between projects. It combines a host CLI, a typed declaration
+layer, DEX generation, optional JNI registration, and an independent Android
+application template. It does not replace the SDK, NDK, or your UI toolkit. The written-in-Rust
+low-level ABI layer is independent of external JNI wrappers; the first APK
+still uses the optional transitional adapter while direct coverage expands.
+
+## Toolchain skeleton
+
+| Piece | Current capability |
+| --- | --- |
+| Host CLI | Generate a standalone app; validate callback TOML and emit DEX |
+| Descriptor/core library | Interface declarations, JNI signatures and deterministic DEX |
+| Rust system-ABI layer | Direct JNI version and exception-state queries, no external bridge |
+| Transitional runtime adapter | Load trusted app-owned classes and bind native methods |
+| Packaging | Installable ARM64 Runnable smoke app through cargo-apk |
+| Verification | Host tests, ARM64 compilation/lint, and separate device acceptance |
+
+The CLI parses TOML and builds starters; neither Clap nor TOML is linked
+into Android apps. The native DEX writer is the only emitter.
+
+```sh
+cargo run --locked -p lutinrs -- --help
+cargo run --locked -p lutinrs -- validate tools/lutinrs/specs/runnable.toml
+cargo run --locked -p lutinrs -- emit tools/lutinrs/specs/runnable.toml --output callback.dex
+cargo run --locked -p lutinrs -- new my-app --rev <verified-commit> --package-id dev.example.myapp
+cargo test --workspace --locked --all-features
+```
+
+Choose a Git commit with the shared-spec API required by the current template.
+`new` stamps the exact same commit into the host and Android dependency
+entries without fetching or executing it; the new app's Cargo build resolves
+that revision. It refuses an existing destination. To inspect the available
+declaration shapes, see the [TOML examples](tools/lutinrs/specs).
+Emitting a manifest-class DEX is not the same as injecting or signing an APK.
 
 ## Try the standalone example
 
@@ -44,11 +76,13 @@ and matching JNI exports. That packaging path is not exercised by the
 Runnable APK.
 
 See [architecture and acceptance criteria](docs/architecture.md) for module boundaries,
-upstream comparisons, and the conditions for verifying a new feature.
+upstream comparisons, and the conditions for verifying a new feature. See the
+[Android coverage matrix](docs/android-coverage.md) for what is direct Rust
+today and which runtime paths still need replacement.
 
 ## Scope and validation
 
-- Host checks: `cargo test --all-features`.
+- Host checks: `cargo test --workspace --locked --all-features`.
 - Android compile: from `examples/runnable`,
   `cargo check --target aarch64-linux-android` with an SDK/NDK configured
   if required by the selected toolchain.

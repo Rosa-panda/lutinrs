@@ -1,0 +1,95 @@
+use std::{
+    fs,
+    process::{Command, Output},
+};
+const PIN: &str = "0123456789abcdef0123456789abcdef01234567";
+
+fn invoke(dir: &std::path::Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_lutinrs"))
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap()
+}
+fn passing(o: Output) {
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+}
+fn failing(o: Output) {
+    assert!(!o.status.success());
+}
+
+#[test]
+fn validates_and_emits_both_shapes_without_overwriting() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (file, contents) in [
+        ("interface", include_str!("../specs/runnable.toml")),
+        ("manifest", include_str!("../specs/receiver.toml")),
+    ] {
+        let spec = format!("{file}.toml");
+        let output = format!("{file}.dex");
+        fs::write(tmp.path().join(&spec), contents).unwrap();
+        passing(invoke(tmp.path(), &["validate", &spec]));
+        assert!(!tmp.path().join(&output).exists());
+        passing(invoke(tmp.path(), &["emit", &spec, "-o", &output]));
+        let before = fs::read(tmp.path().join(&output)).unwrap();
+        assert_eq!(&before[..4], b"dex\n");
+        failing(invoke(tmp.path(), &["emit", &spec, "-o", &output]));
+        assert_eq!(fs::read(tmp.path().join(&output)).unwrap(), before);
+    }
+}
+
+#[test]
+fn rejects_invalid_specs_without_leaving_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    let spec = include_str!("../specs/runnable.toml");
+    for bad in [
+        spec.replace("ret = \"V\"", "ret = \"[V\""),
+        format!("typo = 1\n{spec}"),
+    ] {
+        fs::write(tmp.path().join("bad.toml"), bad).unwrap();
+        failing(invoke(tmp.path(), &["emit", "bad.toml", "-o", "bad.dex"]));
+        assert!(!tmp.path().join("bad.dex").exists());
+    }
+}
+
+#[test]
+fn scaffold_is_independent_and_pins_both_dependency_roles() {
+    let tmp = tempfile::tempdir().unwrap();
+    passing(invoke(
+        tmp.path(),
+        &[
+            "new",
+            "demo-app",
+            "--rev",
+            PIN,
+            "--package-id",
+            "dev.example.demo",
+        ],
+    ));
+    let app = tmp.path().join("demo-app");
+    let manifest = fs::read_to_string(app.join("Cargo.toml")).unwrap();
+    assert_eq!(manifest.matches(PIN).count(), 2);
+    assert!(!manifest.contains("../.."));
+    assert!(manifest.contains("dev.example.demo"));
+    assert!(fs::read_to_string(app.join("callback.rs"))
+        .unwrap()
+        .contains("Ldev/example/demo/Callback;"));
+    assert!(app.join("src/lib.rs").is_file());
+    failing(invoke(tmp.path(), &["new", "demo-app", "--rev", PIN]));
+    assert_eq!(
+        fs::read_to_string(app.join("Cargo.toml")).unwrap(),
+        manifest
+    );
+}
+
+#[test]
+fn invalid_scaffold_inputs_do_not_create_directories() {
+    let tmp = tempfile::tempdir().unwrap();
+    failing(invoke(tmp.path(), &["new", "demo", "--rev", "main"]));
+    failing(invoke(
+        tmp.path(),
+        &["new", "demo", "--rev", PIN, "--package-id", "no-dots"],
+    ));
+    failing(invoke(tmp.path(), &["new", "../outside", "--rev", PIN]));
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+}

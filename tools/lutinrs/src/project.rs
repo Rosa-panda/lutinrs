@@ -1,0 +1,83 @@
+//! Reuse the in-tree Runnable source as the versioned starter template.
+use std::{
+    fs::{self, OpenOptions},
+    io::{self, Write},
+    path::Path,
+};
+
+const MANIFEST: &str = include_str!("../../../examples/runnable/Cargo.toml");
+const BUILD: &str = include_str!("../../../examples/runnable/build.rs");
+const CALLBACK: &str = include_str!("../../../examples/runnable/callback.rs");
+const APP: &str = include_str!("../../../examples/runnable/src/lib.rs");
+const OLD_ID: &str = "dev.lutinrs.runnable";
+const OLD_CLASS: &str = "Ldev/lutinrs/runnable/Callback;";
+
+pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?
+        .write_all(bytes)
+}
+
+pub fn create(
+    path: &Path,
+    name: &str,
+    rev: &str,
+    package_id: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let valid_name = (1..=64).contains(&name.len())
+        && name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
+    if !valid_name {
+        return Err("project name must start with a-z and contain only a-z, digits, underscores or hyphens (64 bytes max)".into());
+    }
+    if rev.len() != 40 || !rev.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err("rev must be one exact 40-character Git commit".into());
+    }
+    let default_id = format!("dev.lutinrs.{}", name.replace('-', "_"));
+    let id = package_id.unwrap_or(&default_id);
+    let valid_id = id.len() <= 150
+        && id.contains('.')
+        && id.split('.').all(|s| {
+            s.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        });
+    if !valid_id {
+        return Err(
+            "package ID requires dot-separated ASCII identifiers starting with a letter".into(),
+        );
+    }
+
+    if MANIFEST.matches("path = \"../..\"").count() != 2
+        || CALLBACK.matches(OLD_CLASS).count() != 1
+        || MANIFEST.matches(OLD_ID).count() != 1
+    {
+        return Err("starter template layout changed; update the generator".into());
+    }
+    let pin = format!("git = \"https://github.com/Rosa-panda/lutinrs.git\", rev = \"{rev}\"");
+    let manifest = MANIFEST
+        .replace("lutinrs-runnable-demo", name)
+        .replace(OLD_ID, id)
+        .replace("path = \"../..\"", &pin);
+    let class = format!("L{}/Callback;", id.replace('.', "/"));
+    let callback = CALLBACK.replace(OLD_CLASS, &class);
+    let readme = format!("# {name}\n\nStandalone ARM64 Android Runnable smoke app. Bridge revision: `{rev}`.\n\nWith Android SDK/NDK and cargo-apk installed, run `cargo apk build`. On an API 26+ device start package `{id}` and check `adb logcat -s lutinrs-demo:I` for the callback line.\n");
+
+    // Atomic refusal if the destination already exists, including empty directories.
+    fs::create_dir(path)?;
+    fs::create_dir(path.join("src"))?;
+    for (name, content) in [
+        ("Cargo.toml", manifest.as_str()),
+        ("build.rs", BUILD),
+        ("callback.rs", callback.as_str()),
+        ("src/lib.rs", APP),
+        ("README.md", readme.as_str()),
+        (".gitignore", "/target/\n*.apk\n"),
+    ] {
+        write_new(&path.join(name), content.as_bytes())?;
+    }
+    Ok(())
+}
