@@ -1,5 +1,6 @@
 //! Only the disposable app's own synthesized video and offscreen reader.
 use core::{ffi::c_void, marker::PhantomData, ptr::NonNull};
+use lutin_android_bridge::audio::{AudioMediaClock, PlaybackTimestamp};
 use lutin_android_bridge::native::{
     AvcDecodeInput, AvcMediaExtractor, AvcSurfaceConfig, AvcSyncSeek, InputResult, MediaCodecError,
     NativeAvcSurfaceDecoder, NativeWindow, SurfaceVideoOutput, TimerClock, TimerDeadline,
@@ -129,9 +130,28 @@ fn fixture() -> Result<(), String> {
             SurfaceVideoOutput::EndOfStream => break,
             SurfaceVideoOutput::Frame(frame) => match frame.info().presentation_time_us {
                 100_000 if submitted.is_none() => {
-                    let target =
-                        TimerDeadline::after(TimerClock::Monotonic, Duration::from_millis(20))
-                            .map_err(|e| e.to_string())?;
+                    // Synthetic audio anchor: 3,840 frames at 48 kHz
+                    // is 80ms, so the video PTS at 100ms is 20ms later.
+                    let sampled = TimerClock::Monotonic.now().map_err(|e| e.to_string())?;
+                    let anchor = AudioMediaClock::new(
+                        PlaybackTimestamp {
+                            frame_position: 3840,
+                            monotonic_nanos: u64::try_from(sampled.as_nanos())
+                                .map_err(|e| e.to_string())?,
+                        },
+                        0,
+                        Duration::ZERO,
+                        core::num::NonZeroU32::new(48_000).unwrap(),
+                    )
+                    .map_err(|e| e.to_string())?;
+                    let elapsed = anchor
+                        .target_monotonic(Duration::from_millis(100), Duration::from_millis(25))
+                        .map_err(|e| e.to_string())?;
+                    if elapsed.checked_sub(sampled) != Some(Duration::from_millis(20)) {
+                        return Err("synthetic audio-to-video clock projection mismatch".into());
+                    }
+                    let target = TimerDeadline::at(TimerClock::Monotonic, elapsed)
+                        .map_err(|e| e.to_string())?;
                     submitted = Some(target.elapsed_timestamp().as_nanos());
                     frame.submit_at(target).map_err(|e| e.to_string())?;
                 }
@@ -188,6 +208,7 @@ fn fixture() -> Result<(), String> {
     }
     decoder.close().map_err(|e| e.to_string())?;
     log::info!("LutinRS verified native AVC surface timestamps and app-owned YUV output");
+    log::info!("LutinRS verified native AVC timestamp from a synthetic audio anchor");
     Ok(())
 }
 

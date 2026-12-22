@@ -2,6 +2,7 @@
 //! The native callback copies preallocated interleaved PCM, pads underruns,
 //! and publishes errors without blocking, allocation, JNI or network I/O.
 use super::ring::{pcm_ring, PcmConsumer, PcmProducer, PcmRingError, PcmSample};
+use super::PlaybackTimestamp;
 use core::{
     cell::UnsafeCell,
     ffi::{c_char, c_void},
@@ -117,15 +118,6 @@ pub struct OutputFormat {
     pub sharing_mode: i32,
     pub performance_mode: i32,
 }
-/// One audio device timeline anchor in Android's monotonic clock domain.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PlaybackTimestamp {
-    /// Stream frame index, not an interleaved sample count.
-    pub frame_position: u64,
-    /// Native CLOCK_MONOTONIC elapsed time, not wall time or callback arrival.
-    pub monotonic_nanos: u64,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaybackState {
     Uninitialized,

@@ -121,3 +121,16 @@ latency estimate and has no guarantees about an external audio device.
 The [NDK AAudio contract](https://developer.android.com/ndk/reference/group/audio#aaudiostream_gettimestamp)
 and [Oboe AAudio adapter](https://android.googlesource.com/platform/external/oboe/+/refs/tags/android-cts-14.0_r2/src/aaudio/AudioStreamAAudio.cpp)
 describe/query this same platform stream clock.
+
+
+### Anchor video deadlines to the audio timeline
+
+`AudioMediaClock` links an AAudio `PlaybackTimestamp` to a caller-known
+stream frame and its media PTS. Project a nearby video PTS at nominal 1×
+into `CLOCK_MONOTONIC` (then construct a monotonic `TimerDeadline` for the
+native Surface decoder). Initial silence, seeking, and rate changes must
+be represented by the caller; frame zero is not automatically media zero.
+The projection has an explicit time window and checked arithmetic. It is
+neither drift estimation nor proof of display timing. The offscreen sample
+uses a synthetic audio anchor to validate the timestamp plumbing separately
+from actual AAudio timestamp availability.
