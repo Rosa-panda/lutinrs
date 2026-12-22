@@ -90,6 +90,7 @@ const LOW_LATENCY: i32 = 12;
 const CONTINUE: i32 = 0;
 const STOP: i32 = 1;
 const DISCONNECTED: i32 = -899;
+const TIMEOUT: i32 = -885;
 const INVALID_STATE: i32 = -895;
 const CLOCK_MONOTONIC: i32 = 1;
 #[cfg(target_pointer_width = "64")]
@@ -179,6 +180,24 @@ impl PlaybackState {
         }
     }
 }
+/// AAudio startup status observed by the app-owned control thread.
+/// Started does not guarantee sample delivery or onward device routing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaybackStartOutcome {
+    Started,
+    StillStarting,
+    NotStarted(PlaybackState),
+}
+impl PlaybackStartOutcome {
+    fn from_state(state: PlaybackState) -> Self {
+        match state {
+            PlaybackState::Started => Self::Started,
+            PlaybackState::Starting => Self::StillStarting,
+            other => Self::NotStarted(other),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudioError {
     Ring(PcmRingError),
@@ -594,6 +613,30 @@ impl<T: PcmSample> AudioOutputStream<T> {
             return Err(error);
         }
         self.control("AAudioStream_requestStart", AAudioStream_requestStart)
+    }
+    /// Observe the result of a preceding `request_start` on the serialized
+    /// control thread. A zero timeout checks state without waiting. This
+    /// never requests another transition or runs on the audio callback.
+    /// AAudio can leave Starting for reasons other than successful startup;
+    /// expose those states to the app instead of reporting playback ready.
+    pub fn wait_for_start(&mut self, timeout: Duration) -> Result<PlaybackStartOutcome, AudioError> {
+        if let Some(error) = self.callback_error() {
+            return Err(error);
+        }
+        let state = match self.state()? {
+            PlaybackState::Starting if !timeout.is_zero() => {
+                match self.wait_state_change(PlaybackState::Starting, timeout) {
+                    Ok(state) => state,
+                    Err(AudioError::Native { code: TIMEOUT, .. }) => self.state()?,
+                    Err(error) => return Err(self.callback_error().unwrap_or(error)),
+                }
+            }
+            state => state,
+        };
+        if let Some(error) = self.callback_error() {
+            return Err(error);
+        }
+        Ok(PlaybackStartOutcome::from_state(state))
     }
     pub fn request_pause(&mut self) -> Result<(), AudioError> {
         self.control("AAudioStream_requestPause", AAudioStream_requestPause)

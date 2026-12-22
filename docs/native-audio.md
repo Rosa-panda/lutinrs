@@ -211,3 +211,20 @@ effect, acquiring microphone input or measuring latency.
 A separate x86-64 Android-target compiler check proves that the borrowed
 session is usable before close but cannot be used after consuming the
 stream for native release.
+
+### Observe completion of an asynchronous start request
+
+For an app-owned output stream, issue `request_start` and then optionally
+call `wait_for_start` on the serialized control thread. It waits only while
+AAudio actually reports `Starting`, for at most the supplied native timeout,
+and explicitly distinguishes `Started`, still starting, and any other
+observed state. A callback error takes precedence and a zero duration never
+waits. The helper does not request or repeat a start, control routing, or
+prove that a rendered sample reached physical audio hardware.
+
+The silent simulator fixture first verifies that a fresh open stream is
+still not started, then requires the bounded request to reach `Started`
+before the existing real callback/timestamp checks. It does not exercise
+the microphone or any real call.
+
+References: [AAudio state transitions](https://developer.android.com/ndk/guides/audio/aaudio/aaudio#state_transitions).

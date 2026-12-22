@@ -3517,7 +3517,9 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::audio::{open_output, AudioUsage, OutputConfig, PlaybackState};
+    use lutin_android_bridge::audio::{
+        open_output, AudioUsage, OutputConfig, PlaybackStartOutcome, PlaybackState,
+    };
     use std::time::{Duration, Instant};
     // Disposable smoke uses silence only; no microphone, actual call, or
     // user audio. Native AAudio callback must consume from the Rust queue.
@@ -3530,12 +3532,20 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
     if stream.effect_session().is_some() {
         return Err("default AAudio stream unexpectedly opted in to an effects session".into());
     }
+    if !matches!(stream.wait_for_start(Duration::ZERO)?, PlaybackStartOutcome::NotStarted(PlaybackState::Open)) {
+        return Err("AAudio startup probe did not leave the open stream in its original nonplaying state".into());
+    }
     if stream.playback_timestamp()?.is_some() {
         return Err("AAudio reported a timestamp before the stream was started".into());
     }
     let silence = [0_i16; 1024];
     producer.push(&silence)?;
     stream.request_start()?;
+    let started = stream.wait_for_start(Duration::from_millis(750))?;
+    if started != PlaybackStartOutcome::Started {
+        return Err(format!("AAudio did not complete the requested startup: {started:?}").into());
+    }
+    log::info!("LutinRS verified bounded AAudio startup reached Started");
     let app_format = stream.format();
     match (api_level >= 34, stream.hardware_format()?) {
         (true, Some(hardware)) => {
