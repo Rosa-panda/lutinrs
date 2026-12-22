@@ -24,3 +24,19 @@ on older systems, so the rest of LutinRS does not require API29 linking.
 Four-ABI NDK declaration checks and the disposable emulator's own-object
 scalar success/failure/teardown fixture verify the contract. No foreign
 service interaction or privilege boundary is tested.
+
+
+### Private native descriptor handoff
+
+`app_fd_channel` creates an unnamed, app-owned Linux Unix sequence-packet
+pair (no service registry or external peer). The protocol transfers exactly
+one descriptor with `SCM_RIGHTS`, retains no caller buffer, and installs the
+received owner with close-on-exec. The sender keeps its original descriptor;
+both refer to the same open file description, so access policy and offset
+coordination remain app responsibilities. Do not write through readiness
+duplicates or change their socket options. The test hands off a synthetic
+app socket descriptor and verifies data after the sender closes its original
+reference, plus readiness from the app's native Looper.
+
+See [Linux Unix socket descriptor ownership](https://man7.org/linux/man-pages/man7/unix.7.html)
+and [Android's Bionic socket ABI](https://android.googlesource.com/platform/bionic/+/refs/heads/main/libc/include/sys/socket.h).

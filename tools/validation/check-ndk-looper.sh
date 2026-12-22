@@ -41,6 +41,20 @@ TYPE(ALooper_pollOnce,int(*)(int,int*,int*,void**));
 TYPE(ALooper_addFd,int(*)(ALooper*,int,int,int,ALooper_callbackFunc,void*));
 TYPE(ALooper_removeFd,int(*)(ALooper*,int));
 _Static_assert(__builtin_types_compatible_p(ALooper_callbackFunc,int(*)(int,int,void*)),"callback signature");
+#include <sys/socket.h>
+#include <stddef.h>
+TYPE(socketpair,int(*)(int,int,int,int*));
+TYPE(sendmsg,ssize_t(*)(int,const struct msghdr*,int));
+TYPE(recvmsg,ssize_t(*)(int,struct msghdr*,int));
+_Static_assert(sizeof(struct msghdr)==(sizeof(void*)==8?56:28),"socket message ABI");
+_Static_assert(offsetof(struct msghdr,msg_iov)==2*sizeof(void*) &&
+    offsetof(struct msghdr,msg_flags)==6*sizeof(void*),"socket message fields");
+_Static_assert(sizeof(struct cmsghdr)==sizeof(size_t)+2*sizeof(int),"ancillary header ABI");
+_Static_assert(CMSG_LEN(sizeof(int))==sizeof(struct cmsghdr)+sizeof(int),"right fd payload length");
+_Static_assert(AF_UNIX==1 && SOCK_SEQPACKET==5 && SOCK_NONBLOCK==0x800 && SOCK_CLOEXEC==0x80000 &&
+    SOL_SOCKET==1 && SCM_RIGHTS==1 && MSG_NOSIGNAL==0x4000 &&
+    MSG_CMSG_CLOEXEC==0x40000000 && MSG_TRUNC==0x20 && MSG_CTRUNC==8,"app descriptor channel ABI");
+
 C
 for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26; do
   "$bin/$triple-clang" -x c -std=c11 -fsyntax-only "$src"

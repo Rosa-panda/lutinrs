@@ -168,3 +168,9 @@ pub use timer::{measure_native_work, NativeTimer, NativeWorkTiming, TimerClock, 
 mod trace;
 #[cfg(target_os = "android")]
 pub use trace::{native_trace_enabled, with_native_trace};
+
+
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+mod descriptor_channel;
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+pub use descriptor_channel::{app_fd_channel, AppFdReceiver, AppFdSender, ReceivedAppFd};

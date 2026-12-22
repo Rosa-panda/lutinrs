@@ -2354,6 +2354,59 @@ fn verify_native_work_timing() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn verify_app_fd_channel() -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{
+        app_fd_channel, FdInterest, NativeLooper, PollEvent, ReceivedAppFd,
+    };
+    use std::{
+        io::{Read, Write},
+        os::fd::AsFd,
+        os::unix::net::UnixStream,
+        time::Duration,
+    };
+    std::thread::spawn(|| -> Result<(), String> {
+        let (sender, mut receiver) = app_fd_channel().map_err(|e| e.to_string())?;
+        if !matches!(receiver.receive().map_err(|e| e.to_string())?, ReceivedAppFd::WouldBlock) {
+            return Err("private fd channel unexpectedly had a record".into());
+        }
+        let mut looper = NativeLooper::prepare().map_err(|e| e.to_string())?;
+        let registered = receiver.try_clone_poll_fd().map_err(|e| e.to_string())?;
+        let token = looper.register(registered, FdInterest::Read).map_err(|e| e.to_string())?;
+        let (offered, mut peer) = UnixStream::pair().map_err(|e| e.to_string())?;
+        let worker = std::thread::spawn(move || {
+            sender.send(offered.as_fd())?;
+            Ok::<_, std::io::Error>(sender)
+        });
+        let sender = worker.join().map_err(|_| "private fd sender panicked")?.map_err(|e| e.to_string())?;
+        let mut ready = false;
+        for _ in 0..5 {
+            if matches!(looper.poll_once(Duration::from_millis(100)).map_err(|e| e.to_string())?.event,
+                PollEvent::Ready { token: actual, events } if actual == token && events.readable()) {
+                ready = true;
+                break;
+            }
+        }
+        if !ready { return Err("descriptor delivery did not wake the app's NDK Looper".into()); }
+        let ReceivedAppFd::Descriptor(fd) = receiver.receive().map_err(|e| e.to_string())? else {
+            return Err("private fd channel lost the transferred descriptor".into());
+        };
+        peer.write_all(b"fd").map_err(|e| e.to_string())?;
+        let mut fd = UnixStream::from(fd);
+        fd.set_read_timeout(Some(Duration::from_millis(400))).map_err(|e| e.to_string())?;
+        let mut bytes = [0; 2];
+        fd.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+        if bytes != *b"fd" { return Err("transferred private descriptor contents mismatch".into()); }
+        looper.remove(token).map_err(|e| e.to_string())?;
+        drop(sender);
+        if !matches!(receiver.receive().map_err(|e| e.to_string())?, ReceivedAppFd::Closed) {
+            return Err("private fd channel closure was not observed".into());
+        }
+        Ok(())
+    }).join().map_err(|_| "private fd receiver panicked")??;
+    log::info!("LutinRS verified app-local descriptor transfer and native Looper readiness");
+    Ok(())
+}
+
 fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
     // Dedicated Rust native thread: never poll NativeActivity/main Looper.
     let result = std::thread::spawn(|| -> Result<(), String> {
@@ -3109,6 +3162,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                     verify_virtual_motion_sensor(env, activity)?;
                 }
                 verify_native_looper()?;
+                verify_app_fd_channel()?;
                 verify_native_work_timing()?;
                 verify_hardware_buffer()?;
                 verify_native_shared_memory()?;
