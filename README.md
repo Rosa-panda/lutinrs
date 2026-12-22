@@ -94,6 +94,7 @@ See [native default network callbacks](docs/native-connectivity.md) for the expl
 See [read-only native camera metadata](docs/native-camera-metadata.md) for the app-owned camera metadata ABI.
 See [borrowed native YUV planes](docs/native-yuv-planes.md) for CPU-readable app-owned images.
 See [direct hardware-buffer CPU reads](docs/native-hardware-buffer-read.md) for initialized app-owned packed buffers.
+See [native motion registration boundaries](docs/native-sensor-epochs.md) for app-scoped sensor restarts.
 
 `native::NativeFacility` provides a typed minimum-API inventory. Its
 host `capabilities` command emits the same inventory as TSV for an explicit

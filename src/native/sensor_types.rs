@@ -66,6 +66,38 @@ impl MotionSampling {
         Ok((period, latency))
     }
 }
+/// Internal registration boundary. A driver-local handle is used only
+/// for comparison; it is never retained outside the queue or exposed.
+#[cfg(any(target_os = "android", test))]
+pub(crate) struct SensorEpoch {
+    handle: Option<i32>,
+    started_nanos: i64,
+    previous: Option<i64>,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl SensorEpoch {
+    pub(crate) const fn new(handle: Option<i32>, started_nanos: i64) -> Self {
+        Self {
+            handle,
+            started_nanos,
+            previous: None,
+        }
+    }
+
+    pub(crate) fn accept(&mut self, handle: i32, timestamp: i64, xyz: [f32; 3]) -> bool {
+        if self.handle.is_some_and(|expected| expected != handle)
+            || timestamp < self.started_nanos
+            || self.previous.is_some_and(|previous| timestamp < previous)
+            || !xyz.into_iter().all(f32::is_finite)
+        {
+            return false;
+        }
+        self.previous = Some(timestamp);
+        true
+    }
+}
+
 /// Public motion sensor timing and FIFO information, without hardware
 /// names, serials, or other identifying metadata. Zero FIFO capacity means
 /// no hardware batching capacity is advertised.
@@ -83,9 +115,13 @@ pub enum SensorError {
     InvalidLatency,
     InvalidFifo,
     AlreadyEnabled,
+    InactiveSensor,
+    StreamingOnly,
     Closed,
     TokenExhausted,
     InvalidBatch,
+    EpochClockUnavailable(Option<i32>),
+    EpochTimestampOverflow,
     Native { operation: &'static str, code: i32 },
 }
 impl core::fmt::Display for SensorError {
@@ -97,6 +133,24 @@ impl std::error::Error for SensorError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sensor_epoch_discards_old_foreign_invalid_or_out_of_order_events() {
+        let mut epoch = SensorEpoch::new(Some(42), 1_000);
+        let value = [0., 9.8, 0.];
+        assert!(!epoch.accept(42, 999, value));
+        assert!(!epoch.accept(41, 9_000, value));
+        assert!(!epoch.accept(42, 9_000, [f32::NAN, 0., 0.]));
+        assert!(epoch.accept(42, 1_000, value));
+        assert!(epoch.accept(42, 1_300, value));
+        assert!(!epoch.accept(42, 1_200, value));
+        assert!(epoch.accept(42, 1_300, value));
+        let mut restarted = SensorEpoch::new(Some(42), 2_000);
+        assert!(!restarted.accept(42, 1_900, value));
+        assert!(restarted.accept(42, 2_000, value));
+        let mut old_api = SensorEpoch::new(None, 1_000);
+        assert!(old_api.accept(77, 1_001, value));
+    }
+
     #[test]
     fn native_timing_checks_rates_and_rounds_without_expanding_latency() {
         let sampling = MotionSampling {

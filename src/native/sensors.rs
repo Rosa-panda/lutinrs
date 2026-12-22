@@ -1,8 +1,9 @@
 //! Direct NDK app motion sensor event queue with explicit foreground
 //! lifecycle and bounded native batch reads. No ambient tracking.
+use super::sensor_types::SensorEpoch;
 use super::{
     FdToken, LoopError, MotionSample, MotionSampling, MotionSensor, MotionSensorCapabilities,
-    NativeLooper, PollOutcome, SensorBatch, SensorError,
+    NativeLooper, PollOutcome, SensorBatch, SensorError, TimerClock,
 };
 use core::{
     ffi::{c_char, c_void},
@@ -10,7 +11,7 @@ use core::{
     ptr::{self, addr_of, NonNull},
     time::Duration,
 };
-use std::ffi::CString;
+use std::{ffi::CString, sync::OnceLock};
 #[repr(C)]
 struct Manager {
     _opaque: [u8; 0],
@@ -66,8 +67,30 @@ unsafe extern "C" {
         max_latency_us: i64,
     ) -> i32;
     fn ASensorEventQueue_disableSensor(queue: *mut Queue, sensor: *const Sensor) -> i32;
+    fn ASensorEventQueue_setEventRate(
+        queue: *mut Queue,
+        sensor: *const Sensor,
+        period_us: i32,
+    ) -> i32;
     fn ASensorEventQueue_getEvents(queue: *mut Queue, events: *mut RawEvent, count: usize)
         -> isize;
+}
+type GetSensorHandle = unsafe extern "C" fn(*const Sensor) -> i32;
+fn get_handle_api() -> Option<GetSensorHandle> {
+    static API: OnceLock<Option<GetSensorHandle>> = OnceLock::new();
+    *API.get_or_init(|| {
+        super::image_reader::lookup_optional(c"libandroid.so", c"ASensor_getHandle")
+            // SAFETY: exact public NDK API-29 symbol and checked ABI.
+            .map(|symbol| unsafe {
+                core::mem::transmute::<*mut c_void, GetSensorHandle>(symbol.as_ptr())
+            })
+    })
+}
+
+struct EnabledSensor {
+    sensor: NonNull<Sensor>,
+    epoch: SensorEpoch,
+    timing: MotionSampling,
 }
 fn status(op: &'static str, code: i32) -> Result<(), SensorError> {
     if code == 0 {
@@ -133,7 +156,7 @@ pub struct MotionSensorQueue<'owner> {
     queue: Option<NonNull<Queue>>,
     owner: &'owner mut NativeLooper,
     token: FdToken,
-    enabled: [Option<NonNull<Sensor>>; 2],
+    enabled: [Option<EnabledSensor>; 2],
 }
 impl MotionSensorQueue<'_> {
     fn pointer(&self) -> Result<NonNull<Queue>, SensorError> {
@@ -213,23 +236,76 @@ impl MotionSensorQueue<'_> {
         let sensor = self.default_sensor(kind)?;
         let minimum = unsafe { ASensor_getMinDelay(sensor.as_ptr()) }.max(0);
         let period = period.max(minimum);
+        // SAFETY: live app-selected sensor. On older systems there
+        // is no public handle query; only match type and timestamp there.
+        let handle = get_handle_api().map(|get| unsafe { get(sensor.as_ptr()) });
+        // Android SensorEvent timestamps share elapsedRealtimeNanos/BOOTTIME.
+        // Read before registering so stale events older than this epoch
+        // cannot escape, without suppressing immediate new callbacks.
+        let started_nanos = TimerClock::BootTime
+            .now()
+            .map_err(|error| SensorError::EpochClockUnavailable(error.raw_os_error()))?;
+        let started_nanos = i64::try_from(started_nanos.as_nanos())
+            .map_err(|_| SensorError::EpochTimestampOverflow)?;
         status("ASensorEventQueue_registerSensor", unsafe {
             ASensorEventQueue_registerSensor(queue.as_ptr(), sensor.as_ptr(), period, latency)
         })?;
-        self.enabled[index] = Some(sensor);
-        Ok(MotionSampling {
+        let timing = MotionSampling {
             period: Duration::from_micros(period as u64),
             max_report_latency: Duration::from_micros(latency as u64),
-        })
+        };
+        self.enabled[index] = Some(EnabledSensor {
+            sensor,
+            epoch: SensorEpoch::new(handle, started_nanos),
+            timing,
+        });
+        Ok(timing)
     }
+
+    /// Update an already-enabled streaming sensor without tearing down its
+    /// registration or resetting its timestamp boundary. A batched request
+    /// is not silently changed. Returns the normalized period submitted to
+    /// Android, not a measurement of the delivered interval.
+    pub fn set_streaming_period(
+        &mut self,
+        kind: MotionSensor,
+        requested: Duration,
+    ) -> Result<Duration, SensorError> {
+        let queue = self.pointer()?;
+        let enabled = self.enabled[Self::index(kind)]
+            .as_mut()
+            .ok_or(SensorError::InactiveSensor)?;
+        if !enabled.timing.max_report_latency.is_zero() {
+            return Err(SensorError::StreamingOnly);
+        }
+        let (period, _) = MotionSampling {
+            period: requested,
+            max_report_latency: Duration::ZERO,
+        }
+        .native()?;
+        // SAFETY: this is the same live sensor selected for this registration.
+        let minimum = unsafe { ASensor_getMinDelay(enabled.sensor.as_ptr()) }.max(0);
+        let period = period.max(minimum);
+        let applied = Duration::from_micros(period as u64);
+        if applied == enabled.timing.period {
+            return Ok(applied);
+        }
+        // SAFETY: enabled sensor and original queue, with valid integer units.
+        status("ASensorEventQueue_setEventRate", unsafe {
+            ASensorEventQueue_setEventRate(queue.as_ptr(), enabled.sensor.as_ptr(), period)
+        })?;
+        enabled.timing.period = applied;
+        Ok(applied)
+    }
+
     pub fn disable(&mut self, kind: MotionSensor) -> Result<bool, SensorError> {
         let queue = self.pointer()?;
         let index = Self::index(kind);
-        let Some(sensor) = self.enabled[index] else {
+        let Some(enabled) = self.enabled[index].as_ref() else {
             return Ok(false);
         };
         status("ASensorEventQueue_disableSensor", unsafe {
-            ASensorEventQueue_disableSensor(queue.as_ptr(), sensor.as_ptr())
+            ASensorEventQueue_disableSensor(queue.as_ptr(), enabled.sensor.as_ptr())
         })?;
         self.enabled[index] = None;
         Ok(true)
@@ -270,15 +346,20 @@ impl MotionSensorQueue<'_> {
             let Some(kind) = MotionSensor::from_raw(raw) else {
                 continue;
             };
-            if version != core::mem::size_of::<RawEvent>() as i32
-                || self.enabled[Self::index(kind)].is_none()
-            {
+            if version != core::mem::size_of::<RawEvent>() as i32 {
                 continue;
             }
+            let Some(enabled) = self.enabled[Self::index(kind)].as_mut() else {
+                continue;
+            };
+            let handle = unsafe { addr_of!((*p).sensor).read() };
             let timestamp = unsafe { addr_of!((*p).timestamp).read() };
             // SAFETY: type identifies a three-float accel/gyro vector.
             let vector = unsafe { addr_of!((*p).data.floats).cast::<f32>() };
             let xyz = unsafe { [vector.read(), vector.add(1).read(), vector.add(2).read()] };
+            if !enabled.epoch.accept(handle, timestamp, xyz) {
+                continue;
+            }
             out[filled] = MotionSample {
                 sensor: kind,
                 timestamp_nanos: timestamp,

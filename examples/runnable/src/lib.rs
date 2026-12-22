@@ -465,7 +465,7 @@ fn verify_virtual_motion_sensor(
     activity: NonNull<c_void>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
-        MotionSample, MotionSampling, MotionSensor, NativeLooper, PollEvent,
+        MotionSample, MotionSampling, MotionSensor, NativeLooper, PollEvent, SensorError, TimerClock,
     };
     use std::time::{Duration, Instant};
     // SAFETY: own app Context. No sensor sampling on a real device by
@@ -477,6 +477,9 @@ fn verify_virtual_motion_sensor(
         let capability = queue
             .capabilities(MotionSensor::Accelerometer)
             .map_err(|e| e.to_string())?;
+        if !matches!(queue.set_streaming_period(MotionSensor::Accelerometer, Duration::from_millis(35)), Err(SensorError::InactiveSensor)) {
+            return Err("sensor period changed without a registration".into());
+        }
         let timing = queue
             .enable_with_timing(
                 MotionSensor::Accelerometer,
@@ -493,6 +496,9 @@ fn verify_virtual_motion_sensor(
             || timing.max_report_latency != Duration::from_millis(10)
         {
             return Err("native motion timing normalization".into());
+        }
+        if !matches!(queue.set_streaming_period(MotionSensor::Accelerometer, Duration::from_millis(35)), Err(SensorError::StreamingOnly)) {
+            return Err("sensor period changed a batched registration".into());
         }
         let deadline = Instant::now() + Duration::from_millis(1500);
         let mut samples = [MotionSample::default(); 16];
@@ -513,15 +519,50 @@ fn verify_virtual_motion_sensor(
                 }
             }
         }
-        queue.close().map_err(|e| e.to_string())?;
         if !received {
             return Err("virtual motion sensor queue no events".into());
+        }
+        if !queue.disable(MotionSensor::Accelerometer).map_err(|e| e.to_string())? {
+            return Err("expected active virtual sensor before restart".into());
+        }
+        let start = TimerClock::BootTime.now().map_err(|e| e.to_string())?;
+        let start = i64::try_from(start.as_nanos()).map_err(|e| e.to_string())?;
+        queue.enable(MotionSensor::Accelerometer, Duration::from_millis(20))
+            .map_err(|e| e.to_string())?;
+        let slower = Duration::from_millis(35);
+        let requested = queue.set_streaming_period(MotionSensor::Accelerometer, slower)
+            .map_err(|e| e.to_string())?;
+        if requested < slower || queue.set_streaming_period(MotionSensor::Accelerometer, slower)
+            .map_err(|e| e.to_string())? != requested {
+            return Err("native streaming period was not consistently applied".into());
+        }
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        let mut restarted = false;
+        while Instant::now() < deadline {
+            let poll = queue.poll_once(Duration::from_millis(100)).map_err(|e| e.to_string())?;
+            if let PollEvent::SensorQueue { token } = poll.event {
+                if token == queue.token() {
+                    let batch = queue.read_batch(&mut samples).map_err(|e| e.to_string())?;
+                    if batch.samples > 0 {
+                        restarted = samples[..batch.samples].iter()
+                            .all(|sample| sample.sensor == MotionSensor::Accelerometer
+                                && sample.timestamp_nanos >= start);
+                        break;
+                    }
+                }
+            }
+        }
+        queue.close().map_err(|e| e.to_string())?;
+        if !restarted {
+            return Err("virtual sensor restart produced no current boot-time samples".into());
         }
         Ok(())
     })
     .join()
     .map_err(|_| "sensor fixture worker panicked")??;
     log::info!("LutinRS verified virtual NDK sensor event batches with timing request");
+    log::info!("LutinRS verified native virtual sensor restart with boot-time sample boundary");
+    log::info!("LutinRS verified native sensor period update without reregistering");
     Ok(())
 }
 

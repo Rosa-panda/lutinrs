@@ -14,14 +14,19 @@ TYPE(ASensorManager_getInstanceForPackage,ASensorManager*(*)(const char*));
 TYPE(ASensorManager_getDefaultSensor,ASensor const*(*)(ASensorManager*,int));
 TYPE(ASensorManager_createEventQueue,ASensorEventQueue*(*)(ASensorManager*,ALooper*,int,ALooper_callbackFunc,void*));
 TYPE(ASensorManager_destroyEventQueue,int(*)(ASensorManager*,ASensorEventQueue*));
+#if __ANDROID_API__ >= 29
+TYPE(ASensor_getHandle,int(*)(ASensor const*));
+#endif
 TYPE(ASensor_getMinDelay,int(*)(ASensor const*));
 TYPE(ASensor_getFifoMaxEventCount,int(*)(ASensor const*));
 TYPE(ASensor_getFifoReservedEventCount,int(*)(ASensor const*));
 TYPE(ASensorEventQueue_registerSensor,int(*)(ASensorEventQueue*,ASensor const*,int32_t,int64_t));
+TYPE(ASensorEventQueue_setEventRate,int(*)(ASensorEventQueue*,ASensor const*,int32_t));
 TYPE(ASensorEventQueue_disableSensor,int(*)(ASensorEventQueue*,ASensor const*));
 TYPE(ASensorEventQueue_getEvents,ssize_t(*)(ASensorEventQueue*,ASensorEvent*,size_t));
 C
 for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26; do
  "$bin/$triple-clang" -x c -std=c11 -fsyntax-only "$src"
+ "$bin/${triple%26}29-clang" -x c -std=c11 -fsyntax-only "$src"
  printf 'ASensorEventQueue ABI matched: %s\n' "$triple"
 done

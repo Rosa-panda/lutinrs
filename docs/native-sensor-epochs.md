@@ -1,0 +1,32 @@
+# Android native motion registration boundaries
+
+The app-owned NDK queue captures Android boot time before each successful
+motion registration. This matches
+[Android's sensor timestamp timebase](https://developer.android.com/reference/android/hardware/SensorEvent).
+When a feature stops and starts again, the Rust queue does not expose
+events whose sensor timestamp predates its new registration boundary.
+Samples that move backwards in a sensor's own time order or contain a
+nonfinite axis are skipped. Equal timestamps are permitted.
+
+On API 29+ the public
+[NDK sensor handle](https://developer.android.com/ndk/reference/group/sensor)
+is used only to check that a same-type event belongs to the selected
+sensor. On older versions the check falls back to type and timestamp.
+No device name or handle is exposed, saved or logged. Time filtering
+does not prove there is no delayed Android event; it protects the app
+from consuming an old sample as a current one.
+
+Host tests cover artificial old events, mismatched handles, reversals
+and epoch replacement. The disposable Android emulator acceptance
+explicitly restarts its own virtual accelerometer and checks that new
+reported timestamps meet the recorded boot-time boundary. No physical
+motion, continuous background observation or hardware FIFO claim.
+
+
+For a live streaming registration the app can update the requested
+period through public `ASensorEventQueue_setEventRate` without disabling
+the sensor. This preserves the current epoch and does not alter a batched
+registration by accident. An unchanged normalized period makes no native
+rate-update call. Rejections preserve the previous requested period.
+The emulator tests the ordinary update and delivery afterward, not
+sensor cadence or power savings.
