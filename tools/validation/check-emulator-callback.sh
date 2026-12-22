@@ -33,6 +33,8 @@ actual_api=$(adb_cmd shell getprop ro.build.version.sdk | tr -d '\r')
 printf 'Verified emulator Android API %s.\n' "$actual_api"
 adb_cmd shell input keyevent 82
 adb_cmd install -r "$apk"
+# Let boot-time resource/configuration changes settle before measuring a cold launch.
+sleep 5
 
 check_callback() {
     local previous_pid=$1 pid='' output='' start=''

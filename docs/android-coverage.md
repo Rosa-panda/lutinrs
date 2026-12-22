@@ -393,14 +393,15 @@ and the Android smoke checks valid current metrics on the test Context.
 
 ### Minimum API acceptance
 
-In addition to the normal Android 35 x86-64 smoke, exercise a one-off API 26
-Google APIs x86-64 emulator compatibility job. Both images are listed in
+In addition to the normal Android 35 x86-64 smoke, a one-off API 26
+Google APIs x86-64 emulator compatibility job was exercised. Both images are listed in
 Google's official SDK image repository. The test reads the guest's
 ro.build.version.sdk and refuses a wrong API before installing the APK.
 Use the exact same packaged app and JNI smoke across both APIs; API 26
 exercises the minSdk class loader and legacy PackageInfo int path on real ART.
-After this milestone, keep older-image checks on demand rather than
-using older physical phones or allocating an extra emulator on every commit.
+API 26 passed the complete smoke at the compatibility milestone. Per the
+owner's direction, routine PR tests return to API 35; API 26 is available
+on demand through the workflow input, not allocated on every commit.
 
 ### Per-Context locale and UI configuration
 
