@@ -134,3 +134,17 @@ The fixture packages one synthetic PNG twice as a stored and a deflated
 APK entry and verifies both decoders produce identical premultiplied rows.
 See the [NDK asset decoder contract](https://developer.android.com/ndk/reference/group/image-decoder#AImageDecoder_createFromAAsset)
 and the [AOSP asset stream adapter](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/native/graphics/jni/imagedecoder.cpp).
+
+
+### Codec-selected thumbnail size
+
+`NativeImageDecoder::sampled_from_bytes` and `sampled_from_asset` ask the
+Android NDK for its efficient dimensions at a requested sample ratio, then
+configure that target before decoding. A checked source-pixel ceiling is
+independent of the caller's output-byte and stride budget. The constructor
+fails without yielding a decoder if the source, target, or budget is invalid.
+Full-size decoding remains unchanged; sampled dimensions can round for the
+codec and there is no Rust-side full-size image or resize pass. This does not
+bound native codec working memory or claim savings for every encoding.
+
+See [Android NDK image decoder sampling](https://developer.android.com/ndk/reference/group/image-decoder#aimagedecoder_computesampledsize).

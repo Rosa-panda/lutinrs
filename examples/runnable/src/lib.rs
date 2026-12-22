@@ -672,6 +672,63 @@ fn verify_native_png_encode() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn verify_native_sampled_decode() -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{
+        encode_native_png, ImageDecodeError, NativeImageDecoder, SampledImageDecode,
+    };
+    let pixel = [52, 89, 131, 255];
+    let source = pixel.repeat(16 * 12);
+    let mut png = Vec::new();
+    encode_native_png(&source, 16, 12, 64, 4096, &mut png)?;
+    let options = SampledImageDecode {
+        sample_size: 2,
+        max_source_pixels: 192,
+        max_output_bytes: 212,
+    };
+    if !matches!(
+        NativeImageDecoder::sampled_from_bytes(
+            &png,
+            SampledImageDecode {
+                max_source_pixels: 191,
+                ..options
+            }
+        ),
+        Err(ImageDecodeError::ExceedsSourcePixelBudget)
+    ) || !matches!(
+        NativeImageDecoder::sampled_from_bytes(
+            &png,
+            SampledImageDecode {
+                max_output_bytes: 191,
+                ..options
+            }
+        ),
+        Err(ImageDecodeError::ExceedsOutputBudget)
+    ) {
+        return Err("native sampled decode accepted an insufficient source or output cap".into());
+    }
+    let mut decoder = NativeImageDecoder::sampled_from_bytes(&png, options)?;
+    let layout = decoder.layout();
+    if (layout.width(), layout.height(), layout.required_bytes(36)?) != (8, 6, 212) {
+        return Err("native half-size PNG returned unexpected geometry".into());
+    }
+    let mut output = [0x55_u8; 216];
+    let view = decoder.decode_into(&mut output, 36)?;
+    if (0..6).any(|row| {
+        !view.row(row).is_some_and(|pixels| {
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|chunk| *chunk == pixel)
+        })
+    }) || output[212..] != [0x55; 4]
+    {
+        return Err("native half-size PNG pixels or tail canary mismatch".into());
+    }
+    log::info!("LutinRS verified native half-size RGBA decode with separate budgets");
+    Ok(())
+}
+
 fn verify_native_rgba_queue() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
         AppRgbaImage, AppRgbaQueue, FdInterest, FdToken, ImageQueueError, ImageReadiness,
@@ -1426,7 +1483,7 @@ fn drain_aac_extractor(
 fn verify_bundled_png(
     manager: &lutin_android_bridge::raw::android::AppAssets<'_, '_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::native::NativeImageDecoder;
+    use lutin_android_bridge::native::{NativeImageDecoder, SampledImageDecode};
     use std::io::{Read, Seek, SeekFrom};
     for (asset_name, stored) in [
         ("lutinrs-rgba-stored.png", true),
@@ -1452,6 +1509,20 @@ fn verify_bundled_png(
             || output[28..] != [0x55; 4]
         {
             return Err("native packaged PNG produced an unexpected image".into());
+        }
+        drop(decoder);
+        let mut decoder = NativeImageDecoder::sampled_from_asset(
+            &mut asset,
+            SampledImageDecode {
+                sample_size: 1,
+                max_source_pixels: 6,
+                max_output_bytes: 28,
+            },
+        )?;
+        let mut sampled_output = [0x55; 32];
+        decoder.decode_into(&mut sampled_output, 16)?;
+        if sampled_output != output {
+            return Err("APK sample-size-one did not preserve the full image".into());
         }
         drop(decoder);
         asset.seek(SeekFrom::Start(0))?;
@@ -2768,6 +2839,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 if env.android_api_level()? >= 30 {
                     verify_native_image_decode()?;
                     verify_native_png_encode()?;
+                    verify_native_sampled_decode()?;
                 }
                 verify_native_adpf(env.android_api_level()?)?;
                 verify_native_vulkan_queue()?;

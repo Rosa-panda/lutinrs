@@ -46,6 +46,8 @@ TYPE(AImageDecoder_getHeaderInfo,const AImageDecoderHeaderInfo*(*)(const AImageD
 TYPE(AImageDecoderHeaderInfo_getWidth,int32_t(*)(const AImageDecoderHeaderInfo*));
 TYPE(AImageDecoderHeaderInfo_getHeight,int32_t(*)(const AImageDecoderHeaderInfo*));
 TYPE(AImageDecoder_setAndroidBitmapFormat,int(*)(AImageDecoder*,int32_t));
+TYPE(AImageDecoder_computeSampledSize,int(*)(const AImageDecoder*,int,int32_t*,int32_t*));
+TYPE(AImageDecoder_setTargetSize,int(*)(AImageDecoder*,int32_t,int32_t));
 TYPE(AImageDecoder_getMinimumStride,size_t(*)(AImageDecoder*));
 TYPE(AImageDecoder_decodeImage,int(*)(AImageDecoder*,void*,size_t,size_t));
 TYPE(ANativeWindow_setFrameRate,int32_t(*)(ANativeWindow*,float,int8_t));

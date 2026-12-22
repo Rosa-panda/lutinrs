@@ -7,6 +7,7 @@ pub enum ImageDecodeError {
     InvalidGeometry,
     InvalidStride,
     ExceedsOutputBudget,
+    ExceedsSourcePixelBudget,
     DestinationTooSmall {
         required: usize,
     },
@@ -75,9 +76,51 @@ impl RgbaDecodeLayout {
     }
 }
 
+/// Bounds and subsampling rate for a native first-frame thumbnail.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SampledImageDecode {
+    /// Android's sample ratio, e.g. 2 selects around half width/height.
+    pub sample_size: u32,
+    /// Maximum encoded image area before configuring native scaling.
+    pub max_source_pixels: u64,
+    /// Maximum addressable caller output including inter-row padding.
+    pub max_output_bytes: usize,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl SampledImageDecode {
+    fn checked_sample(self) -> Result<i32, ImageDecodeError> {
+        if self.sample_size == 0 || self.max_source_pixels == 0 || self.max_output_bytes == 0 {
+            return Err(ImageDecodeError::InvalidInput);
+        }
+        i32::try_from(self.sample_size).map_err(|_| ImageDecodeError::InvalidInput)
+    }
+
+    fn check_source(self, width: i32, height: i32) -> Result<(), ImageDecodeError> {
+        if width <= 0 || height <= 0 {
+            return Err(ImageDecodeError::InvalidGeometry);
+        }
+        if (width as u64) * (height as u64) > self.max_source_pixels {
+            return Err(ImageDecodeError::ExceedsSourcePixelBudget);
+        }
+        Ok(())
+    }
+
+    fn layout(
+        self,
+        source: (i32, i32),
+        sampled: (i32, i32),
+    ) -> Result<RgbaDecodeLayout, ImageDecodeError> {
+        if sampled.0 > source.0 || sampled.1 > source.1 {
+            return Err(ImageDecodeError::InvalidGeometry);
+        }
+        RgbaDecodeLayout::new(sampled.0, sampled.1, self.max_output_bytes)
+    }
+}
+
 #[cfg(target_os = "android")]
 mod android {
-    use super::{ImageDecodeError, RgbaDecodeLayout};
+    use super::{ImageDecodeError, RgbaDecodeLayout, SampledImageDecode};
     use crate::raw::android::AppAsset;
     use core::{
         ffi::{c_char, c_void},
@@ -96,6 +139,8 @@ mod android {
     type Header = unsafe extern "C" fn(*const c_void) -> *const c_void;
     type Dimension = unsafe extern "C" fn(*const c_void) -> i32;
     type SetFormat = unsafe extern "C" fn(*mut c_void, i32) -> i32;
+    type ComputeSample = unsafe extern "C" fn(*const c_void, i32, *mut i32, *mut i32) -> i32;
+    type SetTarget = unsafe extern "C" fn(*mut c_void, i32, i32) -> i32;
     type MinStride = unsafe extern "C" fn(*mut c_void) -> usize;
     type Decode = unsafe extern "C" fn(*mut c_void, *mut c_void, usize, usize) -> i32;
 
@@ -107,6 +152,8 @@ mod android {
         width: Dimension,
         height: Dimension,
         set_format: SetFormat,
+        compute_sample: Option<ComputeSample>,
+        set_target: Option<SetTarget>,
         min_stride: MinStride,
         decode: Decode,
     }
@@ -135,6 +182,15 @@ mod android {
                     unsafe { core::mem::transmute::<*mut c_void, $kind>(symbol.as_ptr()) }
                 }};
             }
+            macro_rules! opt_sym {
+                ($name:expr, $kind:ty) => {{
+                    NonNull::new(unsafe { dlsym(lib.as_ptr(), $name.as_ptr()) }).map(
+                        |symbol| unsafe {
+                            core::mem::transmute::<*mut c_void, $kind>(symbol.as_ptr())
+                        },
+                    )
+                }};
+            }
             let result = Api {
                 open: sym!(c"AImageDecoder_createFromBuffer", Open),
                 open_asset: NonNull::new(unsafe {
@@ -146,6 +202,8 @@ mod android {
                 width: sym!(c"AImageDecoderHeaderInfo_getWidth", Dimension),
                 height: sym!(c"AImageDecoderHeaderInfo_getHeight", Dimension),
                 set_format: sym!(c"AImageDecoder_setAndroidBitmapFormat", SetFormat),
+                compute_sample: opt_sym!(c"AImageDecoder_computeSampledSize", ComputeSample),
+                set_target: opt_sym!(c"AImageDecoder_setTargetSize", SetTarget),
                 min_stride: sym!(c"AImageDecoder_getMinimumStride", MinStride),
                 decode: sym!(c"AImageDecoder_decodeImage", Decode),
             };
@@ -192,6 +250,25 @@ mod android {
             encoded: &'encoded [u8],
             max_output_bytes: usize,
         ) -> Result<Self, ImageDecodeError> {
+            Self::open_bytes(encoded, max_output_bytes, None)
+        }
+
+        /// Choose codec-recommended dimensions, then decode directly into
+        /// the smaller caller buffer; no full-size image is allocated by Rust.
+        /// Native codecs may still allocate private working memory.
+        pub fn sampled_from_bytes(
+            encoded: &'encoded [u8],
+            options: SampledImageDecode,
+        ) -> Result<Self, ImageDecodeError> {
+            let sample = options.checked_sample()?;
+            Self::open_bytes(encoded, options.max_output_bytes, Some((options, sample)))
+        }
+
+        fn open_bytes(
+            encoded: &'encoded [u8],
+            max_output_bytes: usize,
+            sampled: Option<(SampledImageDecode, i32)>,
+        ) -> Result<Self, ImageDecodeError> {
             if encoded.is_empty() || max_output_bytes == 0 {
                 return Err(ImageDecodeError::InvalidInput);
             }
@@ -201,7 +278,7 @@ mod android {
             check("AImageDecoder_createFromBuffer", unsafe {
                 (api.open)(encoded.as_ptr().cast(), encoded.len(), &mut raw)
             })?;
-            Self::finish_open(api, raw, max_output_bytes)
+            Self::finish_open(api, raw, max_output_bytes, sampled)
         }
 
         /// Decode using the already-open native APK asset as a seekable
@@ -211,6 +288,23 @@ mod android {
         pub fn from_asset(
             asset: &'encoded mut AppAsset<'_>,
             max_output_bytes: usize,
+        ) -> Result<Self, ImageDecodeError> {
+            Self::open_asset(asset, max_output_bytes, None)
+        }
+
+        /// The sampled path over an exclusively borrowed, seekable APK asset.
+        pub fn sampled_from_asset(
+            asset: &'encoded mut AppAsset<'_>,
+            options: SampledImageDecode,
+        ) -> Result<Self, ImageDecodeError> {
+            let sample = options.checked_sample()?;
+            Self::open_asset(asset, options.max_output_bytes, Some((options, sample)))
+        }
+
+        fn open_asset(
+            asset: &'encoded mut AppAsset<'_>,
+            max_output_bytes: usize,
+            sampled: Option<(SampledImageDecode, i32)>,
         ) -> Result<Self, ImageDecodeError> {
             if max_output_bytes == 0 {
                 return Err(ImageDecodeError::InvalidInput);
@@ -226,13 +320,14 @@ mod android {
             check("AImageDecoder_createFromAAsset", unsafe {
                 open(asset.native_input_ptr().as_ptr(), &mut raw)
             })?;
-            Self::finish_open(api, raw, max_output_bytes)
+            Self::finish_open(api, raw, max_output_bytes, sampled)
         }
 
         fn finish_open(
             api: &'static Api,
             raw: *mut c_void,
             max_output_bytes: usize,
+            sampled: Option<(SampledImageDecode, i32)>,
         ) -> Result<Self, ImageDecodeError> {
             let handle = DecoderHandle {
                 api,
@@ -245,7 +340,24 @@ mod android {
             }
             let width = unsafe { (api.width)(header) };
             let height = unsafe { (api.height)(header) };
-            let layout = RgbaDecodeLayout::new(width, height, max_output_bytes)?;
+            let layout = if let Some((options, sample)) = sampled {
+                options.check_source(width, height)?;
+                let compute = api.compute_sample.ok_or(ImageDecodeError::Unavailable)?;
+                let target = api.set_target.ok_or(ImageDecodeError::Unavailable)?;
+                let (mut out_width, mut out_height) = (0, 0);
+                check("AImageDecoder_computeSampledSize", unsafe {
+                    compute(decoder, sample, &mut out_width, &mut out_height)
+                })?;
+                let layout = options.layout((width, height), (out_width, out_height))?;
+                if (width, height) != (out_width, out_height) {
+                    check("AImageDecoder_setTargetSize", unsafe {
+                        target(decoder, out_width, out_height)
+                    })?;
+                }
+                layout
+            } else {
+                RgbaDecodeLayout::new(width, height, max_output_bytes)?
+            };
             const RGBA_8888: i32 = 1;
             check("AImageDecoder_setAndroidBitmapFormat", unsafe {
                 (api.set_format)(decoder, RGBA_8888)
@@ -342,6 +454,48 @@ mod tests {
         assert!(RgbaDecodeLayout::new(0, 4, 100).is_err());
         assert_eq!(
             shape.required_bytes(usize::MAX & !3),
+            Err(ImageDecodeError::ExceedsOutputBudget)
+        );
+    }
+    #[test]
+    fn sampled_source_and_destination_have_independent_checked_budgets() {
+        let options = SampledImageDecode {
+            sample_size: 2,
+            max_source_pixels: 192,
+            max_output_bytes: 212,
+        };
+        assert_eq!(options.checked_sample(), Ok(2));
+        assert_eq!(
+            SampledImageDecode {
+                sample_size: u32::MAX,
+                ..options
+            }
+            .checked_sample(),
+            Err(ImageDecodeError::InvalidInput)
+        );
+        assert_eq!(options.check_source(16, 12), Ok(()));
+        assert_eq!(
+            options.check_source(17, 12),
+            Err(ImageDecodeError::ExceedsSourcePixelBudget)
+        );
+        assert_eq!(
+            options.layout((16, 12), (8, 6)).unwrap().required_bytes(36),
+            Ok(212)
+        );
+        assert_eq!(
+            options.layout((16, 12), (17, 6)),
+            Err(ImageDecodeError::InvalidGeometry)
+        );
+        assert_eq!(
+            options.layout((16, 12), (0, 6)),
+            Err(ImageDecodeError::InvalidGeometry)
+        );
+        assert_eq!(
+            SampledImageDecode {
+                max_output_bytes: 191,
+                ..options
+            }
+            .layout((16, 12), (8, 6)),
             Err(ImageDecodeError::ExceedsOutputBudget)
         );
     }
