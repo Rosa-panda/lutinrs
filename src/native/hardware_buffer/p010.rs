@@ -1,0 +1,398 @@
+//! Rust-owned CPU mapping of Android's public P010 allocation format.
+use super::*;
+use crate::native::{
+    p010::{check_crop, convert_to_rgba10},
+    P010Error, P010RgbaMatrix, YuvCrop,
+};
+
+const FORMAT_P010: u32 = 0x36;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct RawPlane {
+    data: *mut u8,
+    pixel_stride: u32,
+    row_stride: u32,
+}
+#[repr(C)]
+struct RawPlanes {
+    count: u32,
+    planes: [RawPlane; 4],
+}
+const _: () = {
+    let ptr = core::mem::size_of::<*mut u8>();
+    assert!(core::mem::size_of::<RawPlane>() == ptr + 8);
+    assert!(core::mem::offset_of!(RawPlane, pixel_stride) == ptr);
+    assert!(core::mem::offset_of!(RawPlane, row_stride) == ptr + 4);
+    assert!(core::mem::offset_of!(RawPlanes, planes) == ptr);
+    assert!(core::mem::size_of::<RawPlanes>() == ptr + 4 * (ptr + 8));
+};
+type LockPlanes = unsafe extern "C" fn(*mut Buffer, u64, i32, *const Rect, *mut RawPlanes) -> i32;
+
+fn lock_planes_api() -> Option<LockPlanes> {
+    static API: OnceLock<Option<LockPlanes>> = OnceLock::new();
+    *API.get_or_init(|| {
+        crate::native::image_reader::lookup_optional(
+            c"libandroid.so",
+            c"AHardwareBuffer_lockPlanes",
+        )
+        // SAFETY: fixed Android NDK API and verified C structure ABI.
+        .map(|symbol| unsafe { core::mem::transmute::<*mut c_void, LockPlanes>(symbol.as_ptr()) })
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum P010HardwareError {
+    InvalidDimensions,
+    InvalidSamples,
+    NotInitialized,
+    Unavailable,
+    InvalidNativeLayout,
+    LockOutstanding,
+    UnlockFailed,
+    Native { call: &'static str, status: i32 },
+}
+
+impl core::fmt::Display for P010HardwareError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for P010HardwareError {}
+
+/// A CPU-only, single-layer P010 allocation owned by this Rust instance.
+/// It never imports handles or exposes an alias to the native allocation.
+pub struct P010HardwareBuffer {
+    raw: NonNull<Buffer>,
+    width: usize,
+    height: usize,
+    read_ready: bool,
+    poisoned: bool,
+    locked: bool,
+    _owner_thread: PhantomData<Rc<()>>,
+}
+
+fn p010_description(width: u32, height: u32) -> Result<Description, P010HardwareError> {
+    if width == 0
+        || height == 0
+        || !width.is_multiple_of(2)
+        || !height.is_multiple_of(2)
+        || width > i32::MAX as u32
+        || height > i32::MAX as u32
+        || (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|count| count.checked_mul(2))
+            .is_none_or(|bytes| bytes > isize::MAX as usize)
+    {
+        return Err(P010HardwareError::InvalidDimensions);
+    }
+    Ok(Description {
+        width,
+        height,
+        layers: 1,
+        format: FORMAT_P010,
+        usage: CPU_READ_OFTEN | CPU_WRITE_OFTEN,
+        stride: 0,
+        rfu0: 0,
+        rfu1: 0,
+    })
+}
+
+fn p010_status(call: &'static str, status: i32) -> Result<(), P010HardwareError> {
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(P010HardwareError::Native { call, status })
+    }
+}
+
+impl P010HardwareBuffer {
+    /// Probe only the exact width, height and this API's CPU allocation flags.
+    /// A positive probe does not promise allocation under resource pressure.
+    pub fn is_supported(width: u32, height: u32) -> Result<bool, P010HardwareError> {
+        let desc = p010_description(width, height)?;
+        let probe = is_supported_api().ok_or(P010HardwareError::Unavailable)?;
+        if lock_planes_api().is_none() {
+            return Err(P010HardwareError::Unavailable);
+        }
+        // SAFETY: exact public API and valid initialized descriptor.
+        Ok(unsafe { probe(&desc) } == 1)
+    }
+
+    pub fn allocate(width: u32, height: u32) -> Result<Self, P010HardwareError> {
+        let desc = p010_description(width, height)?;
+        if lock_planes_api().is_none() {
+            return Err(P010HardwareError::Unavailable);
+        }
+        let mut raw = ptr::null_mut();
+        // SAFETY: valid initialized descriptor and writable pointer output.
+        p010_status("AHardwareBuffer_allocate", unsafe {
+            AHardwareBuffer_allocate(&desc, &mut raw)
+        })?;
+        let raw = NonNull::new(raw).ok_or(P010HardwareError::InvalidNativeLayout)?;
+        Ok(Self {
+            raw,
+            width: width as usize,
+            height: height as usize,
+            read_ready: false,
+            poisoned: false,
+            locked: false,
+            _owner_thread: PhantomData,
+        })
+    }
+
+    /// Initialize every active sample. Inputs are tightly packed ten-bit
+    /// numerical codes; invalid dimensions or samples fail before locking.
+    pub fn upload(&mut self, y: &[u16], uv: &[[u16; 2]]) -> Result<(), P010HardwareError> {
+        let (w, h) = (self.width, self.height);
+        if y.len() != w * h
+            || uv.len() != (w / 2) * (h / 2)
+            || y.iter().any(|&v| v > 1023)
+            || uv.iter().flatten().any(|&v| v > 1023)
+        {
+            return Err(P010HardwareError::InvalidSamples);
+        }
+        let (mut lock, [luma, cb, cr]) = self.lock(CPU_WRITE_OFTEN)?;
+        lock.owner.read_ready = false;
+        for (row, codes) in y.chunks_exact(w).enumerate() {
+            for (x, &code) in codes.iter().enumerate() {
+                // SAFETY: exclusive write lock, each index is inside this plane.
+                unsafe { luma.write(x, row, code) };
+            }
+        }
+        for (row, codes) in uv.chunks_exact(w / 2).enumerate() {
+            for (x, &[u, v]) in codes.iter().enumerate() {
+                // SAFETY: exclusive lock; exactly the two checked active words.
+                unsafe {
+                    cb.write(x, row, u);
+                    cr.write(x, row, v)
+                };
+            }
+        }
+        lock.finish()?;
+        lock.owner.read_ready = true;
+        Ok(())
+    }
+
+    /// Borrow mapped samples after a successful complete upload.
+    pub fn read(&mut self) -> Result<P010HardwareRead<'_>, P010HardwareError> {
+        if self.poisoned {
+            return Err(P010HardwareError::UnlockFailed);
+        }
+        if !self.read_ready {
+            return Err(P010HardwareError::NotInitialized);
+        }
+        let (lock, planes) = self.lock(CPU_READ_OFTEN)?;
+        Ok(P010HardwareRead { lock, planes })
+    }
+
+    fn lock(
+        &mut self,
+        usage: u64,
+    ) -> Result<(PlaneLock<'_>, [CheckedPlane; 3]), P010HardwareError> {
+        if self.poisoned {
+            return Err(P010HardwareError::UnlockFailed);
+        }
+        if self.locked {
+            return Err(P010HardwareError::LockOutstanding);
+        }
+        let api = lock_planes_api().ok_or(P010HardwareError::Unavailable)?;
+        let mut native = MaybeUninit::<RawPlanes>::zeroed();
+        // SAFETY: our live allocation has no external aliases. Whole image,
+        // no fence dependency, valid usage, and writable output structure.
+        p010_status("AHardwareBuffer_lockPlanes", unsafe {
+            api(
+                self.raw.as_ptr(),
+                usage,
+                -1,
+                ptr::null(),
+                native.as_mut_ptr(),
+            )
+        })?;
+        self.locked = true;
+        let lock = PlaneLock {
+            owner: self,
+            active: true,
+        };
+        // SAFETY: zero initialization is valid for all fields and success
+        // fills the reported descriptors under this native lock.
+        let planes = checked_planes(
+            unsafe { native.assume_init() },
+            lock.owner.width,
+            lock.owner.height,
+        )?;
+        Ok((lock, planes))
+    }
+}
+
+impl Drop for P010HardwareBuffer {
+    fn drop(&mut self) {
+        if self.locked {
+            // A safe caller may forget a guard. Recover its one native lock.
+            // SAFETY: owner tracks the successful lock and no view is live.
+            let _ = unsafe { AHardwareBuffer_unlock(self.raw.as_ptr(), ptr::null_mut()) };
+        }
+        // SAFETY: one native ownership reference, no live safe lock borrows.
+        unsafe { AHardwareBuffer_release(self.raw.as_ptr()) };
+    }
+}
+
+struct PlaneLock<'a> {
+    owner: &'a mut P010HardwareBuffer,
+    active: bool,
+}
+impl PlaneLock<'_> {
+    fn finish(&mut self) -> Result<(), P010HardwareError> {
+        if !self.active {
+            return Ok(());
+        }
+        self.active = false;
+        self.owner.locked = false;
+        // SAFETY: paired with one successful whole-buffer native lock.
+        // A null fence pointer requests completion before this call returns.
+        let result = p010_status("AHardwareBuffer_unlock", unsafe {
+            AHardwareBuffer_unlock(self.owner.raw.as_ptr(), ptr::null_mut())
+        });
+        if result.is_err() {
+            self.owner.poisoned = true;
+        }
+        result
+    }
+}
+impl Drop for PlaneLock<'_> {
+    fn drop(&mut self) {
+        let _ = self.finish();
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CheckedPlane {
+    data: NonNull<u8>,
+    pixel: usize,
+    row: usize,
+    end: usize,
+}
+impl CheckedPlane {
+    // Not represented by a Rust slice: row padding may be uninitialized.
+    unsafe fn read(self, x: usize, y: usize) -> u16 {
+        let offset = y * self.row + x * self.pixel;
+        // SAFETY: callers bound coordinates to the NDK-guaranteed active
+        // samples of this mapped plane. Both bytes were written in upload.
+        let word = unsafe {
+            self.data
+                .as_ptr()
+                .add(offset)
+                .cast::<u16>()
+                .read_unaligned()
+        };
+        u16::from_le(word) >> 6
+    }
+    unsafe fn write(self, x: usize, y: usize, code: u16) {
+        let offset = y * self.row + x * self.pixel;
+        // SAFETY: callers bound coordinates to a writable active word.
+        unsafe {
+            self.data
+                .as_ptr()
+                .add(offset)
+                .cast::<u16>()
+                .write_unaligned((code << 6).to_le())
+        };
+    }
+}
+
+fn checked_planes(
+    raw: RawPlanes,
+    width: usize,
+    height: usize,
+) -> Result<[CheckedPlane; 3], P010HardwareError> {
+    let bad = P010HardwareError::InvalidNativeLayout;
+    if raw.count != 3 {
+        return Err(bad);
+    }
+    let make = |plane: RawPlane, w: usize, h: usize, pixel: usize| {
+        let data = NonNull::new(plane.data).ok_or(bad)?;
+        let row = plane.row_stride as usize;
+        let visible = (w - 1)
+            .checked_mul(pixel)
+            .and_then(|n| n.checked_add(2))
+            .ok_or(bad)?;
+        let end = (h - 1)
+            .checked_mul(row)
+            .and_then(|n| n.checked_add(visible))
+            .ok_or(bad)?;
+        if plane.pixel_stride as usize != pixel
+            || row < visible
+            || !row.is_multiple_of(2)
+            || end > isize::MAX as usize
+        {
+            return Err(bad);
+        }
+        let end = data.as_ptr().addr().checked_add(end).ok_or(bad)?;
+        Ok(CheckedPlane {
+            data,
+            pixel,
+            row,
+            end,
+        })
+    };
+    let y = make(raw.planes[0], width, height, 2)?;
+    let cb = make(raw.planes[1], width / 2, height / 2, 4)?;
+    let cr = make(raw.planes[2], width / 2, height / 2, 4)?;
+    if cb.row != cr.row
+        || cb.row < width * 2
+        || y.data.as_ptr().addr() < cr.end && cb.data.as_ptr().addr() < y.end
+        || cb.data.as_ptr().addr().checked_add(2) != Some(cr.data.as_ptr().addr())
+    {
+        return Err(bad);
+    }
+    Ok([y, cb, cr])
+}
+
+/// A synchronous CPU read lock; Drop releases it exactly once.
+pub struct P010HardwareRead<'a> {
+    lock: PlaneLock<'a>,
+    planes: [CheckedPlane; 3],
+}
+impl P010HardwareRead<'_> {
+    pub fn sample(&self, x: usize, y: usize) -> Option<[u16; 3]> {
+        if x >= self.lock.owner.width || y >= self.lock.owner.height {
+            return None;
+        }
+        let [luma, cb, cr] = self.planes;
+        // SAFETY: coordinates are in active samples, initialized by upload.
+        Some(unsafe {
+            [
+                luma.read(x, y),
+                cb.read(x / 2, y / 2),
+                cr.read(x / 2, y / 2),
+            ]
+        })
+    }
+    /// Convert straight from mapped P010 into packed R10G10B10A2 words.
+    /// No staging copy, platform compositor, or transfer correction is used.
+    pub fn to_rgba10(
+        &self,
+        crop: YuvCrop,
+        matrix: P010RgbaMatrix,
+        output: &mut [u32],
+        stride_words: usize,
+    ) -> Result<usize, P010Error> {
+        check_crop(crop, self.lock.owner.width, self.lock.owner.height)?;
+        let [luma, cb, cr] = self.planes;
+        convert_to_rgba10(
+            crop,
+            matrix,
+            output,
+            stride_words,
+            // SAFETY: the validated crop and shared conversion bound every
+            // coordinate to active words initialized before acquiring this lock.
+            |x, y| unsafe { luma.read(x, y) },
+            // SAFETY: half-resolution coordinates of that same checked crop.
+            |x, y| unsafe { [cb.read(x, y), cr.read(x, y)] },
+        )
+    }
+
+    pub fn unlock(mut self) -> Result<(), P010HardwareError> {
+        self.lock.finish()
+    }
+}

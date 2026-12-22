@@ -396,6 +396,7 @@ fn fixture(completed_release_fence: Option<NativeSyncFence>) -> Result<(), Strin
         log::info!("LutinRS verified native YUV dataspace before and after mapping");
     }
     verify_synthetic_p010()?;
+    verify_p010_hardware_mapping()?;
     log::info!("LutinRS verified borrowed native YUV planes and direct RGBA hardware conversion");
     let transferred = if let Some(fence) = completed_release_fence {
         if fence.status().map_err(|error| error.to_string())? != SyncFenceStatus::Signaled {
@@ -1072,5 +1073,64 @@ fn verify_synthetic_p010() -> Result<(), String> {
         return Err("synthetic 10-bit P010 conversion mismatch".into());
     }
     log::info!("LutinRS verified synthetic P010 to packed RGBA10 without eight-bit intermediate");
+    Ok(())
+}
+
+fn verify_p010_hardware_mapping() -> Result<(), String> {
+    use lutin_android_bridge::native::{P010HardwareBuffer, P010HardwareError, P010RgbaMatrix, P010Rows, P010View, YuvCrop};
+
+    const SIDE: usize = 32;
+    if !P010HardwareBuffer::is_supported(SIDE as u32, SIDE as u32)
+        .map_err(|e| e.to_string())?
+    {
+        log::info!("LutinRS native P010 CPU allocation is not exposed by this runtime");
+        return Ok(());
+    }
+    let mut buffer = P010HardwareBuffer::allocate(SIDE as u32, SIDE as u32)
+        .map_err(|e| e.to_string())?;
+    if !matches!(buffer.read(), Err(P010HardwareError::NotInitialized)) {
+        return Err("newly allocated P010 exposed unwritten contents".into());
+    }
+    let y = core::array::from_fn::<_, { SIDE * SIDE }, _>(|i| (i % 1024) as u16);
+    let uv = core::array::from_fn::<_, { SIDE * SIDE / 4 }, _>(|i| {
+        [((i * 3 + 201) % 1024) as u16, ((i * 2 + 671) % 1024) as u16]
+    });
+    buffer.upload(&y, &uv).map_err(|e| e.to_string())?;
+    if !matches!(buffer.upload(&y[..1023], &uv), Err(P010HardwareError::InvalidSamples)) {
+        return Err("short P010 input was accepted".into());
+    }
+    let lock = buffer.read().map_err(|e| e.to_string())?;
+    for (x, row) in [(0, 0), (1, 1), (2, 1), (15, 18), (31, 31)] {
+        let [cb, cr] = uv[(row / 2) * (SIDE / 2) + x / 2];
+        if lock.sample(x, row) != Some([y[row * SIDE + x], cb, cr]) {
+            return Err(format!("native P010 sample mismatch at {x},{row}"));
+        }
+    }
+    if lock.sample(SIDE, 0).is_some() {
+        return Err("native P010 sample read outside image".into());
+    }
+    let crop = YuvCrop { left: 1, top: 3, right: 18, bottom: 9 };
+    let mut actual = [0x777; 108];
+    let mut expected = actual;
+    let y_bytes: Vec<_> = y.into_iter().flat_map(|v| (v << 6).to_le_bytes()).collect();
+    let uv_bytes: Vec<_> = uv.into_iter().flatten().flat_map(|v| (v << 6).to_le_bytes()).collect();
+    let expected_view = P010View::new(SIDE, SIDE, crop,
+        P010Rows { bytes: &y_bytes, stride_bytes: SIDE * 2 },
+        P010Rows { bytes: &uv_bytes, stride_bytes: SIDE * 2 }).map_err(|e| e.to_string())?;
+    let a = lock.to_rgba10(crop, P010RgbaMatrix::Bt2020NonConstantLimited, &mut actual, 18)
+        .map_err(|e| e.to_string())?;
+    let b = expected_view.to_rgba10(P010RgbaMatrix::Bt2020NonConstantLimited, &mut expected, 18)
+        .map_err(|e| e.to_string())?;
+    if a != 107 || a != b || actual != expected || actual[17] != 0x777 || actual[107] != 0x777 {
+        return Err("native P010 direct output differed from synthetic source".into());
+    }
+    lock.unlock().map_err(|e| e.to_string())?;
+    let forgotten = buffer.read().map_err(|e| e.to_string())?;
+    core::mem::forget(forgotten);
+    if !matches!(buffer.read(), Err(P010HardwareError::LockOutstanding)) {
+        return Err("forgotten P010 lock permitted a nested native lock".into());
+    }
+    drop(buffer); // Owner explicitly recovers the forgotten native lock.
+    log::info!("LutinRS verified native P010 CPU planes, exclusive locking, and direct RGBA10 output");
     Ok(())
 }

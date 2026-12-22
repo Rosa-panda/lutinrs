@@ -66,13 +66,7 @@ impl<'a> P010View<'a> {
         if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
             return Err(P010Error::InvalidDimensions);
         }
-        if crop.left >= crop.right
-            || crop.top >= crop.bottom
-            || crop.right > width
-            || crop.bottom > height
-        {
-            return Err(P010Error::InvalidCrop);
-        }
+        check_crop(crop, width, height)?;
         let row_bytes = width.checked_mul(2).ok_or(P010Error::LayoutOverflow)?;
         validate_plane(y, row_bytes, height)?;
         validate_plane(uv, row_bytes, height / 2)?;
@@ -115,45 +109,73 @@ impl<'a> P010View<'a> {
         output: &mut [u32],
         stride_words: usize,
     ) -> Result<usize, P010Error> {
-        let (width, height) = self.dimensions();
-        if stride_words < width {
-            return Err(P010Error::InvalidStride);
-        }
-        let required = (height - 1)
-            .checked_mul(stride_words)
-            .and_then(|n| n.checked_add(width))
-            .ok_or(P010Error::LayoutOverflow)?;
-        let output = output
-            .get_mut(..required)
-            .ok_or(P010Error::DestinationTooSmall {
-                required_words: required,
-            })?;
-        for row in 0..height {
-            let y = self.crop.top + row;
-            let y_offset = y * self.y.stride_bytes + self.crop.left * 2;
-            let uv_row = (y / 2) * self.uv.stride_bytes;
-            let dest = &mut output[row * stride_words..row * stride_words + width];
-            let mut offsets = [0; 3];
-            for (x, dest) in dest.iter_mut().enumerate() {
-                let absolute = self.crop.left + x;
-                if x == 0 || absolute & 1 == 0 {
-                    let offset = uv_row + (absolute / 2) * 4;
-                    offsets = matrix.offsets(
-                        sample_word(self.uv.bytes, offset),
-                        sample_word(self.uv.bytes, offset + 2),
-                    );
-                }
-                let luma =
-                    4783 * (i32::from(sample_word(self.y.bytes, y_offset + x * 2)) - 64) + 2048;
-                let code = |offset: i32| ((luma + offset) >> 12).clamp(0, 1023) as u32;
-                *dest = (3 << 30)
-                    | (code(offsets[2]) << 20)
-                    | (code(offsets[1]) << 10)
-                    | code(offsets[0]);
-            }
-        }
-        Ok(required)
+        convert_to_rgba10(
+            self.crop,
+            matrix,
+            output,
+            stride_words,
+            |x, y| sample_word(self.y.bytes, y * self.y.stride_bytes + x * 2),
+            |x, y| {
+                let offset = y * self.uv.stride_bytes + x * 4;
+                [
+                    sample_word(self.uv.bytes, offset),
+                    sample_word(self.uv.bytes, offset + 2),
+                ]
+            },
+        )
     }
+}
+
+pub(super) fn check_crop(crop: YuvCrop, width: usize, height: usize) -> Result<(), P010Error> {
+    if crop.left >= crop.right
+        || crop.top >= crop.bottom
+        || crop.right > width
+        || crop.bottom > height
+    {
+        return Err(P010Error::InvalidCrop);
+    }
+    Ok(())
+}
+
+// Callers have validated the crop and both input plane bounds.
+pub(super) fn convert_to_rgba10(
+    crop: YuvCrop,
+    matrix: P010RgbaMatrix,
+    output: &mut [u32],
+    stride_words: usize,
+    read_luma: impl Fn(usize, usize) -> u16,
+    read_chroma: impl Fn(usize, usize) -> [u16; 2],
+) -> Result<usize, P010Error> {
+    let (width, height) = (crop.right - crop.left, crop.bottom - crop.top);
+    if stride_words < width {
+        return Err(P010Error::InvalidStride);
+    }
+    let required = (height - 1)
+        .checked_mul(stride_words)
+        .and_then(|n| n.checked_add(width))
+        .ok_or(P010Error::LayoutOverflow)?;
+    let output = output
+        .get_mut(..required)
+        .ok_or(P010Error::DestinationTooSmall {
+            required_words: required,
+        })?;
+    for row in 0..height {
+        let y = crop.top + row;
+        let dest = &mut output[row * stride_words..row * stride_words + width];
+        let mut offsets = [0; 3];
+        for (x, dest) in dest.iter_mut().enumerate() {
+            let absolute = crop.left + x;
+            if x == 0 || absolute & 1 == 0 {
+                let [cb, cr] = read_chroma(absolute / 2, y / 2);
+                offsets = matrix.offsets(cb, cr);
+            }
+            let luma = 4783 * (i32::from(read_luma(absolute, y)) - 64) + 2048;
+            let code = |offset: i32| ((luma + offset) >> 12).clamp(0, 1023) as u32;
+            *dest =
+                (3 << 30) | (code(offsets[2]) << 20) | (code(offsets[1]) << 10) | code(offsets[0]);
+        }
+    }
+    Ok(required)
 }
 
 fn validate_plane(plane: P010Rows<'_>, visible: usize, rows: usize) -> Result<(), P010Error> {

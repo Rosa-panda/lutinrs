@@ -1,5 +1,8 @@
 //! App-allocated AHardwareBuffer ownership and CPU-write/GPU interop seam.
 //! Does not import other apps' buffers, capture a screen or bypass policy.
+mod p010;
+pub use p010::{P010HardwareBuffer, P010HardwareError, P010HardwareRead};
+
 use super::{BufferLayout, LayoutError, NativeSyncFence, PixelFormat, SyncFenceStatus};
 use core::{
     ffi::c_void,

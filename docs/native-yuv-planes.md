@@ -115,3 +115,24 @@ and [Android's native hardware-buffer formats](https://developer.android.com/ndk
 independently confirm the MSB alignment and plane order. The implementation
 uses an independently derived fixed-point matrix and tests it against a
 floating-point reference with chromatic odd-origin crops.
+
+The separate Android-only `P010HardwareBuffer` owns a private, CPU-only
+NDK allocation; on supporting devices, `AHardwareBuffer_lockPlanes`
+maps it with a thread-confined exclusive guard. The bridge checks the
+returned row and sample strides and the Cb/Cr ordering. It accesses only
+visible words, never padding. It does not read any pixel before a
+complete successful upload, represent the backing storage with Rust
+slices, or infer an external fence from this CPU-only ownership. A failed
+unlock poisons the allocation, and forgetting a read guard cannot start
+another native lock. The native owner cleans it up on drop.
+
+The binding follows the [AOSP native plane mapping](https://android.googlesource.com/platform/frameworks/native/+/776399cd109d54ed2ac9dfff71a18fbf2a37f5b9/libs/nativewindow/AHardwareBuffer.cpp)
+and [Android CTS P010 planar-lock checks](https://android.googlesource.com/platform/cts/+/master/tests/tests/nativehardware/jni/AHardwareBufferTest.cpp).
+The disposable smoke uses only generated samples. It distinguishes an
+unsupported exact CPU allocation from successful native mapping; the
+synthetic conversion still runs independently.
+A live `P010HardwareRead` can feed the same fixed-point matrix directly
+from the mapped native planes into caller-owned RGB10A2 words, with no
+temporary frame or RGB8 conversion. Its fixture checks an odd-origin crop
+against the same codes in an independently laid out Rust buffer, and checks
+that output padding remains unchanged.

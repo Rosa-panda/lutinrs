@@ -62,6 +62,7 @@ pub use frame_rate::{FrameRateCompatibility, FrameRateHint, FrameRateSwitch};
 pub use hardware_buffer::{
     HardwareAllocationSupport, HardwareBuffer, HardwareBufferError, HardwareBufferUsage, HardwareRead, HardwareWrite,
     HardwareBufferId, JavaHardwareBuffer, JavaHardwareBufferDescription,
+    P010HardwareBuffer, P010HardwareError, P010HardwareRead,
 };
 pub use surface_layout::{BufferLayout, BufferRotation, LayerColorSpace, LayerOpacity, LayerPlacement, SurfaceComposition, SurfaceBufferStyle, LayoutError, PixelFormat, PixelRect};
 #[cfg(target_os = "android")]
