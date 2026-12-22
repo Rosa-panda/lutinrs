@@ -8,7 +8,7 @@ System-provided JVM/Android and SDK/NDK tooling remain prerequisites.
 | Area | Works in this draft | Fill next, in this order |
 | --- | --- | --- |
 | Direct JNI ABI | Thread-bound environment, GetVersion, ExceptionCheck, FindClass, and scoped local/global class references | Process-lifetime references with VM-owned cleanup; typed calls and object references |
-| Native registration | Shared declaration and DEX generation; direct RegisterNatives and explicit class loading with defining-loader checks | Java-owned byte buffer now works directly; next construct the Android loader, then migrate the binding lifecycle and example |
+| Native registration | Shared declaration and DEX generation; direct RegisterNatives and explicit class loading with defining-loader checks | Direct API 26+ DEX loader construction and strict identity check; next migrate binding lifecycle and the sample app once the Android path is tested |
 | Threading and Activity | Runnable smoke example; no separate task runtime | Direct VM attach ownership, main-thread dispatch, Activity recreation and cleanup |
 | Framework components | Interface callbacks; manifest subclass DEX output | Manifest receiver packaging and device acceptance; then services/components when an app needs them |
 | Framework and NDK calls | No broad convenience wrappers yet | Add small API-level-checked modules from actual app needs, e.g. system information, Intent extras and scoped file access |
@@ -81,4 +81,9 @@ borrowed direct-buffer lifetime. The Linux JVM test verifies bytes after the
 source is dropped, including the high bit, the buffer bounds and empty data.
 This is the input for the eventual
 [Android API 26+ loader](https://developer.android.com/reference/dalvik/system/InMemoryDexClassLoader);
-we do not yet invoke that Android constructor from the direct bridge.
+the direct bridge invokes that constructor and retains all local references
+through class lookup. The desktop JVM test exercises the same JNI
+constructor path with a test ClassLoader, including a thrown constructor
+exception. Android's actual DEX loading still requires a device check;
+the runnable app continues to use the transitional adapter until the
+new binding lifecycle is integrated and verified.

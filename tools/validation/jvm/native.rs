@@ -116,3 +116,30 @@ extern "system" fn Java_JniSmoke_buffer(
     // Rust's source is already dropped; Java must still see the owned bytes.
     raw
 }
+
+#[no_mangle]
+extern "system" fn Java_JniSmoke_constructLoader(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    parent: *mut c_void,
+    reject: u8,
+) -> i32 {
+    // SAFETY: current JNI call supplies the environment and a ClassLoader.
+    let run = || -> Result<(), Error> {
+        let env = unsafe { Env::from_raw(ptr) }?;
+        let name = if reject == 0 {
+            c"JniSmoke$FixtureLoader"
+        } else {
+            c"JniSmoke$RejectingLoader"
+        };
+        let class = env.find_class(name)?;
+        let bytes = env.copy_byte_buffer(&[42])?;
+        // SAFETY: both fixture classes have the exact constructor signature.
+        unsafe { env.new_buffer_loader(&class, NonNull::new(parent), &bytes) }.map(drop)
+    };
+    match (reject, run()) {
+        (0, Ok(())) | (1, Err(Error::PendingException)) => 0,
+        (1, _) => std::process::abort(),
+        _ => 1,
+    }
+}

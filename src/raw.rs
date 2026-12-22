@@ -33,6 +33,8 @@ union JValue {
     double: f64,
 }
 
+type NewObjectAFn =
+    unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void, *const JValue) -> *mut c_void;
 type NewByteArrayFn = unsafe extern "system" fn(*mut RawEnv, i32) -> *mut c_void;
 type SetByteArrayRegionFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *const i8);
@@ -51,7 +53,9 @@ struct NativeInterface {
     delete_global_ref: Option<DeleteRefFn>,
     delete_local_ref: Option<DeleteRefFn>,
     is_same_object: Option<IsSameObjectFn>,
-    _before_get_method_id: [Slot; 8],
+    _before_new_object_a: [Slot; 5],
+    new_object_a: Option<NewObjectAFn>,
+    _before_get_method_id: [Slot; 2],
     get_method_id: Option<GetMethodIdFn>,
     _before_call_object: [Slot; 2],
     call_object_method_a: Option<CallObjectMethodAFn>,
@@ -143,7 +147,7 @@ impl LocalByteBuffer<'_, '_> {
     }
 }
 
-struct OwnedRef<'env, 'thread> {
+pub(crate) struct OwnedRef<'env, 'thread> {
     env: &'env Env<'thread>,
     ptr: NonNull<c_void>,
     delete: DeleteRefFn,
@@ -478,6 +482,76 @@ impl<'thread> Env<'thread> {
             .map(LocalByteBuffer)
     }
 
+    /// Load an app-owned class from a trusted, build-time DEX image using
+    /// Android's InMemoryDexClassLoader (API 26+). The returned class is
+    /// frame-local; this call does not register native methods or cache it.
+    /// If Android cannot load the class, any Java exception is preserved.
+    ///
+    /// # Safety
+    /// `parent` must be a live JNI reference to an app ClassLoader (or None
+    /// for Java null), usable on this thread. Supply only trusted DEX built
+    /// for the app: loading creates executable Java class definitions.
+    pub unsafe fn load_embedded_dex_class(
+        &self,
+        parent: Option<NonNull<c_void>>,
+        dex: &[u8],
+        binary_name: &CStr,
+    ) -> Result<LocalClass<'_, 'thread>, Error> {
+        let loader_class = self.find_class(c"dalvik/system/InMemoryDexClassLoader")?;
+        let buffer = self.copy_byte_buffer(dex)?;
+        // SAFETY: a platform ClassLoader subclass was found above, the parent
+        // is validated by the caller, and the byte buffer belongs to this VM.
+        let loader = unsafe { self.new_buffer_loader(&loader_class, parent, &buffer) }?;
+        // SAFETY: loader is the live local ClassLoader constructed here.
+        unsafe { self.load_owned_class(loader.ptr, binary_name) }
+    }
+
+    // This helper is private to the crate. Its caller supplies a known
+    // ClassLoader subclass and live references from the current frame.
+    pub(crate) unsafe fn new_buffer_loader(
+        &self,
+        class: &LocalClass<'_, '_>,
+        parent: Option<NonNull<c_void>>,
+        buffer: &LocalByteBuffer<'_, '_>,
+    ) -> Result<OwnedRef<'_, 'thread>, Error> {
+        let table = self.ready_table()?;
+        // SAFETY: these exact JNI slots are checked against the headers.
+        let (get_method, new, delete) = unsafe {
+            (
+                core::ptr::addr_of!((*table).get_method_id).read(),
+                core::ptr::addr_of!((*table).new_object_a).read(),
+                core::ptr::addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let get_method = get_method.ok_or(Error::MissingFunction("GetMethodID"))?;
+        let new = new.ok_or(Error::MissingFunction("NewObjectA"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        let env = self.ptr.as_ptr();
+        // SAFETY: the vtable and the class are valid per caller; GetMethodID
+        // validates that the constructor exists before it is invoked.
+        let ctor = unsafe {
+            get_method(
+                env,
+                class.0.ptr.as_ptr(),
+                c"<init>".as_ptr(),
+                c"(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V".as_ptr(),
+            )
+        };
+        let ctor = self.checked_pointer(ctor, "buffer ClassLoader constructor")?;
+        let args = [
+            JValue {
+                object: buffer.0.ptr.as_ptr(),
+            },
+            JValue {
+                object: parent.map_or(core::ptr::null_mut(), NonNull::as_ptr),
+            },
+        ];
+        // SAFETY: use the constructor just resolved for this exact class and
+        // matching arguments. Java copies or retains its own ByteBuffer.
+        let loader = unsafe { new(env, class.0.ptr.as_ptr(), ctor.as_ptr(), args.as_ptr()) };
+        self.owned_ref(loader, delete, "NewObjectA")
+    }
+
     fn owned_ref(
         &self,
         ptr: *mut c_void,
@@ -585,6 +659,10 @@ mod tests {
             core::mem::offset_of!(NativeInterface, set_byte_array_region),
             208 * size
         );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, new_object_a),
+            30 * size
+        );
         assert_eq!(core::mem::size_of::<JValue>(), 8);
         assert_eq!(
             core::mem::align_of::<JValue>(),
@@ -612,7 +690,9 @@ mod tests {
             delete_global_ref: None,
             delete_local_ref: None,
             is_same_object: None,
-            _before_get_method_id: [None; 8],
+            _before_new_object_a: [None; 5],
+            new_object_a: None,
+            _before_get_method_id: [None; 2],
             get_method_id: None,
             _before_call_object: [None; 2],
             call_object_method_a: None,
@@ -666,7 +746,9 @@ mod tests {
             delete_global_ref: None,
             delete_local_ref: None,
             is_same_object: None,
-            _before_get_method_id: [None; 8],
+            _before_new_object_a: [None; 5],
+            new_object_a: None,
+            _before_get_method_id: [None; 2],
             get_method_id: None,
             _before_call_object: [None; 2],
             call_object_method_a: None,

@@ -5,6 +5,20 @@ public final class JniSmoke {
     private static native int loadClass(ClassLoader loader, int mode) throws ClassNotFoundException;
     private static native int callback(int input);
     private static native java.nio.ByteBuffer buffer(boolean empty);
+    private static native int constructLoader(ClassLoader parent, boolean fail);
+    static final class FixtureLoader extends ClassLoader {
+        FixtureLoader(java.nio.ByteBuffer payload, ClassLoader parent) {
+            super(parent);
+            if (payload.remaining() != 1 || payload.get() != 42)
+                throw new AssertionError("constructor argument corrupted");
+        }
+    }
+    static final class RejectingLoader extends ClassLoader {
+        RejectingLoader(java.nio.ByteBuffer payload, ClassLoader parent) {
+            super(parent);
+            throw new IllegalStateException("fixture rejection");
+        }
+    }
 
     public static void main(String[] args) throws ClassNotFoundException {
         System.load(args[0]);
@@ -19,6 +33,13 @@ public final class JniSmoke {
             throw new AssertionError("expected ClassNotFoundException");
         } catch (ClassNotFoundException expected) {
             // The direct loader must not clear Java exceptions.
+        }
+        if (constructLoader(own, false) != 0) throw new AssertionError("loader construction failed");
+        try {
+            constructLoader(own, true);
+            throw new AssertionError("expected constructor exception");
+        } catch (IllegalStateException expected) {
+            if (!expected.getMessage().equals("fixture rejection")) throw expected;
         }
         if (bind(own) != 0) throw new AssertionError("reference or registration failed");
         java.nio.ByteBuffer nonempty = buffer(false);
