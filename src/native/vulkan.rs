@@ -27,6 +27,7 @@ const DEVICE_LOST: i32 = -4;
 const INCOMPATIBLE_DRIVER: i32 = -9;
 const GRAPHICS: u32 = 1;
 const VK_API_1_0: u32 = 1 << 22;
+const VK_API_1_1: u32 = (1 << 22) | (1 << 12);
 
 #[repr(C)]
 struct ApplicationInfo {
@@ -217,6 +218,7 @@ fn check(operation: &'static str, result: i32) -> Result<(), VulkanError> {
 }
 struct InstanceInner {
     raw: NonNull<c_void>,
+    api_version: u32,
     _thread: PhantomData<Rc<()>>,
 }
 impl Drop for InstanceInner {
@@ -231,6 +233,9 @@ impl Drop for InstanceInner {
 pub struct NativeVulkanInstance(Rc<InstanceInner>);
 impl NativeVulkanInstance {
     pub fn new() -> Result<Self, VulkanError> {
+        Self::new_api(VK_API_1_0)
+    }
+    fn new_api(api_version: u32) -> Result<Self, VulkanError> {
         let app = ApplicationInfo {
             stype: 0,
             next: ptr::null(),
@@ -238,7 +243,7 @@ impl NativeVulkanInstance {
             app_version: 0,
             engine_name: c"LutinRS".as_ptr(),
             engine_version: 0,
-            api_version: VK_API_1_0,
+            api_version,
         };
         let info = InstanceCreate {
             stype: 1,
@@ -258,6 +263,7 @@ impl NativeVulkanInstance {
         check("vkCreateInstance", status)?;
         Ok(Self(Rc::new(InstanceInner {
             raw: NonNull::new(raw).ok_or(VulkanError::NullResult)?,
+            api_version,
             _thread: PhantomData,
         })))
     }
@@ -298,37 +304,39 @@ impl NativeVulkanInstance {
     }
     pub fn graphics_queue(&self) -> Result<NativeVulkanQueue, VulkanError> {
         for physical in self.physical_devices()? {
-            let mut count = 0;
-            unsafe {
-                vkGetPhysicalDeviceQueueFamilyProperties(physical, &mut count, ptr::null_mut());
-            }
-            if count == 0 {
-                continue;
-            }
-            if count > 128 {
-                return Err(VulkanError::ResourceLimit);
-            }
-            let mut families = vec![QueueFamily::default(); count as usize];
-            unsafe {
-                vkGetPhysicalDeviceQueueFamilyProperties(
-                    physical,
-                    &mut count,
-                    families.as_mut_ptr(),
-                );
-            }
-            if count as usize > families.len() {
-                return Err(VulkanError::ResourceLimit);
-            }
-            if let Some(family) = families[..count as usize]
-                .iter()
-                .position(|f| f.count > 0 && f.flags & GRAPHICS != 0)
-            {
-                return NativeVulkanQueue::create(self.0.clone(), physical, family as u32);
+            if let Some(family) = graphics_family(physical)? {
+                return NativeVulkanQueue::create(self.0.clone(), physical, family);
             }
         }
         Err(VulkanError::Unavailable)
     }
 }
+fn graphics_family(physical: Handle) -> Result<Option<u32>, VulkanError> {
+    let mut count = 0;
+    unsafe {
+        vkGetPhysicalDeviceQueueFamilyProperties(physical, &mut count, ptr::null_mut());
+    }
+    if count == 0 {
+        return Ok(None);
+    }
+    if count > 128 {
+        return Err(VulkanError::ResourceLimit);
+    }
+    let mut families = vec![QueueFamily::default(); count as usize];
+    unsafe {
+        vkGetPhysicalDeviceQueueFamilyProperties(physical, &mut count, families.as_mut_ptr());
+    }
+    if count as usize > families.len() {
+        return Err(VulkanError::ResourceLimit);
+    }
+    Ok(families[..count as usize]
+        .iter()
+        .position(|f| f.count > 0 && f.flags & GRAPHICS != 0)
+        .map(|index| index as u32))
+}
+#[path = "vulkan_external.rs"]
+mod external;
+pub use external::{NativeVulkanImageDevice, VulkanHardwareImage};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VulkanFenceWait {
     Idle,

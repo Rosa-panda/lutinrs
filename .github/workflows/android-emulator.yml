@@ -6,6 +6,8 @@ on:
       - 'examples/runnable/**'
       - 'examples/native-activity/**'
       - 'tools/validation/check-native-core-emulator.sh'
+      - 'tools/validation/native_lifecycle.py'
+      - 'tools/validation/test_native_lifecycle.py'
       - 'tools/validation/check-ndk-activity.sh'
       - 'tools/validation/check-emulator-callback.sh'
       - 'tools/validation/check_callback_apk.py'

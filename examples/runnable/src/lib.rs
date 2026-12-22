@@ -323,6 +323,60 @@ fn verify_virtual_motion_sensor(
     Ok(())
 }
 
+fn verify_native_vulkan_hardware_image() -> Result<(), Box<dyn std::error::Error>> {
+    let supported = std::thread::spawn(|| -> Result<bool, String> {
+        use lutin_android_bridge::native::{
+            HardwareBuffer, HardwareBufferUsage, NativeVulkanInstance, PixelFormat, VulkanError,
+        };
+        let result = (|| -> Result<bool, Box<dyn std::error::Error>> {
+            let instance = match NativeVulkanInstance::for_hardware_images() {
+                Ok(instance) => instance,
+                Err(VulkanError::Unavailable) => return Ok(false),
+                Err(error) => return Err(error.into()),
+            };
+            let mut device = match instance.hardware_image_device() {
+                Ok(device) => device,
+                Err(VulkanError::Unavailable) => return Ok(false),
+                Err(error) => return Err(error.into()),
+            };
+            let mut buffer = HardwareBuffer::allocate(
+                16,
+                8,
+                PixelFormat::Rgba8888,
+                HardwareBufferUsage::GpuSampled,
+            )?;
+            // SAFETY: a fresh app-owned allocation with no previous consumer.
+            let mut writer = unsafe { buffer.lock_write() }?;
+            let bytes = [0x10, 0x20, 0x30, 0xFF].repeat(16 * 8);
+            writer.write_packed(&bytes)?;
+            writer.unlock_sync()?;
+            // SAFETY: synchronized CPU completion and no other producer.
+            let imported = match unsafe { device.bind_rgba_buffer(&mut buffer) } {
+                Ok(image) => image,
+                Err(VulkanError::Unavailable) => return Ok(false),
+                Err(error) => return Err(error.into()),
+            };
+            if imported.dimensions() != (16, 8) || imported.allocation_size() == 0 {
+                return Err("Vulkan own AHB allocation geometry".into());
+            }
+            // Binding/teardown only. No image commands or pixel readback.
+            drop(imported);
+            drop(device);
+            drop(instance);
+            Ok(true)
+        })();
+        result.map_err(|e| e.to_string())
+    })
+    .join()
+    .map_err(|_| "Vulkan image worker panicked")??;
+    if supported {
+        log::info!("LutinRS verified Vulkan own hardware image binding");
+    } else {
+        log::info!("LutinRS Vulkan hardware image extension unavailable");
+    }
+    Ok(())
+}
+
 fn verify_native_vulkan_queue() -> Result<(), Box<dyn std::error::Error>> {
     std::thread::spawn(|| -> Result<(), String> {
         use lutin_android_bridge::native::{NativeVulkanInstance, VulkanError, VulkanFenceWait};
@@ -1631,6 +1685,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 verify_native_rgba_queue()?;
                 verify_native_adpf(env.android_api_level()?)?;
                 verify_native_vulkan_queue()?;
+                verify_native_vulkan_hardware_image()?;
                 if env.android_api_level()? >= 29 {
                     verify_local_binder()?;
                 }
@@ -1653,6 +1708,21 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                         return Err("VoIP transactional account capability missing".into());
                     }
                     log::info!("LutinRS verified local transactional VoIP account descriptor");
+                    use lutin_android_bridge::telecom::CallDirection;
+                    let attributes = account.prepare_audio_call(
+                        CallDirection::Outgoing,
+                        "fixture-peer@example.invalid",
+                        "Synthetic app peer",
+                        true,
+                    )?;
+                    let summary = attributes.summary()?;
+                    if summary.direction != CallDirection::Outgoing
+                        || !summary.audio_only
+                        || !summary.can_hold
+                    {
+                        return Err("local VoIP call attributes mismatch".into());
+                    }
+                    log::info!("LutinRS verified local app VoIP attributes");
                     verify_voip_handshake(&vm, env, activity)?;
                 }
                 verify_app_assets(env, activity)?;

@@ -4,6 +4,7 @@ set -euo pipefail
 apk=${1:?native-only APK}
 package=dev.lutinrs.nativecore
 launch="$package/android.app.NativeActivity"
+validator="$(cd "$(dirname "$0")" && pwd)/native_lifecycle.py"
 adb_cmd(){ timeout 25 adb -s emulator-5554 "$@"; }
 test -f "$apk"
 [[ $(adb_cmd shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
@@ -11,59 +12,72 @@ adb_cmd install -r "$apk"
 adb_cmd shell am force-stop "$package"
 adb_cmd shell am start -W -n "$launch"
 pid=""
+snapshot=""
 for ((attempt=0;attempt<30;attempt++)); do
     pid=$(adb_cmd shell pidof -s "$package" | tr -d '\r' || true)
     if [[ "$pid" =~ ^[0-9]+$ ]]; then
         output=$(adb_cmd logcat -d -v threadtime --pid="$pid" -s 'lutinrs-native:I' '*:S')
-        if awk -v pid="$pid" '
-            $3==pid && $4==pid && index($0,"NativeActivity create") {created++}
-            $3==pid && $4==pid && index($0,"NativeActivity start") {started++}
-            $3==pid && $4==pid && index($0,"NativeActivity resume") {resumed++}
-            $3==pid && $4==pid && index($0,"NativeActivity window") {window++}
-            $3==pid && $4==pid && index($0,"NativeActivity input queue") && !index($0,"destroyed") {queue++}
-            END {exit !(created==1 && started>=1 && resumed>=1 && window>=1 && queue>=1)}
-        ' <<<"$output"; then break; fi
+        if candidate=$(python3 "$validator" settled "$pid" <<<"$output"); then
+            # Give a possible initial Android configuration recreation time
+            # to settle. Do not treat a transient first window as the
+            # instance that the warm-resume test is meant to preserve.
+            sleep 0.5
+            observed=$(adb_cmd shell pidof -s "$package" | tr -d '\r' || true)
+            if [[ "$observed" == "$pid" ]]; then
+                output=$(adb_cmd logcat -d -v threadtime --pid="$pid" -s 'lutinrs-native:I' '*:S')
+                if confirmed=$(python3 "$validator" settled "$pid" <<<"$output") && [[ "$confirmed" == "$candidate" ]]; then
+                    snapshot=$confirmed
+                    break
+                fi
+            fi
+        fi
     fi
     sleep 1
 done
-if [[ ! "$pid" =~ ^[0-9]+$ ]] || ! awk -v pid="$pid" '
-    $3==pid&&$4==pid&&index($0,"NativeActivity create"){created++}
-    $3==pid&&$4==pid&&index($0,"NativeActivity start"){started++}
-    $3==pid&&$4==pid&&index($0,"NativeActivity resume"){resumed++}
-    $3==pid&&$4==pid&&index($0,"NativeActivity window"){window++}
-    $3==pid&&$4==pid&&index($0,"NativeActivity input queue")&&!index($0,"destroyed"){queue++}
-    END{exit !(created==1&&started>=1&&resumed>=1&&window>=1&&queue>=1)}
-' <<<"${output:-}"; then
+if [[ ! "$pid" =~ ^[0-9]+$ || -z "$snapshot" ]]; then
     printf '%s\n' "${output:-native core process missing}" >&2
     exit 1
 fi
+read -r instance creates resumes pauses <<< "$snapshot"
 printf '%s\n' "$output"
-printf 'Direct Rust NativeActivity cold launch verified PID %s.\n' "$pid"
+printf 'Direct Rust NativeActivity cold settled launch verified PID %s instance %s (%s balanced/settled creations).\n' "$pid" "$instance" "$creates"
+
+# Preserve the exact settled instance across pause and warm resume. Previous
+# start-up configuration recreations do not count as this resume.
 adb_cmd shell input keyevent KEYCODE_HOME
+paused=0
 for ((attempt=0;attempt<20;attempt++)); do
     output=$(adb_cmd logcat -d -v threadtime --pid="$pid" -s 'lutinrs-native:I' '*:S')
-    if grep -q 'NativeActivity pause' <<<"$output"; then break; fi
+    if state=$(python3 "$validator" settled "$pid" <<<"$output"); then
+        read -r current count r p <<< "$state"
+        if [[ "$current" == "$instance" && "$count" == "$creates" && "$p" -gt "$pauses" ]]; then paused=1;break;fi
+    fi
     sleep 1
 done
-grep -q 'NativeActivity pause' <<<"$output"
+if (( ! paused )); then printf '%s\n' "$output" >&2;exit 1;fi
 adb_cmd shell am start -W --activity-single-top -n "$launch"
+warm=0
 for ((attempt=0;attempt<20;attempt++)); do
+    observed=$(adb_cmd shell pidof -s "$package" | tr -d '\r' || true)
+    if [[ "$observed" =~ ^[0-9]+$ && "$observed" != "$pid" ]]; then
+        printf 'NativeActivity warm resume changed PID %s -> %s\n' "$pid" "$observed" >&2; exit 1
+    fi
     output=$(adb_cmd logcat -d -v threadtime --pid="$pid" -s 'lutinrs-native:I' '*:S')
-    if awk 'index($0,"NativeActivity create"){c++} index($0,"NativeActivity resume"){r++} END{exit !(c==1&&r>=2)}' <<<"$output"; then break;fi
+    if [[ "$observed" == "$pid" ]] && state=$(python3 "$validator" settled "$pid" <<<"$output"); then
+        read -r current count r p <<< "$state"
+        if [[ "$current" == "$instance" && "$count" == "$creates" && "$r" -gt "$resumes" ]]; then warm=1; break;fi
+    fi
     sleep 1
 done
-awk 'index($0,"NativeActivity create"){c++} index($0,"NativeActivity resume"){r++} END{exit !(c==1&&r>=2)}' <<<"$output"
-printf 'Direct Rust NativeActivity warm resume verified PID %s.\n' "$pid"
+if (( ! warm ));then printf '%s\n' "$output" >&2;exit 1;fi
+printf 'Direct Rust NativeActivity warm resume verified PID %s instance %s.\n' "$pid" "$instance"
+before_finish=$(adb_cmd logcat -d -v threadtime -s 'lutinrs-native:I' '*:S' | python3 "$validator" pids "$pid")
 adb_cmd shell am force-stop "$package"
 adb_cmd shell am start -W -n "$launch" --ez lutinrs-native-finish true
 for ((attempt=0;attempt<20;attempt++)); do
     output=$(adb_cmd logcat -d -v threadtime -s 'lutinrs-native:I' '*:S')
-    if awk -v old="$pid" '
-        $3!=old&&$4==$3&&index($0,"NativeActivity create"){created[$3]++}
-        $3!=old&&$4==$3&&index($0,"NativeActivity destroy"){destroyed[$3]++}
-        END{for (p in created) if (created[p]==1&&destroyed[p]==1) ok=1;exit !ok}
-    ' <<<"$output"; then
-        printf 'Direct Rust NativeActivity owns destroy lifecycle.\n'
+    if finished=$(python3 "$validator" finished "$pid" --exclude "$before_finish" <<<"$output"); then
+        printf 'Direct Rust NativeActivity owns destroy lifecycle in process %s.\n' "$finished"
         exit 0
     fi
     sleep 1

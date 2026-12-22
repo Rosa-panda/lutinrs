@@ -3,6 +3,7 @@
 //! call initiation or automatic account registration.
 use super::super::{Env, Error, JValue, LocalClass, OwnedRef};
 use super::{calls::method_id, intent::new_key, PermissionState};
+use crate::telecom_state::CallDirection;
 use core::{
     ffi::{c_void, CStr},
     ptr::{addr_of, NonNull},
@@ -12,6 +13,8 @@ use core::{
 pub enum VoipAccountError {
     UnsupportedApi,
     InvalidAccount,
+    InvalidCall,
+    InvalidPlatformResult,
     PermissionUnavailable,
     Jni(Error),
 }
@@ -215,7 +218,80 @@ impl<'thread> Env<'thread> {
         })
     }
 }
-impl PreparedVoipAccount<'_, '_> {
+impl<'env, 'thread> PreparedVoipAccount<'env, 'thread> {
+    /// Construct the app's own audio-call description for later explicit
+    /// user-authorized registration with Telecom. This does not add, dial,
+    /// route or answer a call. A peer key is opaque app-SIP identity only;
+    /// no carrier tel: address, dial string, video or streaming capability.
+    pub fn prepare_audio_call(
+        &self,
+        direction: CallDirection,
+        peer_key: &str,
+        display_name: &str,
+        can_hold: bool,
+    ) -> Result<PreparedVoipCallAttributes<'env, 'thread>, VoipAccountError> {
+        if !valid_peer_key(peer_key) || !valid_label(display_name) {
+            return Err(VoipAccountError::InvalidCall);
+        }
+        let env = self.env;
+        let direction = match direction {
+            CallDirection::Incoming => 1,
+            CallDirection::Outgoing => 2,
+        };
+        let label = new_key(env, display_name)?;
+        let address = sip_uri(env, peer_key)?;
+        let class = env.find_class(c"android/telecom/CallAttributes$Builder")?;
+        let builder = unsafe {
+            construct(
+            env, &class, c"(Landroid/telecom/PhoneAccountHandle;ILjava/lang/CharSequence;Landroid/net/Uri;)V",
+            &[arg(&self.handle), JValue { int: direction }, arg(&label), arg(&address)]
+        )
+        }?;
+        let set_type = method_id(
+            env,
+            &class,
+            c"setCallType",
+            c"(I)Landroid/telecom/CallAttributes$Builder;",
+            "CallAttributes.Builder.setCallType",
+        )?;
+        let builder = unsafe {
+            object(
+                env,
+                builder.ptr,
+                set_type,
+                &[JValue { int: 1 }],
+                "CallAttributes.Builder.setCallType",
+            )
+        }?;
+        let hold = method_id(
+            env,
+            &class,
+            c"setCallCapabilities",
+            c"(I)Landroid/telecom/CallAttributes$Builder;",
+            "CallAttributes.Builder.setCallCapabilities",
+        )?;
+        let builder = unsafe {
+            object(
+                env,
+                builder.ptr,
+                hold,
+                &[JValue {
+                    int: if can_hold { 2 } else { 0 },
+                }],
+                "CallAttributes.Builder.setCallCapabilities",
+            )
+        }?;
+        let build = method_id(
+            env,
+            &class,
+            c"build",
+            c"()Landroid/telecom/CallAttributes;",
+            "CallAttributes.Builder.build",
+        )?;
+        let attributes =
+            unsafe { object(env, builder.ptr, build, &[], "CallAttributes.Builder.build") }?;
+        Ok(PreparedVoipCallAttributes { env, attributes })
+    }
     /// Inspect capability bits on this freshly constructed account only.
     pub fn is_transactional(&self) -> Result<bool, VoipAccountError> {
         let env = self.env;
@@ -321,6 +397,162 @@ impl PreparedVoipAccount<'_, '_> {
         Ok(())
     }
 }
+fn valid_peer_key(peer: &str) -> bool {
+    !peer.is_empty()
+        && peer.len() <= 128
+        && peer.bytes().any(|b| b.is_ascii_alphabetic())
+        && peer
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+' | b'@'))
+}
+fn sip_uri<'env, 'thread>(
+    env: &'env Env<'thread>,
+    peer: &str,
+) -> Result<OwnedRef<'env, 'thread>, Error> {
+    let scheme = new_key(env, "sip")?;
+    let peer = new_key(env, peer)?;
+    let class = env.find_class(c"android/net/Uri")?;
+    let table = env.ready_table()?;
+    let (get, call, delete) = unsafe {
+        (
+            addr_of!((*table).get_static_method_id).read(),
+            addr_of!((*table).call_static_object_method_a).read(),
+            addr_of!((*table).delete_local_ref).read(),
+        )
+    };
+    let get = get.ok_or(Error::MissingFunction("GetStaticMethodID"))?;
+    let call = call.ok_or(Error::MissingFunction("CallStaticObjectMethodA"))?;
+    let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+    let method = env.checked_pointer(
+        unsafe {
+            get(
+                env.ptr.as_ptr(),
+                class.0.ptr.as_ptr(),
+                c"fromParts".as_ptr(),
+                c"(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Landroid/net/Uri;"
+                    .as_ptr(),
+            )
+        },
+        "Uri.fromParts",
+    )?;
+    let args = [
+        arg(&scheme),
+        arg(&peer),
+        JValue {
+            object: core::ptr::null_mut(),
+        },
+    ];
+    env.owned_ref(
+        unsafe {
+            call(
+                env.ptr.as_ptr(),
+                class.0.ptr.as_ptr(),
+                method.as_ptr(),
+                args.as_ptr(),
+            )
+        },
+        delete,
+        "Uri.fromParts",
+    )
+}
+/// Frame-local CallAttributes description for **this application's** VoIP
+/// account. No call registration, creation, signaling or routing side effect.
+pub struct PreparedVoipCallAttributes<'env, 'thread> {
+    env: &'env Env<'thread>,
+    attributes: OwnedRef<'env, 'thread>,
+}
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct VoipAttributeSummary {
+    pub direction: CallDirection,
+    pub audio_only: bool,
+    pub can_hold: bool,
+}
+unsafe fn read_int(
+    env: &Env<'_>,
+    receiver: NonNull<c_void>,
+    class: &LocalClass<'_, '_>,
+    name: &CStr,
+) -> Result<i32, Error> {
+    let method = method_id(env, class, name, c"()I", "VoIP typed descriptor")?;
+    let table = env.ready_table()?;
+    let call = unsafe { addr_of!((*table).call_int_method_a).read() }
+        .ok_or(Error::MissingFunction("CallIntMethodA"))?;
+    let value = unsafe {
+        call(
+            env.ptr.as_ptr(),
+            receiver.as_ptr(),
+            method.as_ptr(),
+            core::ptr::null(),
+        )
+    };
+    if env.exception_pending()? {
+        return Err(Error::PendingException);
+    }
+    Ok(value)
+}
+impl PreparedVoipCallAttributes<'_, '_> {
+    /// Inspect only non-personal local description properties; no peer
+    /// address, label, platform call ID or global call history is returned.
+    pub fn summary(&self) -> Result<VoipAttributeSummary, VoipAccountError> {
+        let env = self.env;
+        let class = env.find_class(c"android/telecom/CallAttributes")?;
+        let direction =
+            match unsafe { read_int(env, self.attributes.ptr, &class, c"getDirection") }? {
+                1 => CallDirection::Incoming,
+                2 => CallDirection::Outgoing,
+                _ => return Err(VoipAccountError::InvalidPlatformResult),
+            };
+        let call_type = unsafe { read_int(env, self.attributes.ptr, &class, c"getCallType") }?;
+        let capabilities =
+            unsafe { read_int(env, self.attributes.ptr, &class, c"getCallCapabilities") }?;
+        Ok(VoipAttributeSummary {
+            direction,
+            audio_only: call_type == 1,
+            can_hold: capabilities & 2 != 0,
+        })
+    }
+}
+/// Route category from an already-delivered app-owned Telecom event. No
+/// address, device label or stable identifier is queried.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum VoipEndpointKind {
+    Earpiece,
+    Bluetooth,
+    WiredHeadset,
+    Speaker,
+    Streaming,
+    Unknown(i32),
+}
+impl From<i32> for VoipEndpointKind {
+    fn from(value: i32) -> Self {
+        match value {
+            1 => Self::Earpiece,
+            2 => Self::Bluetooth,
+            3 => Self::WiredHeadset,
+            4 => Self::Speaker,
+            5 => Self::Streaming,
+            n => Self::Unknown(n),
+        }
+    }
+}
+impl Env<'_> {
+    /// Decode only the category of a CallEndpoint delivered by Android to
+    /// this application's own registered CallEventCallback. Observation
+    /// is independent of route requests; does not change the selected route.
+    /// # Safety
+    /// endpoint must be the live android.telecom.CallEndpoint from this
+    /// app's own call event and in this JNI frame and VM.
+    pub unsafe fn observe_voip_endpoint(
+        &self,
+        endpoint: NonNull<c_void>,
+    ) -> Result<VoipEndpointKind, VoipAccountError> {
+        if self.android_api_level()? < 34 {
+            return Err(VoipAccountError::UnsupportedApi);
+        }
+        let class = self.find_class(c"android/telecom/CallEndpoint")?;
+        Ok(unsafe { read_int(self, endpoint, &class, c"getEndpointType") }?.into())
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,5 +566,14 @@ mod tests {
         assert!(!valid_label(" "));
         assert!(!valid_label("a\n"));
         assert!(!valid_label(&"😀".repeat(65)));
+        assert!(valid_peer_key("test-peer@example.invalid"));
+        assert!(!valid_peer_key("123456"));
+        assert!(!valid_peer_key("tel:1234"));
+        assert!(!valid_peer_key(
+            "test
+peer"
+        ));
+        assert_eq!(VoipEndpointKind::from(4), VoipEndpointKind::Speaker);
+        assert_eq!(VoipEndpointKind::from(99), VoipEndpointKind::Unknown(99));
     }
 }

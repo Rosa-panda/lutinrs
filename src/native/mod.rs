@@ -97,4 +97,4 @@ pub use capability::{ApiEligibility, NativeFacility, NativeRequirement};
 #[cfg(target_os = "android")]
 mod vulkan;
 #[cfg(target_os = "android")]
-pub use vulkan::{NativeVulkanInstance, NativeVulkanQueue, VulkanError, VulkanFenceWait};
+pub use vulkan::{NativeVulkanImageDevice, NativeVulkanInstance, NativeVulkanQueue, VulkanError, VulkanFenceWait, VulkanHardwareImage};

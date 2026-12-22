@@ -6,6 +6,10 @@ use lutin_android_bridge::native::{
     NativeActivityHandler, NativeWindow, SurfaceEvent,
 };
 use lutin_android_bridge::rust_native_activity;
+use std::{
+    ffi::CString,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 #[link(name = "log")]
 unsafe extern "C" {
@@ -17,7 +21,16 @@ fn log(message: &CStr) {
         __android_log_write(4, c"lutinrs-native".as_ptr(), message.as_ptr());
     }
 }
+static NEXT_INSTANCE: AtomicUsize = AtomicUsize::new(1);
+fn log_instance(id: usize, event: &str) {
+    if let Ok(message) = CString::new(format!(
+        "LutinRS direct NativeActivity {event} instance={id}"
+    )) {
+        log(&message);
+    }
+}
 struct Demo {
+    id: usize,
     finish_on_resume: bool,
 }
 impl NativeActivityHandler for Demo {
@@ -38,41 +51,49 @@ impl NativeActivityHandler for Demo {
         if !saved.is_empty() && saved != b"lutinrs-native-state" {
             return Err(NativeActivityError::AppRejected);
         }
-        log(c"LutinRS direct NativeActivity create");
-        Ok(Self { finish_on_resume })
+        let id = NEXT_INSTANCE
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .map_err(|_| NativeActivityError::AppRejected)?;
+        log_instance(id, "create");
+        Ok(Self {
+            id,
+            finish_on_resume,
+        })
     }
     fn event(&mut self, ctx: &NativeActivityContext<'_>, event: ActivityEvent<'_>) {
         match event {
-            ActivityEvent::Start => log(c"LutinRS direct NativeActivity start"),
+            ActivityEvent::Start => log_instance(self.id, "start"),
             ActivityEvent::Resume => {
-                log(c"LutinRS direct NativeActivity resume");
+                log_instance(self.id, "resume");
                 if self.finish_on_resume {
                     self.finish_on_resume = false;
-                    let _ = ctx.finish();
+                    if ctx.finish().is_ok() {
+                        log_instance(self.id, "finish requested");
+                    }
                 }
             }
-            ActivityEvent::Pause => log(c"LutinRS direct NativeActivity pause"),
-            ActivityEvent::Stop => log(c"LutinRS direct NativeActivity stop"),
-            ActivityEvent::Destroy => log(c"LutinRS direct NativeActivity destroy"),
+            ActivityEvent::Pause => log_instance(self.id, "pause"),
+            ActivityEvent::Stop => log_instance(self.id, "stop"),
+            ActivityEvent::Destroy => log_instance(self.id, "destroy"),
             ActivityEvent::Surface(SurfaceEvent::Created, window) => {
                 // SAFETY: this callback owns an app-created producer and
                 // only queries dimensions; no competing renderer exists.
                 let window = unsafe { NativeWindow::retain_raw(window.as_raw()) };
                 if window.dimensions().is_ok() {
-                    log(c"LutinRS direct NativeActivity window");
+                    log_instance(self.id, "window");
                 }
             }
             ActivityEvent::InputQueue(InputQueueEvent::Created, _) => {
-                log(c"LutinRS direct NativeActivity input queue")
+                log_instance(self.id, "input queue")
             }
             ActivityEvent::InputQueue(InputQueueEvent::Destroyed, _) => {
-                log(c"LutinRS direct NativeActivity input queue destroyed")
+                log_instance(self.id, "input queue destroyed")
             }
             _ => {}
         }
     }
     fn save_state(&mut self, _: &NativeActivityContext<'_>) -> Option<Vec<u8>> {
-        log(c"LutinRS direct NativeActivity save");
+        log_instance(self.id, "save");
         Some(b"lutinrs-native-state".to_vec())
     }
 }

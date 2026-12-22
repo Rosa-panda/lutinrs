@@ -20,7 +20,7 @@ foundation, not a claim of complete Android API or device coverage.
 | Native events / graphics | Direct ALooper, app input queue, ANativeWindow, AHardwareBuffer, EGL contexts, app-owned EGLImage and completion fence, private RGBA queue, native frame timing |
 | Native resource / workload | Shared memory, motion sensor queues, optional thermal event and performance-hint ownership |
 | Native audio / media | Direct AAudio output and SPSC PCM, AAC MediaCodec, app-owned MP4 mux/extract |
-| App-owned call core | Public Telecom account preparation, Rust transaction state, exact DEX callback declarations, one-shot Consumer acknowledgement; no carrier call access |
+| App-owned call core | Public Telecom account and audio-call descriptor preparation, Rust transaction state, exact DEX callback declarations, one-shot Consumer acknowledgement; no carrier call access |
 | Private app IPC | Direct NDK local Binder ownership and fixed-schema scalar parcels; no global service discovery |
 | Transitional runtime adapter | Optional jni-rs comparison path; not used by the current starter |
 | Packaging | Installable Runnable/receiver smoke app and independent Rust-only NativeActivity example |
@@ -88,7 +88,7 @@ not include that receiver.
 
 See [direct NativeActivity lifecycle](docs/native-activity.md) for the Rust-only bootstrap (separate example, no android-activity dependency). See [native shared memory and motion sensors](docs/native-memory-sensors.md). See [native event loop and graphics ownership](docs/native-event-graphics.md) and the [native subsystem roadmap](docs/native-subsystems.md) for deep extension boundaries.
 
-See [Rust native audio architecture](docs/native-audio.md) and [native media codec/container](docs/native-media-codec.md) for the data plane, [Telecom](docs/telecom.md) for the app-owned call-layer boundary, [EGL and native frame timing](docs/native-egl.md), [private RGBA image queue](docs/native-image-queue.md), [app-local Binder](docs/native-local-binder.md), and [native workload adaptation](docs/native-workload-adaptation.md).
+See [Rust native audio architecture](docs/native-audio.md) and [native media codec/container](docs/native-media-codec.md) for the data plane, [Telecom](docs/telecom.md) for the app-owned call-layer boundary, [EGL and native frame timing](docs/native-egl.md), [private RGBA image queue](docs/native-image-queue.md), [direct Vulkan](docs/native-vulkan.md), [app-local Binder](docs/native-local-binder.md), and [native workload adaptation](docs/native-workload-adaptation.md).
 
 `native::NativeFacility` provides a typed minimum-API inventory. Its
 eligibility result is not a guarantee of device support: optional resource

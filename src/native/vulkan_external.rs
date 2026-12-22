@@ -1,0 +1,529 @@
+//! Optional public Vulkan Android-hardware-buffer memory import.
+//! Own app allocations only. Binding does not perform queue/layout transfer
+//! or read the image; a future explicit synchronization layer must do that.
+use super::*;
+use crate::native::{HardwareBuffer, PixelFormat};
+use core::ffi::CStr;
+
+const HANDLE_AHB: u32 = 0x400;
+const IMPORTABLE: u32 = 4;
+const RGBA: u32 = 37;
+const SAMPLED: u32 = 4;
+const IMAGE_2D: u32 = 1;
+const FORMAT_NOT_SUPPORTED: i32 = -11;
+const EXT_AHB: &CStr = c"VK_ANDROID_external_memory_android_hardware_buffer";
+const EXT_FOREIGN: &CStr = c"VK_EXT_queue_family_foreign";
+type Proc = unsafe extern "C" fn();
+type GetImageFormat =
+    unsafe extern "C" fn(Handle, *const PhysicalImageFormat, *mut ImageFormat2) -> i32;
+type GetBufferProps = unsafe extern "C" fn(Handle, *const c_void, *mut BufferProperties) -> i32;
+#[repr(C, align(8))]
+struct PhysicalProperties([u8; 1024]); // bounded actual ABI verified; only read first apiVersion
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ExtensionProperties {
+    name: [c_char; 256],
+    version: u32,
+}
+#[repr(C)]
+struct ExternalImageInfo {
+    stype: u32,
+    next: *const c_void,
+    handle_type: u32,
+}
+#[repr(C)]
+struct PhysicalImageFormat {
+    stype: u32,
+    next: *const c_void,
+    format: u32,
+    kind: u32,
+    tiling: u32,
+    usage: u32,
+    flags: u32,
+}
+#[repr(C)]
+#[derive(Default)]
+struct ImageFormatProperties {
+    max_extent: Extent,
+    max_mips: u32,
+    max_layers: u32,
+    samples: u32,
+    max_resource: u64,
+}
+#[repr(C)]
+struct ImageFormat2 {
+    stype: u32,
+    next: *mut c_void,
+    properties: ImageFormatProperties,
+}
+#[repr(C)]
+struct AndroidUsage {
+    stype: u32,
+    next: *mut c_void,
+    usage: u64,
+}
+#[repr(C)]
+struct ExternalMemoryProperties {
+    features: u32,
+    export_from_imported: u32,
+    compatible: u32,
+}
+#[repr(C)]
+struct ExternalImageProperties {
+    stype: u32,
+    next: *mut c_void,
+    properties: ExternalMemoryProperties,
+}
+#[repr(C)]
+struct BufferFormatProperties {
+    stype: u32,
+    next: *mut c_void,
+    format: u32,
+    external_format: u64,
+    features: u32,
+    components: [u32; 4],
+    model: u32,
+    range: u32,
+    chroma_x: u32,
+    chroma_y: u32,
+}
+#[repr(C)]
+struct BufferProperties {
+    stype: u32,
+    next: *mut c_void,
+    allocation_size: u64,
+    memory_types: u32,
+}
+#[repr(C)]
+struct ExternalCreate {
+    stype: u32,
+    next: *const c_void,
+    handles: u32,
+}
+#[repr(C)]
+struct ImageCreate {
+    stype: u32,
+    next: *const c_void,
+    flags: u32,
+    kind: u32,
+    format: u32,
+    extent: Extent,
+    mip_levels: u32,
+    array_layers: u32,
+    samples: u32,
+    tiling: u32,
+    usage: u32,
+    sharing: u32,
+    queue_count: u32,
+    queues: *const u32,
+    initial_layout: u32,
+}
+#[repr(C)]
+struct DedicatedAllocate {
+    stype: u32,
+    next: *const c_void,
+    image: NonDispatch,
+    buffer: NonDispatch,
+}
+#[repr(C)]
+struct ImportBuffer {
+    stype: u32,
+    next: *const c_void,
+    buffer: *mut c_void,
+}
+#[repr(C)]
+struct MemoryAllocate {
+    stype: u32,
+    next: *const c_void,
+    size: u64,
+    memory_type: u32,
+}
+
+#[link(name = "vulkan")]
+unsafe extern "C" {
+    fn vkGetPhysicalDeviceProperties(physical: Handle, out: *mut PhysicalProperties);
+    fn vkEnumerateDeviceExtensionProperties(
+        physical: Handle,
+        layer: *const c_char,
+        count: *mut u32,
+        out: *mut ExtensionProperties,
+    ) -> i32;
+    fn vkGetInstanceProcAddr(instance: Handle, name: *const c_char) -> Option<Proc>;
+    fn vkGetDeviceProcAddr(device: Handle, name: *const c_char) -> Option<Proc>;
+    fn vkCreateImage(
+        device: Handle,
+        info: *const ImageCreate,
+        allocator: *const c_void,
+        out: *mut NonDispatch,
+    ) -> i32;
+    fn vkDestroyImage(device: Handle, image: NonDispatch, allocator: *const c_void);
+    fn vkAllocateMemory(
+        device: Handle,
+        info: *const MemoryAllocate,
+        allocator: *const c_void,
+        out: *mut NonDispatch,
+    ) -> i32;
+    fn vkFreeMemory(device: Handle, memory: NonDispatch, allocator: *const c_void);
+    fn vkBindImageMemory(
+        device: Handle,
+        image: NonDispatch,
+        memory: NonDispatch,
+        offset: u64,
+    ) -> i32;
+}
+fn supports_vulkan11(physical: Handle) -> bool {
+    let mut properties = PhysicalProperties([0; 1024]);
+    unsafe {
+        vkGetPhysicalDeviceProperties(physical, &mut properties);
+    }
+    // The fixed VkPhysicalDeviceProperties ABI starts with apiVersion.
+    // The remaining driver properties are neither exposed nor interpreted.
+    let raw = u32::from_ne_bytes([
+        properties.0[0],
+        properties.0[1],
+        properties.0[2],
+        properties.0[3],
+    ]);
+    raw >= VK_API_1_1 && raw >> 29 == 0
+}
+fn supports_extensions(physical: Handle) -> Result<bool, VulkanError> {
+    for _ in 0..2 {
+        let mut count = 0;
+        check("vkEnumerateDeviceExtensionProperties count", unsafe {
+            vkEnumerateDeviceExtensionProperties(physical, ptr::null(), &mut count, ptr::null_mut())
+        })?;
+        if count == 0 {
+            return Ok(false);
+        }
+        if count > 1024 {
+            return Err(VulkanError::ResourceLimit);
+        }
+        let mut extensions = vec![
+            ExtensionProperties {
+                name: [0; 256],
+                version: 0
+            };
+            count as usize
+        ];
+        let result = unsafe {
+            vkEnumerateDeviceExtensionProperties(
+                physical,
+                ptr::null(),
+                &mut count,
+                extensions.as_mut_ptr(),
+            )
+        };
+        if result == INCOMPLETE {
+            continue;
+        }
+        check("vkEnumerateDeviceExtensionProperties", result)?;
+        if count as usize > extensions.len() {
+            return Err(VulkanError::ResourceLimit);
+        }
+        let (mut ahb, mut foreign) = (false, false);
+        for extension in &extensions[..count as usize] {
+            let Some(end) = extension.name.iter().position(|x| *x == 0) else {
+                continue;
+            };
+            let bytes =
+                unsafe { core::slice::from_raw_parts(extension.name.as_ptr().cast::<u8>(), end) };
+            ahb |= bytes == EXT_AHB.to_bytes();
+            foreign |= bytes == EXT_FOREIGN.to_bytes();
+        }
+        return Ok(ahb && foreign);
+    }
+    Err(VulkanError::ResourceLimit)
+}
+
+impl NativeVulkanInstance {
+    /// App-only Vulkan 1.1 instance for the concrete RGBA external-memory
+    /// extension. Older/unsupported drivers are reported as unavailable.
+    pub fn for_hardware_images() -> Result<Self, VulkanError> {
+        Self::new_api(VK_API_1_1)
+    }
+    pub fn hardware_image_device(&self) -> Result<NativeVulkanImageDevice, VulkanError> {
+        if self.0.api_version < VK_API_1_1 {
+            return Err(VulkanError::Unavailable);
+        }
+        let proc = unsafe {
+            vkGetInstanceProcAddr(
+                self.0.raw.as_ptr(),
+                c"vkGetPhysicalDeviceImageFormatProperties2".as_ptr(),
+            )
+        }
+        .ok_or(VulkanError::Unavailable)?;
+        let get_image_format = unsafe { core::mem::transmute::<Proc, GetImageFormat>(proc) };
+        for physical in self.physical_devices()? {
+            if !supports_vulkan11(physical) || !supports_extensions(physical)? {
+                continue;
+            }
+            let Some(family) = graphics_family(physical)? else {
+                continue;
+            };
+            let priority = 1.0f32;
+            let qinfo = DeviceQueueCreate {
+                stype: 2,
+                next: ptr::null(),
+                flags: 0,
+                family,
+                count: 1,
+                priorities: &priority,
+            };
+            let extensions = [EXT_AHB.as_ptr(), EXT_FOREIGN.as_ptr()];
+            let info = DeviceCreate {
+                stype: 3,
+                next: ptr::null(),
+                flags: 0,
+                queue_count: 1,
+                queues: &qinfo,
+                layers: 0,
+                layer_names: ptr::null(),
+                extensions: 2,
+                extension_names: extensions.as_ptr(),
+                enabled_features: ptr::null(),
+            };
+            let mut raw = ptr::null_mut();
+            check("vkCreateDevice AHB extensions", unsafe {
+                vkCreateDevice(physical, &info, ptr::null(), &mut raw)
+            })?;
+            let device = NonNull::new(raw).ok_or(VulkanError::NullResult)?;
+            let Some(proc) = (unsafe {
+                vkGetDeviceProcAddr(raw, c"vkGetAndroidHardwareBufferPropertiesANDROID".as_ptr())
+            }) else {
+                unsafe {
+                    vkDestroyDevice(raw, ptr::null());
+                }
+                return Err(VulkanError::Unavailable);
+            };
+            let get_buffer = unsafe { core::mem::transmute::<Proc, GetBufferProps>(proc) };
+            return Ok(NativeVulkanImageDevice {
+                _instance: self.0.clone(),
+                physical,
+                device,
+                get_image_format,
+                get_buffer,
+            });
+        }
+        Err(VulkanError::Unavailable)
+    }
+}
+/// Private external-memory device with the exact Android extension and its
+/// foreign queue-family dependency. No raw/foreign device is accepted.
+pub struct NativeVulkanImageDevice {
+    _instance: Rc<InstanceInner>,
+    physical: Handle,
+    device: NonNull<c_void>,
+    get_image_format: GetImageFormat,
+    get_buffer: GetBufferProps,
+}
+impl Drop for NativeVulkanImageDevice {
+    fn drop(&mut self) {
+        // No work is submitted to this private device by this binding-only
+        // module; exclusively borrowed imported images were already destroyed.
+        unsafe {
+            vkDestroyDevice(self.device.as_ptr(), ptr::null());
+        }
+    }
+}
+/// An app-owned imported RGBA image bound to dedicated Vulkan memory.
+/// This guard intentionally does not expose the image for GPU reads/writes
+/// until a subsequent explicit foreign queue ownership/layout protocol exists.
+pub struct VulkanHardwareImage<'device, 'buffer> {
+    device: &'device mut NativeVulkanImageDevice,
+    image: NonDispatch,
+    memory: NonDispatch,
+    allocation_size: u64,
+    dimensions: (usize, usize),
+    _buffer: PhantomData<&'buffer mut HardwareBuffer>,
+}
+impl VulkanHardwareImage<'_, '_> {
+    pub fn dimensions(&self) -> (usize, usize) {
+        self.dimensions
+    }
+    pub fn allocation_size(&self) -> u64 {
+        self.allocation_size
+    }
+}
+impl Drop for VulkanHardwareImage<'_, '_> {
+    fn drop(&mut self) {
+        // No submitted command can reference this private binding.
+        unsafe {
+            if self.image != null_non_dispatch() {
+                vkDestroyImage(self.device.device.as_ptr(), self.image, ptr::null());
+            }
+            if self.memory != null_non_dispatch() {
+                vkFreeMemory(self.device.device.as_ptr(), self.memory, ptr::null());
+            }
+        }
+    }
+}
+impl NativeVulkanImageDevice {
+    /// Bind a concrete sampled RGBA8888 app-owned AHardwareBuffer to dedicated
+    /// Vulkan memory. Does not read pixels or transition image layout.
+    /// # Safety
+    /// The app owns the buffer and all prior CPU/GPU/fence access has
+    /// completed. No external producer may mutate while the guard holds it.
+    pub unsafe fn bind_rgba_buffer<'device, 'buffer>(
+        &'device mut self,
+        buffer: &'buffer mut HardwareBuffer,
+    ) -> Result<VulkanHardwareImage<'device, 'buffer>, VulkanError> {
+        let layout = buffer.layout();
+        if !buffer.gpu_importable() || layout.format() != PixelFormat::Rgba8888 {
+            return Err(VulkanError::Unavailable);
+        }
+        let external = ExternalImageInfo {
+            stype: 1000071000,
+            next: ptr::null(),
+            handle_type: HANDLE_AHB,
+        };
+        let input = PhysicalImageFormat {
+            stype: 1000059004,
+            next: (&external as *const ExternalImageInfo).cast(),
+            format: RGBA,
+            kind: IMAGE_2D,
+            tiling: 0,
+            usage: SAMPLED,
+            flags: 0,
+        };
+        let mut usage = AndroidUsage {
+            stype: 1000129000,
+            next: ptr::null_mut(),
+            usage: 0,
+        };
+        let mut ep = ExternalImageProperties {
+            stype: 1000071001,
+            next: (&mut usage as *mut AndroidUsage).cast(),
+            properties: ExternalMemoryProperties {
+                features: 0,
+                export_from_imported: 0,
+                compatible: 0,
+            },
+        };
+        let mut out = ImageFormat2 {
+            stype: 1000059003,
+            next: (&mut ep as *mut ExternalImageProperties).cast(),
+            properties: ImageFormatProperties::default(),
+        };
+        let status = unsafe { (self.get_image_format)(self.physical, &input, &mut out) };
+        if status == FORMAT_NOT_SUPPORTED {
+            return Err(VulkanError::Unavailable);
+        }
+        check("vkGetPhysicalDeviceImageFormatProperties2 AHB", status)?;
+        if ep.properties.features & IMPORTABLE == 0
+            || ep.properties.compatible & HANDLE_AHB == 0
+            || out.properties.max_extent.width < layout.width() as u32
+            || out.properties.max_extent.height < layout.height() as u32
+            || out.properties.max_extent.depth < 1
+            || out.properties.max_mips == 0
+            || out.properties.max_layers == 0
+            || out.properties.samples & 1 == 0
+            || buffer.usage_flags() & usage.usage != usage.usage
+        {
+            return Err(VulkanError::Unavailable);
+        }
+        let mut format = BufferFormatProperties {
+            stype: 1000129002,
+            next: ptr::null_mut(),
+            format: 0,
+            external_format: 0,
+            features: 0,
+            components: [0; 4],
+            model: 0,
+            range: 0,
+            chroma_x: 0,
+            chroma_y: 0,
+        };
+        let mut props = BufferProperties {
+            stype: 1000129001,
+            next: (&mut format as *mut BufferFormatProperties).cast(),
+            allocation_size: 0,
+            memory_types: 0,
+        };
+        let raw = self.device.as_ptr();
+        check("vkGetAndroidHardwareBufferPropertiesANDROID", unsafe {
+            (self.get_buffer)(raw, buffer.as_raw().as_ptr().cast_const(), &mut props)
+        })?;
+        if format.format != RGBA
+            || format.features & 1 == 0
+            || props.allocation_size == 0
+            || props.allocation_size > out.properties.max_resource
+            || props.memory_types == 0
+        {
+            return Err(VulkanError::Unavailable);
+        }
+        let mut guard = VulkanHardwareImage {
+            device: self,
+            image: null_non_dispatch(),
+            memory: null_non_dispatch(),
+            allocation_size: props.allocation_size,
+            dimensions: (layout.width(), layout.height()),
+            _buffer: PhantomData,
+        };
+        let external_create = ExternalCreate {
+            stype: 1000072001,
+            next: ptr::null(),
+            handles: HANDLE_AHB,
+        };
+        let create = ImageCreate {
+            stype: 14,
+            next: (&external_create as *const ExternalCreate).cast(),
+            flags: 0,
+            kind: IMAGE_2D,
+            format: RGBA,
+            extent: Extent {
+                width: layout.width() as u32,
+                height: layout.height() as u32,
+                depth: 1,
+            },
+            mip_levels: 1,
+            array_layers: 1,
+            samples: 1,
+            tiling: 0,
+            usage: SAMPLED,
+            sharing: 0,
+            queue_count: 0,
+            queues: ptr::null(),
+            initial_layout: 0,
+        };
+        let mut image = null_non_dispatch();
+        check("vkCreateImage AHB", unsafe {
+            vkCreateImage(raw, &create, ptr::null(), &mut image)
+        })?;
+        if image == null_non_dispatch() {
+            return Err(VulkanError::NullResult);
+        }
+        guard.image = image;
+        // Vulkan forbids querying image memory requirements before a
+        // hardware-buffer image is bound. Use actual AHB allocation size and
+        // import-compatible memoryTypeBits with a dedicated image allocation.
+        let dedicated = DedicatedAllocate {
+            stype: 1000127001,
+            next: ptr::null(),
+            image,
+            buffer: null_non_dispatch(),
+        };
+        let import = ImportBuffer {
+            stype: 1000129003,
+            next: (&dedicated as *const DedicatedAllocate).cast(),
+            buffer: buffer.as_raw().as_ptr(),
+        };
+        let allocate = MemoryAllocate {
+            stype: 5,
+            next: (&import as *const ImportBuffer).cast(),
+            size: props.allocation_size,
+            memory_type: props.memory_types.trailing_zeros(),
+        };
+        let mut memory = null_non_dispatch();
+        check("vkAllocateMemory dedicated AHB", unsafe {
+            vkAllocateMemory(raw, &allocate, ptr::null(), &mut memory)
+        })?;
+        if memory == null_non_dispatch() {
+            return Err(VulkanError::NullResult);
+        }
+        guard.memory = memory;
+        check("vkBindImageMemory AHB", unsafe {
+            vkBindImageMemory(raw, image, memory, 0)
+        })?;
+        Ok(guard)
+    }
+}

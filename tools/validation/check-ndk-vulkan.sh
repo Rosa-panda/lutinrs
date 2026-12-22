@@ -6,6 +6,7 @@ src=$(mktemp)
 trap 'rm -f "$src"' EXIT
 cat > "$src" <<'C'
 #include <vulkan/vulkan.h>
+#include <vulkan/vulkan_android.h>
 #include <stddef.h>
 #define TYPE(fn) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn),PFN_##fn),#fn " prototype")
 #define SIZE(T,M) _Static_assert(sizeof(T)==sizeof(M) && _Alignof(T)==_Alignof(M),#T " mirror size/align")
@@ -34,6 +35,42 @@ SIZE(VkFenceCreateInfo,struct Fence);
 struct Submit {uint32_t stype;const void* next;uint32_t wc;const VkSemaphore* ws;const uint32_t* stages;uint32_t cc;const VkCommandBuffer* cmds;uint32_t sc;const VkSemaphore* ss;};
 SIZE(VkSubmitInfo,struct Submit);FIELD(VkSubmitInfo,struct Submit,pWaitSemaphores,ws);FIELD(VkSubmitInfo,struct Submit,pWaitDstStageMask,stages);FIELD(VkSubmitInfo,struct Submit,commandBufferCount,cc);FIELD(VkSubmitInfo,struct Submit,pCommandBuffers,cmds);FIELD(VkSubmitInfo,struct Submit,signalSemaphoreCount,sc);FIELD(VkSubmitInfo,struct Submit,pSignalSemaphores,ss);
 TYPE(vkCreateInstance);TYPE(vkDestroyInstance);TYPE(vkEnumeratePhysicalDevices);TYPE(vkGetPhysicalDeviceQueueFamilyProperties);TYPE(vkCreateDevice);TYPE(vkDestroyDevice);TYPE(vkGetDeviceQueue);TYPE(vkCreateCommandPool);TYPE(vkDestroyCommandPool);TYPE(vkResetCommandPool);TYPE(vkAllocateCommandBuffers);TYPE(vkBeginCommandBuffer);TYPE(vkEndCommandBuffer);TYPE(vkCreateFence);TYPE(vkDestroyFence);TYPE(vkResetFences);TYPE(vkQueueSubmit);TYPE(vkWaitForFences);TYPE(vkDeviceWaitIdle);
+_Static_assert(sizeof(VkPhysicalDeviceProperties)<=1024&&_Alignof(VkPhysicalDeviceProperties)<=8&&offsetof(VkPhysicalDeviceProperties,apiVersion)==0,"bounded API version properties storage");
+_Static_assert(sizeof(VkExtensionProperties)==260&&offsetof(VkExtensionProperties,specVersion)==256,"extension ABI");
+_Static_assert(VK_API_VERSION_1_1==((1<<22)|(1<<12))&&VK_FORMAT_R8G8B8A8_UNORM==37&&VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID==0x400&&VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT==4&&VK_IMAGE_USAGE_SAMPLED_BIT==4&&VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT==1&&VK_ERROR_FORMAT_NOT_SUPPORTED==-11,"AHB import constants");
+_Static_assert(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO==5&&VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO==14&&VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO==1000127001&&VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2==1000059003&&VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2==1000059004&&VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO==1000071000&&VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES==1000071001&&VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO==1000072001&&VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_USAGE_ANDROID==1000129000&&VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID==1000129001&&VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_FORMAT_PROPERTIES_ANDROID==1000129002&&VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID==1000129003,"AHB sTypes");
+struct ExternalInfo {uint32_t stype;const void* next;uint32_t type;};
+SIZE(VkPhysicalDeviceExternalImageFormatInfo,struct ExternalInfo);FIELD(VkPhysicalDeviceExternalImageFormatInfo,struct ExternalInfo,handleType,type);
+struct PhysicalFormat {uint32_t stype;const void* next;uint32_t format,kind,tiling,usage,flags;};
+SIZE(VkPhysicalDeviceImageFormatInfo2,struct PhysicalFormat);FIELD(VkPhysicalDeviceImageFormatInfo2,struct PhysicalFormat,flags,flags);
+struct ImageProps {VkExtent3D extent;uint32_t mips,layers,samples;uint64_t maxsize;};
+SIZE(VkImageFormatProperties,struct ImageProps);FIELD(VkImageFormatProperties,struct ImageProps,maxResourceSize,maxsize);
+struct ImageProps2 {uint32_t stype;void* next;struct ImageProps props;};
+SIZE(VkImageFormatProperties2,struct ImageProps2);FIELD(VkImageFormatProperties2,struct ImageProps2,imageFormatProperties,props);
+struct Usage {uint32_t stype;void* next;uint64_t usage;};
+SIZE(VkAndroidHardwareBufferUsageANDROID,struct Usage);FIELD(VkAndroidHardwareBufferUsageANDROID,struct Usage,androidHardwareBufferUsage,usage);
+struct ExtProps {uint32_t features,exported,compatible;};
+SIZE(VkExternalMemoryProperties,struct ExtProps);FIELD(VkExternalMemoryProperties,struct ExtProps,compatibleHandleTypes,compatible);
+struct ExtImageProps {uint32_t stype;void* next;struct ExtProps props;};
+SIZE(VkExternalImageFormatProperties,struct ExtImageProps);FIELD(VkExternalImageFormatProperties,struct ExtImageProps,externalMemoryProperties,props);
+struct BufferFormat {uint32_t stype;void* next;uint32_t format;uint64_t external;uint32_t flags,components[4],model,range,x,y;};
+SIZE(VkAndroidHardwareBufferFormatPropertiesANDROID,struct BufferFormat);FIELD(VkAndroidHardwareBufferFormatPropertiesANDROID,struct BufferFormat,externalFormat,external);FIELD(VkAndroidHardwareBufferFormatPropertiesANDROID,struct BufferFormat,formatFeatures,flags);FIELD(VkAndroidHardwareBufferFormatPropertiesANDROID,struct BufferFormat,samplerYcbcrConversionComponents,components);FIELD(VkAndroidHardwareBufferFormatPropertiesANDROID,struct BufferFormat,suggestedYChromaOffset,y);
+struct BufferProps {uint32_t stype;void* next;uint64_t size;uint32_t bits;};
+SIZE(VkAndroidHardwareBufferPropertiesANDROID,struct BufferProps);FIELD(VkAndroidHardwareBufferPropertiesANDROID,struct BufferProps,allocationSize,size);FIELD(VkAndroidHardwareBufferPropertiesANDROID,struct BufferProps,memoryTypeBits,bits);
+struct ImageExternal {uint32_t stype;const void* next;uint32_t types;};
+SIZE(VkExternalMemoryImageCreateInfo,struct ImageExternal);FIELD(VkExternalMemoryImageCreateInfo,struct ImageExternal,handleTypes,types);
+struct ImageInfo {uint32_t stype;const void* next;uint32_t flags,kind,format;VkExtent3D extent;uint32_t mips,layers,samples,tiling,usage,sharing,count;const uint32_t* queues;uint32_t layout;};
+SIZE(VkImageCreateInfo,struct ImageInfo);FIELD(VkImageCreateInfo,struct ImageInfo,extent,extent);FIELD(VkImageCreateInfo,struct ImageInfo,pQueueFamilyIndices,queues);FIELD(VkImageCreateInfo,struct ImageInfo,initialLayout,layout);
+struct Dedicated {uint32_t stype;const void* next;VkImage image;VkBuffer buffer;};
+SIZE(VkMemoryDedicatedAllocateInfo,struct Dedicated);FIELD(VkMemoryDedicatedAllocateInfo,struct Dedicated,image,image);FIELD(VkMemoryDedicatedAllocateInfo,struct Dedicated,buffer,buffer);
+struct Import {uint32_t stype;const void* next;void* buffer;};
+SIZE(VkImportAndroidHardwareBufferInfoANDROID,struct Import);FIELD(VkImportAndroidHardwareBufferInfoANDROID,struct Import,buffer,buffer);
+struct AllocateMem {uint32_t stype;const void* next;uint64_t size;uint32_t memory_type;};
+SIZE(VkMemoryAllocateInfo,struct AllocateMem);FIELD(VkMemoryAllocateInfo,struct AllocateMem,allocationSize,size);FIELD(VkMemoryAllocateInfo,struct AllocateMem,memoryTypeIndex,memory_type);
+TYPE(vkGetPhysicalDeviceProperties);TYPE(vkEnumerateDeviceExtensionProperties);TYPE(vkGetInstanceProcAddr);TYPE(vkGetDeviceProcAddr);TYPE(vkCreateImage);TYPE(vkDestroyImage);TYPE(vkAllocateMemory);TYPE(vkFreeMemory);TYPE(vkBindImageMemory);
+_Static_assert(__builtin_types_compatible_p(PFN_vkGetPhysicalDeviceImageFormatProperties2,VkResult(VKAPI_PTR*)(VkPhysicalDevice,const VkPhysicalDeviceImageFormatInfo2*,VkImageFormatProperties2*)),"image format query");
+_Static_assert(__builtin_types_compatible_p(PFN_vkGetAndroidHardwareBufferPropertiesANDROID,VkResult(VKAPI_PTR*)(VkDevice,const struct AHardwareBuffer*,VkAndroidHardwareBufferPropertiesANDROID*)),"hardware buffer properties query");
+
 C
 for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26; do
  "$bin/$triple-clang" -x c -std=c11 -fsyntax-only "$src"
