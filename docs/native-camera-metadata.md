@@ -58,3 +58,21 @@ multi-stream combination.
 The software-camera fixture expects at least one advertised output with a
 nonzero minimum. It confirms the copied metadata preserves timing for the
 same format and dimensions and does not accept the corresponding input mode.
+
+### Read static lens placement and orientation without capture
+
+Read optional lens facing, hardware level, and the sensor's static
+clockwise orientation from an app-owned native metadata snapshot.
+Unknown facing or hardware-level values remain identifiable; malformed
+types, counts or non-right-angle orientations are rejected. This is not
+the current display rotation or a per-image rotation.
+
+An optional platform device-state orientation map can be queried using
+the exact public state mask already known by the application. There is
+no partial/default match and no observation of folding or device posture.
+An absent map or absent key returns no dynamic orientation. The fixture
+compares placement before and after native metadata ownership changes
+on the configured virtual camera; host tests cover the map on bounded
+synthetic values, not a physical foldable.
+
+References: [public NDK camera metadata tags](https://developer.android.com/ndk/reference/group/camera).

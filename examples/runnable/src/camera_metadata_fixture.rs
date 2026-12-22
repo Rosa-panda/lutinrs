@@ -36,6 +36,11 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         {
             return Ok(4);
         }
+        let placement = view.placement()?;
+        if placement.facing.is_none() || placement.sensor_orientation.is_none() || placement.hardware_level.is_none() {
+            return Ok(20);
+        }
+        let orientation = view.orientation_for_device_state(0)?;
         let mut known_timing = None;
         for mode in expected
             .iter()
@@ -61,6 +66,9 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         if !modes.eq(expected) {
             return Ok(6);
         }
+        if second.placement()? != placement || second.orientation_for_device_state(0)? != orientation {
+            return Ok(21);
+        }
         if second.output_timing(mode)? != Some(timing) {
             return Ok(8);
         }
@@ -85,5 +93,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         Err(CameraMetadataError::MalformedStreamCatalog) => 17,
         Err(CameraMetadataError::InvalidCameraId) => 18,
         Err(CameraMetadataError::MalformedOutputTiming) => 19,
+        Err(CameraMetadataError::MalformedPlacement) => 22,
+        Err(CameraMetadataError::MalformedOrientationMap) => 23,
     }
 }

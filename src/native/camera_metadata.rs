@@ -51,6 +51,8 @@ pub enum CameraMetadataError {
     InvalidCameraId,
     MalformedStreamCatalog,
     MalformedOutputTiming,
+    MalformedPlacement,
+    MalformedOrientationMap,
     InconsistentTag,
     UnknownType(u8),
     InvalidStorage,
@@ -64,6 +66,80 @@ pub enum CameraMetadataValues<'a> {
     Int64(&'a [i64]),
     Double(&'a [f64]),
     Rational(&'a [CameraRational]),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CameraLensFacing {
+    Front,
+    Back,
+    External,
+    Unrecognized(u8),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CameraHardwareLevel {
+    Limited,
+    Full,
+    Legacy,
+    Level3,
+    External,
+    Unrecognized(u8),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CameraSensorOrientation {
+    Deg0,
+    Deg90,
+    Deg180,
+    Deg270,
+}
+impl CameraSensorOrientation {
+    pub fn degrees(self) -> u16 {
+        match self {
+            Self::Deg0 => 0,
+            Self::Deg90 => 90,
+            Self::Deg180 => 180,
+            Self::Deg270 => 270,
+        }
+    }
+
+    fn decode(raw: i64) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Deg0),
+            90 => Some(Self::Deg90),
+            180 => Some(Self::Deg180),
+            270 => Some(Self::Deg270),
+            _ => None,
+        }
+    }
+}
+
+/// Read-only static device metadata, not current display rotation, capture
+/// orientation, or a promise that permission has been granted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CameraPlacement {
+    pub facing: Option<CameraLensFacing>,
+    pub hardware_level: Option<CameraHardwareLevel>,
+    pub sensor_orientation: Option<CameraSensorOrientation>,
+}
+
+fn orientation_for_state(
+    values: &[i64],
+    state_mask: u64,
+) -> Result<Option<CameraSensorOrientation>, CameraMetadataError> {
+    let (rows, tail) = values.as_chunks::<2>();
+    if !tail.is_empty() {
+        return Err(CameraMetadataError::MalformedOrientationMap);
+    }
+    let mut found = None;
+    for &[mask, orientation] in rows {
+        let orientation = CameraSensorOrientation::decode(orientation)
+            .ok_or(CameraMetadataError::MalformedOrientationMap)?;
+        if mask as u64 == state_mask && found.replace(orientation).is_some() {
+            return Err(CameraMetadataError::MalformedOrientationMap);
+        }
+    }
+    Ok(found)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,6 +284,10 @@ mod android {
     const STREAM_CONFIGURATIONS: u32 = 0x000d_000a;
     const MIN_FRAME_DURATIONS: u32 = 0x000d_000b;
     const STALL_DURATIONS: u32 = 0x000d_000c;
+    const LENS_FACING: u32 = 0x0008_0005;
+    const SENSOR_ORIENTATION: u32 = 0x000e_000e;
+    const HARDWARE_LEVEL: u32 = 0x0015_0000;
+    const DEVICE_STATE_ORIENTATIONS: u32 = 0x0015_0003;
 
     #[allow(non_snake_case)]
     #[link(name = "camera2ndk")]
@@ -343,6 +423,56 @@ mod android {
             let count = usize::try_from(count).map_err(|_| CameraMetadataError::InvalidStorage)?;
             // SAFETY: Android guarantees valid storage until metadata is freed.
             unsafe { borrowed_values(tags, count) }
+        }
+
+        /// Read optional static camera placement metadata from this view.
+        /// The static sensor rotation is not a fold-state or per-frame query.
+        pub fn placement(&mut self) -> Result<CameraPlacement, CameraMetadataError> {
+            let facing = self.placement_byte(LENS_FACING)?.map(|n| match n {
+                0 => CameraLensFacing::Front,
+                1 => CameraLensFacing::Back,
+                2 => CameraLensFacing::External,
+                n => CameraLensFacing::Unrecognized(n),
+            });
+            let hardware_level = self.placement_byte(HARDWARE_LEVEL)?.map(|n| match n {
+                0 => CameraHardwareLevel::Limited,
+                1 => CameraHardwareLevel::Full,
+                2 => CameraHardwareLevel::Legacy,
+                3 => CameraHardwareLevel::Level3,
+                4 => CameraHardwareLevel::External,
+                n => CameraHardwareLevel::Unrecognized(n),
+            });
+            let sensor_orientation = match self.entry(SENSOR_ORIENTATION)? {
+                Some(CameraMetadataValues::Int32([n])) => Some(
+                    CameraSensorOrientation::decode(i64::from(*n))
+                        .ok_or(CameraMetadataError::MalformedPlacement)?
+                ),
+                Some(_) => return Err(CameraMetadataError::MalformedPlacement),
+                None => None,
+            };
+            Ok(CameraPlacement { facing, hardware_level, sensor_orientation })
+        }
+
+        fn placement_byte(&mut self, tag: u32) -> Result<Option<u8>, CameraMetadataError> {
+            match self.entry(tag)? {
+                Some(CameraMetadataValues::Bytes([n])) => Ok(Some(*n)),
+                Some(_) => Err(CameraMetadataError::MalformedPlacement),
+                None => Ok(None),
+            }
+        }
+
+        /// Match the caller-supplied camera device-state combination exactly.
+        /// This does not observe device folding or use a partial/default match.
+        /// None means the platform has no map or no entry for the argument.
+        pub fn orientation_for_device_state(
+            &mut self,
+            state_mask: u64,
+        ) -> Result<Option<CameraSensorOrientation>, CameraMetadataError> {
+            match self.entry(DEVICE_STATE_ORIENTATIONS)? {
+                Some(CameraMetadataValues::Int64(rows)) => orientation_for_state(rows, state_mask),
+                Some(_) => Err(CameraMetadataError::MalformedOrientationMap),
+                None => Ok(None),
+            }
         }
 
         /// Validate and iterate the camera's standard stream tuple list.
@@ -552,5 +682,17 @@ mod tests {
                 Err(CameraMetadataError::InvalidStorage)
             );
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn camera_orientation_only_matches_exact_states() {
+    use CameraSensorOrientation::*;
+    assert_eq!(orientation_for_state(&[0, 90, 7, 180], 7), Ok(Some(Deg180)));
+    assert_eq!(orientation_for_state(&[0, 90, 7, 180], 1), Ok(None));
+    assert_eq!(orientation_for_state(&[i64::MIN, 270], 1 << 63), Ok(Some(Deg270)));
+    for raw in [&[7, 90, 7, 180][..], &[7][..], &[7, 15][..]] {
+        assert_eq!(orientation_for_state(raw, 7), Err(CameraMetadataError::MalformedOrientationMap));
     }
 }

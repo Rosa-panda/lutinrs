@@ -3,6 +3,7 @@
 set -euo pipefail
 readonly component=dev.lutinrs.runnable/dev.lutinrs.runnable.VoipEndpointsInstrumentation
 readonly camera_timing_marker='INSTRUMENTATION_RESULT: lutinrs_camera_timing=verified native camera output timing by format and size on copied metadata'
+readonly camera_placement_marker='INSTRUMENTATION_RESULT: lutinrs_camera_placement=verified lens facing sensor orientation and hardware level on copied native metadata'
 readonly camera_marker='INSTRUMENTATION_RESULT: lutinrs_camera_metadata=verified native virtual camera static metadata copy and stream tuples without capture'
 readonly network_dex_marker='INSTRUMENTATION_RESULT: lutinrs_network_dex=verified Rust-generated NetworkCallback construction and dispatch on ART'
 readonly network_marker='INSTRUMENTATION_RESULT: lutinrs_network_callback=verified default-network ABI and permission refusal on ART'
@@ -26,6 +27,7 @@ test "$(grep -Fxc "$failure_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$answer_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$admission_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$camera_timing_marker" <<< "$result")" = 1
+test "$(grep -Fxc "$camera_placement_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$camera_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$network_dex_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$network_marker" <<< "$result")" = 1

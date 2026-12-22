@@ -349,6 +349,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
             else result.putInt("lutinrs_java_shared_memory_failure", memory);
             if (camera == 0) {
                 result.putString("lutinrs_camera_timing", "verified native camera output timing by format and size on copied metadata");
+                result.putString("lutinrs_camera_placement", "verified lens facing sensor orientation and hardware level on copied native metadata");
                 result.putString("lutinrs_camera_metadata", "verified native virtual camera static metadata copy and stream tuples without capture");
             } else {
                 result.putInt("camera_metadata_verification_status", camera);
