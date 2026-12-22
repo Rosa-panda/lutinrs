@@ -84,3 +84,18 @@ allocation to Vulkan after synchronous CPU readback and unlock. This checks
 the resource handoff up to binding, not GPU sampling or the preservation of
 pixels across an external queue ownership/layout transition. Unsupported
 shared allocation or import is reported separately.
+
+### Coherent private readback on the Vulkan queue
+
+The private queue can allocate a bounded coherent host-visible buffer and
+record a real Vulkan fill, followed by a transfer-write to host-read
+barrier. A successful queue fence wait is required before borrowing a
+read-only view of the mapped words. Pending, timed-out, and failed commands
+do not expose bytes, and the private allocation cannot be replaced while
+the queue is pending. The fixture submits two asymmetric fill patterns
+into the same allocation. It does not import Android images or assert GPU
+execution speed.
+
+The host dependency follows [Vulkan synchronization examples](https://docs.vulkan.org/guide/latest/synchronization_examples.html)
+and the [vkCmdFillBuffer](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdFillBuffer.html)
+transfer access requirements.

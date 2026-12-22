@@ -1295,6 +1295,36 @@ fn verify_native_vulkan_queue() -> Result<(), Box<dyn std::error::Error>> {
                     return Err("Vulkan empty submit fence deadline".into());
                 }
             }
+            if !matches!(queue.submit_readback_fill(0), Err(VulkanError::ReadbackNotPrepared))
+                || queue.readback_words().is_some() {
+                return Err("Vulkan readback admitted an unallocated command".into());
+            }
+            match queue.prepare_readback(257) {
+                Ok(()) => {
+                    for pattern in [0x7e5a_0183, 0xb126_e94d] {
+                        queue.submit_readback_fill(pattern)?;
+                        if queue.readback_words().is_some()
+                            || !matches!(queue.prepare_readback(1), Err(VulkanError::Pending)) {
+                            return Err("Vulkan readback exposed or replaced pending memory".into());
+                        }
+                        let first = queue.wait(std::time::Duration::ZERO)?;
+                        if first == VulkanFenceWait::TimedOut && queue.readback_words().is_some() {
+                            return Err("Vulkan readback became visible after timeout".into());
+                        }
+                        if first != VulkanFenceWait::Signaled
+                            && queue.wait(std::time::Duration::from_secs(2))? != VulkanFenceWait::Signaled {
+                            return Err("Vulkan private transfer deadline".into());
+                        }
+                        let words = queue.readback_words().ok_or("Vulkan host words absent after fence")?;
+                        if words.len() != 257 || words.iter().any(|&word| word != pattern) {
+                            return Err("Vulkan private transfer produced different host words".into());
+                        }
+                    }
+                    log::info!("LutinRS verified Vulkan GPU transfer to own coherent readback");
+                }
+                Err(VulkanError::Unavailable) => log::info!("LutinRS Vulkan coherent readback unavailable"),
+                Err(error) => return Err(error.into()),
+            }
             drop(queue);
             drop(instance);
             log::info!("LutinRS verified direct Vulkan own queue submission and fence");

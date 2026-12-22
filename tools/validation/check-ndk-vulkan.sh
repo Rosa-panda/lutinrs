@@ -71,6 +71,21 @@ TYPE(vkGetPhysicalDeviceProperties);TYPE(vkEnumerateDeviceExtensionProperties);T
 _Static_assert(__builtin_types_compatible_p(PFN_vkGetPhysicalDeviceImageFormatProperties2,VkResult(VKAPI_PTR*)(VkPhysicalDevice,const VkPhysicalDeviceImageFormatInfo2*,VkImageFormatProperties2*)),"image format query");
 _Static_assert(__builtin_types_compatible_p(PFN_vkGetAndroidHardwareBufferPropertiesANDROID,VkResult(VKAPI_PTR*)(VkDevice,const struct AHardwareBuffer*,VkAndroidHardwareBufferPropertiesANDROID*)),"hardware buffer properties query");
 
+_Static_assert(VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO==12 && VK_STRUCTURE_TYPE_MEMORY_BARRIER==46 && VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO==5,"readback sTypes");
+_Static_assert(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT==2 && VK_MEMORY_PROPERTY_HOST_COHERENT_BIT==4 && VK_BUFFER_USAGE_TRANSFER_DST_BIT==2,"readback memory flags");
+_Static_assert(VK_PIPELINE_STAGE_TRANSFER_BIT==0x1000 && VK_PIPELINE_STAGE_HOST_BIT==0x4000 && VK_ACCESS_TRANSFER_WRITE_BIT==0x1000 && VK_ACCESS_HOST_READ_BIT==0x2000,"readback barrier masks");
+struct ReadbackCreate {uint32_t stype;const void* next;uint32_t flags;uint64_t size;uint32_t usage,sharing,count;const uint32_t* families;};
+SIZE(VkBufferCreateInfo,struct ReadbackCreate);FIELD(VkBufferCreateInfo,struct ReadbackCreate,size,size);FIELD(VkBufferCreateInfo,struct ReadbackCreate,pQueueFamilyIndices,families);
+struct ReadbackReq {uint64_t size,alignment;uint32_t types;};
+SIZE(VkMemoryRequirements,struct ReadbackReq);FIELD(VkMemoryRequirements,struct ReadbackReq,memoryTypeBits,types);
+struct ReadbackType {uint32_t flags,heap;};
+struct ReadbackHeap {uint64_t size;uint32_t flags;};
+struct ReadbackProps {uint32_t type_count;struct ReadbackType types[32];uint32_t heap_count;struct ReadbackHeap heaps[16];};
+SIZE(VkPhysicalDeviceMemoryProperties,struct ReadbackProps);FIELD(VkPhysicalDeviceMemoryProperties,struct ReadbackProps,memoryTypes,types);FIELD(VkPhysicalDeviceMemoryProperties,struct ReadbackProps,memoryHeaps,heaps);
+struct ReadbackBarrier {uint32_t stype;const void* next;uint32_t from,to;};
+SIZE(VkMemoryBarrier,struct ReadbackBarrier);FIELD(VkMemoryBarrier,struct ReadbackBarrier,dstAccessMask,to);
+TYPE(vkCreateBuffer);TYPE(vkDestroyBuffer);TYPE(vkGetBufferMemoryRequirements);TYPE(vkGetPhysicalDeviceMemoryProperties);TYPE(vkBindBufferMemory);TYPE(vkMapMemory);TYPE(vkUnmapMemory);TYPE(vkCmdFillBuffer);TYPE(vkCmdPipelineBarrier);
+
 C
 for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26; do
  "$bin/$triple-clang" -x c -std=c11 -fsyntax-only "$src"

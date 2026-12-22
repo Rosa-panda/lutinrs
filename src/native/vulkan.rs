@@ -195,6 +195,7 @@ pub enum VulkanError {
     Unavailable,
     ResourceLimit,
     HardwareImageOutstanding,
+    ReadbackNotPrepared,
     Pending,
     Poisoned,
     InvalidTimeout,
@@ -338,6 +339,9 @@ fn graphics_family(physical: Handle) -> Result<Option<u32>, VulkanError> {
 #[path = "vulkan_external.rs"]
 mod external;
 pub use external::{NativeVulkanImageDevice, VulkanHardwareImage};
+#[path = "vulkan_readback.rs"]
+mod readback;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VulkanFenceWait {
     Idle,
@@ -352,6 +356,9 @@ pub struct NativeVulkanQueue {
     owner: Rc<InstanceInner>,
     device: NonNull<c_void>,
     queue: Handle,
+    physical: Handle,
+    readback: Option<readback::Readback>,
+    readback_result: bool,
     pool: NonDispatch,
     buffer: Handle,
     fence: NonDispatch,
@@ -394,6 +401,9 @@ impl NativeVulkanQueue {
             owner,
             device: NonNull::new(device).ok_or(VulkanError::NullResult)?,
             queue: ptr::null_mut(),
+            physical,
+            readback: None,
+            readback_result: false,
             pool: null_non_dispatch(),
             buffer: ptr::null_mut(),
             fence: null_non_dispatch(),
@@ -456,12 +466,19 @@ impl NativeVulkanQueue {
     /// Establishes the reusable command/fence ownership seam without shaders,
     /// external memory, other queues or any externally supplied GPU command.
     pub fn submit_empty(&mut self) -> Result<(), VulkanError> {
+        self.submit_private(None)
+    }
+    fn submit_private(&mut self, fill: Option<u32>) -> Result<(), VulkanError> {
         if self.poisoned {
             return Err(VulkanError::Poisoned);
         }
         if self.pending {
             return Err(VulkanError::Pending);
         }
+        if fill.is_some() && self.readback.is_none() {
+            return Err(VulkanError::ReadbackNotPrepared);
+        }
+        self.readback_result = false;
         let device = self.device.as_ptr();
         let result = (|| {
             check("vkResetFences", unsafe {
@@ -479,6 +496,9 @@ impl NativeVulkanQueue {
             check("vkBeginCommandBuffer", unsafe {
                 vkBeginCommandBuffer(self.buffer, &begin)
             })?;
+            if let (Some(word), Some(buffer)) = (fill, &self.readback) {
+                readback::record_fill(buffer, self.buffer, word);
+            }
             check("vkEndCommandBuffer", unsafe {
                 vkEndCommandBuffer(self.buffer)
             })?;
@@ -502,6 +522,8 @@ impl NativeVulkanQueue {
         })();
         if result.is_err() {
             self.poisoned = true;
+        } else {
+            self.readback_result = fill.is_some();
         }
         result
     }
@@ -555,6 +577,9 @@ impl Drop for NativeVulkanQueue {
                 // potentially in-use GPU objects or their instance parent.
                 // Exceptional fail-closed leak, never a normal frame path.
                 core::mem::forget(self.owner.clone());
+                if let Some(buffer) = self.readback.take() {
+                    core::mem::forget(buffer);
+                }
                 return;
             }
         }
@@ -565,6 +590,7 @@ impl Drop for NativeVulkanQueue {
             if self.pool != null_non_dispatch() {
                 vkDestroyCommandPool(device, self.pool, ptr::null());
             }
+            drop(self.readback.take());
             vkDestroyDevice(device, ptr::null());
         }
     }
