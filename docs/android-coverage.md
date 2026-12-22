@@ -10,12 +10,13 @@ System-provided JVM/Android and SDK/NDK tooling remain prerequisites.
 | Direct JNI and VM | Typed primitive/object/array calls, assignability and identity, frame-local/VM-owned guards, thread attachment and class/DEX registration | Expand only with exact ABI and exception tests |
 | Native lifecycle and event loop | Rust-only NativeActivity bootstrap alongside the Runnable example, native windows and input queues, Looper, worker wake, timers and frame callbacks | More app-owned cancellation and re-creation fixtures |
 | Framework and app resources | Private preferences, own package/configuration, app-local components, permission results and scoped document selection | Broaden public app-component arguments and denial paths |
-| App filesystem and IPC | Atomic file publication, file watches, direct regular-file range copy, app-local FD channel, private shared memory and native weak Binder ownership | Better composition of app-owned native resources without public peer discovery |
+| App filesystem and IPC | Atomic publication and preallocation on the private stage, file watches, direct regular-file range copy, app-local FD channel, sealed memory and per-process native Binder | Batch stream export through app-owned descriptors; no public peer discovery |
 | Graphics and media | Own hardware buffers, EGL, Vulkan private-queue transfer and image readback, native media extraction from bounded app storage or sealed memory | Explicit Android-to-Vulkan image ownership and content-preserving transfer |
 | Native image and camera metadata | Bounded NDK PNG/JPEG/WebP streams, caller-owned RGBA decode, native crop/alpha/animation, read-only camera sensor geometry and stream timing | Expand typed static characteristics and producer interop; no capture in the fixture |
 | Native audio | AAudio output callbacks, bounded PCM ring, separate hardware geometry, monotonic and boot playback timestamps, requested device readback, two-phase release, xrun tuning, decoder PCM ring feed and opt-in app focus-owned render gate | Longer synthetic pipeline tests; do not infer device latency from the emulator |
 | App-owned Telecom | Direct JNI account/attributes, read-only prepared account observation, user-mediated dialer handoff, one-shot platform acknowledgements, typed own-call disconnect requests, exact endpoint identities and app-origin activation/hold bookkeeping | Finish scoped creation and route-selection adapters; no carrier/private call access |
-| Device and workload signals | Public sensor queue, thermal and performance-hint lifecycle, nonidentifying network state | Expand public, explicitly app-scoped observation and release contracts |
+| App networking | Default-network lifecycle and policy, binding an own idle socket, time64 and queue losses on connected UDP, bounded native scatter/gather send and receive, typed TCP statistics and user timeout | Examples for app-owned event-loop integration; no peer discovery or global observation |
+| Device and workload signals | Public sensor queue, thermal and performance-hint lifecycle | Expand public, explicitly app-scoped observation and release contracts |
 | Tooling and packaging | Pinned standalone app generator, exact DEX and APK verification, 64-bit ELF/ZIP alignment checks | Batch physical tests separately from development emulator |
 
 The CLI lists the app communication output gate separately from Android 14 Telecom: it still needs this app’s focus and runtime stream support. It also distinguishes Vulkan queue support, coherent readback,
@@ -40,7 +41,8 @@ coverage. See the subsystem guides for version floors and fixture limits:
 [Android lifecycle](native-activity.md), [audio](native-audio.md),
 [Telecom](telecom.md), [event and graphics](native-event-graphics.md),
 [codec](native-media-codec.md), [image pipeline](native-image-queue.md),
-[camera metadata](native-camera-metadata.md), [IPC](native-local-binder.md) and
+[camera metadata](native-camera-metadata.md), [IPC](native-local-binder.md),
+[storage and memory](native-memory-sensors.md), [network data plane](native-connectivity.md) and
 [consumer packaging](consumer-smoke.md). A synthetic platform object or an
 offline APK/ABI check is not a physical test.
 
