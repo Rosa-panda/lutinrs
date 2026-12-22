@@ -391,3 +391,15 @@ See the [Android NDK AAudio real-time callback contract](https://developer.andro
 and [Oboe's allocation-free callback guidance](https://github.com/google/oboe/blob/main/docs/FullGuide.md#data-callback---dos-and-donts).
 Tests use generated frames; the Android fixture only submits silence and
 never opens a microphone.
+
+A `CommunicationAudioSession` can take ownership of the optional native
+AAudio render control. Attaching it remains silent, and an explicit arm
+requires this session's own focus and accepted communication mode. Wait
+for the callback's generation acknowledgement before feeding PCM. A
+transient loss (including a duck request for speech) suspends this gate,
+permanent loss and close retire it, and a later gain does not reopen it
+without the app's explicit choice. The gate affects newly observed callback
+buffers, not audio already in the platform's output queue. This controls
+only the app's own audio
+callback; no playback, microphone, or system call is initiated.
+See [Android's audio focus lifecycle](https://developer.android.com/media/optimize/audio-focus).

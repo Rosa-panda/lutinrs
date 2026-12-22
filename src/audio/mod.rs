@@ -22,7 +22,9 @@ mod ring;
 #[cfg(any(target_os = "android", test))]
 mod render_gate;
 #[cfg(target_os = "android")]
-pub use render_gate::AudioRenderControl;
+pub use render_gate::{AppOutputPermit, AudioRenderControl};
+#[cfg(target_os = "android")]
+pub(crate) use render_gate::SessionRenderGate;
 pub use ring::{pcm_ring, PcmConsumer, PcmProducer, PcmRingError, PcmSample};
 
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]

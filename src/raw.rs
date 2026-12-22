@@ -242,6 +242,7 @@ pub enum Error {
     CommunicationAudioBusy,
     CommunicationAudioClosed,
     CommunicationCleanupRequired,
+    CommunicationOutputUnavailable,
     CommunicationRouteUnavailable,
     CommunicationFocusCallbackUnavailable,
     CommunicationPermissionUnavailable,
@@ -299,6 +300,7 @@ impl core::fmt::Display for Error {
             }
             Self::CommunicationAudioBusy => f.write_str("app communication audio already has an owner or cleanup is unresolved"),
             Self::CommunicationCleanupRequired => f.write_str("uncertain app audio resource acquisition requires cleanup before reuse"),
+            Self::CommunicationOutputUnavailable => f.write_str("audio output gate is already attached or its callback has ended"),
             Self::CommunicationFocusCallbackUnavailable => f.write_str("focus callback requires the active request and its exact app listener"),
             Self::CommunicationRouteUnavailable => f.write_str("communication route requires the same active authorized app session"),
             Self::CommunicationAudioClosed => f.write_str("communication audio session is closed"),

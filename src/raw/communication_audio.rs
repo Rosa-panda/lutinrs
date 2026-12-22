@@ -186,6 +186,8 @@ pub struct CommunicationAudioSession<'owner, 'vm> {
     requested_route: Option<CommunicationRoute>,
     route_listener: Option<VmGlobalInstance<'owner, 'vm>>,
     needs_cleanup: bool,
+    #[cfg(target_os = "android")]
+    render_output: crate::audio::SessionRenderGate,
 }
 
 unsafe fn object<'env, 'thread>(
@@ -391,6 +393,8 @@ impl MainThread<'_, '_> {
             requested_route: None,
             route_listener: None,
             needs_cleanup: false,
+            #[cfg(target_os = "android")]
+            render_output: crate::audio::SessionRenderGate::default(),
         })
     }
 }
@@ -407,6 +411,52 @@ impl CommunicationAudioSession<'_, '_> {
             needs_cleanup: self.needs_cleanup,
         }
     }
+    /// Move this app's own AAudio render control under the communication
+    /// lease. The callback starts suspended. No stream or call is started.
+    /// If rejected, the consumed control is retired by its destructor.
+    #[cfg(target_os = "android")]
+    pub fn attach_owned_output(
+        &mut self,
+        main: &MainThread<'_, '_>,
+        control: crate::audio::AudioRenderControl,
+    ) -> Result<(), Error> {
+        self.check(main.env())?;
+        if self.needs_cleanup {
+            return Err(Error::CommunicationCleanupRequired);
+        }
+        if !self.render_output.attach(control) {
+            return Err(Error::CommunicationOutputUnavailable);
+        }
+        Ok(())
+    }
+
+    /// Explicitly permit fresh PCM after this same app has obtained focus
+    /// and communication mode. Focus gain never implicitly opens output.
+    #[cfg(target_os = "android")]
+    pub fn arm_owned_output(
+        &mut self,
+        main: &MainThread<'_, '_>,
+    ) -> Result<crate::audio::AppOutputPermit, Error> {
+        self.check(main.env())?;
+        let eligible = self.state().may_feed_owned_output();
+        Ok(self.render_output.arm(eligible))
+    }
+
+    /// Feed PCM only when this lease is eligible and its callback has
+    /// acknowledged the exact new era, discarding stale queued samples.
+    #[cfg(target_os = "android")]
+    pub fn owned_output_ready(&self) -> bool {
+        self.state().may_feed_owned_output() && self.render_output.ready()
+    }
+
+    /// Stop feeding the attached callback without closing the stream.
+    #[cfg(target_os = "android")]
+    pub fn disarm_owned_output(&mut self, main: &MainThread<'_, '_>) -> Result<(), Error> {
+        self.check(main.env())?;
+        self.render_output.suspend();
+        Ok(())
+    }
+
     fn check(&self, env: &Env<'_>) -> Result<(), Error> {
         if self.lease.is_none() {
             return Err(Error::CommunicationAudioClosed);
@@ -568,6 +618,8 @@ impl CommunicationAudioSession<'_, '_> {
         if self.needs_cleanup {
             return Err(Error::CommunicationCleanupRequired);
         }
+        #[cfg(target_os = "android")]
+        self.render_output.on_focus_notice(change);
         match change {
             FocusChange::Gain => {
                 self.focus_granted = true;
@@ -1101,6 +1153,8 @@ impl CommunicationAudioSession<'_, '_> {
             return Ok(());
         }
         self.vm.check_env(env)?;
+        #[cfg(target_os = "android")]
+        self.render_output.retire();
         self.needs_cleanup = true;
         // Revocation is immediate, even if Android later refuses a cleanup
         // step and we must keep ownership for an explicit retry.
@@ -1127,6 +1181,8 @@ impl CommunicationAudioSession<'_, '_> {
 }
 impl Drop for CommunicationAudioSession<'_, '_> {
     fn drop(&mut self) {
+        #[cfg(target_os = "android")]
+        self.render_output.retire();
         if self.lease.is_none() {
             return;
         }
