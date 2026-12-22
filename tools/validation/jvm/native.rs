@@ -645,6 +645,45 @@ extern "system" fn Java_JniSmoke_notifications(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_frameRequests(ptr: *mut c_void, _: *mut c_void) -> i32 {
+    // SAFETY: actual JVM frame and verification-only frame callback class.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let vm = env.java_vm().unwrap();
+    let main = env.android_main_thread().unwrap().unwrap();
+    let class = env.find_class(c"JniSmoke$FrameFixture").unwrap();
+    // SAFETY: fixture has no instance fields or constructor invariants.
+    let first = unsafe { class.alloc_instance() }.unwrap();
+    let second = unsafe { class.alloc_instance() }.unwrap();
+    let retained: raw::VmGlobalInstance<'_, '_> = vm.keep_instance(&first).unwrap();
+    // SAFETY: fixture implements the exact FrameCallback interface.
+    unsafe { main.post_frame_callback(&first) }.unwrap();
+    unsafe { main.post_frame_callback(&second) }.unwrap();
+    drop(first);
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                vm.with_attached_env(|worker| {
+                    let local = retained.local(worker).unwrap();
+                    assert_eq!(
+                        unsafe { worker.object_class_name(NonNull::new(local.as_raw()).unwrap()) }
+                            .unwrap(),
+                        "JniSmoke$FrameFixture"
+                    );
+                })
+                .unwrap()
+            })
+            .join()
+            .unwrap();
+    });
+    let duplicate = retained.local(&env).unwrap();
+    // SAFETY: retains the original object identity.
+    unsafe { main.remove_frame_callback(&duplicate) }.unwrap();
+    drop(duplicate);
+    retained.close().unwrap();
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_activityThread(
     ptr: *mut c_void,
     _: *mut c_void,

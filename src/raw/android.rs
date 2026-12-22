@@ -42,6 +42,8 @@ mod metrics;
 pub use metrics::ResourceMetrics;
 #[path = "clipboard.rs"]
 mod clipboard;
+#[path = "frame.rs"]
+mod frame;
 #[path = "notifications.rs"]
 mod notifications;
 #[path = "resources.rs"]
@@ -65,7 +67,7 @@ use core::{
 /// An Android Activity’s frame-local launch Intent.
 pub type ActivityIntent<'env, 'thread> = intent::ActivityIntent<'env, 'thread>;
 
-/// A frame-local ClassLoader returned by an Android Activity.
+/// A frame-local ClassLoader returned by a live Java object or Activity.
 pub struct ActivityLoader<'env, 'thread>(OwnedRef<'env, 'thread>);
 
 impl ActivityLoader<'_, '_> {
@@ -121,6 +123,45 @@ impl<'thread> Env<'thread> {
         let loader = unsafe { call(env, activity.as_ptr(), method.as_ptr(), core::ptr::null()) };
         self.owned_ref(loader, delete, "Activity.getClassLoader")
             .map(ActivityLoader)
+    }
+
+    /// Get the defining loader of a live app-owned Java object's runtime
+    /// class. Bootstrap-loaded classes return None. Useful when a callback
+    /// must bind another trusted, app-bundled declaration.
+    /// # Safety
+    /// object must be a live Java JNI reference in this thread and VM.
+    pub unsafe fn object_class_loader(
+        &self,
+        object: NonNull<c_void>,
+    ) -> Result<Option<ActivityLoader<'_, 'thread>>, Error> {
+        let object_class = self.find_class(c"java/lang/Object")?;
+        // SAFETY: caller supplies live object, exact Object.getClass result.
+        let class = unsafe {
+            calls::object_no_args(
+                self,
+                object,
+                &object_class,
+                c"getClass",
+                c"()Ljava/lang/Class;",
+                "Object.getClass",
+            )
+        }?;
+        let class_class = self.find_class(c"java/lang/Class")?;
+        // SAFETY: live Class returned by Object.getClass.
+        match unsafe {
+            calls::object_no_args(
+                self,
+                class.ptr,
+                &class_class,
+                c"getClassLoader",
+                c"()Ljava/lang/ClassLoader;",
+                "Class.getClassLoader",
+            )
+        } {
+            Ok(loader) => Ok(Some(ActivityLoader(loader))),
+            Err(Error::NullResult(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// Hand off a generated Runnable to Activity.runOnUiThread. Android

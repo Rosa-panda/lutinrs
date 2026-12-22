@@ -15,16 +15,58 @@ use lutin_android_bridge::{
 #[path = "../callback.rs"]
 mod callback;
 use callback::{CALLBACK_SPEC, RUN};
+#[path = "../frames.rs"]
+mod frames;
+use frames::{DO_FRAME, FRAME_SPEC};
 
 const APP_PACKAGE: &str = "dev.lutinrs.runnable";
 static DEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/callback.dex"));
 
-extern "system" fn run(ptr: *mut c_void, _this: *mut c_void) {
-    // SAFETY: Android supplies the callback's current JNIEnv.
+static FRAME_DEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/frame.dex"));
+
+extern "system" fn do_frame(ptr: *mut c_void, _this: *mut c_void, frame_time_nanos: i64) {
+    // SAFETY: Android supplies the frame callback's current JNIEnv.
     let main = unsafe { Env::from_raw(ptr) }
         .and_then(|env| env.android_main_thread().map(|guard| guard.is_some()));
-    if main != Ok(true) {
-        log::error!("Runnable callback did not run on the Android main Looper");
+    if main == Ok(true) && frame_time_nanos > 0 {
+        log::info!("LutinRS verified main Looper frame callback");
+    } else {
+        log::error!("Android frame callback did not satisfy the fixture");
+    }
+}
+
+extern "system" fn run(ptr: *mut c_void, this: *mut c_void) {
+    // SAFETY: Android supplies the callback's current JNIEnv.
+    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        let env = unsafe { Env::from_raw(ptr) }?;
+        let main = env
+            .android_main_thread()?
+            .ok_or("not on Android main Looper")?;
+        let callback = NonNull::new(this).ok_or("null Runnable reference")?;
+        // SAFETY: this is the generated app-owned Runnable instance.
+        let loader =
+            unsafe { env.object_class_loader(callback) }?.ok_or("missing callback loader")?;
+        let native = binding::NativeBinding {
+            method: DO_FRAME,
+            function: NonNull::new(do_frame as *mut c_void).ok_or("null frame callback")?,
+        };
+        // SAFETY: same trusted build declaration, app-owned parent and
+        // exact doFrame(J)V native signature. One frame only.
+        let class = unsafe {
+            binding::bind_embedded(
+                &env,
+                Some(loader.as_raw()),
+                &FRAME_SPEC,
+                FRAME_DEX,
+                &[native],
+            )
+        }?;
+        let frame = unsafe { class.alloc_instance() }?;
+        unsafe { main.post_frame_callback(&frame) }?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        log::error!("Runnable frame setup failed: {error:?}");
         return;
     }
     log::info!("LutinRS verified Android main Looper");

@@ -6,7 +6,7 @@ use std::{
 };
 
 const MANIFEST: &str = include_str!("../../../examples/runnable/Cargo.toml");
-const BUILD: &str = include_str!("../../../examples/runnable/build.rs");
+const BUILD: &str = include_str!("../templates/build.rs");
 const CALLBACK: &str = include_str!("../../../examples/runnable/callback.rs");
 const APP: &str = include_str!("../templates/app.rs");
 const ASSET: &[u8] = include_bytes!("../../../examples/runnable/assets/lutinrs-smoke.txt");

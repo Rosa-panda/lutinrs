@@ -404,12 +404,41 @@ impl<'vm> Vm<'vm> {
         &'owner self,
         class: &LocalClass<'_, '_>,
     ) -> Result<VmGlobalClass<'owner, 'vm>, Error> {
-        self.check_env(class.0.env)?;
-        let global = class.to_global()?;
-        let ptr = global.0.ptr;
-        // Transfer sole deletion responsibility from the scoped guard.
+        self.keep_reference(&class.0).map(VmGlobalClass)
+    }
+
+    /// Retain an app-owned object independently of its creating JNI frame.
+    /// The reference can be duplicated on attached threads, but the object
+    /// may still have Android-specific thread/lifecycle requirements.
+    pub fn keep_instance<'owner>(
+        &'owner self,
+        instance: &LocalInstance<'_, '_>,
+    ) -> Result<VmGlobalInstance<'owner, 'vm>, Error> {
+        self.keep_reference(&instance.0).map(VmGlobalInstance)
+    }
+
+    fn keep_reference<'owner>(
+        &'owner self,
+        value: &OwnedRef<'_, '_>,
+    ) -> Result<VmOwnedRef<'owner, 'vm>, Error> {
+        self.check_env(value.env)?;
+        let env = value.env;
+        let table = env.ready_table()?;
+        // SAFETY: exact NewGlobalRef and DeleteGlobalRef slots.
+        let (new, delete) = unsafe {
+            (
+                core::ptr::addr_of!((*table).new_global_ref).read(),
+                core::ptr::addr_of!((*table).delete_global_ref).read(),
+            )
+        };
+        let new = new.ok_or(Error::MissingFunction("NewGlobalRef"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteGlobalRef"))?;
+        // SAFETY: live value is in the same VM as self.
+        let ptr = unsafe { new(env.ptr.as_ptr(), value.ptr.as_ptr()) };
+        let global = env.owned_ref(ptr, delete, "NewGlobalRef")?;
+        let ptr = global.ptr;
         core::mem::forget(global);
-        Ok(VmGlobalClass {
+        Ok(VmOwnedRef {
             vm: self,
             ptr: Some(ptr),
         })
@@ -509,7 +538,22 @@ pub struct GlobalClass<'env, 'thread>(OwnedRef<'env, 'thread>);
 ///     vm.keep_class(class).unwrap()
 /// }
 /// ```
-pub struct VmGlobalClass<'owner, 'vm> {
+pub struct VmGlobalClass<'owner, 'vm>(VmOwnedRef<'owner, 'vm>);
+
+/// VM-owned app object reference. Reference ownership is independent of
+/// a creating JNIEnv; invoking Android methods still requires the proper
+/// app thread / lifecycle. Explicit close releases only the JNI reference,
+/// not any outstanding Android callback or registration.
+///
+/// ```compile_fail
+/// use lutin_android_bridge::raw::{LocalInstance, Vm, VmGlobalInstance};
+/// fn escape<'vm>(vm: Vm<'vm>, instance: &LocalInstance<'_, '_>) -> VmGlobalInstance<'vm, 'vm> {
+///     vm.keep_instance(instance).unwrap()
+/// }
+/// ```
+pub struct VmGlobalInstance<'owner, 'vm>(VmOwnedRef<'owner, 'vm>);
+
+struct VmOwnedRef<'owner, 'vm> {
     vm: &'owner Vm<'vm>,
     ptr: Option<NonNull<c_void>>,
 }
@@ -517,18 +561,46 @@ pub struct VmGlobalClass<'owner, 'vm> {
 // SAFETY: this owns a JNI global reference, not a local reference or a
 // JNIEnv. JNI permits global references on any attached thread of the VM.
 // The referenced VM outlives all uses by the borrowed owner.
-unsafe impl Send for VmGlobalClass<'_, '_> {}
+unsafe impl Send for VmOwnedRef<'_, '_> {}
 // SAFETY: read-only access only duplicates the reference in the caller's
 // own JNI frame. Destruction requires exclusive ownership.
-unsafe impl Sync for VmGlobalClass<'_, '_> {}
+unsafe impl Sync for VmOwnedRef<'_, '_> {}
 
 impl VmGlobalClass<'_, '_> {
-    /// Make a distinct, frame-local reference on an attached thread.
-    /// Reject the wrong VM before using the global reference there.
+    /// Make a distinct frame-local class reference on an attached same-VM thread.
     pub fn local<'env, 'thread>(
         &self,
         env: &'env Env<'thread>,
     ) -> Result<LocalClass<'env, 'thread>, Error> {
+        self.0.local(env).map(LocalClass)
+    }
+    /// Release the global class reference explicitly.
+    pub fn close(self) -> Result<(), Error> {
+        self.0.close()
+    }
+}
+
+impl VmGlobalInstance<'_, '_> {
+    /// Duplicate this reference into the attached caller's local JNI frame.
+    pub fn local<'env, 'thread>(
+        &self,
+        env: &'env Env<'thread>,
+    ) -> Result<LocalInstance<'env, 'thread>, Error> {
+        self.0.local(env).map(LocalInstance)
+    }
+    /// Release the global reference explicitly. Not a callback cancellation.
+    pub fn close(self) -> Result<(), Error> {
+        self.0.close()
+    }
+}
+
+impl VmOwnedRef<'_, '_> {
+    /// Make a distinct, frame-local reference on an attached thread.
+    /// Reject the wrong VM before using the global reference there.
+    fn local<'env, 'thread>(
+        &self,
+        env: &'env Env<'thread>,
+    ) -> Result<OwnedRef<'env, 'thread>, Error> {
         self.vm.check_env(env)?;
         let table = env.ready_table()?;
         // SAFETY: slots 25 (NewLocalRef) and 23 (DeleteLocalRef).
@@ -540,10 +612,12 @@ impl VmGlobalClass<'_, '_> {
         };
         let new = new.ok_or(Error::MissingFunction("NewLocalRef"))?;
         let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
-        let global = self.ptr.ok_or(Error::NullResult("closed global class"))?;
-        // SAFETY: the class is held by this guard, and env belongs to its VM.
+        let global = self
+            .ptr
+            .ok_or(Error::NullResult("closed global reference"))?;
+        // SAFETY: the object is held by this guard, and env belongs to its VM.
         let local = unsafe { new(env.ptr.as_ptr(), global.as_ptr()) };
-        env.owned_ref(local, delete, "NewLocalRef").map(LocalClass)
+        env.owned_ref(local, delete, "NewLocalRef")
     }
 
     /// Release the global reference explicitly and report VM errors.
@@ -575,7 +649,7 @@ impl VmGlobalClass<'_, '_> {
     }
 }
 
-impl Drop for VmGlobalClass<'_, '_> {
+impl Drop for VmOwnedRef<'_, '_> {
     fn drop(&mut self) {
         // A Drop cannot report failure; explicit close is the reliable
         // fallible path. Best effort cleanup never retains a producer Env.

@@ -719,3 +719,31 @@ file. Clear is deferred until apply/commit, and Android applies it before
 puts from that same editor regardless of call order. The tests use only
 dedicated disposable preference files and verify abandoned edits and
 clear/put ordering against the existing application model.
+
+### Main-thread frame callback and retained object identity
+
+Frame scheduling uses Android's own Java Choreographer on the verified
+main Looper. The caller provides an app-owned implementation of
+FrameCallback.doFrame(long), generated from the same trusted Rust
+declaration used for native registration. A post is one-shot; no
+repeating frame loop or timing claim is implicit. Removal uses the
+identical callback object and does not undo execution already underway.
+
+`VmGlobalInstance` keeps an app-owned object reachable across JNI
+attachments without storing a producer JNIEnv; callers explicitly close
+the reference or let its guard clean up. Object identity is preserved,
+but Android thread/lifecycle restrictions still apply. Release is not
+cancellation. Class and instance guards share private VM-owned reference
+cleanup instead of allowing a retained instance to masquerade as a class.
+The direct object class-loader getter supports binding the next trusted
+app declaration from inside a callback.
+
+See [Choreographer](https://developer.android.com/reference/android/view/Choreographer),
+[FrameCallback](https://developer.android.com/reference/android/view/Choreographer.FrameCallback)
+and [AOSP Choreographer, Android 15](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/view/Choreographer.java).
+The JVM fixture posts two app-local callback identities, retains and
+duplicates the first across a worker attachment, removes it via the same
+identity, and delivers the other exactly once with an exact 64-bit time.
+The disposable Android demo separately generates an app-owned FrameCallback
+DEX and checks once-per-Activity main-thread delivery. The standalone
+consumer stays minimal and continues to build independently.

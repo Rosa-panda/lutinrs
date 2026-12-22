@@ -33,6 +33,7 @@ set -- "$root/tools/validation/jvm/android/content/SharedPreferences.java" \
     "$root/tools/validation/jvm/android/view/WindowInsetsController.java" \
     "$root/tools/validation/jvm/android/graphics/Insets.java" \
     "$root/tools/validation/jvm/android/view/View.java" \
+    "$root/tools/validation/jvm/android/view/Choreographer.java" \
     "$root/tools/validation/jvm/android/widget/Toast.java" \
     "$root/tools/validation/jvm/android/content/ClipData.java" \
     "$root/tools/validation/jvm/android/content/ClipboardManager.java" \

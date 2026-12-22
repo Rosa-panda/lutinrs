@@ -21,6 +21,12 @@ public final class JniSmoke {
     private static native int windowInsetsMissing(android.app.Activity activity);
     private static native int sharesheet(android.app.Activity activity);
     private static native int notifications(android.app.Activity activity, boolean available);
+    private static native int frameRequests();
+    public static final class FrameFixture implements android.view.Choreographer.FrameCallback {
+        static int calls;
+        static long last;
+        public void doFrame(long frameTime) { calls++; last=frameTime; }
+    }
     private static native int activityThread(android.app.Activity activity);
     private static native int clipboard(android.app.Activity activity, boolean nonText);
     private static native int appIntents(android.app.Activity activity);
@@ -255,6 +261,11 @@ public final class JniSmoke {
                 || !sharing.lastStarted.chooserPayload.getType().equals("text/plain")
                 || !sharing.lastStarted.chooserPayload.getStringExtra("android.intent.extra.TEXT").equals("分享🦀"))
             throw new AssertionError("user chooser ABI mismatch");
+        if (frameRequests() != 0) throw new AssertionError("frame requests mismatch");
+        android.view.Choreographer.getInstance().dispatch(9876543210123L);
+        android.view.Choreographer.getInstance().dispatch(123L);
+        if (FrameFixture.calls != 1 || FrameFixture.last != 9876543210123L)
+            throw new AssertionError("frame identity/removal mismatch");
         ClassLoader own = JniSmoke.class.getClassLoader();
         ClassLoader platform = java.sql.Driver.class.getClassLoader();
         if (parentIdentity(own.getParent(), own, platform.getParent()) != 0)
