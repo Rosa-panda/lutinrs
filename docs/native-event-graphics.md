@@ -308,3 +308,9 @@ The isolated ART test uses a detached app-owned texture, checks the
 producer's reported dimensions, and proves that Java can still create
 a valid Surface after the Rust guard drops. It never renders or reads
 a frame.
+
+The Android-target lifetime fixture also checks that a copied motion event
+cannot be released before its borrowed view, and that a producer borrowed
+from a SurfaceTexture's wrapper cannot outlive that wrapper. Shared memory
+is similarly tested for drop-order protection of the borrowed mapping.
+These compile checks complement rather than replace the real ART fixture.
