@@ -15,6 +15,7 @@ its own transitive dependencies.
 | Host CLI | Generate a standalone app; validate callback TOML and emit DEX |
 | Descriptor/core library | Interface declarations, JNI signatures and deterministic DEX |
 | Rust system-ABI layer | Direct JNI references, class loading, registration, VM attachment and Activity dispatch |
+| Native audio data plane | Direct NDK AAudio output, bounded lock-free PCM ring, async stream control and error publication |
 | Transitional runtime adapter | Optional jni-rs comparison path; not used by the current starter |
 | Packaging | Installable ARM64 Runnable smoke app through cargo-apk |
 | Verification | Host tests, ARM64 compilation/lint, and separate device acceptance |
@@ -78,6 +79,8 @@ An app must package the output and provide its own manifest declaration
 and matching JNI exports. The disposable cloud smoke package exercises
 a generated non-exported app-local receiver; the minimal starter does
 not include that receiver.
+
+See [Rust native audio architecture](docs/native-audio.md) for the data plane and call-layer boundaries.
 
 See [architecture and acceptance criteria](docs/architecture.md) for module boundaries,
 upstream comparisons, and the conditions for verifying a new feature. See the

@@ -14,6 +14,7 @@ System-provided JVM/Android and SDK/NDK tooling remain prerequisites.
 | App data and resources | Private preferences and string sets, own package metadata, resources, app locales/theme, display/frame/geometry, assets and scoped paths | Additional app-configuration/resource types |
 | User-visible app operations | Toast, haptics, clipboard, window/IME, ordinary app notification, system sharesheet and explicit Storage Access Framework document picker; user-selected read-only FD | Interactive acceptance and user-approved lifecycle integration |
 | System signals | Own permission state/OS consent flow, memory/power/thermal hints, nonidentifying default-network state | Additional app workload signals only where needed |
+| Native audio | Rust-owned AAudio output, preallocated PCM ring, typed state and control | App-owned audio focus, route ownership and lifecycle |
 | Tooling | Pinned standalone app generator, exact DEX and APK verification, emulator and physical smoke packaging | User-facing examples and batched device acceptance |
 
 

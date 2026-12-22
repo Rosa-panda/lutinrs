@@ -6,6 +6,7 @@ on:
       - 'examples/runnable/**'
       - 'tools/validation/check-emulator-callback.sh'
       - 'tools/validation/check_callback_apk.py'
+      - 'tools/validation/check-ndk-aaudio.sh'
       - 'tools/validation/build_cloud_smoke_apk.py'
       - 'tools/validation/test_build_cloud_smoke_apk.py'
       - 'tools/lutinrs/specs/cloud-*.toml'
@@ -64,6 +65,7 @@ jobs:
         working-directory: examples/runnable
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          sh ../../tools/validation/check-ndk-aaudio.sh
           cargo fetch --locked --target x86_64-linux-android
           CARGO_NET_OFFLINE=true cargo apk build --target x86_64-linux-android
           mapfile -t dex_files < <(find target/x86_64-linux-android/debug/build -type f -path '*/out/callback.dex')

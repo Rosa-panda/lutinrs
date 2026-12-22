@@ -1,0 +1,65 @@
+#!/usr/bin/env sh
+# Compile-only NDK contract comparison, not a linked runtime shim.
+set -eu
+: "${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME to a Linux-hosted Android NDK}"
+bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+src=$(mktemp)
+trap 'rm -f "$src"' EXIT
+cat > "$src" <<'C'
+#include <aaudio/AAudio.h>
+#include <dlfcn.h>
+#include <stdint.h>
+#define TYPE(fn, signature) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn), signature), #fn " prototype")
+_Static_assert(AAUDIO_DIRECTION_OUTPUT == 0 && AAUDIO_FORMAT_PCM_I16 == 1 && AAUDIO_FORMAT_PCM_FLOAT == 2, "format/direction");
+_Static_assert(AAUDIO_SHARING_MODE_SHARED == 1 && AAUDIO_PERFORMANCE_MODE_LOW_LATENCY == 12, "mix/performance");
+_Static_assert(AAUDIO_USAGE_VOICE_COMMUNICATION == 2 && AAUDIO_CONTENT_TYPE_SPEECH == 1, "voice usage");
+_Static_assert(AAUDIO_CALLBACK_RESULT_CONTINUE == 0 && AAUDIO_CALLBACK_RESULT_STOP == 1, "callback result");
+_Static_assert(AAUDIO_ERROR_DISCONNECTED == -899, "disconnected");
+_Static_assert(AAUDIO_STREAM_STATE_UNINITIALIZED == 0 && AAUDIO_STREAM_STATE_OPEN == 2 && AAUDIO_STREAM_STATE_STARTING == 3 && AAUDIO_STREAM_STATE_STARTED == 4 && AAUDIO_STREAM_STATE_PAUSING == 5 && AAUDIO_STREAM_STATE_PAUSED == 6 && AAUDIO_STREAM_STATE_FLUSHING == 7 && AAUDIO_STREAM_STATE_FLUSHED == 8 && AAUDIO_STREAM_STATE_STOPPING == 9 && AAUDIO_STREAM_STATE_STOPPED == 10 && AAUDIO_STREAM_STATE_CLOSING == 11 && AAUDIO_STREAM_STATE_CLOSED == 12 && AAUDIO_STREAM_STATE_DISCONNECTED == 13, "state values");
+#if defined(__LP64__)
+_Static_assert(RTLD_NOW == 2, "LP64 dlopen flag");
+#else
+_Static_assert(RTLD_NOW == 0, "LP32 dlopen flag");
+#endif
+TYPE(AAudio_createStreamBuilder, int32_t (*)(AAudioStreamBuilder**));
+TYPE(AAudioStreamBuilder_delete, int32_t (*)(AAudioStreamBuilder*));
+TYPE(AAudioStreamBuilder_openStream, int32_t (*)(AAudioStreamBuilder*, AAudioStream**));
+#define SET(fn) TYPE(fn, void (*)(AAudioStreamBuilder*, int32_t))
+SET(AAudioStreamBuilder_setDirection);
+SET(AAudioStreamBuilder_setFormat);
+SET(AAudioStreamBuilder_setChannelCount);
+SET(AAudioStreamBuilder_setSampleRate);
+SET(AAudioStreamBuilder_setSharingMode);
+SET(AAudioStreamBuilder_setPerformanceMode);
+SET(AAudioStreamBuilder_setUsage);
+SET(AAudioStreamBuilder_setContentType);
+TYPE(AAudioStreamBuilder_setDataCallback, void (*)(AAudioStreamBuilder*, AAudioStream_dataCallback, void*));
+TYPE(AAudioStreamBuilder_setErrorCallback, void (*)(AAudioStreamBuilder*, AAudioStream_errorCallback, void*));
+_Static_assert(__builtin_types_compatible_p(AAudioStream_dataCallback, int32_t (*)(AAudioStream*, void*, void*, int32_t)), "data callback");
+_Static_assert(__builtin_types_compatible_p(AAudioStream_errorCallback, void (*)(AAudioStream*, void*, int32_t)), "error callback");
+#define CTRL(fn) TYPE(fn, int32_t (*)(AAudioStream*))
+CTRL(AAudioStream_close);
+CTRL(AAudioStream_requestStart);
+CTRL(AAudioStream_requestPause);
+CTRL(AAudioStream_requestFlush);
+CTRL(AAudioStream_requestStop);
+CTRL(AAudioStream_getState);
+CTRL(AAudioStream_getFormat);
+CTRL(AAudioStream_getChannelCount);
+CTRL(AAudioStream_getSampleRate);
+CTRL(AAudioStream_getDirection);
+CTRL(AAudioStream_getSharingMode);
+CTRL(AAudioStream_getPerformanceMode);
+CTRL(AAudioStream_getFramesPerBurst);
+CTRL(AAudioStream_getBufferCapacityInFrames);
+CTRL(AAudioStream_getBufferSizeInFrames);
+CTRL(AAudioStream_getXRunCount);
+TYPE(AAudioStream_setBufferSizeInFrames, int32_t (*)(AAudioStream*, int32_t));
+TYPE(AAudioStream_waitForStateChange, int32_t (*)(AAudioStream*, int32_t, int32_t*, int64_t));
+TYPE(AAudioStream_getFramesWritten, int64_t (*)(AAudioStream*));
+TYPE(AAudioStream_getFramesRead, int64_t (*)(AAudioStream*));
+C
+for triple in aarch64-linux-android28 armv7a-linux-androideabi28 i686-linux-android28 x86_64-linux-android28; do
+    "$bin/$triple-clang" -x c -std=c11 -fsyntax-only "$src"
+    printf 'AAudio ABI matched: %s\n' "$triple"
+done

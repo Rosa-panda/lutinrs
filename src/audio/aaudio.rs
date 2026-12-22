@@ -1,0 +1,561 @@
+//! Rust-owned low-latency AAudio output stream.
+//! The native callback copies preallocated interleaved PCM, pads underruns,
+//! and publishes errors without blocking, allocation, JNI or network I/O.
+use super::ring::{pcm_ring, PcmConsumer, PcmProducer, PcmRingError, PcmSample};
+use core::{
+    cell::UnsafeCell,
+    ffi::{c_char, c_void},
+    ptr::{self, NonNull},
+    sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering},
+    time::Duration,
+};
+
+#[repr(C)]
+struct Stream {
+    _opaque: [u8; 0],
+}
+#[repr(C)]
+struct Builder {
+    _opaque: [u8; 0],
+}
+type DataCallback = unsafe extern "C" fn(*mut Stream, *mut c_void, *mut c_void, i32) -> i32;
+type ErrorCallback = unsafe extern "C" fn(*mut Stream, *mut c_void, i32);
+#[link(name = "aaudio")]
+unsafe extern "C" {
+    fn AAudio_createStreamBuilder(out: *mut *mut Builder) -> i32;
+    fn AAudioStreamBuilder_delete(builder: *mut Builder) -> i32;
+    fn AAudioStreamBuilder_setDirection(builder: *mut Builder, value: i32);
+    fn AAudioStreamBuilder_setFormat(builder: *mut Builder, value: i32);
+    fn AAudioStreamBuilder_setChannelCount(builder: *mut Builder, value: i32);
+    fn AAudioStreamBuilder_setSampleRate(builder: *mut Builder, value: i32);
+    fn AAudioStreamBuilder_setSharingMode(builder: *mut Builder, value: i32);
+    fn AAudioStreamBuilder_setPerformanceMode(builder: *mut Builder, value: i32);
+    fn AAudioStreamBuilder_setDataCallback(
+        builder: *mut Builder,
+        callback: Option<DataCallback>,
+        data: *mut c_void,
+    );
+    fn AAudioStreamBuilder_setErrorCallback(
+        builder: *mut Builder,
+        callback: Option<ErrorCallback>,
+        data: *mut c_void,
+    );
+    fn AAudioStreamBuilder_openStream(builder: *mut Builder, out: *mut *mut Stream) -> i32;
+    fn AAudioStream_close(stream: *mut Stream) -> i32;
+    fn AAudioStream_requestStart(stream: *mut Stream) -> i32;
+    fn AAudioStream_requestPause(stream: *mut Stream) -> i32;
+    fn AAudioStream_requestFlush(stream: *mut Stream) -> i32;
+    fn AAudioStream_requestStop(stream: *mut Stream) -> i32;
+    fn AAudioStream_getState(stream: *mut Stream) -> i32;
+    fn AAudioStream_waitForStateChange(
+        stream: *mut Stream,
+        input: i32,
+        next: *mut i32,
+        timeout_ns: i64,
+    ) -> i32;
+    fn AAudioStream_getFormat(stream: *mut Stream) -> i32;
+    fn AAudioStream_getChannelCount(stream: *mut Stream) -> i32;
+    fn AAudioStream_getSampleRate(stream: *mut Stream) -> i32;
+    fn AAudioStream_getDirection(stream: *mut Stream) -> i32;
+    fn AAudioStream_getSharingMode(stream: *mut Stream) -> i32;
+    fn AAudioStream_getPerformanceMode(stream: *mut Stream) -> i32;
+    fn AAudioStream_getFramesPerBurst(stream: *mut Stream) -> i32;
+    fn AAudioStream_getBufferCapacityInFrames(stream: *mut Stream) -> i32;
+    fn AAudioStream_getBufferSizeInFrames(stream: *mut Stream) -> i32;
+    fn AAudioStream_setBufferSizeInFrames(stream: *mut Stream, frames: i32) -> i32;
+    fn AAudioStream_getXRunCount(stream: *mut Stream) -> i32;
+    fn AAudioStream_getFramesWritten(stream: *mut Stream) -> i64;
+    fn AAudioStream_getFramesRead(stream: *mut Stream) -> i64;
+}
+#[link(name = "dl")]
+unsafe extern "C" {
+    fn dlopen(name: *const c_char, flags: i32) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    fn dlclose(handle: *mut c_void) -> i32;
+}
+const OK: i32 = 0;
+const OUTPUT: i32 = 0;
+const SHARED: i32 = 1;
+const LOW_LATENCY: i32 = 12;
+const CONTINUE: i32 = 0;
+const STOP: i32 = 1;
+const DISCONNECTED: i32 = -899;
+#[cfg(target_pointer_width = "64")]
+const RTLD_NOW: i32 = 2;
+#[cfg(target_pointer_width = "32")]
+const RTLD_NOW: i32 = 0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioUsage {
+    Media,
+    VoiceCommunication,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutputConfig {
+    /// Exact requested sample rate. Fail rather than silently resample in the real-time path.
+    pub sample_rate_hz: u32,
+    pub channels: usize,
+    /// Power-of-two software queue capacity in interleaved frames.
+    pub ring_frames: usize,
+    pub usage: AudioUsage,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutputFormat {
+    pub sample_rate_hz: i32,
+    pub channels: i32,
+    pub aaudio_format: i32,
+    pub frames_per_burst: i32,
+    pub buffer_capacity_frames: i32,
+    pub sharing_mode: i32,
+    pub performance_mode: i32,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaybackState {
+    Uninitialized,
+    Unknown,
+    Open,
+    Starting,
+    Started,
+    Pausing,
+    Paused,
+    Flushing,
+    Flushed,
+    Stopping,
+    Stopped,
+    Closing,
+    Closed,
+    Disconnected,
+    Other(i32),
+}
+impl PlaybackState {
+    fn from_raw(raw: i32) -> Self {
+        match raw {
+            0 => Self::Uninitialized,
+            1 => Self::Unknown,
+            2 => Self::Open,
+            3 => Self::Starting,
+            4 => Self::Started,
+            5 => Self::Pausing,
+            6 => Self::Paused,
+            7 => Self::Flushing,
+            8 => Self::Flushed,
+            9 => Self::Stopping,
+            10 => Self::Stopped,
+            11 => Self::Closing,
+            12 => Self::Closed,
+            13 => Self::Disconnected,
+            n => Self::Other(n),
+        }
+    }
+    fn raw(self) -> i32 {
+        match self {
+            Self::Uninitialized => 0,
+            Self::Unknown => 1,
+            Self::Open => 2,
+            Self::Starting => 3,
+            Self::Started => 4,
+            Self::Pausing => 5,
+            Self::Paused => 6,
+            Self::Flushing => 7,
+            Self::Flushed => 8,
+            Self::Stopping => 9,
+            Self::Stopped => 10,
+            Self::Closing => 11,
+            Self::Closed => 12,
+            Self::Disconnected => 13,
+            Self::Other(n) => n,
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioError {
+    Ring(PcmRingError),
+    InvalidConfig,
+    UnsupportedVoiceUsage,
+    NullBuilder,
+    NullStream,
+    Closed,
+    NegotiationMismatch,
+    DelayOverflow,
+    InvalidCallbackBuffer,
+    Native { operation: &'static str, code: i32 },
+}
+impl AudioError {
+    pub fn is_disconnected(&self) -> bool {
+        matches!(
+            self,
+            Self::Native {
+                code: DISCONNECTED,
+                ..
+            }
+        )
+    }
+}
+impl From<PcmRingError> for AudioError {
+    fn from(value: PcmRingError) -> Self {
+        Self::Ring(value)
+    }
+}
+impl core::fmt::Display for AudioError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for AudioError {}
+fn status(operation: &'static str, code: i32) -> Result<(), AudioError> {
+    if code == OK {
+        Ok(())
+    } else {
+        Err(AudioError::Native { operation, code })
+    }
+}
+fn timeout_ns(value: Duration) -> Result<i64, AudioError> {
+    i64::try_from(value.as_nanos()).map_err(|_| AudioError::DelayOverflow)
+}
+struct StreamBuilder(NonNull<Builder>);
+impl Drop for StreamBuilder {
+    fn drop(&mut self) {
+        // SAFETY: sole native builder owner; openStream never consumes it.
+        unsafe {
+            AAudioStreamBuilder_delete(self.0.as_ptr());
+        }
+    }
+}
+/// Resolve only the two fixed public API28 voice-usage setters so API26
+/// media consumers do not acquire an unresolved newer symbol. Never load
+/// caller-provided libraries or arbitrary symbol names.
+fn voice_usage(builder: NonNull<Builder>) -> Result<(), AudioError> {
+    // SAFETY: fixed standard Android system library.
+    let handle = NonNull::new(unsafe { dlopen(c"libaaudio.so".as_ptr(), RTLD_NOW) })
+        .ok_or(AudioError::UnsupportedVoiceUsage)?;
+    struct Lib(NonNull<c_void>);
+    impl Drop for Lib {
+        fn drop(&mut self) {
+            unsafe {
+                dlclose(self.0.as_ptr());
+            }
+        }
+    }
+    let handle = Lib(handle);
+    let usage = unsafe { dlsym(handle.0.as_ptr(), c"AAudioStreamBuilder_setUsage".as_ptr()) };
+    let content = unsafe {
+        dlsym(
+            handle.0.as_ptr(),
+            c"AAudioStreamBuilder_setContentType".as_ptr(),
+        )
+    };
+    if usage.is_null() || content.is_null() {
+        return Err(AudioError::UnsupportedVoiceUsage);
+    }
+    // SAFETY: NDK specifies both exact (builder*, int32_t) -> void
+    // signatures; dlsym gives the public function pointer on Android ABI.
+    type Setter = unsafe extern "C" fn(*mut Builder, i32);
+    let usage: Setter = unsafe { core::mem::transmute(usage) };
+    let content: Setter = unsafe { core::mem::transmute(content) };
+    unsafe {
+        usage(builder.as_ptr(), 2);
+        content(builder.as_ptr(), 1);
+    } // VOICE_COMMUNICATION / SPEECH
+    Ok(())
+}
+struct CallbackState<T: PcmSample> {
+    consumer: UnsafeCell<PcmConsumer<T>>,
+    channels: usize,
+    callbacks: AtomicUsize,
+    missing_frames: AtomicUsize,
+    invalid_buffer: AtomicBool,
+    closing: AtomicBool,
+    error: AtomicI32,
+}
+// SAFETY: AAudio documents callbacks on a given stream never run
+// simultaneously. Only data_callback mutably touches Consumer; owner and
+// error callback exclusively access atomics. Owner frees state only after
+// successful AAudioStream_close, which deletes native stream resources.
+unsafe impl<T: PcmSample> Sync for CallbackState<T> {}
+
+unsafe extern "C" fn data_callback<T: PcmSample>(
+    _stream: *mut Stream,
+    user: *mut c_void,
+    data: *mut c_void,
+    frames: i32,
+) -> i32 {
+    let Some(state) = NonNull::new(user.cast::<CallbackState<T>>()) else {
+        return STOP;
+    };
+    // SAFETY: stable boxed state owned until successful native close.
+    let state = unsafe { state.as_ref() };
+    if state.closing.load(Ordering::Acquire) {
+        return STOP;
+    }
+    let valid = usize::try_from(frames)
+        .ok()
+        .and_then(|n| n.checked_mul(state.channels));
+    let Some(samples) = valid.filter(|n| *n <= isize::MAX as usize / core::mem::size_of::<T>())
+    else {
+        state.invalid_buffer.store(true, Ordering::Release);
+        return STOP;
+    };
+    if data.is_null() || !data.cast::<T>().is_aligned() {
+        state.invalid_buffer.store(true, Ordering::Release);
+        return STOP;
+    }
+    // SAFETY: AAudio callback guarantees a buffer of frames * negotiated
+    // channels in the exact negotiated data format. We verify this before
+    // starting callback delivery. Only this callback accesses its buffer.
+    let out = unsafe { core::slice::from_raw_parts_mut(data.cast::<T>(), samples) };
+    // SAFETY: native API guarantees sequential callbacks per stream;
+    // consumer not touched by owner thread.
+    let consumer = unsafe { &mut *state.consumer.get() };
+    match consumer.render(out) {
+        Ok(rendered) => {
+            state.callbacks.fetch_add(1, Ordering::Relaxed);
+            state
+                .missing_frames
+                .fetch_add(frames as usize - rendered, Ordering::Relaxed);
+            CONTINUE
+        }
+        Err(_) => {
+            out.fill(T::ZERO);
+            state.invalid_buffer.store(true, Ordering::Release);
+            STOP
+        }
+    }
+}
+unsafe extern "C" fn error_callback<T: PcmSample>(
+    _stream: *mut Stream,
+    user: *mut c_void,
+    error: i32,
+) {
+    if let Some(state) = NonNull::new(user.cast::<CallbackState<T>>()) {
+        // SAFETY: same stable native callback context. No close, allocation,
+        // lock, log or retry on native audio/error thread.
+        unsafe { state.as_ref() }
+            .error
+            .store(error, Ordering::Release);
+    }
+}
+/// Native counters are platform snapshots; software counters wrap at usize.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaybackStats {
+    pub callbacks: usize,
+    pub missing_frames: usize,
+    pub hardware_xruns: i32,
+    pub frames_written: i64,
+    pub frames_read: i64,
+    pub buffer_size_frames: i32,
+}
+/// Owning stream controller, confined to one Rust control thread. The separate
+/// PcmProducer can move to another app-owned thread; the native audio callback
+/// consumes without JNI or locks. No capture or recording path.
+pub struct AudioOutputStream<T: PcmSample> {
+    stream: Option<NonNull<Stream>>,
+    callback: Option<Box<CallbackState<T>>>,
+    format: OutputFormat,
+}
+impl<T: PcmSample> AudioOutputStream<T> {
+    fn pointer(&self) -> Result<NonNull<Stream>, AudioError> {
+        self.stream.ok_or(AudioError::Closed)
+    }
+    pub fn format(&self) -> OutputFormat {
+        self.format
+    }
+    pub fn callback_error(&self) -> Option<AudioError> {
+        let state = self.callback.as_ref()?;
+        if state.invalid_buffer.load(Ordering::Acquire) {
+            return Some(AudioError::InvalidCallbackBuffer);
+        }
+        let code = state.error.load(Ordering::Acquire);
+        (code != 0).then_some(AudioError::Native {
+            operation: "AAudio error callback",
+            code,
+        })
+    }
+    fn control(
+        &mut self,
+        operation: &'static str,
+        call: unsafe extern "C" fn(*mut Stream) -> i32,
+    ) -> Result<(), AudioError> {
+        let stream = self.pointer()?;
+        // SAFETY: stream owner serializes control operations and never
+        // exposes pointer. No control call from native data callback.
+        status(operation, unsafe { call(stream.as_ptr()) })
+    }
+    pub fn request_start(&mut self) -> Result<(), AudioError> {
+        if let Some(error) = self.callback_error() {
+            return Err(error);
+        }
+        self.control("AAudioStream_requestStart", AAudioStream_requestStart)
+    }
+    pub fn request_pause(&mut self) -> Result<(), AudioError> {
+        self.control("AAudioStream_requestPause", AAudioStream_requestPause)
+    }
+    /// Flush native hardware queue only. Software PCM remains queued; close
+    /// and create a new stream/ring to discard it at a call boundary.
+    pub fn request_flush(&mut self) -> Result<(), AudioError> {
+        self.control("AAudioStream_requestFlush", AAudioStream_requestFlush)
+    }
+    pub fn request_stop(&mut self) -> Result<(), AudioError> {
+        self.control("AAudioStream_requestStop", AAudioStream_requestStop)
+    }
+    pub fn state(&self) -> Result<PlaybackState, AudioError> {
+        let stream = self.pointer()?;
+        Ok(PlaybackState::from_raw(unsafe {
+            AAudioStream_getState(stream.as_ptr())
+        }))
+    }
+    /// Wait for a state different from the supplied state, bounded by timeout.
+    /// Does not assert completion of any particular async lifecycle request.
+    pub fn wait_state_change(
+        &mut self,
+        previous: PlaybackState,
+        timeout: Duration,
+    ) -> Result<PlaybackState, AudioError> {
+        let stream = self.pointer()?;
+        let mut next = previous.raw();
+        status("AAudioStream_waitForStateChange", unsafe {
+            AAudioStream_waitForStateChange(
+                stream.as_ptr(),
+                previous.raw(),
+                &mut next,
+                timeout_ns(timeout)?,
+            )
+        })?;
+        Ok(PlaybackState::from_raw(next))
+    }
+    pub fn set_buffer_size_frames(&mut self, requested: u32) -> Result<u32, AudioError> {
+        if requested == 0 || requested > i32::MAX as u32 {
+            return Err(AudioError::InvalidConfig);
+        }
+        let stream = self.pointer()?;
+        let result =
+            unsafe { AAudioStream_setBufferSizeInFrames(stream.as_ptr(), requested as i32) };
+        u32::try_from(result).map_err(|_| AudioError::Native {
+            operation: "AAudioStream_setBufferSizeInFrames",
+            code: result,
+        })
+    }
+    pub fn stats(&self) -> Result<PlaybackStats, AudioError> {
+        let stream = self.pointer()?;
+        let state = self.callback.as_ref().ok_or(AudioError::Closed)?;
+        let raw = stream.as_ptr();
+        // SAFETY: owner has live stream; documented non-blocking query methods.
+        Ok(unsafe {
+            PlaybackStats {
+                callbacks: state.callbacks.load(Ordering::Relaxed),
+                missing_frames: state.missing_frames.load(Ordering::Relaxed),
+                hardware_xruns: AAudioStream_getXRunCount(raw),
+                frames_written: AAudioStream_getFramesWritten(raw),
+                frames_read: AAudioStream_getFramesRead(raw),
+                buffer_size_frames: AAudioStream_getBufferSizeInFrames(raw),
+            }
+        })
+    }
+    pub fn close(mut self) -> Result<(), AudioError> {
+        self.release()
+    }
+    fn release(&mut self) -> Result<(), AudioError> {
+        let Some(stream) = self.stream.take() else {
+            return Ok(());
+        };
+        if let Some(state) = &self.callback {
+            state.closing.store(true, Ordering::Release);
+        }
+        // SAFETY: sole owner; callback receives STOP signal and native close
+        // releases stream resources. No simultaneous app control/I/O calls.
+        let code = unsafe { AAudioStream_close(stream.as_ptr()) };
+        if code == OK {
+            self.callback.take();
+        } else if let Some(state) = self.callback.take() {
+            // Never free a callback context if native close could have failed.
+            // Preserve memory safety over guessing whether native retained it.
+            core::mem::forget(state);
+        }
+        status("AAudioStream_close", code)
+    }
+}
+impl<T: PcmSample> Drop for AudioOutputStream<T> {
+    fn drop(&mut self) {
+        let _ = self.release();
+    }
+}
+/// Open a shared, low-latency-requested output stream and its preallocated
+/// SPSC producer. This never starts playback; the app chooses when to start
+/// after its own explicit media/call audio lifecycle and focus handling.
+/// Voice usage is required for voice config (API28 public setters), not
+/// silently replaced by media usage. Android chooses the actual device and
+/// performance mode. No microphone input or capture is involved.
+pub fn open_output<T: PcmSample>(
+    config: OutputConfig,
+) -> Result<(PcmProducer<T>, AudioOutputStream<T>), AudioError> {
+    if config.sample_rate_hz == 0 || config.sample_rate_hz > i32::MAX as u32 {
+        return Err(AudioError::InvalidConfig);
+    }
+    let (producer, consumer) = pcm_ring::<T>(config.ring_frames, config.channels)?;
+    let mut callback = Box::new(CallbackState {
+        consumer: UnsafeCell::new(consumer),
+        channels: config.channels,
+        callbacks: AtomicUsize::new(0),
+        missing_frames: AtomicUsize::new(0),
+        invalid_buffer: AtomicBool::new(false),
+        closing: AtomicBool::new(false),
+        error: AtomicI32::new(0),
+    });
+    let mut builder = ptr::null_mut();
+    // SAFETY: valid writable native builder out pointer.
+    status("AAudio_createStreamBuilder", unsafe {
+        AAudio_createStreamBuilder(&mut builder)
+    })?;
+    let builder = StreamBuilder(NonNull::new(builder).ok_or(AudioError::NullBuilder)?);
+    let ptr = builder.0.as_ptr();
+    // SAFETY: exact public NDK builder declarations with validated config.
+    unsafe {
+        AAudioStreamBuilder_setDirection(ptr, OUTPUT);
+        AAudioStreamBuilder_setFormat(ptr, T::FORMAT);
+        AAudioStreamBuilder_setChannelCount(ptr, config.channels as i32);
+        AAudioStreamBuilder_setSampleRate(ptr, config.sample_rate_hz as i32);
+        AAudioStreamBuilder_setSharingMode(ptr, SHARED);
+        AAudioStreamBuilder_setPerformanceMode(ptr, LOW_LATENCY);
+    }
+    if config.usage == AudioUsage::VoiceCommunication {
+        voice_usage(builder.0)?;
+    }
+    // SAFETY: stable heap callback state survives successful open until
+    // native close; state remains live during builder destruction.
+    let user = (&mut *callback as *mut CallbackState<T>).cast::<c_void>();
+    unsafe {
+        AAudioStreamBuilder_setDataCallback(ptr, Some(data_callback::<T>), user);
+        AAudioStreamBuilder_setErrorCallback(ptr, Some(error_callback::<T>), user);
+    }
+    let mut out = ptr::null_mut();
+    status("AAudioStreamBuilder_openStream", unsafe {
+        AAudioStreamBuilder_openStream(ptr, &mut out)
+    })?;
+    let stream = NonNull::new(out).ok_or(AudioError::NullStream)?;
+    let raw = stream.as_ptr();
+    // SAFETY: stream is live but not started; read negotiated values before any PCM callbacks.
+    let format = unsafe {
+        OutputFormat {
+            sample_rate_hz: AAudioStream_getSampleRate(raw),
+            channels: AAudioStream_getChannelCount(raw),
+            aaudio_format: AAudioStream_getFormat(raw),
+            frames_per_burst: AAudioStream_getFramesPerBurst(raw),
+            buffer_capacity_frames: AAudioStream_getBufferCapacityInFrames(raw),
+            sharing_mode: AAudioStream_getSharingMode(raw),
+            performance_mode: AAudioStream_getPerformanceMode(raw),
+        }
+    };
+    let owned = AudioOutputStream {
+        stream: Some(stream),
+        callback: Some(callback),
+        format,
+    };
+    if owned.format.sample_rate_hz != config.sample_rate_hz as i32
+        || owned.format.channels != config.channels as i32
+        || owned.format.aaudio_format != T::FORMAT
+        || unsafe { AAudioStream_getDirection(raw) } != OUTPUT
+        || owned.format.sharing_mode != SHARED
+    {
+        return Err(AudioError::NegotiationMismatch);
+    }
+    Ok((producer, owned))
+}

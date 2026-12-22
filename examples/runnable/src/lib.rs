@@ -158,6 +158,51 @@ extern "system" fn Java_dev_lutinrs_runnable_CloudReceiver_onReceive(
     log::info!("Android delivered app-local manifest receiver to Rust");
 }
 
+fn verify_native_audio_output() -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::audio::{open_output, AudioUsage, OutputConfig, PlaybackState};
+    use std::time::{Duration, Instant};
+    // Disposable smoke uses silence only; no microphone, actual call, or
+    // user audio. Native AAudio callback must consume from the Rust queue.
+    let (mut producer, mut stream) = open_output::<i16>(OutputConfig {
+        sample_rate_hz: 48000,
+        channels: 1,
+        ring_frames: 4096,
+        usage: AudioUsage::VoiceCommunication,
+    })?;
+    let silence = [0_i16; 1024];
+    producer.push(&silence)?;
+    stream.request_start()?;
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    loop {
+        if let Some(error) = stream.callback_error() {
+            return Err(error.into());
+        }
+        let stats = stream.stats()?;
+        if stats.callbacks >= 2 {
+            break;
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "AAudio fixture callback deadline, state {:?}",
+                stream.state()?
+            )
+            .into());
+        }
+        producer.push(&silence)?;
+        // Only this app's native worker sleeps; audio callback never blocks.
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    stream.request_stop()?;
+    // Native requestStop is asynchronous; do not treat it as completion.
+    let state = stream.state()?;
+    if matches!(state, PlaybackState::Stopping) {
+        let _ = stream.wait_state_change(state, Duration::from_millis(500));
+    }
+    stream.close()?;
+    log::info!("LutinRS verified native AAudio silence output");
+    Ok(())
+}
+
 fn verify_app_storage(
     env: &Env<'_>,
     app: &AndroidApp,
@@ -547,6 +592,9 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                     return Err("invalid app filesystem capacity".into());
                 }
                 log::info!("LutinRS verified app storage capacity");
+                if env.android_api_level()? >= 28 {
+                    verify_native_audio_output()?;
+                }
                 verify_app_assets(env, activity)?;
                 verify_app_metadata(env, activity, cloud_launcher)?;
                 verify_app_resources(env, activity)?;
