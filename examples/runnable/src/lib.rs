@@ -524,6 +524,34 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspec
     {
         return 4;
     }
+    use lutin_android_bridge::native::{InputError, MotionAxis, MotionSampleTime};
+    let mut values = [99.0; 6];
+    let mut times = [-5; 2];
+    let axes = [MotionAxis::X, MotionAxis::Y, MotionAxis::Pressure];
+    let bad = [MotionSampleTime::Current, MotionSampleTime::Historical(1)];
+    if !matches!(
+        event.axes_batch_into(0, &bad, &axes, &mut values, &mut times),
+        Err(InputError::HistoryOutOfRange)
+    ) || values != [99.0; 6] || times != [-5; 2] {
+        return 5;
+    }
+    let samples = [MotionSampleTime::Current, MotionSampleTime::Historical(0)];
+    let Ok(batch) = event.axes_batch_into(0, &samples, &axes, &mut values, &mut times)
+    else { return 6; };
+    let mut single = [0.0; 3];
+    let Ok(current) = event.axes_into(0, MotionSampleTime::Current, &axes, &mut single)
+    else { return 7; };
+    if values != [now.x, now.y, now.pressure, prior.x, prior.y, prior.pressure]
+        || times != [1_020_000_000, 1_010_000_000]
+        || batch.pointer_id != current.pointer_id || batch.tool != current.tool
+        || batch.source != current.source || batch.button_state != current.button_state
+    {
+        return 8;
+    }
+    if event.axes_batch_into(0, &samples, &[], &mut [], &mut times).is_err()
+        || times != [1_020_000_000, 1_010_000_000] {
+        return 9;
+    }
     0
 }
 

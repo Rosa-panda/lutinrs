@@ -50,7 +50,7 @@ test "$(grep -Fxc "$service_marker" <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_shared_memory=verified independent native duplicate of app-owned Java SharedMemory on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_hardware_buffer=verified independent app HardwareBuffer owners across JNI on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_hardware_buffer_identity=same allocation across JNI handoffs with different identity for a separate allocation' <<< "$result")" = 1
-test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_motion=verified native app MotionEvent copy and history after recycle on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_motion=verified native app MotionEvent copy and batched axes after recycle on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_surface=verified independent app Surface references across JNI on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_buffer_rotation=applied and cleared native rotation on a private producer' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_surface_texture=verified retained app SurfaceTexture producer and Java lifetime on ART' <<< "$result")" = 1

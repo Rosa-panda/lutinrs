@@ -125,6 +125,16 @@ pub struct MotionAxesSample {
     pub source: u32,
     pub button_state: u32,
 }
+/// Shared descriptor for projecting several samples of one app-owned
+/// motion pointer. The event's source and button masks are not historical.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MotionBatchPointer {
+    pub pointer_id: i32,
+    pub tool: PointerTool,
+    pub source: u32,
+    pub button_state: u32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputError {
     NullEvent,
@@ -133,6 +143,7 @@ pub enum InputError {
     PointerOutOfRange,
     HistoryOutOfRange,
     AxisOutputLength,
+    MotionTimeOutputLength,
 }
 impl core::fmt::Display for InputError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {

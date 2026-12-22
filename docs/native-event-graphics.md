@@ -446,3 +446,13 @@ consumer for the Android Rust target, then verifies the compiler rejects
 escape of a worker token, a worker-group session, and a sealed mapping's
 borrowed bytes. This checks the actual exposed Rust types rather than
 assuming that a lifetime marker creates the intended boundary.
+
+`MotionEvent::axes_batch_into` projects multiple caller-selected current or
+historical samples for one pointer in a single bounded call. The caller
+provides a flat sample-major axis slice and one native nanosecond timestamp
+per sample. Pointer/tool/source/button information is read once. The event
+mask fields do not imply a historical button sample. Invalid lengths,
+pointer indices or history indices leave both outputs unchanged. The
+[NDK input API](https://developer.android.com/ndk/reference/group/input#amotionevent_gethistoricalaxisvalue)
+defines the axis and timestamp primitives. The disposable fixture only
+reads its own constructed Java event after recycling the original.

@@ -432,7 +432,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 result.putString("lutinrs_native_buffer_rotation", "applied and cleared native rotation on a private producer");
             }
             else result.putInt("lutinrs_java_surface_failure", surface);
-            if (motion == 0) result.putString("lutinrs_java_motion", "verified native app MotionEvent copy and history after recycle on ART");
+            if (motion == 0) result.putString("lutinrs_java_motion", "verified native app MotionEvent copy and batched axes after recycle on ART");
             else result.putInt("lutinrs_java_motion_failure", motion);
             if (hardware == 0) {
                 result.putString("lutinrs_java_hardware_buffer", "verified independent app HardwareBuffer owners across JNI on ART");
