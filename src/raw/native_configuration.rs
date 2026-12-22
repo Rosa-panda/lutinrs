@@ -16,8 +16,8 @@ unsafe extern "C" {
     fn AConfiguration_diff(old: *mut Configuration, new: *mut Configuration) -> i32;
     fn AConfiguration_match(candidate: *mut Configuration, requested: *mut Configuration) -> i32;
     fn AConfiguration_isBetterThan(
-        current: *mut Configuration,
         candidate: *mut Configuration,
+        current: *mut Configuration,
         requested: *mut Configuration,
     ) -> i32;
     fn AConfiguration_setOrientation(config: *mut Configuration, orientation: i32);
@@ -172,7 +172,9 @@ impl NativeConfiguration {
                 continue;
             }
             if best.is_none_or(|current| unsafe {
-                AConfiguration_isBetterThan(current.raw.as_ptr(), next, requested) != 0
+                // AOSP calls first->isBetterThan(*second, requested). The
+                // NDK prose describes the opposite argument order.
+                AConfiguration_isBetterThan(next, current.raw.as_ptr(), requested) != 0
             }) {
                 best = Some(candidate);
             }

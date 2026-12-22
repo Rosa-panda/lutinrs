@@ -35,6 +35,7 @@ for ((attempt=0;attempt<30;attempt++)); do
     sleep 1
 done
 if [[ ! "$pid" =~ ^[0-9]+$ || -z "$snapshot" ]]; then
+    adb_cmd logcat -d -v threadtime -s 'lutinrs-native:I' '*:S' >&2 || true
     printf '%s\n' "${output:-native core process missing}" >&2
     exit 1
 fi

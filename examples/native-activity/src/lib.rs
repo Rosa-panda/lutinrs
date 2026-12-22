@@ -59,28 +59,50 @@ fn verify_resource_matching(configuration: &NativeConfiguration) -> std::io::Res
     let selected = |value: Option<&NativeConfiguration>, expected: &NativeConfiguration| {
         value.is_some_and(|value| core::ptr::eq(value, expected))
     };
-    Ok(invalid
-        && requested
-            .best_resource_match([&portrait, &landscape_day])
-            .is_none()
-        && selected(
-            requested.best_resource_match([&default, &portrait]),
-            &default,
-        )
-        && selected(
-            requested.best_resource_match([
-                &landscape_day,
+    let cases = [
+        (invalid, c"unknown qualifier rejected"),
+        (
+            requested
+                .best_resource_match([&portrait, &landscape_day])
+                .is_none(),
+            c"incompatible candidates rejected",
+        ),
+        (
+            selected(
+                requested.best_resource_match([&default, &portrait]),
                 &default,
-                &landscape,
+            ),
+            c"unqualified fallback selected",
+        ),
+        (
+            selected(
+                requested.best_resource_match([
+                    &landscape_day,
+                    &default,
+                    &landscape,
+                    &landscape_night,
+                    &duplicate_night,
+                ]),
                 &landscape_night,
+            ),
+            c"exact qualifier selected over fallback",
+        ),
+        (
+            selected(
+                requested.best_resource_match([&duplicate_night, &landscape_night]),
                 &duplicate_night,
-            ]),
-            &landscape_night,
-        )
-        && selected(
-            requested.best_resource_match([&duplicate_night, &landscape_night]),
-            &duplicate_night,
-        ))
+            ),
+            c"first equivalent candidate retained",
+        ),
+    ];
+    for (passed, case) in cases {
+        if !passed {
+            log(c"LutinRS resource qualifier assertion failed");
+            log(case);
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 struct Demo {

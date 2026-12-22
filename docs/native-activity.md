@@ -94,7 +94,9 @@ pass candidates for one logical resource to
 `NativeConfiguration::best_resource_match`. It filters using
 `AConfiguration_match` before comparing candidates with
 `AConfiguration_isBetterThan`. Equal candidates retain order; incompatible
-candidates never take part in ranking. An unqualified candidate supplies a
+candidates never take part in ranking. The public symbol takes the candidate
+being tested first, matching AOSP's implementation even though the argument
+description in the NDK header suggests the reverse. An unqualified candidate supplies a
 fallback; orientation and night mode can be set explicitly. This does not
 resolve package resources or Android overlay priority. The NativeActivity
 probe checks an incompatible orientation/night pair, unqualified fallback,
