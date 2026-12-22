@@ -315,3 +315,18 @@ These tests do not validate HDR displays or a whole color profile.
 
 See [Android data-space constants and transfer semantics](https://developer.android.com/ndk/reference/group/a-data-space)
 and the [native Android ImageDecoder configuration implementation](https://android.googlesource.com/platform/frameworks/base/+/master/native/graphics/jni/imagedecoder.cpp).
+
+
+### Native packed 10-bit RGB and 2-bit alpha
+
+`into_rgba10` uses Android's RGBA_1010102 decoder output and returns a
+separate packed view into aligned caller u32 rows. The low 10 bits are red,
+then green and blue, and the top two bits hold alpha. This uses four bytes
+per pixel but never implies full-resolution alpha, a floating range,
+or all codec capabilities. Android format refusal is an error rather
+than a fallback mislabeled RGB10.
+
+See [Android's API 33 packed pixel contract](https://developer.android.com/reference/android/graphics/Bitmap.Config#RGBA_1010102)
+and the [native decoder format selection](https://android.googlesource.com/platform/frameworks/base/+/master/native/graphics/jni/imagedecoder.cpp).
+The emulator fixture uses known opaque colors, validates the byte budget
+before dispatch, and checks the returned visible rows and tail canary.

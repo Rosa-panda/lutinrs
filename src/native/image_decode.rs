@@ -164,6 +164,27 @@ impl ImageCrop {
     }
 }
 
+/// Channel codes from Android's packed RGBA_1010102 format. Alpha has
+/// only four representable values; these are not 8-bit samples or nits.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PackedRgba10 {
+    pub red: u16,
+    pub green: u16,
+    pub blue: u16,
+    pub alpha: u8,
+}
+
+impl PackedRgba10 {
+    pub const fn from_word(word: u32) -> Self {
+        Self {
+            red: (word & 0x3ff) as u16,
+            green: ((word >> 10) & 0x3ff) as u16,
+            blue: ((word >> 20) & 0x3ff) as u16,
+            alpha: (word >> 30) as u8,
+        }
+    }
+}
+
 /// Interpretation of decoded RGBA samples.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DecodedColorSpace {
@@ -214,7 +235,7 @@ pub enum AnimatedImageRepeat {
 mod android {
     use super::{
         AnimatedImageRepeat, DecodedAlphaMode, DecodedColorSpace, ImageCrop, ImageDecodeError,
-        ImageDecodeTargetSpace, RgbaDecodeLayout, SampledImageDecode,
+        ImageDecodeTargetSpace, PackedRgba10, RgbaDecodeLayout, SampledImageDecode,
     };
     use crate::raw::android::AppAsset;
     use core::{
@@ -746,12 +767,39 @@ mod android {
                 self.layout.byte_limit,
                 8,
             )?;
+            const RGBA_F16: i32 = 9;
+            self.apply_output_format(
+                RGBA_F16,
+                "AImageDecoder_setAndroidBitmapFormat RGBA_F16",
+                layout,
+            )?;
+            Ok(NativeF16ImageDecoder {
+                inner: self,
+                layout,
+            })
+        }
+
+        /// Select Android's packed 10-bit RGB + 2-bit alpha format. Native
+        /// decoder refusal is propagated; there is no conversion through RGBA8.
+        pub fn into_rgba10(self) -> Result<NativePackedImageDecoder<'encoded>, ImageDecodeError> {
+            const RGBA_1010102: i32 = 10;
+            self.apply_output_format(
+                RGBA_1010102,
+                "AImageDecoder_setAndroidBitmapFormat RGBA_1010102",
+                self.layout,
+            )?;
+            Ok(NativePackedImageDecoder { inner: self })
+        }
+
+        fn apply_output_format(
+            &self,
+            format: i32,
+            operation: &'static str,
+            layout: RgbaDecodeLayout,
+        ) -> Result<(), ImageDecodeError> {
             let decoder = self.handle.raw.as_ptr();
             let api = self.handle.api;
-            const RGBA_F16: i32 = 9;
-            check("AImageDecoder_setAndroidBitmapFormat RGBA_F16", unsafe {
-                (api.set_format)(decoder, RGBA_F16)
-            })?;
+            check(operation, unsafe { (api.set_format)(decoder, format) })?;
             // Preserve explicit choices, and fail rather than claiming a
             // color/alpha transform the platform cannot supply for this format.
             if let Some(dataspace) = self.color_space.explicit_dataspace() {
@@ -766,10 +814,7 @@ mod android {
             if unsafe { (api.min_stride)(decoder) } != layout.row_bytes() {
                 return Err(ImageDecodeError::InvalidGeometry);
             }
-            Ok(NativeF16ImageDecoder {
-                inner: self,
-                layout,
-            })
+            Ok(())
         }
 
         /// Switch to sequential API31+ animation decoding. The exact same
@@ -943,6 +988,87 @@ mod android {
         }
     }
 
+    /// First-frame packed 10-bit decoder, separate from the byte RGBA and
+    /// F16 decoder types. One aligned output word holds a native pixel.
+    pub struct NativePackedImageDecoder<'encoded> {
+        inner: NativeImageDecoder<'encoded>,
+    }
+
+    impl NativePackedImageDecoder<'_> {
+        pub fn layout(&self) -> RgbaDecodeLayout {
+            self.inner.layout
+        }
+
+        pub fn into_target_space(
+            mut self,
+            target: ImageDecodeTargetSpace,
+        ) -> Result<Self, ImageDecodeError> {
+            if target == ImageDecodeTargetSpace::ExtendedLinearSrgb {
+                return Err(ImageDecodeError::TargetSpaceRequiresF16);
+            }
+            self.inner = self.inner.select_native_space(target)?;
+            Ok(self)
+        }
+
+        pub fn decode_into<'output>(
+            &mut self,
+            destination: &'output mut [u32],
+            stride: usize,
+        ) -> Result<DecodedPackedRgba<'output>, ImageDecodeError> {
+            let layout = self.inner.layout;
+            let span = layout.required_bytes(stride)?;
+            let output = destination
+                .get_mut(..span / 4)
+                .ok_or(ImageDecodeError::DestinationTooSmall { required: span })?;
+            // SAFETY: unique aligned output covering the exact bounded span.
+            check("AImageDecoder_decodeImage RGBA_1010102", unsafe {
+                (self.inner.handle.api.decode)(
+                    self.inner.handle.raw.as_ptr(),
+                    output.as_mut_ptr().cast(),
+                    stride,
+                    span,
+                )
+            })?;
+            Ok(DecodedPackedRgba {
+                output,
+                stride_words: stride / 4,
+                layout,
+                color_space: self.inner.color_space,
+                alpha_mode: self.inner.alpha_mode,
+            })
+        }
+    }
+
+    pub struct DecodedPackedRgba<'output> {
+        output: &'output [u32],
+        stride_words: usize,
+        layout: RgbaDecodeLayout,
+        color_space: DecodedColorSpace,
+        alpha_mode: DecodedAlphaMode,
+    }
+
+    impl DecodedPackedRgba<'_> {
+        pub fn color_space(&self) -> DecodedColorSpace {
+            self.color_space
+        }
+        pub fn alpha_mode(&self) -> DecodedAlphaMode {
+            self.alpha_mode
+        }
+        pub fn row_words(&self, y: usize) -> Option<&[u32]> {
+            if y >= self.layout.height() {
+                return None;
+            }
+            let start = y * self.stride_words;
+            self.output.get(start..start + self.layout.width())
+        }
+        pub fn pixel(&self, x: usize, y: usize) -> Option<PackedRgba10> {
+            self.row_words(y)?
+                .get(x)
+                .copied()
+                .map(PackedRgba10::from_word)
+        }
+    }
+
     /// First-frame half-float RGBA output into aligned caller storage.
     pub struct NativeF16ImageDecoder<'encoded> {
         inner: NativeImageDecoder<'encoded>,
@@ -1060,8 +1186,8 @@ mod android {
 
 #[cfg(target_os = "android")]
 pub use android::{
-    DecodedRgba, DecodedRgbaF16, NativeAnimatedImageFrame, NativeF16ImageDecoder,
-    NativeImageAnimation, NativeImageDecoder,
+    DecodedPackedRgba, DecodedRgba, DecodedRgbaF16, NativeAnimatedImageFrame,
+    NativeF16ImageDecoder, NativeImageAnimation, NativeImageDecoder, NativePackedImageDecoder,
 };
 
 #[cfg(test)]
@@ -1092,6 +1218,19 @@ mod tests {
             }
             .dimensions((5, 4)),
             Err(ImageDecodeError::InvalidCrop)
+        );
+    }
+
+    #[test]
+    fn packed_ten_bit_values_keep_low_red_and_top_alpha() {
+        assert_eq!(
+            PackedRgba10::from_word(0x8000_0fff),
+            PackedRgba10 {
+                red: 1023,
+                green: 3,
+                blue: 0,
+                alpha: 2,
+            }
         );
     }
 

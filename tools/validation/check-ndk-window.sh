@@ -51,7 +51,7 @@ _Static_assert(ANATIVEWINDOW_CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS==0&&ANATIVEWINDO
 #include <android/imagedecoder.h>
 #include <android/bitmap.h>
 #include <android/data_space.h>
-_Static_assert(ANDROID_BITMAP_FORMAT_RGBA_8888==1 && ANDROID_BITMAP_FORMAT_RGBA_F16==9,"bitmap RGBA format");
+_Static_assert(ANDROID_BITMAP_FORMAT_RGBA_8888==1 && ANDROID_BITMAP_FORMAT_RGBA_F16==9 && ANDROID_BITMAP_FORMAT_RGBA_1010102==10,"bitmap RGBA formats");
 _Static_assert(sizeof(AndroidBitmapInfo)==20&&offsetof(AndroidBitmapInfo,flags)==16,"bitmap ABI");
 _Static_assert(ANDROID_BITMAP_FLAGS_ALPHA_PREMUL==0&&ANDROID_BITMAP_FLAGS_ALPHA_OPAQUE==1
     &&ANDROID_BITMAP_COMPRESS_FORMAT_PNG==1&&ANDROID_BITMAP_COMPRESS_FORMAT_JPEG==0

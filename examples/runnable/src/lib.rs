@@ -1516,7 +1516,7 @@ fn verify_local_binder_bytes() -> Result<(), Box<dyn std::error::Error>> {
 
 
 // Tiny synthetic 3x2 RGBA PNG. No storage, network, or user pixels.
-fn verify_native_image_decode() -> Result<(), Box<dyn std::error::Error>> {
+fn verify_native_image_decode(api_level: i32) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{DecodedAlphaMode, ImageDecodeError, NativeImageDecoder};
     const PNG: &[u8] = &[
         137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 3, 0, 0, 0, 2, 8, 6,
@@ -1589,6 +1589,30 @@ fn verify_native_image_decode() -> Result<(), Box<dyn std::error::Error>> {
         || half[7] != TAIL
     {
         return Err("native F16 RGBA channel bits, output bounds or mode mismatch".into());
+    }
+    if api_level >= 33 {
+        use lutin_android_bridge::native::{DecodedColorSpace, PackedRgba10};
+        let mut packed = NativeImageDecoder::from_bytes(PNG, 28)?.into_srgb()?.into_rgba10()?;
+        const PRESERVE: u32 = 0xa5a5_5a5a;
+        let mut words = [PRESERVE; 8];
+        if !matches!(
+            packed.decode_into(&mut words[..6], 16),
+            Err(ImageDecodeError::DestinationTooSmall { required: 28 }),
+        ) || words != [PRESERVE; 8] {
+            return Err("native packed RGBA wrote before rejecting the destination size".into());
+        }
+        let view = packed.decode_into(&mut words, 16)?;
+        if view.color_space() != DecodedColorSpace::Srgb
+            || view.alpha_mode() != DecodedAlphaMode::Premultiplied
+            || view.pixel(0, 0) != Some(PackedRgba10 { red: 1023, green: 0, blue: 0, alpha: 3 })
+            || view.pixel(2, 0) != Some(PackedRgba10 { red: 0, green: 0, blue: 1023, alpha: 3 })
+            || view.row_words(1).map(<[u32]>::len) != Some(3)
+            || view.pixel(3, 0).is_some()
+            || words[7] != PRESERVE
+        {
+            return Err("native packed 10-bit RGBA format or output bounds mismatch".into());
+        }
+        log::info!("LutinRS verified native packed 10-bit RGBA into caller words");
     }
     log::info!("LutinRS verified native premultiplied straight and half-float RGBA decoding");
     Ok(())
@@ -5169,7 +5193,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                     verify_native_queue_color_tags()?;
                 }
                 if env.android_api_level()? >= 30 {
-                    verify_native_image_decode()?;
+                    verify_native_image_decode(env.android_api_level()?)?;
                     verify_native_png_encode()?;
                     verify_native_sampled_decode()?;
                     verify_native_srgb_decode()?;
