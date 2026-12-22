@@ -32,6 +32,7 @@ on:
       - 'tools/validation/test_build_cloud_smoke_apk.py'
       - 'tools/validation/art/**'
       - 'tools/validation/build_binding_probe_apk.py'
+      - 'tools/validation/build_network_probe_apk.py'
       - 'tools/validation/check-android-page-size.py'
       - 'tools/lutinrs/specs/cloud-*.toml'
       - 'tools/lutinrs/src/**'
@@ -151,6 +152,14 @@ jobs:
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
             --output "$RUNNER_TEMP/binding-probe.apk"
+      - name: Package an isolated read-only default-network probe
+        if: env.ANDROID_TEST_API == '35'
+        run: |
+          python3 tools/validation/build_network_probe_apk.py \
+            --source-apk examples/runnable/target/debug/apk/lutinrs-runnable-demo.apk \
+            --abi x86_64 --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
+            --output "$RUNNER_TEMP/network-probe.apk"
       - name: Build independent generated consumer
         env:
           CONSUMER_REV: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -212,6 +221,11 @@ jobs:
               failed=1
             fi
             if ! bash tools/validation/art/check-binding-probe.sh "$RUNNER_TEMP/binding-probe.apk"; then
+              failed=1
+            fi
+          fi
+          if (( ANDROID_TEST_API >= 35 )); then
+            if ! bash tools/validation/art/check-network-delivery.sh "$RUNNER_TEMP/network-probe.apk"; then
               failed=1
             fi
           fi

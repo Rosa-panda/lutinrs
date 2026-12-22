@@ -42,4 +42,10 @@ fn main() {
     ).expect("emit owned NetworkCallback subclass");
     std::fs::write(out.join("network-callback.dex"), network)
         .expect("write private NetworkCallback fixture");
+    let delivery = lutin_android_bridge::default_network_callback_class(
+        "Ldev/lutinrs/runnable/NetworkDeliveryCallback;",
+    )
+    .expect("emit default-network delivery callback");
+    std::fs::write(out.join("network-delivery.dex"), delivery)
+        .expect("write default-network delivery fixture");
 }

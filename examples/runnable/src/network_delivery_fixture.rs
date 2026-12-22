@@ -1,0 +1,206 @@
+//! Read-only positive acceptance in the permission-limited CI probe APK.
+use core::{
+    ffi::c_void,
+    ptr::NonNull,
+    sync::atomic::{AtomicBool, Ordering},
+};
+use lutin_android_bridge::raw::{
+    android::{DefaultNetworkClose, DefaultNetworkRegistration},
+    Env, Error, NativeMethod,
+};
+use std::{
+    sync::{Condvar, Mutex},
+    time::Duration,
+};
+
+static DEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/network-delivery.dex"));
+static STARTED: AtomicBool = AtomicBool::new(false);
+static DELIVERY: Mutex<Delivery> = Mutex::new(Delivery::Closed);
+static NOTIFY: Condvar = Condvar::new();
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Delivery {
+    Closed,
+    AwaitingNetwork,
+    AwaitingCapabilities,
+    Received,
+    Invalid,
+}
+
+struct CloseOnExit;
+impl Drop for CloseOnExit {
+    fn drop(&mut self) {
+        // This only fences callback acceptance; never invokes Java.
+        if let Ok(mut delivery) = DELIVERY.lock() {
+            *delivery = Delivery::Closed;
+        }
+    }
+}
+
+extern "system" fn available(_: *mut c_void, _: *mut c_void, network: *mut c_void) {
+    if let Ok(mut delivery) = DELIVERY.lock() {
+        if *delivery == Delivery::AwaitingNetwork {
+            *delivery = if network.is_null() {
+                Delivery::Invalid
+            } else {
+                Delivery::AwaitingCapabilities
+            };
+            NOTIFY.notify_one();
+        }
+    }
+}
+
+extern "system" fn capabilities(
+    raw: *mut c_void,
+    _: *mut c_void,
+    network: *mut c_void,
+    caps: *mut c_void,
+) {
+    if !matches!(
+        DELIVERY.lock().as_deref(),
+        Ok(Delivery::AwaitingCapabilities)
+    ) {
+        return;
+    }
+    // Android passed this frame and the live payload from the newly
+    // registered default callback. Read only its coarse public flags.
+    // Do not acquire a Rust lock across a JNI call.
+    let valid = match (NonNull::new(network), NonNull::new(caps)) {
+        (Some(_), Some(caps)) => match unsafe { Env::from_raw(raw) } {
+            Ok(env) => match unsafe { env.network_availability_from_callback(caps) } {
+                Ok(_) => true,
+                Err(_) => {
+                    // This probe controls the native exception boundary.
+                    let _ = env.discard_pending_exception();
+                    false
+                }
+            },
+            Err(_) => false,
+        },
+        _ => false,
+    };
+    if let Ok(mut delivery) = DELIVERY.lock() {
+        if *delivery == Delivery::AwaitingCapabilities {
+            *delivery = if valid {
+                Delivery::Received
+            } else {
+                Delivery::Invalid
+            };
+            NOTIFY.notify_one();
+        }
+    }
+}
+
+extern "system" fn lost(_: *mut c_void, _: *mut c_void, _: *mut c_void) {
+    if let Ok(mut delivery) = DELIVERY.lock() {
+        if *delivery == Delivery::AwaitingCapabilities {
+            *delivery = Delivery::AwaitingNetwork;
+        }
+    }
+}
+
+fn target_function(function: *mut c_void) -> Result<NonNull<c_void>, Error> {
+    NonNull::new(function).ok_or(Error::NullResult("network fixture JNI function"))
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_observe(
+    raw: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+    loader: *mut c_void,
+) -> i32 {
+    if STARTED.swap(true, Ordering::AcqRel) {
+        return 2;
+    }
+    let run = || -> Result<i32, Error> {
+        // SAFETY: self-target instrumentation supplies its own JNI frame,
+        // live Context and application ClassLoader. Runs off Android's
+        // main and connectivity Handler threads.
+        let env = unsafe { Env::from_raw(raw) }?;
+        let vm = env.java_vm()?;
+        let context = NonNull::new(context).ok_or(Error::NullResult("probe Context"))?;
+        let loader = NonNull::new(loader).ok_or(Error::NullResult("probe ClassLoader"))?;
+        let class = unsafe {
+            env.load_embedded_dex_class(
+                Some(loader),
+                DEX,
+                c"dev.lutinrs.runnable.NetworkDeliveryCallback",
+            )
+        }?;
+        let available = NativeMethod::new(
+            c"onAvailable",
+            c"(Landroid/net/Network;)V",
+            target_function(available as *mut c_void)?,
+        );
+        let capabilities = NativeMethod::new(
+            c"onCapabilitiesChanged",
+            c"(Landroid/net/Network;Landroid/net/NetworkCapabilities;)V",
+            target_function(capabilities as *mut c_void)?,
+        );
+        let lost = NativeMethod::new(
+            c"onLost",
+            c"(Landroid/net/Network;)V",
+            target_function(lost as *mut c_void)?,
+        );
+        let (Some(available), Some(capabilities), Some(lost)) = (available, capabilities, lost)
+        else {
+            return Ok(3);
+        };
+        // SAFETY: this class has exact native methods generated by this build;
+        // process-static functions match JNI and are never rebound.
+        unsafe { class.register_natives(&[available, capabilities, lost]) }?;
+        let callback = unsafe { class.construct_no_args() }?;
+        let callback_ref = NonNull::new(callback.as_raw()).ok_or(Error::NullResult("callback"))?;
+        let guard = CloseOnExit;
+        {
+            let Ok(mut state) = DELIVERY.lock() else {
+                return Ok(4);
+            };
+            *state = Delivery::AwaitingNetwork;
+        }
+        // Android may deliver immediately. Already armed, with no mutex held.
+        let mut token =
+            match unsafe { vm.register_app_default_network(&env, context, callback_ref) }? {
+                DefaultNetworkRegistration::Registered(token) => token,
+                DefaultNetworkRegistration::PermissionUnavailable(_) => return Ok(5),
+                DefaultNetworkRegistration::WrongCallbackType => return Ok(6),
+                DefaultNetworkRegistration::Uncertain {
+                    mut subscription, ..
+                } => {
+                    // This is a disposable test boundary; the status reports
+                    // failure. Explicitly consume the fixture exception and make
+                    // one cleanup attempt with the original callback object.
+                    drop(guard);
+                    env.discard_pending_exception()?;
+                    let _ = subscription.unregister(&env)?;
+                    return Ok(7);
+                }
+            };
+        let observed = DELIVERY.lock().ok().and_then(|state| {
+            NOTIFY
+                .wait_timeout_while(state, Duration::from_secs(15), |state| {
+                    matches!(
+                        *state,
+                        Delivery::AwaitingNetwork | Delivery::AwaitingCapabilities
+                    )
+                })
+                .ok()
+                .map(|(state, _)| *state)
+        });
+        // Disarm before Android cleanup, and do not hold the callback mutex
+        // over unregister. Late delivery must not overwrite this result.
+        drop(guard);
+        let close = token.unregister(&env)?;
+        if close != DefaultNetworkClose::Unregistered {
+            return Ok(8);
+        }
+        Ok(match observed {
+            Some(Delivery::Received) => 0,
+            Some(Delivery::AwaitingNetwork) => 9,
+            Some(Delivery::AwaitingCapabilities) => 10,
+            _ => 11,
+        })
+    };
+    run().unwrap_or(1)
+}

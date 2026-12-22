@@ -45,3 +45,17 @@ The host test covers equal-but-distinct objects, replacements, duplicate
 flags, old losses, and teardown while work is queued. The tracker consumes
 ordered callbacks; if the app forwards them to a worker, maintain that order
 within each registration.
+
+
+A separate API 35 CI probe has only `ACCESS_NETWORK_STATE` and self-targeted
+instrumentation. It loads the Rust-generated callback, registers from an
+instrumentation thread, waits up to 15 seconds for a real default-network
+callback and parses Android's capabilities payload. It fences fixture
+delivery before an explicit unregister. It never opens a socket, changes
+routes, fetches a network ID, or requests `INTERNET`. The ordinary test APK
+still validates permission denial. Test evidence covers delivery and successful
+unregister, not the absence of every callback already queued by Android.
+
+The packaging check rejects any additional permission or app component and
+checks the exact self-target instrumentation, signature and 16 KiB entry
+alignment before the CLI smoke job installs it on its own emulator.
