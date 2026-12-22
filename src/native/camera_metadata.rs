@@ -53,6 +53,7 @@ pub enum CameraMetadataError {
     MalformedOutputTiming,
     MalformedAeRates,
     MalformedOutputCapacity,
+    MalformedPipelineMetadata,
     MalformedPlacement,
     MalformedOrientationMap,
     MalformedTimestampSource,
@@ -235,6 +236,128 @@ impl Iterator for CameraStreamCatalog<'_> {
 }
 impl ExactSizeIterator for CameraStreamCatalog<'_> {}
 
+/// Static maximum delay, in result frames, for new request controls to
+/// synchronize. This is not pipeline depth or a duration in milliseconds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CameraControlSyncLatency {
+    PerFrameControl,
+    FrameBound(core::num::NonZeroU32),
+    Unknown,
+}
+
+/// The sync value from one capture-result metadata snapshot. The frame
+/// number is Android's correlation key, not a timestamp or request ID.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CameraCaptureSync {
+    Frame(u64),
+    Converging,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CameraRequestPipeline {
+    pub maximum_depth: Option<core::num::NonZeroU8>,
+    pub control_sync_latency: Option<CameraControlSyncLatency>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CameraCaptureProgress {
+    pub pipeline_depth: Option<core::num::NonZeroU8>,
+    pub sync: Option<CameraCaptureSync>,
+}
+
+#[cfg(any(target_os = "android", test))]
+fn camera_depth(
+    value: Option<CameraMetadataValues<'_>>,
+) -> Result<Option<core::num::NonZeroU8>, CameraMetadataError> {
+    match value {
+        Some(CameraMetadataValues::Bytes([depth])) => core::num::NonZeroU8::new(*depth)
+            .map(Some)
+            .ok_or(CameraMetadataError::MalformedPipelineMetadata),
+        Some(_) => Err(CameraMetadataError::MalformedPipelineMetadata),
+        None => Ok(None),
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+fn control_sync_latency(
+    value: Option<CameraMetadataValues<'_>>,
+) -> Result<Option<CameraControlSyncLatency>, CameraMetadataError> {
+    use CameraControlSyncLatency::*;
+    match value {
+        Some(CameraMetadataValues::Int32([-1])) => Ok(Some(Unknown)),
+        Some(CameraMetadataValues::Int32([0])) => Ok(Some(PerFrameControl)),
+        Some(CameraMetadataValues::Int32([frames])) => u32::try_from(*frames)
+            .ok()
+            .and_then(core::num::NonZeroU32::new)
+            .map(|frames| Some(FrameBound(frames)))
+            .ok_or(CameraMetadataError::MalformedPipelineMetadata),
+        Some(_) => Err(CameraMetadataError::MalformedPipelineMetadata),
+        None => Ok(None),
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+fn capture_sync(
+    value: Option<CameraMetadataValues<'_>>,
+) -> Result<Option<CameraCaptureSync>, CameraMetadataError> {
+    use CameraCaptureSync::*;
+    match value {
+        Some(CameraMetadataValues::Int64([-2])) => Ok(Some(Unknown)),
+        Some(CameraMetadataValues::Int64([-1])) => Ok(Some(Converging)),
+        Some(CameraMetadataValues::Int64([frame])) => u64::try_from(*frame)
+            .map(|frame| Some(Frame(frame)))
+            .map_err(|_| CameraMetadataError::MalformedPipelineMetadata),
+        Some(_) => Err(CameraMetadataError::MalformedPipelineMetadata),
+        None => Ok(None),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn camera_request_latency_and_result_sentinels_never_turn_into_frame_numbers() {
+    use CameraMetadataValues::{Bytes, Int32, Int64};
+    let invalid = Err(CameraMetadataError::MalformedPipelineMetadata);
+    assert_eq!(camera_depth(None), Ok(None));
+    assert_eq!(camera_depth(Some(Bytes(&[8]))).unwrap().unwrap().get(), 8);
+    assert_eq!(camera_depth(Some(Bytes(&[0]))), invalid);
+    assert_eq!(
+        control_sync_latency(Some(Int32(&[-1]))),
+        Ok(Some(CameraControlSyncLatency::Unknown))
+    );
+    assert_eq!(
+        control_sync_latency(Some(Int32(&[0]))),
+        Ok(Some(CameraControlSyncLatency::PerFrameControl))
+    );
+    assert_eq!(
+        control_sync_latency(Some(Int32(&[4]))).unwrap(),
+        core::num::NonZeroU32::new(4).map(CameraControlSyncLatency::FrameBound)
+    );
+    assert_eq!(
+        control_sync_latency(Some(Int32(&[-2]))),
+        Err(CameraMetadataError::MalformedPipelineMetadata)
+    );
+    assert_eq!(
+        capture_sync(Some(Int64(&[-2]))),
+        Ok(Some(CameraCaptureSync::Unknown))
+    );
+    assert_eq!(
+        capture_sync(Some(Int64(&[-1]))),
+        Ok(Some(CameraCaptureSync::Converging))
+    );
+    assert_eq!(
+        capture_sync(Some(Int64(&[0]))),
+        Ok(Some(CameraCaptureSync::Frame(0)))
+    );
+    assert_eq!(
+        capture_sync(Some(Int64(&[-3]))),
+        Err(CameraMetadataError::MalformedPipelineMetadata)
+    );
+    assert_eq!(
+        capture_sync(Some(Int32(&[1]))),
+        Err(CameraMetadataError::MalformedPipelineMetadata)
+    );
+}
 /// Counts of camera outputs in the three categories defined by the NDK.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CameraOutputCounts {
@@ -781,6 +904,28 @@ mod android {
         }
 
         /// Validate and iterate the camera's standard stream tuple list.
+        /// Read static characteristic tags without opening a capture session.
+        /// The two counts denote different quantities; do not add them.
+        pub fn request_pipeline(&mut self) -> Result<CameraRequestPipeline, CameraMetadataError> {
+            const REQUEST_PIPELINE_MAX_DEPTH: u32 = 0x000c_000a;
+            const SYNC_MAX_LATENCY: u32 = 0x0017_0001;
+            Ok(CameraRequestPipeline {
+                maximum_depth: camera_depth(self.entry(REQUEST_PIPELINE_MAX_DEPTH)?)?,
+                control_sync_latency: control_sync_latency(self.entry(SYNC_MAX_LATENCY)?)?,
+            })
+        }
+
+        /// Decode result-only tags if supplied in app-owned capture metadata.
+        /// Static characteristics or partial results may not include either.
+        pub fn capture_progress(&mut self) -> Result<CameraCaptureProgress, CameraMetadataError> {
+            const REQUEST_PIPELINE_DEPTH: u32 = 0x000c_0009;
+            const SYNC_FRAME_NUMBER: u32 = 0x0017_0000;
+            Ok(CameraCaptureProgress {
+                pipeline_depth: camera_depth(self.entry(REQUEST_PIPELINE_DEPTH)?)?,
+                sync: capture_sync(self.entry(SYNC_FRAME_NUMBER)?)?,
+            })
+        }
+
         /// Read native counts of simultaneous raw, processed non-stalling,
         /// and processed stalling outputs, in that order. No permission
         /// request or session operation is performed by this lookup.

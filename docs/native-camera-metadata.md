@@ -148,3 +148,18 @@ still yields unknown. For integer nominal rates it rounds the period up to
 the nearest nanosecond (e.g. 30 FPS may be stored as 33,333,334 ns).
 This is an early static check, not evidence that a session can be created
 or that stalling outputs can sustain the requested rate.
+
+
+### Request pipeline and result synchronization
+
+`request_pipeline` reads the advertised maximum pipeline depth (byte) and
+control synchronization bound (int32) as separate quantities. `capture_progress`
+reads the observed depth and framework sync frame number (int64) from a
+caller-supplied app-owned result snapshot. Absent, per-frame control,
+unknown, and converging are not interchangeable. Negative sentinels never
+turn into large unsigned frame numbers. The API makes no capture requests
+and does not infer that a setting took effect from queue depth or wall time.
+
+Source: [AOSP NDK request and synchronization tags](https://android.googlesource.com/platform/frameworks/av/+/master/camera/ndk/include/camera/NdkCameraMetadataTags.h).
+The Android fixture checks only static virtual-camera metadata; result-only
+values are exercised by host tests, not live camera capture.

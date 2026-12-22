@@ -4,6 +4,7 @@ set -euo pipefail
 readonly component=dev.lutinrs.runnable/dev.lutinrs.runnable.VoipEndpointsInstrumentation
 readonly camera_ae_marker='INSTRUMENTATION_RESULT: lutinrs_camera_ae_rates=verified advertised native auto-exposure FPS ranges survived copy without capture'
 readonly camera_output_capacity_marker='INSTRUMENTATION_RESULT: lutinrs_camera_output_capacity=verified native output stream count limits survived copy without capture'
+readonly camera_pipeline_marker='INSTRUMENTATION_RESULT: lutinrs_camera_pipeline=verified native request pipeline limits survived copy without capture'
 readonly camera_timing_marker='INSTRUMENTATION_RESULT: lutinrs_camera_timing=verified native camera output timing by format and size on copied metadata'
 readonly camera_placement_marker='INSTRUMENTATION_RESULT: lutinrs_camera_placement=verified lens facing sensor orientation and hardware level on copied native metadata'
 readonly camera_timestamp_domain_marker='INSTRUMENTATION_RESULT: lutinrs_camera_timestamp_domain=verified native sensor timestamp source survived metadata copy'
@@ -32,6 +33,7 @@ test "$(grep -Fxc "$failure_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$answer_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$admission_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$camera_timing_marker" <<< "$result")" = 1
+test "$(grep -Fxc "$camera_pipeline_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$camera_output_capacity_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$camera_ae_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$camera_placement_marker" <<< "$result")" = 1

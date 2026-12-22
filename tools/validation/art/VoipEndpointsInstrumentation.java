@@ -364,6 +364,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
             if (camera == 0) {
                 result.putString("lutinrs_camera_ae_rates", "verified advertised native auto-exposure FPS ranges survived copy without capture");
                 result.putString("lutinrs_camera_output_capacity", "verified native output stream count limits survived copy without capture");
+                result.putString("lutinrs_camera_pipeline", "verified native request pipeline limits survived copy without capture");
                 result.putString("lutinrs_camera_timing", "verified native camera output timing by format and size on copied metadata");
                 result.putString("lutinrs_camera_placement", "verified lens facing sensor orientation and hardware level on copied native metadata");
                 result.putString("lutinrs_camera_timestamp_domain", "verified native sensor timestamp source survived metadata copy");

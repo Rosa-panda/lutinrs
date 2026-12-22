@@ -54,6 +54,10 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         if !capacity.check_output_counts(capacity).within_counts() {
             return Ok(31);
         }
+        let pipeline = view.request_pipeline()?;
+        if pipeline.maximum_depth.is_none() || pipeline.control_sync_latency.is_none() {
+            return Ok(34);
+        }
         let mut known_timing = None;
         for mode in expected
             .iter()
@@ -91,6 +95,9 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         if second.output_capacity()? != Some(capacity) {
             return Ok(32);
         }
+        if second.request_pipeline()? != pipeline {
+            return Ok(35);
+        }
         if second.output_timing(mode)? != Some(timing) {
             return Ok(8);
         }
@@ -120,5 +127,6 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         Err(CameraMetadataError::MalformedTimestampSource) => 26,
         Err(CameraMetadataError::MalformedAeRates) => 29,
         Err(CameraMetadataError::MalformedOutputCapacity) => 33,
+        Err(CameraMetadataError::MalformedPipelineMetadata) => 36,
     }
 }
