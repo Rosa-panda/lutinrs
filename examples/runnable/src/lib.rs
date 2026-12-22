@@ -1952,7 +1952,7 @@ fn verify_native_animation_decode() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn verify_native_srgb_decode() -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::native::{DecodedColorSpace, NativeImageDecoder};
+    use lutin_android_bridge::native::{DecodedColorSpace, ImageDecodeError, ImageDecodeTargetSpace, NativeImageDecoder};
     // Synthetic one-pixel PNG: gamma 1.0 and sRGB chromaticities.
     // The explicit sRGB transform must change the three encoded linear
     // samples (13, 64, 144) according to the sRGB transfer function.
@@ -1987,7 +1987,37 @@ fn verify_native_srgb_decode() -> Result<(), Box<dyn std::error::Error>> {
             format!("native sRGB transform: default={native_bytes:?}, sRGB={converted:?}").into(),
         );
     }
-    log::info!("LutinRS verified native linear PNG to explicit sRGB conversion");
+    if !matches!(
+        NativeImageDecoder::from_bytes(LINEAR_PNG, 8)?
+            .into_target_space(ImageDecodeTargetSpace::ExtendedLinearSrgb),
+        Err(ImageDecodeError::TargetSpaceRequiresF16),
+    ) {
+        return Err("byte RGBA path accepted the extended linear output".into());
+    }
+    let mut floating = NativeImageDecoder::from_bytes(LINEAR_PNG, 8)?
+        .into_f16()?
+        .into_target_space(ImageDecodeTargetSpace::ExtendedLinearSrgb)?;
+    let mut color = [0_u64];
+    let linear = floating.decode_into(&mut color, 8)?;
+    let bits = linear.pixel_bits(0, 0).ok_or("missing linear floating decode pixel")?;
+    if linear.color_space() != DecodedColorSpace::ExtendedLinearSrgb
+        || bits[3] != 0x3c00
+        || bits[..3].iter().zip([0x2a87, 0x3404, 0x3885]).any(|(a, b)| a.abs_diff(b) > 24)
+    {
+        return Err(format!("native extended linear F16 decode: {bits:04x?}").into());
+    }
+    let mut p3 = floating.into_target_space(ImageDecodeTargetSpace::DisplayP3)?;
+    let converted = p3.decode_into(&mut color, 8)?;
+    let bits = converted.pixel_bits(0, 0).ok_or("missing Display P3 floating decode pixel")?;
+    if converted.color_space() != DecodedColorSpace::DisplayP3
+        || !(0x3400..=0x3680).contains(&bits[0])
+        || !(0x3780..=0x38c0).contains(&bits[1])
+        || !(0x39c0..=0x3a80).contains(&bits[2])
+        || bits[3] != 0x3c00
+    {
+        return Err(format!("native Display P3 F16 transform: {bits:04x?}").into());
+    }
+    log::info!("LutinRS verified native sRGB Display P3 and extended-linear F16 data spaces");
     Ok(())
 }
 

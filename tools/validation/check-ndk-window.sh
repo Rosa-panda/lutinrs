@@ -56,7 +56,8 @@ _Static_assert(sizeof(AndroidBitmapInfo)==20&&offsetof(AndroidBitmapInfo,flags)=
 _Static_assert(ANDROID_BITMAP_FLAGS_ALPHA_PREMUL==0&&ANDROID_BITMAP_FLAGS_ALPHA_OPAQUE==1
     &&ANDROID_BITMAP_COMPRESS_FORMAT_PNG==1&&ANDROID_BITMAP_COMPRESS_FORMAT_JPEG==0
     &&ANDROID_BITMAP_COMPRESS_FORMAT_WEBP_LOSSY==3&&ANDROID_BITMAP_COMPRESS_FORMAT_WEBP_LOSSLESS==4
-    &&ADATASPACE_SRGB==142671872,"Bitmap encoder RGBA constants");
+    &&ADATASPACE_SRGB==142671872&&ADATASPACE_DISPLAY_P3==143261696
+    &&ADATASPACE_SCRGB_LINEAR==406913024,"Bitmap RGBA and decode data-space constants");
 TYPE(AndroidBitmap_compress,int(*)(const AndroidBitmapInfo*,int32_t,const void*,int32_t,int32_t,void*,AndroidBitmap_CompressWriteFunc));
 _Static_assert(__builtin_types_compatible_p(AndroidBitmap_CompressWriteFunc,bool(*)(void*,const void*,size_t)),"Bitmap write callback ABI");
 TYPE(AImageDecoder_createFromBuffer,int(*)(const void*,size_t,AImageDecoder**));

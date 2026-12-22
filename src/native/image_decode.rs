@@ -11,6 +11,7 @@ pub enum ImageDecodeError {
     NotAnimated,
     FrameInfoAllocationFailed,
     InvalidFrameDuration(i64),
+    TargetSpaceRequiresF16,
     AnimationFaulted,
     AnimationRequiresPremultipliedAlpha,
     InvalidStride,
@@ -170,6 +171,29 @@ pub enum DecodedColorSpace {
     Native,
     /// Explicitly converted by Android to sRGB.
     Srgb,
+    /// Explicitly converted by Android to Display P3 with its transfer curve.
+    DisplayP3,
+    /// Extended-range linear sRGB (scRGB linear), not gamma encoded.
+    ExtendedLinearSrgb,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ImageDecodeTargetSpace {
+    Srgb,
+    DisplayP3,
+    ExtendedLinearSrgb,
+}
+
+#[cfg(target_os = "android")]
+impl DecodedColorSpace {
+    fn explicit_dataspace(self) -> Option<i32> {
+        match self {
+            Self::Native => None,
+            Self::Srgb => Some(142_671_872),
+            Self::DisplayP3 => Some(143_261_696),
+            Self::ExtendedLinearSrgb => Some(406_913_024),
+        }
+    }
 }
 
 /// Relationship between RGB and alpha in the returned RGBA samples.
@@ -190,7 +214,7 @@ pub enum AnimatedImageRepeat {
 mod android {
     use super::{
         AnimatedImageRepeat, DecodedAlphaMode, DecodedColorSpace, ImageCrop, ImageDecodeError,
-        RgbaDecodeLayout, SampledImageDecode,
+        ImageDecodeTargetSpace, RgbaDecodeLayout, SampledImageDecode,
     };
     use crate::raw::android::AppAsset;
     use core::{
@@ -643,22 +667,53 @@ mod android {
         /// Select Android's explicit sRGB transform without a Rust heap
         /// image or a second pixel pass. If native configuration fails, the
         /// consumed decoder is dropped rather than returned in an unknown state.
-        pub fn into_srgb(mut self) -> Result<Self, ImageDecodeError> {
-            if self.color_space == DecodedColorSpace::Srgb {
-                return Ok(self);
+        pub fn into_srgb(self) -> Result<Self, ImageDecodeError> {
+            self.into_target_space(ImageDecodeTargetSpace::Srgb)
+        }
+
+        /// Select an explicit native decode target. Extended linear sRGB
+        /// can only be requested on the floating-point output type below;
+        /// a byte-format consumer must not silently clamp that range.
+        pub fn into_target_space(
+            self,
+            target: ImageDecodeTargetSpace,
+        ) -> Result<Self, ImageDecodeError> {
+            if target == ImageDecodeTargetSpace::ExtendedLinearSrgb {
+                return Err(ImageDecodeError::TargetSpaceRequiresF16);
             }
+            self.select_native_space(target)
+        }
+
+        fn select_native_space(
+            mut self,
+            target: ImageDecodeTargetSpace,
+        ) -> Result<Self, ImageDecodeError> {
+            let space = match target {
+                ImageDecodeTargetSpace::Srgb => DecodedColorSpace::Srgb,
+                ImageDecodeTargetSpace::DisplayP3 => DecodedColorSpace::DisplayP3,
+                ImageDecodeTargetSpace::ExtendedLinearSrgb => DecodedColorSpace::ExtendedLinearSrgb,
+            };
+            if self.color_space != space {
+                self.apply_native_dataspace(
+                    space
+                        .explicit_dataspace()
+                        .ok_or(ImageDecodeError::InvalidInput)?,
+                )?;
+                self.color_space = space;
+            }
+            Ok(self)
+        }
+
+        fn apply_native_dataspace(&self, dataspace: i32) -> Result<(), ImageDecodeError> {
             let set = self
                 .handle
                 .api
                 .set_dataspace
                 .ok_or(ImageDecodeError::Unavailable)?;
-            const ADATASPACE_SRGB: i32 = 142_671_872;
-            // SAFETY: sole decoder owner; fixed public sRGB dataspace.
+            // SAFETY: sole decoder owner and one of the fixed public data spaces.
             check("AImageDecoder_setDataSpace", unsafe {
-                set(self.handle.raw.as_ptr(), ADATASPACE_SRGB)
-            })?;
-            self.color_space = DecodedColorSpace::Srgb;
-            Ok(self)
+                set(self.handle.raw.as_ptr(), dataspace)
+            })
         }
 
         /// Require native straight-alpha RGBA before decoding. Android can
@@ -699,11 +754,8 @@ mod android {
             })?;
             // Preserve explicit choices, and fail rather than claiming a
             // color/alpha transform the platform cannot supply for this format.
-            if self.color_space == DecodedColorSpace::Srgb {
-                let set = api.set_dataspace.ok_or(ImageDecodeError::Unavailable)?;
-                check("AImageDecoder_setDataSpace", unsafe {
-                    set(decoder, 142_671_872)
-                })?;
+            if let Some(dataspace) = self.color_space.explicit_dataspace() {
+                self.apply_native_dataspace(dataspace)?;
             }
             if self.alpha_mode == DecodedAlphaMode::Straight {
                 let set = api.set_alpha.ok_or(ImageDecodeError::Unavailable)?;
@@ -898,6 +950,16 @@ mod android {
     }
 
     impl NativeF16ImageDecoder<'_> {
+        /// Select a native F16 color target, including extended linear
+        /// sRGB. Android performs the transform, without a Rust pixel pass.
+        pub fn into_target_space(
+            mut self,
+            target: ImageDecodeTargetSpace,
+        ) -> Result<Self, ImageDecodeError> {
+            self.inner = self.inner.select_native_space(target)?;
+            Ok(self)
+        }
+
         pub fn layout(&self) -> RgbaDecodeLayout {
             self.layout
         }

@@ -303,3 +303,15 @@ Compare the [NDK bitmap format](https://developer.android.com/ndk/reference/grou
 and [AOSP image-decoder configuration](https://android.googlesource.com/platform/frameworks/base/+/master/native/graphics/jni/imagedecoder.cpp).
 The Android smoke fixture verifies native half-float bits for red/blue
 pixels, alpha, stride refusal without mutation and an output canary.
+
+
+`into_target_space` distinguishes native defaults, explicit sRGB and
+Display P3. The F16 decoder also supports extended linear sRGB
+(scRGB linear); a byte-output decoder rejects that choice rather than
+implying it can keep extended values. Data-space preferences are passed
+to the Android decoder, not marked onto unchanged output. The fixture
+compares several transformed channel values from a small linear asset.
+These tests do not validate HDR displays or a whole color profile.
+
+See [Android data-space constants and transfer semantics](https://developer.android.com/ndk/reference/group/a-data-space)
+and the [native Android ImageDecoder configuration implementation](https://android.googlesource.com/platform/frameworks/base/+/master/native/graphics/jni/imagedecoder.cpp).

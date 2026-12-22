@@ -139,7 +139,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified native PNG JPEG and both WebP modes via bounded stream") { native_image_encode++ }
             $3 == pid && index($0, "LutinRS verified native sampled and cropped RGBA decode with separate budgets") { native_image_sample++ }
             $3 == pid && index($0, "LutinRS verified native GIF prior-frame restoration and rewind") { native_image_animation++ }
-            $3 == pid && index($0, "LutinRS verified native linear PNG to explicit sRGB conversion") { native_image_srgb++ }
+            $3 == pid && index($0, "LutinRS verified native sRGB Display P3 and extended-linear F16 data spaces") { native_image_srgb++ }
             $3 == pid && index($0, "LutinRS verified direct PNG file decode after atomic publication") { native_image_file++ }
             $3 == pid && index($0, "LutinRS verified native thermal listener lifecycle") { thermal_native++ }
             $3 == pid && index($0, "LutinRS verified Android borrowed native thermal threshold snapshot") { thermal_threshold++ }
@@ -286,7 +286,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified native PNG JPEG and both WebP modes via bounded stream") { native_image_encode++ }
             $3 == pid && index($0, "LutinRS verified native sampled and cropped RGBA decode with separate budgets") { native_image_sample++ }
             $3 == pid && index($0, "LutinRS verified native GIF prior-frame restoration and rewind") { native_image_animation++ }
-            $3 == pid && index($0, "LutinRS verified native linear PNG to explicit sRGB conversion") { native_image_srgb++ }
+            $3 == pid && index($0, "LutinRS verified native sRGB Display P3 and extended-linear F16 data spaces") { native_image_srgb++ }
             $3 == pid && index($0, "LutinRS verified direct PNG file decode after atomic publication") { native_image_file++ }
             $3 == pid && index($0, "LutinRS verified native thermal listener lifecycle") { thermal_native++ }
             $3 == pid && index($0, "LutinRS verified Android borrowed native thermal threshold snapshot") { thermal_threshold++ }
@@ -499,7 +499,7 @@ check_activity_replacement() {
             $3 == pid && index($0, "LutinRS verified native PNG JPEG and both WebP modes via bounded stream") { native_image_encode++ }
             $3 == pid && index($0, "LutinRS verified native sampled and cropped RGBA decode with separate budgets") { native_image_sample++ }
             $3 == pid && index($0, "LutinRS verified native GIF prior-frame restoration and rewind") { native_image_animation++ }
-            $3 == pid && index($0, "LutinRS verified native linear PNG to explicit sRGB conversion") { native_image_srgb++ }
+            $3 == pid && index($0, "LutinRS verified native sRGB Display P3 and extended-linear F16 data spaces") { native_image_srgb++ }
             $3 == pid && index($0, "LutinRS verified direct PNG file decode after atomic publication") { native_image_file++ }
             $3 == pid && index($0, "LutinRS verified native thermal listener lifecycle") { thermal_native++ }
             $3 == pid && index($0, "LutinRS verified Android borrowed native thermal threshold snapshot") { thermal_threshold++ }
@@ -673,7 +673,7 @@ check_plain_cloud_launch() {
             $3 == pid && index($0, "LutinRS verified native PNG JPEG and both WebP modes via bounded stream") { native_image_encode++ }
             $3 == pid && index($0, "LutinRS verified native sampled and cropped RGBA decode with separate budgets") { native_image_sample++ }
             $3 == pid && index($0, "LutinRS verified native GIF prior-frame restoration and rewind") { native_image_animation++ }
-            $3 == pid && index($0, "LutinRS verified native linear PNG to explicit sRGB conversion") { native_image_srgb++ }
+            $3 == pid && index($0, "LutinRS verified native sRGB Display P3 and extended-linear F16 data spaces") { native_image_srgb++ }
             $3 == pid && index($0, "LutinRS verified direct PNG file decode after atomic publication") { native_image_file++ }
             $3 == pid && index($0, "LutinRS verified native thermal listener lifecycle") { thermal_native++ }
             $3 == pid && index($0, "LutinRS verified Android borrowed native thermal threshold snapshot") { thermal_threshold++ }
