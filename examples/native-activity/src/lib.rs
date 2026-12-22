@@ -1,10 +1,10 @@
 #![cfg(target_os = "android")]
 #![deny(unsafe_op_in_unsafe_fn)]
 use core::ffi::{c_char, CStr};
+mod surface_fixture;
 use lutin_android_bridge::native::{
-    ActivityEvent, AppSurfaceLayer, HardwareBuffer, HardwareBufferUsage, InputQueueEvent,
-    NativeActivityContext, NativeActivityError, NativeActivityHandler, NativeWindow, PixelFormat,
-    SurfaceCommitStatus, SurfaceEvent,
+    ActivityEvent, InputQueueEvent, NativeActivityContext, NativeActivityError,
+    NativeActivityHandler, NativeWindow, SurfaceEvent,
 };
 use lutin_android_bridge::raw::android::NativeConfiguration;
 use lutin_android_bridge::rust_native_activity;
@@ -37,7 +37,7 @@ struct Demo {
     finish_on_resume: bool,
     configuration: NativeConfiguration,
     next_configuration: NativeConfiguration,
-    surface_fixture: Option<AppSurfaceLayer<'static>>,
+    surface_fixture: Option<surface_fixture::Fixture>,
 }
 impl NativeActivityHandler for Demo {
     fn create(
@@ -127,6 +127,7 @@ impl NativeActivityHandler for Demo {
                 log_instance(self.id, "destroy");
             }
             ActivityEvent::Surface(SurfaceEvent::Created, window) => {
+                self.surface_fixture.take();
                 // SAFETY: this callback owns an app-created producer and
                 // only queries dimensions; no competing renderer exists.
                 let window = unsafe { NativeWindow::retain_raw(window.as_raw()) };
@@ -134,7 +135,7 @@ impl NativeActivityHandler for Demo {
                     log_instance(self.id, "window");
                 }
                 if ctx.sdk_version().is_ok_and(|api| api >= 29) {
-                    match start_surface_fixture(window, self.id) {
+                    match surface_fixture::start(window, self.id) {
                         Ok(layer) => self.surface_fixture = Some(layer),
                         Err(()) => log(c"LutinRS own SurfaceControl fixture failed to submit"),
                     }
@@ -157,46 +158,4 @@ impl NativeActivityHandler for Demo {
         Some(b"lutinrs-native-state".to_vec())
     }
 }
-// The host window, fixed private buffer and layer are solely this fixture's.
-// Never wait for the compositor while handling the Activity callback.
-fn start_surface_fixture(window: NativeWindow, id: usize) -> Result<AppSurfaceLayer<'static>, ()> {
-    let mut buffer =
-        HardwareBuffer::allocate(8, 8, PixelFormat::Rgba8888, HardwareBufferUsage::GpuSampled)
-            .map_err(|_| ())?;
-    // SAFETY: this fresh buffer has no previous CPU or GPU consumers.
-    let mut writer = unsafe { buffer.lock_write() }.map_err(|_| ())?;
-    let mut pixels = [0u8; 8 * 8 * 4];
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        pixel.copy_from_slice(&[0x20, 0x40, 0x60, 0xff]);
-    }
-    writer.write_packed(&pixels).map_err(|_| ())?;
-    writer.unlock_sync().map_err(|_| ())?;
-    let mut child = AppSurfaceLayer::from_owned_window(window).map_err(|_| ())?;
-    // SAFETY: private buffer, CPU write already synchronized, no aliases.
-    let ticket = unsafe { child.submit(buffer, None) }.map_err(|_| ())?;
-    std::thread::Builder::new()
-        .name("lutin-surface-fixture".into())
-        .spawn(move || {
-            for _ in 0..40 {
-                match ticket.status() {
-                    SurfaceCommitStatus::Completed => {
-                        if let Ok(message) = CString::new(format!(
-                            "LutinRS verified own SurfaceControl completion instance={id}"
-                        )) {
-                            log(&message);
-                        }
-                        return;
-                    }
-                    SurfaceCommitStatus::Cancelled => return,
-                    SurfaceCommitStatus::Pending => {
-                        std::thread::sleep(std::time::Duration::from_millis(50))
-                    }
-                }
-            }
-            log(c"LutinRS own SurfaceControl fixture completion timed out");
-        })
-        .map_err(|_| ())?;
-    Ok(child)
-}
-
 rust_native_activity!(Demo);

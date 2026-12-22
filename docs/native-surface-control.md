@@ -39,8 +39,10 @@ physical-device verification.
 For an Activity callback loop, `from_owned_window` moves a retained producer
 into the layer. Close or drop it before returning from the matching window
 destruction callback; a retained reference does not extend Android's surface
-lifecycle. The standalone emulator fixture tests completion using a private
-synthetic image and never blocks the Activity main thread while waiting.
+lifecycle. The standalone emulator fixture drives two private synthetic buffers over
+main-thread Choreographer callbacks. It requires first and replacement
+transaction completion, and distinguishes a real release fence from the
+conservative no-reuse path. It does not wait on or reuse the buffer.
 
 The release callback reads only the private child entry from the documented
 NDK transaction stats. It does not persist the framework stats pointer or
