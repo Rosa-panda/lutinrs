@@ -18,16 +18,24 @@ pub use components::{AppActivityResultCode, AppIntent, ReceivedActivityResult};
 pub(crate) mod intent;
 #[path = "permissions.rs"]
 mod permissions;
-pub use permissions::PermissionState;
+pub use permissions::{PermissionDecision, PermissionResult, PermissionState};
 #[path = "preferences.rs"]
 mod preferences;
 pub use preferences::{AppPreferenceEditor, AppPreferences};
+#[path = "app_theme.rs"]
+mod app_theme;
+pub use app_theme::AppNightPreference;
+#[path = "app_locale.rs"]
+mod app_locale;
 #[path = "configuration.rs"]
 mod configuration;
 pub use configuration::{LayoutDirection, NightMode, Orientation, ResourceConfiguration};
 #[path = "main_thread.rs"]
 mod main_thread;
 pub use main_thread::{MainThread, RequestedOrientation};
+#[path = "clock.rs"]
+mod clock;
+pub use clock::AndroidClockSnapshot;
 #[path = "memory.rs"]
 mod memory;
 pub use memory::AppMemoryInfo;
@@ -56,7 +64,7 @@ mod sharing;
 pub use notifications::{NotificationImportance, TextNotification};
 #[path = "window_insets.rs"]
 mod window_insets;
-pub use window_insets::{AppWindowInsets, Insets};
+pub use window_insets::{AppSystemBarIcons, AppWindowInsets, Insets};
 #[path = "ui.rs"]
 mod ui;
 pub use ui::{HapticFeedback, ToastLength};

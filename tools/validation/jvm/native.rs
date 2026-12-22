@@ -849,6 +849,55 @@ extern "system" fn Java_JniSmoke_frameRequests(ptr: *mut c_void, _: *mut c_void)
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_permissionResults(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    names: *mut c_void,
+    results: *mut c_void,
+    mode: i32,
+) -> i32 {
+    // SAFETY: actual Java String[] and int[] fixture arguments.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let result = unsafe {
+        env.borrow_permission_results(
+            17,
+            NonNull::new(names).unwrap(),
+            NonNull::new(results).unwrap(),
+            if mode == 3 { 1 } else { 8 },
+        )
+    };
+    use raw::android::{PermissionDecision, PermissionResult, PermissionState};
+    match mode {
+        0 => assert_eq!(
+            result,
+            Ok(PermissionResult {
+                request_code: 17,
+                decisions: vec![
+                    PermissionDecision {
+                        permission: "dev.fixture.ONE".into(),
+                        state: PermissionState::Granted
+                    },
+                    PermissionDecision {
+                        permission: "dev.fixture.TWO".into(),
+                        state: PermissionState::Denied
+                    }
+                ]
+            })
+        ),
+        1 => assert_eq!(
+            result,
+            Ok(PermissionResult {
+                request_code: 17,
+                decisions: vec![]
+            })
+        ),
+        2 => assert_eq!(result, Err(Error::InvalidPermissionResult)),
+        _ => assert_eq!(result, Err(Error::ArrayTooLarge)),
+    }
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_activityThread(
     ptr: *mut c_void,
     _: *mut c_void,
@@ -885,6 +934,25 @@ extern "system" fn Java_JniSmoke_activityThread(
         assert_eq!(insets.display_cutout.left, 10);
         assert_eq!(insets.keyboard.bottom, 300);
         assert!(insets.keyboard_visible);
+        let icons: raw::android::AppSystemBarIcons =
+            main.app_system_bar_icons(receiver).unwrap().unwrap();
+        assert!(icons.dark_status_icons);
+        assert!(!icons.dark_navigation_icons);
+        assert_eq!(
+            main.set_app_system_bar_icons(receiver, None, Some(true)),
+            Ok(true)
+        );
+        assert_eq!(
+            main.set_app_system_bar_icons(receiver, Some(false), None),
+            Ok(true)
+        );
+        let icons = main.app_system_bar_icons(receiver).unwrap().unwrap();
+        assert!(!icons.dark_status_icons);
+        assert!(icons.dark_navigation_icons);
+        assert_eq!(
+            main.set_app_decor_fits_system_windows(receiver, false),
+            Ok(true)
+        );
         assert_eq!(main.request_ime_visibility(receiver, true), Ok(true));
         assert_eq!(main.request_ime_visibility(receiver, false), Ok(true));
         main.set_keep_screen_on(receiver, true).unwrap();
@@ -988,6 +1056,84 @@ extern "system" fn Java_JniSmoke_metrics(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_appTheme(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+    modern: u8,
+) -> i32 {
+    // SAFETY: actual JVM frame and synthetic app mode service.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let main = env.android_main_thread().unwrap().unwrap();
+    let context = NonNull::new(context).unwrap();
+    use raw::android::AppNightPreference;
+    unsafe {
+        assert_eq!(
+            env.app_color_contrast(context),
+            Ok((modern != 0).then_some(0.5))
+        );
+        assert_eq!(
+            main.set_app_night_preference(context, AppNightPreference::Light),
+            Ok(modern != 0)
+        );
+        assert_eq!(
+            main.set_app_night_preference(context, AppNightPreference::Dark),
+            Ok(modern != 0)
+        );
+    }
+    0
+}
+
+#[no_mangle]
+extern "system" fn Java_JniSmoke_appLocales(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+    modern: u8,
+) -> i32 {
+    // SAFETY: real JVM frame, app-only in-memory LocaleManager fixture.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let main = env.android_main_thread().unwrap().unwrap();
+    let context = NonNull::new(context).unwrap();
+    unsafe {
+        if modern == 0 {
+            assert_eq!(env.app_selected_locales(context), Ok(None));
+            assert_eq!(
+                main.set_app_selected_locales(context, &["ja-JP"]),
+                Ok(false)
+            );
+        } else {
+            assert_eq!(env.app_selected_locales(context), Ok(Some(vec![])));
+            assert_eq!(
+                main.set_app_selected_locales(context, &["ja-JP", "zh-Hant-TW", "ja-JP"]),
+                Ok(true)
+            );
+            assert_eq!(
+                env.app_selected_locales(context),
+                Ok(Some(vec!["ja-JP".into(), "zh-Hant-TW".into()]))
+            );
+            assert_eq!(
+                main.set_app_selected_locales(context, &["ja,JP"]),
+                Err(Error::InvalidLocaleTag)
+            );
+            assert_eq!(
+                main.set_app_selected_locales(context, &["en--US"]),
+                Err(Error::PendingException)
+            );
+            // Test-only clearing after verifying preservation, so we can inspect the unchanged fixture.
+            assert!(env.discard_pending_exception().unwrap());
+            assert_eq!(
+                env.app_selected_locales(context),
+                Ok(Some(vec!["ja-JP".into(), "zh-Hant-TW".into()]))
+            );
+            assert_eq!(main.set_app_selected_locales(context, &[]), Ok(true));
+            assert_eq!(env.app_selected_locales(context), Ok(Some(vec![])));
+        }
+    }
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_appInfo(
     ptr: *mut c_void,
     _: *mut c_void,
@@ -1079,6 +1225,22 @@ extern "system" fn Java_JniSmoke_connectivity(
             }),
             2 => ConnectivityState::NoDefaultNetwork,
             _ => ConnectivityState::CapabilityUnavailable,
+        }
+    );
+    0
+}
+
+#[no_mangle]
+extern "system" fn Java_JniSmoke_clockInfo(ptr: *mut c_void, _: *mut c_void) -> i32 {
+    // SAFETY: actual JVM frame and static synthetic clock ABI.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let actual: raw::android::AndroidClockSnapshot = env.android_clocks().unwrap();
+    assert_eq!(
+        actual,
+        raw::android::AndroidClockSnapshot {
+            elapsed_realtime_nanos: 9876543210123,
+            uptime_millis: 9876543,
+            current_thread_cpu_millis: 2147483666,
         }
     );
     0

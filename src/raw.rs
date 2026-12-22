@@ -159,7 +159,9 @@ struct NativeInterface {
     call_static_object_method_a: Option<CallObjectMethodAFn>,
     _before_call_static_int: [Slot; 14],
     call_static_int_method_a: Option<CallIntMethodAFn>,
-    _before_call_static_float: [Slot; 5],
+    _before_call_static_long: [Slot; 2],
+    call_static_long_method_a: Option<CallLongMethodAFn>,
+    _before_call_static_float: [Slot; 2],
     call_static_float_method_a: Option<CallStaticFloatMethodAFn>,
     _before_get_static_field_id: [Slot; 6],
     get_static_field_id: Option<GetStaticFieldIdFn>,
@@ -218,17 +220,20 @@ pub enum Error {
     InvalidComponentName,
     InvalidActivityResultCode,
     InvalidDocumentRequest,
+    InvalidLocaleTag,
     InvalidDocumentDescriptor,
     InvalidPreferenceName,
     InvalidPreferenceValue,
     InvalidNotification,
     InvalidPermissionRequest,
+    InvalidPermissionResult,
     TooManyNativeMethods,
     WrongDefiningLoader,
     ByteBufferTooLarge,
     ArrayTooLarge,
     ArrayAllocationFailed,
     InvalidMemoryInfo,
+    InvalidClockValue,
     RegisterNativesFailed(i32),
 }
 
@@ -247,6 +252,7 @@ impl core::fmt::Display for Error {
             Self::MissingFunction(name) => write!(f, "JNI table does not contain {name}"),
             Self::NullResult(name) => write!(f, "{name} returned null without a Java exception"),
             Self::StringTooLong => f.write_str("Java string length is outside the supported range"),
+            Self::InvalidPermissionResult => f.write_str("invalid or mismatched Android permission result data"),
             Self::InvalidPermissionRequest => f.write_str(
                 "expected non-empty, distinct permission names and a nonnegative request code",
             ),
@@ -260,6 +266,7 @@ impl core::fmt::Display for Error {
                 f.write_str("expected a non-empty app-private preference filename")
             }
             Self::InvalidDocumentDescriptor => f.write_str("Android did not transfer a valid document file descriptor"),
+            Self::InvalidLocaleTag => f.write_str("expected a nonempty single BCP47 language tag"),
             Self::InvalidDocumentRequest => f.write_str("expected one valid MIME filter and, for creation, a simple filename and concrete MIME type"),
             Self::InvalidActivityResultCode => {
                 f.write_str("invalid Activity request or custom result code")
@@ -276,6 +283,7 @@ impl core::fmt::Display for Error {
             Self::ArrayTooLarge => {
                 f.write_str("array exceeds the caller-provided size limit or JNI jsize")
             }
+            Self::InvalidClockValue => f.write_str("Android returned a negative monotonic clock reading"),
             Self::InvalidMemoryInfo => {
                 f.write_str("Android returned invalid negative or zero memory limits")
             }
@@ -1325,6 +1333,10 @@ mod tests {
             131 * size
         );
         assert_eq!(
+            core::mem::offset_of!(NativeInterface, call_static_long_method_a),
+            134 * size
+        );
+        assert_eq!(
             core::mem::offset_of!(NativeInterface, call_static_float_method_a),
             137 * size
         );
@@ -1521,7 +1533,9 @@ mod tests {
             call_static_object_method_a: None,
             _before_call_static_int: [None; 14],
             call_static_int_method_a: None,
-            _before_call_static_float: [None; 5],
+            _before_call_static_long: [None; 2],
+            call_static_long_method_a: None,
+            _before_call_static_float: [None; 2],
             call_static_float_method_a: None,
             _before_get_static_field_id: [None; 6],
             get_static_field_id: None,
@@ -1632,7 +1646,9 @@ mod tests {
             call_static_object_method_a: None,
             _before_call_static_int: [None; 14],
             call_static_int_method_a: None,
-            _before_call_static_float: [None; 5],
+            _before_call_static_long: [None; 2],
+            call_static_long_method_a: None,
+            _before_call_static_float: [None; 2],
             call_static_float_method_a: None,
             _before_get_static_field_id: [None; 6],
             get_static_field_id: None,

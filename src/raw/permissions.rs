@@ -1,7 +1,11 @@
 //! The app's normal permission query and Android-managed consent request.
 //! No silent granting, permission bypass or cross-app checks.
 use super::super::{Env, Error, JValue};
-use super::{calls::method_id, intent::new_key, MainThread};
+use super::{
+    calls::{copy_string_array, method_id},
+    intent::new_key,
+    MainThread,
+};
 use core::{
     ffi::c_void,
     ptr::{addr_of, NonNull},
@@ -75,6 +79,120 @@ impl Env<'_> {
     }
 }
 
+/// One reported outcome from Android's normal permission dialog callback.
+/// The app should re-check its current permission before using a feature.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionDecision {
+    pub permission: String,
+    pub state: PermissionState,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionResult {
+    pub request_code: u16,
+    /// Empty means Android interrupted or returned no decisions, never grant.
+    pub decisions: Vec<PermissionDecision>,
+}
+impl Env<'_> {
+    /// Decode Android's onRequestPermissionsResult arrays without granting,
+    /// requesting, or inspecting any third-party package. Names and results
+    /// are paired by index; size and mismatches are checked before copying.
+    /// The caller must correlate the code with its own pending OS consent
+    /// request and still check the current permission before using it.
+    /// # Safety
+    /// Both arrays must be live JNI String[] and int[] in this thread and
+    /// VM, supplied by the app's normal permission result callback.
+    pub unsafe fn borrow_permission_results(
+        &self,
+        request_code: i32,
+        names: NonNull<c_void>,
+        results: NonNull<c_void>,
+        max_permissions: usize,
+    ) -> Result<PermissionResult, Error> {
+        let request_code =
+            u16::try_from(request_code).map_err(|_| Error::InvalidPermissionResult)?;
+        let table = self.ready_table()?;
+        // SAFETY: exact JNI length and int-region slots.
+        let (length, region, new, delete) = unsafe {
+            (
+                addr_of!((*table).get_array_length).read(),
+                addr_of!((*table).get_int_array_region).read(),
+                addr_of!((*table).new_local_ref).read(),
+                addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let length = length.ok_or(Error::MissingFunction("GetArrayLength"))?;
+        let region = region.ok_or(Error::MissingFunction("GetIntArrayRegion"))?;
+        let new = new.ok_or(Error::MissingFunction("NewLocalRef"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        // SAFETY: caller supplied the live matching arrays.
+        let n = unsafe { length(self.ptr.as_ptr(), names.as_ptr()) };
+        if self.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        let r = unsafe { length(self.ptr.as_ptr(), results.as_ptr()) };
+        if self.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        // Android documents an interrupted request as empty arrays; do not
+        // infer a grant or silently pair mismatching nonempty arrays.
+        if n != r || n < 0 {
+            return Err(Error::InvalidPermissionResult);
+        }
+        let count = n as usize;
+        if count > max_permissions {
+            return Err(Error::ArrayTooLarge);
+        }
+        // SAFETY: duplicate supplied String[], preserving caller ownership.
+        let names = self.owned_ref(
+            unsafe { new(self.ptr.as_ptr(), names.as_ptr()) },
+            delete,
+            "Permission result names",
+        )?;
+        let names = unsafe { copy_string_array(names, count, count.saturating_mul(256)) }?;
+        let mut states = Vec::new();
+        states
+            .try_reserve_exact(count)
+            .map_err(|_| Error::ArrayAllocationFailed)?;
+        states.resize(count, 0i32);
+        if n > 0 {
+            // SAFETY: exact int[] length and writable destination of n integers.
+            unsafe {
+                region(
+                    self.ptr.as_ptr(),
+                    results.as_ptr(),
+                    0,
+                    n,
+                    states.as_mut_ptr(),
+                )
+            };
+            if self.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        let mut decisions = Vec::new();
+        decisions
+            .try_reserve_exact(count)
+            .map_err(|_| Error::ArrayAllocationFailed)?;
+        for (name, state) in names.into_iter().zip(states) {
+            let name = name.ok_or(Error::InvalidPermissionResult)?;
+            if !permission_name(&name) {
+                return Err(Error::InvalidPermissionResult);
+            }
+            decisions.push(PermissionDecision {
+                permission: name,
+                state: match state {
+                    0 => PermissionState::Granted,
+                    -1 => PermissionState::Denied,
+                    other => PermissionState::Other(other),
+                },
+            });
+        }
+        Ok(PermissionResult {
+            request_code,
+            decisions,
+        })
+    }
+}
 impl MainThread<'_, '_> {
     /// Ask Android whether this Activity should explain a permission before
     /// requesting it. False does not mean a permission is granted.

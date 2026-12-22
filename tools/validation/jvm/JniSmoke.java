@@ -12,8 +12,11 @@ public final class JniSmoke {
     private static native int readInt(boolean wrongType);
     private static native int powerInfo(android.content.Context context, boolean modern);
     private static native int connectivity(android.content.Context context, int expected);
+    private static native int clockInfo();
     private static native int memoryInfo(android.content.Context context);
     private static native int preferences(android.content.Context context, boolean wrongType);
+    private static native int appTheme(android.content.Context context, boolean modern);
+    private static native int appLocales(android.content.Context context, boolean modern);
     private static native int appInfo(android.content.Context context, boolean legacy);
     private static native int externalPaths(android.content.Context context);
     private static native int metrics(android.content.Context context);
@@ -27,6 +30,7 @@ public final class JniSmoke {
         static long last;
         public void doFrame(long frameTime) { calls++; last=frameTime; }
     }
+    private static native int permissionResults(String[] names, int[] results, int mode);
     private static native int activityThread(android.app.Activity activity);
     private static native int clipboard(android.app.Activity activity, boolean nonText);
     private static native int documentRequest(android.app.Activity activity, boolean create);
@@ -189,9 +193,13 @@ public final class JniSmoke {
 
         android.os.Build.VERSION.SDK_INT = 26;
         if (powerInfo(prefsContext, false) != 0) throw new AssertionError("legacy power info mismatch");
+        if (appTheme(prefsContext, false) != 0 || prefsContext.uiMode.appNightMode != 0) throw new AssertionError("legacy theme request");
+        if (appLocales(prefsContext, false) != 0) throw new AssertionError("legacy locale availability");
         if (appInfo(prefsContext, true) != 0) throw new AssertionError("legacy package version mismatch");
         android.os.Build.VERSION.SDK_INT = 35;
         if (powerInfo(prefsContext, true) != 0) throw new AssertionError("modern power info mismatch");
+        if (appTheme(prefsContext, true) != 0 || prefsContext.uiMode.appNightMode != 2) throw new AssertionError("modern theme request");
+        if (appLocales(prefsContext, true) != 0) throw new AssertionError("app locale ABI mismatch");
         if (appInfo(prefsContext, false) != 0) throw new AssertionError("modern package version mismatch");
 
         if (connectivity(prefsContext, 0) != 0) throw new AssertionError("permission unavailable");
@@ -201,6 +209,7 @@ public final class JniSmoke {
         if (connectivity(prefsContext, 2) != 0) throw new AssertionError("no default network");
         prefsContext.connectivity.mode = 2;
         if (connectivity(prefsContext, 3) != 0) throw new AssertionError("missing capabilities");
+        if (clockInfo() != 0) throw new AssertionError("clock getter ABI mismatch");
         if (memoryInfo(prefsContext) != 0) throw new AssertionError("memory info signatures mismatch");
         if (metrics(prefsContext) != 0) throw new AssertionError("resource metric signatures mismatch");
 
@@ -211,6 +220,8 @@ public final class JniSmoke {
         if (activityThread(fixtureActivity) != 0)
             throw new AssertionError("main-thread guard or Activity ABI mismatch");
         if (fixtureActivity.getWindow().flags != 0x4000
+                || fixtureActivity.getWindow().appearance != (0x40 | 16)
+                || fixtureActivity.getWindow().fits
                 || fixtureActivity.getWindow().lastImeMask != 8
                 || fixtureActivity.getWindow().showIme
                 || fixtureActivity.getWindow().getDecorView().calls != 2
@@ -243,6 +254,12 @@ public final class JniSmoke {
                 || !notice.notifications.last.text.equals("内容🦀")
                 || notice.notifications.last.icon != 123 || notice.notifications.last.visibility != 0)
             throw new AssertionError("notification API mismatch");
+        if (permissionResults(new String[]{"dev.fixture.ONE", "dev.fixture.TWO"}, new int[]{0,-1}, 0) != 0
+                || permissionResults(new String[]{}, new int[]{}, 1) != 0
+                || permissionResults(new String[]{"dev.fixture.ONE"}, new int[]{}, 2) != 0
+                || permissionResults(new String[]{"dev.fixture.ONE", "dev.fixture.TWO"}, new int[]{0,-1}, 3) != 0
+                || permissionResults(new String[]{null}, new int[]{0}, 2) != 0)
+            throw new AssertionError("permission callback result ABI mismatch");
         if (externalPaths(prefsContext) != 0) throw new AssertionError("external app paths mismatch");
 
         android.app.Activity clipboardActivity = new android.app.Activity();

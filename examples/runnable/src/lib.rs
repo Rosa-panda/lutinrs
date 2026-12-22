@@ -462,6 +462,30 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                     return Err("unexpected network-state permission in smoke APK".into());
                 }
                 log::info!("LutinRS verified unavailable network-state permission");
+                // SAFETY: live Context, own application's locale override only.
+                if env.android_api_level()? >= 33
+                    && unsafe { env.app_selected_locales(activity) }?.is_none()
+                {
+                    return Err("missing app locale availability".into());
+                }
+                log::info!("LutinRS verified own app locale query");
+                // Read-only color contrast from normal app Context.
+                if env.android_api_level()? >= 34
+                    && unsafe { env.app_color_contrast(activity) }?.is_none()
+                {
+                    return Err("missing contrast availability".into());
+                }
+                log::info!("LutinRS verified app color contrast");
+                // No timing claim: exercise all three distinct clock getters.
+                let first = env.android_clocks()?;
+                let second = env.android_clocks()?;
+                if second.elapsed_realtime_nanos < first.elapsed_realtime_nanos
+                    || second.uptime_millis < first.uptime_millis
+                    || second.current_thread_cpu_millis < first.current_thread_cpu_millis
+                {
+                    return Err("Android monotonic clock regression".into());
+                }
+                log::info!("LutinRS verified Android clock domains");
                 verify_app_assets(env, activity)?;
                 verify_app_metadata(env, activity, cloud_launcher)?;
                 verify_app_resources(env, activity)?;

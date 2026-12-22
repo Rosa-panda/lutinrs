@@ -14,6 +14,7 @@ set -- "$root/tools/validation/jvm/android/content/SharedPreferences.java" \
     "$root/tools/validation/jvm/android/content/pm/PackageInfo.java" \
     "$root/tools/validation/jvm/android/content/pm/PackageManager.java" \
     "$root/tools/validation/jvm/android/os/Build.java" \
+    "$root/tools/validation/jvm/android/os/SystemClock.java" \
     "$root/tools/validation/jvm/android/os/PowerManager.java" \
     "$root/tools/validation/jvm/android/net/ConnectivityManager.java" \
     "$root/tools/validation/jvm/android/net/Network.java" \
@@ -28,6 +29,8 @@ set -- "$root/tools/validation/jvm/android/content/SharedPreferences.java" \
     "$root/tools/validation/jvm/android/os/Looper.java" \
     "$root/tools/validation/jvm/android/app/Activity.java" \
     "$root/tools/validation/jvm/android/app/ActivityManager.java" \
+    "$root/tools/validation/jvm/android/app/LocaleManager.java" \
+    "$root/tools/validation/jvm/android/app/UiModeManager.java" \
     "$root/tools/validation/jvm/android/app/NotificationManager.java" \
     "$root/tools/validation/jvm/android/app/NotificationChannel.java" \
     "$root/tools/validation/jvm/android/app/Notification.java" \

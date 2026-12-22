@@ -11,10 +11,12 @@ public class Context {
     private final ClipboardManager clipboard = new ClipboardManager();
     public boolean allowNetworkState;
     public boolean allowNotifications;
+    public final android.app.UiModeManager uiMode = new android.app.UiModeManager();
+    public final android.app.LocaleManager locale = new android.app.LocaleManager();
     public final android.app.NotificationManager notifications = new android.app.NotificationManager();
     public final android.net.ConnectivityManager connectivity = new android.net.ConnectivityManager();
     public Object getSystemService(String name) {
-        return name.equals("clipboard") ? clipboard : name.equals("activity") ? new android.app.ActivityManager() : name.equals("power") ? new android.os.PowerManager() : name.equals("connectivity") ? connectivity : name.equals("notification") ? notifications : null;
+        return name.equals("clipboard") ? clipboard : name.equals("activity") ? new android.app.ActivityManager() : name.equals("power") ? new android.os.PowerManager() : name.equals("connectivity") ? connectivity : name.equals("notification") ? notifications : name.equals("locale") ? locale : name.equals("uimode") ? uiMode : null;
     }
     public java.io.File getExternalFilesDir(String type) {
         if (type != null) throw new IllegalArgumentException("expected base external files");

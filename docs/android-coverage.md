@@ -798,3 +798,67 @@ define the two sides of the transfer. The host ABI fixture passes a
 disposable synthetic Unix descriptor through an in-memory resolver stub,
 then reads the fixed fixture bytes and closes via Rust ownership. This
 does not access any Android provider or real user-selected document.
+
+### App window appearance and per-app language
+
+The main-thread guard reads and changes only the app window's status and
+navigation bar icon appearance, using an explicitly limited bit mask so
+unrelated flags are preserved. It can request decor inset fitting, without
+hiding status/navigation bars. Android 15+ edge-to-edge enforcement still
+applies. These use the [Android WindowInsetsController](https://developer.android.com/reference/android/view/WindowInsetsController)
+and [edge-to-edge guidance](https://developer.android.com/develop/ui/views/layout/edge-to-edge),
+also followed by the [AndroidX compatibility implementation](https://github.com/androidx/androidx/blob/ce4a69f26b7a715e92d02c4e8885f6d55a3e77fd/core/core/src/main/java/androidx/core/view/WindowInsetsControllerCompat.java).
+Host tests exercise partial updates and preservation of unrelated bits;
+real device rendering is not asserted.
+
+For API 33+, LocaleManager exposes only the application's own selected
+locale list and explicit change request. An empty list restores following the system
+rather than changing global device language. Input tags are checked
+individually using Java's strict Locale.Builder, then LocaleList
+canonicalizes them in the platform's preference order. A failed tag
+does not modify the application selection. Android may recreate the
+Activity after a change; earlier APIs report unavailable. The
+[per-app language guide](https://developer.android.com/guide/topics/resources/app-languages)
+and [Android 15 LocaleManager](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/app/LocaleManager.java)
+define the app-specific scope. JVM tests verify duplicates, invalid tags,
+reset, and absence without changing host or device language. The Android
+demo only queries its own selected locale availability.
+
+Per-app light/dark theme settings use only UiModeManager's
+setApplicationNightMode on API31+. The preference persists for this app
+and may cause Activity recreation; this helper is not a global mode
+setter, follow-system reset or automatic sensor-based mode. API34+ also
+offers the normal color-contrast value for accessible app rendering,
+without observing user identity or changing system settings. See
+[UiModeManager](https://developer.android.com/reference/android/app/UiModeManager)
+and [Android 15's implementation](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/app/UiModeManager.java).
+Host ABI tests use a fake app manager; the Android smoke only queries
+contrast and never changes theme or language.
+
+### Runtime permission callback result decoding
+
+The ordinary OS permission request API now has a bounded result decoder
+for app callback request code, String[] permission names and int[] grant
+results. Exact ordering is preserved and unknown result integers remain
+explicit. Mismatched lengths/invalid names are rejected; an empty result
+means no decision and cannot imply a grant. The caller still correlates
+the request with its own OS consent flow and checks live permission before
+any protected operation. This does not request, grant or bypass any
+permission. The [runtime permissions guide](https://developer.android.com/training/permissions/requesting)
+and [Activity result callback contract](https://developer.android.com/reference/android/app/Activity)
+document the normal OS flow. Host CheckJNI verifies actual Java array ABI,
+paired values, missing results, nulls and caller size bounds. No physical
+permission prompt is automated.
+
+### Android clock domains
+
+The bridge exposes a sequential snapshot of elapsedRealtimeNanos,
+uptimeMillis and currentThreadTimeMillis (not wall time). Each is a
+distinct time domain: elapsed realtime includes deep sleep, uptime
+excludes it, and thread CPU time belongs only to the calling thread.
+The [SystemClock contract](https://developer.android.com/reference/android/os/SystemClock)
+and [Android 15 source](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/os/SystemClock.java)
+describe the exact getters. JNI static long-call layout is checked
+against NDK headers; a JVM stub verifies 64-bit results. The Android
+fixture checks monotonicity within each domain, never reports frame
+latency or throughput from these smoke readings.
