@@ -28,6 +28,9 @@ implied by a successful host or Android-target compilation.
 
 ## Use in another app
 
+See the [stand-alone consumer smoke test](docs/consumer-smoke.md) for pinned
+Git dependencies and the reproducible build and device-acceptance commands.
+
 Add `lutin-android-bridge` to build-dependencies to generate one class
 from validated class and method descriptors. Add it with `features =
 ["runtime"]` as an Android target dependency for runtime registration.

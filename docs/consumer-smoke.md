@@ -1,0 +1,66 @@
+# External consumer smoke test
+
+This checks a fresh Android Cargo project consuming LutinRS as a **public
+Git dependency**, not as a path into this repository. It does not publish
+anything to crates.io.
+
+## Run from outside the repository
+
+Copy only the Runnable example's `Cargo.toml`, `build.rs`, `callback.rs` and
+`src/lib.rs` into a new directory outside the checkout. Replace both path
+dependencies with the same approved Git revision:
+
+```toml
+[build-dependencies]
+lutin-android-bridge = { git = "https://github.com/Rosa-panda/lutinrs.git", rev = "<verified commit>" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+lutin-android-bridge = { git = "https://github.com/Rosa-panda/lutinrs.git", rev = "<verified commit>", features = ["runtime"] }
+```
+
+Keep the other dependencies and APK metadata from the example. Regenerate the
+new app's lockfile once after changing the dependency source; keep that
+lockfile thereafter. No LutinRS sources or JNI/DEX internals should be copied.
+
+```sh
+cargo generate-lockfile
+cargo metadata --locked --format-version 1
+cargo clippy --locked --target aarch64-linux-android -- -D warnings
+cargo apk build
+```
+
+Inspect metadata: one `lutin-android-bridge` package should resolve to the
+expected URL and exact Git revision. Build scripts use the host dependency;
+the app uses its Android dependency and enables the runtime feature. See
+[Cargo source pinning](https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html#choice-of-commit)
+and [feature resolver behavior](https://doc.rust-lang.org/cargo/reference/features.html#feature-resolver-version-2).
+
+## Device acceptance, separately
+
+Use the APK from **this** build on an ARM64 device at API 26 or later:
+
+```sh
+adb install -r target/debug/apk/lutinrs-runnable-demo.apk
+adb shell am force-stop dev.lutinrs.runnable
+adb shell am start -n dev.lutinrs.runnable/android.app.NativeActivity
+adb logcat -s lutinrs-demo:I
+```
+
+If the previous demo was signed by a different debug key, Android may reject
+`install -r`. A disposable test device or profile is preferred. Only remove
+the previous demo if its data may be discarded.
+
+Look for `Android delivered Runnable.run() to Rust` for the fresh launch
+and no bridge-bind error. To check a second delivery, repeat the force-stop
+and launch of **this demo package only**. Foregrounding the existing Activity
+need not submit a second callback. This is a correctness smoke test, not
+a benchmark; the callback includes a log write.
+
+## Recorded cloud evidence
+
+The first external integration run pinned both dependency roles to draft
+PR #1 code commit `b40f01be7e12942fd58d788cda2e5e0c47e0a244` using Rust 1.100.1,
+cargo-apk 0.10.0, and Android build tools 35.0.0. Git source resolution,
+locked ARM64 lint, build, APK signature and DEX inspection all passed.
+Device acceptance has not been run. This draft pin is a test artifact, not
+a stable version recommendation.
