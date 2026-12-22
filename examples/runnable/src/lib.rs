@@ -764,6 +764,17 @@ fn verify_gpu_import() -> Result<(), Box<dyn std::error::Error>> {
             }
             match texture.completion_sync_fence() {
                 Ok(fence) => {
+                    match texture.enqueue_sync_wait(&fence) {
+                        Ok(()) => log::info!("LutinRS verified own GPU server fence wait"),
+                        Err(EglImageError::Unsupported) => {
+                            log::info!("LutinRS GPU server fence wait extensions unavailable");
+                        }
+                        Err(error) => return Err(error.into()),
+                    }
+                    // This command is after the queued dependency. No wait
+                    // is added to the feature's calling (CPU) thread.
+                    let fence = texture.completion_sync_fence()?;
+
                     // A fresh worker owns this duplicate and waits for its
                     // signal through the existing direct native Looper.
                     std::thread::spawn(move || -> Result<(), String> {

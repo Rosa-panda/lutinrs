@@ -46,10 +46,11 @@ TYPE(glTexParameteri,void(*)(GLenum,GLenum,GLint));
 TYPE(glDeleteTextures,void(*)(GLsizei,const GLuint*));
 TYPE(glFinish,void(*)(void));
 TYPE(glFlush,void(*)(void));
-_Static_assert(EGL_SYNC_NATIVE_FENCE_ANDROID==0x3144,"native fence type");
+_Static_assert(EGL_SYNC_NATIVE_FENCE_ANDROID==0x3144 && EGL_SYNC_NATIVE_FENCE_FD_ANDROID==0x3145,"native fence type");
 _Static_assert(__builtin_types_compatible_p(PFNEGLCREATESYNCKHRPROC,EGLSyncKHR(*)(EGLDisplay,EGLenum,const EGLint*)),"create sync");
 _Static_assert(__builtin_types_compatible_p(PFNEGLDESTROYSYNCKHRPROC,EGLBoolean(*)(EGLDisplay,EGLSyncKHR)),"destroy sync");
 _Static_assert(__builtin_types_compatible_p(PFNEGLDUPNATIVEFENCEFDANDROIDPROC,EGLint(*)(EGLDisplay,EGLSyncKHR)),"dup fence");
+_Static_assert(__builtin_types_compatible_p(PFNEGLWAITSYNCKHRPROC,EGLint(*)(EGLDisplay,EGLSyncKHR,EGLint)),"GPU wait sync");
 TYPE(eglTerminate,EGLBoolean(*)(EGLDisplay));
 C
 for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26; do

@@ -53,7 +53,7 @@ and destroys the texture before the EGLImage. There is no Rust-side pixel
 copy. Actual GPU/driver cost is not measured. The explicit unsafe producer
 ownership contract requires completion of previous CPU/GPU access; callers
 may use explicit GPU completion or a native completion fence
-rather than inserting an implicit finish on every frame. The [ANDROID_native_fence_sync](https://registry.khronos.org/EGL/extensions/ANDROID/EGL_ANDROID_native_fence_sync.txt) path inserts a fence, flushes, duplicates an independently owned FD and destroys the EGLSync. It does not import foreign descriptors, block, or silently synchronize every frame. No arbitrary
+rather than inserting an implicit finish on every frame. The [ANDROID_native_fence_sync](https://registry.khronos.org/EGL/extensions/ANDROID/EGL_ANDROID_native_fence_sync.txt) path inserts a fence, flushes, duplicates an independently owned FD and destroys the EGLSync. It does not accept arbitrary foreign descriptors, block for a fence, or silently synchronize every frame. No arbitrary
 application buffers or display acquisition are exposed.
 
 The optional emulator fixture fills a private RGBA allocation, imports it,
@@ -67,3 +67,11 @@ same typed fence is used for CPU unlock and compositor retirement when
 those APIs provide a descriptor.
 
 API33+ also exposes a one-shot preferred frame timeline (vsync identity, expected presentation and deadline) through the direct NDK callback. The callback validates its preferred index, copies only these scalars before platform data becomes invalid, and uses the same single generation slot. Timeline values are scheduling predictions, not measured frame rates. The app can explicitly fall back to timestamp-only mode on older releases.
+
+For app-produced `NativeSyncFence` values, `enqueue_sync_wait` queues a
+GPU-side dependency via [EGL_KHR_wait_sync](https://registry.khronos.org/EGL/extensions/KHR/EGL_KHR_wait_sync.txt)
+with the required EGL and OpenGL ES extensions. The original stays owned
+by the caller; only a new duplicate is transferred to EGL. The library
+does not perform a client-side wait or infer which allocation the fence
+guards. The smoke test queues an app-produced fence dependency and checks
+a subsequent native fence; unsupported extensions are explicit.
