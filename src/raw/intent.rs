@@ -1,8 +1,8 @@
 //! Scoped Intent metadata and UTF-16 decoding for the typed Android API.
 use super::super::{Env, Error, JValue, LocalClass, OwnedRef};
-use super::calls::{copy_string, method_id};
+use super::calls::{copy_string, method_id, object_no_args};
 use core::{
-    ffi::c_void,
+    ffi::{c_void, CStr},
     ptr::{addr_of, NonNull},
 };
 
@@ -11,7 +11,7 @@ use core::{
 /// of extras if another part of the app mutates that same Java object.
 pub struct ActivityIntent<'env, 'thread> {
     reader: NamedExtras<'env, 'thread>,
-    _intent: OwnedRef<'env, 'thread>,
+    intent: OwnedRef<'env, 'thread>,
 }
 
 impl ActivityIntent<'_, '_> {
@@ -25,6 +25,30 @@ impl ActivityIntent<'_, '_> {
     /// silently changing input. Java exceptions remain pending.
     pub fn string_extra(&self, name: &str) -> Result<Option<String>, Error> {
         self.reader.string_extra(name)
+    }
+
+    /// Read the optional action assigned to the current Intent.
+    pub fn action(&self) -> Result<Option<String>, Error> {
+        self.text_metadata(c"getAction")
+    }
+
+    /// Read the optional data URI as supplied by Android, without opening it,
+    /// resolving providers, or interpreting it as a trusted input.
+    pub fn data_string(&self) -> Result<Option<String>, Error> {
+        self.text_metadata(c"getDataString")
+    }
+
+    /// Read the explicit MIME type without resolving a content provider.
+    pub fn mime_type(&self) -> Result<Option<String>, Error> {
+        self.text_metadata(c"getType")
+    }
+
+    fn text_metadata(&self, getter: &CStr) -> Result<Option<String>, Error> {
+        let env = self.reader.env;
+        let class = env.find_class(c"android/content/Intent")?;
+        // SAFETY: the Intent guard owns the matching live receiver; only
+        // the three known zero-argument String getters are passed here.
+        unsafe { read_text_metadata(env, self.intent.ptr, &class, getter) }
     }
 }
 
@@ -73,10 +97,31 @@ impl<'thread> Env<'thread> {
         let class = self.find_class(c"android/content/Intent")?;
         // SAFETY: owned local Intent outlives reader use and matches class.
         let reader = unsafe { NamedExtras::new(self, intent.ptr, &class) }?;
-        Ok(Some(ActivityIntent {
-            reader,
-            _intent: intent,
-        }))
+        Ok(Some(ActivityIntent { reader, intent }))
+    }
+}
+
+/// Caller supplies a live receiver with the matching zero-argument String getter.
+pub(crate) unsafe fn read_text_metadata(
+    env: &Env<'_>,
+    receiver: NonNull<c_void>,
+    class: &LocalClass<'_, '_>,
+    getter: &CStr,
+) -> Result<Option<String>, Error> {
+    // SAFETY: caller guarantees the receiver, method name and exact descriptor.
+    match unsafe {
+        object_no_args(
+            env,
+            receiver,
+            class,
+            getter,
+            c"()Ljava/lang/String;",
+            "Intent string metadata",
+        )
+    } {
+        Ok(value) => copy_string(value).map(Some),
+        Err(Error::NullResult(_)) => Ok(None),
+        Err(error) => Err(error),
     }
 }
 

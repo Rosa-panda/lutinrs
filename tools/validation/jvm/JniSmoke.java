@@ -30,7 +30,14 @@ public final class JniSmoke {
     }
 
     private static native int extras(ExtraFixture target, boolean throwsJava);
+    private static native int metadata(ExtraFixture target, boolean throwsJava);
     static final class ExtraFixture {
+        String getAction() { return "fixture.action"; }
+        String getDataString() { return "fixture:雪🦀" + (char) 0; }
+        String getType() { return null; }
+        String emptyText() { return ""; }
+        String invalidText() { return String.valueOf((char) 0xd800); }
+        String throwingText() { throw new IllegalStateException("metadata fixture"); }
         int getIntExtra(String key, int fallback) {
             return key.equals("int") ? -27 : fallback;
         }
@@ -83,6 +90,14 @@ public final class JniSmoke {
             throw new AssertionError("missing Java exception from intent getter");
         } catch (IllegalStateException expected) {
             if (!expected.getMessage().equals("fixture")) throw expected;
+        }
+
+        if (metadata(extras, false) != 0) throw new AssertionError("metadata mismatch");
+        try {
+            metadata(extras, true);
+            throw new AssertionError("metadata exception not preserved");
+        } catch (IllegalStateException expected) {
+            if (!expected.getMessage().equals("metadata fixture")) throw expected;
         }
 
         ClassLoader own = JniSmoke.class.getClassLoader();

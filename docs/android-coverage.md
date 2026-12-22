@@ -196,3 +196,20 @@ marker, and exactly one main-thread callback. This validates only warm resume;
 recreation with a new instance in the same process remains a separate gate.
 See [Android lifecycle](https://developer.android.com/guide/components/activities/activity-lifecycle)
 and [android-activity v0.6.2 MainEvent](https://github.com/rust-mobile/android-activity/blob/v0.6.2/android-activity/src/lib.rs).
+
+### Intent action, data and explicit MIME type
+
+The frame-local Intent now exposes its optional action, data URI string and
+explicit MIME type. It does not open, resolve, or trust that data. Missing
+values remain None; strict UTF-16 and pending-exception behavior are shared
+with the earlier getters. Calls resolve their exact method descriptor on
+demand, so existing integer and string-extra callers need no extra lookup.
+The host fixture covers empty, missing, Unicode/NUL, malformed UTF-16 and
+thrown exceptions; the emulator verifies controlled action, URI and MIME
+fixtures passed at launch.
+
+[AOSP Android 15 Intent](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/content/Intent.java)
+returns the action, string form of data, and explicit type as nullable strings.
+[Tauri deep-link plugin febf057](https://github.com/tauri-apps/plugins-workspace/blob/febf057dbf4d5c8ee5e76f650b3a8d1bc633ff74/plugins/deep-link/android/src/main/java/DeepLinkPlugin.kt)
+reads the action before interpreting non-null data, and handles new Intents
+separately. The bridge returns metadata only; app policy remains with its caller.

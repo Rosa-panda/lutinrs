@@ -254,6 +254,35 @@ extern "system" fn Java_JniSmoke_extras(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_metadata(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    target: *mut c_void,
+    throwing: u8,
+) -> i32 {
+    // SAFETY: current JVM fixture frame and the live declared receiver.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let class = env.find_class(c"JniSmoke$ExtraFixture").unwrap();
+    let receiver = NonNull::new(target).unwrap();
+    let read = |getter: &core::ffi::CStr| {
+        // SAFETY: every named fixture getter has the exact String signature.
+        unsafe { raw::android::intent::read_text_metadata(&env, receiver, &class, getter) }
+    };
+    if throwing != 0 {
+        return match read(c"throwingText") {
+            Err(Error::PendingException) => 0,
+            _ => std::process::abort(),
+        };
+    }
+    let ok = read(c"getAction") == Ok(Some("fixture.action".into()))
+        && read(c"getDataString") == Ok(Some("fixture:雪🦀\0".into()))
+        && read(c"getType") == Ok(None)
+        && read(c"emptyText") == Ok(Some(String::new()))
+        && read(c"invalidText") == Err(Error::InvalidUtf16);
+    i32::from(!ok)
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_storage(
     ptr: *mut c_void,
     _: *mut c_void,

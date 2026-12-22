@@ -65,3 +65,35 @@ pub(super) fn copy_string(value: OwnedRef<'_, '_>) -> Result<String, Error> {
     }
     String::from_utf16(&units).map_err(|_| Error::InvalidUtf16)
 }
+
+/// Caller supplies a live receiver with a matching zero-argument object signature.
+pub(super) unsafe fn object_no_args<'env, 'thread>(
+    env: &'env Env<'thread>,
+    receiver: NonNull<c_void>,
+    class: &LocalClass<'_, '_>,
+    name: &CStr,
+    signature: &CStr,
+    operation: &'static str,
+) -> Result<OwnedRef<'env, 'thread>, Error> {
+    let method = method_id(env, class, name, signature, operation)?;
+    let table = env.table()?;
+    // SAFETY: read the exact typed JNI slots already checked against the NDK.
+    let (call, delete) = unsafe {
+        (
+            addr_of!((*table).call_object_method_a).read(),
+            addr_of!((*table).delete_local_ref).read(),
+        )
+    };
+    let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
+    let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+    // SAFETY: callers supply a live receiver and a known zero-argument object signature.
+    let value = unsafe {
+        call(
+            env.ptr.as_ptr(),
+            receiver.as_ptr(),
+            method.as_ptr(),
+            core::ptr::null(),
+        )
+    };
+    env.owned_ref(value, delete, operation)
+}

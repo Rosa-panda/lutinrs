@@ -1,9 +1,9 @@
 //! Files and cache directories inside the supplied Android Context's app sandbox.
-use super::super::{Env, Error, LocalClass, OwnedRef};
-use super::calls::{copy_string, method_id};
+use super::super::{Env, Error, LocalClass};
+use super::calls::{copy_string, object_no_args};
 use core::{
     ffi::{c_void, CStr},
-    ptr::{addr_of, NonNull},
+    ptr::NonNull,
 };
 use std::path::PathBuf;
 
@@ -149,35 +149,4 @@ pub(crate) unsafe fn read_package_name(
         )
     }?;
     copy_string(value)
-}
-
-unsafe fn object_no_args<'env, 'thread>(
-    env: &'env Env<'thread>,
-    receiver: NonNull<c_void>,
-    class: &LocalClass<'_, '_>,
-    name: &CStr,
-    signature: &CStr,
-    operation: &'static str,
-) -> Result<OwnedRef<'env, 'thread>, Error> {
-    let method = method_id(env, class, name, signature, operation)?;
-    let table = env.table()?;
-    // SAFETY: read the exact typed JNI slots already checked against the NDK.
-    let (call, delete) = unsafe {
-        (
-            addr_of!((*table).call_object_method_a).read(),
-            addr_of!((*table).delete_local_ref).read(),
-        )
-    };
-    let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
-    let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
-    // SAFETY: callers supply a live receiver and a known zero-argument object signature.
-    let value = unsafe {
-        call(
-            env.ptr.as_ptr(),
-            receiver.as_ptr(),
-            method.as_ptr(),
-            core::ptr::null(),
-        )
-    };
-    env.owned_ref(value, delete, operation)
 }

@@ -85,6 +85,13 @@ fn submit(app: &AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
                     && intent.string_extra("lutinrs-smoke-text")?.as_deref()
                         == Some("callback-fixture")
                 {
+                    if intent.action()?.as_deref() != Some("dev.lutinrs.SMOKE")
+                        || intent.data_string()?.as_deref() != Some("lutinrs-smoke://fixture")
+                        || intent.mime_type()?.as_deref() != Some("text/plain")
+                    {
+                        return Err("Intent metadata differs from smoke launch".into());
+                    }
+                    log::info!("LutinRS verified Intent metadata");
                     log::info!("LutinRS verified Intent extras");
                     verify_app_storage(env, app, activity)?;
                 }
