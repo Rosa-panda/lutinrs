@@ -1,0 +1,509 @@
+//! Direct NDK byte-buffer audio codec. No microphone, camera, network,
+//! protected media, or other-app buffers. Rust owns codec and packet lifetime.
+use core::{
+    ffi::{c_char, c_long, c_void, CStr},
+    marker::PhantomData,
+    ptr::{self, NonNull},
+};
+use std::rc::Rc;
+
+#[repr(C)]
+struct Format {
+    _opaque: [u8; 0],
+}
+#[repr(C)]
+struct Codec {
+    _opaque: [u8; 0],
+}
+#[repr(C)]
+#[derive(Default)]
+struct BufferInfo {
+    offset: i32,
+    size: i32,
+    time_us: i64,
+    flags: u32,
+}
+const _: () = {
+    assert!(core::mem::offset_of!(BufferInfo, time_us) == 8);
+    assert!(core::mem::offset_of!(BufferInfo, flags) == 16);
+};
+const ENCODE: u32 = 1;
+const CONFIG: u32 = 2;
+const EOS: u32 = 4;
+const AGAIN: isize = -1;
+const FORMAT_CHANGED: isize = -2;
+const BUFFERS_CHANGED: isize = -3;
+
+#[link(name = "mediandk")]
+unsafe extern "C" {
+    fn AMediaFormat_new() -> *mut Format;
+    fn AMediaFormat_delete(format: *mut Format) -> i32;
+    fn AMediaFormat_setInt32(format: *mut Format, name: *const c_char, value: i32);
+    fn AMediaFormat_setString(format: *mut Format, name: *const c_char, value: *const c_char);
+    fn AMediaFormat_setBuffer(
+        format: *mut Format,
+        name: *const c_char,
+        data: *const c_void,
+        size: usize,
+    );
+    fn AMediaFormat_getBuffer(
+        format: *mut Format,
+        name: *const c_char,
+        data: *mut *mut c_void,
+        size: *mut usize,
+    ) -> bool;
+    fn AMediaFormat_getInt32(format: *mut Format, name: *const c_char, value: *mut i32) -> bool;
+    fn AMediaCodec_createEncoderByType(mime: *const c_char) -> *mut Codec;
+    fn AMediaCodec_createDecoderByType(mime: *const c_char) -> *mut Codec;
+    fn AMediaCodec_delete(codec: *mut Codec) -> i32;
+    fn AMediaCodec_configure(
+        codec: *mut Codec,
+        format: *const Format,
+        window: *mut c_void,
+        crypto: *mut c_void,
+        flags: u32,
+    ) -> i32;
+    fn AMediaCodec_start(codec: *mut Codec) -> i32;
+    fn AMediaCodec_stop(codec: *mut Codec) -> i32;
+    fn AMediaCodec_dequeueInputBuffer(codec: *mut Codec, timeout_us: i64) -> isize;
+    fn AMediaCodec_getInputBuffer(codec: *mut Codec, index: usize, size: *mut usize) -> *mut u8;
+    fn AMediaCodec_queueInputBuffer(
+        codec: *mut Codec,
+        index: usize,
+        offset: c_long,
+        size: usize,
+        time_us: u64,
+        flags: u32,
+    ) -> i32;
+    fn AMediaCodec_dequeueOutputBuffer(
+        codec: *mut Codec,
+        info: *mut BufferInfo,
+        timeout_us: i64,
+    ) -> isize;
+    fn AMediaCodec_getOutputBuffer(codec: *mut Codec, index: usize, size: *mut usize) -> *mut u8;
+    fn AMediaCodec_getOutputFormat(codec: *mut Codec) -> *mut Format;
+    fn AMediaCodec_releaseOutputBuffer(codec: *mut Codec, index: usize, render: bool) -> i32;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MediaCodecError {
+    InvalidConfig,
+    InvalidTimeout,
+    InvalidTimestamp,
+    Unavailable,
+    InputEnded,
+    OutputEnded,
+    Poisoned,
+    InvalidBuffer,
+    InputTooLarge {
+        capacity: usize,
+    },
+    Native {
+        operation: &'static str,
+        code: isize,
+    },
+}
+impl core::fmt::Display for MediaCodecError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for MediaCodecError {}
+fn check(operation: &'static str, status: i32) -> Result<(), MediaCodecError> {
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(MediaCodecError::Native {
+            operation,
+            code: status as isize,
+        })
+    }
+}
+fn timeout(value: std::time::Duration) -> Result<i64, MediaCodecError> {
+    i64::try_from(value.as_micros()).map_err(|_| MediaCodecError::InvalidTimeout)
+}
+/// Format fields from an actual codec, independent of the owning codec.
+pub struct CodecFormat {
+    raw: NonNull<Format>,
+    _thread: PhantomData<Rc<()>>,
+}
+impl CodecFormat {
+    fn new() -> Result<Self, MediaCodecError> {
+        Self::from_raw(unsafe { AMediaFormat_new() })
+    }
+    fn from_raw(raw: *mut Format) -> Result<Self, MediaCodecError> {
+        Ok(Self {
+            raw: NonNull::new(raw).ok_or(MediaCodecError::Unavailable)?,
+            _thread: PhantomData,
+        })
+    }
+    fn set_int(&mut self, key: &CStr, value: i32) {
+        unsafe {
+            AMediaFormat_setInt32(self.raw.as_ptr(), key.as_ptr(), value);
+        }
+    }
+    fn set_string(&mut self, key: &CStr, value: &CStr) {
+        unsafe {
+            AMediaFormat_setString(self.raw.as_ptr(), key.as_ptr(), value.as_ptr());
+        }
+    }
+    fn set_bytes(&mut self, key: &CStr, value: &[u8]) {
+        unsafe {
+            AMediaFormat_setBuffer(
+                self.raw.as_ptr(),
+                key.as_ptr(),
+                value.as_ptr().cast(),
+                value.len(),
+            );
+        }
+    }
+    /// Copy bounded codec-specific metadata while the format owns its storage.
+    pub fn buffer(&self, key: &CStr, max_bytes: usize) -> Result<Option<Vec<u8>>, MediaCodecError> {
+        let mut data = ptr::null_mut();
+        let mut size = 0;
+        if !unsafe { AMediaFormat_getBuffer(self.raw.as_ptr(), key.as_ptr(), &mut data, &mut size) }
+        {
+            return Ok(None);
+        }
+        if size > max_bytes || size > isize::MAX as usize || (size != 0 && data.is_null()) {
+            return Err(MediaCodecError::InvalidBuffer);
+        }
+        if size == 0 {
+            return Ok(Some(Vec::new()));
+        }
+        // SAFETY: format owns the readable buffer, copied before returning.
+        Ok(Some(
+            unsafe { core::slice::from_raw_parts(data.cast::<u8>(), size) }.to_vec(),
+        ))
+    }
+    pub fn int(&self, key: &CStr) -> Option<i32> {
+        let mut value = 0;
+        unsafe { AMediaFormat_getInt32(self.raw.as_ptr(), key.as_ptr(), &mut value) }
+            .then_some(value)
+    }
+}
+impl Drop for CodecFormat {
+    fn drop(&mut self) {
+        unsafe {
+            AMediaFormat_delete(self.raw.as_ptr());
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AacAudioConfig {
+    pub sample_rate: u32,
+    pub channels: u8,
+    pub bitrate: u32,
+}
+impl AacAudioConfig {
+    fn format(self, decoder_config: Option<&[u8]>) -> Result<CodecFormat, MediaCodecError> {
+        if ![
+            8_000, 11_025, 12_000, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000,
+        ]
+        .contains(&self.sample_rate)
+            || !matches!(self.channels, 1 | 2)
+            || !(8_000..=512_000).contains(&self.bitrate)
+            || decoder_config.is_some_and(|x| x.is_empty() || x.len() > 1024)
+        {
+            return Err(MediaCodecError::InvalidConfig);
+        }
+        let mut format = CodecFormat::new()?;
+        format.set_string(c"mime", c"audio/mp4a-latm");
+        format.set_int(c"sample-rate", self.sample_rate as i32);
+        format.set_int(c"channel-count", self.channels as i32);
+        format.set_int(c"aac-profile", 2); // AAC-LC
+        if let Some(bytes) = decoder_config {
+            format.set_bytes(c"csd-0", bytes);
+        } else {
+            format.set_int(c"bitrate", self.bitrate as i32);
+        }
+        Ok(format)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InputResult {
+    Queued,
+    WouldBlock,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CodecPacketInfo {
+    pub presentation_time_us: i64,
+    pub flags: u32,
+}
+impl CodecPacketInfo {
+    pub fn is_config(self) -> bool {
+        self.flags & CONFIG != 0
+    }
+    pub fn is_eos(self) -> bool {
+        self.flags & EOS != 0
+    }
+}
+pub enum CodecOutput<'a> {
+    WouldBlock,
+    FormatChanged(CodecFormat),
+    BuffersChanged,
+    Packet(CodecPacket<'a>),
+}
+
+/// Synchronous audio codec on one application worker thread. One copy from
+/// app input into the NDK buffer; output borrowed directly until release.
+/// All timeouts are bounded by the caller, never an implicit infinite wait.
+pub struct NativeAudioCodec {
+    raw: NonNull<Codec>,
+    started: bool,
+    poisoned: bool,
+    input_eos: bool,
+    output_eos: bool,
+    pending_input: Option<usize>,
+    pending_output: Option<usize>,
+    _thread: PhantomData<Rc<()>>,
+}
+impl NativeAudioCodec {
+    pub fn aac_encoder(config: AacAudioConfig) -> Result<Self, MediaCodecError> {
+        Self::open(config.format(None)?, true)
+    }
+    pub fn aac_decoder(
+        config: AacAudioConfig,
+        decoder_config: &[u8],
+    ) -> Result<Self, MediaCodecError> {
+        Self::open(config.format(Some(decoder_config))?, false)
+    }
+    fn open(format: CodecFormat, encoder: bool) -> Result<Self, MediaCodecError> {
+        let raw = if encoder {
+            unsafe { AMediaCodec_createEncoderByType(c"audio/mp4a-latm".as_ptr()) }
+        } else {
+            unsafe { AMediaCodec_createDecoderByType(c"audio/mp4a-latm".as_ptr()) }
+        };
+        let mut codec = Self {
+            raw: NonNull::new(raw).ok_or(MediaCodecError::Unavailable)?,
+            started: false,
+            poisoned: false,
+            input_eos: false,
+            output_eos: false,
+            pending_input: None,
+            pending_output: None,
+            _thread: PhantomData,
+        };
+        check("AMediaCodec_configure", unsafe {
+            AMediaCodec_configure(
+                codec.raw.as_ptr(),
+                format.raw.as_ptr(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                if encoder { ENCODE } else { 0 },
+            )
+        })?;
+        check("AMediaCodec_start", unsafe {
+            AMediaCodec_start(codec.raw.as_ptr())
+        })?;
+        codec.started = true;
+        Ok(codec)
+    }
+    fn ready(&self) -> Result<(), MediaCodecError> {
+        if self.poisoned || !self.started || self.pending_output.is_some() {
+            Err(MediaCodecError::Poisoned)
+        } else {
+            Ok(())
+        }
+    }
+    /// Queue ordinary unencrypted app data. EOS can be submitted with zero
+    /// bytes and prevents further input. Oversize input retains the same
+    /// slot for a smaller submission rather than losing a native buffer.
+    pub fn queue(
+        &mut self,
+        bytes: &[u8],
+        presentation_time_us: u64,
+        end_of_stream: bool,
+        wait: std::time::Duration,
+    ) -> Result<InputResult, MediaCodecError> {
+        self.ready()?;
+        if self.input_eos {
+            return Err(MediaCodecError::InputEnded);
+        }
+        if presentation_time_us > i64::MAX as u64 {
+            return Err(MediaCodecError::InvalidTimestamp);
+        }
+        let timeout = timeout(wait)?;
+        let index = match self.pending_input {
+            Some(index) => index,
+            None => {
+                let result = unsafe { AMediaCodec_dequeueInputBuffer(self.raw.as_ptr(), timeout) };
+                if result == AGAIN {
+                    return Ok(InputResult::WouldBlock);
+                }
+                if result < 0 {
+                    self.poisoned = true;
+                    return Err(MediaCodecError::Native {
+                        operation: "AMediaCodec_dequeueInputBuffer",
+                        code: result,
+                    });
+                }
+                let index = result as usize;
+                self.pending_input = Some(index);
+                index
+            }
+        };
+        let mut capacity = 0;
+        let dest = unsafe { AMediaCodec_getInputBuffer(self.raw.as_ptr(), index, &mut capacity) };
+        if dest.is_null() && !bytes.is_empty() {
+            self.poisoned = true;
+            return Err(MediaCodecError::InvalidBuffer);
+        }
+        if bytes.len() > capacity {
+            return Err(MediaCodecError::InputTooLarge { capacity });
+        }
+        if !bytes.is_empty() {
+            // SAFETY: this app exclusively owns the dequeued input slot, bytes
+            // are initialized and their length fits the native capacity.
+            unsafe {
+                ptr::copy_nonoverlapping(bytes.as_ptr(), dest, bytes.len());
+            }
+        }
+        let result = check("AMediaCodec_queueInputBuffer", unsafe {
+            AMediaCodec_queueInputBuffer(
+                self.raw.as_ptr(),
+                index,
+                0,
+                bytes.len(),
+                presentation_time_us,
+                if end_of_stream { EOS } else { 0 },
+            )
+        });
+        if let Err(error) = result {
+            self.poisoned = true;
+            return Err(error);
+        }
+        self.pending_input = None;
+        self.input_eos = end_of_stream;
+        Ok(InputResult::Queued)
+    }
+    pub fn output(
+        &mut self,
+        wait: std::time::Duration,
+    ) -> Result<CodecOutput<'_>, MediaCodecError> {
+        self.ready()?;
+        if self.output_eos {
+            return Err(MediaCodecError::OutputEnded);
+        }
+        let mut info = BufferInfo::default();
+        let result = unsafe {
+            AMediaCodec_dequeueOutputBuffer(self.raw.as_ptr(), &mut info, timeout(wait)?)
+        };
+        match result {
+            AGAIN => return Ok(CodecOutput::WouldBlock),
+            FORMAT_CHANGED => {
+                return CodecFormat::from_raw(unsafe {
+                    AMediaCodec_getOutputFormat(self.raw.as_ptr())
+                })
+                .map(CodecOutput::FormatChanged)
+            }
+            BUFFERS_CHANGED => return Ok(CodecOutput::BuffersChanged),
+            r if r < 0 => {
+                self.poisoned = true;
+                return Err(MediaCodecError::Native {
+                    operation: "AMediaCodec_dequeueOutputBuffer",
+                    code: r,
+                });
+            }
+            _ => {}
+        }
+        let index = result as usize;
+        self.pending_output = Some(index);
+        let mut capacity = 0;
+        let data = unsafe { AMediaCodec_getOutputBuffer(self.raw.as_ptr(), index, &mut capacity) };
+        // NDK already returns base of valid data, NOT Java's unadjusted
+        // buffer base. The legacy info.offset is invalid before API 36.
+        let size = usize::try_from(info.size)
+            .ok()
+            .filter(|n| *n <= capacity && *n <= isize::MAX as usize);
+        if let Some(size) = size {
+            if size == 0 || !data.is_null() {
+                return Ok(CodecOutput::Packet(CodecPacket {
+                    owner: self,
+                    index,
+                    data: NonNull::new(data).unwrap_or_else(NonNull::dangling),
+                    size,
+                    info: CodecPacketInfo {
+                        presentation_time_us: info.time_us,
+                        flags: info.flags,
+                    },
+                    released: false,
+                }));
+            }
+        }
+        self.poisoned = true;
+        self.release(index, info.flags & EOS != 0)?;
+        Err(MediaCodecError::InvalidBuffer)
+    }
+    fn release(&mut self, index: usize, eos: bool) -> Result<(), MediaCodecError> {
+        let result = check("AMediaCodec_releaseOutputBuffer", unsafe {
+            AMediaCodec_releaseOutputBuffer(self.raw.as_ptr(), index, false)
+        });
+        if result.is_err() {
+            self.poisoned = true;
+        } else {
+            self.pending_output = None;
+            self.output_eos = eos;
+        }
+        result
+    }
+    pub fn close(mut self) -> Result<(), MediaCodecError> {
+        self.stop()
+    }
+    fn stop(&mut self) -> Result<(), MediaCodecError> {
+        if !self.started {
+            return Ok(());
+        }
+        let result = check("AMediaCodec_stop", unsafe {
+            AMediaCodec_stop(self.raw.as_ptr())
+        });
+        if result.is_ok() {
+            self.started = false;
+            self.pending_input = None;
+            self.pending_output = None;
+        }
+        result
+    }
+}
+impl Drop for NativeAudioCodec {
+    fn drop(&mut self) {
+        let _ = self.stop();
+        unsafe {
+            AMediaCodec_delete(self.raw.as_ptr());
+        }
+    }
+}
+pub struct CodecPacket<'a> {
+    owner: &'a mut NativeAudioCodec,
+    index: usize,
+    data: NonNull<u8>,
+    size: usize,
+    info: CodecPacketInfo,
+    released: bool,
+}
+impl CodecPacket<'_> {
+    pub fn info(&self) -> CodecPacketInfo {
+        self.info
+    }
+    pub fn bytes(&self) -> &[u8] {
+        // SAFETY: NDK owns stable initialized bytes in the dequeued slot;
+        // exclusive owner borrow prevents dequeue/stop while this view lives.
+        unsafe { core::slice::from_raw_parts(self.data.as_ptr(), self.size) }
+    }
+    pub fn release(mut self) -> Result<(), MediaCodecError> {
+        self.finish()
+    }
+    fn finish(&mut self) -> Result<(), MediaCodecError> {
+        if self.released {
+            return Ok(());
+        }
+        self.released = true;
+        self.owner.release(self.index, self.info.is_eos())
+    }
+}
+impl Drop for CodecPacket<'_> {
+    fn drop(&mut self) {
+        let _ = self.finish();
+    }
+}

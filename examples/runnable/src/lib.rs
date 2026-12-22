@@ -219,6 +219,168 @@ fn verify_virtual_motion_sensor(
     Ok(())
 }
 
+fn verify_native_frame_ticket() -> Result<(), Box<dyn std::error::Error>> {
+    std::thread::spawn(|| -> Result<(), String> {
+        use lutin_android_bridge::native::{FrameError, NativeFrameTicket, NativeLooper};
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let mut looper = NativeLooper::prepare()?;
+            // Abandon one request: the OS must deliver it before allowing
+            // reuse, rather than accumulating unsent callback pointers.
+            let mut ticket = NativeFrameTicket::request()?;
+            if !matches!(NativeFrameTicket::request(), Err(FrameError::Busy)) {
+                return Err("duplicate frame request admitted".into());
+            }
+            if ticket.try_take()?.is_some() {
+                return Err("unexpected synchronous frame callback".into());
+            }
+            drop(ticket);
+            let mut next = None;
+            for _ in 0..20 {
+                let _ = looper.poll_once(std::time::Duration::from_millis(100))?;
+                match NativeFrameTicket::request() {
+                    Ok(ticket) => {
+                        next = Some(ticket);
+                        break;
+                    }
+                    Err(FrameError::Busy) => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            let mut ticket = next.ok_or("cancelled frame did not drain")?;
+            let mut timestamp = None;
+            for _ in 0..20 {
+                let _ = looper.poll_once(std::time::Duration::from_millis(100))?;
+                if let Some(value) = ticket.try_take()? {
+                    timestamp = Some(value);
+                    break;
+                }
+            }
+            if !timestamp.is_some_and(|x| x > 0) {
+                return Err("missing native frame timestamp".into());
+            }
+            if !matches!(ticket.try_take(), Err(FrameError::Stale)) {
+                return Err("duplicate frame delivery".into());
+            }
+            Ok(())
+        })();
+        result.map_err(|e| e.to_string())
+    })
+    .join()
+    .map_err(|_| "frame worker panicked")??;
+    log::info!("LutinRS verified native Choreographer frame ticket");
+    Ok(())
+}
+
+fn verify_native_codec() -> Result<(), Box<dyn std::error::Error>> {
+    // NDK AAC encoding/decoding of a fixed, synthetic PCM fixture only.
+    // No microphone, media device, playback, network or personal media.
+    std::thread::spawn(|| -> Result<(), String> {
+        use lutin_android_bridge::native::{
+            AacAudioConfig, CodecOutput, InputResult, NativeAudioCodec,
+        };
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let config = AacAudioConfig {
+                sample_rate: 48_000,
+                channels: 1,
+                bitrate: 64_000,
+            };
+            let wait = std::time::Duration::from_millis(20);
+            let mut encoder = NativeAudioCodec::aac_encoder(config)?;
+            let pcm = [0u8; 2048];
+            let mut submitted = 0u64;
+            let mut sent_eos = false;
+            let mut got_eos = false;
+            let mut csd = None;
+            let mut packets = Vec::new();
+            for _ in 0..150 {
+                if submitted < 4 {
+                    if encoder.queue(&pcm, submitted * 1024 * 1_000_000 / 48_000, false, wait)?
+                        == InputResult::Queued
+                    {
+                        submitted += 1;
+                    }
+                } else if !sent_eos
+                    && encoder.queue(&[], 4 * 1024 * 1_000_000 / 48_000, true, wait)?
+                        == InputResult::Queued
+                {
+                    sent_eos = true;
+                }
+                match encoder.output(wait)? {
+                    CodecOutput::FormatChanged(format) => {
+                        if let Some(bytes) = format.buffer(c"csd-0", 1024)? {
+                            csd = Some(bytes);
+                        }
+                    }
+                    CodecOutput::Packet(packet) => {
+                        let info = packet.info();
+                        if info.is_config() && !packet.bytes().is_empty() {
+                            csd = Some(packet.bytes().to_vec());
+                        } else if !packet.bytes().is_empty() {
+                            if packet.bytes().len() > 65536 || packets.len() >= 32 {
+                                return Err("unexpected AAC packet size".into());
+                            }
+                            packets.push((
+                                packet.bytes().to_vec(),
+                                info.presentation_time_us.max(0) as u64,
+                            ));
+                        }
+                        got_eos = info.is_eos();
+                        packet.release()?;
+                        if got_eos {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            encoder.close()?;
+            if !sent_eos || !got_eos || packets.is_empty() {
+                return Err("AAC encoder did not drain".into());
+            }
+            let csd = csd.ok_or("AAC configuration missing")?;
+            let mut decoder = NativeAudioCodec::aac_decoder(config, &csd)?;
+            let mut index = 0;
+            let mut submitted_eos = false;
+            let mut decoded_eos = false;
+            let mut decoded_bytes = 0usize;
+            for _ in 0..150 {
+                if let Some((bytes, timestamp)) = packets.get(index) {
+                    if decoder.queue(bytes, *timestamp, false, wait)? == InputResult::Queued {
+                        index += 1;
+                    }
+                } else if !submitted_eos
+                    && decoder.queue(&[], 200_000, true, wait)? == InputResult::Queued
+                {
+                    submitted_eos = true;
+                }
+                if let CodecOutput::Packet(packet) = decoder.output(wait)? {
+                    if !packet.info().is_config() {
+                        decoded_bytes = decoded_bytes
+                            .checked_add(packet.bytes().len())
+                            .ok_or("decoded count overflow")?;
+                    }
+                    decoded_eos = packet.info().is_eos();
+                    packet.release()?;
+                    if decoded_eos {
+                        break;
+                    }
+                }
+            }
+            decoder.close()?;
+            if !decoded_eos || !submitted_eos || decoded_bytes < pcm.len() || decoded_bytes > 65536
+            {
+                return Err("AAC decoder did not drain synthetic PCM".into());
+            }
+            Ok(())
+        })();
+        result.map_err(|e| e.to_string())
+    })
+    .join()
+    .map_err(|_| "AAC fixture worker panicked")??;
+    log::info!("LutinRS verified direct NDK synthetic AAC roundtrip");
+    Ok(())
+}
+
 fn verify_native_egl() -> Result<(), Box<dyn std::error::Error>> {
     // Own off-screen buffer: no display capture and no other app surface.
     std::thread::spawn(|| -> Result<(), String> {
@@ -878,6 +1040,10 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 verify_hardware_buffer()?;
                 verify_native_shared_memory()?;
                 verify_native_egl()?;
+                verify_native_codec()?;
+                if env.android_api_level()? >= 29 || cfg!(target_pointer_width = "64") {
+                    verify_native_frame_ticket()?;
+                }
                 if env.android_api_level()? >= 34 {
                     // Local descriptor construction only. No account registration,
                     // permissions, network/media, or call operations.

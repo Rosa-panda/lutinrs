@@ -303,3 +303,8 @@ impl Drop for NativeLooper {
         }
     }
 }
+
+/// The thread has a platform Looper; does not acquire or create one.
+pub(super) fn has_thread_looper() -> bool {
+    !unsafe { ALooper_forThread() }.is_null()
+}

@@ -16,6 +16,8 @@ on:
       - 'tools/validation/check-ndk-sensor.sh'
       - 'tools/validation/check-ndk-memory.sh'
       - 'tools/validation/check-ndk-egl.sh'
+      - 'tools/validation/check-ndk-codec.sh'
+      - 'tools/validation/check-ndk-choreographer.sh'
       - 'tools/validation/build_cloud_smoke_apk.py'
       - 'tools/validation/test_build_cloud_smoke_apk.py'
       - 'tools/lutinrs/specs/cloud-*.toml'
@@ -81,6 +83,8 @@ jobs:
           sh ../../tools/validation/check-ndk-sensor.sh
           sh ../../tools/validation/check-ndk-memory.sh
           sh ../../tools/validation/check-ndk-egl.sh
+          sh ../../tools/validation/check-ndk-codec.sh
+          sh ../../tools/validation/check-ndk-choreographer.sh
           sh ../../tools/validation/check-ndk-activity.sh
           cargo fetch --locked --target x86_64-linux-android
           CARGO_NET_OFFLINE=true cargo apk build --target x86_64-linux-android

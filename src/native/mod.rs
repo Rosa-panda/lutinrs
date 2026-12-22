@@ -47,3 +47,15 @@ pub use looper::{NativeLooper, RegisterError, WakeHandle};
 mod egl;
 #[cfg(target_os = "android")]
 pub use egl::{CurrentEgl, EglConfig, EglContext, EglDisplay, EglError, EglSurface, EglSurfaceKind};
+#[cfg(target_os = "android")]
+mod media_codec;
+#[cfg(target_os = "android")]
+pub use media_codec::{AacAudioConfig, CodecFormat, CodecOutput, CodecPacket, CodecPacketInfo, InputResult, MediaCodecError, NativeAudioCodec};
+#[cfg(any(target_os = "android", test))]
+mod frame_ticket;
+#[cfg(target_os = "android")]
+mod choreographer;
+#[cfg(any(target_os = "android", test))]
+pub use frame_ticket::FrameError;
+#[cfg(target_os = "android")]
+pub use choreographer::NativeFrameTicket;
