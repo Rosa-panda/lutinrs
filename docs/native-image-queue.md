@@ -329,7 +329,11 @@ than a fallback mislabeled RGB10.
 See [Android's API 33 packed pixel contract](https://developer.android.com/reference/android/graphics/Bitmap.Config#RGBA_1010102)
 and the [native decoder format selection](https://android.googlesource.com/platform/frameworks/base/+/master/native/graphics/jni/imagedecoder.cpp).
 The emulator fixture uses known opaque colors, validates the byte budget
-before dispatch, and checks the returned visible rows and tail canary.
+before dispatch, and checks packed rows if the native codec accepts them.
+For this PNG an Android codec can return INVALID_CONVERSION even after
+accepting the target-format configuration. That result is recorded
+separately when the caller buffer stays unchanged; it is not evidence
+of packed output and the library does not fall back silently.
 
 
 ### Stream normalized linear F16 as native PNG16

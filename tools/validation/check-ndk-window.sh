@@ -74,6 +74,7 @@ TYPE(AImageDecoder_computeSampledSize,int(*)(const AImageDecoder*,int,int32_t*,i
 TYPE(AImageDecoder_setTargetSize,int(*)(AImageDecoder*,int32_t,int32_t));
 _Static_assert(sizeof(ARect)==16&&_Alignof(ARect)==4&&offsetof(ARect,bottom)==12,"image crop ARect ABI");
 TYPE(AImageDecoder_setCrop,int(*)(AImageDecoder*,ARect));
+_Static_assert(ANDROID_IMAGE_DECODER_INVALID_CONVERSION==-3,"native decode conversion refusal");
 TYPE(AImageDecoder_getMinimumStride,size_t(*)(AImageDecoder*));
 TYPE(AImageDecoder_decodeImage,int(*)(AImageDecoder*,void*,size_t,size_t));
 _Static_assert(ANDROID_IMAGE_DECODER_FINISHED==-10&&ANDROID_IMAGE_DECODER_INFINITE==INT32_MAX,"image animation statuses");

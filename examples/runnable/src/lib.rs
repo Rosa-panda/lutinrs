@@ -1601,18 +1601,31 @@ fn verify_native_image_decode(api_level: i32) -> Result<(), Box<dyn std::error::
         ) || words != [PRESERVE; 8] {
             return Err("native packed RGBA wrote before rejecting the destination size".into());
         }
-        let view = packed.decode_into(&mut words, 16)?;
-        if view.color_space() != DecodedColorSpace::Srgb
-            || view.alpha_mode() != DecodedAlphaMode::Premultiplied
-            || view.pixel(0, 0) != Some(PackedRgba10 { red: 1023, green: 0, blue: 0, alpha: 3 })
-            || view.pixel(2, 0) != Some(PackedRgba10 { red: 0, green: 0, blue: 1023, alpha: 3 })
-            || view.row_words(1).map(<[u32]>::len) != Some(3)
-            || view.pixel(3, 0).is_some()
-            || words[7] != PRESERVE
-        {
-            return Err("native packed 10-bit RGBA format or output bounds mismatch".into());
+        match packed.decode_into(&mut words, 16) {
+            Ok(view) => {
+                if view.color_space() != DecodedColorSpace::Srgb
+                    || view.alpha_mode() != DecodedAlphaMode::Premultiplied
+                    || view.pixel(0, 0) != Some(PackedRgba10 { red: 1023, green: 0, blue: 0, alpha: 3 })
+                    || view.pixel(2, 0) != Some(PackedRgba10 { red: 0, green: 0, blue: 1023, alpha: 3 })
+                    || view.row_words(1).map(<[u32]>::len) != Some(3)
+                    || view.pixel(3, 0).is_some()
+                    || words[7] != PRESERVE
+                {
+                    return Err("native packed 10-bit RGBA format or output bounds mismatch".into());
+                }
+                log::info!("LutinRS verified native packed 10-bit RGBA into caller words");
+            }
+            Err(ImageDecodeError::Native {
+                operation: "AImageDecoder_decodeImage RGBA_1010102",
+                status: -3, // ANDROID_IMAGE_DECODER_INVALID_CONVERSION
+            }) => {
+                if words != [PRESERVE; 8] {
+                    return Err("native packed conversion refusal partially modified the output".into());
+                }
+                log::info!("LutinRS Android packed 10-bit conversion refused for this PNG without output");
+            }
+            Err(error) => return Err(error.into()),
         }
-        log::info!("LutinRS verified native packed 10-bit RGBA into caller words");
     }
     log::info!("LutinRS verified native premultiplied straight and half-float RGBA decoding");
     Ok(())

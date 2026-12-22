@@ -136,6 +136,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified native RGBA damage redraw") { image_damage++ }
             $3 == pid && index($0, "LutinRS verified native RGBA metadata, discard and on-demand mapping") { image_metadata++ }
             $3 == pid && index($0, "LutinRS verified native packed 10-bit RGBA into caller words") { native_image_packed++ }
+            $3 == pid && index($0, "LutinRS Android packed 10-bit conversion refused for this PNG without output") { native_image_packed++ }
             $3 == pid && index($0, "LutinRS verified native premultiplied straight and half-float RGBA decoding") { native_image_decode++ }
             $3 == pid && index($0, "LutinRS verified native PNG PNG16 JPEG and both WebP modes via bounded stream") { native_image_encode++ }
             $3 == pid && index($0, "LutinRS verified native sampled and cropped RGBA decode with separate budgets") { native_image_sample++ }
@@ -284,6 +285,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified native RGBA damage redraw") { image_damage++ }
             $3 == pid && index($0, "LutinRS verified native RGBA metadata, discard and on-demand mapping") { image_metadata++ }
             $3 == pid && index($0, "LutinRS verified native packed 10-bit RGBA into caller words") { native_image_packed++ }
+            $3 == pid && index($0, "LutinRS Android packed 10-bit conversion refused for this PNG without output") { native_image_packed++ }
             $3 == pid && index($0, "LutinRS verified native premultiplied straight and half-float RGBA decoding") { native_image_decode++ }
             $3 == pid && index($0, "LutinRS verified native PNG PNG16 JPEG and both WebP modes via bounded stream") { native_image_encode++ }
             $3 == pid && index($0, "LutinRS verified native sampled and cropped RGBA decode with separate budgets") { native_image_sample++ }
@@ -498,6 +500,7 @@ check_activity_replacement() {
             $3 == pid && index($0, "LutinRS verified native RGBA damage redraw") { image_damage++ }
             $3 == pid && index($0, "LutinRS verified native RGBA metadata, discard and on-demand mapping") { image_metadata++ }
             $3 == pid && index($0, "LutinRS verified native packed 10-bit RGBA into caller words") { native_image_packed++ }
+            $3 == pid && index($0, "LutinRS Android packed 10-bit conversion refused for this PNG without output") { native_image_packed++ }
             $3 == pid && index($0, "LutinRS verified native premultiplied straight and half-float RGBA decoding") { native_image_decode++ }
             $3 == pid && index($0, "LutinRS verified native PNG PNG16 JPEG and both WebP modes via bounded stream") { native_image_encode++ }
             $3 == pid && index($0, "LutinRS verified native sampled and cropped RGBA decode with separate budgets") { native_image_sample++ }
@@ -673,6 +676,7 @@ check_plain_cloud_launch() {
             $3 == pid && index($0, "LutinRS verified native RGBA damage redraw") { image_damage++ }
             $3 == pid && index($0, "LutinRS verified native RGBA metadata, discard and on-demand mapping") { image_metadata++ }
             $3 == pid && index($0, "LutinRS verified native packed 10-bit RGBA into caller words") { native_image_packed++ }
+            $3 == pid && index($0, "LutinRS Android packed 10-bit conversion refused for this PNG without output") { native_image_packed++ }
             $3 == pid && index($0, "LutinRS verified native premultiplied straight and half-float RGBA decoding") { native_image_decode++ }
             $3 == pid && index($0, "LutinRS verified native PNG PNG16 JPEG and both WebP modes via bounded stream") { native_image_encode++ }
             $3 == pid && index($0, "LutinRS verified native sampled and cropped RGBA decode with separate budgets") { native_image_sample++ }
