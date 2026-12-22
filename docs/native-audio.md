@@ -403,3 +403,11 @@ buffers, not audio already in the platform's output queue. This controls
 only the app's own audio
 callback; no playback, microphone, or system call is initiated.
 See [Android's audio focus lifecycle](https://developer.android.com/media/optimize/audio-focus).
+
+An AAudio error callback or invalid data buffer revokes the optional
+render gate before publishing the fault. It does not stop, close, or
+reopen the stream from the callback thread. The app handles the fault on
+its control thread; it can explicitly detach the old render control,
+dispose of the old stream, and attach a new one, initially suspended.
+The old callback cannot regain eligibility. See the [AAudio disconnect
+and close contract](https://developer.android.com/ndk/guides/audio/aaudio/aaudio#disconnected).

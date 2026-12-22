@@ -457,6 +457,16 @@ impl CommunicationAudioSession<'_, '_> {
         Ok(())
     }
 
+    /// Retire and remove this lease's current render control so the app
+    /// can close a failed AAudio stream and attach a fresh one explicitly.
+    /// This never closes an AAudio stream or starts another one.
+    #[cfg(target_os = "android")]
+    pub fn detach_owned_output(&mut self, main: &MainThread<'_, '_>) -> Result<(), Error> {
+        self.check(main.env())?;
+        self.render_output.retire();
+        Ok(())
+    }
+
     fn check(&self, env: &Env<'_>) -> Result<(), Error> {
         if self.lease.is_none() {
             return Err(Error::CommunicationAudioClosed);

@@ -95,7 +95,7 @@ impl AudioRenderGate {
         let observed = self.shared.observed.load(Ordering::Relaxed);
         if command == observed
             && command & MODE_MASK == RESUMED
-            && self.shared.attached.load(Ordering::Relaxed)
+            && self.shared.attached.load(Ordering::Acquire)
         {
             return true;
         }
@@ -262,4 +262,14 @@ fn a_detached_callback_cannot_be_bound_or_armed() {
     gate.detach();
     assert_eq!(session.arm(true), AppOutputPermit::Unavailable);
     assert!(!session.ready());
+    session.retire();
+    let (replacement, replacement_gate) = render_gate();
+    assert!(session.attach(replacement));
+    assert!(!session.ready());
+    assert_eq!(session.arm(true), AppOutputPermit::AwaitingCallback);
+    let (_, mut consumer) = super::pcm_ring::<i16>(16, 1).unwrap();
+    assert!(!gate.allow(&mut consumer, 1));
+    assert!(!session.ready());
+    assert!(!replacement_gate.allow(&mut consumer, 1));
+    assert!(session.ready());
 }

@@ -412,9 +412,24 @@ unsafe impl<T: PcmSample> Sync for CallbackState<T> {}
 
 impl<T: PcmSample> CallbackState<T> {
     fn report_invalid_buffer(&self) {
+        // A queue must not retain an old permit after a terminal callback fault.
+        if let Some(gate) = &self.gate { gate.detach(); }
         self.invalid_buffer.store(true, Ordering::Release);
         if let Some(publisher) = &self.notices {
             publisher.fault(AudioCallbackFault::InvalidDataBuffer);
+        }
+    }
+
+    fn report_native_error(&self, error: i32) {
+        if error == OK {
+            return;
+        }
+        // This only withdraws the local render permit. Stream closure
+        // and any explicit rebuild remain on the app's control thread.
+        if let Some(gate) = &self.gate { gate.detach(); }
+        self.error.store(error, Ordering::Release);
+        if let Some(publisher) = &self.notices {
+            publisher.fault(AudioCallbackFault::Native(error));
         }
     }
 
@@ -495,10 +510,7 @@ unsafe extern "C" fn error_callback<T: PcmSample>(
         // SAFETY: same stable native callback context. No close, allocation,
         // lock, log or retry on native audio/error thread.
         let state = unsafe { state.as_ref() };
-        state.error.store(error, Ordering::Release);
-        if let Some(publisher) = &state.notices {
-            publisher.fault(AudioCallbackFault::Native(error));
-        }
+        state.report_native_error(error);
     }
 }
 /// Native counters are platform snapshots; software counters wrap at usize.
