@@ -1565,7 +1565,32 @@ fn verify_native_image_decode() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("native PNG did not preserve straight RGB and independent alpha".into());
     }
-    log::info!("LutinRS verified bounded native premultiplied and straight RGBA rows");
+    if !matches!(NativeImageDecoder::from_bytes(PNG, 47)?.into_f16(), Err(ImageDecodeError::ExceedsOutputBudget)) {
+        return Err("native F16 decoder accepted the smaller RGBA8-sized output budget".into());
+    }
+    let mut f16_decoder = NativeImageDecoder::from_bytes(PNG, 56)?.into_srgb()?.into_f16()?;
+    const TAIL: u64 = 0xdead_beef_1234_5678;
+    let mut half = [TAIL; 8];
+    if !matches!(
+        f16_decoder.decode_into(&mut half, 28),
+        Err(ImageDecodeError::InvalidStride),
+    ) || half != [TAIL; 8]
+    {
+        return Err("native F16 decoder wrote before rejecting its stride".into());
+    }
+    let f16 = f16_decoder.decode_into(&mut half, 32)?;
+    if f16.color_space() != lutin_android_bridge::native::DecodedColorSpace::Srgb
+        || f16.alpha_mode() != DecodedAlphaMode::Premultiplied
+        || f16.row_words(1).map(<[u64]>::len) != Some(3)
+        || f16.row_words(2).is_some()
+        || f16.pixel_bits(0, 0) != Some([0x3c00, 0, 0, 0x3c00])
+        || f16.pixel_bits(2, 0) != Some([0, 0, 0x3c00, 0x3c00])
+        || !f16.pixel_bits(0, 1).is_some_and(|pixel| (0x3800..=0x3810).contains(&pixel[3]))
+        || half[7] != TAIL
+    {
+        return Err("native F16 RGBA channel bits, output bounds or mode mismatch".into());
+    }
+    log::info!("LutinRS verified native premultiplied straight and half-float RGBA decoding");
     Ok(())
 }
 

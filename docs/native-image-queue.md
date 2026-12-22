@@ -287,3 +287,19 @@ The disposable image test queries the native default before and after
 two distinct producer tags, then checks the usual app-owned synthetic
 pixel bytes and separate per-image report. This is not a color conversion
 or physical display test.
+
+
+### Read native RGBA_F16 into aligned caller storage
+
+`into_f16` selects the NDK half-float format without creating a Rust
+RGBA8 image and converting it afterward. It rechecks the original output
+budget and adopts a new type for eight-byte pixels. The receiver lends
+aligned u64 storage; stride is still bytes. Visible rows and channel bits
+exclude padding. Explicit sRGB or straight-alpha settings are retained
+only if Android accepts them for F16. No HDR conversion or wide-gamut
+accuracy is claimed from the ordinary synthetic PNG fixture.
+
+Compare the [NDK bitmap format](https://developer.android.com/ndk/reference/group/bitmap)
+and [AOSP image-decoder configuration](https://android.googlesource.com/platform/frameworks/base/+/master/native/graphics/jni/imagedecoder.cpp).
+The Android smoke fixture verifies native half-float bits for red/blue
+pixels, alpha, stride refusal without mutation and an output canary.

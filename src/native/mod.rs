@@ -171,7 +171,7 @@ mod image_decode;
 #[cfg(any(target_os = "android", test))]
 pub use image_decode::{AnimatedImageRepeat, DecodedAlphaMode, DecodedColorSpace, ImageCrop, ImageDecodeError, RgbaDecodeLayout, SampledImageDecode};
 #[cfg(target_os = "android")]
-pub use image_decode::{DecodedRgba, NativeAnimatedImageFrame, NativeImageAnimation, NativeImageDecoder};
+pub use image_decode::{DecodedRgba, DecodedRgbaF16, NativeAnimatedImageFrame, NativeF16ImageDecoder, NativeImageAnimation, NativeImageDecoder};
 #[cfg(any(target_os = "android", test))]
 mod image_rows;
 #[cfg(any(target_os = "android", test))]

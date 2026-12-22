@@ -36,21 +36,32 @@ pub struct RgbaDecodeLayout {
     width: usize,
     height: usize,
     row_bytes: usize,
+    bytes_per_pixel: usize,
     byte_limit: usize,
 }
 impl RgbaDecodeLayout {
     fn new(width: i32, height: i32, byte_limit: usize) -> Result<Self, ImageDecodeError> {
+        Self::with_pixel_bytes(width, height, byte_limit, 4)
+    }
+
+    fn with_pixel_bytes(
+        width: i32,
+        height: i32,
+        byte_limit: usize,
+        bytes_per_pixel: usize,
+    ) -> Result<Self, ImageDecodeError> {
         if width <= 0 || height <= 0 {
             return Err(ImageDecodeError::InvalidGeometry);
         }
         let (width, height) = (width as usize, height as usize);
         let row_bytes = width
-            .checked_mul(4)
+            .checked_mul(bytes_per_pixel)
             .ok_or(ImageDecodeError::InvalidGeometry)?;
         let shape = Self {
             width,
             height,
             row_bytes,
+            bytes_per_pixel,
             byte_limit,
         };
         shape.required_bytes(row_bytes)?;
@@ -70,7 +81,7 @@ impl RgbaDecodeLayout {
     /// Minimum addressable span at this stride. Padding after the final
     /// visible row is optional and does not count against the output budget.
     pub fn required_bytes(self, stride: usize) -> Result<usize, ImageDecodeError> {
-        if stride < self.row_bytes || !stride.is_multiple_of(4) {
+        if stride < self.row_bytes || !stride.is_multiple_of(self.bytes_per_pixel) {
             return Err(ImageDecodeError::InvalidStride);
         }
         if stride > isize::MAX as usize {
@@ -670,6 +681,45 @@ mod android {
             Ok(self)
         }
 
+        /// Require the native eight-byte RGBA_F16 output format. This keeps
+        /// the existing source borrow, crop, target size and output budget
+        /// but returns a separate type so bytes cannot be mistaken for RGBA8.
+        pub fn into_f16(self) -> Result<NativeF16ImageDecoder<'encoded>, ImageDecodeError> {
+            let layout = RgbaDecodeLayout::with_pixel_bytes(
+                self.layout.width as i32,
+                self.layout.height as i32,
+                self.layout.byte_limit,
+                8,
+            )?;
+            let decoder = self.handle.raw.as_ptr();
+            let api = self.handle.api;
+            const RGBA_F16: i32 = 9;
+            check("AImageDecoder_setAndroidBitmapFormat RGBA_F16", unsafe {
+                (api.set_format)(decoder, RGBA_F16)
+            })?;
+            // Preserve explicit choices, and fail rather than claiming a
+            // color/alpha transform the platform cannot supply for this format.
+            if self.color_space == DecodedColorSpace::Srgb {
+                let set = api.set_dataspace.ok_or(ImageDecodeError::Unavailable)?;
+                check("AImageDecoder_setDataSpace", unsafe {
+                    set(decoder, 142_671_872)
+                })?;
+            }
+            if self.alpha_mode == DecodedAlphaMode::Straight {
+                let set = api.set_alpha.ok_or(ImageDecodeError::Unavailable)?;
+                check("AImageDecoder_setUnpremultipliedRequired", unsafe {
+                    set(decoder, true)
+                })?;
+            }
+            if unsafe { (api.min_stride)(decoder) } != layout.row_bytes() {
+                return Err(ImageDecodeError::InvalidGeometry);
+            }
+            Ok(NativeF16ImageDecoder {
+                inner: self,
+                layout,
+            })
+        }
+
         /// Switch to sequential API31+ animation decoding. The exact same
         /// caller-owned storage is kept exclusively borrowed across dependent
         /// frames. Android handles disposal of previous frames by default.
@@ -841,6 +891,84 @@ mod android {
         }
     }
 
+    /// First-frame half-float RGBA output into aligned caller storage.
+    pub struct NativeF16ImageDecoder<'encoded> {
+        inner: NativeImageDecoder<'encoded>,
+        layout: RgbaDecodeLayout,
+    }
+
+    impl NativeF16ImageDecoder<'_> {
+        pub fn layout(&self) -> RgbaDecodeLayout {
+            self.layout
+        }
+
+        /// Each destination word has room for one 8-byte pixel. Stride
+        /// remains in bytes, and both the limit and addressable span are
+        /// checked before invoking the platform.
+        pub fn decode_into<'output>(
+            &mut self,
+            destination: &'output mut [u64],
+            stride: usize,
+        ) -> Result<DecodedRgbaF16<'output>, ImageDecodeError> {
+            let span = self.layout.required_bytes(stride)?;
+            let output = destination
+                .get_mut(..span / 8)
+                .ok_or(ImageDecodeError::DestinationTooSmall { required: span })?;
+            // SAFETY: initialized exclusive and aligned output; each native
+            // pixel writes exactly two bytes per channel into the checked span.
+            check("AImageDecoder_decodeImage RGBA_F16", unsafe {
+                (self.inner.handle.api.decode)(
+                    self.inner.handle.raw.as_ptr(),
+                    output.as_mut_ptr().cast(),
+                    stride,
+                    span,
+                )
+            })?;
+            Ok(DecodedRgbaF16 {
+                output,
+                stride_words: stride / 8,
+                layout: self.layout,
+                color_space: self.inner.color_space,
+                alpha_mode: self.inner.alpha_mode,
+            })
+        }
+    }
+
+    /// Borrowed visible half-float pixels. Values are exact binary16 bits,
+    /// not synthesized HDR/color data or converted Rust floating-point values.
+    pub struct DecodedRgbaF16<'output> {
+        output: &'output [u64],
+        stride_words: usize,
+        layout: RgbaDecodeLayout,
+        color_space: DecodedColorSpace,
+        alpha_mode: DecodedAlphaMode,
+    }
+
+    impl DecodedRgbaF16<'_> {
+        pub fn color_space(&self) -> DecodedColorSpace {
+            self.color_space
+        }
+        pub fn alpha_mode(&self) -> DecodedAlphaMode {
+            self.alpha_mode
+        }
+
+        pub fn row_words(&self, y: usize) -> Option<&[u64]> {
+            if y >= self.layout.height() {
+                return None;
+            }
+            let start = y * self.stride_words;
+            self.output.get(start..start + self.layout.width())
+        }
+
+        pub fn pixel_bits(&self, x: usize, y: usize) -> Option<[u16; 4]> {
+            let bytes = self.row_words(y)?.get(x)?.to_ne_bytes();
+            Some(core::array::from_fn(|channel| {
+                let i = channel * 2;
+                u16::from_ne_bytes([bytes[i], bytes[i + 1]])
+            }))
+        }
+    }
+
     /// Borrowed decoded visible rows; never includes row padding.
     pub struct DecodedRgba<'output> {
         output: &'output [u8],
@@ -870,7 +998,8 @@ mod android {
 
 #[cfg(target_os = "android")]
 pub use android::{
-    DecodedRgba, NativeAnimatedImageFrame, NativeImageAnimation, NativeImageDecoder,
+    DecodedRgba, DecodedRgbaF16, NativeAnimatedImageFrame, NativeF16ImageDecoder,
+    NativeImageAnimation, NativeImageDecoder,
 };
 
 #[cfg(test)]
@@ -901,6 +1030,22 @@ mod tests {
             }
             .dimensions((5, 4)),
             Err(ImageDecodeError::InvalidCrop)
+        );
+    }
+
+    #[test]
+    fn half_float_layout_requires_eight_bytes_per_pixel_and_exact_span() {
+        let shape = RgbaDecodeLayout::with_pixel_bytes(3, 2, 56, 8).unwrap();
+        assert_eq!(shape.row_bytes(), 24);
+        assert_eq!(shape.required_bytes(24), Ok(48));
+        assert_eq!(shape.required_bytes(32), Ok(56));
+        assert_eq!(
+            shape.required_bytes(28),
+            Err(ImageDecodeError::InvalidStride)
+        );
+        assert_eq!(
+            shape.required_bytes(40),
+            Err(ImageDecodeError::ExceedsOutputBudget)
         );
     }
 
