@@ -30,6 +30,7 @@ TYPE(AAudioStreamBuilder_openStream, int32_t (*)(AAudioStreamBuilder*, AAudioStr
 SET(AAudioStreamBuilder_setDirection);
 SET(AAudioStreamBuilder_setFormat);
 SET(AAudioStreamBuilder_setChannelCount);
+SET(AAudioStreamBuilder_setBufferCapacityInFrames);
 SET(AAudioStreamBuilder_setSampleRate);
 SET(AAudioStreamBuilder_setSharingMode);
 SET(AAudioStreamBuilder_setPerformanceMode);

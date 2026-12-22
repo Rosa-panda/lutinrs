@@ -4,6 +4,10 @@
 mod buffer_growth;
 mod media_clock;
 #[cfg(any(target_os = "android", test))]
+mod output_options;
+#[cfg(any(target_os = "android", test))]
+pub use output_options::AudioOutputOptions;
+#[cfg(any(target_os = "android", test))]
 mod capture_restriction;
 #[cfg(any(target_os = "android", test))]
 pub use capture_restriction::OutputCaptureRestriction;
@@ -25,7 +29,8 @@ mod hardware_format;
 pub use aaudio::{
     open_output, open_output_with_effect_session, open_output_with_notices, open_output_with_channel_layout, open_output_with_capture_restriction, AudioError, AudioOutputStream, AudioUsage,
     BufferTune, OutputBufferTuner, OutputConfig, OutputEffectSession, OutputFormat,
-    OutputResourceRelease, PlaybackStartOutcome, PlaybackState, PlaybackStats, ReleasedAudioOutput,
+    open_output_with_options, OpenedAudioOutput, OutputResourceRelease, PlaybackStartOutcome,
+    PlaybackState, PlaybackStats, ReleasedAudioOutput,
 };
 #[cfg(target_os = "android")]
 pub use hardware_format::{HardwareOutputFormat, HardwareSampleFormat};

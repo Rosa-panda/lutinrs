@@ -4,7 +4,7 @@
 use super::ring::{pcm_ring, PcmConsumer, PcmProducer, PcmRingError, PcmSample};
 use super::{
     stream_notices::{self, Publisher},
-    AudioCallbackFault, AudioOutputNotices, HardwareOutputFormat, OutputCaptureRestriction,
+    AudioCallbackFault, AudioOutputNotices, AudioOutputOptions, HardwareOutputFormat, OutputCaptureRestriction,
     OutputChannelLayout, PlaybackTimestamp,
 };
 use core::{
@@ -34,6 +34,7 @@ unsafe extern "C" {
     fn AAudioStreamBuilder_setDirection(builder: *mut Builder, value: i32);
     fn AAudioStreamBuilder_setFormat(builder: *mut Builder, value: i32);
     fn AAudioStreamBuilder_setChannelCount(builder: *mut Builder, value: i32);
+    fn AAudioStreamBuilder_setBufferCapacityInFrames(builder: *mut Builder, frames: i32);
     fn AAudioStreamBuilder_setSampleRate(builder: *mut Builder, value: i32);
     fn AAudioStreamBuilder_setSharingMode(builder: *mut Builder, value: i32);
     fn AAudioStreamBuilder_setPerformanceMode(builder: *mut Builder, value: i32);
@@ -569,6 +570,7 @@ pub struct AudioOutputStream<T: PcmSample> {
     effect_session: Option<NonZeroI32>,
     layout: Option<OutputChannelLayout>,
     capture_restriction: Option<OutputCaptureRestriction>,
+    native_buffer_capacity_request: Option<core::num::NonZeroU32>,
 }
 
 /// ID of a session newly allocated to this app-owned output stream.
@@ -630,6 +632,12 @@ impl<T: PcmSample> AudioOutputStream<T> {
     /// Not an observation of app-global policy or any actual capture.
     pub fn capture_restriction(&self) -> Option<OutputCaptureRestriction> {
         self.capture_restriction
+    }
+
+    /// Native capacity requested at open, in frames. This is not the actual
+    /// device capacity or a latency measurement. Use format() for the result.
+    pub fn native_buffer_capacity_request(&self) -> Option<core::num::NonZeroU32> {
+        self.native_buffer_capacity_request
     }
 
     /// The app-local effects session, only if requested when opening.
@@ -953,18 +961,68 @@ pub fn open_output_with_capture_restriction<T: PcmSample>(
     })
 }
 
+/// Own the opened output stream, its PCM producer and optional Looper
+/// control notices. Creation never issues an AAudio start request.
+pub struct OpenedAudioOutput<T: PcmSample> {
+    pub producer: PcmProducer<T>,
+    pub stream: AudioOutputStream<T>,
+    pub notices: Option<AudioOutputNotices>,
+}
+
+/// Compose explicit app AAudio options without silently dropping any of
+/// them. Unsupported requested options fail before playback can start.
+/// Android may still reject the combined device configuration.
+pub fn open_output_with_options<T: PcmSample>(
+    config: OutputConfig,
+    options: AudioOutputOptions,
+) -> Result<OpenedAudioOutput<T>, AudioError> {
+    if options.native_buffer_capacity.is_some_and(|n| n.get() > i32::MAX as u32)
+        || options.channel_layout.is_some_and(|layout| layout.channels() != config.channels)
+    {
+        return Err(AudioError::InvalidConfig);
+    }
+    let layout = options.channel_layout
+        .map(|layout| ChannelLayoutApi::load().map(|api| (layout, api)))
+        .transpose()?;
+    let capture_restriction = options.capture_restriction
+        .map(|restriction| CaptureRestrictionApi::load().map(|api| (restriction, api)))
+        .transpose()?;
+    let effects = options.allocate_effect_session.then(EffectSessionApi::load).transpose()?;
+    let (publisher, notices) = if options.notices {
+        let (send, receive) = stream_notices::channel()
+            .map_err(|error| AudioError::NoticeIo(error.raw_os_error()))?;
+        (Some(send), Some(receive))
+    } else {
+        (None, None)
+    };
+    let (producer, stream) = open_output_inner(config, OpenExtensions {
+        effects,
+        notices: publisher,
+        layout,
+        capture_restriction,
+        native_buffer_capacity: options.native_buffer_capacity,
+    })?;
+    Ok(OpenedAudioOutput { producer, stream, notices })
+}
+
 #[derive(Default)]
 struct OpenExtensions {
     effects: Option<EffectSessionApi>,
     notices: Option<Publisher>,
     layout: Option<(OutputChannelLayout, ChannelLayoutApi)>,
     capture_restriction: Option<(OutputCaptureRestriction, CaptureRestrictionApi)>,
+    native_buffer_capacity: Option<core::num::NonZeroU32>,
 }
 fn open_output_inner<T: PcmSample>(
     config: OutputConfig,
     extensions: OpenExtensions,
 ) -> Result<(PcmProducer<T>, AudioOutputStream<T>), AudioError> {
-    let OpenExtensions { effects: effect_api, notices, layout, capture_restriction } = extensions;
+    let OpenExtensions {
+        effects: effect_api, notices, layout, capture_restriction, native_buffer_capacity,
+    } = extensions;
+    let requested_capacity = native_buffer_capacity
+        .map(|frames| i32::try_from(frames.get()).map_err(|_| AudioError::InvalidConfig))
+        .transpose()?;
     if config.sample_rate_hz == 0 || config.sample_rate_hz > i32::MAX as u32 {
         return Err(AudioError::InvalidConfig);
     }
@@ -997,6 +1055,9 @@ fn open_output_inner<T: PcmSample>(
             AAudioStreamBuilder_setChannelCount(ptr, config.channels as i32);
         }
         AAudioStreamBuilder_setSampleRate(ptr, config.sample_rate_hz as i32);
+        if let Some(frames) = requested_capacity {
+            AAudioStreamBuilder_setBufferCapacityInFrames(ptr, frames);
+        }
         AAudioStreamBuilder_setSharingMode(ptr, SHARED);
         AAudioStreamBuilder_setPerformanceMode(ptr, LOW_LATENCY);
     }
@@ -1043,12 +1104,14 @@ fn open_output_inner<T: PcmSample>(
         effect_session: None,
         layout: None,
         capture_restriction: None,
+        native_buffer_capacity_request: native_buffer_capacity,
     };
     if owned.format.sample_rate_hz != config.sample_rate_hz as i32
         || owned.format.channels != config.channels as i32
         || owned.format.aaudio_format != T::FORMAT
         || unsafe { AAudioStream_getDirection(raw) } != OUTPUT
         || owned.format.sharing_mode != SHARED
+        || (requested_capacity.is_some() && owned.format.buffer_capacity_frames <= 0)
     {
         return Err(AudioError::NegotiationMismatch);
     }

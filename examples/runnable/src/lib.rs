@@ -3706,6 +3706,58 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
         restricted.close()?;
         log::info!("LutinRS verified native AAudio playback capture opt-out");
     }
+    if api_level >= 32 {
+        use lutin_android_bridge::audio::{
+            open_output_with_options, AudioError, AudioOutputOptions, OutputCaptureRestriction,
+            OutputChannelLayout,
+        };
+        let capacity = core::num::NonZeroU32::new(256).expect("fixed fixture capacity");
+        let options = AudioOutputOptions::new()
+            .with_channel_layout(OutputChannelLayout::Stereo)
+            .with_capture_restriction(OutputCaptureRestriction::Disallow)
+            .with_effect_session()
+            .with_control_notices()
+            .with_native_buffer_capacity(capacity);
+        let stereo = OutputConfig {
+            sample_rate_hz: 48_000,
+            channels: 2,
+            ring_frames: 16,
+            usage: AudioUsage::Media,
+        };
+        if !matches!(
+            open_output_with_options::<i16>(OutputConfig { channels: 1, ..stereo }, options),
+            Err(AudioError::InvalidConfig)
+        ) {
+            return Err("combined AAudio options accepted a mismatched PCM ring".into());
+        }
+        let too_large = options.with_native_buffer_capacity(
+            core::num::NonZeroU32::new(u32::MAX).expect("nonzero overflow fixture"),
+        );
+        if !matches!(open_output_with_options::<i16>(stereo, too_large), Err(AudioError::InvalidConfig)) {
+            return Err("AAudio accepted a capacity beyond the native signed range".into());
+        }
+        let opened = open_output_with_options::<i16>(stereo, options)?;
+        if opened.producer.channels() != 2
+            || opened.stream.channel_layout() != Some(OutputChannelLayout::Stereo)
+            || opened.stream.native_buffer_capacity_request() != Some(capacity)
+            || opened.stream.format().buffer_capacity_frames <= 0
+            || opened.stream.capture_restriction() != Some(OutputCaptureRestriction::Disallow)
+            || opened.stream.effect_session().map(|session| session.as_android_id() > 0) != Some(true)
+            || opened.stream.state()? != PlaybackState::Open
+        {
+            return Err("combined AAudio options were not all preserved on the new stream".into());
+        }
+        let mut control = opened.notices.ok_or("combined AAudio control notices missing")?;
+        let before = control.drain()?;
+        opened.stream.close()?;
+        let after = control.drain()?;
+        if before.retired || before.wake || before.fault.is_some()
+            || !after.retired || !after.wake || after.fault.is_some()
+        {
+            return Err("combined AAudio options missed clean retirement or presented a fault".into());
+        }
+        log::info!("LutinRS verified combined native AAudio output options");
+    }
     log::info!("LutinRS verified advancing native AAudio playback timestamp");
     log::info!("LutinRS verified native AAudio silence output");
     Ok(())

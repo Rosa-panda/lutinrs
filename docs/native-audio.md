@@ -278,3 +278,20 @@ on an inactive media-usage stream. It verifies native policy negotiation,
 not an attempted capture or a platform-wide privacy audit.
 
 References: [AAudio per-stream capture policy](https://developer.android.com/ndk/reference/group/audio#AAudioStreamBuilder_setAllowedCapturePolicy).
+
+### Combine independent options on one output stream
+
+`AudioOutputOptions` lets an app request a positional layout, a stricter
+capture policy, a new effects session, control notices and a desired
+native buffer capacity together with
+`open_output_with_options`. The defaults make no additional requests.
+Explicit options are not silently weakened if an API is missing or the
+device refuses the combined setup. The conventional single-purpose
+openers remain valid and playback still requires an explicit start.
+The native capacity request is independent of the Rust PCM ring. The
+opened stream preserves the requested hint separately from the actual
+AAudio capacity; Android may allocate a different positive value.
+
+The simulator checks one inactive stereo media stream with all five
+requests, including separate requested and actual capacity; no effect is attached and no audio is captured or played in
+that composition check.
