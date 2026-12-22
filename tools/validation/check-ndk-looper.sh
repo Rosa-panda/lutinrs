@@ -52,7 +52,7 @@ _Static_assert(offsetof(struct msghdr,msg_iov)==2*sizeof(void*) &&
 _Static_assert(sizeof(struct cmsghdr)==sizeof(size_t)+2*sizeof(int),"ancillary header ABI");
 _Static_assert(CMSG_LEN(sizeof(int))==sizeof(struct cmsghdr)+sizeof(int),"right fd payload length");
 _Static_assert(AF_UNIX==1 && SOCK_SEQPACKET==5 && SOCK_NONBLOCK==0x800 && SOCK_CLOEXEC==0x80000 &&
-    SOL_SOCKET==1 && SCM_RIGHTS==1 && MSG_NOSIGNAL==0x4000 &&
+    SOL_SOCKET==1 && SCM_RIGHTS==1 && MSG_DONTWAIT==0x40 && MSG_NOSIGNAL==0x4000 &&
     MSG_CMSG_CLOEXEC==0x40000000 && MSG_TRUNC==0x20 && MSG_CTRUNC==8,"app descriptor channel ABI");
 
 C

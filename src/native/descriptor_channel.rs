@@ -12,6 +12,7 @@ const SOCK_CLOEXEC: i32 = 0x80000;
 const SOCK_NONBLOCK: i32 = 0x800;
 const SOL_SOCKET: i32 = 1;
 const SCM_RIGHTS: i32 = 1;
+const MSG_DONTWAIT: i32 = 0x40;
 const MSG_NOSIGNAL: i32 = 0x4000;
 const MSG_CMSG_CLOEXEC: i32 = 0x4000_0000;
 const MSG_TRUNC: i32 = 0x20;
@@ -128,7 +129,7 @@ impl AppFdSender {
                 .write(fd.as_raw_fd());
         }
         // SAFETY: message/iov/control are live for the synchronous call.
-        let sent = unsafe { sendmsg(self.0.as_raw_fd(), &msg, MSG_NOSIGNAL) };
+        let sent = unsafe { sendmsg(self.0.as_raw_fd(), &msg, MSG_NOSIGNAL | MSG_DONTWAIT) };
         match sent {
             1 => Ok(()),
             n if n < 0 => Err(io::Error::last_os_error()),
@@ -161,7 +162,15 @@ impl AppFdReceiver {
         let mut msg = message(&mut iov, &mut control, cap);
         // SAFETY: writable message, one byte and aligned control storage
         // stay live for this synchronous, nonblocking receive.
-        let len = unsafe { recvmsg(self.0.as_raw_fd(), &mut msg, MSG_CMSG_CLOEXEC) };
+        // The poll duplicate shares status flags. Request nonblocking for
+        // this call even if those flags were changed through a duplicate.
+        let len = unsafe {
+            recvmsg(
+                self.0.as_raw_fd(),
+                &mut msg,
+                MSG_CMSG_CLOEXEC | MSG_DONTWAIT,
+            )
+        };
         if len < 0 {
             let error = io::Error::last_os_error();
             return if error.kind() == io::ErrorKind::WouldBlock {
@@ -242,6 +251,59 @@ mod tests {
         io::{Read, Write},
         os::unix::net::UnixStream,
     };
+
+    #[test]
+    fn wrong_marker_and_truncated_rights_release_every_received_descriptor() {
+        let (sender, mut receiver) = app_fd_channel().unwrap();
+        for (marker, rights) in [(b'X', 1), (MARKER, 24)] {
+            let (offered, mut peer) = UnixStream::pair().unwrap();
+            peer.set_nonblocking(true).unwrap();
+
+            let mut byte = [marker];
+            let mut iov = IoVec {
+                base: byte.as_mut_ptr().cast(),
+                len: 1,
+            };
+            let len = HEADER + rights * size_of::<i32>();
+            let mut control = [0_usize; 32];
+            let msg = message(&mut iov, &mut control, align(len));
+            // SAFETY: aligned storage fits the complete header and all
+            // rights entries, with a live source FD for every entry.
+            let n = unsafe {
+                msg.control.cast::<CMsgHdr>().write(CMsgHdr {
+                    len,
+                    level: SOL_SOCKET,
+                    kind: SCM_RIGHTS,
+                });
+                let fds = msg.control.cast::<u8>().add(HEADER).cast::<i32>();
+                for i in 0..rights {
+                    fds.add(i).write(offered.as_raw_fd());
+                }
+                sendmsg(sender.0.as_raw_fd(), &msg, MSG_NOSIGNAL | MSG_DONTWAIT)
+            };
+            assert_eq!(n, 1);
+            drop(offered);
+            // The queued record itself keeps the offered endpoint alive.
+            let mut byte = [0];
+            assert_eq!(
+                peer.read(&mut byte).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+            assert_eq!(
+                receiver.receive().unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+            // EOF after the record was rejected confirms that none of that
+            // endpoint's installed duplicates survived error handling.
+            assert_eq!(peer.read(&mut byte).unwrap(), 0);
+        }
+        let (offered, _) = UnixStream::pair().unwrap();
+        sender.send(offered.as_fd()).unwrap();
+        assert!(matches!(
+            receiver.receive().unwrap(),
+            ReceivedAppFd::Descriptor(_)
+        ));
+    }
 
     #[test]
     fn private_channel_delivers_independently_owned_fd_and_reports_close() {

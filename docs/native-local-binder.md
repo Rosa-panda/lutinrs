@@ -40,3 +40,14 @@ reference, plus readiness from the app's native Looper.
 
 See [Linux Unix socket descriptor ownership](https://man7.org/linux/man-pages/man7/unix.7.html)
 and [Android's Bionic socket ABI](https://android.googlesource.com/platform/bionic/+/refs/heads/main/libc/include/sys/socket.h).
+
+
+The [AOSP input transport](https://android.googlesource.com/platform/frameworks/native/+/refs/heads/android15-release/libs/input/InputTransport.cpp)
+also requests nonblocking behavior on each socket operation. LutinRS does
+so even though the channel is created nonblocking: a readiness duplicate
+shares file status flags with its receiver. The
+[Linux Unix-socket contract](https://man7.org/linux/man-pages/man7/unix.7.html)
+closes rights that do not fit; LutinRS closes the installed descriptors before
+returning an error. The local kernel regression sends test-only packets
+with a wrong marker and oversized rights data. EOF on the synthetic peer
+confirms the copies did not survive rejection.
