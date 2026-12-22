@@ -5,7 +5,7 @@ mod input_fixture;
 mod surface_fixture;
 use lutin_android_bridge::native::{
     ActivityEvent, InputQueueEvent, NativeActivityContext, NativeActivityError,
-    NativeActivityHandler, NativeWindow, SurfaceEvent,
+    NativeActivityHandler, NativeWindow, PixelFormat, SurfaceEvent,
 };
 use lutin_android_bridge::raw::android::NativeConfiguration;
 use lutin_android_bridge::rust_native_activity;
@@ -134,9 +134,11 @@ impl NativeActivityHandler for Demo {
                 self.surface_fixture.take();
                 // SAFETY: this callback owns an app-created producer and
                 // only queries dimensions; no competing renderer exists.
-                let window = unsafe { NativeWindow::retain_raw(window.as_raw()) };
-                if window.dimensions().is_ok() {
+                let mut window = unsafe { NativeWindow::retain_raw(window.as_raw()) };
+                if paint_own_parent(&mut window).is_ok() {
                     log_instance(self.id, "window");
+                } else {
+                    log(c"LutinRS native fixture parent window not posted");
                 }
                 if ctx.sdk_version().is_ok_and(|api| api >= 29) {
                     match surface_fixture::start(window, self.id) {
@@ -172,4 +174,24 @@ impl NativeActivityHandler for Demo {
         Some(b"lutinrs-native-state".to_vec())
     }
 }
+// Post a synthetic opaque parent frame before exercising its child or
+// the window's input. No readback or external producer is involved.
+fn paint_own_parent(window: &mut NativeWindow) -> Result<(), Box<dyn std::error::Error>> {
+    window.set_buffers_geometry(0, 0, Some(PixelFormat::Rgba8888))?;
+    let mut frame = window.lock()?;
+    let layout = frame.layout();
+    if layout.format() != PixelFormat::Rgba8888 {
+        return Err("native fixture requires an RGBA parent".into());
+    }
+    let mut row = vec![0u8; layout.row_bytes()];
+    for pixel in row.as_chunks_mut::<4>().0 {
+        pixel[3] = 255;
+    }
+    for y in 0..layout.height() {
+        frame.write_row(y, &row)?;
+    }
+    frame.post()?;
+    Ok(())
+}
+
 rust_native_activity!(Demo);

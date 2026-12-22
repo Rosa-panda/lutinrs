@@ -105,6 +105,19 @@ if ! grep -Eq '(mResumedActivity|topResumedActivity).*dev[.]lutinrs[.]nativecore
     printf 'Refusing synthetic input: disposable native fixture is not foreground.\n' >&2
     exit 1
 fi
+focused=0
+for ((attempt=0;attempt<8;attempt++)); do
+    focus=$(adb_cmd shell dumpsys window windows)
+    if grep -Eq 'mCurrentFocus=.*dev[.]lutinrs[.]nativecore/android[.]app[.]NativeActivity' <<< "$focus"; then
+        focused=1
+        break
+    fi
+    sleep 0.25
+done
+if (( ! focused )); then
+    printf 'Refusing synthetic input: disposable native window is not focused.\n' >&2
+    exit 1
+fi
 adb_cmd shell input touchscreen tap 120 300
 input_verified=0
 for ((attempt=0;attempt<8;attempt++)); do

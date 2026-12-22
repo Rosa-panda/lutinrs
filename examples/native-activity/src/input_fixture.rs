@@ -100,6 +100,9 @@ fn dispatch(state: &State) {
                         MotionAction::Up => "up",
                         _ => return None,
                     };
+                    // Distinguish dispatch from projection in CI diagnostics,
+                    // without ever writing coordinates or device IDs to logs.
+                    log(c"LutinRS own native motion edge reached input callback");
                     let expected = motion.pointer(0)?;
                     let mut axes = [0.0; 3];
                     let sample = motion
@@ -126,6 +129,7 @@ fn dispatch(state: &State) {
                         )
                         || invalid != [7.0]
                     {
+                        log(c"LutinRS own native motion projection invariant failed");
                         return None;
                     }
                     Some(edge)
