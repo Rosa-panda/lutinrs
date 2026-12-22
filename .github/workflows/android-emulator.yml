@@ -28,8 +28,21 @@ jobs:
         run: |
           test -c /dev/kvm
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
-          sdkmanager --install 'ndk;27.2.12479018' 'platforms;android-35' 'build-tools;35.0.0' \
+          # The hosted runner has KVM but does not guarantee an SDK on PATH.
+          sdk="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$sdk/cmdline-tools"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://dl.google.com/android/repository/commandlinetools-linux-14742923_latest.zip \
+            -o "$RUNNER_TEMP/android-tools.zip"
+          echo "48833c34b761c10cb20bcd16582129395d121b27  $RUNNER_TEMP/android-tools.zip" | sha1sum --check
+          unzip -q "$RUNNER_TEMP/android-tools.zip" -d "$RUNNER_TEMP/android-tools"
+          mv "$RUNNER_TEMP/android-tools/cmdline-tools" "$sdk/cmdline-tools/20.0"
+          manager="$sdk/cmdline-tools/20.0/bin/sdkmanager"
+          (set +o pipefail; yes | "$manager" --sdk_root="$sdk" --licenses > /dev/null)
+          "$manager" --sdk_root="$sdk" --install 'ndk;27.2.12479018' 'platforms;android-35' 'build-tools;35.0.0' \
             platform-tools emulator 'system-images;android-35;google_apis;x86_64'
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk" "$sdk" >> "$GITHUB_ENV"
+          printf '%s\n' "$sdk/platform-tools" "$sdk/cmdline-tools/20.0/bin" >> "$GITHUB_PATH"
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target x86_64-linux-android
           cargo install cargo-apk --version 0.10.0 --locked
       - name: Build the x86-64 APK
