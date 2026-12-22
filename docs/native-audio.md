@@ -313,3 +313,18 @@ exact match, and loss-of-focus refusal. It does not make a real call
 or change a user's route.
 
 Reference: [Android communication routing](https://developer.android.com/reference/android/media/AudioManager#getCommunicationDevice()).
+
+
+### Fixed callback blocks for app-owned output DSP
+
+Use `with_fixed_callback_frames` only when the app requires an exact DSP
+block size. The native builder requests that quantum, and opening rejects
+a mismatched negotiated value before starting playback. The stream also
+checks delivery when fixed mode is enabled; an unexpected block stops the
+callback rather than passing the wrong shape into app DSP. The ordinary
+callback is separately compiled without the fixed-size check and continues
+to let AAudio choose its optimal request size. Native buffer capacity,
+device burst size and fixed callback size remain separate.
+
+Source: [Android AAudio fixed callback frames](https://developer.android.com/ndk/reference/group/audio#AAudioStreamBuilder_setFramesPerDataCallback).
+This feature does not show lower latency or provide microphone access.

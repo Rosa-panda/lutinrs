@@ -9,6 +9,7 @@ pub struct AudioOutputOptions {
     pub(super) capture_restriction: Option<OutputCaptureRestriction>,
     pub(super) allocate_effect_session: bool,
     pub(super) notices: bool,
+    pub(super) fixed_callback_frames: Option<NonZeroU32>,
     pub(super) native_buffer_capacity: Option<NonZeroU32>,
 }
 impl AudioOutputOptions {
@@ -19,6 +20,7 @@ impl AudioOutputOptions {
             allocate_effect_session: false,
             notices: false,
             native_buffer_capacity: None,
+            fixed_callback_frames: None,
         }
     }
 
@@ -44,6 +46,14 @@ impl AudioOutputOptions {
         self
     }
 
+    /// Require an exact output callback quantum for fixed-block DSP.
+    /// Leave this unset to let AAudio choose the optimum callback size.
+    /// This is not the native buffer capacity or frames per device burst.
+    pub const fn with_fixed_callback_frames(mut self, frames: NonZeroU32) -> Self {
+        self.fixed_callback_frames = Some(frames);
+        self
+    }
+
     pub const fn with_control_notices(mut self) -> Self {
         self.notices = true;
         self
@@ -59,6 +69,7 @@ fn options_are_independent_and_only_explicitly_enabled() {
     assert_eq!(default.channel_layout, None);
     assert_eq!(default.capture_restriction, None);
     assert_eq!(default.native_buffer_capacity, None);
+    assert_eq!(default.fixed_callback_frames, None);
     let options = default
         .with_channel_layout(OutputChannelLayout::Stereo)
         .with_capture_restriction(OutputCaptureRestriction::Disallow)

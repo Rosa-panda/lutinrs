@@ -54,6 +54,7 @@ pub enum NativeFacility {
     AAudioOutput,
     AAudioStartupObservation,
     AAudioControlNotices,
+    AAudioFixedCallbackQuantum,
     AAudioPositionalOutput,
     AAudioOutputCaptureRestriction,
     AAudioPlaybackTimestamp,
@@ -152,6 +153,7 @@ impl NativeFacility {
         Self::AAudioOutput,
         Self::AAudioStartupObservation,
         Self::AAudioControlNotices,
+        Self::AAudioFixedCallbackQuantum,
         Self::AAudioPositionalOutput,
         Self::AAudioOutputCaptureRestriction,
         Self::AAudioPlaybackTimestamp,
@@ -235,6 +237,7 @@ impl NativeFacility {
             Self::AAudioOutput => "aaudio-output",
             Self::AAudioStartupObservation => "aaudio-startup-observation",
             Self::AAudioControlNotices => "aaudio-control-notices",
+            Self::AAudioFixedCallbackQuantum => "aaudio-fixed-callback-quantum",
             Self::AAudioPositionalOutput => "aaudio-positional-output",
             Self::AAudioOutputCaptureRestriction => "aaudio-output-capture-restriction",
             Self::AAudioPlaybackTimestamp => "aaudio-playback-timestamp",
@@ -310,7 +313,7 @@ impl NativeFacility {
             AAudioOutput
             | AAudioPlaybackTimestamp
             | AAudioStartupObservation
-            | AAudioControlNotices => (26, true),
+            | AAudioControlNotices | AAudioFixedCallbackQuantum => (26, true),
             AAudioPositionalOutput => (32, true),
             AAudioOutputCaptureRestriction => (29, true),
             NativeImageDecode | NativePngEncode | AAudioResourceRelease => (30, true),

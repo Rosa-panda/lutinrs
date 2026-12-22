@@ -35,6 +35,7 @@ unsafe extern "C" {
     fn AAudioStreamBuilder_setFormat(builder: *mut Builder, value: i32);
     fn AAudioStreamBuilder_setChannelCount(builder: *mut Builder, value: i32);
     fn AAudioStreamBuilder_setBufferCapacityInFrames(builder: *mut Builder, frames: i32);
+    fn AAudioStreamBuilder_setFramesPerDataCallback(builder: *mut Builder, frames: i32);
     fn AAudioStreamBuilder_setSampleRate(builder: *mut Builder, value: i32);
     fn AAudioStreamBuilder_setSharingMode(builder: *mut Builder, value: i32);
     fn AAudioStreamBuilder_setPerformanceMode(builder: *mut Builder, value: i32);
@@ -67,6 +68,7 @@ unsafe extern "C" {
     fn AAudioStream_getDirection(stream: *mut Stream) -> i32;
     fn AAudioStream_getSharingMode(stream: *mut Stream) -> i32;
     fn AAudioStream_getPerformanceMode(stream: *mut Stream) -> i32;
+    fn AAudioStream_getFramesPerDataCallback(stream: *mut Stream) -> i32;
     fn AAudioStream_getFramesPerBurst(stream: *mut Stream) -> i32;
     fn AAudioStream_getBufferCapacityInFrames(stream: *mut Stream) -> i32;
     fn AAudioStream_getBufferSizeInFrames(stream: *mut Stream) -> i32;
@@ -382,6 +384,7 @@ fn voice_usage(builder: NonNull<Builder>) -> Result<(), AudioError> {
 }
 struct CallbackState<T: PcmSample> {
     consumer: UnsafeCell<PcmConsumer<T>>,
+    fixed_frames: i32,
     channels: usize,
     callbacks: AtomicUsize,
     missing_frames: AtomicUsize,
@@ -412,7 +415,7 @@ impl<T: PcmSample> CallbackState<T> {
     }
 }
 
-unsafe extern "C" fn data_callback<T: PcmSample>(
+unsafe extern "C" fn data_callback<T: PcmSample, const FIXED: bool>(
     _stream: *mut Stream,
     user: *mut c_void,
     data: *mut c_void,
@@ -424,6 +427,10 @@ unsafe extern "C" fn data_callback<T: PcmSample>(
     // SAFETY: stable boxed state owned until successful native close.
     let state = unsafe { state.as_ref() };
     if state.closing.load(Ordering::Acquire) {
+        return STOP;
+    }
+    if FIXED && frames != state.fixed_frames {
+        state.report_invalid_buffer();
         return STOP;
     }
     let valid = usize::try_from(frames)
@@ -636,6 +643,15 @@ impl<T: PcmSample> AudioOutputStream<T> {
 
     /// Native capacity requested at open, in frames. This is not the actual
     /// device capacity or a latency measurement. Use format() for the result.
+    /// AAudio's negotiated fixed callback size, or None if sizes can vary.
+    /// This is not the device's native burst size.
+    pub fn callback_frames(&self) -> Result<Option<core::num::NonZeroU32>, AudioError> {
+        let stream = self.pointer()?;
+        let frames = unsafe { AAudioStream_getFramesPerDataCallback(stream.as_ptr()) };
+        let frames = u32::try_from(frames).map_err(|_| AudioError::NegotiationMismatch)?;
+        Ok(core::num::NonZeroU32::new(frames))
+    }
+
     pub fn native_buffer_capacity_request(&self) -> Option<core::num::NonZeroU32> {
         self.native_buffer_capacity_request
     }
@@ -1001,6 +1017,7 @@ pub fn open_output_with_options<T: PcmSample>(
         layout,
         capture_restriction,
         native_buffer_capacity: options.native_buffer_capacity,
+        fixed_callback_frames: options.fixed_callback_frames,
     })?;
     Ok(OpenedAudioOutput { producer, stream, notices })
 }
@@ -1012,14 +1029,23 @@ struct OpenExtensions {
     layout: Option<(OutputChannelLayout, ChannelLayoutApi)>,
     capture_restriction: Option<(OutputCaptureRestriction, CaptureRestrictionApi)>,
     native_buffer_capacity: Option<core::num::NonZeroU32>,
+    fixed_callback_frames: Option<core::num::NonZeroU32>,
 }
 fn open_output_inner<T: PcmSample>(
     config: OutputConfig,
     extensions: OpenExtensions,
 ) -> Result<(PcmProducer<T>, AudioOutputStream<T>), AudioError> {
     let OpenExtensions {
-        effects: effect_api, notices, layout, capture_restriction, native_buffer_capacity,
+        effects: effect_api, notices, layout, capture_restriction, native_buffer_capacity, fixed_callback_frames,
     } = extensions;
+    let fixed_frames = fixed_callback_frames
+        .map(|frames| {
+            if frames.get() as usize > config.ring_frames {
+                return Err(AudioError::InvalidConfig);
+            }
+            i32::try_from(frames.get()).map_err(|_| AudioError::InvalidConfig)
+        })
+        .transpose()?;
     let requested_capacity = native_buffer_capacity
         .map(|frames| i32::try_from(frames.get()).map_err(|_| AudioError::InvalidConfig))
         .transpose()?;
@@ -1029,6 +1055,7 @@ fn open_output_inner<T: PcmSample>(
     let (producer, consumer) = pcm_ring::<T>(config.ring_frames, config.channels)?;
     let mut callback = Box::new(CallbackState {
         consumer: UnsafeCell::new(consumer),
+        fixed_frames: fixed_frames.unwrap_or(0),
         channels: config.channels,
         callbacks: AtomicUsize::new(0),
         missing_frames: AtomicUsize::new(0),
@@ -1055,6 +1082,9 @@ fn open_output_inner<T: PcmSample>(
             AAudioStreamBuilder_setChannelCount(ptr, config.channels as i32);
         }
         AAudioStreamBuilder_setSampleRate(ptr, config.sample_rate_hz as i32);
+        if let Some(frames) = fixed_frames {
+            AAudioStreamBuilder_setFramesPerDataCallback(ptr, frames);
+        }
         if let Some(frames) = requested_capacity {
             AAudioStreamBuilder_setBufferCapacityInFrames(ptr, frames);
         }
@@ -1076,7 +1106,12 @@ fn open_output_inner<T: PcmSample>(
     // native close; state remains live during builder destruction.
     let user = (&mut *callback as *mut CallbackState<T>).cast::<c_void>();
     unsafe {
-        AAudioStreamBuilder_setDataCallback(ptr, Some(data_callback::<T>), user);
+        let callback = if fixed_frames.is_some() {
+            data_callback::<T, true>
+        } else {
+            data_callback::<T, false>
+        };
+        AAudioStreamBuilder_setDataCallback(ptr, Some(callback), user);
         AAudioStreamBuilder_setErrorCallback(ptr, Some(error_callback::<T>), user);
     }
     let mut out = ptr::null_mut();
@@ -1112,6 +1147,7 @@ fn open_output_inner<T: PcmSample>(
         || unsafe { AAudioStream_getDirection(raw) } != OUTPUT
         || owned.format.sharing_mode != SHARED
         || (requested_capacity.is_some() && owned.format.buffer_capacity_frames <= 0)
+        || fixed_frames.is_some_and(|expected| unsafe { AAudioStream_getFramesPerDataCallback(raw) } != expected)
     {
         return Err(AudioError::NegotiationMismatch);
     }

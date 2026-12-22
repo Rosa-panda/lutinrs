@@ -3956,6 +3956,37 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
             return Err("combined AAudio options missed clean retirement or presented a fault".into());
         }
         log::info!("LutinRS verified combined native AAudio output options");
+
+        let quantum = core::num::NonZeroU32::new(96).expect("fixture callback quantum");
+        let fixed_options = AudioOutputOptions::new()
+            .with_fixed_callback_frames(quantum)
+            .with_control_notices();
+        if !matches!(open_output_with_options::<i16>(stereo, fixed_options), Err(AudioError::InvalidConfig)) {
+            return Err("fixed audio callback larger than its app ring was accepted".into());
+        }
+        let fixed = open_output_with_options::<i16>(OutputConfig { ring_frames: 256, ..stereo }, fixed_options)?;
+        let mut stream = fixed.stream;
+        let mut notice = fixed.notices.ok_or("fixed audio notices unavailable")?;
+        if stream.callback_frames()? != Some(quantum) {
+            return Err("AAudio did not report the exact requested callback quantum".into());
+        }
+        stream.request_start()?;
+        if stream.wait_for_start(Duration::from_millis(750))? != PlaybackStartOutcome::Started {
+            return Err("fixed-quantum audio startup failed".into());
+        }
+        let until = Instant::now() + Duration::from_millis(700);
+        while stream.stats()?.callbacks < 2 {
+            if Instant::now() >= until || notice.drain()?.fault.is_some() {
+                return Err("fixed-quantum audio callback delivery failed".into());
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        if notice.drain()?.fault.is_some() || stream.callback_error().is_some() {
+            return Err("native callbacks did not obey the configured quantum".into());
+        }
+        stream.request_stop()?;
+        stream.close()?;
+        log::info!("LutinRS verified exact native fixed-size AAudio output callbacks");
     }
     log::info!("LutinRS verified advancing native AAudio playback timestamp");
     log::info!("LutinRS verified native AAudio silence output");
