@@ -54,7 +54,10 @@ mod memory;
 pub use memory::AppMemoryInfo;
 #[path = "connectivity.rs"]
 mod connectivity;
-pub use connectivity::{ConnectivityState, NetworkAvailability};
+pub use connectivity::{
+    ConnectivityState, DefaultNetworkClose, DefaultNetworkRegistration, DefaultNetworkSubscription,
+    NetworkAvailability,
+};
 #[path = "power.rs"]
 mod power;
 pub use power::{AppPowerInfo, ThermalStatus};

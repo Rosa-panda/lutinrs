@@ -3,6 +3,8 @@ package dev.lutinrs.runnable;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.os.Bundle;
+import android.content.Context;
+import android.net.ConnectivityManager;
 import android.os.ParcelUuid;
 import android.telecom.CallEndpoint;
 import android.telecom.CallAttributes;
@@ -25,6 +27,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
             CallEndpoint second, CallEndpoint third);
 
     private static native int verifyFailureCodes(CallException notTracked, CallException timedOut);
+
+    private static native int verifyNetworkRefusal(Context context,
+            ConnectivityManager.NetworkCallback callback);
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
@@ -71,8 +76,17 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
             int failureVerification = verifyFailureCodes(
                     new CallException(null, CallException.CODE_CALL_IS_NOT_BEING_TRACKED),
                     new CallException(null, CallException.CODE_OPERATION_TIMED_OUT));
-            if (verification == 0 && failureVerification == 0) {
+            if (ConnectivityManager.class.getMethod("registerDefaultNetworkCallback",
+                        ConnectivityManager.NetworkCallback.class).getReturnType() != void.class
+                    || ConnectivityManager.class.getMethod("unregisterNetworkCallback",
+                        ConnectivityManager.NetworkCallback.class).getReturnType() != void.class) {
+                throw new IllegalStateException("default network callback ABI");
+            }
+            int network = verifyNetworkRefusal(getTargetContext(),
+                    new ConnectivityManager.NetworkCallback());
+            if (verification == 0 && failureVerification == 0 && network == 0) {
                 code = Activity.RESULT_OK;
+                result.putString("lutinrs_network_callback", "verified default-network ABI and permission refusal on ART");
                 result.putString("lutinrs_voip", "verified exact native VoIP endpoint choices on ART");
                 result.putString("lutinrs_voip_control_abi", "verified CallControl descriptors on ART");
                 result.putString("lutinrs_voip_catalog", "verified fresh app VoIP route choices on ART");
@@ -84,6 +98,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
                 result.putString("lutinrs_voip_inert_service", "verified inert Telecom binding class on ART");
             } else {
                 result.putInt("native_verification_status", verification);
+                result.putInt("network_verification_status", network);
                 result.putInt("failure_verification_status", failureVerification);
             }
         } catch (ReflectiveOperationException | RuntimeException | LinkageError exception) {

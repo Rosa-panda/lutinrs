@@ -155,6 +155,37 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyNetworkRefusal(
+    raw: *mut core::ffi::c_void,
+    _: *mut core::ffi::c_void,
+    context: *mut core::ffi::c_void,
+    callback: *mut core::ffi::c_void,
+) -> i32 {
+    use core::ptr::NonNull;
+    use lutin_android_bridge::raw::android::{DefaultNetworkRegistration, PermissionState};
+    use lutin_android_bridge::raw::{Env, Error};
+
+    let checked = || -> Result<bool, Error> {
+        // SAFETY: actual Java caller supplies its environment and live
+        // app-owned references of the declared fixture types.
+        let env = unsafe { Env::from_raw(raw) }?;
+        let vm = env.java_vm()?;
+        let context = NonNull::new(context).ok_or(Error::NullResult("context"))?;
+        let callback = NonNull::new(callback).ok_or(Error::NullResult("callback"))?;
+        let subscription = unsafe { vm.register_app_default_network(&env, context, callback) }?;
+        Ok(matches!(
+            subscription,
+            DefaultNetworkRegistration::PermissionUnavailable(PermissionState::Denied)
+        ))
+    };
+    match checked() {
+        Ok(true) => 0,
+        Ok(false) => 1,
+        Err(_) => 2,
+    }
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyFailureCodes(
     env: *mut c_void,
     _class: *mut c_void,

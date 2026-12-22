@@ -11,6 +11,8 @@ public final class JniSmoke {
     private static native int parentIdentity(ClassLoader parent, ClassLoader different, ClassLoader platformParent);
     private static native int readInt(boolean wrongType);
     private static native int powerInfo(android.content.Context context, boolean modern);
+    private static native void networkRegistration(android.content.Context context, Object callback, int mode);
+    private static native boolean networkPayload(Object caps);
     private static native int connectivity(android.content.Context context, int expected);
     private static native int storageCapacity(android.content.Context context);
     private static native int clockInfo();
@@ -256,6 +258,37 @@ public final class JniSmoke {
         if (connectivity(prefsContext, 2) != 0) throw new AssertionError("no default network");
         prefsContext.connectivity.mode = 2;
         if (connectivity(prefsContext, 3) != 0) throw new AssertionError("missing capabilities");
+        var networkContext = new android.content.Context();
+        var owner = networkContext.connectivity;
+        var callback = new android.net.ConnectivityManager.NetworkCallback();
+        owner.expected = callback;
+        networkRegistration(networkContext, callback, 0);
+        networkContext.allowNetworkState = true;
+        networkRegistration(networkContext, new Object(), 1);
+        if (owner.registers != 0 || owner.unregisters != 0) throw new AssertionError("unexpected dispatch");
+        networkRegistration(networkContext, callback, 2);
+        if (owner.retained != null || owner.registers != 1 || owner.unregisters != 1)
+            throw new AssertionError("cross-thread object retention");
+        callback = new android.net.ConnectivityManager.NetworkCallback();
+        owner.expected = callback;
+        owner.throwAfterRegister = true;
+        networkRegistration(networkContext, callback, 3);
+        if (owner.retained != null || owner.registers != 2 || owner.unregisters != 2)
+            throw new AssertionError("uncertain registration cleanup");
+        callback = new android.net.ConnectivityManager.NetworkCallback();
+        owner.expected = callback;
+        owner.throwAfterRegister = false;
+        owner.throwAfterUnregister = true;
+        try {
+            networkRegistration(networkContext, callback, 4);
+            throw new AssertionError("unregister exception swallowed");
+        } catch (IllegalStateException expected) {
+            if (!expected.getMessage().equals("unregister after effect")) throw expected;
+        }
+        if (owner.retained != null || owner.registers != 3 || owner.unregisters != 3)
+            throw new AssertionError("uncertain unregister duplicate");
+        if (!networkPayload(new android.net.NetworkCapabilities()) || networkPayload(new Object()))
+            throw new AssertionError("callback payload verification");
         if (storageCapacity(prefsContext) != 0) throw new AssertionError("app filesystem capacity mismatch");
         if (clockInfo() != 0) throw new AssertionError("clock getter ABI mismatch");
         if (memoryInfo(prefsContext) != 0) throw new AssertionError("memory info signatures mismatch");

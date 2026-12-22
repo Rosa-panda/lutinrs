@@ -214,6 +214,7 @@ pub enum Error {
     AttachmentException,
     MissingFunction(&'static str),
     NullResult(&'static str),
+    UnexpectedJavaType(&'static str),
     InvalidClassName,
     InvalidFieldName,
     StringTooLong,
@@ -261,6 +262,7 @@ impl core::fmt::Display for Error {
             Self::PendingException => f.write_str("JNI call requires no pending Java exception"),
             Self::MissingFunction(name) => write!(f, "JNI table does not contain {name}"),
             Self::NullResult(name) => write!(f, "{name} returned null without a Java exception"),
+            Self::UnexpectedJavaType(expected) => write!(f, "expected Java type {expected}"),
             Self::StringTooLong => f.write_str("Java string length is outside the supported range"),
             Self::InvalidPermissionResult => f.write_str("invalid or mismatched Android permission result data"),
             Self::InvalidPermissionRequest => f.write_str(

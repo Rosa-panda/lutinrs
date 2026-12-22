@@ -1419,6 +1419,86 @@ extern "system" fn Java_JniSmoke_connectivity(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_networkRegistration(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+    callback: *mut c_void,
+    mode: i32,
+) {
+    use raw::android::{
+        DefaultNetworkClose as Close, DefaultNetworkRegistration as Register, PermissionState,
+    };
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let vm = env.java_vm().unwrap();
+    let result = unsafe {
+        vm.register_app_default_network(
+            &env,
+            NonNull::new(context).unwrap(),
+            NonNull::new(callback).unwrap(),
+        )
+    }
+    .unwrap();
+    match (mode, result) {
+        (0, Register::PermissionUnavailable(PermissionState::Denied))
+        | (1, Register::WrongCallbackType) => {}
+        (2, Register::Registered(mut token)) => {
+            let worker_vm = &vm;
+            std::thread::scope(|scope| {
+                scope
+                    .spawn(move || {
+                        worker_vm.with_attached_env(|worker| {
+                            assert_eq!(token.unregister(worker), Ok(Close::Unregistered));
+                            assert_eq!(token.unregister(worker), Ok(Close::AlreadyAttempted));
+                        })
+                        .unwrap()
+                    })
+                    .join()
+                    .unwrap();
+            });
+        }
+        (
+            3,
+            Register::Uncertain {
+                mut subscription,
+                error,
+            },
+        ) => {
+            assert_eq!(error, raw::Error::PendingException);
+            assert_eq!(
+                subscription.unregister(&env),
+                Err(raw::Error::PendingException)
+            );
+            assert!(env.discard_pending_exception().unwrap());
+            assert_eq!(subscription.unregister(&env), Ok(Close::Unregistered));
+        }
+        (4, Register::Registered(mut token)) => {
+            assert_eq!(
+                token.unregister(&env),
+                Ok(Close::Uncertain(raw::Error::PendingException))
+            );
+            assert_eq!(token.unregister(&env), Ok(Close::AlreadyAttempted));
+            assert!(env.exception_pending().unwrap());
+        }
+        _ => panic!("unexpected network registration"),
+    };
+}
+
+#[no_mangle]
+extern "system" fn Java_JniSmoke_networkPayload(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    caps: *mut c_void,
+) -> u8 {
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    match unsafe { env.network_availability_from_callback(NonNull::new(caps).unwrap()) } {
+        Ok(flags) => (flags.internet_capability && flags.validated && !flags.not_metered) as u8,
+        Err(raw::Error::UnexpectedJavaType("NetworkCapabilities")) => 0,
+        value => panic!("unexpected payload: {value:?}"),
+    }
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_storageCapacity(
     ptr: *mut c_void,
     _: *mut c_void,
