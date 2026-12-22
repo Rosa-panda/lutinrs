@@ -79,6 +79,7 @@ fn submit(app: &AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
     let activity = NonNull::new(app.activity_as_ptr()).ok_or("null NativeActivity reference")?;
     vm.with_attached_env(|env| {
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let mut verify_retention = false;
             // SAFETY: NativeActivity owns this live Activity reference.
             if let Some(intent) = unsafe { env.activity_intent(activity) }? {
                 if intent.int_extra("lutinrs-smoke-count", 0)? == -17
@@ -103,6 +104,7 @@ fn submit(app: &AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
                     log::info!("LutinRS verified Intent primitives");
                     log::info!("LutinRS verified Intent metadata");
                     log::info!("LutinRS verified Intent extras");
+                    verify_retention = true;
                 }
             }
             // A cloud Robo launcher need not supply Intent extras. Run the
@@ -119,6 +121,30 @@ fn submit(app: &AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
             let class = unsafe {
                 binding::bind_embedded(env, Some(loader.as_raw()), &CALLBACK_SPEC, DEX, &[native])
             }?;
+            let class = if verify_retention {
+                let retained = vm.keep_class(&class)?;
+                drop(class);
+                let result = std::thread::scope(|scope| {
+                    scope
+                        .spawn(|| {
+                            vm.with_attached_env(|worker| {
+                                let local = retained.local(worker)?;
+                                // SAFETY: generated stateless Runnable can be allocated and
+                                // dropped on this worker without submitting a callback.
+                                let _instance = unsafe { local.alloc_instance() }?;
+                                Ok::<(), lutin_android_bridge::raw::Error>(())
+                            })
+                        })
+                        .join()
+                });
+                result.map_err(|_| "retained class worker panicked")???;
+                let local = retained.local(env)?;
+                retained.close()?;
+                log::info!("LutinRS verified retained class across attachments");
+                local
+            } else {
+                class
+            };
             // SAFETY: our generated Runnable has no fields or constructor invariants.
             let runnable = unsafe { class.alloc_instance() }?;
             // SAFETY: receiver is a live NativeActivity; the instance implements Runnable.

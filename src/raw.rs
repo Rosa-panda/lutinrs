@@ -97,7 +97,8 @@ struct NativeInterface {
     delete_global_ref: Option<DeleteRefFn>,
     delete_local_ref: Option<DeleteRefFn>,
     is_same_object: Option<IsSameObjectFn>,
-    _before_alloc_object: [Slot; 2],
+    new_local_ref: Option<NewGlobalRefFn>,
+    _ensure_local_capacity: Slot,
     alloc_object: Option<AllocObjectFn>,
     _before_new_object_a: [Slot; 2],
     new_object_a: Option<NewObjectAFn>,
@@ -143,6 +144,7 @@ struct NativeInterface {
 pub enum Error {
     NullEnv,
     NullVm,
+    WrongVm,
     VmStatus { function: &'static str, code: i32 },
     NullTable,
     PendingException,
@@ -164,6 +166,7 @@ impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::NullVm => f.write_str("JavaVM pointer is null"),
+            Self::WrongVm => f.write_str("JNI reference belongs to a different JavaVM"),
             Self::VmStatus { function, code } => write!(f, "{function} returned JNI status {code}"),
             Self::NullEnv => f.write_str("JNIEnv pointer is null"),
             Self::NullTable => f.write_str("JNI function table is null"),
@@ -295,6 +298,26 @@ impl<'vm> Vm<'vm> {
         }
     }
 
+    /// Keep a class reachable independently of the creating JNI frame.
+    /// The owner VM must outlive this guard. Unlike the scoped GlobalClass,
+    /// this reference is usable across attached Rust threads of that VM.
+    pub fn keep_class<'owner>(
+        &'owner self,
+        class: &LocalClass<'_, '_>,
+    ) -> Result<VmGlobalClass<'owner, 'vm>, Error> {
+        if class.0.env.java_vm()?.ptr != self.ptr {
+            return Err(Error::WrongVm);
+        }
+        let global = class.to_global()?;
+        let ptr = global.0.ptr;
+        // Transfer sole deletion responsibility from the scoped guard.
+        core::mem::forget(global);
+        Ok(VmGlobalClass {
+            vm: self,
+            ptr: Some(ptr),
+        })
+    }
+
     /// Run with the current thread's already-attached JNI 1.6 environment.
     /// Returns None on a detached thread. Never attaches or detaches,
     /// changes no exception state, and cannot return a borrowed Env.
@@ -377,6 +400,93 @@ pub struct LocalClass<'env, 'thread>(OwnedRef<'env, 'thread>);
 /// This initial API ties cleanup to the creating environment. It is not
 /// a cross-thread or cross-attachment cache.
 pub struct GlobalClass<'env, 'thread>(OwnedRef<'env, 'thread>);
+
+/// A VM-owned global class reference, with no producer JNIEnv stored.
+/// JNI global references are usable by attached threads of the same VM.
+/// The guard keeps the class (and its defining loader) reachable; retaining
+/// it indefinitely can prevent class unloading. Use a bounded owner.
+///
+/// ```compile_fail
+/// use lutin_android_bridge::raw::{LocalClass, Vm, VmGlobalClass};
+/// fn escape<'vm>(vm: Vm<'vm>, class: &LocalClass<'_, '_>) -> VmGlobalClass<'vm, 'vm> {
+///     vm.keep_class(class).unwrap()
+/// }
+/// ```
+pub struct VmGlobalClass<'owner, 'vm> {
+    vm: &'owner Vm<'vm>,
+    ptr: Option<NonNull<c_void>>,
+}
+
+// SAFETY: this owns a JNI global reference, not a local reference or a
+// JNIEnv. JNI permits global references on any attached thread of the VM.
+// The referenced VM outlives all uses by the borrowed owner.
+unsafe impl Send for VmGlobalClass<'_, '_> {}
+// SAFETY: read-only access only duplicates the reference in the caller's
+// own JNI frame. Destruction requires exclusive ownership.
+unsafe impl Sync for VmGlobalClass<'_, '_> {}
+
+impl VmGlobalClass<'_, '_> {
+    /// Make a distinct, frame-local reference on an attached thread.
+    /// Reject the wrong VM before using the global reference there.
+    pub fn local<'env, 'thread>(
+        &self,
+        env: &'env Env<'thread>,
+    ) -> Result<LocalClass<'env, 'thread>, Error> {
+        if env.java_vm()?.ptr != self.vm.ptr {
+            return Err(Error::WrongVm);
+        }
+        let table = env.ready_table()?;
+        // SAFETY: slots 25 (NewLocalRef) and 23 (DeleteLocalRef).
+        let (new, delete) = unsafe {
+            (
+                core::ptr::addr_of!((*table).new_local_ref).read(),
+                core::ptr::addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let new = new.ok_or(Error::MissingFunction("NewLocalRef"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        let global = self.ptr.ok_or(Error::NullResult("closed global class"))?;
+        // SAFETY: the class is held by this guard, and env belongs to its VM.
+        let local = unsafe { new(env.ptr.as_ptr(), global.as_ptr()) };
+        env.owned_ref(local, delete, "NewLocalRef").map(LocalClass)
+    }
+
+    /// Release the global reference explicitly and report VM errors.
+    /// On a detached thread this temporarily attaches it; for frequent
+    /// cleanup, prefer an already-attached thread.
+    pub fn close(mut self) -> Result<(), Error> {
+        self.release()
+    }
+
+    fn release(&mut self) -> Result<(), Error> {
+        if self.ptr.is_none() {
+            return Ok(());
+        }
+        // Do not call ready_table here: deletion is valid with a pending
+        // Java exception, and a borrowed Java caller must keep that exception.
+        self.vm.with_attached_env(|env| {
+            let table = env.table()?;
+            // SAFETY: exact stable JNI DeleteGlobalRef slot.
+            let delete = unsafe { core::ptr::addr_of!((*table).delete_global_ref).read() }
+                .ok_or(Error::MissingFunction("DeleteGlobalRef"))?;
+            if let Some(ptr) = self.ptr.take() {
+                // SAFETY: guard owns the sole deletion responsibility.
+                // Take before deletion, so a subsequent detach error never
+                // results in a second attempt to delete the same reference.
+                unsafe { delete(env.ptr.as_ptr(), ptr.as_ptr()) };
+            }
+            Ok(())
+        })?
+    }
+}
+
+impl Drop for VmGlobalClass<'_, '_> {
+    fn drop(&mut self) {
+        // A Drop cannot report failure; explicit close is the reliable
+        // fallible path. Best effort cleanup never retains a producer Env.
+        let _ = self.release();
+    }
+}
 
 /// A live, frame-local Java object allocated without invoking its constructor.
 pub struct LocalInstance<'env, 'thread>(OwnedRef<'env, 'thread>);
@@ -990,6 +1100,10 @@ mod tests {
             215 * size
         );
         assert_eq!(
+            core::mem::offset_of!(NativeInterface, new_local_ref),
+            25 * size
+        );
+        assert_eq!(
             core::mem::offset_of!(NativeInterface, is_same_object),
             24 * size
         );
@@ -1111,7 +1225,8 @@ mod tests {
             delete_global_ref: None,
             delete_local_ref: None,
             is_same_object: None,
-            _before_alloc_object: [None; 2],
+            new_local_ref: None,
+            _ensure_local_capacity: None,
             alloc_object: None,
             _before_new_object_a: [None; 2],
             new_object_a: None,
@@ -1189,7 +1304,8 @@ mod tests {
             delete_global_ref: None,
             delete_local_ref: None,
             is_same_object: None,
-            _before_alloc_object: [None; 2],
+            new_local_ref: None,
+            _ensure_local_capacity: None,
             alloc_object: None,
             _before_new_object_a: [None; 2],
             new_object_a: None,

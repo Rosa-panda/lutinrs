@@ -207,6 +207,74 @@ extern "system" fn Java_JniSmoke_vmThreads(ptr: *mut c_void, _: *mut c_void) -> 
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_vmGlobalClass(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    throwing: u8,
+) -> i32 {
+    // SAFETY: Java supplied the current frame and environment.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let vm = env.java_vm().unwrap();
+    let class = env.find_class(c"JniSmoke").unwrap();
+    let global = vm.keep_class(&class).unwrap();
+    drop(class);
+    if throwing != 0 {
+        assert!(matches!(
+            env.find_class(c"lutinrs/IntentionallyAbsent"),
+            Err(Error::PendingException)
+        ));
+        return i32::from(global.close().is_err());
+    }
+    // Two consumers obtain independent local references across separate
+    // attachments without relying on FindClass for the application class.
+    let success = std::thread::scope(|scope| {
+        let first = scope.spawn(|| {
+            vm.with_attached_env(|current| global.local(current).unwrap().static_int(c"LEVEL"))
+        });
+        let second = scope.spawn(|| {
+            vm.with_attached_env(|current| global.local(current).unwrap().static_int(c"LEVEL"))
+        });
+        matches!(first.join().unwrap(), Ok(Ok(42))) && matches!(second.join().unwrap(), Ok(Ok(42)))
+    });
+    if !success {
+        return 1;
+    }
+    // Create a retained reference on a native thread and detach the
+    // producer before accessing it elsewhere. No producer Env may survive.
+    let produced = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                vm.with_attached_env(|current| {
+                    let class = current.find_class(c"java/lang/Integer").unwrap();
+                    vm.keep_class(&class).unwrap()
+                })
+                .unwrap()
+            })
+            .join()
+            .unwrap()
+    });
+    if produced.local(&env).unwrap().static_int(c"MAX_VALUE") != Ok(i32::MAX) {
+        return 2;
+    }
+    // Close one class and drop the other on a detached thread, and ensure
+    // the temporary cleanup attachment has been relinquished afterward.
+    let vm_ref = &vm;
+    let cleaned = std::thread::scope(|scope| {
+        scope
+            .spawn(move || {
+                let before = matches!(vm_ref.with_current_env(|_| ()), Ok(None));
+                let closed = global.close().is_ok();
+                drop(produced);
+                let after = matches!(vm_ref.with_current_env(|_| ()), Ok(None));
+                before && closed && after
+            })
+            .join()
+            .unwrap()
+    });
+    i32::from(!cleaned)
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_readInt(ptr: *mut c_void, _: *mut c_void, wrong_type: u8) -> i32 {
     // SAFETY: current Java call supplied the JNI environment.
     let env = unsafe { Env::from_raw(ptr) }.unwrap();

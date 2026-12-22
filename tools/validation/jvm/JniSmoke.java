@@ -7,6 +7,7 @@ public final class JniSmoke {
     private static native java.nio.ByteBuffer buffer(boolean empty);
     private static native Stateless allocStateless();
     private static native int vmThreads();
+    private static native int vmGlobalClass(boolean throwing);
     private static native int readInt(boolean wrongType);
     static final int LEVEL = 42;
     static final long WRONG = 1;
@@ -152,6 +153,13 @@ public final class JniSmoke {
             // JNI lookup uses the exact int signature, not a conversion.
         }
         if (vmThreads() != 0) throw new AssertionError("incorrect VM thread state");
+        if (vmGlobalClass(false) != 0) throw new AssertionError("global class lifetime mismatch");
+        try {
+            vmGlobalClass(true);
+            throw new AssertionError("global cleanup lost pending exception");
+        } catch (NoClassDefFoundError expected) {
+            // Global cleanup on this Java-owned thread must preserve the exception.
+        }
         if (allocStateless() == null || constructions != 0)
             throw new AssertionError("instance must not invoke its constructor");
         if (bind(own) != 0) throw new AssertionError("reference or registration failed");

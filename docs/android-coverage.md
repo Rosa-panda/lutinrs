@@ -243,3 +243,33 @@ same-process replacement case needed before reference-caching work.
 define that old Activities finish and a new root starts; process continuity
 is checked rather than assumed. [android-activity 0.6.2 native glue](https://github.com/rust-mobile/android-activity/blob/v0.6.2/android-activity/src/native_activity/glue.rs)
 finishes/stops its per-Activity native thread after android_main returns.
+
+### Retained VM-owned class references
+
+A caller-owned `Vm` can retain one class using `keep_class`. The new guard
+stores no producer JNIEnv and borrows the VM owner. On another attached
+thread `local` checks VM identity and creates an independently scoped
+JNI local reference. Explicit `close` reports VM/attachment errors, while
+Drop is best effort. Deletion takes ownership before calling JNI so a
+subsequent detach error cannot cause double deletion. On a Java-owned
+thread cleanup preserves a pending exception; detached-thread cleanup
+temporarily attaches, which is intentionally not a hot-path operation.
+Retaining classes can retain their defining loaders, so consumers should
+own a bounded cache and explicitly release it.
+
+[Jni-rs 0.22.5 Global references](https://docs.rs/jni/0.22.5/jni/refs/struct.Global.html)
+likewise permit global references across threads and warn about attachment
+cost during Drop. LutinRS instead ties a guard to the supplied VM owner
+rather than a singleton and produces local frame guards for operations.
+See the [JNI function specification](https://docs.oracle.com/en/java/javase/25/docs/specs/jni/functions.html)
+for NewGlobalRef, NewLocalRef and DeleteGlobalRef. The host JVM test
+creates a reference on an attachment, detaches that producer, exercises
+independent consumers, and releases references from a detached thread.
+This does not implement a process-global class-loader cache by itself.
+
+The explicit emulator smoke now retains the generated Runnable class after
+dropping its original local class reference, attaches a Rust worker,
+creates and drops a stateless instance there, and then uses a fresh local
+reference after the retained global has been closed. The diagnostic
+retention path is only enabled for controlled smoke extras, not the
+default demo launch. Its marker is required per verified Activity.
