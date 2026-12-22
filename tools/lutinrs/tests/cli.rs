@@ -167,6 +167,10 @@ fn capabilities_reports_explicit_android_api_and_abi_without_acting_on_a_device(
         for (name, floor) in [
             ("native-image-crop", 30),
             ("native-image-straight-alpha", 30),
+            ("native-image-half-float", 30),
+            ("native-image-target-color-space", 30),
+            ("adpf-scoped-workers", 33),
+            ("adpf-worker-replacement", 34),
             ("native-jpeg-webp-encode", 30),
             ("native-image-animation", 31),
             ("app-owned-voip-disconnect-reason", 34),

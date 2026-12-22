@@ -55,6 +55,8 @@ pub enum NativeFacility {
     NativeImageDecode,
     NativeImageCrop,
     NativeImageStraightAlpha,
+    NativeImageHalfFloat,
+    NativeImageTargetColorSpace,
     NativeImageAnimation,
     NativePngEncode,
     NativeJpegWebpEncode,
@@ -83,6 +85,8 @@ pub enum NativeFacility {
     ThermalMonitor,
     ThermalHeadroom,
     PerformanceHint,
+    AdpfScopedWorkers,
+    AdpfWorkerReplacement,
     AppOwnedVoipAccount,
     AppOwnedVoipRegistrationObservation,
     AppOwnedVoipMuteObservation,
@@ -164,6 +168,8 @@ impl NativeFacility {
         Self::NativeImageDecode,
         Self::NativeImageCrop,
         Self::NativeImageStraightAlpha,
+        Self::NativeImageHalfFloat,
+        Self::NativeImageTargetColorSpace,
         Self::NativeImageAnimation,
         Self::NativePngEncode,
         Self::NativeJpegWebpEncode,
@@ -192,6 +198,8 @@ impl NativeFacility {
         Self::ThermalMonitor,
         Self::ThermalHeadroom,
         Self::PerformanceHint,
+        Self::AdpfScopedWorkers,
+        Self::AdpfWorkerReplacement,
         Self::AppOwnedVoipAccount,
         Self::AppOwnedVoipRegistrationObservation,
         Self::AppOwnedVoipMuteObservation,
@@ -258,6 +266,8 @@ impl NativeFacility {
             Self::NativeImageDecode => "native-image-decode",
             Self::NativeImageCrop => "native-image-crop",
             Self::NativeImageStraightAlpha => "native-image-straight-alpha",
+            Self::NativeImageHalfFloat => "native-image-half-float",
+            Self::NativeImageTargetColorSpace => "native-image-target-color-space",
             Self::NativeImageAnimation => "native-image-animation",
             Self::NativePngEncode => "native-png-encode",
             Self::NativeJpegWebpEncode => "native-jpeg-webp-encode",
@@ -286,6 +296,8 @@ impl NativeFacility {
             Self::ThermalMonitor => "thermal-monitor",
             Self::ThermalHeadroom => "thermal-headroom",
             Self::PerformanceHint => "performance-hint",
+            Self::AdpfScopedWorkers => "adpf-scoped-workers",
+            Self::AdpfWorkerReplacement => "adpf-worker-replacement",
             Self::AppOwnedVoipAccount => "app-owned-voip-account",
             Self::AppOwnedVoipRegistrationObservation => "app-owned-voip-registration-observation",
             Self::AppOwnedVoipMuteObservation => "app-owned-voip-mute-observation",
@@ -351,6 +363,8 @@ impl NativeFacility {
             NativeImageDecode
             | NativeImageCrop
             | NativeImageStraightAlpha
+            | NativeImageHalfFloat
+            | NativeImageTargetColorSpace
             | NativePngEncode
             | NativeJpegWebpEncode
             | AAudioResourceRelease => (30, true),
@@ -368,7 +382,8 @@ impl NativeFacility {
             ThermalHeadroom | JavaMotionEventCopy | HardwareBufferIdentity | NativeImageAnimation => {
                 (31, true)
             }
-            PerformanceHint => (33, true),
+            PerformanceHint | AdpfScopedWorkers => (33, true),
+            AdpfWorkerReplacement => (34, true),
             AppOwnedVoipAccount
             | AppOwnedVoipRegistrationObservation
             | AppOwnedVoipMuteObservation
