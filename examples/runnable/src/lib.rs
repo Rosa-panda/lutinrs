@@ -970,7 +970,10 @@ fn verify_gpu_import() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn verify_native_frame_ticket(preferred: bool) -> Result<(), Box<dyn std::error::Error>> {
+fn verify_native_frame_ticket(
+    api_level: i32,
+    vm: lutin_android_bridge::raw::Vm<'_>,
+) -> Result<(), Box<dyn std::error::Error>> {
     std::thread::spawn(move || -> Result<(), String> {
         use lutin_android_bridge::native::{FrameError, NativeFrameTicket, NativeLooper};
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
@@ -1012,7 +1015,7 @@ fn verify_native_frame_ticket(preferred: bool) -> Result<(), Box<dyn std::error:
             if !matches!(ticket.try_take(), Err(FrameError::Stale)) {
                 return Err("duplicate frame delivery".into());
             }
-            if preferred {
+            if api_level >= 33 {
                 let mut timeline = NativeFrameTicket::request_preferred_timeline()?;
                 let mut value = None;
                 for _ in 0..20 {
@@ -1041,7 +1044,64 @@ fn verify_native_frame_ticket(preferred: bool) -> Result<(), Box<dyn std::error:
     })
     .join()
     .map_err(|_| "frame worker panicked")??;
+    if api_level >= 30 {
+        verify_native_refresh_subscription(vm)?;
+    }
     log::info!("LutinRS verified native Choreographer frame ticket");
+    Ok(())
+}
+
+fn verify_native_refresh_subscription(
+    vm: lutin_android_bridge::raw::Vm<'_>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{FrameError, NativeLooper, NativeRefreshSubscription};
+    std::thread::scope(|scope| {
+        scope
+            .spawn(move || -> Result<(), String> {
+                vm.with_attached_env(|env| {
+                    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+                        let mut looper = NativeLooper::prepare()?;
+                        // Android supplies the initial value; the fixture does not
+                        // request any display mode change to generate this event.
+                        for _ in 0..2 {
+                            let mut refresh = NativeRefreshSubscription::subscribe(env)?;
+                            if !matches!(
+                                NativeRefreshSubscription::subscribe(env),
+                                Err(FrameError::Busy)
+                            ) {
+                                return Err("duplicate native refresh subscription".into());
+                            }
+                            let mut period = None;
+                            for _ in 0..20 {
+                                let _ = looper.poll_once(std::time::Duration::from_millis(100))?;
+                                if let Some(change) = refresh.try_take_change()? {
+                                    period = Some(change);
+                                    break;
+                                }
+                            }
+                            let period = period
+                                .ok_or("native refresh subscription did not deliver a period")?;
+                            if period.as_nanos() == 0
+                                || refresh.latest()? != Some(period)
+                                || refresh.try_take_change()?.is_some()
+                            {
+                                return Err("native refresh subscription mailbox semantics".into());
+                            }
+                            drop(refresh);
+                        }
+                        log::info!(
+            "LutinRS verified native Choreographer refresh cadence and resubscription"
+        );
+
+                        Ok(())
+                    })();
+                    result.map_err(|error| error.to_string())
+                })
+                .map_err(|error| error.to_string())?
+            })
+            .join()
+            .map_err(|_| "refresh worker panicked")?
+    })?;
     Ok(())
 }
 
@@ -2228,7 +2288,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 };
                 verify_native_codec(codec_cache)?;
                 if env.android_api_level()? >= 29 || cfg!(target_pointer_width = "64") {
-                    verify_native_frame_ticket(env.android_api_level()? >= 33)?;
+                    verify_native_frame_ticket(env.android_api_level()?, env.java_vm()?)?;
                 }
                 if env.android_api_level()? >= 34 {
                     // Local descriptor construction only. No account registration,

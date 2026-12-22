@@ -60,7 +60,11 @@ mod choreographer;
 #[cfg(any(target_os = "android", test))]
 pub use frame_ticket::{FrameError, FrameTiming, PreferredFrameTimeline};
 #[cfg(target_os = "android")]
-pub use choreographer::NativeFrameTicket;
+pub use choreographer::{NativeFrameTicket, NativeRefreshSubscription};
+#[cfg(any(target_os = "android", test))]
+mod refresh_slot;
+#[cfg(any(target_os = "android", test))]
+pub use refresh_slot::NativeRefreshPeriod;
 
 #[cfg(target_os = "android")]
 mod egl_image;

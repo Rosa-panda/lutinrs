@@ -1,6 +1,8 @@
-//! Public NDK one-shot display frame timing for the application's rendering
+//! Public NDK display frame and refresh timing for the application's rendering
 //! thread. No rendering scheduler, perpetual loop, display capture or JNI.
 use super::frame_ticket::{FrameError, FrameSlot, FrameTiming};
+use super::refresh_slot::{NativeRefreshPeriod, RefreshSlot};
+use crate::raw::Env;
 use core::{
     cell::Cell,
     ffi::{c_char, c_void},
@@ -220,5 +222,138 @@ impl Drop for NativeFrameTicket {
             slot.cancel(self.id);
             cell.set(slot);
         });
+    }
+}
+
+type RateRegistration = unsafe extern "C" fn(*mut c_void, FrameCallback, *mut c_void);
+
+#[derive(Clone, Copy)]
+struct RefreshApi {
+    register: RateRegistration,
+    unregister: RateRegistration,
+}
+
+fn refresh_api() -> Option<RefreshApi> {
+    static API: OnceLock<Option<RefreshApi>> = OnceLock::new();
+    *API.get_or_init(|| {
+        let lib = NonNull::new(unsafe { dlopen(c"libandroid.so".as_ptr(), 2) })?;
+        let register = unsafe {
+            dlsym(
+                lib.as_ptr(),
+                c"AChoreographer_registerRefreshRateCallback".as_ptr(),
+            )
+        };
+        let unregister = unsafe {
+            dlsym(
+                lib.as_ptr(),
+                c"AChoreographer_unregisterRefreshRateCallback".as_ptr(),
+            )
+        };
+        if register.is_null() || unregister.is_null() {
+            unsafe { dlclose(lib.as_ptr()) };
+            return None;
+        }
+        // Retain the successful loader reference for process lifetime.
+        Some(RefreshApi {
+            register: unsafe { core::mem::transmute::<*mut c_void, RateRegistration>(register) },
+            unregister: unsafe {
+                core::mem::transmute::<*mut c_void, RateRegistration>(unregister)
+            },
+        })
+    })
+}
+
+thread_local! { static REFRESH: Cell<RefreshSlot> = const { Cell::new(RefreshSlot::new()) }; }
+
+unsafe extern "C" fn deliver_refresh(period_ns: i64, data: *mut c_void) {
+    // Opaque owner-Looper token, never a dereferenceable Rust pointer.
+    let _ = REFRESH.try_with(|cell| {
+        let mut slot = cell.get();
+        slot.deliver(data.addr(), period_ns);
+        cell.set(slot);
+    });
+}
+
+/// Bounded API30 subscription for the display's native vsync period.
+/// This is the current Looper's Choreographer, not a mode-switch control.
+/// It coalesces callbacks into the latest value and runs no user code at
+/// callback time. Thread-affine, one active subscription per Looper thread.
+pub struct NativeRefreshSubscription<'env, 'thread> {
+    instance: NonNull<c_void>,
+    id: usize,
+    unregister: RateRegistration,
+    _env: &'env Env<'thread>,
+}
+
+impl<'env, 'thread> NativeRefreshSubscription<'env, 'thread> {
+    /// Keep the caller-owned ART attachment alive: Android's implementation
+    /// can otherwise attach a native worker as a daemon while registering.
+    pub fn subscribe(env: &'env Env<'thread>) -> Result<Self, FrameError> {
+        if !super::looper::has_thread_looper() {
+            return Err(FrameError::NoLooper);
+        }
+        let api = refresh_api().ok_or(FrameError::Unavailable)?;
+        let instance =
+            NonNull::new(unsafe { AChoreographer_getInstance() }).ok_or(FrameError::Unavailable)?;
+        let id = REFRESH
+            .try_with(|cell| {
+                let mut slot = cell.get();
+                let id = slot.reserve()?;
+                cell.set(slot);
+                Ok(id)
+            })
+            .map_err(|_| FrameError::Unavailable)??;
+        unsafe {
+            (api.register)(
+                instance.as_ptr(),
+                deliver_refresh,
+                core::ptr::without_provenance_mut(id),
+            );
+        }
+        Ok(Self {
+            instance,
+            id,
+            unregister: api.unregister,
+            _env: env,
+        })
+    }
+
+    /// Return the latest observed value, or None before the initial dispatch.
+    pub fn latest(&self) -> Result<Option<NativeRefreshPeriod>, FrameError> {
+        REFRESH
+            .try_with(|cell| cell.get().latest(self.id))
+            .map_err(|_| FrameError::Unavailable)?
+    }
+
+    /// Return one coalesced new period, consumed until a different value
+    /// is delivered. The app still drives its own Looper.
+    pub fn try_take_change(&mut self) -> Result<Option<NativeRefreshPeriod>, FrameError> {
+        REFRESH
+            .try_with(|cell| {
+                let mut slot = cell.get();
+                let result = slot.take(self.id);
+                cell.set(slot);
+                result
+            })
+            .map_err(|_| FrameError::Unavailable)?
+    }
+}
+
+impl Drop for NativeRefreshSubscription<'_, '_> {
+    fn drop(&mut self) {
+        // Invalidate first so an already queued callback cannot populate a
+        // future subscription. Native unregister targets the exact pair.
+        let _ = REFRESH.try_with(|cell| {
+            let mut slot = cell.get();
+            slot.cancel(self.id);
+            cell.set(slot);
+        });
+        unsafe {
+            (self.unregister)(
+                self.instance.as_ptr(),
+                deliver_refresh,
+                core::ptr::without_provenance_mut(self.id),
+            );
+        }
     }
 }

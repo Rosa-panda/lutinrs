@@ -128,3 +128,22 @@ to its main Looper, finishes only its own events, validates three motion
 axes against the standard pointer view, checks an invalid index leaves
 output untouched, and requires synthetic down/up in the same instance. It
 does not record coordinates or install an input service.
+
+### Observe native display cadence (API 30+)
+
+Use `NativeRefreshSubscription` on an ART-attached thread with an Android Looper to
+receive the current native vsync period and later changes. After the app
+dispatches Looper events, `latest` reads the most recent period and
+`try_take_change` consumes one coalesced update. This does not request any
+display change and the period is not the application's measured frame rate.
+
+One active registration per thread is supported. The JNI environment is a
+lifetime witness; the Rust subscription only calls public NDK functions.
+[AOSP registration](https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-security-15.0.0_r8/libs/gui/Choreographer.cpp)
+can otherwise attach a native worker internally. Callbacks only copy a
+number into a thread-local mailbox; they never run application code.
+Drop invalidates the old token before unregistering the exact callback.
+The disposable emulator fixture subscribes, receives the initial period,
+unregisters and repeats without changing the display mode. The
+[NDK registration contract](https://developer.android.com/ndk/reference/group/choreographer#AChoreographer_registerRefreshRateCallback)
+defines callback delivery and removal.
