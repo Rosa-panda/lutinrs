@@ -68,3 +68,21 @@ describe the separate weak allocation and strong reference from promotion.
 The Android smoke test dispatches through a promoted endpoint after
 dropping the original, then checks handler destruction and weak expiry
 before and after creating a different endpoint.
+
+
+### Owned descriptor on the private local parcel
+
+`new_with_fd_handler` opts into one additional fixed-schema private
+transaction. The caller lends a valid `BorrowedFd`; the NDK writes a
+descriptor duplicate into the parcel and a successful non-null read
+creates an independent `OwnedFd` for the Rust handler. The caller
+keeps ownership. These handles can still share open-file state such
+as the offset; this is not reopening a file or copying its content.
+The scalar-only endpoint remains descriptor-disabled. No lookup,
+service publication, foreign Binder, or arbitrary transaction is added.
+
+See the [public NDK Binder parcel ownership contract](https://developer.android.com/ndk/reference/group/ndk-binder#aparcel_readparcelfiledescriptor)
+and [AOSP's duplicate-on-write implementation](https://android.googlesource.com/platform/frameworks/native/+/master/libs/binder/ndk/parcel.cpp).
+The Android fixture uses a same-process socket pair and verifies a
+different descriptor number, actual bytes, error propagation, and
+original-handle usability after the Binder is closed.

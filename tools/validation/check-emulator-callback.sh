@@ -154,7 +154,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS native Vulkan graphics queue unavailable") { vulkan++ }
             $3 == pid && index($0, "LutinRS verified Vulkan own hardware image binding") { vk_image++ }
             $3 == pid && index($0, "LutinRS Vulkan hardware image extension unavailable") { vk_image++ }
-            $3 == pid && index($0, "LutinRS verified direct NDK private local Binder endpoint") { binder++ }
+            $3 == pid && index($0, "LutinRS verified direct NDK private local Binder and owned descriptor") { binder++ }
             $3 == pid && index($0, "LutinRS verified direct native system font matching and UTF-16 run ownership") { font_match++ }
             $3 == pid && index($0, "LutinRS verified direct NDK synthetic AAC roundtrip") { codec++ }
             $3 == pid && index($0, "LutinRS verified direct native AAC PCM ring feed and backpressure") { pcm_feed++ }
@@ -296,7 +296,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS native Vulkan graphics queue unavailable") { vulkan++ }
             $3 == pid && index($0, "LutinRS verified Vulkan own hardware image binding") { vk_image++ }
             $3 == pid && index($0, "LutinRS Vulkan hardware image extension unavailable") { vk_image++ }
-            $3 == pid && index($0, "LutinRS verified direct NDK private local Binder endpoint") { binder++ }
+            $3 == pid && index($0, "LutinRS verified direct NDK private local Binder and owned descriptor") { binder++ }
             $3 == pid && index($0, "LutinRS verified direct native system font matching and UTF-16 run ownership") { font_match++ }
             $3 == pid && index($0, "LutinRS verified direct NDK synthetic AAC roundtrip") { codec++ }
             $3 == pid && index($0, "LutinRS verified direct native AAC PCM ring feed and backpressure") { pcm_feed++ }
@@ -504,7 +504,7 @@ check_activity_replacement() {
             $3 == pid && index($0, "LutinRS native Vulkan graphics queue unavailable") { vulkan++ }
             $3 == pid && index($0, "LutinRS verified Vulkan own hardware image binding") { vk_image++ }
             $3 == pid && index($0, "LutinRS Vulkan hardware image extension unavailable") { vk_image++ }
-            $3 == pid && index($0, "LutinRS verified direct NDK private local Binder endpoint") { binder++ }
+            $3 == pid && index($0, "LutinRS verified direct NDK private local Binder and owned descriptor") { binder++ }
             $3 == pid && index($0, "LutinRS verified direct native system font matching and UTF-16 run ownership") { font_match++ }
             $3 == pid && index($0, "LutinRS verified direct NDK synthetic AAC roundtrip") { codec++ }
             $3 == pid && index($0, "LutinRS verified direct native AAC PCM ring feed and backpressure") { pcm_feed++ }
@@ -673,7 +673,7 @@ check_plain_cloud_launch() {
             $3 == pid && index($0, "LutinRS native Vulkan graphics queue unavailable") { vulkan++ }
             $3 == pid && index($0, "LutinRS verified Vulkan own hardware image binding") { vk_image++ }
             $3 == pid && index($0, "LutinRS Vulkan hardware image extension unavailable") { vk_image++ }
-            $3 == pid && index($0, "LutinRS verified direct NDK private local Binder endpoint") { binder++ }
+            $3 == pid && index($0, "LutinRS verified direct NDK private local Binder and owned descriptor") { binder++ }
             $3 == pid && index($0, "LutinRS verified direct native system font matching and UTF-16 run ownership") { font_match++ }
             $3 == pid && index($0, "LutinRS verified direct NDK synthetic AAC roundtrip") { codec++ }
             $3 == pid && index($0, "LutinRS verified direct native AAC PCM ring feed and backpressure") { pcm_feed++ }

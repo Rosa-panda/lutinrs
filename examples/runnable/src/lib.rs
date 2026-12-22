@@ -1349,10 +1349,60 @@ fn verify_local_binder() -> Result<(), Box<dyn std::error::Error>> {
     if weak.upgrade()?.is_some() || successor.call_serialized(1, 2)? != 2 {
         return Err("expired Binder weak handle matched a new endpoint".into());
     }
+    verify_local_binder_descriptor()?;
     log::info!("LutinRS verified native local Binder weak promotion and expiry");
-    log::info!("LutinRS verified direct NDK private local Binder endpoint");
+    log::info!("LutinRS verified direct NDK private local Binder and owned descriptor");
     Ok(())
 }
+
+fn verify_local_binder_descriptor() -> Result<(), Box<dyn std::error::Error>> {
+    use core::num::NonZeroI32;
+    use lutin_android_bridge::native::{AppLocalBinder, LocalBinderError};
+    use std::{
+        io::{Read, Write},
+        os::{
+            fd::{AsFd, AsRawFd},
+            unix::net::UnixStream,
+        },
+        time::Duration,
+    };
+    let (mut original, mut peer) = UnixStream::pair()?;
+    original.set_read_timeout(Some(Duration::from_millis(500)))?;
+    let original_raw = original.as_raw_fd();
+    let reject = NonZeroI32::new(-8).ok_or("nonzero fixture status")?;
+    let scalar = AppLocalBinder::new(|_, value| Ok(value))?;
+    if !matches!(
+        scalar.call_with_fd(3, original.as_fd()),
+        Err(LocalBinderError::DescriptorHandlerNotConfigured)
+    ) {
+        return Err("scalar Binder unexpectedly enabled the descriptor protocol".into());
+    }
+    let endpoint = AppLocalBinder::new_with_fd_handler(|_, value| Ok(value), move |operation, fd| {
+        if operation != 3 || fd.as_raw_fd() == original_raw {
+            return Err(reject);
+        }
+        let mut receiver = UnixStream::from(fd);
+        let mut payload = [0; 4];
+        receiver.read_exact(&mut payload).map_err(|_| reject)?;
+        Ok(i64::from(u32::from_le_bytes(payload)))
+    })?;
+    peer.write_all(&37_u32.to_le_bytes())?;
+    if endpoint.call_with_fd(3, original.as_fd())? != 37 {
+        return Err("native private Binder did not hand off the duplicate descriptor".into());
+    }
+    if !matches!(endpoint.call_with_fd(9, original.as_fd()), Err(LocalBinderError::Rejected(code)) if code == reject) {
+        return Err("native private Binder did not preserve descriptor handler errors".into());
+    }
+    drop(endpoint);
+    peer.write_all(&41_u32.to_le_bytes())?;
+    let mut payload = [0; 4];
+    original.read_exact(&mut payload)?;
+    if u32::from_le_bytes(payload) != 41 {
+        return Err("private Binder disturbed the original descriptor ownership".into());
+    }
+    Ok(())
+}
+
 
 // Tiny synthetic 3x2 RGBA PNG. No storage, network, or user pixels.
 fn verify_native_image_decode() -> Result<(), Box<dyn std::error::Error>> {

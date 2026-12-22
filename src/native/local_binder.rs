@@ -8,6 +8,7 @@ use core::{
     ptr::{self, NonNull},
 };
 use std::{
+    os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
     panic::{catch_unwind, AssertUnwindSafe},
     rc::Rc,
     sync::{Arc, OnceLock, Weak},
@@ -36,14 +37,17 @@ type Transaction = unsafe extern "C" fn(*mut Binder, u32, *const Parcel, *mut Pa
 const RTLD_NOW: i32 = 2;
 #[cfg(target_pointer_width = "32")]
 const RTLD_NOW: i32 = 0;
+const CALL_FD: u32 = 2; // private fixed ParcelFileDescriptor schema.
 const CALL: u32 = 1; // own private protocol; fixed public FIRST_CALL_TRANSACTION
 const BAD_VALUE: i32 = -22;
 const UNKNOWN_TRANSACTION: i32 = -74;
 const FAILED_TRANSACTION: i32 = i32::MIN + 2;
 
 type Handler = dyn Fn(u16, i64) -> Result<i64, NonZeroI32> + Send + Sync + 'static;
+type FdHandler = dyn Fn(u16, OwnedFd) -> Result<i64, NonZeroI32> + Send + Sync + 'static;
 struct State {
     handler: Box<Handler>,
+    fd_handler: Option<Box<FdHandler>>,
 }
 
 #[link(name = "dl")]
@@ -52,6 +56,9 @@ unsafe extern "C" {
     fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
     fn dlclose(handle: *mut c_void) -> i32;
 }
+type WriteFd = unsafe extern "C" fn(*mut Parcel, i32) -> i32;
+type ReadFd = unsafe extern "C" fn(*const Parcel, *mut i32) -> i32;
+
 struct Api {
     define: unsafe extern "C" fn(*const c_char, Create, Destroy, Transaction) -> *mut Class,
     new: unsafe extern "C" fn(*const Class, *mut c_void) -> *mut Binder,
@@ -68,6 +75,7 @@ struct Api {
     write64: unsafe extern "C" fn(*mut Parcel, i64) -> i32,
     read32: unsafe extern "C" fn(*const Parcel, *mut i32) -> i32,
     read64: unsafe extern "C" fn(*const Parcel, *mut i64) -> i32,
+    fd: Option<(WriteFd, ReadFd)>,
 }
 static API: OnceLock<Option<Api>> = OnceLock::new();
 struct ClassRef(NonNull<Class>);
@@ -96,6 +104,12 @@ fn api() -> Result<&'static Api, LocalBinderError> {
                 unsafe { core::mem::transmute::<*mut c_void, $signature>(ptr.as_ptr()) }
             }};
         }
+        let fd = (|| {
+            Some((
+                symbol!(c"AParcel_writeParcelFileDescriptor", WriteFd),
+                symbol!(c"AParcel_readParcelFileDescriptor", ReadFd),
+            ))
+        })();
         let api = Api {
             define: symbol!(
                 c"AIBinder_Class_define",
@@ -149,6 +163,7 @@ fn api() -> Result<&'static Api, LocalBinderError> {
                 c"AParcel_readInt32",
                 unsafe extern "C" fn(*const Parcel, *mut i32) -> i32
             ),
+            fd,
             read64: symbol!(
                 c"AParcel_readInt64",
                 unsafe extern "C" fn(*const Parcel, *mut i64) -> i32
@@ -201,11 +216,9 @@ unsafe extern "C" fn on_destroy(userdata: *mut c_void) {
     }
 }
 fn invoke(
-    state: &State,
-    operation: u16,
-    value: i64,
+    call: impl FnOnce() -> Result<i64, NonZeroI32>,
 ) -> Result<Result<i64, NonZeroI32>, LocalBinderError> {
-    match catch_unwind(AssertUnwindSafe(|| (state.handler)(operation, value))) {
+    match catch_unwind(AssertUnwindSafe(call)) {
         Ok(result) => Ok(result),
         Err(payload) => {
             // Do not drop a potentially panicking custom payload in an FFI callback.
@@ -220,7 +233,7 @@ unsafe extern "C" fn on_transact(
     input: *const Parcel,
     output: *mut Parcel,
 ) -> i32 {
-    if code != CALL {
+    if code != CALL && code != CALL_FD {
         return UNKNOWN_TRANSACTION;
     }
     if binder.is_null() || input.is_null() || output.is_null() {
@@ -235,19 +248,39 @@ unsafe extern "C" fn on_transact(
     }
     // The class is registered only by this module for its own instances.
     let state = unsafe { &*data.cast::<Arc<State>>() };
-    let (mut operation, mut value) = (0, 0);
-    let code = unsafe { (api.read32)(input, &mut operation) };
-    if code != 0 {
-        return code;
-    }
-    let code = unsafe { (api.read64)(input, &mut value) };
-    if code != 0 {
-        return code;
+    let mut operation = 0;
+    let status = unsafe { (api.read32)(input, &mut operation) };
+    if status != 0 {
+        return status;
     }
     let Ok(operation) = u16::try_from(operation) else {
         return BAD_VALUE;
     };
-    match invoke(state, operation, value) {
+    let response = if code == CALL {
+        let mut value = 0;
+        let status = unsafe { (api.read64)(input, &mut value) };
+        if status != 0 {
+            return status;
+        }
+        invoke(|| (state.handler)(operation, value))
+    } else {
+        let (Some(handler), Some((_, read_fd))) = (&state.fd_handler, api.fd) else {
+            return UNKNOWN_TRANSACTION;
+        };
+        let mut fd = -1;
+        let status = unsafe { read_fd(input, &mut fd) };
+        if status != 0 {
+            return status;
+        }
+        if fd < 0 {
+            return BAD_VALUE;
+        }
+        // SAFETY: on successful non-null read the NDK passes exactly one
+        // owned descriptor to this callback, independent of parcel lifetime.
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        invoke(move || handler(operation, fd))
+    };
+    match response {
         Ok(Ok(value)) => {
             let code = unsafe { (api.write32)(output, 0) };
             if code != 0 {
@@ -264,6 +297,7 @@ pub enum LocalBinderError {
     Unsupported,
     NullResult,
     HandlerPanicked,
+    DescriptorHandlerNotConfigured,
     Rejected(NonZeroI32),
     Native { operation: &'static str, code: i32 },
 }
@@ -354,10 +388,31 @@ impl AppLocalBinder {
     pub fn new(
         handler: impl Fn(u16, i64) -> Result<i64, NonZeroI32> + Send + Sync + 'static,
     ) -> Result<Self, LocalBinderError> {
+        Self::with_handlers(Box::new(handler), None)
+    }
+
+    /// Enable the opt-in, fixed-schema, same-process descriptor transaction.
+    /// The Rust handler owns the independent descriptor read from the parcel.
+    /// No native Binder or descriptor is made discoverable outside this app.
+    pub fn new_with_fd_handler(
+        handler: impl Fn(u16, i64) -> Result<i64, NonZeroI32> + Send + Sync + 'static,
+        fd_handler: impl Fn(u16, OwnedFd) -> Result<i64, NonZeroI32> + Send + Sync + 'static,
+    ) -> Result<Self, LocalBinderError> {
+        Self::with_handlers(Box::new(handler), Some(Box::new(fd_handler)))
+    }
+
+    fn with_handlers(
+        handler: Box<Handler>,
+        fd_handler: Option<Box<FdHandler>>,
+    ) -> Result<Self, LocalBinderError> {
         let api = api()?;
+        if fd_handler.is_some() && api.fd.is_none() {
+            return Err(LocalBinderError::Unsupported);
+        }
         let class = class(api)?;
         let state = Arc::new(State {
-            handler: Box::new(handler),
+            handler,
+            fd_handler,
         });
         let args = (&state as *const Arc<State>).cast_mut().cast();
         let binder =
@@ -384,9 +439,36 @@ impl AppLocalBinder {
     }
 
     pub fn call_direct(&self, operation: u16, value: i64) -> Result<i64, LocalBinderError> {
-        invoke(&self.state, operation, value)?.map_err(LocalBinderError::Rejected)
+        invoke(|| (self.state.handler)(operation, value))?.map_err(LocalBinderError::Rejected)
     }
     pub fn call_serialized(&self, operation: u16, value: i64) -> Result<i64, LocalBinderError> {
+        let input = self.prepare(operation)?;
+        check("AParcel_writeInt64", unsafe {
+            (self.api.write64)(input.raw, value)
+        })?;
+        self.transact(input, CALL)
+    }
+
+    /// Pass one app-owned descriptor as a borrow. Android writes a
+    /// duplicate and the opt-in handler receives an independent owner.
+    /// The two descriptors may share an offset; this does not reopen the file.
+    pub fn call_with_fd(
+        &self,
+        operation: u16,
+        fd: BorrowedFd<'_>,
+    ) -> Result<i64, LocalBinderError> {
+        if self.state.fd_handler.is_none() {
+            return Err(LocalBinderError::DescriptorHandlerNotConfigured);
+        }
+        let (write_fd, _) = self.api.fd.ok_or(LocalBinderError::Unsupported)?;
+        let input = self.prepare(operation)?;
+        check("AParcel_writeParcelFileDescriptor", unsafe {
+            write_fd(input.raw, fd.as_raw_fd())
+        })?;
+        self.transact(input, CALL_FD)
+    }
+
+    fn prepare(&self, operation: u16) -> Result<OwnedParcel<'_>, LocalBinderError> {
         let mut input = OwnedParcel {
             api: self.api,
             raw: ptr::null_mut(),
@@ -400,9 +482,10 @@ impl AppLocalBinder {
         check("AParcel_writeInt32", unsafe {
             (self.api.write32)(input.raw, i32::from(operation))
         })?;
-        check("AParcel_writeInt64", unsafe {
-            (self.api.write64)(input.raw, value)
-        })?;
+        Ok(input)
+    }
+
+    fn transact(&self, mut input: OwnedParcel<'_>, code: u32) -> Result<i64, LocalBinderError> {
         let mut output = OwnedParcel {
             api: self.api,
             raw: ptr::null_mut(),
@@ -413,7 +496,7 @@ impl AppLocalBinder {
         check("AIBinder_transact own endpoint", unsafe {
             (self.api.transact)(
                 self.binder.as_ptr(),
-                CALL,
+                code,
                 &mut transferred,
                 &mut output.raw,
                 0,

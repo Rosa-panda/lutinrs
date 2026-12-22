@@ -30,6 +30,8 @@ TYPE(AIBinder_getUserData,void*(*)(AIBinder*));
 TYPE(AIBinder_prepareTransaction,binder_status_t(*)(AIBinder*,AParcel**));
 TYPE(AIBinder_transact,binder_status_t(*)(AIBinder*,transaction_code_t,AParcel**,AParcel**,binder_flags_t));
 TYPE(AParcel_delete,void(*)(AParcel*));
+TYPE(AParcel_writeParcelFileDescriptor,binder_status_t(*)(AParcel*,int));
+TYPE(AParcel_readParcelFileDescriptor,binder_status_t(*)(const AParcel*,int*));
 TYPE(AParcel_writeInt32,binder_status_t(*)(AParcel*,int32_t));
 TYPE(AParcel_writeInt64,binder_status_t(*)(AParcel*,int64_t));
 TYPE(AParcel_readInt32,binder_status_t(*)(const AParcel*,int32_t*));
