@@ -4,8 +4,9 @@ use core::ffi::{c_char, CStr};
 mod input_fixture;
 mod surface_fixture;
 use lutin_android_bridge::native::{
-    ActivityEvent, BorrowedInputEvent, InputError, InputQueueEvent, NativeActivityContext,
-    NativeActivityError, NativeActivityHandler, NativeWindow, PixelFormat, SurfaceEvent,
+    ActivityEvent, BorrowedInputEvent, InputError, InputQueueEvent, MotionAction,
+    NativeActivityContext, NativeActivityError, NativeActivityHandler, NativeWindow, PixelFormat,
+    SurfaceEvent,
 };
 use lutin_android_bridge::raw::android::NativeConfiguration;
 use lutin_android_bridge::rust_native_activity;
@@ -36,6 +37,7 @@ fn log_instance(id: usize, event: &str) {
 struct Demo {
     id: usize,
     finish_on_resume: bool,
+    finish_on_touch: bool,
     configuration: NativeConfiguration,
     next_configuration: NativeConfiguration,
     surface_fixture: Option<surface_fixture::Fixture>,
@@ -79,9 +81,12 @@ impl NativeActivityHandler for Demo {
         if package != "dev.lutinrs.nativecore" || env.android_main_thread()?.is_none() {
             return Err(NativeActivityError::AppRejected);
         }
-        let finish_on_resume = match unsafe { env.activity_intent(activity) }? {
-            Some(intent) => intent.bool_extra("lutinrs-native-finish", false)?,
-            None => false,
+        let (finish_on_resume, finish_on_touch) = match unsafe { env.activity_intent(activity) }? {
+            Some(intent) => (
+                intent.bool_extra("lutinrs-native-finish", false)?,
+                intent.bool_extra("lutinrs-native-finish-on-touch", false)?,
+            ),
+            None => (false, false),
         };
         if !saved.is_empty() && saved != b"lutinrs-native-state" {
             return Err(NativeActivityError::AppRejected);
@@ -93,6 +98,7 @@ impl NativeActivityHandler for Demo {
         Ok(Self {
             id,
             finish_on_resume,
+            finish_on_touch,
             configuration,
             next_configuration: copy,
             surface_fixture: None,
@@ -166,14 +172,25 @@ impl NativeActivityHandler for Demo {
                     log(c"LutinRS native input dispatch unavailable");
                 }
             }
-            ActivityEvent::InputQueue(InputQueueEvent::Destroyed, _) => {
+            ActivityEvent::InputQueue(InputQueueEvent::Destroyed, queue) if queue.is_managed() => {
                 log_instance(self.id, "input queue destroyed");
             }
             _ => {}
         }
     }
-    fn input(&mut self, _: &NativeActivityContext<'_>, event: BorrowedInputEvent<'_>) -> bool {
-        input_fixture::verify(event, self.id)
+    fn input(&mut self, ctx: &NativeActivityContext<'_>, event: BorrowedInputEvent<'_>) -> bool {
+        let up = self.finish_on_touch
+            && event
+                .motion()
+                .is_some_and(|motion| motion.action() == MotionAction::Up);
+        let handled = input_fixture::verify(event, self.id);
+        if up && handled {
+            self.finish_on_touch = false;
+            if ctx.finish().is_ok() {
+                log_instance(self.id, "finish from input requested");
+            }
+        }
+        handled
     }
 
     fn input_error(&mut self, _: &NativeActivityContext<'_>, _: InputError) {

@@ -10,7 +10,7 @@ test -f "$apk"
 [[ $(adb_cmd shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
 adb_cmd install -r "$apk"
 adb_cmd shell am force-stop "$package"
-adb_cmd shell am start -W -n "$launch"
+adb_cmd shell am start -W -n "$launch" --ez lutinrs-native-finish-on-touch true
 pid=""
 snapshot=""
 for ((attempt=0;attempt<30;attempt++)); do
@@ -140,19 +140,19 @@ foreground=$(adb_cmd shell dumpsys activity activities)
 grep -Eq '(mResumedActivity|topResumedActivity).*dev[.]lutinrs[.]nativecore/android[.]app[.]NativeActivity' <<< "$foreground"
 adb_cmd shell input touchscreen tap "$x" "$y"
 input_verified=0
-for ((attempt=0;attempt<8;attempt++)); do
-    observed=$(adb_cmd shell pidof -s "$package" | tr -d '\r' || true)
-    [[ "$observed" == "$pid" ]] || break
+for ((attempt=0;attempt<16;attempt++)); do
     output=$(adb_cmd logcat -d -v threadtime --pid="$pid" -s 'lutinrs-native:I' '*:S')
     if grep -Eq "LutinRS verified own native motion projection down instance=$instance$" <<< "$output" \
-        && grep -Eq "LutinRS verified own native motion projection up instance=$instance$" <<< "$output"; then
+        && grep -Eq "LutinRS verified own native motion projection up instance=$instance$" <<< "$output" \
+        && python3 "$validator" input-finished "$pid" --instance "$instance" <<<"$output" \
+        && ! grep -q "LutinRS native input dispatch stopped after queue error" <<<"$output"; then
         input_verified=1
         break
     fi
     sleep 0.5
 done
 if (( ! input_verified )); then printf '%s\n' "$output" >&2; exit 1; fi
-printf 'Own native input projection verified PID %s instance %s.\n' "$pid" "$instance"
+printf 'Own native input projection and managed queue teardown verified PID %s instance %s.\n' "$pid" "$instance"
 before_finish=$(adb_cmd logcat -d -v threadtime -s 'lutinrs-native:I' '*:S' | python3 "$validator" pids "$pid")
 adb_cmd shell am force-stop "$package"
 adb_cmd shell am start -W -n "$launch" --ez lutinrs-native-finish true

@@ -52,8 +52,11 @@ compilation, lint, packaging and exported symbol inspection are separate
 from actual lifecycle execution. The dedicated free emulator test
 launches this APK, checks main-thread create/start/resume/window/input
 queue callbacks, verifies a warm resume without another create, and
-requests normal app-only finish to observe Destroy. No global input,
-capture or other-window interactions.
+posts a single synthetic tap only after confirming this disposable emulator
+app has focus. Its Rust input handler requests normal finish on the verified
+touch-up. The test requires that same Activity's managed queue to detach
+before Destroy, with balanced queue lifetimes and no dispatch error. There is
+no global input capture or interaction with another window.
 
 The independent fixture records a distinct instance identity for each create. Android may legitimately recreate the Activity during initial configuration before attaching its window; verification now checks balanced earlier lifetimes and one settled main-thread instance, then requires that exact instance and PID to survive warm pause/resume. A new finish launch must have a distinct process and balanced create/destroy events. This does not treat a restarted or unbalanced Activity as success.
 
