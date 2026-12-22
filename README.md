@@ -93,8 +93,12 @@ See [Rust native audio architecture](docs/native-audio.md) and [native media cod
 
 `native::NativeFacility` provides a typed minimum-API inventory. Its
 host `capabilities` command emits the same inventory as TSV for an explicit
-Android API and ABI. It does not query a device. API eligibility is not a
-guarantee of device support: optional resource
+Android API and ABI. It does not query a device. The table describes each
+facility's ABI, not an app's install or native build minimum. For example,
+`native-activity` can be API-eligible at 25, but the current generated Runnable
+and standalone NativeActivity APKs both declare `minSdk 26`.
+
+API eligibility is not a guarantee of device support: optional resource
 allocations, permissions, codec/driver capabilities and OS services must
 still be checked. No platform-private APIs or permission bypass are part of
 this library.
