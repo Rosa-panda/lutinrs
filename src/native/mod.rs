@@ -103,9 +103,12 @@ pub use image_encode::ImageEncodeError;
 #[cfg(any(target_os = "android", test))]
 mod camera_metadata;
 #[cfg(any(target_os = "android", test))]
-pub use camera_metadata::{CameraMetadataError, CameraMetadataValues, CameraRational};
+pub use camera_metadata::{
+    CameraMetadataError, CameraMetadataValues, CameraRational, CameraStreamCatalog,
+    CameraStreamDirection, CameraStreamMode,
+};
 #[cfg(target_os = "android")]
-pub use camera_metadata::{CameraMetadataRef, CameraMetadataSnapshot};
+pub use camera_metadata::{CameraCharacteristicsSource, CameraMetadataRef, CameraMetadataSnapshot};
 #[cfg(any(target_os = "android", test))]
 mod image_decode;
 #[cfg(any(target_os = "android", test))]

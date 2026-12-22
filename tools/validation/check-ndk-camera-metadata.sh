@@ -5,7 +5,7 @@ bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
 src=$(mktemp)
 trap 'rm -f "$src"' EXIT
 cat > "$src" <<'C'
-#include <camera/NdkCameraMetadata.h>
+#include <camera/NdkCameraManager.h>
 #include <stddef.h>
 #include <type_traits>
 
@@ -13,6 +13,8 @@ static_assert(sizeof(camera_status_t) == sizeof(int32_t));
 static_assert(ACAMERA_OK == 0 && ACAMERA_ERROR_METADATA_NOT_FOUND == -10004);
 static_assert(ACAMERA_TYPE_BYTE == 0 && ACAMERA_TYPE_INT32 == 1 && ACAMERA_TYPE_FLOAT == 2);
 static_assert(ACAMERA_TYPE_INT64 == 3 && ACAMERA_TYPE_DOUBLE == 4 && ACAMERA_TYPE_RATIONAL == 5);
+static_assert(ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS == 0x000d000a);
+static_assert(ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_OUTPUT == 0 && ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_INPUT == 1);
 using Entry = ACameraMetadata_const_entry;
 using Rational = ACameraMetadata_rational;
 static_assert(offsetof(Entry, tag) == 0 && offsetof(Entry, type) == 4 && offsetof(Entry, count) == 8);
@@ -30,6 +32,9 @@ static_assert(std::is_same_v<decltype(Entry::data.r),const Rational*>);
 static_assert(sizeof(Rational) == 8 && alignof(Rational) == alignof(int32_t));
 static_assert(offsetof(Rational, denominator) == 4);
 #define EXPECT(fn,sig) static_assert(std::is_same_v<decltype(&fn),sig>,#fn " prototype")
+EXPECT(ACameraManager_create,ACameraManager*(*)());
+EXPECT(ACameraManager_delete,void(*)(ACameraManager*));
+EXPECT(ACameraManager_getCameraCharacteristics,camera_status_t(*)(ACameraManager*,const char*,ACameraMetadata**));
 EXPECT(ACameraMetadata_getConstEntry,camera_status_t(*)(const ACameraMetadata*,uint32_t,Entry*));
 EXPECT(ACameraMetadata_getAllTags,camera_status_t(*)(const ACameraMetadata*,int32_t*,const uint32_t**));
 EXPECT(ACameraMetadata_copy,ACameraMetadata*(*)(const ACameraMetadata*));

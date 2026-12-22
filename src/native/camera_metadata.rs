@@ -46,6 +46,10 @@ const _: () = {
 pub enum CameraMetadataError {
     Platform(i32),
     CopyFailed,
+    ManagerUnavailable,
+    MissingOutput,
+    InvalidCameraId,
+    MalformedStreamCatalog,
     InconsistentTag,
     UnknownType(u8),
     InvalidStorage,
@@ -60,6 +64,57 @@ pub enum CameraMetadataValues<'a> {
     Double(&'a [f64]),
     Rational(&'a [CameraRational]),
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CameraStreamDirection {
+    Output,
+    Input,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CameraStreamMode {
+    pub format: i32,
+    pub width: u32,
+    pub height: u32,
+    pub direction: CameraStreamDirection,
+}
+
+/// Validated view of the public static stream tuples. No copies and no
+/// proposed session configuration or claim that tuples work simultaneously.
+pub struct CameraStreamCatalog<'a>(core::slice::Iter<'a, [i32; 4]>);
+
+fn stream_catalog(raw: &[i32]) -> Result<CameraStreamCatalog<'_>, CameraMetadataError> {
+    let (chunks, remainder) = raw.as_chunks::<4>();
+    if !remainder.is_empty()
+        || chunks
+            .iter()
+            .any(|row| row[1] <= 0 || row[2] <= 0 || !matches!(row[3], 0 | 1))
+    {
+        return Err(CameraMetadataError::MalformedStreamCatalog);
+    }
+    Ok(CameraStreamCatalog(chunks.iter()))
+}
+impl Iterator for CameraStreamCatalog<'_> {
+    type Item = CameraStreamMode;
+    fn next(&mut self) -> Option<Self::Item> {
+        // stream_catalog only admits complete, positive, documented tuples.
+        let row = self.0.next()?;
+        Some(CameraStreamMode {
+            format: row[0],
+            width: row[1] as u32,
+            height: row[2] as u32,
+            direction: if row[3] == 0 {
+                CameraStreamDirection::Output
+            } else {
+                CameraStreamDirection::Input
+            },
+        })
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+impl ExactSizeIterator for CameraStreamCatalog<'_> {}
 
 // Safety: actual allocation bounds, initialization and immutability across
 // the returned borrow are supplied by the enclosing NDK API contract.
@@ -108,10 +163,18 @@ mod android {
     use core::{marker::PhantomData, mem::MaybeUninit};
 
     const METADATA_NOT_FOUND: i32 = -10004;
+    const STREAM_CONFIGURATIONS: u32 = 0x000d_000a;
 
     #[allow(non_snake_case)]
     #[link(name = "camera2ndk")]
     extern "C" {
+        fn ACameraManager_create() -> *mut c_void;
+        fn ACameraManager_delete(manager: *mut c_void);
+        fn ACameraManager_getCameraCharacteristics(
+            manager: *mut c_void,
+            camera_id: *const core::ffi::c_char,
+            characteristics: *mut *mut c_void,
+        ) -> i32;
         fn ACameraMetadata_getConstEntry(
             metadata: *const c_void,
             tag: u32,
@@ -135,6 +198,52 @@ mod android {
 
     /// Independent copy; frees only its own Android metadata on drop.
     pub struct CameraMetadataSnapshot(NonNull<c_void>);
+
+    /// Read-only app camera manager. Does not enumerate IDs, open devices or
+    /// create capture sessions. Caller supplies the ID from its own UI or policy.
+    pub struct CameraCharacteristicsSource(NonNull<c_void>);
+
+    impl CameraCharacteristicsSource {
+        pub fn new() -> Result<Self, CameraMetadataError> {
+            // SAFETY: no arguments. Null is checked before taking ownership.
+            let manager = unsafe { ACameraManager_create() };
+            NonNull::new(manager)
+                .map(Self)
+                .ok_or(CameraMetadataError::ManagerUnavailable)
+        }
+
+        /// Query one explicitly selected camera's static characteristics.
+        /// The returned metadata owns its allocation independent of the manager.
+        pub fn characteristics(
+            &mut self,
+            camera_id: &core::ffi::CStr,
+        ) -> Result<CameraMetadataSnapshot, CameraMetadataError> {
+            if camera_id.is_empty() {
+                return Err(CameraMetadataError::InvalidCameraId);
+            }
+            let mut result = core::ptr::null_mut();
+            // SAFETY: owned manager, live null-terminated ID, writable exact out slot.
+            let status = unsafe {
+                ACameraManager_getCameraCharacteristics(
+                    self.0.as_ptr(),
+                    camera_id.as_ptr(),
+                    &mut result,
+                )
+            };
+            if status != 0 {
+                return Err(CameraMetadataError::Platform(status));
+            }
+            NonNull::new(result)
+                .map(CameraMetadataSnapshot)
+                .ok_or(CameraMetadataError::MissingOutput)
+        }
+    }
+    impl Drop for CameraCharacteristicsSource {
+        fn drop(&mut self) {
+            // SAFETY: matching deletion of a uniquely owned manager.
+            unsafe { ACameraManager_delete(self.0.as_ptr()) };
+        }
+    }
 
     impl<'a> CameraMetadataRef<'a> {
         /// Borrow metadata provided by a public Android NDK API. This does
@@ -192,6 +301,17 @@ mod android {
             unsafe { borrowed_values(tags, count) }
         }
 
+        /// Validate and iterate the camera's standard stream tuple list.
+        pub fn stream_catalog(
+            &mut self,
+        ) -> Result<Option<CameraStreamCatalog<'_>>, CameraMetadataError> {
+            match self.entry(STREAM_CONFIGURATIONS)? {
+                Some(CameraMetadataValues::Int32(raw)) => stream_catalog(raw).map(Some),
+                Some(_) => Err(CameraMetadataError::MalformedStreamCatalog),
+                None => Ok(None),
+            }
+        }
+
         /// Copy metadata when it must outlive this callback; the result owns
         /// its independent allocation and does not retain the source pointer.
         pub fn try_snapshot(&mut self) -> Result<CameraMetadataSnapshot, CameraMetadataError> {
@@ -221,11 +341,32 @@ mod android {
 }
 
 #[cfg(target_os = "android")]
-pub use android::{CameraMetadataRef, CameraMetadataSnapshot};
+pub use android::{CameraCharacteristicsSource, CameraMetadataRef, CameraMetadataSnapshot};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_validates_complete_tuples_before_iteration() {
+        let raw = [35, 640, 480, 0, 0x22, 1280, 720, 1];
+        let mut modes = stream_catalog(&raw).unwrap();
+        assert_eq!(modes.len(), 2);
+        let first = modes.next().unwrap();
+        assert_eq!((first.format, first.width, first.height), (35, 640, 480));
+        assert_eq!(first.direction, CameraStreamDirection::Output);
+        assert_eq!(
+            modes.next().unwrap().direction,
+            CameraStreamDirection::Input
+        );
+        assert_eq!(modes.len(), 0);
+        for invalid in [&raw[..7], &[35, 0, 720, 0], &[35, 12, 30, 2]] {
+            assert!(matches!(
+                stream_catalog(invalid),
+                Err(CameraMetadataError::MalformedStreamCatalog)
+            ));
+        }
+    }
 
     #[test]
     fn validates_type_and_borrows_exact_element_count() {

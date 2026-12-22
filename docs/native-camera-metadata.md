@@ -24,3 +24,13 @@ and [AOSP metadata storage implementation](https://android.googlesource.com/plat
 The NDK r27c header check covers ABI sizes, field types and functions on
 ARM64, ARMv7, x86 and x86-64. Host tests check typed array decoding and
 refusal of invalid sizes/address layouts, not camera runtime behavior.
+
+
+`CameraCharacteristicsSource` owns an NDK manager supporting read-only
+characteristics for a camera ID explicitly supplied by the app. It does
+not enumerate or monitor cameras. The owned metadata can outlive the
+manager. `stream_catalog` validates every 4-element static tuple before
+exposing an exact-size allocation-free iterator. Individual supported
+modes are not proof that a combination is accepted by the capture stack.
+The NDK prototypes and tag/direction constants are checked on all four
+ABIs; tuple parsing is covered by host tests.
