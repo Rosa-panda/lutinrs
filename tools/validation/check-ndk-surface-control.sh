@@ -26,6 +26,8 @@ TYPE(ASurfaceTransaction_setOnComplete,void(*)(ASurfaceTransaction*,void*,ASurfa
 static_assert(sizeof(AVsyncId)==8);
 TYPE(ASurfaceTransaction_setFrameTimeline,void(*)(ASurfaceTransaction*,AVsyncId));
 #endif
+TYPE(ASurfaceTransactionStats_getLatchTime,int64_t(*)(ASurfaceTransactionStats*));
+TYPE(ASurfaceTransactionStats_getPresentFenceFd,int(*)(ASurfaceTransactionStats*));
 TYPE(ASurfaceTransactionStats_getASurfaceControls,void(*)(ASurfaceTransactionStats*,ASurfaceControl***,size_t*));
 TYPE(ASurfaceTransactionStats_releaseASurfaceControls,void(*)(ASurfaceControl**));
 TYPE(ASurfaceTransactionStats_getPreviousReleaseFenceFd,int(*)(ASurfaceTransactionStats*,ASurfaceControl*));

@@ -72,3 +72,18 @@ that it completes, with the existing guarded release/reuse checks. Android
 may ignore a stale target. Completion is not a measurement of the display
 timestamp or proof of hitting a deadline. See the [public NDK timeline
 contract](https://developer.android.com/ndk/reference/group/native-activity#ASurfaceTransaction_setFrameTimeline).
+
+### Observe latch and presentation evidence
+
+`submit_observed` opts one transaction into a report with the NDK's latch
+timestamp and, if Android provides one, an owned present sync fence.
+`take_presentation_report` takes it once across clones after the completion
+callback. A latch timestamp describes the Android framework latch, not the
+display time. A usable present fence must signal successfully; an absent
+descriptor is not presentation evidence. Neither is permission to reuse
+the frame: use the separate release fence for its previous buffer.
+
+The fixture queries only completion-time data for its own replacement
+transaction, after checking completion. It requires the reported latch
+and either a successful present-fence signal or an explicit unavailable
+result. See the [NDK present fence contract](https://developer.android.com/ndk/reference/group/native-activity#ASurfaceTransactionStats_getPresentFenceFd).

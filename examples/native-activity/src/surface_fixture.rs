@@ -8,8 +8,8 @@ use core::{
 };
 use lutin_android_bridge::native::{
     AppSurfaceLayer, HardwareBuffer, HardwareBufferUsage, NativeFrameTicket,
-    NativePresentationTarget, NativeWindow, PixelFormat, RetiredSurfaceBuffer, SurfaceCommit,
-    SurfaceCommitStatus, SurfaceReclaim, SurfaceReleaseStatus,
+    NativePresentationTarget, NativeSyncFence, NativeWindow, PixelFormat, RetiredSurfaceBuffer,
+    SurfaceCommit, SurfaceCommitStatus, SurfaceReclaim, SurfaceReleaseStatus, SyncFenceStatus,
 };
 use std::{
     collections::HashMap,
@@ -43,6 +43,8 @@ struct Probe {
     frames: u16,
     first_allocation: usize,
     attach_timeline: bool,
+    report_checked: bool,
+    pending_present: Option<NativeSyncFence>,
 }
 enum Phase {
     First(SurfaceCommit),
@@ -174,6 +176,48 @@ impl Probe {
                 }
             }
             SurfaceCommitStatus::Completed => {
+                if !self.report_checked {
+                    let Phase::Replacement(ticket) = &self.phase else {
+                        return false;
+                    };
+                    let Some(report) = ticket.take_presentation_report() else {
+                        log(c"LutinRS own SurfaceControl completion report missing");
+                        self.phase = Phase::Finished;
+                        return false;
+                    };
+                    if report.latch_time_ns.is_none() || ticket.take_presentation_report().is_some()
+                    {
+                        log(c"LutinRS own SurfaceControl latch report invalid or repeated");
+                        self.phase = Phase::Finished;
+                        return false;
+                    }
+                    marker("verified own SurfaceControl latch report", self.instance);
+                    if report.present_fence.is_none() {
+                        marker(
+                            "own SurfaceControl present fence not available",
+                            self.instance,
+                        );
+                    }
+                    self.pending_present = report.present_fence;
+                    self.report_checked = true;
+                }
+                if let Some(fence) = &self.pending_present {
+                    match fence.status() {
+                        Ok(SyncFenceStatus::Pending) => return true,
+                        Ok(SyncFenceStatus::Signaled) => {
+                            self.pending_present = None;
+                            marker(
+                                "verified own SurfaceControl present fence signaled",
+                                self.instance,
+                            );
+                        }
+                        _ => {
+                            log(c"LutinRS own SurfaceControl present fence did not signal successfully");
+                            self.phase = Phase::Finished;
+                            return false;
+                        }
+                    }
+                }
                 let previous = self.layer.take_previous_release();
                 if self.layer.take_previous_release().is_some() {
                     log(c"LutinRS own SurfaceControl returned a release twice");
@@ -210,9 +254,15 @@ impl Probe {
     }
 
     fn submit_replacement(&mut self, timeline: Option<NativePresentationTarget>) -> bool {
-        match fresh_buffer()
-            .and_then(|buffer| submit(&mut self.layer, buffer, [0x30, 0x70, 0x20, 0xff], timeline))
-        {
+        match fresh_buffer().and_then(|buffer| {
+            submit(
+                &mut self.layer,
+                buffer,
+                [0x30, 0x70, 0x20, 0xff],
+                timeline,
+                true,
+            )
+        }) {
             Ok(ticket) => {
                 self.phase = Phase::Replacement(ticket);
                 self.frames = 0;
@@ -254,7 +304,13 @@ impl Probe {
             "verified own previous SurfaceControl fence signaled",
             self.instance,
         );
-        match submit(&mut self.layer, buffer, [0x60, 0x20, 0x50, 0xff], None) {
+        match submit(
+            &mut self.layer,
+            buffer,
+            [0x60, 0x20, 0x50, 0xff],
+            None,
+            false,
+        ) {
             Ok(ticket) => {
                 self.phase = Phase::Reused(ticket);
                 self.frames = 0;
@@ -277,6 +333,7 @@ fn submit(
     mut buffer: HardwareBuffer,
     rgba: [u8; 4],
     timeline: Option<NativePresentationTarget>,
+    observe: bool,
 ) -> Result<SurfaceCommit, ()> {
     // App-only allocation: fresh or returned after proven release.
     let mut writer = unsafe { buffer.lock_write() }.map_err(|_| ())?;
@@ -285,9 +342,10 @@ fn submit(
     writer.write_packed(&pixels).map_err(|_| ())?;
     writer.unlock_sync().map_err(|_| ())?;
     unsafe {
-        match timeline {
-            Some(target) => child.submit_for_timeline(buffer, None, target),
-            None => child.submit(buffer, None),
+        if observe {
+            child.submit_observed(buffer, None, timeline)
+        } else {
+            child.submit(buffer, None)
         }
     }
     .map_err(|_| ())
@@ -304,7 +362,7 @@ pub(crate) fn start(
     let mut layer = AppSurfaceLayer::from_owned_window(window).map_err(|_| ())?;
     let buffer = fresh_buffer()?;
     let first_allocation = buffer.as_raw().as_ptr().addr();
-    let first = submit(&mut layer, buffer, [0x20, 0x40, 0x60, 0xff], None)?;
+    let first = submit(&mut layer, buffer, [0x20, 0x40, 0x60, 0xff], None, false)?;
     ACTIVE.with(|active| {
         active.borrow_mut().insert(
             token,
@@ -315,6 +373,8 @@ pub(crate) fn start(
                 frames: 0,
                 first_allocation,
                 attach_timeline,
+                report_checked: false,
+                pending_present: None,
             },
         )
     });

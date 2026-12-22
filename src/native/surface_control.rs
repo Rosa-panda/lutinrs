@@ -31,6 +31,8 @@ struct Stats {
 }
 type Complete = unsafe extern "C" fn(*mut c_void, *mut Stats);
 type FrameTimelineSetter = unsafe extern "C" fn(*mut Transaction, i64);
+type LatchGetter = unsafe extern "C" fn(*mut Stats) -> i64;
+type PresentFenceGetter = unsafe extern "C" fn(*mut Stats) -> i32;
 struct Api {
     create_layer: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut Control,
     release_layer: unsafe extern "C" fn(*mut Control),
@@ -38,6 +40,7 @@ struct Api {
     delete_transaction: unsafe extern "C" fn(*mut Transaction),
     apply: unsafe extern "C" fn(*mut Transaction),
     timeline: Option<FrameTimelineSetter>,
+    presentation: Option<(LatchGetter, PresentFenceGetter)>,
     reparent: unsafe extern "C" fn(*mut Transaction, *mut Control, *mut Control),
     visibility: unsafe extern "C" fn(*mut Transaction, *mut Control, i8),
     buffer: unsafe extern "C" fn(*mut Transaction, *mut Control, *mut c_void, i32),
@@ -71,6 +74,18 @@ fn api() -> Result<&'static Api, SurfaceLayerError> {
                 unsafe { core::mem::transmute::<*mut c_void, $kind>(symbol.as_ptr()) }
             }};
         }
+        let latch = NonNull::new(unsafe {
+            dlsym(
+                handle.as_ptr(),
+                c"ASurfaceTransactionStats_getLatchTime".as_ptr(),
+            )
+        });
+        let present_fence = NonNull::new(unsafe {
+            dlsym(
+                handle.as_ptr(),
+                c"ASurfaceTransactionStats_getPresentFenceFd".as_ptr(),
+            )
+        });
         let result = Api {
             create_layer: get!(
                 c"ASurfaceControl_createFromWindow",
@@ -101,6 +116,16 @@ fn api() -> Result<&'static Api, SurfaceLayerError> {
             .map(|ptr| unsafe {
                 core::mem::transmute::<*mut c_void, FrameTimelineSetter>(ptr.as_ptr())
             }),
+            presentation: latch
+                .zip(present_fence)
+                .map(|(latch, present_fence)| unsafe {
+                    (
+                        core::mem::transmute::<*mut c_void, LatchGetter>(latch.as_ptr()),
+                        core::mem::transmute::<*mut c_void, PresentFenceGetter>(
+                            present_fence.as_ptr(),
+                        ),
+                    )
+                }),
             reparent: get!(
                 c"ASurfaceTransaction_reparent",
                 unsafe extern "C" fn(*mut Transaction, *mut Control, *mut Control)
@@ -143,6 +168,7 @@ pub enum SurfaceLayerError {
     Pending,
     InvalidBuffer,
     FrameTimelineUnavailable,
+    PresentationStatsUnavailable,
     AllocationFailed,
     TokenExhausted,
     RegistryUnavailable,
@@ -161,6 +187,7 @@ struct ReleaseSlot {
 struct Callback {
     state: Weak<State>,
     release: Option<Weak<ReleaseSlot>>,
+    presentation: Option<Weak<PresentationSlot>>,
 }
 static CALLBACKS: OnceLock<Mutex<HashMap<usize, Callback>>> = OnceLock::new();
 fn callbacks() -> &'static Mutex<HashMap<usize, Callback>> {
@@ -177,6 +204,9 @@ unsafe extern "C" fn complete(data: *mut c_void, stats: *mut Stats) {
         if let Some(state) = entry.state.upgrade() {
             if let Some(release) = entry.release.and_then(|slot| slot.upgrade()) {
                 record_release(stats, &release);
+            }
+            if let Some(report) = entry.presentation.and_then(|slot| slot.upgrade()) {
+                record_presentation(stats, &report);
             }
             state.transition(1);
         }
@@ -218,14 +248,57 @@ fn record_release(stats: *mut Stats, release: &ReleaseSlot) {
     }
 }
 
+type PresentationSlot = Mutex<Option<SurfacePresentationReport>>;
+
+/// Native evidence associated with exactly one completed transaction.
+/// A latch timestamp is not presentation timing. A missing fence is not
+/// proof of presentation and never permits reusing a displayed buffer.
+pub struct SurfacePresentationReport {
+    pub latch_time_ns: Option<u64>,
+    pub present_fence: Option<NativeSyncFence>,
+}
+
+fn record_presentation(stats: *mut Stats, slot: &PresentationSlot) {
+    if stats.is_null() {
+        return;
+    }
+    let Some((latch, fence)) = api().ok().and_then(|api| api.presentation) else {
+        return;
+    };
+    // SAFETY: completion stats are live in this callback only; nonnegative
+    // FDs are independently owned by the recipient, including descriptor 0.
+    let timestamp = unsafe { latch(stats) };
+    let fd = unsafe { fence(stats) };
+    let latch_time_ns = u64::try_from(timestamp).ok().filter(|time| *time != 0);
+    let present_fence =
+        (fd >= 0).then(|| NativeSyncFence::from_native_owned(unsafe { OwnedFd::from_raw_fd(fd) }));
+    if let Ok(mut slot) = slot.lock() {
+        *slot = Some(SurfacePresentationReport {
+            latch_time_ns,
+            present_fence,
+        });
+    }
+}
+
 /// A read-only status handle, independent of the native layer lifetime.
 /// Completion is for the transaction, NOT permission to reuse the current
 /// displayed buffer. A separate release token is required for the previous buffer.
 #[derive(Clone)]
-pub struct SurfaceCommit(Arc<State>);
+pub struct SurfaceCommit {
+    state: Arc<State>,
+    presentation: Option<Arc<PresentationSlot>>,
+}
 impl SurfaceCommit {
     pub fn status(&self) -> SurfaceCommitStatus {
-        self.0.status()
+        self.state.status()
+    }
+
+    /// Take the optional report once across all ticket clones, after completion.
+    pub fn take_presentation_report(&self) -> Option<SurfacePresentationReport> {
+        if self.status() != SurfaceCommitStatus::Completed {
+            return None;
+        }
+        self.presentation.as_ref()?.lock().ok()?.take()
     }
 }
 struct Tx<'a> {
@@ -366,7 +439,7 @@ impl<'window> AppSurfaceLayer<'window> {
         buffer: HardwareBuffer,
         acquire_fence: Option<OwnedFd>,
     ) -> Result<SurfaceCommit, SurfaceSubmitError> {
-        unsafe { self.submit_inner(buffer, acquire_fence, None) }
+        unsafe { self.submit_inner(buffer, acquire_fence, None, false) }
     }
 
     /// Submit with a fresh API33 Choreographer frame-timeline target.
@@ -383,7 +456,22 @@ impl<'window> AppSurfaceLayer<'window> {
         acquire_fence: Option<OwnedFd>,
         target: NativePresentationTarget,
     ) -> Result<SurfaceCommit, SurfaceSubmitError> {
-        unsafe { self.submit_inner(buffer, acquire_fence, Some(target)) }
+        unsafe { self.submit_inner(buffer, acquire_fence, Some(target), false) }
+    }
+
+    /// Submit and opt in to completion-time latch and presentation evidence.
+    /// The optional timeline target is consumed as in submit_for_timeline.
+    /// The bridge does not acquire a presentation descriptor for ordinary submit.
+    ///
+    /// # Safety
+    /// The buffer ownership and producer-fence requirements of submit apply.
+    pub unsafe fn submit_observed(
+        &mut self,
+        buffer: HardwareBuffer,
+        acquire_fence: Option<OwnedFd>,
+        target: Option<NativePresentationTarget>,
+    ) -> Result<SurfaceCommit, SurfaceSubmitError> {
+        unsafe { self.submit_inner(buffer, acquire_fence, target, true) }
     }
 
     unsafe fn submit_inner(
@@ -391,6 +479,7 @@ impl<'window> AppSurfaceLayer<'window> {
         buffer: HardwareBuffer,
         acquire_fence: Option<OwnedFd>,
         target: Option<NativePresentationTarget>,
+        observe: bool,
     ) -> Result<SurfaceCommit, SurfaceSubmitError> {
         let prepared = (|| {
             let control = self.control.ok_or(SurfaceLayerError::Closed)?;
@@ -422,6 +511,14 @@ impl<'window> AppSurfaceLayer<'window> {
                         .ok_or(SurfaceLayerError::FrameTimelineUnavailable)
                 })
                 .transpose()?;
+            let presentation = if observe {
+                self.api
+                    .presentation
+                    .ok_or(SurfaceLayerError::PresentationStatsUnavailable)?;
+                Some(Arc::new(Mutex::new(None)))
+            } else {
+                None
+            };
             let tx = Tx::new(self.api)?;
             let token = NEXT
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
@@ -441,11 +538,12 @@ impl<'window> AppSurfaceLayer<'window> {
                     Callback {
                         state: Arc::downgrade(&state),
                         release: release.as_ref().map(Arc::downgrade),
+                        presentation: presentation.as_ref().map(Arc::downgrade),
                     },
                 );
-            Ok((control, tx, token, state, release, timeline))
+            Ok((control, tx, token, state, release, timeline, presentation))
         })();
-        let (control, tx, token, state, release, timeline) = match prepared {
+        let (control, tx, token, state, release, timeline, presentation) = match prepared {
             Ok(value) => value,
             Err(error) => {
                 return Err(SurfaceSubmitError {
@@ -482,7 +580,10 @@ impl<'window> AppSurfaceLayer<'window> {
             state: state.clone(),
             previous,
         });
-        Ok(SurfaceCommit(state))
+        Ok(SurfaceCommit {
+            state,
+            presentation,
+        })
     }
     /// Take the prior buffer only when Android handed this transaction an
     /// owned release fence for the same private child. The fence itself may
