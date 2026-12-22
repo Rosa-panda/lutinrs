@@ -46,3 +46,24 @@ Native audio work is documented in [native-audio.md](native-audio.md);
 current implemented API groups and evidence are tracked in
 [android-coverage.md](android-coverage.md). This is an open extension
 map, not a claim that every Android API has already been wrapped.
+
+
+### App-scoped native timing markers
+
+`native::with_native_trace(c"decode thumbnails", || work())` marks a synchronous
+Rust operation directly through `libandroid` (`ATrace_*`). It does not start or
+configure recording. Fixed static labels have no allocation; the operation
+always executes even when no trace is requested. Nested operations close on the
+same OS thread on return or unwind. A future's execution, cross-thread tasks,
+system categories and private platform tracing are intentionally out of scope.
+Trace activation can change externally while the operation runs; a recorded
+marker or completed pair is therefore not guaranteed by the API.
+
+The disposable API 35 fixture allows shell profiling only in its generated
+manifest. The check filters captured records on the emulator to its synthetic
+worker and its own PID and requires the exact begin/begin/end/end order. This is
+a correctness check, not a latency benchmark or a recommendation to enable
+profiling in consumer production manifests.
+
+References: [public Android NDK tracing](https://developer.android.com/ndk/reference/group/tracing),
+[Perfetto app-only ATrace instrumentation](https://perfetto.dev/docs/getting-started/atrace).

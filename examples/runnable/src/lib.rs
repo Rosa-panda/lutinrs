@@ -2854,6 +2854,26 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
     })?
 }
 
+fn emit_native_trace_fixture() {
+    use lutin_android_bridge::native::{native_trace_enabled, with_native_trace};
+    if !native_trace_enabled() {
+        return;
+    }
+    if let Ok(worker) = std::thread::Builder::new()
+        .name("lutin-trace".into())
+        .spawn(|| {
+            let value = with_native_trace(c"lutinrs-fixture-outer", || {
+                with_native_trace(c"lutinrs-fixture-inner", || std::hint::black_box(42))
+            });
+            if value == 42 {
+                log::info!("LutinRS emitted native trace fixture");
+            }
+        })
+    {
+        let _ = worker.join();
+    }
+}
+
 #[no_mangle]
 fn android_main(app: AndroidApp) {
     android_logger::init_once(
@@ -2861,6 +2881,7 @@ fn android_main(app: AndroidApp) {
             .with_tag("lutinrs-demo")
             .with_max_level(log::LevelFilter::Info),
     );
+    emit_native_trace_fixture();
     static NEXT_INSTANCE: AtomicUsize = AtomicUsize::new(1);
     // Only a diagnostic identity, not an Activity reference or synchronization primitive.
     let instance = NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed);

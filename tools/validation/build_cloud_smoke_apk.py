@@ -27,6 +27,7 @@ MANIFEST = f'''<manifest xmlns:android="http://schemas.android.com/apk/res/andro
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
     <application android:label="LutinRS Cloud Smoke" android:hasCode="true"
         android:extractNativeLibs="true" android:usesCleartextTraffic="false">
+        <profileable android:shell="true" />
         <activity android:name="{CLASS}" android:exported="true">
             <meta-data android:name="android.app.lib_name" android:value="lutinrs_runnable_demo" />
             <intent-filter>

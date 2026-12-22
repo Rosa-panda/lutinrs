@@ -156,3 +156,8 @@ pub use sync_fence::NativeSyncFence;
 mod timer;
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_pointer_width = "64")))]
 pub use timer::{NativeTimer, TimerClock, TimerDeadline, TimerSchedule};
+
+#[cfg(any(target_os = "android", test))]
+mod trace;
+#[cfg(target_os = "android")]
+pub use trace::{native_trace_enabled, with_native_trace};

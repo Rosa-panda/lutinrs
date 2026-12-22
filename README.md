@@ -18,7 +18,7 @@ foundation, not a claim of complete Android API or device coverage.
 | Descriptor/core library | Interface declarations, JNI signatures and deterministic DEX |
 | Rust system-ABI layer | Direct JNI references, class loading, registration, VM attachment and Activity dispatch |
 | Native events / graphics | Direct ALooper, app input queue, ANativeWindow, AHardwareBuffer, EGL contexts, app-owned EGLImage and completion fence, private RGBA queue, native frame timing |
-| Native resource / workload | Shared memory, motion sensor queues, optional thermal event and performance-hint ownership |
+| Native resource / workload | Shared memory, motion sensor queues, optional thermal event and performance-hint ownership, app-local NDK trace sections |
 | Native audio / media | Direct AAudio output and SPSC PCM, AAC MediaCodec, app-owned MP4 mux/extract |
 | App-owned call core | Public Telecom account and audio-call descriptor preparation, Rust transaction state, exact DEX callback declarations, one-shot Consumer acknowledgement; no carrier call access |
 | Private app IPC | Direct NDK local Binder ownership and fixed-schema scalar parcels; no global service discovery |

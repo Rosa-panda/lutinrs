@@ -8,7 +8,11 @@ cat > "$src" <<'C'
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
 #include <stddef.h>
+#include <android/trace.h>
 #define TYPE(fn, sig) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn), sig), #fn " prototype")
+TYPE(ATrace_isEnabled,bool(*)(void));
+TYPE(ATrace_beginSection,void(*)(const char*));
+TYPE(ATrace_endSection,void(*)(void));
 _Static_assert(WINDOW_FORMAT_RGBA_8888==1&&WINDOW_FORMAT_RGBX_8888==2&&WINDOW_FORMAT_RGB_565==4,"pixel formats");
 _Static_assert(offsetof(ANativeWindow_Buffer,width)==0&&offsetof(ANativeWindow_Buffer,height)==4&&offsetof(ANativeWindow_Buffer,stride)==8&&offsetof(ANativeWindow_Buffer,format)==12,"buffer int fields");
 _Static_assert(offsetof(ANativeWindow_Buffer,bits)==16,"buffer bits");

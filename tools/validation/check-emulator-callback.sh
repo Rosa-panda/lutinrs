@@ -515,9 +515,48 @@ check_plain_cloud_launch() {
     return 1
 }
 
+# Only the disposable fixture is profiled; no system categories are enabled.
+# On-device filtering never transfers unrelated trace records to the runner.
+check_native_trace() (
+    local pid='' tid='' records='' attempt
+    adb_cmd shell am force-stop "$package"
+    adb_cmd shell atrace --async_start -a "$package" -b 256 >/dev/null
+    trap 'adb_cmd shell atrace --async_stop >/dev/null 2>&1 || true' EXIT
+    adb_cmd shell am start -W -n "$launch" >/dev/null
+    for (( attempt=0; attempt<20; attempt++ )); do
+        pid=$(adb_cmd shell pidof -s "$package" | tr -d '\r' || true)
+        if [[ $pid =~ ^[0-9]+$ ]]; then
+            tid=$(adb_cmd logcat -d --pid="$pid" -v threadtime -s 'lutinrs-demo:I' '*:S' |
+                awk -v pid="$pid" '$3 == pid && index($0, "LutinRS emitted native trace fixture") { tid=$4 } END { print tid }')
+            [[ $tid =~ ^[0-9]+$ && $tid != "$pid" ]] && break
+        fi
+        sleep 1
+    done
+    if (( attempt == 20 )); then
+        echo 'Android app trace was not enabled or emission did not finish.' >&2
+        return 1
+    fi
+    records=$(adb_cmd shell "atrace --async_stop | grep -E '^[[:space:]]*[^[:space:]]*-$tid[[:space:]]+.*tracing_mark_write: (B\|$pid\|lutinrs-fixture-(outer|inner)|E\|$pid)[[:space:]]*\$'") || { echo "No fixture trace records found for its worker." >&2; return 1; }
+    trap - EXIT
+    awk -v pid="$pid" '
+        NF {
+            if (NR == 1) tid = $1
+            if ($1 != tid) exit 1
+            if (NR == 1 && $NF != "B|" pid "|lutinrs-fixture-outer") exit 1
+            if (NR == 2 && $NF != "B|" pid "|lutinrs-fixture-inner") exit 1
+            if (NR >= 3 && $NF != "E|" pid) exit 1
+        }
+        END { if (NR != 4) exit 1 }
+    ' <<< "$records" || return 1
+    echo 'LutinRS verified app-scoped NDK trace nesting'
+)
+
 first=$(check_callback '')
 check_warm_resume "$first"
 second=$(check_callback "$first")
 check_activity_replacement "$second"
-if [[ $mode == cloud ]]; then check_plain_cloud_launch "$second"; fi
+if [[ $mode == cloud ]]; then
+    check_plain_cloud_launch "$second"
+    if (( expected_api >= 29 )); then check_native_trace; fi
+fi
 printf 'App context, storage, Intent read and Rust main-thread callback verified after both cold launches (%s, %s).\n' "$first" "$second"
