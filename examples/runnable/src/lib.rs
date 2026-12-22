@@ -428,9 +428,16 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_checkO
     if unsafe { env.native_window_from_surface(wrong) }.is_ok() {
         return 3;
     }
-    let Ok(window) = (unsafe { env.native_window_from_surface(surface) }) else { return 4 };
+    let Ok(mut window) = (unsafe { env.native_window_from_surface(surface) }) else { return 4 };
     if !matches!(window.dimensions(), Ok((12, 8, _))) {
         return 5;
+    }
+    use lutin_android_bridge::native::BufferRotation;
+    if window.set_buffer_rotation(BufferRotation::Clockwise90).is_err() {
+        return 6;
+    }
+    if window.set_buffer_rotation(BufferRotation::Identity).is_err() {
+        return 7;
     }
     0
 }

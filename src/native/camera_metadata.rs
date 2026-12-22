@@ -104,6 +104,25 @@ impl CameraSensorOrientation {
         }
     }
 
+    /// Calculate the unmirrored clockwise buffer rotation for a front or
+    /// back camera. The caller supplies the current counter-clockwise display
+    /// angle and a sensor orientation already resolved for this device state.
+    /// Unsupported facing or non-quarter-turn inputs return None rather
+    /// than guessing how an external/unknown sensor is mounted.
+    pub fn preview_buffer_rotation(
+        self,
+        facing: CameraLensFacing,
+        display_ccw_degrees: u16,
+    ) -> Option<super::BufferRotation> {
+        super::BufferRotation::from_clockwise_degrees(display_ccw_degrees)?;
+        let clockwise = match facing {
+            CameraLensFacing::Front => 360 + display_ccw_degrees - self.degrees(),
+            CameraLensFacing::Back => self.degrees() + display_ccw_degrees,
+            _ => return None,
+        };
+        super::BufferRotation::from_clockwise_degrees(clockwise % 360)
+    }
+
     fn decode(raw: i64) -> Option<Self> {
         match raw {
             0 => Some(Self::Deg0),
@@ -736,4 +755,17 @@ fn only_documented_realtime_camera_source_is_boot_time() {
     assert_eq!(CameraTimestampSource::from_raw(0), CameraTimestampSource::CameraLocal);
     assert_eq!(CameraTimestampSource::from_raw(1), CameraTimestampSource::BootTime);
     assert_eq!(CameraTimestampSource::from_raw(2), CameraTimestampSource::Unrecognized(2));
+}
+
+#[cfg(test)]
+#[test]
+fn preview_rotation_respects_facing_without_assuming_mirroring() {
+    use super::BufferRotation::*;
+    use CameraLensFacing::{Back, External, Front};
+    assert_eq!(CameraSensorOrientation::Deg270.preview_buffer_rotation(Front, 0), Some(Clockwise90));
+    assert_eq!(CameraSensorOrientation::Deg270.preview_buffer_rotation(Front, 90), Some(Clockwise180));
+    assert_eq!(CameraSensorOrientation::Deg90.preview_buffer_rotation(Back, 270), Some(Identity));
+    assert_eq!(CameraSensorOrientation::Deg90.preview_buffer_rotation(Back, 90), Some(Clockwise180));
+    assert_eq!(CameraSensorOrientation::Deg90.preview_buffer_rotation(External, 90), None);
+    assert_eq!(CameraSensorOrientation::Deg90.preview_buffer_rotation(Back, 360), None);
 }

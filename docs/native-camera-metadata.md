@@ -91,3 +91,22 @@ native metadata copy. It does not capture, compare physical clocks, or
 promise the domain of another camera.
 
 Reference: [NDK camera timestamp source values](https://developer.android.com/ndk/reference/group/camera#acamera_metadata_enum_acamera_sensor_info_timestamp_source).
+
+### Map a resolved sensor angle to a producer buffer rotation
+
+For a known front or back lens, `preview_buffer_rotation` converts the
+caller-supplied counter-clockwise display angle and already-resolved
+sensor angle to an explicit clockwise quarter-turn. External and
+unknown facing or invalid angles produce no guessed transform. Front
+mirroring is separate and not implied. Resolve dynamic camera device
+state before using a sensor angle on foldables.
+
+`NativeWindow::set_buffer_rotation` submits the public Android API 26+
+transform for subsequently queued buffers of an app-owned producer;
+identity clears it. It does not rotate CPU bytes, the device display,
+or an external app's Surface. The independent ART fixture applies and
+clears the transform on a private Surface without presenting or
+sampling any pixels; host tests verify the front/back angle arithmetic.
+
+References: [Android camera preview orientation](https://developer.android.com/media/camera/camera2/camera-preview#orientation_calculation)
+and [NDK native window buffer transforms](https://developer.android.com/ndk/reference/group/a-native-window#ANativeWindow_setBuffersTransform).

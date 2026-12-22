@@ -33,6 +33,9 @@ TYPE(ASurfaceTexture_acquireANativeWindow,ANativeWindow*(*)(ASurfaceTexture*));
 TYPE(ANativeWindow_getHeight,int32_t(*)(ANativeWindow*));
 TYPE(ANativeWindow_getFormat,int32_t(*)(ANativeWindow*));
 TYPE(ANativeWindow_setBuffersGeometry,int32_t(*)(ANativeWindow*,int32_t,int32_t,int32_t));
+TYPE(ANativeWindow_setBuffersTransform,int32_t(*)(ANativeWindow*,int32_t));
+_Static_assert(ANATIVEWINDOW_TRANSFORM_IDENTITY==0 && ANATIVEWINDOW_TRANSFORM_ROTATE_90==4 &&
+    ANATIVEWINDOW_TRANSFORM_ROTATE_180==3 && ANATIVEWINDOW_TRANSFORM_ROTATE_270==7,"window rotation flags");
 _Static_assert(sizeof(ARect)==16&&offsetof(ARect,left)==0&&offsetof(ARect,top)==4&&offsetof(ARect,right)==8&&offsetof(ARect,bottom)==12,"window damage layout");
 TYPE(ANativeWindow_lock,int32_t(*)(ANativeWindow*,ANativeWindow_Buffer*,ARect*));
 TYPE(ANativeWindow_unlockAndPost,int32_t(*)(ANativeWindow*));

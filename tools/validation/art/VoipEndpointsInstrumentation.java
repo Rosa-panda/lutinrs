@@ -337,7 +337,10 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
 
             if (texture == 0) result.putString("lutinrs_surface_texture", "verified retained app SurfaceTexture producer and Java lifetime on ART");
             else result.putInt("lutinrs_surface_texture_failure", texture);
-            if (surface == 0) result.putString("lutinrs_java_surface", "verified independent app Surface references across JNI on ART");
+            if (surface == 0) {
+                result.putString("lutinrs_java_surface", "verified independent app Surface references across JNI on ART");
+                result.putString("lutinrs_native_buffer_rotation", "applied and cleared native rotation on a private producer");
+            }
             else result.putInt("lutinrs_java_surface_failure", surface);
             if (motion == 0) result.putString("lutinrs_java_motion", "verified native app MotionEvent copy and history after recycle on ART");
             else result.putInt("lutinrs_java_motion_failure", motion);

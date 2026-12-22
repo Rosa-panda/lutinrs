@@ -284,3 +284,41 @@ mod tests {
         }
     }
 }
+
+/// Explicit clockwise rotation for a native producer buffer; mirroring is
+/// a separate application choice, not implied by a front-facing camera.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BufferRotation {
+    Identity,
+    Clockwise90,
+    Clockwise180,
+    Clockwise270,
+}
+impl BufferRotation {
+    pub const fn from_clockwise_degrees(degrees: u16) -> Option<Self> {
+        match degrees {
+            0 => Some(Self::Identity),
+            90 => Some(Self::Clockwise90),
+            180 => Some(Self::Clockwise180),
+            270 => Some(Self::Clockwise270),
+            _ => None,
+        }
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    pub(super) const fn native_bits(self) -> i32 {
+        match self {
+            Self::Identity => 0,
+            Self::Clockwise90 => 4,
+            Self::Clockwise180 => 3,
+            Self::Clockwise270 => 7,
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn right_angle_buffer_transforms_are_exact() {
+    assert_eq!([0, 90, 180, 270].map(|angle| BufferRotation::from_clockwise_degrees(angle).unwrap().native_bits()), [0, 4, 3, 7]);
+    assert_eq!(BufferRotation::from_clockwise_degrees(45), None);
+}

@@ -33,6 +33,7 @@ const _: () = {
 unsafe extern "C" {
     fn ANativeWindow_acquire(window: *mut Window);
     fn ANativeWindow_release(window: *mut Window);
+    fn ANativeWindow_setBuffersTransform(window: *mut Window, transform: i32) -> i32;
     fn ANativeWindow_getWidth(window: *mut Window) -> i32;
     fn ANativeWindow_getHeight(window: *mut Window) -> i32;
     fn ANativeWindow_getFormat(window: *mut Window) -> i32;
@@ -225,6 +226,19 @@ impl NativeWindow {
             ANativeWindow_setBuffersGeometry(self.ptr.as_ptr(), width, height, format)
         })
     }
+    /// Tag subsequently queued window buffers with a clockwise rotation
+    /// (API 26+). Identity clears it. The native compositor/consumer applies
+    /// the transform; this does not rotate CPU memory or the physical display.
+    pub fn set_buffer_rotation(&mut self, rotation: super::BufferRotation) -> Result<(), WindowError> {
+        if self.poisoned {
+            return Err(WindowError::Poisoned);
+        }
+        // SAFETY: live app-owned producer and typed public NDK transform bits.
+        status("ANativeWindow_setBuffersTransform", unsafe {
+            ANativeWindow_setBuffersTransform(self.ptr.as_ptr(), rotation.native_bits())
+        })
+    }
+
     /// Ask Android to prefer a rate for this app-owned producer window.
     /// A successful request does not mean the display changed modes. The
     /// API 30 fallback is seamless-only; API 31 adds explicit strategies.
