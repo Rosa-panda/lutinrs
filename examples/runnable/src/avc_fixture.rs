@@ -2,7 +2,7 @@
 use core::{ffi::c_void, marker::PhantomData, ptr::NonNull};
 use lutin_android_bridge::audio::{AudioMediaClock, PlaybackTimestamp};
 use lutin_android_bridge::native::{
-    AvcDecodeInput, AvcMediaExtractor, AvcSurfaceConfig, AvcSyncSeek, InputResult, MediaCodecError,
+    AppYuvReader, AvcDecodeInput, AvcMediaExtractor, AvcSurfaceConfig, AvcSyncSeek, InputResult, MediaCodecError,
     NativeAvcSurfaceDecoder, NativeWindow, SurfaceVideoOutput, TimerClock, TimerDeadline, Yuv420View, YuvCrop,
 };
 use std::time::{Duration, Instant};
@@ -63,11 +63,7 @@ impl FixtureImage<'_> {
         Ok(samples)
     }
 }
-fn compare_yuv_projection(image: &FixtureImage<'_>) -> Result<(), String> {
-    // SAFETY: this app-owned acquired image waited for its producer fence.
-    // The fixture retains its reader and leaves the image immutable.
-    let view =
-        unsafe { Yuv420View::from_ndk_image(image.0) }.map_err(|e| format!("YUV view: {e:?}"))?;
+fn compare_yuv_projection(image: NonNull<c_void>, view: Yuv420View<'_>) -> Result<(), String> {
     if view.crop()
         != (YuvCrop {
             left: 0,
@@ -101,15 +97,15 @@ fn compare_yuv_projection(image: &FixtureImage<'_>) -> Result<(), String> {
             unsafe {
                 status(
                     "raw YUV plane",
-                    AImage_getPlaneData(image.0.as_ptr(), i, &mut data, &mut len),
+                    AImage_getPlaneData(image.as_ptr(), i, &mut data, &mut len),
                 )?;
                 status(
                     "raw YUV row stride",
-                    AImage_getPlaneRowStride(image.0.as_ptr(), i, &mut row),
+                    AImage_getPlaneRowStride(image.as_ptr(), i, &mut row),
                 )?;
                 status(
                     "raw YUV pixel stride",
-                    AImage_getPlanePixelStride(image.0.as_ptr(), i, &mut step),
+                    AImage_getPlanePixelStride(image.as_ptr(), i, &mut step),
                 )?;
             }
             let divisor = if i == 0 { 1 } else { 2 };
@@ -184,7 +180,8 @@ pub(super) fn offscreen() -> Result<(FixtureReader, NativeWindow), String> {
 }
 
 fn fixture() -> Result<(), String> {
-    let (reader, mut window) = offscreen()?;
+    let mut reader = AppYuvReader::new(32, 32, 2).map_err(|e| format!("owned YUV reader: {e:?}"))?;
+    let (window, mut consumer) = reader.split();
     let config = AvcSurfaceConfig {
         width: 32,
         height: 32,
@@ -192,7 +189,7 @@ fn fixture() -> Result<(), String> {
         pps: PPS,
     };
     let mut decoder =
-        NativeAvcSurfaceDecoder::new(&mut window, config).map_err(|e| e.to_string())?;
+        NativeAvcSurfaceDecoder::new(window, config).map_err(|e| e.to_string())?;
     let input = [(FRAME_A, 100_000), (FRAME_B, 300_000)];
     let mut sent = 0;
     let mut input_ended = false;
@@ -262,22 +259,20 @@ fn fixture() -> Result<(), String> {
         return Err("AVC decoder did not discard the selected frame or complete EOS".into());
     }
     let expected_time = submitted.ok_or("AVC processed no surface submission")?;
-    let image = loop {
+    let mut image = loop {
         if Instant::now() >= deadline {
             return Err("AVC submitted frame did not reach its own native reader".into());
         }
-        if let Some(frame) = reader.try_acquire()? {
+        if let Some(frame) = consumer.try_next().map_err(|e| format!("owned YUV acquire: {e:?}"))? {
             break frame;
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    let mut timestamp = -1;
+    let raw = image.as_raw();
+    let timestamp = image.timestamp_nanos().map_err(|e| format!("owned YUV timestamp: {e:?}"))?;
     let mut planes = 0;
-    status("AVC AImage_getTimestamp", unsafe {
-        AImage_getTimestamp(image.0.as_ptr(), &mut timestamp)
-    })?;
     status("AVC AImage_getNumberOfPlanes", unsafe {
-        AImage_getNumberOfPlanes(image.0.as_ptr(), &mut planes)
+        AImage_getNumberOfPlanes(raw.as_ptr(), &mut planes)
     })?;
     if timestamp as u128 != expected_time || planes != 3 {
         return Err(format!("AVC surface timestamp/layout mismatch: {timestamp}/{planes}, expected {expected_time}/3"));
@@ -286,7 +281,7 @@ fn fixture() -> Result<(), String> {
         let mut data = core::ptr::null_mut();
         let mut length = 0;
         status("AVC AImage_getPlaneData", unsafe {
-            AImage_getPlaneData(image.0.as_ptr(), i as i32, &mut data, &mut length)
+            AImage_getPlaneData(raw.as_ptr(), i as i32, &mut data, &mut length)
         })?;
         // Only the first visible pixel of the known zero-crop fixture;
         // never assume contiguous native rows, chroma stride, or padding.
@@ -296,13 +291,15 @@ fn fixture() -> Result<(), String> {
             ));
         }
     }
-    compare_yuv_projection(&image)?;
+    let view = image.view().map_err(|e| format!("owned YUV view: {e:?}"))?;
+    compare_yuv_projection(raw, view)?;
     log::info!("LutinRS verified borrowed YUV plane projection from synthetic AVC");
     drop(image);
-    if reader.try_acquire()?.is_some() {
+    if consumer.try_latest().map_err(|e| format!("owned YUV latest: {e:?}"))?.is_some() {
         return Err("AVC frame that was discarded reached the surface".into());
     }
     decoder.close().map_err(|e| e.to_string())?;
+    log::info!("LutinRS verified owned YUV reader and slot lifecycle");
     log::info!("LutinRS verified native AVC surface timestamps and app-owned YUV output");
     log::info!("LutinRS verified native AVC timestamp from a synthetic audio anchor");
     Ok(())

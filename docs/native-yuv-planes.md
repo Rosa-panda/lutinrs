@@ -33,3 +33,13 @@ app-owned CPU-readable image reader. It compares near, odd-offset and
 far-edge values against independent NDK plane data and stride lookup, and
 rejects reads outside the visible crop. This uses no camera. Host tests
 exercise odd crop origins and actual uninitialized padding independently.
+
+
+`AppYuvReader` owns the NDK reader and a distinct retained producer-window
+reference. Its split borrow gives one app-owned decoder the producer while
+the one consumer acquires synchronously, retaining the reader and preventing
+a second acquired frame across all image and plane borrows. Drop returns the
+image slot exactly once. Old pending frames may be discarded explicitly
+using acquire-latest; there is no automatic capture or polling. The
+synthetic AVC CI test verifies the reader's safe acquisition, timestamp,
+borrowed samples and frame teardown without a physical camera.

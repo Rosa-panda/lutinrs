@@ -21,7 +21,7 @@ use std::{
 };
 
 #[repr(C)]
-struct Reader {
+pub(super) struct Reader {
     _opaque: [u8; 0],
 }
 #[repr(C)]
@@ -48,7 +48,7 @@ const NO_BUFFER: i32 = -30001;
 
 #[link(name = "mediandk")]
 unsafe extern "C" {
-    fn AImageReader_newWithUsage(
+    pub(super) fn AImageReader_newWithUsage(
         width: i32,
         height: i32,
         format: i32,
@@ -56,18 +56,18 @@ unsafe extern "C" {
         max_images: i32,
         out: *mut *mut Reader,
     ) -> i32;
-    fn AImageReader_delete(reader: *mut Reader);
+    pub(super) fn AImageReader_delete(reader: *mut Reader);
     fn AImageReader_setImageListener(reader: *mut Reader, listener: *mut ImageListener) -> i32;
-    fn AImageReader_getWindow(reader: *mut Reader, out: *mut *mut c_void) -> i32;
-    fn AImageReader_acquireNextImage(reader: *mut Reader, out: *mut *mut Image) -> i32;
-    fn AImageReader_acquireLatestImage(reader: *mut Reader, out: *mut *mut Image) -> i32;
-    fn AImage_delete(image: *mut Image);
+    pub(super) fn AImageReader_getWindow(reader: *mut Reader, out: *mut *mut c_void) -> i32;
+    pub(super) fn AImageReader_acquireNextImage(reader: *mut Reader, out: *mut *mut Image) -> i32;
+    pub(super) fn AImageReader_acquireLatestImage(reader: *mut Reader, out: *mut *mut Image) -> i32;
+    pub(super) fn AImage_delete(image: *mut Image);
     pub(super) fn AImage_getWidth(image: *const Image, out: *mut i32) -> i32;
     pub(super) fn AImage_getHeight(image: *const Image, out: *mut i32) -> i32;
     pub(super) fn AImage_getFormat(image: *const Image, out: *mut i32) -> i32;
     pub(super) fn AImage_getNumberOfPlanes(image: *const Image, out: *mut i32) -> i32;
     pub(super) fn AImage_getCropRect(image: *const Image, out: *mut Crop) -> i32;
-    fn AImage_getTimestamp(image: *const Image, out: *mut i64) -> i32;
+    pub(super) fn AImage_getTimestamp(image: *const Image, out: *mut i64) -> i32;
     pub(super) fn AImage_getPlaneData(
         image: *const Image,
         index: i32,
