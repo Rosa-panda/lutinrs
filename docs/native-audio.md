@@ -356,3 +356,15 @@ Android. This neither enumerates devices nor changes system routing.
 Only the caller's app-owned output stream is affected.
 
 Source: [AAudio device selection and readback](https://developer.android.com/ndk/reference/group/audio#AAudioStreamBuilder_setDeviceId).
+
+
+### Keep audio timestamp reference clocks explicit
+
+The existing `playback_timestamp` remains monotonic. The direct
+`playback_timestamp_in` can also query Android's BOOTTIME using its public
+AAudio clock selector. The result carries that domain; it cannot be used
+as the monotonic media clock without a separately measured correlation.
+This is the app stream's native endpoint timeline, not a wall clock or
+a substitute for an end-to-end latency measurement.
+
+Source: [AAudio timestamp clock contract](https://developer.android.com/ndk/reference/group/audio#AAudioStream_getTimestamp).

@@ -1,6 +1,7 @@
 //! Rust-owned low-latency AAudio output stream.
 //! The native callback copies preallocated interleaved PCM, pads underruns,
 //! and publishes errors without blocking, allocation, JNI or network I/O.
+use super::{ClockedPlaybackTimestamp, PlaybackClock};
 use super::{output_device::classify_device, OutputDeviceId, OutputDeviceStatus, PlaybackQueueSample};
 use super::ring::{pcm_ring, PcmConsumer, PcmProducer, PcmRingError, PcmSample};
 use super::{
@@ -103,6 +104,7 @@ const DISCONNECTED: i32 = -899;
 const TIMEOUT: i32 = -885;
 const INVALID_STATE: i32 = -895;
 const CLOCK_MONOTONIC: i32 = 1;
+const CLOCK_BOOTTIME: i32 = 7;
 #[cfg(target_pointer_width = "64")]
 const RTLD_NOW: i32 = 2;
 #[cfg(target_pointer_width = "32")]
@@ -842,23 +844,38 @@ impl<T: PcmSample> AudioOutputStream<T> {
     /// Never call from a real-time audio callback. The same clock as native
     /// monotonic frame and timer deadlines is used; it excludes suspend.
     pub fn playback_timestamp(&self) -> Result<Option<PlaybackTimestamp>, AudioError> {
+        Ok(self.playback_timestamp_in(PlaybackClock::Monotonic)?.and_then(ClockedPlaybackTimestamp::as_monotonic))
+    }
+
+    /// Request one AAudio frame-position sample in a specific native
+    /// elapsed clock. BOOTTIME includes suspend and must not be
+    /// reinterpreted as the monotonic media clock.
+    pub fn playback_timestamp_in(
+        &self,
+        clock: PlaybackClock,
+    ) -> Result<Option<ClockedPlaybackTimestamp>, AudioError> {
         let stream = self.pointer()?;
+        let clock_id = match clock {
+            PlaybackClock::Monotonic => CLOCK_MONOTONIC,
+            PlaybackClock::BootTime => CLOCK_BOOTTIME,
+        };
         let mut frame = -1;
         let mut nanos = -1;
-        // SAFETY: live owned stream, fixed supported clock and writable
-        // out-parameters. They're used only after native success.
+        // SAFETY: same live app-owned stream, fixed supported clock ID,
+        // and valid writable out-parameters read only on success.
         let result = unsafe {
-            AAudioStream_getTimestamp(stream.as_ptr(), CLOCK_MONOTONIC, &mut frame, &mut nanos)
+            AAudioStream_getTimestamp(stream.as_ptr(), clock_id, &mut frame, &mut nanos)
         };
         if result == INVALID_STATE {
             return Ok(None);
         }
         status("AAudioStream_getTimestamp", result)?;
-        Ok(Some(PlaybackTimestamp {
+        Ok(Some(ClockedPlaybackTimestamp {
             frame_position: u64::try_from(frame)
                 .map_err(|_| AudioError::InvalidPlaybackTimestamp)?,
-            monotonic_nanos: u64::try_from(nanos)
+            elapsed_nanos: u64::try_from(nanos)
                 .map_err(|_| AudioError::InvalidPlaybackTimestamp)?,
+            clock,
         }))
     }
 

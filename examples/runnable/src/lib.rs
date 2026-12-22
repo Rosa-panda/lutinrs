@@ -3804,6 +3804,18 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
         // Only this app's native worker sleeps; audio callback never blocks.
         std::thread::sleep(Duration::from_millis(10));
     }
+    {
+        use lutin_android_bridge::{audio::PlaybackClock, native::TimerClock};
+        let sample = stream.playback_timestamp_in(PlaybackClock::BootTime)?
+            .ok_or("started AAudio did not publish its BOOTTIME timestamp")?;
+        let now = TimerClock::BootTime.now()?.as_nanos();
+        if sample.clock != PlaybackClock::BootTime || sample.as_monotonic().is_some()
+            || now.abs_diff(u128::from(sample.elapsed_nanos)) > 2_000_000_000
+        {
+            return Err("AAudio BOOTTIME timestamp was not in its declared domain".into());
+        }
+        log::info!("LutinRS verified native AAudio BOOTTIME separate from monotonic timestamps");
+    }
     if stream.state()? != PlaybackState::Started {
         return Err("AAudio playback stopped before buffer observation".into());
     }

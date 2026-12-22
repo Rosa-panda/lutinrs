@@ -11,6 +11,54 @@ pub struct PlaybackTimestamp {
     pub monotonic_nanos: u64,
 }
 
+/// The clock requested from AAudio, not a guessed timestamp origin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaybackClock {
+    Monotonic,
+    BootTime,
+}
+
+/// Native audio frame-position sample with an explicit elapsed clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClockedPlaybackTimestamp {
+    pub frame_position: u64,
+    pub elapsed_nanos: u64,
+    pub clock: PlaybackClock,
+}
+impl ClockedPlaybackTimestamp {
+    pub const fn as_monotonic(self) -> Option<PlaybackTimestamp> {
+        match self.clock {
+            PlaybackClock::Monotonic => Some(PlaybackTimestamp {
+                frame_position: self.frame_position,
+                monotonic_nanos: self.elapsed_nanos,
+            }),
+            PlaybackClock::BootTime => None,
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn native_playback_domains_require_explicit_conversion() {
+    let boot = ClockedPlaybackTimestamp {
+        frame_position: 9,
+        elapsed_nanos: 72,
+        clock: PlaybackClock::BootTime,
+    };
+    assert!(boot.as_monotonic().is_none());
+    assert_eq!(
+        ClockedPlaybackTimestamp {
+            clock: PlaybackClock::Monotonic,
+            ..boot
+        }
+        .as_monotonic(),
+        Some(PlaybackTimestamp {
+            frame_position: 9,
+            monotonic_nanos: 72
+        })
+    );
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaClockError {
     BeforeMediaOrigin,

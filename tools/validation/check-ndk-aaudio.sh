@@ -90,6 +90,7 @@ _Static_assert(AAUDIO_CHANNEL_MONO == 0x01 && AAUDIO_CHANNEL_STEREO == 0x03 && A
 #endif
 TYPE(AAudioStream_getFramesWritten, int64_t (*)(AAudioStream*));
 TYPE(AAudioStream_getFramesRead, int64_t (*)(AAudioStream*));
+_Static_assert(CLOCK_MONOTONIC==1 && CLOCK_BOOTTIME==7,"AAudio timestamp clock IDs");
 TYPE(AAudioStream_getTimestamp, int32_t (*)(AAudioStream*, clockid_t, int64_t*, int64_t*));
 C
 for api in 28 30 34; do
