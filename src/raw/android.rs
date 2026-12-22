@@ -72,7 +72,8 @@ pub use voip_handshake::{VoipHandshake, VoipHandshakeError};
 #[path = "voip_control.rs"]
 mod voip_control;
 pub use voip_control::{
-    AppVoipControl, AppVoipOutcome, AppVoipRouteOutcome, VoipControlError, VoipRouteOutcomeStatus,
+    AppVoipControl, AppVoipOutcome, AppVoipRouteOutcome, VoipControlError, VoipFailureCode,
+    VoipFailureDisposition, VoipFailureReport, VoipRouteOutcomeStatus,
 };
 #[path = "voip_routes.rs"]
 mod voip_routes;

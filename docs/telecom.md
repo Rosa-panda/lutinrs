@@ -188,3 +188,21 @@ untouched; a matching accepted outcome closes the logical call and
 invalidates outstanding route selections. The host CheckJNI fixture verifies
 the cause, exact result receiver and duplicate rejection. ART validates the
 real descriptor and local-cause construction, not a live call operation.
+
+### Distinguishing a platform refusal from uncertainty
+
+The typed error path reads only
+[`CallException.getCode()`](https://developer.android.com/reference/android/telecom/CallException#getCode()),
+not its text, stack, phone number or device data. The documented codes also
+appear in the [AOSP CallException contract](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/telecomm/java/android/telecom/CallException.java).
+A definitive refusal keeps the previous state. A timeout, unspecified error,
+or future unknown code is handled conservatively: do not assume success or
+retry automatically. NotTracked closes only this app's logical Telecom
+session, so old selections and callbacks cannot revive a removed call.
+
+State and route outcomes still validate the exact receiver and pending token
+before interpreting an error. Route uncertainty does not change the call
+phase, while a terminal event invalidates outstanding work. The host fixture
+simulates both paths against Java stubs. The ART fixture only constructs real
+CallException objects and verifies their documented codes without adding or
+operating a call.

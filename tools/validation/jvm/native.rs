@@ -1662,6 +1662,66 @@ extern "system" fn Java_JniSmoke_voipControl(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_voipTypedFailure(
+    ptr: *mut c_void, _: *mut c_void, control: *mut c_void, executor: *mut c_void,
+    receiver: *mut c_void, exception: *mut c_void, list: *mut c_void, code: i32, route: u8,
+) -> i32 {
+    use raw::android::{VoipControlError, VoipFailureCode, VoipFailureDisposition, VoipRouteCatalog};
+    use telecom_state::{AppCallSession, CallDirection, CallOrigin, CallPhase, CallTransition};
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let vm = env.java_vm().unwrap();
+    let control = NonNull::new(control).unwrap();
+    let executor = NonNull::new(executor).unwrap();
+    let receiver = NonNull::new(receiver).unwrap();
+    let exception = NonNull::new(exception).unwrap();
+    let list = NonNull::new(list).unwrap();
+    let mut session = AppCallSession::new(CallDirection::Outgoing).unwrap();
+    let control = unsafe { env.retain_app_voip_control(&vm, control, &session) }.unwrap();
+    session.platform_ready(true).unwrap();
+    let active = session.begin(CallOrigin::App, CallTransition::Activate).unwrap();
+    let report = if route == 0 {
+        let request = unsafe { control.submit_activation(&env, &mut session, active, executor, receiver) }.unwrap();
+        let report = unsafe { request.finish_failure(&env, &mut session, receiver, exception) }.unwrap();
+        assert!(matches!(
+            unsafe { request.finish_failure(&env, &mut session, receiver, exception) },
+            Err(VoipControlError::WrongTransaction)
+        ));
+        match code {
+            3 => assert_eq!(session.phase(), CallPhase::Disconnected),
+            5 => assert_eq!(session.phase(), CallPhase::Dialing),
+            _ => assert_eq!(session.phase(), CallPhase::Uncertain),
+        }
+        report
+    } else {
+        session.complete(active.id(), true).unwrap();
+        let mut catalog = VoipRouteCatalog::new(&vm, &session);
+        unsafe { catalog.refresh(&env, &session, list) }.unwrap();
+        let choice = catalog.choices(&session).unwrap().next().unwrap();
+        let request = unsafe { control.request_route(&env, &mut session, &catalog, choice, executor, receiver) }.unwrap();
+        let report = unsafe { request.finish_failure(&env, &mut session, receiver, exception) }.unwrap();
+        assert!(matches!(
+            unsafe { request.finish_failure(&env, &mut session, receiver, exception) },
+            Err(VoipControlError::WrongTransaction)
+        ));
+        if code == 3 {
+            assert_eq!(session.phase(), CallPhase::Disconnected);
+        } else {
+            assert_eq!(session.phase(), CallPhase::Active);
+            assert_eq!(session.check_route_request().is_ok(), code == 5);
+        }
+        report
+    };
+    assert_eq!(report.code, VoipFailureCode::from(code));
+    let expected = match code {
+        3 => VoipFailureDisposition::NoLongerTracked,
+        5 => VoipFailureDisposition::Refused,
+        _ => VoipFailureDisposition::Uncertain,
+    };
+    assert_eq!(report.disposition, expected);
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_voipDisconnect(
     ptr: *mut c_void, _: *mut c_void, control: *mut c_void, executor: *mut c_void,
     receiver: *mut c_void, other: *mut c_void,

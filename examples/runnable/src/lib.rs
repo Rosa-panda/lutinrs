@@ -154,6 +154,30 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     result.unwrap_or(4)
 }
 
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyFailureCodes(
+    env: *mut c_void,
+    _class: *mut c_void,
+    not_tracked: *mut c_void,
+    timed_out: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::android::VoipFailureCode;
+    let Ok(env) = (unsafe { Env::from_raw(env) }) else {
+        return 1;
+    };
+    let (Some(not_tracked), Some(timed_out)) = (NonNull::new(not_tracked), NonNull::new(timed_out))
+    else {
+        return 2;
+    };
+    if unsafe { env.voip_failure_code(not_tracked) } != Ok(VoipFailureCode::NotTracked) {
+        return 3;
+    }
+    if unsafe { env.voip_failure_code(timed_out) } != Ok(VoipFailureCode::TimedOut) {
+        return 4;
+    }
+    0
+}
+
 fn verify_voip_handshake(
     vm: &Vm<'_>,
     env: &Env<'_>,

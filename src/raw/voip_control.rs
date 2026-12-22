@@ -50,6 +50,7 @@ impl std::error::Error for VoipControlError {}
 const CONTROL: &CStr = c"android/telecom/CallControl";
 const EXECUTOR: &CStr = c"java/util/concurrent/Executor";
 const OUTCOME: &CStr = c"android/os/OutcomeReceiver";
+const CALL_EXCEPTION: &CStr = c"android/telecom/CallException";
 const CHANGE: &CStr = c"(Ljava/util/concurrent/Executor;Landroid/os/OutcomeReceiver;)V";
 const DISCONNECT: &CStr =
     c"(Landroid/telecom/DisconnectCause;Ljava/util/concurrent/Executor;Landroid/os/OutcomeReceiver;)V";
@@ -148,7 +149,104 @@ pub struct AppVoipRouteOutcome<'owner, 'vm> {
     id: RouteRequestId,
 }
 
+/// Nonidentifying CallException code from an app-owned outcome. Exception
+/// text and contact data are deliberately not copied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoipFailureCode {
+    Unspecified,
+    CannotHoldCurrentCall,
+    NotTracked,
+    CannotActivate,
+    NotPermitted,
+    TimedOut,
+    Unrecognized(i32),
+}
+impl From<i32> for VoipFailureCode {
+    fn from(value: i32) -> Self {
+        match value {
+            1 => Self::Unspecified,
+            2 => Self::CannotHoldCurrentCall,
+            3 => Self::NotTracked,
+            4 => Self::CannotActivate,
+            5 => Self::NotPermitted,
+            6 => Self::TimedOut,
+            other => Self::Unrecognized(other),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoipFailureDisposition {
+    Refused,
+    Uncertain,
+    NoLongerTracked,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VoipFailureReport {
+    pub code: VoipFailureCode,
+    pub disposition: VoipFailureDisposition,
+}
+impl VoipFailureCode {
+    fn disposition(self) -> VoipFailureDisposition {
+        match self {
+            Self::NotTracked => VoipFailureDisposition::NoLongerTracked,
+            Self::TimedOut | Self::Unspecified | Self::Unrecognized(_) => {
+                VoipFailureDisposition::Uncertain
+            }
+            Self::CannotHoldCurrentCall | Self::CannotActivate | Self::NotPermitted => {
+                VoipFailureDisposition::Refused
+            }
+        }
+    }
+}
+
+unsafe fn verify_receiver(
+    env: &Env<'_>,
+    retained: &VmGlobalInstance<'_, '_>,
+    receiver: NonNull<c_void>,
+) -> Result<(), VoipControlError> {
+    let exact = retained.local(env)?;
+    if !unsafe { env.is_same_object(exact.0.ptr, receiver)? } {
+        return Err(VoipControlError::WrongObject);
+    }
+    Ok(())
+}
+
 impl Env<'_> {
+    /// Read only the documented code of this app's own Telecom failure.
+    ///
+    /// # Safety
+    /// exception is a live strong reference from this JNI frame/VM and
+    /// belongs to the app's corresponding current platform outcome.
+    pub unsafe fn voip_failure_code(
+        &self,
+        exception: NonNull<c_void>,
+    ) -> Result<VoipFailureCode, VoipControlError> {
+        if self.android_api_level()? < 34 {
+            return Err(VoipControlError::UnsupportedApi);
+        }
+        let class = self.find_class(CALL_EXCEPTION)?;
+        if !unsafe { class.is_instance(exception)? } {
+            return Err(VoipControlError::WrongObject);
+        }
+        let method = method_id(self, &class, c"getCode", c"()I", "CallException.getCode")?;
+        let table = self.ready_table()?;
+        let call = unsafe { addr_of!((*table).call_int_method_a).read() }
+            .ok_or(Error::MissingFunction("CallIntMethodA"))?;
+        let code = unsafe {
+            call(
+                self.ptr.as_ptr(),
+                exception.as_ptr(),
+                method.as_ptr(),
+                core::ptr::null(),
+            )
+        };
+        if self.exception_pending()? {
+            return Err(Error::PendingException.into());
+        }
+        Ok(code.into())
+    }
+
     /// Retain an already delivered CallControl for this application's own
     /// new VoIP session. No OS operation is dispatched. The caller still
     /// applies platform_ready() after accepting this successful binding.
@@ -424,13 +522,42 @@ impl AppVoipOutcome<'_, '_> {
         if session.pending().map(PendingTransition::id) != Some(self.id) {
             return Err(VoipControlError::WrongTransaction);
         }
-        let exact = self.receiver.local(env)?;
-        let exact =
-            NonNull::new(exact.as_raw()).ok_or(Error::NullResult("VoIP outcome receiver"))?;
-        if !unsafe { env.is_same_object(exact, receiver)? } {
-            return Err(VoipControlError::WrongObject);
-        }
+        unsafe { verify_receiver(env, &self.receiver, receiver)? };
         Ok(session.complete(self.id, accepted)?)
+    }
+
+    /// Resolve the exact onError callback using its typed failure code.
+    /// Timeout or unspecified outcomes are not retried or silently treated
+    /// as refusal. NotTracked ends this bridge's own logical Telecom session.
+    ///
+    /// # Safety
+    /// receiver and exception are live references from this request's
+    /// current app-owned OutcomeReceiver.onError callback in env's VM.
+    pub unsafe fn finish_failure(
+        &self,
+        env: &Env<'_>,
+        session: &mut AppCallSession,
+        receiver: NonNull<c_void>,
+        exception: NonNull<c_void>,
+    ) -> Result<VoipFailureReport, VoipControlError> {
+        if session.pending().map(PendingTransition::id) != Some(self.id) {
+            return Err(VoipControlError::WrongTransaction);
+        }
+        unsafe { verify_receiver(env, &self.receiver, receiver)? };
+        let code = unsafe { env.voip_failure_code(exception)? };
+        let disposition = code.disposition();
+        match disposition {
+            VoipFailureDisposition::Refused => {
+                session.complete(self.id, false)?;
+            }
+            VoipFailureDisposition::Uncertain => {
+                session.expire(self.id)?;
+            }
+            VoipFailureDisposition::NoLongerTracked => {
+                session.platform_closed();
+            }
+        }
+        Ok(VoipFailureReport { code, disposition })
     }
 }
 
@@ -451,16 +578,39 @@ impl AppVoipRouteOutcome<'_, '_> {
         if !session.route_is_pending(self.id) {
             return Err(VoipControlError::WrongTransaction);
         }
-        let exact = self.receiver.local(env)?;
-        if !unsafe { env.is_same_object(exact.0.ptr, receiver)? } {
-            return Err(VoipControlError::WrongObject);
-        }
+        unsafe { verify_receiver(env, &self.receiver, receiver)? };
         session.finish_route_request(self.id, false)?;
         Ok(if accepted {
             VoipRouteOutcomeStatus::AcceptedByPlatform
         } else {
             VoipRouteOutcomeStatus::RejectedByPlatform
         })
+    }
+
+    /// Resolve a typed onError without inventing a route observation.
+    ///
+    /// # Safety
+    /// receiver and exception are live references from this request's
+    /// current app-owned OutcomeReceiver.onError callback in env's VM.
+    pub unsafe fn finish_failure(
+        &self,
+        env: &Env<'_>,
+        session: &mut AppCallSession,
+        receiver: NonNull<c_void>,
+        exception: NonNull<c_void>,
+    ) -> Result<VoipFailureReport, VoipControlError> {
+        if !session.route_is_pending(self.id) {
+            return Err(VoipControlError::WrongTransaction);
+        }
+        unsafe { verify_receiver(env, &self.receiver, receiver)? };
+        let code = unsafe { env.voip_failure_code(exception)? };
+        let disposition = code.disposition();
+        match disposition {
+            VoipFailureDisposition::Refused => session.finish_route_request(self.id, false)?,
+            VoipFailureDisposition::Uncertain => session.finish_route_request(self.id, true)?,
+            VoipFailureDisposition::NoLongerTracked => session.platform_closed(),
+        }
+        Ok(VoipFailureReport { code, disposition })
     }
 
     /// On a caller deadline, do not guess or retry the route for this
@@ -471,5 +621,22 @@ impl AppVoipRouteOutcome<'_, '_> {
     ) -> Result<VoipRouteOutcomeStatus, VoipControlError> {
         session.finish_route_request(self.id, true)?;
         Ok(VoipRouteOutcomeStatus::Uncertain)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_documented_refusals_are_retriable_by_a_new_user_action() {
+        use VoipFailureDisposition::*;
+        for code in [2, 4, 5] {
+            assert_eq!(VoipFailureCode::from(code).disposition(), Refused);
+        }
+        for code in [0, 1, 6, 99] {
+            assert_eq!(VoipFailureCode::from(code).disposition(), Uncertain);
+        }
+        assert_eq!(VoipFailureCode::from(3).disposition(), NoLongerTracked);
     }
 }

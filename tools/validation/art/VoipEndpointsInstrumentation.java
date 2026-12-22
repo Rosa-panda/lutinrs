@@ -6,6 +6,7 @@ import android.os.Bundle;
 import android.os.ParcelUuid;
 import android.telecom.CallEndpoint;
 import android.telecom.CallControl;
+import android.telecom.CallException;
 import android.telecom.DisconnectCause;
 import android.os.OutcomeReceiver;
 import java.util.concurrent.Executor;
@@ -16,6 +17,8 @@ import java.util.List;
 public final class VoipEndpointsInstrumentation extends Instrumentation {
     private static native int verifyChoices(List<?> available, List<?> replacement, CallEndpoint first,
             CallEndpoint second, CallEndpoint third);
+
+    private static native int verifyFailureCodes(CallException notTracked, CallException timedOut);
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
@@ -45,15 +48,20 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
                 throw new IllegalStateException("CallControl signatures");
             }
             int verification = verifyChoices(Arrays.asList(first, second, third), Arrays.asList(second, first, third), first, second, third);
-            if (verification == 0) {
+            int failureVerification = verifyFailureCodes(
+                    new CallException(null, CallException.CODE_CALL_IS_NOT_BEING_TRACKED),
+                    new CallException(null, CallException.CODE_OPERATION_TIMED_OUT));
+            if (verification == 0 && failureVerification == 0) {
                 code = Activity.RESULT_OK;
                 result.putString("lutinrs_voip", "verified exact native VoIP endpoint choices on ART");
                 result.putString("lutinrs_voip_control_abi", "verified CallControl descriptors on ART");
                 result.putString("lutinrs_voip_catalog", "verified fresh app VoIP route choices on ART");
                 result.putString("lutinrs_voip_route_abi", "verified CallEndpoint request descriptor on ART");
                 result.putString("lutinrs_voip_disconnect_abi", "verified local VoIP disconnect descriptor on ART");
+                result.putString("lutinrs_voip_failure", "verified native CallException codes on ART");
             } else {
                 result.putInt("native_verification_status", verification);
+                result.putInt("failure_verification_status", failureVerification);
             }
         } catch (ReflectiveOperationException | RuntimeException | LinkageError exception) {
             result.putString("failure", exception.getClass().getSimpleName());

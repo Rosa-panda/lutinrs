@@ -33,6 +33,9 @@ public final class JniSmoke {
             android.os.OutcomeReceiver<Void, android.telecom.CallException> activation,
             android.os.OutcomeReceiver<Void, android.telecom.CallException> hold, boolean throwing);
     private static native int voipEndpointList(Object list, int mode);
+    private static native int voipTypedFailure(android.telecom.CallControl control,
+            java.util.concurrent.Executor executor, android.os.OutcomeReceiver<Void, android.telecom.CallException> receiver,
+            android.telecom.CallException exception, Object routeList, int code, boolean route);
     private static native int voipDisconnect(
             android.telecom.CallControl control, java.util.concurrent.Executor executor,
             android.os.OutcomeReceiver<Void, android.telecom.CallException> receiver,
@@ -401,6 +404,27 @@ public final class JniSmoke {
         var speaker = new android.telecom.CallEndpoint(4);
         var speakerAgain = new android.telecom.CallEndpoint(4);
         var future = new android.telecom.CallEndpoint(99);
+        for (boolean route : new boolean[] {false, true}) {
+            for (int code : new int[] {3, 5, 6, 99}) {
+                var rejected = new android.telecom.CallControl();
+                var cause = new android.telecom.CallException("not copied", code);
+                rejected.activationFailure = cause;
+                rejected.routeFailure = cause;
+                var count = new java.util.concurrent.atomic.AtomicInteger();
+                android.os.OutcomeReceiver<Void, android.telecom.CallException> outcome =
+                        new android.os.OutcomeReceiver<>() {
+                            public void onResult(Void value) { throw new AssertionError("unexpected success"); }
+                            public void onError(android.telecom.CallException error) {
+                                if (error != cause) throw new AssertionError("unexpected exception");
+                                count.incrementAndGet();
+                            }
+                        };
+                var available = java.util.List.of(new android.telecom.CallEndpoint(4));
+                if (voipTypedFailure(rejected, Runnable::run, outcome, cause, available, code, route) != 0
+                        || count.get() != 1)
+                    throw new AssertionError("typed platform failure disposition");
+            }
+        }
         var disconnectSpy = new android.telecom.CallControl();
         var disconnectCount = new java.util.concurrent.atomic.AtomicInteger();
         if (voipDisconnect(disconnectSpy, Runnable::run, value -> disconnectCount.incrementAndGet(),
