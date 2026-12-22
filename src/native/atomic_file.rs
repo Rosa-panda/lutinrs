@@ -27,6 +27,7 @@ static NEXT: AtomicUsize = AtomicUsize::new(1);
 #[link(name = "c")]
 unsafe extern "C" {
     fn openat(dir: i32, path: *const c_char, flags: i32, ...) -> i32;
+    fn flock(fd: i32, operation: i32) -> i32;
     fn renameat(old_dir: i32, from: *const c_char, new_dir: i32, to: *const c_char) -> i32;
     fn unlinkat(dir: i32, path: *const c_char, flags: i32) -> i32;
 }
@@ -137,6 +138,68 @@ pub fn open_published_app_file(directory: &File, name: &OsStr) -> io::Result<Fil
         ));
     }
     Ok(opened)
+}
+
+/// Exclusive advisory lease on a persistent application-owned lock inode.
+/// Dropping this owner releases its unique open file description. The lock
+/// file is intentionally left in place. No descriptor is exposed or cloned.
+#[must_use = "dropping this value releases the application's advisory file lease"]
+pub struct AppFileLease {
+    _file: File,
+}
+
+/// Try to acquire a separate, stable lock file under an app-controlled
+/// local directory. All cooperating participants must use the same entry,
+/// and must never rename, replace, or unlink it while it is in use.
+/// Do not use the atomically replaced data file itself as the lock anchor.
+///
+/// None means another independently opened description owns the lease.
+/// This only arbitrates cooperating callers, not arbitrary writes or file
+/// access. It never waits on another owner; filesystem operations may block.
+/// Use only for app-owned local storage, not a network filesystem.
+pub fn try_app_file_lease(directory: &File, name: &OsStr) -> io::Result<Option<AppFileLease>> {
+    const LOCK_EX: i32 = 2;
+    const LOCK_NB: i32 = 4;
+    let name_c = entry_name(name)?;
+    if !directory.metadata()?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected an app directory",
+        ));
+    }
+    // SAFETY: if successful this exclusively creates one ordinary 0600
+    // inode, never opening a preexisting name during the creating call.
+    let fd = unsafe {
+        openat(
+            directory.as_raw_fd(),
+            name_c.as_ptr(),
+            READ_WRITE | CREATE | EXCLUSIVE | CLOSE_ON_EXEC,
+            0o600_i32,
+        )
+    };
+    let file = if fd >= 0 {
+        // SAFETY: successful openat transferred a unique fd.
+        unsafe { File::from_raw_fd(fd) }
+    } else {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::AlreadyExists {
+            return Err(error);
+        }
+        // A separately opened and confirmed ordinary inode. The helper
+        // refuses symlinks and special entries without reading content.
+        open_published_app_file(directory, name)?
+    };
+    // SAFETY: the live local descriptor is never exposed, and each attempt
+    // owns a separate open file description. No unlocking from an alias.
+    if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } == 0 {
+        return Ok(Some(AppFileLease { _file: file }));
+    }
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::WouldBlock {
+        Ok(None)
+    } else {
+        Err(error)
+    }
 }
 
 /// A failure either prevented publication or occurred while syncing the
@@ -473,6 +536,33 @@ mod tests {
 
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn independently_opened_local_file_leases_contend_and_anchor_survives_release() {
+        let path = std::env::temp_dir().join(format!("lutinrs-app-lease-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let directory = File::open(&path).unwrap();
+        let name = OsStr::new("lease");
+        let lease = try_app_file_lease(&directory, name).unwrap().unwrap();
+        let anchor = fs::metadata(path.join(name)).unwrap().ino();
+        assert!(try_app_file_lease(&directory, name).unwrap().is_none());
+        assert!(try_app_file_lease(&directory, OsStr::new("other"))
+            .unwrap()
+            .is_some());
+        drop(lease);
+        let _next = try_app_file_lease(&directory, name).unwrap().unwrap();
+        assert_eq!(fs::metadata(path.join(name)).unwrap().ino(), anchor);
+        std::os::unix::fs::symlink(name, path.join("linked")).unwrap();
+        assert!(try_app_file_lease(&directory, OsStr::new("linked")).is_err());
+        assert!(try_app_file_lease(&directory, OsStr::new("../lease")).is_err());
+    }
+
     #[test]
     fn app_pipe_stage_distinguishes_would_block_short_transfer_and_eof() {
         let path = std::env::temp_dir().join(format!("lutinrs-pipe-stage-{}", std::process::id()));

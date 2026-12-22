@@ -4838,6 +4838,23 @@ fn verify_native_directory_watch(
                     if fs::read(&target)? != b"replacement!" || fs::read_dir(&path)?.count() != 1 {
                         return Err("native range copy bytes or cleanup did not match".into());
                     }
+                    use lutin_android_bridge::native::try_app_file_lease;
+                    use std::os::unix::fs::MetadataExt;
+                    let lease_dir = path.join("app-lease-test");
+                    fs::create_dir(&lease_dir)?;
+                    let leases = fs::File::open(&lease_dir)?;
+                    let name = OsStr::new("anchor");
+                    let held = try_app_file_lease(&leases, name)?.ok_or("first app file lease contended")?;
+                    let inode = fs::metadata(lease_dir.join(name))?.ino();
+                    if try_app_file_lease(&leases, name)?.is_some() {
+                        return Err("separate app file description did not contend".into());
+                    }
+                    drop(held);
+                    let _again = try_app_file_lease(&leases, name)?.ok_or("app file lease did not release")?;
+                    if fs::metadata(lease_dir.join(name))?.ino() != inode {
+                        return Err("app file lease released the anchor name".into());
+                    }
+                    log::info!("LutinRS verified private file lease contention and stable anchor");
                     log::info!("LutinRS verified direct native app-file range publication");
                     log::info!("LutinRS verified atomic app-file replacement and abort");
                     log::info!("LutinRS verified app-stage reservation preserves cursor and published bytes");

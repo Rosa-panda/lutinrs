@@ -241,3 +241,21 @@ References: [Bionic Android 15 splice ABI](https://github.com/aosp-mirror/platfo
 and [Linux splice(2) blocking behavior](https://man7.org/linux/man-pages/man2/splice.2.html).
 The fixtures use a disposable private pipe and cache staging file only,
 and check the exact final bytes and unchanged pre-publication destination.
+
+### App-owned stable advisory lease
+
+`try_app_file_lease` is a nonwaiting exclusive Linux/Bionic `flock` on
+a dedicated lock name in an app-owned local directory. Calls open separate
+file descriptions; the Rust guard owns one and never exposes or duplicates
+its descriptor. Contention returns `None`. Dropping the guard releases it
+without deleting the anchor. All callers must agree to leave the lock
+inode in place; lock the separate stable inode, not the data file that the
+app replaces atomically. This is cooperative synchronization, not access
+control or network filesystem locking.
+
+See [flock(2) open-file-description semantics](https://man7.org/linux/man-pages/man2/flock.2.html),
+[Linux v6.12 lock implementation](https://github.com/torvalds/linux/blob/v6.12/fs/locks.c)
+and [Bionic Android 15 declarations](https://github.com/aosp-mirror/platform_bionic/blob/android-15.0.0_r1/libc/include/sys/file.h).
+The fixtures use separate open descriptions in the same app process,
+then reopen after releasing the first holder and verify the anchor inode
+is unchanged. They do not claim testing separate Android processes.

@@ -9,6 +9,7 @@ cat > "$src" <<'C'
 #include <android/sharedmem.h>
 #include <android/sharedmem_jni.h>
 #include <sys/mman.h>
+#include <sys/file.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <linux/memfd.h>
@@ -20,6 +21,8 @@ _Static_assert(sizeof(off_t)==sizeof(void*),"native mmap offset width");
 TYPE(ASharedMemory_create,int(*)(const char*,size_t));
 _Static_assert(sizeof(off64_t)==8 && FALLOC_FL_KEEP_SIZE==1,"staging allocation ABI");
 TYPE(fallocate64,int(*)(int,int,off64_t,off64_t));
+_Static_assert(LOCK_EX==2 && LOCK_NB==4,"local advisory file lease");
+TYPE(flock,int(*)(int,int));
 _Static_assert(SPLICE_F_NONBLOCK==2,"pipe transfer flag");
 TYPE(splice,ssize_t(*)(int,off64_t*,int,off64_t*,size_t,unsigned int));
 #if __ANDROID_API__ >= 27

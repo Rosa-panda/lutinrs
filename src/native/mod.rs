@@ -4,7 +4,7 @@ mod activity;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 mod atomic_file;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
-pub use atomic_file::{AtomicAppFile, AtomicFileCommitError, open_published_app_file};
+pub use atomic_file::{AppFileLease, AtomicAppFile, AtomicFileCommitError, open_published_app_file, try_app_file_lease};
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
 pub use atomic_file::StagedPipeProgress;
 mod event;
