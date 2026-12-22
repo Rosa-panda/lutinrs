@@ -111,7 +111,7 @@ TYPE(AHardwareBuffer_isSupported,int(*)(const AHardwareBuffer_Desc*));
 TYPE(AHardwareBuffer_lockPlanes,int(*)(AHardwareBuffer*,uint64_t,int32_t,const ARect*,AHardwareBuffer_Planes*));
 _Static_assert(offsetof(AHardwareBuffer_Plane,pixelStride)==sizeof(void*)&&offsetof(AHardwareBuffer_Plane,rowStride)==sizeof(void*)+4&&sizeof(AHardwareBuffer_Plane)==sizeof(void*)+8,"native image plane ABI");
 _Static_assert(offsetof(AHardwareBuffer_Planes,planes)==sizeof(void*)&&sizeof(AHardwareBuffer_Planes)==sizeof(void*)+4*(sizeof(void*)+8),"native image plane array ABI");
-_Static_assert(AHARDWAREBUFFER_FORMAT_YCbCr_P010==0x36&&AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM==0x2b,"hardware P010 format");
+_Static_assert(AHARDWAREBUFFER_FORMAT_YCbCr_P010==0x36&&AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM==0x2b&&AHARDWAREBUFFER_FORMAT_R16G16B16A16_FLOAT==0x16,"hardware P010 format");
 
 TYPE(AHardwareBuffer_lockAndGetInfo,int(*)(AHardwareBuffer*,uint64_t,int32_t,const ARect*,void**,int32_t*,int32_t*));
 #endif

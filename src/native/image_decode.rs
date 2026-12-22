@@ -1168,6 +1168,39 @@ mod android {
             self.layout
         }
 
+        /// Decode directly into exactly sized, exclusively CPU-locked
+        /// Android RGBA_F16 storage. Opt into alignment, span and native
+        /// format checks; this performs no alternate format or pixel copy.
+        pub fn decode_hardware(
+            &mut self,
+            destination: &mut HardwareWrite<'_>,
+        ) -> Result<DecodedHardwareRgba, ImageDecodeError> {
+            let layout = destination.layout();
+            if layout.format() != PixelFormat::RgbaF16
+                || (layout.width(), layout.height()) != (self.layout.width(), self.layout.height())
+            {
+                return Err(ImageDecodeError::IncompatibleHardwareDestination);
+            }
+            let stride = layout.stride_bytes();
+            let span = self.layout.required_bytes(stride)?;
+            let bytes = destination.native_write_bytes(span)
+                .ok_or(ImageDecodeError::IncompatibleHardwareDestination)?;
+            if bytes.as_mut_ptr().align_offset(8) != 0 {
+                return Err(ImageDecodeError::IncompatibleHardwareDestination);
+            }
+            // SAFETY: the target is exclusively CPU-mapped and provides
+            // the complete checked native F16 span, stride and alignment.
+            check("AImageDecoder_decodeImage RGBA_F16 hardware", unsafe {
+                (self.inner.handle.api.decode)(
+                    self.inner.handle.raw.as_ptr(), bytes.as_mut_ptr().cast(), stride, span,
+                )
+            })?;
+            Ok(DecodedHardwareRgba {
+                color_space: self.inner.color_space,
+                alpha_mode: self.inner.alpha_mode,
+            })
+        }
+
         /// Each destination word has room for one 8-byte pixel. Stride
         /// remains in bytes, and both the limit and addressable span are
         /// checked before invoking the platform.

@@ -6,6 +6,8 @@ pub enum PixelFormat {
     Rgbx8888,
     /// R in bits 0..9, G in 10..19, B in 20..29, and A in 30..31.
     Rgba1010102,
+    /// Native little-endian IEEE binary16 R, G, B and A.
+    RgbaF16,
     Rgb565,
     Other(i32),
 }
@@ -15,6 +17,7 @@ impl From<i32> for PixelFormat {
             1 => Self::Rgba8888,
             2 => Self::Rgbx8888,
             0x2b => Self::Rgba1010102,
+            0x16 => Self::RgbaF16,
             4 => Self::Rgb565,
             v => Self::Other(v),
         }
@@ -24,6 +27,7 @@ impl PixelFormat {
     pub fn bytes_per_pixel(self) -> Option<usize> {
         match self {
             Self::Rgba8888 | Self::Rgbx8888 | Self::Rgba1010102 => Some(4),
+            Self::RgbaF16 => Some(8),
             Self::Rgb565 => Some(2),
             Self::Other(_) => None,
         }
@@ -34,6 +38,7 @@ impl PixelFormat {
             Self::Rgba8888 => Some(1),
             Self::Rgbx8888 => Some(2),
             Self::Rgba1010102 => Some(0x2b),
+            Self::RgbaF16 => Some(0x16),
             Self::Rgb565 => Some(4),
             Self::Other(_) => None,
         }

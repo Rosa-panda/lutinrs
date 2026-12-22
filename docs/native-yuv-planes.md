@@ -189,3 +189,13 @@ packed format to native bitmap storage in
 [HardwareBitmapUploader](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android14-mainline-media-release/libs/hwui/HardwareBitmapUploader.cpp).
 The runtime smoke compares a native buffer readback to separately
 projected words, without activating a display or GPU consumer.
+
+`NativeF16ImageDecoder::decode_hardware` can write the first frame
+directly into an exact-size `PixelFormat::RgbaF16` CPU lock on an app-owned
+Android hardware buffer. It checks native allocation format, visible
+stride, alignment and output budget before the platform call and returns
+its original color and alpha metadata. This never projects to RGB10 or
+RGBA8 implicitly. The optional runtime smoke compares active binary16
+bits with a separate decode of its own generated PNG16. The matching
+[Android native allocation ABI](https://android.googlesource.com/platform/frameworks/native/+/17a9c62a2e14faabcd54387241c0c1b3e4896441/libs/nativewindow/include/android/hardware_buffer.h)
+can still be refused by the platform for the requested dimensions and usage.

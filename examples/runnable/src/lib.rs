@@ -1981,6 +1981,38 @@ fn verify_native_png16_encode() -> Result<(), Box<dyn std::error::Error>> {
             _ => log::info!("LutinRS F16 packed hardware destination is not exposed by this runtime"),
         }
     }
+    {
+        use lutin_android_bridge::native::{HardwareAllocationSupport, HardwareBuffer, HardwareBufferUsage, PixelFormat};
+        let format = PixelFormat::RgbaF16;
+        let usage = HardwareBufferUsage::CpuReadWrite;
+        match HardwareBuffer::allocation_support(2, 1, format, usage)? {
+            HardwareAllocationSupport::Supported => {
+                let mut decoder = NativeImageDecoder::from_bytes(&output, 16)?
+                    .into_f16()?.into_target_space(ImageDecodeTargetSpace::ExtendedLinearSrgb)?;
+                let mut native = HardwareBuffer::allocate(2, 1, format, usage)?;
+                // SAFETY: private new CPU-only allocation, no other access.
+                let mut lock = unsafe { native.lock_write() }?;
+                let metadata = decoder.decode_hardware(&mut lock)?;
+                if metadata.color_space != view.color_space() || metadata.alpha_mode != view.alpha_mode() {
+                    return Err("direct native F16 metadata mismatches the decoded words".into());
+                }
+                lock.unlock_sync()?;
+                // SAFETY: native decoder completed every visible F16 word.
+                let read = unsafe { native.lock_read() }?;
+                let expected = view.row_words(0).ok_or("native F16 reference row missing")?;
+                let actual = read.row(0).ok_or("native F16 hardware row missing")?;
+                let (pixels, tail) = actual.as_chunks::<8>();
+                if pixels.len() != 2 || !tail.is_empty()
+                    || pixels.iter().zip(expected).any(|(pixel, word)| u64::from_ne_bytes(*pixel) != *word)
+                {
+                    return Err("direct Android F16 hardware decode mismatches exact bits".into());
+                }
+                read.unlock_sync()?;
+                log::info!("LutinRS verified direct Android RGBA F16 decode into native hardware buffer");
+            }
+            _ => log::info!("LutinRS Android F16 CPU buffer allocation unavailable"),
+        }
+    }
     log::info!("LutinRS verified native PNG16 to numeric packed RGBA10");
     Ok(())
 }
