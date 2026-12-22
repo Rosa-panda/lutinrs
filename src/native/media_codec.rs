@@ -258,6 +258,9 @@ pub struct CodecPacketInfo {
     pub flags: u32,
 }
 impl CodecPacketInfo {
+    pub fn is_sync(self) -> bool {
+        self.flags & 1 != 0
+    }
     pub fn is_config(self) -> bool {
         self.flags & CONFIG != 0
     }

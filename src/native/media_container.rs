@@ -1,7 +1,7 @@
 //! Direct NDK AAC and AVC container data paths on app-owned regular files.
 //! No paths, network URLs, protected media, append or arbitrary overwrite.
 use super::{
-    AtomicAppFile, AtomicFileCommitError, CodecFormat, InputResult, MediaCodecError,
+    AtomicAppFile, AtomicFileCommitError, CodecFormat, CodecPacket, InputResult, MediaCodecError,
     NativeAudioCodec, NativeAvcSurfaceDecoder,
 };
 use crate::raw::android::AssetRegion;
@@ -157,7 +157,102 @@ fn check(operation: &'static str, code: i32) -> Result<(), MediaContainerError> 
 /// Explicit new AAC MP4 output on an empty app-owned regular file. The caller
 /// transfers a file with read/write access and exclusive ownership. We never
 /// open paths, truncate a file, append, or write protected media.
-pub struct AacMp4Muxer {
+pub struct AacMp4Muxer(SingleTrackMp4Muxer);
+
+impl AacMp4Muxer {
+    pub fn new(file: File, format: &CodecFormat) -> Result<Self, MediaContainerError> {
+        SingleTrackMp4Muxer::open(file, format, |format| {
+            if !format.is_aac()
+                || !format.int(c"sample-rate").is_some_and(|rate| rate > 0)
+                || !format
+                    .int(c"channel-count")
+                    .is_some_and(|count| matches!(count, 1 | 2))
+            {
+                return Err(MediaContainerError::InvalidFormat);
+            }
+            Ok(())
+        })
+        .map(Self)
+    }
+
+    /// Write a complete encoded AAC sample with no Rust payload staging.
+    pub fn write_sample(
+        &mut self,
+        bytes: &[u8],
+        presentation_time_us: i64,
+        is_sync: bool,
+    ) -> Result<(), MediaContainerError> {
+        self.0.write_sample(bytes, presentation_time_us, is_sync)
+    }
+
+    pub fn finish(self) -> Result<File, MediaContainerError> {
+        self.0.finish()
+    }
+}
+
+/// A single ordered AVC video track on an empty app-owned file.
+/// This first writer supports strictly increasing PTS and starts at a sync
+/// frame. Do not feed reordered B-frame output or a different codec format.
+pub struct AvcMp4Muxer(SingleTrackMp4Muxer);
+
+impl AvcMp4Muxer {
+    pub fn new(file: File, format: &CodecFormat) -> Result<Self, MediaContainerError> {
+        SingleTrackMp4Muxer::open(file, format, |format| {
+            if !format.has_mime(c"video/avc")
+                || !format
+                    .int(c"width")
+                    .is_some_and(|width| (1..=4096).contains(&width))
+                || !format
+                    .int(c"height")
+                    .is_some_and(|height| (1..=4096).contains(&height))
+                || !format
+                    .buffer(c"csd-0", 65_536)?
+                    .is_some_and(|bytes| !bytes.is_empty())
+                || !format
+                    .buffer(c"csd-1", 65_536)?
+                    .is_some_and(|bytes| !bytes.is_empty())
+            {
+                return Err(MediaContainerError::InvalidFormat);
+            }
+            Ok(())
+        })
+        .map(Self)
+    }
+
+    pub fn write_sample(
+        &mut self,
+        bytes: &[u8],
+        time_us: i64,
+        is_sync: bool,
+    ) -> Result<(), MediaContainerError> {
+        let nal = bytes
+            .strip_prefix(&[0, 0, 1])
+            .or_else(|| bytes.strip_prefix(&[0, 0, 0, 1]));
+        if nal.is_none_or(|unit| unit.is_empty())
+            || self.0.last_time.is_none() && !is_sync
+            || self.0.last_time.is_some_and(|previous| previous >= time_us)
+        {
+            return Err(MediaContainerError::InvalidPacket);
+        }
+        self.0.write_sample(bytes, time_us, is_sync)
+    }
+
+    /// Directly borrow an encoded AVC payload from the encoder's output slot.
+    /// Codec-configuration buffers belong in the track format, not the data.
+    pub fn write_packet(&mut self, packet: &CodecPacket<'_>) -> Result<(), MediaContainerError> {
+        let info = packet.info();
+        if info.is_config() {
+            return Err(MediaContainerError::InvalidPacket);
+        }
+        self.write_sample(packet.bytes(), info.presentation_time_us, info.is_sync())
+    }
+
+    pub fn finish(self) -> Result<File, MediaContainerError> {
+        self.0.finish()
+    }
+}
+
+struct SingleTrackMp4Muxer {
     raw: Option<NonNull<Muxer>>,
     file: Option<File>,
     track: usize,
@@ -166,20 +261,17 @@ pub struct AacMp4Muxer {
     last_time: Option<i64>,
     _thread: PhantomData<Rc<()>>,
 }
-impl AacMp4Muxer {
-    pub fn new(mut file: File, format: &CodecFormat) -> Result<Self, MediaContainerError> {
+impl SingleTrackMp4Muxer {
+    fn open(
+        mut file: File,
+        format: &CodecFormat,
+        validate: impl FnOnce(&CodecFormat) -> Result<(), MediaContainerError>,
+    ) -> Result<Self, MediaContainerError> {
         let metadata = file.metadata()?;
         if !metadata.is_file() || metadata.len() != 0 {
             return Err(MediaContainerError::InvalidFile);
         }
-        if !format.is_aac()
-            || !format.int(c"sample-rate").is_some_and(|s| s > 0)
-            || !format
-                .int(c"channel-count")
-                .is_some_and(|c| matches!(c, 1 | 2))
-        {
-            return Err(MediaContainerError::InvalidFormat);
-        }
+        validate(format)?;
         file.seek(SeekFrom::Start(0))?;
         let raw = NonNull::new(unsafe { AMediaMuxer_new(file.as_raw_fd(), 0) })
             .ok_or(MediaContainerError::Unsupported)?;
@@ -206,9 +298,7 @@ impl AacMp4Muxer {
         result.started = true;
         Ok(result)
     }
-    /// Write one encoded AAC access unit after codec configuration. The
-    /// native muxer receives the existing caller bytes synchronously.
-    pub fn write_sample(
+    fn write_sample(
         &mut self,
         bytes: &[u8],
         presentation_time_us: i64,
@@ -245,7 +335,7 @@ impl AacMp4Muxer {
     }
     /// Finalize and return the original file only after native stop/delete
     /// succeed. No success is inferred from Drop or a partial output.
-    pub fn finish(mut self) -> Result<File, MediaContainerError> {
+    fn finish(mut self) -> Result<File, MediaContainerError> {
         if self.poisoned || !self.started || self.last_time.is_none() {
             return Err(MediaContainerError::Poisoned);
         }
@@ -270,7 +360,7 @@ impl AacMp4Muxer {
         result.and(delete)
     }
 }
-impl Drop for AacMp4Muxer {
+impl Drop for SingleTrackMp4Muxer {
     fn drop(&mut self) {
         let _ = self.close_native();
     }
@@ -338,6 +428,65 @@ impl<'directory> AtomicAacMp4Muxer<'directory> {
     }
 }
 
+/// An uncommitted, app-local AVC MP4 that publishes only on native finalize.
+pub struct AtomicAvcMp4Muxer<'directory> {
+    muxer: AvcMp4Muxer,
+    stage: AtomicAppFile<'directory>,
+}
+#[derive(Debug)]
+pub enum AtomicAvcError {
+    Finalize(MediaContainerError),
+    Publish(AtomicFileCommitError),
+}
+impl core::fmt::Display for AtomicAvcError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Finalize(error) => write!(f, "AVC container not published: {error}"),
+            Self::Publish(error) => error.fmt(f),
+        }
+    }
+}
+impl std::error::Error for AtomicAvcError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Finalize(error) => Some(error),
+            Self::Publish(error) => Some(error),
+        }
+    }
+}
+impl<'directory> AtomicAvcMp4Muxer<'directory> {
+    pub fn new(
+        directory: &'directory File,
+        target: &OsStr,
+        format: &CodecFormat,
+    ) -> Result<Self, MediaContainerError> {
+        let stage = AtomicAppFile::begin(directory, target)?;
+        let muxer = AvcMp4Muxer::new(stage.try_clone_staging_file()?, format)?;
+        Ok(Self { muxer, stage })
+    }
+
+    pub fn write_sample(
+        &mut self,
+        bytes: &[u8],
+        time_us: i64,
+        is_sync: bool,
+    ) -> Result<(), MediaContainerError> {
+        self.muxer.write_sample(bytes, time_us, is_sync)
+    }
+
+    pub fn write_packet(&mut self, packet: &CodecPacket<'_>) -> Result<(), MediaContainerError> {
+        self.muxer.write_packet(packet)
+    }
+
+    /// Closes native writer before atomic publication; a durability error
+    /// reported after publication does not imply rollback.
+    pub fn finish(self) -> Result<(), AtomicAvcError> {
+        let Self { muxer, stage } = self;
+        drop(muxer.finish().map_err(AtomicAvcError::Finalize)?);
+        stage.commit().map_err(AtomicAvcError::Publish)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExtractedSample {
     pub len: usize,
@@ -383,21 +532,7 @@ impl AacMediaExtractor {
         &mut self,
         destination: &mut [u8],
     ) -> Result<Option<ExtractedSample>, MediaContainerError> {
-        let Some(sample) = self.0.current_sample()? else {
-            return Ok(None);
-        };
-        if sample.len > destination.len() {
-            return Err(MediaContainerError::BufferTooSmall {
-                required: sample.len,
-            });
-        }
-        // SAFETY: unique caller storage holds at least sample.len bytes.
-        unsafe {
-            self.0
-                .read_current_into(destination.as_mut_ptr(), sample.len)
-        }?;
-        self.0.advance_sample();
-        Ok(Some(sample))
+        self.0.read_sample(destination)
     }
 
     /// Feed one complete unencrypted AAC sample directly into an app AAC
@@ -513,6 +648,15 @@ impl AvcMediaExtractor {
         Ok(sample)
     }
 
+    /// Read one complete unencrypted AVC sample into app-owned storage.
+    /// Rejects insufficient capacity without consuming that sample.
+    pub fn read_sample(
+        &mut self,
+        destination: &mut [u8],
+    ) -> Result<Option<ExtractedSample>, MediaContainerError> {
+        self.0.read_sample(destination)
+    }
+
     /// Feed directly into the codec-owned input slot. Before submitting, use
     /// the selected track's format to configure the provided AVC decoder.
     pub fn queue_sample(
@@ -623,6 +767,24 @@ impl RegularMediaExtractor {
         self.selected = Some(index);
         Ok(format)
     }
+    fn read_sample(
+        &mut self,
+        destination: &mut [u8],
+    ) -> Result<Option<ExtractedSample>, MediaContainerError> {
+        let Some(sample) = self.current_sample()? else {
+            return Ok(None);
+        };
+        if sample.len > destination.len() {
+            return Err(MediaContainerError::BufferTooSmall {
+                required: sample.len,
+            });
+        }
+        // SAFETY: unique caller storage holds at least sample.len bytes.
+        unsafe { self.read_current_into(destination.as_mut_ptr(), sample.len) }?;
+        self.advance_sample();
+        Ok(Some(sample))
+    }
+
     fn current_sample(&mut self) -> Result<Option<ExtractedSample>, MediaContainerError> {
         if self.poisoned {
             return Err(MediaContainerError::Poisoned);

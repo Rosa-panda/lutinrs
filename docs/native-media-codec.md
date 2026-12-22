@@ -161,3 +161,18 @@ The [Khronos recordable config](https://registry.khronos.org/EGL/extensions/ANDR
 and [presentation-time extension](https://registry.khronos.org/EGL/extensions/ANDROID/EGL_ANDROID_presentation_time.txt)
 are checked at runtime. Encoder availability and actual timestamps vary by
 platform; the sample uses media-relative input timestamps, no display timing.
+
+
+### Publish a finalized AVC MP4
+
+Use an encoder's AVC track format and output frames with strictly increasing
+presentation times. `AvcMp4Muxer` begins at a sync frame and borrows an existing
+encoded packet without a Rust staging buffer. Put codec-specific data in
+the track format, not in the sample stream; this first path excludes reordered
+B-frame output and does not synthesize an audio track. `AtomicAvcMp4Muxer`
+writes on a private inode, closes native muxing, then commits the app-local
+destination. Abort leaves the previous named file intact. Existing readers
+remain on their original inode. The fixture remuxes two known AVC samples
+and reopens with native extraction to check bytes, sync flags and relative PTS.
+
+See [Android NDK muxer sample ordering](https://developer.android.com/ndk/reference/group/media#amediamuxer_writesampledata).

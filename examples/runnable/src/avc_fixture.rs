@@ -449,6 +449,117 @@ fn verify_seek_resume(
     Ok(())
 }
 
+pub fn verify_atomic_mux(cache: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{AtomicAvcMp4Muxer, MediaContainerError};
+    use std::{
+        ffi::OsStr,
+        fs,
+        io::{Read, Write},
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+    const SOURCE: &[u8] = &include!("avc_container.inc");
+    const TARGET: &str = "final.mp4";
+    const PREVIOUS: &[u8] = b"previous complete app export";
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let index = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = cache.join(format!("lutinrs-mux-avc-{}-{index}", std::process::id()));
+    fs::create_dir(&dir)?;
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(self.0.join("source.mp4"));
+            let _ = fs::remove_file(self.0.join(TARGET));
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+    let source_path = dir.join("source.mp4");
+    let target_path = dir.join(TARGET);
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&source_path)?
+        .write_all(SOURCE)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target_path)?
+        .write_all(PREVIOUS)?;
+    let mut before = fs::File::open(&target_path)?;
+    let mut source = AvcMediaExtractor::new(fs::File::open(&source_path)?, 0, SOURCE.len() as u64)?;
+    let format = source.select_avc_track(0)?;
+    let mut scratch = [0; 4096];
+    let mut samples = Vec::new();
+    while let Some(info) = source.read_sample(&mut scratch)? {
+        if samples.len() >= 2 {
+            return Err("too many AVC samples in the mux fixture".into());
+        }
+        samples.push((scratch[..info.len].to_vec(), info));
+    }
+    if samples.len() != 2 {
+        return Err("missing synthetic input for AVC remux".into());
+    }
+    let directory = fs::File::open(&dir)?;
+    let mut aborted = AtomicAvcMp4Muxer::new(&directory, OsStr::new(TARGET), &format)?;
+    let (first, before_info) = &samples[0];
+    if !matches!(
+        aborted.write_sample(first, before_info.presentation_time_us, false),
+        Err(MediaContainerError::InvalidPacket)
+    ) {
+        return Err("AVC mux accepted a first frame without a sync point".into());
+    }
+    aborted.write_sample(first, before_info.presentation_time_us, before_info.is_sync)?;
+    if !matches!(
+        aborted.write_sample(first, before_info.presentation_time_us, before_info.is_sync),
+        Err(MediaContainerError::InvalidPacket)
+    ) {
+        return Err("AVC mux accepted duplicate presentation timestamps".into());
+    }
+    drop(aborted);
+    if fs::read(&target_path)? != PREVIOUS {
+        return Err("unfinalized AVC mux replaced the previous app file".into());
+    }
+
+    let mut muxer = AtomicAvcMp4Muxer::new(&directory, OsStr::new(TARGET), &format)?;
+    for (bytes, info) in &samples {
+        muxer.write_sample(bytes, info.presentation_time_us, info.is_sync)?;
+    }
+    if fs::read(&target_path)? != PREVIOUS {
+        return Err("AVC output published before finalization".into());
+    }
+    muxer.finish()?;
+    let mut previous = Vec::new();
+    before.read_to_end(&mut previous)?;
+    if previous != PREVIOUS {
+        return Err("AVC commit altered an existing reader's inode".into());
+    }
+
+    let file = fs::File::open(&target_path)?;
+    let length = file.metadata()?.len();
+    let mut check = AvcMediaExtractor::new(file, 0, length)?;
+    check.select_avc_track(0)?;
+    let mut first_input = None;
+    let mut first_output = None;
+    for (input, expected) in &samples {
+        let actual = check
+            .read_sample(&mut scratch)?
+            .ok_or("missing finalized AVC sample")?;
+        let input_base = *first_input.get_or_insert(expected.presentation_time_us);
+        let output_base = *first_output.get_or_insert(actual.presentation_time_us);
+        if actual.presentation_time_us - output_base != expected.presentation_time_us - input_base
+            || actual.is_sync != expected.is_sync
+            || scratch[..actual.len] != input[..]
+        {
+            return Err("AVC remux changed encoded samples, sync flags, or relative times".into());
+        }
+    }
+    if check.read_sample(&mut scratch)?.is_some() {
+        return Err("unexpected AVC sample in finalized MP4".into());
+    }
+    log::info!("LutinRS verified native atomic AVC MP4 mux and exact extracted samples");
+    Ok(())
+}
+
 // Generated from two constant 32×32 YUV420P frames (61, 113, 157) using
 // FFmpeg libx264 Baseline, QP 10, all intra. Only SPS/PPS and two IDRs retained.
 const SPS: &[u8] = &[
