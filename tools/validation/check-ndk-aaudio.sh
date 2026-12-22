@@ -49,6 +49,12 @@ CTRL(AAudioStream_getState);
 CTRL(AAudioStream_getFormat);
 CTRL(AAudioStream_getChannelCount);
 CTRL(AAudioStream_getSampleRate);
+#if __ANDROID_API__ >= 34
+CTRL(AAudioStream_getHardwareSampleRate);
+CTRL(AAudioStream_getHardwareChannelCount);
+CTRL(AAudioStream_getHardwareFormat);
+_Static_assert(AAUDIO_FORMAT_INVALID == -1 && AAUDIO_FORMAT_UNSPECIFIED == 0 && AAUDIO_FORMAT_PCM_I24_PACKED == 3 && AAUDIO_FORMAT_PCM_I32 == 4 && AAUDIO_FORMAT_IEC61937 == 5, "hardware format codes");
+#endif
 CTRL(AAudioStream_getDirection);
 CTRL(AAudioStream_getSharingMode);
 CTRL(AAudioStream_getPerformanceMode);
@@ -62,7 +68,9 @@ TYPE(AAudioStream_getFramesWritten, int64_t (*)(AAudioStream*));
 TYPE(AAudioStream_getFramesRead, int64_t (*)(AAudioStream*));
 TYPE(AAudioStream_getTimestamp, int32_t (*)(AAudioStream*, clockid_t, int64_t*, int64_t*));
 C
-for triple in aarch64-linux-android28 armv7a-linux-androideabi28 i686-linux-android28 x86_64-linux-android28; do
-    "$bin/$triple-clang" -x c -std=c11 -fsyntax-only "$src"
-    printf 'AAudio ABI matched: %s\n' "$triple"
+for api in 28 34; do
+    for triple in aarch64-linux-android armv7a-linux-androideabi i686-linux-android x86_64-linux-android; do
+        "$bin/$triple$api-clang" -x c -std=c11 -Werror=unguarded-availability -fsyntax-only "$src"
+        printf 'AAudio ABI matched: %s%s\n' "$triple" "$api"
+    done
 done

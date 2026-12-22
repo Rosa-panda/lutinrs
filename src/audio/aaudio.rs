@@ -2,7 +2,7 @@
 //! The native callback copies preallocated interleaved PCM, pads underruns,
 //! and publishes errors without blocking, allocation, JNI or network I/O.
 use super::ring::{pcm_ring, PcmConsumer, PcmProducer, PcmRingError, PcmSample};
-use super::PlaybackTimestamp;
+use super::{HardwareOutputFormat, PlaybackTimestamp};
 use core::{
     cell::UnsafeCell,
     ffi::{c_char, c_void},
@@ -188,6 +188,7 @@ pub enum AudioError {
     DelayOverflow,
     InvalidCallbackBuffer,
     InvalidPlaybackTimestamp,
+    InvalidHardwareGeometry { sample_rate_hz: i32, channels: i32 },
     Native { operation: &'static str, code: i32 },
 }
 impl AudioError {
@@ -231,29 +232,30 @@ impl Drop for StreamBuilder {
         }
     }
 }
-/// Resolve only the two fixed public API28 voice-usage setters so API26
-/// media consumers do not acquire an unresolved newer symbol. Never load
-/// caller-provided libraries or arbitrary symbol names.
-fn voice_usage(builder: NonNull<Builder>) -> Result<(), AudioError> {
-    // SAFETY: fixed standard Android system library.
-    let handle = NonNull::new(unsafe { dlopen(c"libaaudio.so".as_ptr(), RTLD_NOW) })
-        .ok_or(AudioError::UnsupportedVoiceUsage)?;
-    struct Lib(NonNull<c_void>);
-    impl Drop for Lib {
-        fn drop(&mut self) {
-            unsafe {
-                dlclose(self.0.as_ptr());
-            }
+struct AudioLibrary(NonNull<c_void>);
+impl AudioLibrary {
+    fn open() -> Option<Self> {
+        // SAFETY: fixed standard Android system library.
+        NonNull::new(unsafe { dlopen(c"libaaudio.so".as_ptr(), RTLD_NOW) }).map(Self)
+    }
+    fn symbol(&self, name: &core::ffi::CStr) -> *mut c_void {
+        // SAFETY: this handle remains open and the name is NUL-terminated.
+        unsafe { dlsym(self.0.as_ptr(), name.as_ptr()) }
+    }
+}
+impl Drop for AudioLibrary {
+    fn drop(&mut self) {
+        // SAFETY: this owner holds one successful dlopen reference.
+        unsafe {
+            dlclose(self.0.as_ptr());
         }
     }
-    let handle = Lib(handle);
-    let usage = unsafe { dlsym(handle.0.as_ptr(), c"AAudioStreamBuilder_setUsage".as_ptr()) };
-    let content = unsafe {
-        dlsym(
-            handle.0.as_ptr(),
-            c"AAudioStreamBuilder_setContentType".as_ptr(),
-        )
-    };
+}
+/// Fixed public API28 setters, without an API28 link-time requirement.
+fn voice_usage(builder: NonNull<Builder>) -> Result<(), AudioError> {
+    let handle = AudioLibrary::open().ok_or(AudioError::UnsupportedVoiceUsage)?;
+    let usage = handle.symbol(c"AAudioStreamBuilder_setUsage");
+    let content = handle.symbol(c"AAudioStreamBuilder_setContentType");
     if usage.is_null() || content.is_null() {
         return Err(AudioError::UnsupportedVoiceUsage);
     }
@@ -443,6 +445,44 @@ impl<T: PcmSample> AudioOutputStream<T> {
     }
     pub fn format(&self) -> OutputFormat {
         self.format
+    }
+    /// Query native hardware geometry (API 34+) separately from app PCM.
+    ///
+    /// `None` means the required public symbols are not available together.
+    /// Values describe what AAudio reports for this stream, not latency,
+    /// routing identity, or a guarantee about current physical output.
+    /// Call from the owner/control thread, never the real-time callback.
+    pub fn hardware_format(&self) -> Result<Option<HardwareOutputFormat>, AudioError> {
+        let stream = self.pointer()?;
+        let Some(library) = AudioLibrary::open() else {
+            return Ok(None);
+        };
+        let rate = library.symbol(c"AAudioStream_getHardwareSampleRate");
+        let channels = library.symbol(c"AAudioStream_getHardwareChannelCount");
+        let format = library.symbol(c"AAudioStream_getHardwareFormat");
+        if rate.is_null() || channels.is_null() || format.is_null() {
+            return Ok(None);
+        }
+        type Read = unsafe extern "C" fn(*mut Stream) -> i32;
+        // SAFETY: all three exact signatures are checked against NDK headers.
+        // The library is open through the calls, and the borrowed stream
+        // cannot be closed by Rust while these non-mutating queries run.
+        let (sample_rate_hz, channels, format) = unsafe {
+            let rate: Read = core::mem::transmute(rate);
+            let channels: Read = core::mem::transmute(channels);
+            let format: Read = core::mem::transmute(format);
+            (
+                rate(stream.as_ptr()),
+                channels(stream.as_ptr()),
+                format(stream.as_ptr()),
+            )
+        };
+        HardwareOutputFormat::from_native(sample_rate_hz, channels, format)
+            .map(Some)
+            .ok_or(AudioError::InvalidHardwareGeometry {
+                sample_rate_hz,
+                channels,
+            })
     }
     pub fn callback_error(&self) -> Option<AudioError> {
         let state = self.callback.as_ref()?;

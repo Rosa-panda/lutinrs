@@ -2,8 +2,9 @@
 //! lifecycle and bounded native batch reads. No ambient tracking.
 use super::sensor_types::SensorEpoch;
 use super::{
-    FdToken, LoopError, MotionSample, MotionSampling, MotionSensor, MotionSensorCapabilities,
-    NativeLooper, PollOutcome, SensorBatch, SensorError, TimerClock,
+    FdToken, LoopError, MotionAccuracy, MotionSample, MotionSampleWithAccuracy, MotionSampling,
+    MotionSensor, MotionSensorCapabilities, NativeLooper, PollOutcome, SensorBatch, SensorError,
+    TimerClock,
 };
 use core::{
     ffi::{c_char, c_void},
@@ -25,8 +26,19 @@ struct Queue {
     _opaque: [u8; 0],
 }
 #[repr(C)]
+#[derive(Clone, Copy)]
+struct RawMotionVector {
+    xyz: [f32; 3],
+    quality: i8,
+    _reserved: [MaybeUninit<u8>; 3],
+}
+const _: () = {
+    assert!(core::mem::size_of::<RawMotionVector>() == 16);
+    assert!(core::mem::offset_of!(RawMotionVector, quality) == 12);
+};
+#[repr(C)]
 union SensorData {
-    floats: [f32; 16],
+    motion: RawMotionVector,
     alignment: [u64; 8],
 }
 #[repr(C)]
@@ -314,8 +326,30 @@ impl MotionSensorQueue<'_> {
     /// heap allocation. Only enabled app motion events are decoded; other
     /// flags/types are skipped. Timestamps are Android sensor timebase.
     pub fn read_batch(&mut self, out: &mut [MotionSample]) -> Result<SensorBatch, SensorError> {
+        self.read_motion_batch(out.len(), |index, sample, _| out[index] = sample)
+    }
+
+    /// Read the same bounded queue with Android's signed motion accuracy
+    /// status. Reserved union bytes are never inspected.
+    pub fn read_batch_with_accuracy(
+        &mut self,
+        out: &mut [MotionSampleWithAccuracy],
+    ) -> Result<SensorBatch, SensorError> {
+        self.read_motion_batch(out.len(), |index, sample, raw_accuracy| {
+            // SAFETY: the helper calls this synchronously with the status
+            // member in a live checked acceleration/gyro vector.
+            let accuracy = MotionAccuracy::from_native(unsafe { raw_accuracy.read() });
+            out[index] = MotionSampleWithAccuracy { sample, accuracy };
+        })
+    }
+
+    fn read_motion_batch(
+        &mut self,
+        capacity: usize,
+        mut store: impl FnMut(usize, MotionSample, *const i8),
+    ) -> Result<SensorBatch, SensorError> {
         let queue = self.pointer()?;
-        let capacity = out.len().min(32);
+        let capacity = capacity.min(32);
         if capacity == 0 {
             return Ok(SensorBatch {
                 samples: 0,
@@ -355,16 +389,19 @@ impl MotionSensorQueue<'_> {
             let handle = unsafe { addr_of!((*p).sensor).read() };
             let timestamp = unsafe { addr_of!((*p).timestamp).read() };
             // SAFETY: type identifies a three-float accel/gyro vector.
-            let vector = unsafe { addr_of!((*p).data.floats).cast::<f32>() };
+            let vector = unsafe { addr_of!((*p).data.motion.xyz).cast::<f32>() };
             let xyz = unsafe { [vector.read(), vector.add(1).read(), vector.add(2).read()] };
             if !enabled.epoch.accept(handle, timestamp, xyz) {
                 continue;
             }
-            out[filled] = MotionSample {
+            let sample = MotionSample {
                 sensor: kind,
                 timestamp_nanos: timestamp,
                 xyz,
             };
+            // SAFETY: this event type is documented as the common motion vector.
+            let raw_accuracy = unsafe { addr_of!((*p).data.motion.quality) };
+            store(filled, sample, raw_accuracy);
             filled += 1;
         }
         Ok(SensorBatch {

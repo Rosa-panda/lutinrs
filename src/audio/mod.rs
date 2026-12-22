@@ -9,6 +9,10 @@ pub use ring::{pcm_ring, PcmConsumer, PcmProducer, PcmRingError, PcmSample};
 
 #[cfg(target_os = "android")]
 mod aaudio;
+#[cfg(any(target_os = "android", test))]
+mod hardware_format;
+#[cfg(target_os = "android")]
+pub use hardware_format::{HardwareOutputFormat, HardwareSampleFormat};
 #[cfg(target_os = "android")]
 pub use aaudio::{
     open_output, AudioError, AudioOutputStream, AudioUsage, BufferTune, OutputBufferTuner,

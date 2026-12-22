@@ -152,3 +152,24 @@ without depending on its runtime. Local tests replay baseline, counter resets,
 burst growth and both ceilings. The emulator fixture observes the initial
 native count while rendering only silence. It does not provoke audio dropouts or
 measure output latency, and does not assume a resize will occur.
+
+### Hardware format versus callback PCM (API 34+)
+
+`AudioOutputStream::hardware_format` calls three public AAudio queries on
+the Rust-owned output stream, from the control thread. It is separate from
+`format()`: AAudio can resample, remix or convert before the hardware
+path, so the hardware values **must not** size or type the callback ring.
+If any symbol is missing, the query returns `None`; a nonpositive native
+rate or channel count is an error. An unrepresentable or unknown native
+format does not erase valid geometry. In particular the platform may
+report padded 24-bit hardware as packed; this is not a raw HAL format
+identifier. No route, microphone, input device, latency, or physical
+sample-clock property is inferred.
+
+The pinned NDK r27c signatures are checked on four ABIs at API 34, in
+addition to the baseline API 28 checks. References:
+[Android NDK AAudio](https://developer.android.com/ndk/reference/group/audio),
+[AOSP AAudio queries](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/main/media/libaaudio/src/core/AAudioAudio.cpp).
+The API 35 test queries the app's silent output while running and checks
+that its negotiated i16 mono PCM remains unchanged. It is not a measurement
+of a physical audio device or its conversion cost.

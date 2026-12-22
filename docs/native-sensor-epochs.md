@@ -30,3 +30,12 @@ registration by accident. An unchanged normalized period makes no native
 rate-update call. Rejections preserve the previous requested period.
 The emulator tests the ordinary update and delivery afterward, not
 sensor cadence or power savings.
+
+
+When the app needs measurement quality as well as the vector,
+`read_batch_with_accuracy` decodes the documented signed
+[NDK vector status byte](https://developer.android.com/ndk/reference/struct/a-sensor-vector).
+Unknown values remain lossless. Neither the reserved fields, the
+sensor name nor the driver-local identity are exposed. The simpler
+`read_batch` remains available without an accuracy field; both use
+the same bounded, heap-free decoder.

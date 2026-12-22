@@ -20,7 +20,7 @@ pub use directory_watch::{
 mod sensor_types;
 #[cfg(target_os = "android")]
 mod shared_memory;
-pub use sensor_types::{MotionSample, MotionSampling, MotionSensor, MotionSensorCapabilities, SensorBatch, SensorError};
+pub use sensor_types::{MotionAccuracy, MotionSample, MotionSampleWithAccuracy, MotionSampling, MotionSensor, MotionSensorCapabilities, SensorBatch, SensorError};
 #[cfg(target_os = "android")]
 pub use shared_memory::{
     SharedMapping, SharedMemory, SharedMemoryError, SharedSnapshot, SharedSnapshotError,

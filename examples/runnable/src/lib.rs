@@ -465,7 +465,7 @@ fn verify_virtual_motion_sensor(
     activity: NonNull<c_void>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
-        MotionSample, MotionSampling, MotionSensor, NativeLooper, PollEvent, SensorError, TimerClock,
+        MotionSample, MotionSampleWithAccuracy, MotionSampling, MotionSensor, NativeLooper, PollEvent, SensorError, TimerClock,
     };
     use std::time::{Duration, Instant};
     // SAFETY: own app Context. No sensor sampling on a real device by
@@ -538,15 +538,22 @@ fn verify_virtual_motion_sensor(
         }
         let deadline = Instant::now() + Duration::from_millis(1500);
         let mut restarted = false;
+        let mut annotated = [MotionSampleWithAccuracy::default(); 16];
         while Instant::now() < deadline {
             let poll = queue.poll_once(Duration::from_millis(100)).map_err(|e| e.to_string())?;
             if let PollEvent::SensorQueue { token } = poll.event {
                 if token == queue.token() {
-                    let batch = queue.read_batch(&mut samples).map_err(|e| e.to_string())?;
+                    let batch = queue.read_batch_with_accuracy(&mut annotated).map_err(|e| e.to_string())?;
                     if batch.samples > 0 {
-                        restarted = samples[..batch.samples].iter()
-                            .all(|sample| sample.sensor == MotionSensor::Accelerometer
-                                && sample.timestamp_nanos >= start);
+                        restarted = annotated[..batch.samples].iter()
+                                                        .all(|reading| {
+                                let sample = reading.sample;
+                                sample.sensor == MotionSensor::Accelerometer
+                                    && sample.timestamp_nanos >= start
+                                    && lutin_android_bridge::native::MotionAccuracy::from_native(
+                                        reading.accuracy.native_code(),
+                                    ) == reading.accuracy
+                            });
                         break;
                     }
                 }
@@ -563,6 +570,7 @@ fn verify_virtual_motion_sensor(
     log::info!("LutinRS verified virtual NDK sensor event batches with timing request");
     log::info!("LutinRS verified native virtual sensor restart with boot-time sample boundary");
     log::info!("LutinRS verified native sensor period update without reregistering");
+    log::info!("LutinRS verified native motion status alongside virtual samples");
     Ok(())
 }
 
@@ -3082,7 +3090,7 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn verify_native_audio_output() -> Result<(), Box<dyn std::error::Error>> {
+fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::audio::{open_output, AudioUsage, OutputConfig, PlaybackState};
     use std::time::{Duration, Instant};
     // Disposable smoke uses silence only; no microphone, actual call, or
@@ -3099,6 +3107,23 @@ fn verify_native_audio_output() -> Result<(), Box<dyn std::error::Error>> {
     let silence = [0_i16; 1024];
     producer.push(&silence)?;
     stream.request_start()?;
+    let app_format = stream.format();
+    match (api_level >= 34, stream.hardware_format()?) {
+        (true, Some(hardware)) => {
+            if hardware.sample_rate_hz == 0
+                || hardware.channels == 0
+                || app_format.sample_rate_hz != 48000
+                || app_format.channels != 1
+                || app_format.aaudio_format != 1
+                || stream.format() != app_format
+            {
+                return Err("AAudio hardware geometry did not preserve the app PCM contract".into());
+            }
+            log::info!("LutinRS verified AAudio hardware format query separate from app PCM");
+        }
+        (false, None) => {}
+        _ => return Err("unexpected AAudio hardware format capability".into()),
+    }
     let deadline = Instant::now() + Duration::from_millis(2500);
     let mut first = None;
     loop {
@@ -3623,7 +3648,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 }
                 log::info!("LutinRS verified app storage capacity");
                 if env.android_api_level()? >= 28 {
-                    verify_native_audio_output()?;
+                    verify_native_audio_output(env.android_api_level()?)?;
                 }
                 if verify_virtual_sensor {
                     if !is_virtual_smoke_device() {

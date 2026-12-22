@@ -37,6 +37,56 @@ impl Default for MotionSample {
         }
     }
 }
+/// Quality classification reported by the native sensor, not derived
+/// from estimated noise, calibration or motion values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MotionAccuracy {
+    NoContact,
+    Unreliable,
+    Low,
+    Medium,
+    High,
+    Unknown(i8),
+}
+
+impl MotionAccuracy {
+    pub const fn from_native(value: i8) -> Self {
+        match value {
+            -1 => Self::NoContact,
+            0 => Self::Unreliable,
+            1 => Self::Low,
+            2 => Self::Medium,
+            3 => Self::High,
+            other => Self::Unknown(other),
+        }
+    }
+
+    pub const fn native_code(self) -> i8 {
+        match self {
+            Self::NoContact => -1,
+            Self::Unreliable => 0,
+            Self::Low => 1,
+            Self::Medium => 2,
+            Self::High => 3,
+            Self::Unknown(value) => value,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MotionSampleWithAccuracy {
+    pub sample: MotionSample,
+    pub accuracy: MotionAccuracy,
+}
+impl Default for MotionSampleWithAccuracy {
+    fn default() -> Self {
+        Self {
+            sample: MotionSample::default(),
+            accuracy: MotionAccuracy::Unknown(i8::MIN),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SensorBatch {
     pub samples: usize,
@@ -133,6 +183,19 @@ impl std::error::Error for SensorError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_accuracy_uses_an_exact_lossless_signed_byte() {
+        for code in i8::MIN..=i8::MAX {
+            assert_eq!(MotionAccuracy::from_native(code).native_code(), code);
+        }
+        assert_eq!(MotionAccuracy::from_native(-1), MotionAccuracy::NoContact);
+        assert_eq!(MotionAccuracy::from_native(3), MotionAccuracy::High);
+        assert_eq!(
+            MotionAccuracy::from_native(120),
+            MotionAccuracy::Unknown(120)
+        );
+    }
+
     #[test]
     fn sensor_epoch_discards_old_foreign_invalid_or_out_of_order_events() {
         let mut epoch = SensorEpoch::new(Some(42), 1_000);
