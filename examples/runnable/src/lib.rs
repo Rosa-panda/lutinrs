@@ -1350,8 +1350,9 @@ fn verify_local_binder() -> Result<(), Box<dyn std::error::Error>> {
         return Err("expired Binder weak handle matched a new endpoint".into());
     }
     verify_local_binder_descriptor()?;
+    verify_local_binder_bytes()?;
     log::info!("LutinRS verified native local Binder weak promotion and expiry");
-    log::info!("LutinRS verified direct NDK private local Binder and owned descriptor");
+    log::info!("LutinRS verified direct NDK private local Binder descriptors and bounded bytes");
     Ok(())
 }
 
@@ -1402,6 +1403,43 @@ fn verify_local_binder_descriptor() -> Result<(), Box<dyn std::error::Error>> {
     }
     Ok(())
 }
+
+fn verify_local_binder_bytes() -> Result<(), Box<dyn std::error::Error>> {
+    use core::num::NonZeroI32;
+    use lutin_android_bridge::native::{AppLocalBinder, LocalBinderError};
+    use std::sync::Arc;
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let reject = NonZeroI32::new(-9).ok_or("nonzero fixture status")?;
+    if !matches!(
+        AppLocalBinder::builder(|_, v| Ok(v)).with_bytes_handler(0, |_, _| Ok(0)),
+        Err(LocalBinderError::InvalidByteLimit)
+    ) {
+        return Err("private Binder accepted an invalid byte-array budget".into());
+    }
+    let endpoint = AppLocalBinder::builder(|_, v| Ok(v))
+        .with_bytes_handler(4, move |op, bytes| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            match (op, bytes) {
+                (1, [0x00, 0x7f, 0x80, 0xff]) => Ok(4),
+                (2, []) => Ok(0),
+                _ => Err(reject),
+            }
+        })?
+        .build()?;
+    if endpoint.call_with_bytes(1, &[0x00, 0x7f, 0x80, 0xff])? != 4
+        || endpoint.call_with_bytes(2, &[])? != 0
+        || !matches!(endpoint.call_with_bytes(2, &[11; 5]), Err(LocalBinderError::BytePayloadTooLarge { maximum: 4 }))
+        || !matches!(endpoint.call_with_bytes(5, &[]), Err(LocalBinderError::Rejected(code)) if code == reject)
+        || calls.load(Ordering::Relaxed) != 3
+        || endpoint.call_serialized(7, -5)? != -5
+    {
+        return Err("native bounded Binder payload was truncated, accepted over budget, or dispatched incorrectly".into());
+    }
+    Ok(())
+}
+
 
 
 // Tiny synthetic 3x2 RGBA PNG. No storage, network, or user pixels.

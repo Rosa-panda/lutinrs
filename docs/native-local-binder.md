@@ -86,3 +86,21 @@ and [AOSP's duplicate-on-write implementation](https://android.googlesource.com/
 The Android fixture uses a same-process socket pair and verifies a
 different descriptor number, actual bytes, error propagation, and
 original-handle usability after the Binder is closed.
+
+
+### Bounded byte payloads without arbitrary parcels
+
+The endpoint builder can independently opt into a fixed byte-array
+schema. The caller's size is checked before parcel creation, and a
+synchronous NDK byte-array allocator independently checks the received
+length before reserving memory. Empty is supported; null is not part of
+this schema. The handler borrows bytes only after the platform reads
+them successfully. Its data cannot outlive that callback without an
+application-owned copy. This is not a zero-copy claim: the NDK still
+serializes and deserializes its parcel.
+
+See [Android's allocator contract](https://developer.android.com/ndk/reference/group/ndk-binder#aparcel_bytearrayallocator)
+and [AOSP's length and callback handling](https://android.googlesource.com/platform/frameworks/native/+/master/libs/binder/ndk/parcel.cpp).
+The app-only emulator fixture checks high-bit bytes, empty payload,
+over-budget refusal before dispatch, nonzero application errors and
+continued scalar support.
