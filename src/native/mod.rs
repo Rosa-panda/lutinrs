@@ -124,6 +124,12 @@ pub use data_space::{AndroidDataSpace, ColorRange, ColorStandard, ColorTransfer,
 mod yuv_planes;
 #[cfg(target_os = "android")]
 mod yuv_reader;
+#[cfg(any(target_os = "android", test))]
+mod buffer_removal_state;
+#[cfg(target_os = "android")]
+mod buffer_removals;
+#[cfg(target_os = "android")]
+pub use buffer_removals::{BufferRemovalBatch, ImageBufferRemovals};
 #[cfg(target_os = "android")]
 pub use yuv_reader::{AppYuvFrame, AppYuvReader, BorrowedYuvHardwareBuffer, YuvConsumer, YuvReaderError};
 

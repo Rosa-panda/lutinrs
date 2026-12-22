@@ -77,3 +77,23 @@ its Java export. It does not map or inspect pixels.
 
 References: [Android NDK hardware buffers](https://developer.android.com/ndk/reference/group/a-hardware-buffer)
 and [AOSP native implementation](https://android.googlesource.com/platform/frameworks/native/+/refs/heads/main/libs/nativewindow/AHardwareBuffer.cpp).
+
+### Invalidate app GPU import caches when a YUV reader retires a buffer
+
+`YuvConsumer::attach_buffer_removals` registers the public API 26 native
+listener before feeding an app-owned producer. The callback reads only
+the allocation identity before Android releases its temporary reference,
+then signals a pollable bounded inbox. No Rust application callback runs
+on the Android listener thread. Drain the inbox on the application's
+graphics owner. An ID allows targeted eviction; overflow, a contended
+inbox, a missing pre-31 identity, or listener closure requires invalidating
+the whole cache for this reader. Teardown still needs the app's usual
+graphics completion fences before reclaiming any import.
+
+The synthetic AVC fixture observes the original slot's eviction after the
+app's decoder disconnects, and verifies explicit unregister wakes/invalidates
+the stream. It handles only the disposable decoder's app-owned reader and
+does not capture anything.
+
+References: [NDK BufferRemovedListener](https://developer.android.com/ndk/reference/struct/a-image-reader-buffer-removed-listener)
+and [AOSP NDK ImageReader](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/main/media/ndk/NdkImageReader.cpp).

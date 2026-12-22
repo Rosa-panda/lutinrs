@@ -22,6 +22,9 @@ const PUBLIC_SLOT_LIMIT: i32 = 4;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum YuvReaderError {
     InvalidConfiguration,
+    NotificationUnavailable,
+    NotificationIo(Option<i32>),
+    RemovalListenerAlreadyAttached,
     MissingOutput,
     Platform { function: &'static str, status: i32 },
     Planes(YuvPlaneError),
@@ -34,9 +37,12 @@ fn check(function: &'static str, status: i32) -> Result<(), YuvReaderError> {
     }
 }
 
-struct ReaderOwner(NonNull<Reader>);
+struct ReaderOwner(NonNull<Reader>, Option<super::buffer_removals::RemovalBinding>);
 impl Drop for ReaderOwner {
     fn drop(&mut self) {
+        if let Some(binding) = self.1.take() {
+            let _ = binding.stop(self.0);
+        }
         // SAFETY: matching destruction of our original ImageReader.
         unsafe { AImageReader_delete(self.0.as_ptr()) };
     }
@@ -76,7 +82,7 @@ impl AppYuvReader {
                 &mut reader,
             )
         })?;
-        let owner = ReaderOwner(NonNull::new(reader).ok_or(YuvReaderError::MissingOutput)?);
+        let owner = ReaderOwner(NonNull::new(reader).ok_or(YuvReaderError::MissingOutput)?, None);
         let mut window = core::ptr::null_mut();
         // SAFETY: use the owned live reader; returned window remains reader-owned.
         check("AImageReader_getWindow", unsafe {
@@ -113,6 +119,25 @@ pub struct YuvConsumer<'reader> {
     _thread: PhantomData<Rc<()>>,
 }
 impl YuvConsumer<'_> {
+    /// Receive eviction notices for this reader's app-owned buffer pool.
+    /// Install before starting the producer to observe the full generation.
+    pub fn attach_buffer_removals(&mut self) -> Result<super::ImageBufferRemovals, YuvReaderError> {
+        if self.owner.1.is_some() {
+            return Err(YuvReaderError::RemovalListenerAlreadyAttached);
+        }
+        let (binding, receive) = super::buffer_removals::RemovalBinding::attach(self.owner.0)?;
+        self.owner.1 = Some(binding);
+        Ok(receive)
+    }
+
+    pub fn stop_buffer_removals(&mut self) -> Result<(), YuvReaderError> {
+        if let Some(binding) = self.owner.1.take() {
+            binding.stop(self.owner.0)
+        } else {
+            Ok(())
+        }
+    }
+
     pub fn try_next(&mut self) -> Result<Option<AppYuvFrame<'_>>, YuvReaderError> {
         self.acquire(false)
     }

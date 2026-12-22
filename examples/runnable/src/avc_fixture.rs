@@ -182,6 +182,18 @@ pub(super) fn offscreen() -> Result<(FixtureReader, NativeWindow), String> {
 fn fixture(completed_release_fence: Option<NativeSyncFence>) -> Result<(), String> {
     let mut reader = AppYuvReader::new(32, 32, 2).map_err(|e| format!("owned YUV reader: {e:?}"))?;
     let (window, mut consumer) = reader.split();
+    let mut removals = consumer.attach_buffer_removals().map_err(|e| format!("YUV removals: {e:?}"))?;
+    if !matches!(
+        consumer.attach_buffer_removals(),
+        Err(lutin_android_bridge::native::YuvReaderError::RemovalListenerAlreadyAttached)
+    ) {
+        return Err("YUV reader accepted a second removal listener".into());
+    }
+    let initial = removals.drain().map_err(|e| e.to_string())?;
+    if initial.closed || initial.invalidate_all || initial.ids().next().is_some() {
+        return Err("YUV removal listener started with a stale event".into());
+    }
+
     let config = AvcSurfaceConfig {
         width: 32,
         height: 32,
@@ -278,6 +290,8 @@ fn fixture(completed_release_fence: Option<NativeSyncFence>) -> Result<(), Strin
     let buffer = image.hardware_buffer().map_err(|e| format!("borrowed YUV hardware handle: {e:?}"))?;
     let _borrowed = unsafe { buffer.as_raw() };
     log::info!("LutinRS verified borrowed native YUV hardware handle");
+    let buffer_id = buffer.allocation_id().map_err(|e| e.to_string())?;
+
     let raw = image.as_raw();
     let timestamp = image.timestamp_nanos().map_err(|e| format!("owned YUV timestamp: {e:?}"))?;
     let mut planes = 0;
@@ -358,6 +372,51 @@ fn fixture(completed_release_fence: Option<NativeSyncFence>) -> Result<(), Strin
         log::info!("LutinRS verified native codec render-time report and observer retirement");
     }
     decoder.close().map_err(|e| e.to_string())?;
+    use lutin_android_bridge::native::{FdInterest, NativeLooper, PollEvent};
+    let mut looper = NativeLooper::prepare().map_err(|e| e.to_string())?;
+    let token = looper
+        .register(removals.try_clone_poll_fd().map_err(|e| e.to_string())?, FdInterest::Read)
+        .map_err(|e| format!("YUV removal descriptor: {e:?}"))?;
+    let removal_timeout = Instant::now() + Duration::from_millis(900);
+    loop {
+        let remaining = removal_timeout.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("native YUV decoder disconnect did not retire the observed allocation".into());
+        }
+        let wake = looper.poll_once(remaining).map_err(|e| e.to_string())?;
+        if !matches!(wake.event, PollEvent::Ready { token: found, events }
+            if found == token && events.readable())
+        {
+            continue;
+        }
+        let update = removals.drain().map_err(|e| e.to_string())?;
+        if update.closed {
+            return Err("native YUV removal stream closed before reader teardown".into());
+        }
+        let matched = match buffer_id {
+            Some(id) => update.ids().any(|candidate| candidate == id),
+            None => update.invalidate_all,
+        };
+        if matched {
+            break;
+        }
+    }
+    consumer.stop_buffer_removals().map_err(|e| format!("stop YUV removals: {e:?}"))?;
+    let closed = removals.drain().map_err(|e| e.to_string())?;
+    if !closed.closed || !closed.invalidate_all {
+        return Err("native YUV removal stream failed to invalidate on close".into());
+    }
+    let mut restarted = consumer.attach_buffer_removals().map_err(|e| format!("reattach YUV removals: {e:?}"))?;
+    let clean = restarted.drain().map_err(|e| e.to_string())?;
+    if clean.closed || clean.invalidate_all || clean.ids().next().is_some() {
+        return Err("retired reader removal events reached a new listener".into());
+    }
+    drop(reader);
+    let destroyed = restarted.drain().map_err(|e| e.to_string())?;
+    if !destroyed.closed || !destroyed.invalidate_all {
+        return Err("reader destruction did not close its buffer-removal stream".into());
+    }
+    log::info!("LutinRS verified YUV buffer eviction after app decoder disconnect");
     if transferred {
         log::info!("LutinRS verified YUV release with a real completed sync-file");
     }
