@@ -229,3 +229,17 @@ where both primitive getters delegate to Bundle's typed/default behavior.
 The [jni-rs 0.22.5 Env API](https://docs.rs/jni/0.22.5/jni/struct.Env.html)
 offers generalized signature dispatch; this wrapper stays with fixed
 descriptors and native primitive return types. No latency claim is made.
+
+### Activity replacement acceptance
+
+The emulator separately launches the same disposable demo as a new task
+root with CLEAR_TASK + NEW_TASK, after the second cold launch. The gate
+requires the same Linux PID, destruction of the first instance, creation
+of the second instance, and two unique main-thread callbacks with both
+sets of app-context and Intent verification markers. This intentionally
+does not claim configuration-change recreation; it establishes the distinct
+same-process replacement case needed before reference-caching work.
+[Android's task flags](https://developer.android.com/reference/android/content/Intent#FLAG_ACTIVITY_CLEAR_TASK)
+define that old Activities finish and a new root starts; process continuity
+is checked rather than assumed. [android-activity 0.6.2 native glue](https://github.com/rust-mobile/android-activity/blob/v0.6.2/android-activity/src/native_activity/glue.rs)
+finishes/stops its per-Activity native thread after android_main returns.

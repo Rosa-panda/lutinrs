@@ -106,7 +106,52 @@ check_warm_resume() {
     return 1
 }
 
+# Replace only this disposable demo task, not the process. The Android flags
+# finish the old Activity and create a new root; never treat a restarted PID
+# as recreation. This is a replacement test, not configuration-change coverage.
+check_activity_replacement() {
+    local pid=$1 output='' start=''
+    start=$(adb_cmd shell am start -W --activity-new-task --activity-clear-task -n "$launch" \
+        -a dev.lutinrs.SMOKE -d lutinrs-smoke://fixture -t text/plain \
+        --ez lutinrs-smoke-bool true --ez lutinrs-smoke-false false \
+        --el lutinrs-smoke-long -9876543210123 \
+        --ei lutinrs-smoke-count -17 --es lutinrs-smoke-text callback-fixture | tr -d '\r')
+    printf '%s\n' "$start" >&2
+    grep -q '^Status: ok$' <<< "$start"
+    local matched=0
+    for (( attempt=0; attempt<20; attempt++ )); do
+        [[ $(adb_cmd shell pidof -s "$package" | tr -d '\r') == "$pid" ]] || return 1
+        output=$(adb_cmd logcat -d --pid="$pid" -v threadtime -s 'lutinrs-demo:I' '*:S')
+        if awk -v pid="$pid" -v marker="$marker" '
+            $3 == pid && index($0, "LutinRS activity instance 1 destroyed") { destroyed++ }
+            $3 == pid && index($0, "LutinRS activity instance 2 created") { new_instance++ }
+            $3 == pid && index($0, "LutinRS activity instance") && index($0, "created") { created++ }
+            $3 == pid && index($0, "LutinRS verified Intent primitives") { primitives++ }
+            $3 == pid && index($0, "LutinRS verified Intent metadata") { metadata++ }
+            $3 == pid && index($0, "LutinRS verified Intent extras") { extras++ }
+            $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
+            $3 == pid && index($0, "LutinRS verified app storage directories") { storage++ }
+            $3 == pid && index($0, marker) { callbacks++; if ($4 == pid) main++ }
+            END { exit !(destroyed == 1 && new_instance == 1 && created == 2 && callbacks == 2 && main == 2 && primitives == 2 && metadata == 2 && extras == 2 && context == 2 && storage == 2) }
+        ' <<< "$output"; then
+            # Observe a second sample, to reject late double registration.
+            if [[ $matched == 1 ]]; then
+                printf '%s\n' "$output" >&2
+                printf 'Activity replacement verified in process %s; one callback per instance.\n' "$pid"
+                return 0
+            fi
+            matched=1
+        else
+            matched=0
+        fi
+        sleep 1
+    done
+    printf 'Same-process Activity replacement not verified (pid=%s).\n%s\n' "$pid" "$output" >&2
+    return 1
+}
+
 first=$(check_callback '')
 check_warm_resume "$first"
 second=$(check_callback "$first")
+check_activity_replacement "$second"
 printf 'App context, storage, Intent read and Rust main-thread callback verified after both cold launches (%s, %s).\n' "$first" "$second"
