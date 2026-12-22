@@ -9,7 +9,10 @@ use super::{
     AndroidDataSpace, NativeSyncFence, NativeWindow, Yuv420View, YuvPlaneError,
 };
 use core::{ffi::c_void, marker::PhantomData, mem::ManuallyDrop, ptr::NonNull};
-use std::{os::fd::IntoRawFd, rc::Rc};
+use std::{
+    os::fd::{AsFd, AsRawFd, IntoRawFd},
+    rc::Rc,
+};
 
 const CPU_READ_OFTEN: u64 = 3;
 const YUV_420_888: i32 = 0x23;
@@ -225,13 +228,23 @@ impl AppYuvFrame<'_> {
 
     /// Transfer the slot and one release fence back to Android (API 26+).
     /// The underlying queue controls when a producer can reuse the buffer.
+    /// Descriptor zero is rejected without dispatch because platform queue
+    /// implementations may treat it as no fence. In that case both owners
+    /// are returned unchanged; clone the fence while fd zero remains open
+    /// or otherwise establish successful completion before returning the slot.
     ///
     /// # Safety
     /// The fence must represent completion of every in-flight operation
     /// on this exact image allocation. No subsequent use may reference
     /// this image or its borrowed hardware handle. This function cannot
     /// validate that the fence is paired with the resource.
-    pub unsafe fn release_after(self, fence: NativeSyncFence) {
+    pub unsafe fn release_after(
+        self,
+        fence: NativeSyncFence,
+    ) -> Result<(), (Self, NativeSyncFence)> {
+        if fence.as_fd().as_raw_fd() == 0 {
+            return Err((self, fence));
+        }
         let frame = ManuallyDrop::new(self);
         // SAFETY: uniquely acquired live image, and the caller supplies
         // the matching fence. Android takes both resources. Do not run
@@ -239,6 +252,7 @@ impl AppYuvFrame<'_> {
         unsafe {
             AImage_deleteAsync(frame.image.as_ptr(), fence.into_fd().into_raw_fd());
         }
+        Ok(())
     }
 
     /// Borrow the native image identifier for integration. Do not release

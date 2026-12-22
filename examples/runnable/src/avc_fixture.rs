@@ -3,7 +3,7 @@ use core::{ffi::c_void, marker::PhantomData, ptr::NonNull};
 use lutin_android_bridge::audio::{AudioMediaClock, PlaybackTimestamp};
 use lutin_android_bridge::native::{
     AppYuvReader, AvcDecodeInput, AvcMediaExtractor, AvcSurfaceConfig, AvcSyncSeek, InputResult, MediaCodecError,
-    NativeAvcSurfaceDecoder, NativeWindow, SurfaceVideoOutput, TimerClock, TimerDeadline, Yuv420View, YuvCrop,
+    NativeAvcSurfaceDecoder, NativeSyncFence, NativeWindow, SurfaceVideoOutput, SyncFenceStatus, TimerClock, TimerDeadline, Yuv420View, YuvCrop,
 };
 use std::time::{Duration, Instant};
 
@@ -154,8 +154,8 @@ impl FixtureReader {
             .ok_or("AVC null image".into())
     }
 }
-pub fn verify() -> Result<(), String> {
-    std::thread::spawn(fixture)
+pub fn verify(completed_release_fence: Option<NativeSyncFence>) -> Result<(), String> {
+    std::thread::spawn(move || fixture(completed_release_fence))
         .join()
         .map_err(|_| "AVC fixture worker panicked".to_owned())?
 }
@@ -179,7 +179,7 @@ pub(super) fn offscreen() -> Result<(FixtureReader, NativeWindow), String> {
     Ok((reader, window))
 }
 
-fn fixture() -> Result<(), String> {
+fn fixture(completed_release_fence: Option<NativeSyncFence>) -> Result<(), String> {
     let mut reader = AppYuvReader::new(32, 32, 2).map_err(|e| format!("owned YUV reader: {e:?}"))?;
     let (window, mut consumer) = reader.split();
     let config = AvcSurfaceConfig {
@@ -307,11 +307,26 @@ fn fixture() -> Result<(), String> {
         log::info!("LutinRS verified native YUV dataspace before and after mapping");
     }
     log::info!("LutinRS verified borrowed YUV plane projection from synthetic AVC");
-    drop(image);
+    let transferred = if let Some(fence) = completed_release_fence {
+        if fence.status().map_err(|error| error.to_string())? != SyncFenceStatus::Signaled {
+            return Err("release fixture expected an already signaled native sync-file".into());
+        }
+        // SAFETY: CPU sample reads above are complete and the borrowed
+        // hardware handle was never imported. No device work uses this slot.
+        // A real already-signaled fence represents this empty dependency set.
+        unsafe { image.release_after(fence) }.map_err(|_| "fixture release fence was fd zero")?;
+        true
+    } else {
+        drop(image);
+        false
+    };
     if consumer.try_latest().map_err(|e| format!("owned YUV latest: {e:?}"))?.is_some() {
         return Err("AVC frame that was discarded reached the surface".into());
     }
     decoder.close().map_err(|e| e.to_string())?;
+    if transferred {
+        log::info!("LutinRS verified YUV release with a real completed sync-file");
+    }
     log::info!("LutinRS verified owned YUV reader and slot lifecycle");
     log::info!("LutinRS verified native AVC surface timestamps and app-owned YUV output");
     log::info!("LutinRS verified native AVC timestamp from a synthetic audio anchor");

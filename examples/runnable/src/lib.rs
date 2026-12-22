@@ -1403,10 +1403,12 @@ fn verify_native_rgba_queue() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn verify_gpu_import() -> Result<(), Box<dyn std::error::Error>> {
+type GpuImportProbe = (bool, Option<lutin_android_bridge::native::NativeSyncFence>);
+
+fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSyncFence>, Box<dyn std::error::Error>> {
     // Own buffer filled on CPU and read via an EGLImage texture FBO.
     // This is not a screen readback, camera frame or external buffer.
-    let supported = std::thread::spawn(|| -> Result<bool, String> {
+    let (supported, completed_fence) = std::thread::spawn(|| -> Result<GpuImportProbe, String> {
         use lutin_android_bridge::native::{
             EglDisplay, EglImageError, EglSurfaceKind, HardwareBuffer, HardwareBufferUsage,
             PixelFormat,
@@ -1435,14 +1437,14 @@ fn verify_gpu_import() -> Result<(), Box<dyn std::error::Error>> {
             fn glDeleteFramebuffers(n: i32, names: *const u32);
             fn glGetError() -> u32;
         }
-        let result = (|| -> Result<bool, Box<dyn std::error::Error>> {
+        let result = (|| -> Result<GpuImportProbe, Box<dyn std::error::Error>> {
             let display = EglDisplay::initialize_default()?;
             let config = display.rgba8_config(EglSurfaceKind::Pbuffer)?;
             let mut surface = config.pbuffer(16, 8)?;
             let mut context = config.context()?;
             let mut current = context.bind(&mut surface)?;
             if !current.supports_hardware_texture()? {
-                return Ok(false);
+                return Ok((false, None));
             }
             let mut buffer = HardwareBuffer::allocate(
                 8,
@@ -1458,7 +1460,7 @@ fn verify_gpu_import() -> Result<(), Box<dyn std::error::Error>> {
             // SAFETY: synchronous CPU unlock; no external producer/consumer.
             let mut texture = match unsafe { current.import_hardware_texture(&mut buffer) } {
                 Ok(texture) => texture,
-                Err(EglImageError::Unsupported) => return Ok(false),
+                Err(EglImageError::Unsupported) => return Ok((false, None)),
                 Err(error) => return Err(error.into()),
             };
             let mut framebuffer = 0;
@@ -1480,7 +1482,7 @@ fn verify_gpu_import() -> Result<(), Box<dyn std::error::Error>> {
             if unsafe { glGetError() } != 0 || status != 0x8cd5 || pixel != [0, 255, 0, 255] {
                 return Err("app-owned EGLImage texture readback mismatch".into());
             }
-            match texture.completion_sync_fence() {
+            let completed_fence = match texture.completion_sync_fence() {
                 Ok(fence) => {
                     match texture.enqueue_sync_wait(&fence) {
                         Ok(()) => log::info!("LutinRS verified own GPU server fence wait"),
@@ -1495,9 +1497,9 @@ fn verify_gpu_import() -> Result<(), Box<dyn std::error::Error>> {
 
                     // A fresh worker owns this duplicate and waits for its
                     // signal through the existing direct native Looper.
-                    std::thread::spawn(move || -> Result<(), String> {
+                    let completed = std::thread::spawn(move || -> Result<lutin_android_bridge::native::NativeSyncFence, String> {
                         use lutin_android_bridge::native::{FdInterest, NativeLooper, PollEvent, SyncFenceStatus};
-                        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+                        let result = (|| -> Result<lutin_android_bridge::native::NativeSyncFence, Box<dyn std::error::Error>> {
                             let mut looper = NativeLooper::prepare()?;
                             let token = looper.register(fence.try_clone()?.into_fd(), FdInterest::Read)?;
                             for _ in 0..20 {
@@ -1513,7 +1515,7 @@ fn verify_gpu_import() -> Result<(), Box<dyn std::error::Error>> {
                                         if fence.status()? != SyncFenceStatus::Signaled {
                                             return Err("GPU sync-file readiness was not a successful signal".into());
                                         }
-                                        return Ok(());
+                                        return Ok(fence);
                                     }
                                 }
                             }
@@ -1524,16 +1526,18 @@ fn verify_gpu_import() -> Result<(), Box<dyn std::error::Error>> {
                     .join()
                     .map_err(|_| "native fence worker panicked")??;
                     log::info!("LutinRS verified own GPU completion fence fd and sync status");
+                    Some(completed)
                 }
                 Err(EglImageError::Unsupported) => {
                     texture.finish_gpu()?;
                     log::info!("LutinRS native GPU fence extension unavailable");
+                    None
                 }
                 Err(error) => return Err(error.into()),
-            }
+            };
             drop(texture);
             current.unbind()?;
-            Ok(true)
+            Ok((true, completed_fence))
         })();
         result.map_err(|e| e.to_string())
     })
@@ -1544,7 +1548,7 @@ fn verify_gpu_import() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         log::info!("LutinRS native EGLImage extensions unavailable");
     }
-    Ok(())
+    Ok(completed_fence)
 }
 
 fn verify_native_frame_ticket(
@@ -3445,7 +3449,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 verify_hardware_buffer()?;
                 verify_native_shared_memory()?;
                 verify_native_egl()?;
-                verify_gpu_import()?;
+                let completed_release_fence = verify_gpu_import()?;
                 verify_native_rgba_queue()?;
                 verify_native_latest_queue()?;
                 if env.android_api_level()? >= 34 {
@@ -3478,7 +3482,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                     None
                 };
                 verify_native_codec(codec_cache)?;
-                avc_fixture::verify()?;
+                avc_fixture::verify(completed_release_fence)?;
                 avc_encode_fixture::verify()?;
                 if env.android_api_level()? >= 29 || cfg!(target_pointer_width = "64") {
                     verify_native_frame_ticket(env.android_api_level()?, env.java_vm()?)?;

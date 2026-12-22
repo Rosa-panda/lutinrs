@@ -67,5 +67,14 @@ release fence; Android receives the image slot and descriptor only once.
 No fence matching or hardware timing is inferred. See the
 [public NDK media API](https://developer.android.com/ndk/reference/group/media)
 and [AOSP queue fence handoff](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/main/media/ndk/NdkImageReader.cpp).
-The decoder fixture checks only acquisition of its own borrowed hardware
-handle, not GPU sampling or asynchronous fence transfer.
+The fixture checks the borrowed handle but does not import or sample it.
+When the preceding GPU fixture obtains a real native sync-file and proves
+it is already signaled, the synthetic YUV path hands that completed fence
+back with its slot. No accesses remain pending on this frame. This tests
+the native ownership handoff, not GPU sampling or waiting on an unsignaled
+dependency for a camera frame. When the native extension is unavailable,
+normal synchronous slot release is still exercised.
+A release fence whose fd is zero is not forwarded: some AOSP branches
+interpret only strictly positive release descriptors as real fences.
+Failure returns both the image and the fence unchanged, so the caller
+can obtain a fresh descriptor or otherwise establish completion.
