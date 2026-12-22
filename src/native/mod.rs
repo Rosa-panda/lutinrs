@@ -154,7 +154,7 @@ mod acquire_fence_status;
 #[cfg(any(target_os = "android", all(target_os = "linux", test)))]
 mod positive_fd;
 
-pub use yuv_planes::{Yuv420View, YuvCrop, YuvPlane, YuvPlaneBytes, YuvPlaneError, YuvRgbaError, YuvRgbaMatrix};
+pub use yuv_planes::{ConvertedYuvRgba, Yuv420View, YuvCrop, YuvPlane, YuvPlaneBytes, YuvPlaneError, YuvRgbaError, YuvRgbaMatrix};
 #[cfg(any(target_os = "android", test))]
 mod camera_metadata;
 #[cfg(any(target_os = "android", test))]

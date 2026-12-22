@@ -108,6 +108,7 @@ pub enum YuvRgbaError {
     DestinationTooSmall { required: usize },
     OutputLayoutOverflow,
     InconsistentSource,
+    IncompatibleHardwareDestination,
 }
 impl core::fmt::Display for YuvRgbaError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -115,6 +116,32 @@ impl core::fmt::Display for YuvRgbaError {
     }
 }
 impl std::error::Error for YuvRgbaError {}
+
+/// Initialized visible rows after converting into caller-owned uninitialized
+/// storage. Inter-row padding is deliberately never exposed.
+pub struct ConvertedYuvRgba<'output> {
+    bytes: &'output [MaybeUninit<u8>],
+    stride: usize,
+    row_bytes: usize,
+    height: usize,
+}
+
+impl ConvertedYuvRgba<'_> {
+    pub fn addressable_span(&self) -> usize {
+        self.bytes.len()
+    }
+
+    pub fn row(&self, y: usize) -> Option<&[u8]> {
+        if y >= self.height {
+            return None;
+        }
+        let start = y * self.stride;
+        let visible = self.bytes.get(start..start + self.row_bytes)?;
+        // SAFETY: the successful decoder wrote every visible byte. The
+        // padding outside this slice may remain uninitialized.
+        Some(unsafe { core::slice::from_raw_parts(visible.as_ptr().cast(), self.row_bytes) })
+    }
+}
 
 impl YuvRgbaMatrix {
     fn offsets(self, cb: u8, cr: u8) -> [i32; 3] {
@@ -206,6 +233,19 @@ impl<'a> Yuv420View<'a> {
         output: &mut [u8],
         stride: usize,
     ) -> Result<usize, YuvRgbaError> {
+        // SAFETY: MaybeUninit<u8> permits the already initialized caller
+        // slice; the converter writes each visible byte before returning a view.
+        let output = unsafe {
+            core::slice::from_raw_parts_mut(
+                output.as_mut_ptr().cast::<MaybeUninit<u8>>(),
+                output.len(),
+            )
+        };
+        self.convert_rgba_into_uninitialized(matrix, output, stride)
+            .map(|view| view.addressable_span())
+    }
+
+    fn rgba_span(&self, stride: usize) -> Result<(usize, usize), YuvRgbaError> {
         let visible = self
             .y
             .width
@@ -218,6 +258,18 @@ impl<'a> Yuv420View<'a> {
             .checked_mul(stride)
             .and_then(|n| n.checked_add(visible))
             .ok_or(YuvRgbaError::OutputLayoutOverflow)?;
+        Ok((visible, span))
+    }
+
+    /// Convert into an uninitialized destination without clearing or
+    /// publishing row padding. Only a successful view may expose pixels.
+    pub fn convert_rgba_into_uninitialized<'output>(
+        &self,
+        matrix: YuvRgbaMatrix,
+        output: &'output mut [MaybeUninit<u8>],
+        stride: usize,
+    ) -> Result<ConvertedYuvRgba<'output>, YuvRgbaError> {
+        let (visible, span) = self.rgba_span(stride)?;
         let output = output
             .get_mut(..span)
             .ok_or(YuvRgbaError::DestinationTooSmall { required: span })?;
@@ -257,10 +309,41 @@ impl<'a> Yuv420View<'a> {
                     channel(offsets[1]),
                     channel(offsets[2]),
                     255,
-                ];
+                ]
+                .map(MaybeUninit::new);
             }
         }
-        Ok(span)
+        Ok(ConvertedYuvRgba {
+            bytes: output,
+            stride,
+            row_bytes: visible,
+            height: self.y.height,
+        })
+    }
+
+    /// Convert directly into a caller-owned matching packed hardware buffer
+    /// with an already-held exclusive CPU write lock. Unlock/fence ownership
+    /// stays with the caller, independently of conversion success.
+    #[cfg(target_os = "android")]
+    pub fn convert_rgba_into_hardware(
+        &self,
+        matrix: YuvRgbaMatrix,
+        output: &mut crate::native::HardwareWrite<'_>,
+    ) -> Result<(), YuvRgbaError> {
+        let layout = output.layout();
+        if layout.format() != crate::native::PixelFormat::Rgba8888
+            || layout.width() != self.y.width
+            || layout.height() != self.y.height
+        {
+            return Err(YuvRgbaError::IncompatibleHardwareDestination);
+        }
+        let stride = layout.stride_bytes();
+        let (_, span) = self.rgba_span(stride)?;
+        let bytes = output
+            .native_write_bytes(span)
+            .ok_or(YuvRgbaError::IncompatibleHardwareDestination)?;
+        self.convert_rgba_into_uninitialized(matrix, bytes, stride)
+            .map(|_| ())
     }
 
     /// Sample relative to the luma crop; odd crop origins preserve chroma phase.
@@ -342,6 +425,14 @@ fn yuv_rgba_conversion_preserves_odd_xy_crop_phases_and_padding() {
         },
     )
     .unwrap();
+    let mut unknown = [MaybeUninit::<u8>::uninit(); 28];
+    let converted = view
+        .convert_rgba_into_uninitialized(YuvRgbaMatrix::Bt601Limited, &mut unknown, 16)
+        .unwrap();
+    assert_eq!(converted.addressable_span(), 28);
+    assert_eq!(&converted.row(0).unwrap()[..4], [255, 0, 0, 255]);
+    assert_eq!(converted.row(1).map(<[u8]>::len), Some(12));
+    assert_eq!(converted.row(2), None);
     let mut output = [0xa5; 32];
     assert_eq!(
         view.convert_rgba_into(YuvRgbaMatrix::Bt601Limited, &mut output, 11),

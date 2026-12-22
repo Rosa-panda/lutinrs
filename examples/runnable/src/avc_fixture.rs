@@ -2,7 +2,7 @@
 use core::{ffi::c_void, marker::PhantomData, ptr::NonNull};
 use lutin_android_bridge::audio::{AudioMediaClock, PlaybackTimestamp};
 use lutin_android_bridge::native::{
-    AppYuvReader, AvcDecodeInput, AvcMediaExtractor, AvcSurfaceConfig, AvcSyncSeek, InputResult, MediaCodecError,
+    AppYuvReader, HardwareBuffer, HardwareBufferUsage, PixelFormat, AvcDecodeInput, AvcMediaExtractor, AvcSurfaceConfig, AvcSyncSeek, InputResult, MediaCodecError,
     NativeAvcSurfaceDecoder, NativeSyncFence, NativeWindow, SurfaceVideoOutput, SyncFenceStatus, TimerClock, TimerDeadline, Yuv420View, YuvCrop, YuvRgbaMatrix,
 };
 use std::time::{Duration, Instant};
@@ -153,6 +153,22 @@ fn compare_yuv_projection(image: NonNull<c_void>, view: Yuv420View<'_>) -> Resul
             return Err("native YUV conversion does not match scaled BT.601 sample".into());
         }
     }
+    let mut target = HardwareBuffer::allocate(32, 32, PixelFormat::Rgba8888, HardwareBufferUsage::CpuReadWrite)
+        .map_err(|error| error.to_string())?;
+    // SAFETY: fresh app-owned destination, no GPU or external aliases.
+    let mut lock = unsafe { target.lock_write() }.map_err(|error| error.to_string())?;
+    view.convert_rgba_into_hardware(YuvRgbaMatrix::Bt601Limited, &mut lock)
+        .map_err(|error| error.to_string())?;
+    lock.unlock_sync().map_err(|error| error.to_string())?;
+    // SAFETY: all visible bytes initialized by a successful conversion;
+    // synchronous CPU unlock completed, and no producer can mutate it.
+    let ready = unsafe { target.lock_read() }.map_err(|error| error.to_string())?;
+    for row in [0, 19, 31] {
+        if ready.row(row) != Some(&rgba[row * STRIDE..row * STRIDE + 32 * 4]) {
+            return Err("direct native YUV hardware output differs from reference rows".into());
+        }
+    }
+    ready.unlock_sync().map_err(|error| error.to_string())?;
     if view.sample(32, 31).is_some() || cr.row(16).is_some() {
         return Err("YUV crop exposed samples outside the visible image".into());
     }
@@ -379,7 +395,7 @@ fn fixture(completed_release_fence: Option<NativeSyncFence>) -> Result<(), Strin
     if after.is_some() {
         log::info!("LutinRS verified native YUV dataspace before and after mapping");
     }
-    log::info!("LutinRS verified borrowed native YUV planes and bounded RGBA conversion");
+    log::info!("LutinRS verified borrowed native YUV planes and direct RGBA hardware conversion");
     let transferred = if let Some(fence) = completed_release_fence {
         if fence.status().map_err(|error| error.to_string())? != SyncFenceStatus::Signaled {
             return Err("release fixture expected an already signaled native sync-file".into());

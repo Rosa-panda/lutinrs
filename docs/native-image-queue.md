@@ -395,3 +395,12 @@ with the limited-range matrices cross-checked against
 Host tests cover odd crops and padding; the Android fixture converts the
 actual private image decoded from synthetic AVC and compares sampled
 RGBA against independent floating-point equations. No camera or speed claim.
+
+
+An uninitialized destination is also supported. A successful
+`ConvertedYuvRgba` exposes only initialized visible rows, never native
+padding. The Android adapter takes an exact RGBA8888 `HardwareWrite`
+lock, so converting a borrowed app YUV frame does not require an
+intermediate RGBA allocation or a copy into the gralloc buffer. The app
+owns unlock and fence handling. The virtual AVC fixture compares rows
+in the actual converted and CPU-unlocked hardware buffer.
