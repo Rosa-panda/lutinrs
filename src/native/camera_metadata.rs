@@ -56,6 +56,7 @@ pub enum CameraMetadataError {
     MalformedPipelineMetadata,
     MalformedPlacement,
     MalformedSensorArrays,
+    MalformedManualSensorLimits,
     MalformedOrientationMap,
     MalformedTimestampSource,
     InconsistentTag,
@@ -168,6 +169,94 @@ fn sensor_array_geometry(
         }
     }
     Ok(CameraSensorArrays { full_pixel_size, corrected_active, pre_correction_active })
+}
+
+/// Public static sensor limits. Presence alone does not prove that a
+/// camera supports manual control on any particular stream or session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CameraManualSensorLimits {
+    pub exposure: Option<(core::time::Duration, core::time::Duration)>,
+    pub sensitivity_iso: Option<(u32, u32)>,
+    pub maximum_frame_duration: Option<core::time::Duration>,
+    pub maximum_analog_iso: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CameraManualSensorTarget {
+    pub exposure: core::time::Duration,
+    pub sensitivity_iso: u32,
+    pub frame_duration: core::time::Duration,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CameraManualSensorAssessment {
+    WithinAdvertisedBounds,
+    IncompleteLimits,
+    ExposureOutsideRange,
+    SensitivityOutsideRange,
+    FrameDurationOutsideRange,
+    ExposureLongerThanFrame,
+    BelowSelectedStreamMinimum,
+}
+
+impl CameraManualSensorLimits {
+    /// Check requested values without applying Android's possible clamping,
+    /// enforcing exact settings, or claiming a capture combination works.
+    /// When provided, the selected stream minimum is checked independently.
+    pub fn assess(
+        self,
+        target: CameraManualSensorTarget,
+        selected_stream_minimum: Option<core::time::Duration>,
+    ) -> CameraManualSensorAssessment {
+        use CameraManualSensorAssessment::*;
+        if target.exposure.is_zero()
+            || self.exposure.is_some_and(|(min, max)| !(min..=max).contains(&target.exposure))
+        {
+            return ExposureOutsideRange;
+        }
+        if target.sensitivity_iso == 0
+            || self.sensitivity_iso.is_some_and(|(min, max)| !(min..=max).contains(&target.sensitivity_iso))
+        {
+            return SensitivityOutsideRange;
+        }
+        if target.frame_duration.is_zero()
+            || self.maximum_frame_duration.is_some_and(|max| target.frame_duration > max)
+        {
+            return FrameDurationOutsideRange;
+        }
+        if target.exposure > target.frame_duration {
+            return ExposureLongerThanFrame;
+        }
+        if selected_stream_minimum.is_some_and(|min| target.frame_duration < min) {
+            return BelowSelectedStreamMinimum;
+        }
+        if self.exposure.is_none() || self.sensitivity_iso.is_none() || self.maximum_frame_duration.is_none() {
+            return IncompleteLimits;
+        }
+        WithinAdvertisedBounds
+    }
+}
+
+fn exposure_limits(
+    values: Option<CameraMetadataValues<'_>>,
+) -> Result<Option<(core::time::Duration, core::time::Duration)>, CameraMetadataError> {
+    match values {
+        Some(CameraMetadataValues::Int64([min, max])) if *min > 0 && min <= max =>
+            Ok(Some((core::time::Duration::from_nanos(*min as u64), core::time::Duration::from_nanos(*max as u64)))),
+        None => Ok(None),
+        _ => Err(CameraMetadataError::MalformedManualSensorLimits),
+    }
+}
+
+fn sensitivity_limits(
+    values: Option<CameraMetadataValues<'_>>,
+) -> Result<Option<(u32, u32)>, CameraMetadataError> {
+    match values {
+        Some(CameraMetadataValues::Int32([min, max])) if *min > 0 && min <= max =>
+            Ok(Some((*min as u32, *max as u32))),
+        None => Ok(None),
+        _ => Err(CameraMetadataError::MalformedManualSensorLimits),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -998,6 +1087,29 @@ mod android {
             )
         }
 
+        /// Read documented sensor control bounds without opening a camera.
+        /// Missing fields remain unknown instead of fabricated defaults.
+        pub fn manual_sensor_limits(&mut self) -> Result<CameraManualSensorLimits, CameraMetadataError> {
+            use core::time::Duration;
+            const SENSITIVITY: u32 = 0x000f_0001;
+            const EXPOSURE: u32 = 0x000f_0003;
+            const MAX_FRAME: u32 = 0x000f_0004;
+            const MAX_ANALOG: u32 = 0x000e_000d;
+            let exposure = exposure_limits(self.entry(EXPOSURE)?)?;
+            let sensitivity_iso = sensitivity_limits(self.entry(SENSITIVITY)?)?;
+            let maximum_frame_duration = match self.entry(MAX_FRAME)? {
+                Some(CameraMetadataValues::Int64([n])) if *n > 0 => Some(Duration::from_nanos(*n as u64)),
+                None => None,
+                _ => return Err(CameraMetadataError::MalformedManualSensorLimits),
+            };
+            let maximum_analog_iso = match self.entry(MAX_ANALOG)? {
+                Some(CameraMetadataValues::Int32([iso])) if *iso > 0 => Some(*iso as u32),
+                None => None,
+                _ => return Err(CameraMetadataError::MalformedManualSensorLimits),
+            };
+            Ok(CameraManualSensorLimits { exposure, sensitivity_iso, maximum_frame_duration, maximum_analog_iso })
+        }
+
         /// Expose the static domain of future sensor timestamps. A missing
         /// field is not a camera-local value, and unrecognized values do not
         /// become boot time. No comparison to an audio/media clock is implied.
@@ -1157,6 +1269,35 @@ pub use android::{CameraCharacteristicsSource, CameraMetadataRef, CameraMetadata
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_sensor_limits_distinguish_unknown_from_out_of_range_target() {
+        use core::time::Duration;
+        use CameraManualSensorAssessment::*;
+        use CameraMetadataValues::{Int32, Int64};
+        assert!(exposure_limits(Some(Int32(&[1, 20]))).is_err());
+        assert!(exposure_limits(Some(Int64(&[20, 1]))).is_err());
+        assert!(sensitivity_limits(Some(Int32(&[0, 800]))).is_err());
+        assert_eq!(sensitivity_limits(None), Ok(None));
+        let limits = CameraManualSensorLimits {
+            exposure: exposure_limits(Some(Int64(&[10, 40]))).unwrap(),
+            sensitivity_iso: sensitivity_limits(Some(Int32(&[100, 800]))).unwrap(),
+            maximum_frame_duration: Some(Duration::from_nanos(80)),
+            maximum_analog_iso: Some(400),
+        };
+        let target = CameraManualSensorTarget {
+            exposure: Duration::from_nanos(40),
+            sensitivity_iso: 800,
+            frame_duration: Duration::from_nanos(40),
+        };
+        assert_eq!(limits.assess(target, Some(Duration::from_nanos(40))), WithinAdvertisedBounds);
+        assert_eq!(limits.assess(target, Some(Duration::from_nanos(41))), BelowSelectedStreamMinimum);
+        assert_eq!(limits.assess(CameraManualSensorTarget { frame_duration: Duration::from_nanos(39), ..target }, None), ExposureLongerThanFrame);
+        assert_eq!(limits.assess(CameraManualSensorTarget { sensitivity_iso: 801, ..target }, None), SensitivityOutsideRange);
+        let unknown = CameraManualSensorLimits { exposure: None, ..limits };
+        assert_eq!(unknown.assess(target, None), IncompleteLimits);
+        assert_eq!(unknown.assess(CameraManualSensorTarget { frame_duration: Duration::from_nanos(81), ..target }, None), FrameDurationOutsideRange);
+    }
 
     #[test]
     fn sensor_array_tags_keep_extent_rules_and_half_open_coordinates() {

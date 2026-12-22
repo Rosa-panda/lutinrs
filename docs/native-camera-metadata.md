@@ -182,3 +182,21 @@ and [AOSP camera characteristic geometry](https://android.googlesource.com/platf
 The disposable virtual-camera probe copies static native metadata and
 verifies advertised geometry and the boundary conversion without
 opening the camera or starting a capture session.
+
+
+### Preflight manual exposure, ISO and frame-duration bounds
+
+`manual_sensor_limits()` reads typed exposure and sensitivity ranges,
+maximum frame duration and maximum analog ISO from native static
+characteristics. `assess` distinguishes a known out-of-range request
+from incomplete static limits. It compares the target frame duration
+to its exposure and an optionally known selected-stream duration.
+It does not submit requests, adjust camera state, guarantee support for
+manual mode or enforce a particular realized sensor setting.
+
+The ABI checks the exact four tag IDs from NDK r27c. The interpretation
+comes from the [NDK camera contract](https://developer.android.com/ndk/reference/group/camera)
+and [AOSP's sensor metadata definitions](https://android.googlesource.com/platform/system/media/+/master/camera/docs/metadata_definitions.xml).
+Unit tests cover independently missing limits and boundary cases; the
+virtual-camera fixture checks static values survive metadata ownership
+handoff without opening a capture session.
