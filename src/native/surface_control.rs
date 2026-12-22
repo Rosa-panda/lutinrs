@@ -199,9 +199,13 @@ pub struct AppSurfaceLayer<'window> {
     pending: Option<(usize, Arc<State>)>,
     current: Option<HardwareBuffer>,
     _parent: PhantomData<&'window mut NativeWindow>,
+    _owned_parent: Option<NativeWindow>,
 }
 impl<'window> AppSurfaceLayer<'window> {
     pub fn new(parent: &'window mut NativeWindow) -> Result<Self, SurfaceLayerError> {
+        Self::create(parent)
+    }
+    fn create(parent: &NativeWindow) -> Result<Self, SurfaceLayerError> {
         let api = api()?;
         let raw =
             unsafe { (api.create_layer)(parent.as_raw().as_ptr(), c"LutinRS own child".as_ptr()) };
@@ -211,6 +215,7 @@ impl<'window> AppSurfaceLayer<'window> {
             pending: None,
             current: None,
             _parent: PhantomData,
+            _owned_parent: None,
         })
     }
     /// Submit a private immutable app buffer for this child layer.
@@ -306,6 +311,23 @@ impl<'window> AppSurfaceLayer<'window> {
         self.cancel_pending();
         self.current.take();
         Ok(())
+    }
+}
+impl AppSurfaceLayer<'static> {
+    /// Retain the supplied producer across Activity callbacks by moving its
+    /// existing owned reference into the layer. This does not extend the
+    /// Android surface lifecycle: close/drop before returning from the
+    /// matching surface-destroyed callback. On failure the window is returned.
+    pub fn from_owned_window(
+        parent: NativeWindow,
+    ) -> Result<Self, (SurfaceLayerError, NativeWindow)> {
+        match Self::create(&parent) {
+            Ok(mut child) => {
+                child._owned_parent = Some(parent);
+                Ok(child)
+            }
+            Err(error) => Err((error, parent)),
+        }
     }
 }
 impl Drop for AppSurfaceLayer<'_> {

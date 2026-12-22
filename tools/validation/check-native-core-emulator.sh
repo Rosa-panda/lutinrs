@@ -71,6 +71,23 @@ for ((attempt=0;attempt<20;attempt++)); do
 done
 if (( ! warm ));then printf '%s\n' "$output" >&2;exit 1;fi
 printf 'Direct Rust NativeActivity warm resume verified PID %s instance %s.\n' "$pid" "$instance"
+api=$(adb_cmd shell getprop ro.build.version.sdk | tr -d '\r')
+[[ "$api" =~ ^[0-9]+$ ]]
+if (( api >= 29 )); then
+    composed=0
+    for ((attempt=0;attempt<5;attempt++)); do
+        observed=$(adb_cmd shell pidof -s "$package" | tr -d '\r' || true)
+        [[ "$observed" == "$pid" ]] || break
+        output=$(adb_cmd logcat -d -v threadtime --pid="$pid" -s 'lutinrs-native:I' '*:S')
+        if grep -Eq "LutinRS verified own SurfaceControl completion instance=$instance$" <<< "$output"; then
+            composed=1
+            break
+        fi
+        sleep 1
+    done
+    if (( ! composed )); then printf '%s\n' "$output" >&2; exit 1; fi
+    printf 'Own SurfaceControl transaction completed PID %s instance %s.\n' "$pid" "$instance"
+fi
 before_finish=$(adb_cmd logcat -d -v threadtime -s 'lutinrs-native:I' '*:S' | python3 "$validator" pids "$pid")
 adb_cmd shell am force-stop "$package"
 adb_cmd shell am start -W -n "$launch" --ez lutinrs-native-finish true
