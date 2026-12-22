@@ -108,3 +108,19 @@ schedule, and Drop disarms even when the Looper still holds a duplicate.
 Monotonic excludes suspend, while BootTime counts it; neither clock wakes
 the device. The disposable emulator validates own one-shot wake, drain,
 period interval and disarm without starting a persistent timer.
+
+## App motion-axis projection
+
+Borrowed `MotionEvent::axes_into` projects current or historical touch,
+stylus, scroll, relative-motion or controller axis values into caller-provided
+storage. All bounds are checked before any output write. It preserves the
+pointer ID, timestamp, tool type and event-level source/button bits, without
+allocating a vector or extending the event lifetime. Android can report zero
+for unreported axes, so this is not hardware-capability detection. This API
+only reads input events already delivered to this app.
+
+The independent emulator fixture attaches its own NativeActivity input queue
+to its main Looper, finishes only its own events, validates three motion
+axes against the standard pointer view, checks an invalid index leaves
+output untouched, and requires synthetic down/up in the same instance. It
+does not record coordinates or install an input service.

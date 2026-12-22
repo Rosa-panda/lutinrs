@@ -1,8 +1,8 @@
 //! Own-app native input queue/event lifetimes. No system input interception,
 //! event injection, key logging or other-window access.
 use super::{
-    FdToken, InputError, KeyDetails, LoopError, MotionAction, NativeLooper, PointerSample,
-    PollOutcome,
+    FdToken, InputError, KeyDetails, LoopError, MotionAction, MotionAxesSample, MotionAxis,
+    MotionSampleTime, NativeLooper, PointerSample, PointerTool, PollOutcome,
 };
 use core::{
     ffi::c_void,
@@ -32,6 +32,15 @@ unsafe extern "C" {
     fn AMotionEvent_getAction(event: *const Event) -> i32;
     fn AMotionEvent_getPointerCount(event: *const Event) -> usize;
     fn AMotionEvent_getPointerId(event: *const Event, index: usize) -> i32;
+    fn AMotionEvent_getToolType(event: *const Event, index: usize) -> i32;
+    fn AMotionEvent_getButtonState(event: *const Event) -> i32;
+    fn AMotionEvent_getAxisValue(event: *const Event, axis: i32, index: usize) -> f32;
+    fn AMotionEvent_getHistoricalAxisValue(
+        event: *const Event,
+        axis: i32,
+        index: usize,
+        history: usize,
+    ) -> f32;
     fn AMotionEvent_getX(event: *const Event, index: usize) -> f32;
     fn AMotionEvent_getY(event: *const Event, index: usize) -> f32;
     fn AMotionEvent_getPressure(event: *const Event, index: usize) -> f32;
@@ -140,6 +149,59 @@ impl MotionEvent<'_> {
             }
         })
     }
+    /// Copy the requested current or historical axes into caller storage.
+    /// All indices and lengths are checked before writing. The native
+    /// event remains borrowed, no pointer/axis staging buffer is allocated,
+    /// and input is limited to events already delivered to this app.
+    pub fn axes_into(
+        &self,
+        pointer: usize,
+        sample: MotionSampleTime,
+        axes: &[MotionAxis],
+        output: &mut [f32],
+    ) -> Result<MotionAxesSample, InputError> {
+        if axes.len() != output.len() {
+            return Err(InputError::AxisOutputLength);
+        }
+        if pointer >= self.pointer_count() {
+            return Err(InputError::PointerOutOfRange);
+        }
+        if matches!(sample, MotionSampleTime::Historical(index) if index >= self.history_count()) {
+            return Err(InputError::HistoryOutOfRange);
+        }
+        let event = self.ptr.as_ptr();
+        match sample {
+            MotionSampleTime::Current => {
+                for (&axis, value) in axes.iter().zip(output) {
+                    *value = unsafe { AMotionEvent_getAxisValue(event, axis as i32, pointer) };
+                }
+            }
+            MotionSampleTime::Historical(index) => {
+                for (&axis, value) in axes.iter().zip(output) {
+                    *value = unsafe {
+                        AMotionEvent_getHistoricalAxisValue(event, axis as i32, pointer, index)
+                    };
+                }
+            }
+        }
+        // SAFETY: validated pointer and history indices; guards keep the
+        // immutable event alive throughout all projection calls.
+        Ok(unsafe {
+            MotionAxesSample {
+                pointer_id: AMotionEvent_getPointerId(event, pointer),
+                event_time_nanos: match sample {
+                    MotionSampleTime::Current => AMotionEvent_getEventTime(event),
+                    MotionSampleTime::Historical(index) => {
+                        AMotionEvent_getHistoricalEventTime(event, index)
+                    }
+                },
+                tool: PointerTool::from_raw(AMotionEvent_getToolType(event, pointer)),
+                source: AInputEvent_getSource(event) as u32,
+                button_state: AMotionEvent_getButtonState(event) as u32,
+            }
+        })
+    }
+
     pub fn historical_time_nanos(&self, history: usize) -> Option<i64> {
         (history < self.history_count())
             .then(|| unsafe { AMotionEvent_getHistoricalEventTime(self.ptr.as_ptr(), history) })

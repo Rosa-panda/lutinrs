@@ -54,11 +54,85 @@ pub struct PointerSample {
     pub y: f32,
     pub pressure: f32,
 }
+/// Stable Android motion-axis identifiers for an app's own input event.
+/// An axis value of zero is not proof that the hardware exposes that axis.
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MotionAxis {
+    X = 0,
+    Y = 1,
+    Pressure = 2,
+    Size = 3,
+    TouchMajor = 4,
+    TouchMinor = 5,
+    ToolMajor = 6,
+    ToolMinor = 7,
+    Orientation = 8,
+    VerticalScroll = 9,
+    HorizontalScroll = 10,
+    Z = 11,
+    RotationX = 12,
+    RotationY = 13,
+    RotationZ = 14,
+    HatX = 15,
+    HatY = 16,
+    LeftTrigger = 17,
+    RightTrigger = 18,
+    Throttle = 19,
+    Rudder = 20,
+    Wheel = 21,
+    Gas = 22,
+    Brake = 23,
+    Distance = 24,
+    Tilt = 25,
+    Scroll = 26,
+    RelativeX = 27,
+    RelativeY = 28,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MotionSampleTime {
+    Current,
+    Historical(usize),
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointerTool {
+    Unknown,
+    Finger,
+    Stylus,
+    Mouse,
+    Eraser,
+    Other(i32),
+}
+impl PointerTool {
+    pub fn from_raw(raw: i32) -> Self {
+        match raw {
+            0 => Self::Unknown,
+            1 => Self::Finger,
+            2 => Self::Stylus,
+            3 => Self::Mouse,
+            4 => Self::Eraser,
+            n => Self::Other(n),
+        }
+    }
+}
+/// Metadata accompanying a caller-selected set of axis values. Button
+/// and source masks describe the event, not a separately sampled past state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MotionAxesSample {
+    pub pointer_id: i32,
+    pub event_time_nanos: i64,
+    pub tool: PointerTool,
+    pub source: u32,
+    pub button_state: u32,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputError {
     NullEvent,
     Native { operation: &'static str, code: i32 },
     TokenExhausted,
+    PointerOutOfRange,
+    HistoryOutOfRange,
+    AxisOutputLength,
 }
 impl core::fmt::Display for InputError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -69,6 +143,14 @@ impl std::error::Error for InputError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pointer_tools_preserve_unknown_types() {
+        assert_eq!(PointerTool::from_raw(1), PointerTool::Finger);
+        assert_eq!(PointerTool::from_raw(2), PointerTool::Stylus);
+        assert_eq!(PointerTool::from_raw(3), PointerTool::Mouse);
+        assert_eq!(PointerTool::from_raw(4), PointerTool::Eraser);
+        assert_eq!(PointerTool::from_raw(15), PointerTool::Other(15));
+    }
     #[test]
     fn action_keeps_pointer_index() {
         assert_eq!(

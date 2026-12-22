@@ -19,7 +19,7 @@ pub use activity::{
 #[cfg(target_os = "android")]
 pub use sensors::{AppMotionSensors, MotionSensorQueue};
 mod input_types;
-pub use input_types::{InputError, KeyDetails, MotionAction, PointerSample};
+pub use input_types::{InputError, KeyDetails, MotionAction, MotionAxesSample, MotionAxis, MotionSampleTime, PointerSample, PointerTool};
 #[cfg(target_os = "android")]
 mod input;
 #[cfg(target_os = "android")]

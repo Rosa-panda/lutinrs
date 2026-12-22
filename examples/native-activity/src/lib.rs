@@ -1,6 +1,7 @@
 #![cfg(target_os = "android")]
 #![deny(unsafe_op_in_unsafe_fn)]
 use core::ffi::{c_char, CStr};
+mod input_fixture;
 mod surface_fixture;
 use lutin_android_bridge::native::{
     ActivityEvent, InputQueueEvent, NativeActivityContext, NativeActivityError,
@@ -38,6 +39,7 @@ struct Demo {
     configuration: NativeConfiguration,
     next_configuration: NativeConfiguration,
     surface_fixture: Option<surface_fixture::Fixture>,
+    input_fixture: Option<input_fixture::Fixture>,
 }
 impl NativeActivityHandler for Demo {
     fn create(
@@ -94,6 +96,7 @@ impl NativeActivityHandler for Demo {
             configuration,
             next_configuration: copy,
             surface_fixture: None,
+            input_fixture: None,
         })
     }
     fn event(&mut self, ctx: &NativeActivityContext<'_>, event: ActivityEvent<'_>) {
@@ -124,6 +127,7 @@ impl NativeActivityHandler for Demo {
             ActivityEvent::Stop => log_instance(self.id, "stop"),
             ActivityEvent::Destroy => {
                 self.surface_fixture.take();
+                self.input_fixture.take();
                 log_instance(self.id, "destroy");
             }
             ActivityEvent::Surface(SurfaceEvent::Created, window) => {
@@ -144,11 +148,21 @@ impl NativeActivityHandler for Demo {
             ActivityEvent::Surface(SurfaceEvent::Destroyed, _) => {
                 self.surface_fixture.take();
             }
-            ActivityEvent::InputQueue(InputQueueEvent::Created, _) => {
-                log_instance(self.id, "input queue")
+            ActivityEvent::InputQueue(InputQueueEvent::Created, queue) => {
+                self.input_fixture.take();
+                // SAFETY: this app is the sole native input consumer and
+                // releases the fixture on the matching destroyed callback.
+                match unsafe { input_fixture::attach(queue.as_raw(), self.id) } {
+                    Ok(fixture) => {
+                        self.input_fixture = Some(fixture);
+                        log_instance(self.id, "input queue");
+                    }
+                    Err(()) => log(c"LutinRS native input fixture could not attach"),
+                }
             }
             ActivityEvent::InputQueue(InputQueueEvent::Destroyed, _) => {
-                log_instance(self.id, "input queue destroyed")
+                self.input_fixture.take();
+                log_instance(self.id, "input queue destroyed");
             }
             _ => {}
         }

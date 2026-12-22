@@ -98,6 +98,28 @@ if (( api >= 29 )); then
     grep -E "LutinRS (received own previous SurfaceControl release fence|received no reusable previous SurfaceControl buffer|verified own previous SurfaceControl fence signaled|verified own SurfaceControl buffer reused) instance=$instance$" <<< "$output"
     printf 'Own SurfaceControl first and replacement transactions completed PID %s instance %s.\n' "$pid" "$instance"
 fi
+# Send one harmless synthetic touch to the foreground disposable fixture.
+# Require both projections in the exact same app PID and settled instance.
+foreground=$(adb_cmd shell dumpsys activity activities)
+if ! grep -Eq '(mResumedActivity|topResumedActivity).*dev[.]lutinrs[.]nativecore/android[.]app[.]NativeActivity' <<< "$foreground"; then
+    printf 'Refusing synthetic input: disposable native fixture is not foreground.\n' >&2
+    exit 1
+fi
+adb_cmd shell input touchscreen tap 120 300
+input_verified=0
+for ((attempt=0;attempt<8;attempt++)); do
+    observed=$(adb_cmd shell pidof -s "$package" | tr -d '\r' || true)
+    [[ "$observed" == "$pid" ]] || break
+    output=$(adb_cmd logcat -d -v threadtime --pid="$pid" -s 'lutinrs-native:I' '*:S')
+    if grep -Eq "LutinRS verified own native motion projection down instance=$instance$" <<< "$output" \
+        && grep -Eq "LutinRS verified own native motion projection up instance=$instance$" <<< "$output"; then
+        input_verified=1
+        break
+    fi
+    sleep 0.5
+done
+if (( ! input_verified )); then printf '%s\n' "$output" >&2; exit 1; fi
+printf 'Own native input projection verified PID %s instance %s.\n' "$pid" "$instance"
 before_finish=$(adb_cmd logcat -d -v threadtime -s 'lutinrs-native:I' '*:S' | python3 "$validator" pids "$pid")
 adb_cmd shell am force-stop "$package"
 adb_cmd shell am start -W -n "$launch" --ez lutinrs-native-finish true
