@@ -26,6 +26,7 @@ TYPE(AImage_getWidth,media_status_t(*)(const AImage*,int32_t*));
 TYPE(AImage_getHeight,media_status_t(*)(const AImage*,int32_t*));
 TYPE(AImage_getFormat,media_status_t(*)(const AImage*,int32_t*));
 TYPE(AImage_getNumberOfPlanes,media_status_t(*)(const AImage*,int32_t*));
+_Static_assert(AIMAGE_FORMAT_YUV_420_888==0x23,"YUV420 format");
 TYPE(AImage_getCropRect,media_status_t(*)(const AImage*,AImageCropRect*));
 TYPE(AImage_getTimestamp,media_status_t(*)(const AImage*,int64_t*));
 #if __ANDROID_API__ >= 34

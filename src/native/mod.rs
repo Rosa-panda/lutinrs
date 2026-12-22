@@ -100,6 +100,8 @@ mod image_encode;
 pub use image_encode::encode_native_png;
 #[cfg(any(target_os = "android", test))]
 pub use image_encode::ImageEncodeError;
+mod yuv_planes;
+pub use yuv_planes::{Yuv420View, YuvCrop, YuvPlane, YuvPlaneBytes, YuvPlaneError};
 #[cfg(any(target_os = "android", test))]
 mod camera_metadata;
 #[cfg(any(target_os = "android", test))]

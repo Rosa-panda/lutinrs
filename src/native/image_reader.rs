@@ -25,7 +25,7 @@ struct Reader {
     _opaque: [u8; 0],
 }
 #[repr(C)]
-struct Image {
+pub(super) struct Image {
     _opaque: [u8; 0],
 }
 type ImageCallback = unsafe extern "C" fn(*mut c_void, *mut Reader);
@@ -34,12 +34,13 @@ struct ImageListener {
     context: *mut c_void,
     available: Option<ImageCallback>,
 }
+#[derive(Default)]
 #[repr(C)]
-struct Crop {
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
+pub(super) struct Crop {
+    pub(super) left: i32,
+    pub(super) top: i32,
+    pub(super) right: i32,
+    pub(super) bottom: i32,
 }
 const RGBA: i32 = 1;
 const CPU_READ_OFTEN: u64 = 3;
@@ -61,20 +62,20 @@ unsafe extern "C" {
     fn AImageReader_acquireNextImage(reader: *mut Reader, out: *mut *mut Image) -> i32;
     fn AImageReader_acquireLatestImage(reader: *mut Reader, out: *mut *mut Image) -> i32;
     fn AImage_delete(image: *mut Image);
-    fn AImage_getWidth(image: *const Image, out: *mut i32) -> i32;
-    fn AImage_getHeight(image: *const Image, out: *mut i32) -> i32;
-    fn AImage_getFormat(image: *const Image, out: *mut i32) -> i32;
-    fn AImage_getNumberOfPlanes(image: *const Image, out: *mut i32) -> i32;
-    fn AImage_getCropRect(image: *const Image, out: *mut Crop) -> i32;
+    pub(super) fn AImage_getWidth(image: *const Image, out: *mut i32) -> i32;
+    pub(super) fn AImage_getHeight(image: *const Image, out: *mut i32) -> i32;
+    pub(super) fn AImage_getFormat(image: *const Image, out: *mut i32) -> i32;
+    pub(super) fn AImage_getNumberOfPlanes(image: *const Image, out: *mut i32) -> i32;
+    pub(super) fn AImage_getCropRect(image: *const Image, out: *mut Crop) -> i32;
     fn AImage_getTimestamp(image: *const Image, out: *mut i64) -> i32;
-    fn AImage_getPlaneData(
+    pub(super) fn AImage_getPlaneData(
         image: *const Image,
         index: i32,
         data: *mut *mut u8,
         length: *mut i32,
     ) -> i32;
-    fn AImage_getPlaneRowStride(image: *const Image, index: i32, stride: *mut i32) -> i32;
-    fn AImage_getPlanePixelStride(image: *const Image, index: i32, stride: *mut i32) -> i32;
+    pub(super) fn AImage_getPlaneRowStride(image: *const Image, index: i32, stride: *mut i32) -> i32;
+    pub(super) fn AImage_getPlanePixelStride(image: *const Image, index: i32, stride: *mut i32) -> i32;
 }
 #[link(name = "dl")]
 unsafe extern "C" {

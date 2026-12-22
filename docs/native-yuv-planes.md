@@ -1,0 +1,28 @@
+# Zero-copy YUV 4:2:0 plane views
+
+`Yuv420View` exposes cropped, read-only Y, Cb and Cr without flattening
+interleaved chroma. Each plane has independent row and sample strides.
+Chroma positions derive from the absolute luma coordinate, preserving the
+phase of an odd crop origin. A row contains only active samples: padding,
+interleaved neighbors, and nonexistent padding after the last row are not
+read. Checked arithmetic validates the largest accessed offset before a
+view is built. Native backing storage is represented with
+`MaybeUninit<u8>` so forming a view makes no claim that padding bytes were
+initialized. The unsafe JNI-free NDK boundary requires initialized active
+samples, a live CPU-readable acquired image, and already-resolved producer
+synchronization. It owns neither the image nor its reader and must not be
+used across their destruction, reuse or mutation.
+
+For native projection, the selected format must be YUV_420_888 with three
+planes, unstrided luma and matching chroma strides. Android may return crop
+dimensions from its width/height methods while the planes still address the
+backing-frame origin. The NDK plane lengths and checked single-sample
+footprint remain the hard bounds. A short plane or incompatible crop fails
+closed; no color range, matrix, orientation, or sensor latency is inferred.
+
+See the [public AImage NDK header](https://android.googlesource.com/platform/frameworks/av/+/master/media/ndk/include/media/NdkImage.h),
+[AOSP image implementation](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/main/media/ndk/NdkImage.cpp)
+and [AOSP image reader crop handling](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/main/media/ndk/NdkImageReader.cpp).
+Host tests use synthetic data and the ABI header comparisons do not
+substitute for Android YUV runtime acceptance. No camera or image source
+is opened by this API.
