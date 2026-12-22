@@ -113,10 +113,14 @@ jobs:
           sh ../../tools/validation/check-ndk-activity.sh
           cargo fetch --locked --target x86_64-linux-android
           CARGO_NET_OFFLINE=true cargo apk build --target x86_64-linux-android
-          mapfile -t yuv_rlibs < <(find target/x86_64-linux-android/debug/deps -maxdepth 1 \
-            -name 'liblutin_android_bridge-*.rlib')
-          test "${#yuv_rlibs[@]}" = 1
-          sh ../../tools/validation/check-yuv-lifetimes.sh x86_64-linux-android "$(realpath "${yuv_rlibs[0]}")"
+          # cargo-apk caches hashed intermediates under a private build layout.
+          # Build the real target library into a dedicated, known artifact path
+          # for the compile-fail checks, using the same emulator ABI.
+          lifetime_target="$RUNNER_TEMP/yuv-lifetime-artifacts"
+          CARGO_TARGET_DIR="$lifetime_target" CARGO_NET_OFFLINE=true cargo build \
+            --manifest-path ../../Cargo.toml --locked --lib -p lutin-android-bridge --target x86_64-linux-android
+          sh ../../tools/validation/check-yuv-lifetimes.sh x86_64-linux-android \
+            "$lifetime_target/x86_64-linux-android/debug/liblutin_android_bridge.rlib"
           mapfile -t dex_files < <(find target/x86_64-linux-android/debug/build -type f -path '*/out/callback.dex')
           if [[ ${#dex_files[@]} != 1 ]]; then
             echo 'Expected exactly one fresh callback.dex in the emulator build.' >&2
