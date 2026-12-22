@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Build a disposable cloud-test launcher for the in-tree LutinRS demo only."""
+import argparse
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+from check_callback_apk import check_manifest, check_packaging, LIMIT_APK, LIMIT_DEX
+
+PACKAGE = "dev.lutinrs.runnable"
+LIBRARY = "liblutinrs_runnable_demo.so"
+CLASS = f"{PACKAGE}.CloudActivity"
+MANIFEST = f'''<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="{PACKAGE}" android:versionCode="1" android:versionName="1">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+    <application android:label="LutinRS Cloud Smoke" android:hasCode="true"
+        android:extractNativeLibs="true" android:usesCleartextTraffic="false">
+        <activity android:name="{CLASS}" android:exported="true">
+            <meta-data android:name="android.app.lib_name" android:value="lutinrs_runnable_demo" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+'''
+
+
+def run(*args, capture=False):
+    return subprocess.run(args, check=True, text=True, timeout=120,
+                          stdout=subprocess.PIPE if capture else None).stdout
+
+
+def build(source, callback, cli, sdk, platform, abi, output):
+    if output.exists():
+        raise ValueError("refusing to overwrite an existing output APK")
+    with callback.open("rb") as f:
+        expected = f.read(LIMIT_DEX + 1)
+    check_packaging(source, abi, LIBRARY, expected)
+    check_manifest(run(sdk / "aapt", "dump", "badging", source, capture=True),
+                   PACKAGE, 26, abi)
+    run(sdk / "apksigner", "verify", source)
+    native_path = f"lib/{abi}/{LIBRARY}"
+    with tempfile.TemporaryDirectory(prefix="lutinrs-cloud-smoke-") as scratch:
+        root = Path(scratch)
+        dex = root / "classes.dex"
+        spec = Path(__file__).resolve().parents[1] / "lutinrs/specs/cloud-activity.toml"
+        run(cli, "emit", spec, "-o", dex)
+        if not 0x70 <= dex.stat().st_size <= LIMIT_DEX:
+            raise ValueError("generated launcher DEX has an invalid size")
+        description = run(sdk / "dexdump", dex, capture=True)
+        if (f"L{CLASS.replace('.', '/')};" not in description
+                or "Landroid/app/NativeActivity;" not in description):
+            raise ValueError("generated DEX does not describe the smoke launcher")
+        manifest = root / "AndroidManifest.xml"
+        manifest.write_text(MANIFEST, encoding="utf-8")
+        unsigned = root / "unsigned.apk"
+        run(sdk / "aapt", "package", "-f", "-M", manifest, "-I", platform,
+            "-F", unsigned)
+        with zipfile.ZipFile(source) as original, zipfile.ZipFile(unsigned, "a") as result:
+            # Repackage only the fixed demo library, never copy arbitrary ZIP paths.
+            native = [entry for entry in original.infolist()
+                      if entry.filename.startswith("lib/") and not entry.is_dir()]
+            if len(native) != 1 or native[0].filename != native_path:
+                raise ValueError("expected one native library for the selected ABI")
+            result.writestr(native_path, original.read(native[0]),
+                            compress_type=zipfile.ZIP_STORED)
+            result.write(dex, "classes.dex", compress_type=zipfile.ZIP_STORED)
+        aligned = root / "aligned.apk"
+        run(sdk / "zipalign", "-P", "16", "-f", "4", unsigned, aligned)
+        # Disposable debug key only. Never use a user's release key or existing keystore.
+        key = root / "smoke.jks"
+        run("keytool", "-genkeypair", "-keystore", key, "-storepass", "android",
+            "-keypass", "android", "-alias", "androiddebugkey", "-dname",
+            "CN=LutinRS Disposable Smoke", "-keyalg", "RSA", "-keysize", "2048",
+            "-validity", "365", "-storetype", "JKS")
+        signed = root / "signed.apk"
+        run(sdk / "apksigner", "sign", "--ks", key, "--ks-key-alias", "androiddebugkey",
+            "--ks-pass", "pass:android", "--key-pass", "pass:android",
+            "--out", signed, aligned)
+        run(sdk / "apksigner", "verify", signed)
+        run(sdk / "zipalign", "-c", "-P", "16", "4", signed)
+        badging = run(sdk / "aapt", "dump", "badging", signed, capture=True)
+        check_manifest(badging, PACKAGE, 26, abi)
+        if f"launchable-activity: name='{CLASS}'" not in badging:
+            raise ValueError("signed APK lacks the generated launcher")
+        check_packaging(signed, abi, LIBRARY, expected)
+        with zipfile.ZipFile(signed) as final:
+            entries = [i for i in final.infolist() if i.filename == "classes.dex"]
+            if len(entries) != 1 or final.read(entries[0]) != dex.read_bytes():
+                raise ValueError("signed APK DEX differs from generated launcher")
+        if signed.stat().st_size > LIMIT_APK:
+            raise ValueError("signed APK exceeds smoke size limit")
+        # The final path is created only after all verification. No overwrite.
+        with output.open("xb") as dest, signed.open("rb") as src:
+            try:
+                shutil.copyfileobj(src, dest)
+            except OSError:
+                dest.close()
+                output.unlink(missing_ok=True)
+                raise
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source-apk", type=Path, required=True)
+    parser.add_argument("--callback-dex", type=Path, required=True)
+    parser.add_argument("--lutinrs", type=Path, required=True, help="built host CLI")
+    parser.add_argument("--build-tools", type=Path, required=True)
+    parser.add_argument("--android-jar", type=Path, required=True)
+    parser.add_argument("--abi", choices=("arm64-v8a", "x86_64"), required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        build(args.source_apk.resolve(), args.callback_dex.resolve(),
+              args.lutinrs.resolve(), args.build_tools.resolve(),
+              args.android_jar.resolve(), args.abi, args.output.absolute())
+    except (OSError, ValueError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
+        print(f"Cloud smoke packaging failed: {error}", file=sys.stderr)
+        return 1
+    print(f"Verified disposable cloud-test APK: {args.output}")
+    print("Packaging only. No device was started and no cloud quota was used.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

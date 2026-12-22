@@ -103,9 +103,11 @@ fn submit(app: &AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
                     log::info!("LutinRS verified Intent primitives");
                     log::info!("LutinRS verified Intent metadata");
                     log::info!("LutinRS verified Intent extras");
-                    verify_app_storage(env, app, activity)?;
                 }
             }
+            // A cloud Robo launcher need not supply Intent extras. Run the
+            // private-directory and package checks on every demo launch.
+            verify_app_storage(env, app, activity)?;
             let native = binding::NativeBinding {
                 method: RUN,
                 function: NonNull::new(run as *mut c_void).ok_or("null callback pointer")?,

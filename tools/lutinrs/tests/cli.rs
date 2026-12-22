@@ -24,6 +24,10 @@ fn validates_and_emits_both_shapes_without_overwriting() {
     for (file, contents) in [
         ("interface", include_str!("../specs/runnable.toml")),
         ("manifest", include_str!("../specs/receiver.toml")),
+        (
+            "cloud-activity",
+            include_str!("../specs/cloud-activity.toml"),
+        ),
     ] {
         let spec = format!("{file}.toml");
         let output = format!("{file}.dex");
@@ -74,7 +78,9 @@ fn scaffold_is_independent_and_pins_both_dependency_roles() {
     assert!(fs::read_to_string(app.join("callback.rs"))
         .unwrap()
         .contains("Ldev/example/demo/Callback;"));
-    assert!(app.join("src/lib.rs").is_file());
+    let source = fs::read_to_string(app.join("src/lib.rs")).unwrap();
+    assert!(source.contains("dev.example.demo"));
+    assert!(!source.contains("dev.lutinrs.runnable"));
     failing(invoke(tmp.path(), &["new", "demo-app", "--rev", PIN]));
     assert_eq!(
         fs::read_to_string(app.join("Cargo.toml")).unwrap(),

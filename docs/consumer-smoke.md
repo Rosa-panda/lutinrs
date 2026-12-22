@@ -105,3 +105,39 @@ For a standalone app, substitute the package ID and native library filename
 shown by its build. The command reads at most a 256 MiB APK, 128 MiB native
 library and 1 MiB callback DEX. It is read-only and does not install or run
 the APK. Bundle stale or differing DEX is an error, even when signing works.
+
+## Reproducible Firebase-compatible smoke APK
+
+The disposable Robo launcher is now repeatable rather than relying on a
+manually edited APK. It is deliberately limited to the in-tree Runnable
+demo, not a general APK repackager. Android's normal launcher Activity has
+a small generated DEX subclass of NativeActivity, produced by
+`tools/lutinrs/specs/cloud-activity.toml`. The native library is the exact
+one from the source APK. No Java/Kotlin compilation or runtime bridge
+dependency is added. Only the fixed demo package, single native library
+and matching callback DEX are accepted.
+
+After building the ARM64 demo as above and the host CLI (`cargo build
+--locked -p lutinrs` at the repository root), use the exact callback DEX
+from that build:
+
+```sh
+python3 tools/validation/build_cloud_smoke_apk.py \
+  --source-apk examples/runnable/target/debug/apk/lutinrs-runnable-demo.apk \
+  --callback-dex /path/to/that/build/out/callback.dex \
+  --lutinrs target/debug/lutinrs \
+  --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+  --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
+  --abi arm64-v8a --output /path/to/cloud-smoke.apk
+```
+
+The packaging flow follows the same SDK tools used by
+[ndk-build 0.10.0](https://docs.rs/crate/ndk-build/0.10.0/source/src/apk.rs):
+aapt, zipalign and apksigner. The tool creates its own temporary debug key,
+never overwrites an output, and verifies the resulting signature,
+alignment, manifest launcher, native library and embedded callback DEX,
+and exact generated classes.dex. It is for disposable test installs only
+and must not be used as a production build or update signature. Plain
+Robo starts exercise storage and the callback, but do not automatically
+supply the explicit synthetic Intent extras used by the emulator. No
+cloud device is allocated by the packaging tool.

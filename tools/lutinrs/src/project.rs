@@ -54,6 +54,7 @@ pub fn create(
     if MANIFEST.matches("path = \"../..\"").count() != 2
         || CALLBACK.matches(OLD_CLASS).count() != 1
         || MANIFEST.matches(OLD_ID).count() != 1
+        || APP.matches(OLD_ID).count() != 1
     {
         return Err("starter template layout changed; update the generator".into());
     }
@@ -64,6 +65,7 @@ pub fn create(
         .replace("path = \"../..\"", &pin);
     let class = format!("L{}/Callback;", id.replace('.', "/"));
     let callback = CALLBACK.replace(OLD_CLASS, &class);
+    let app = APP.replace(OLD_ID, id);
     let readme = format!("# {name}\n\nStandalone ARM64 Android Runnable smoke app. Bridge revision: `{rev}`.\n\nWith Android SDK/NDK and cargo-apk installed, run `cargo apk build`. On an API 26+ device start package `{id}` and check `adb logcat -s lutinrs-demo:I` for the callback line.\n");
 
     // Atomic refusal if the destination already exists, including empty directories.
@@ -73,7 +75,7 @@ pub fn create(
         ("Cargo.toml", manifest.as_str()),
         ("build.rs", BUILD),
         ("callback.rs", callback.as_str()),
-        ("src/lib.rs", APP),
+        ("src/lib.rs", app.as_str()),
         ("README.md", readme.as_str()),
         (".gitignore", "/target/\n*.apk\n"),
     ] {
