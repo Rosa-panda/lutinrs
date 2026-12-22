@@ -123,3 +123,12 @@ pixels; it does not access the display, camera, or protected media.
 
 References: [MediaCodec codec-specific data and output surfaces](https://developer.android.com/reference/android/media/MediaCodec),
 [NDK timed output](https://developer.android.com/ndk/reference/group/media#amediacodec_releaseoutputbufferattime).
+
+
+Use `AvcMediaExtractor` with a bounded app-owned file descriptor extent for
+direct container playback. The track supplies the AVC codec-specific data;
+the native extractor writes each complete unencrypted access unit into the
+dequeued codec slot without a Rust payload buffer. Backpressure leaves the
+current extractor sample unconsumed. The caller still queues EOS and drains
+output. The API 35 fixture checks the order and timestamps of two synthetic
+MP4 frames and observes the selected frame in the app's own consumer.

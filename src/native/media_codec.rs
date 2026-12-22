@@ -144,6 +144,9 @@ impl CodecFormat {
         Self::from_raw(raw.cast())
     }
     pub(super) fn is_aac(&self) -> bool {
+        self.has_mime(c"audio/mp4a-latm")
+    }
+    pub(super) fn has_mime(&self, expected: &CStr) -> bool {
         let mut value = ptr::null();
         if !unsafe { AMediaFormat_getString(self.raw.as_ptr(), c"mime".as_ptr(), &mut value) }
             || value.is_null()
@@ -151,7 +154,7 @@ impl CodecFormat {
             return false;
         }
         // Native string remains valid for this immediate comparison.
-        (unsafe { CStr::from_ptr(value) }) == c"audio/mp4a-latm"
+        (unsafe { CStr::from_ptr(value) }) == expected
     }
     fn from_raw(raw: *mut Format) -> Result<Self, MediaCodecError> {
         Ok(Self {
@@ -607,7 +610,8 @@ impl Drop for CodecPacket<'_> {
     }
 }
 
-
 #[path = "video_surface.rs"]
 mod video_surface;
-pub use video_surface::{AvcSurfaceConfig, NativeAvcSurfaceDecoder, SurfaceVideoFrame, SurfaceVideoOutput};
+pub use video_surface::{
+    AvcSurfaceConfig, NativeAvcSurfaceDecoder, SurfaceVideoFrame, SurfaceVideoOutput,
+};

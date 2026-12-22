@@ -1,8 +1,8 @@
 //! Only the disposable app's own synthesized video and offscreen reader.
 use core::{ffi::c_void, marker::PhantomData, ptr::NonNull};
 use lutin_android_bridge::native::{
-    AvcSurfaceConfig, InputResult, NativeAvcSurfaceDecoder, NativeWindow, SurfaceVideoOutput,
-    TimerClock, TimerDeadline,
+    AvcDecodeInput, AvcMediaExtractor, AvcSurfaceConfig, InputResult, NativeAvcSurfaceDecoder,
+    NativeWindow, SurfaceVideoOutput, TimerClock, TimerDeadline,
 };
 use std::time::{Duration, Instant};
 
@@ -69,7 +69,7 @@ pub fn verify() -> Result<(), String> {
         .map_err(|_| "AVC fixture worker panicked".to_owned())?
 }
 
-fn fixture() -> Result<(), String> {
+fn offscreen() -> Result<(FixtureReader, NativeWindow), String> {
     // CPU-read YUV_420_888, exactly two slots. The app owns this offscreen
     // consumer and the codec is the only producer; no physical capture.
     let mut pointer = core::ptr::null_mut();
@@ -83,8 +83,13 @@ fn fixture() -> Result<(), String> {
     })?;
     // SAFETY: bound to the live private reader, with ref retained until after
     // codec shutdown. No other producer writes to the test window.
-    let mut window =
+    let window =
         unsafe { NativeWindow::retain_raw(NonNull::new(surface).ok_or("AVC null window")?) };
+    Ok((reader, window))
+}
+
+fn fixture() -> Result<(), String> {
+    let (reader, mut window) = offscreen()?;
     let config = AvcSurfaceConfig {
         width: 32,
         height: 32,
@@ -183,6 +188,130 @@ fn fixture() -> Result<(), String> {
     }
     decoder.close().map_err(|e| e.to_string())?;
     log::info!("LutinRS verified native AVC surface timestamps and app-owned YUV output");
+    Ok(())
+}
+
+pub fn verify_mp4(cache: &std::path::Path) -> Result<(), String> {
+    let cache = cache.to_path_buf();
+    std::thread::spawn(move || fixture_mp4(&cache))
+        .join()
+        .map_err(|_| "AVC file fixture worker panicked".to_owned())?
+}
+
+fn fixture_mp4(cache: &std::path::Path) -> Result<(), String> {
+    use std::{
+        fs,
+        io::Write,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+    // Synthetic only: same fixed YUV source, normal indexed fast-start MP4.
+    const MP4: &[u8] = &include!("avc_container.inc");
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let index = NEXT.fetch_add(1, Ordering::Relaxed);
+    let path = cache.join(format!(
+        "lutinrs-test-avc-{}-{index}.mp4",
+        std::process::id()
+    ));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .read(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|e| e.to_string())?;
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(path);
+    file.write_all(MP4).map_err(|e| e.to_string())?;
+    let mut extractor =
+        AvcMediaExtractor::new(file, 0, MP4.len() as u64).map_err(|e| e.to_string())?;
+    if extractor.track_count() != 1 || extractor.select_avc_track(1).is_ok() {
+        return Err("AVC MP4 track inventory mismatch".into());
+    }
+    let format = extractor.select_avc_track(0).map_err(|e| e.to_string())?;
+    let (reader, mut window) = offscreen()?;
+    let mut decoder = NativeAvcSurfaceDecoder::from_track_format(&mut window, &format)
+        .map_err(|e| e.to_string())?;
+    let mut queued = Vec::new();
+    let mut ready = Vec::new();
+    let mut input_ended = false;
+    let mut surface_pts = None;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if Instant::now() >= deadline {
+            return Err("direct AVC MP4 feed deadline".into());
+        }
+        if !input_ended {
+            match extractor
+                .queue_sample(&mut decoder, Duration::ZERO)
+                .map_err(|e| e.to_string())?
+            {
+                AvcDecodeInput::Queued(sample) => {
+                    if !sample.is_sync || sample.len == 0 || queued.len() >= 2 {
+                        return Err("unexpected sample from synthetic AVC MP4".into());
+                    }
+                    queued.push(sample.presentation_time_us);
+                }
+                AvcDecodeInput::WouldBlock => {}
+                AvcDecodeInput::EndOfStream => {
+                    input_ended = decoder
+                        .finish_input(Duration::ZERO)
+                        .map_err(|e| e.to_string())?
+                        == InputResult::Queued;
+                }
+            }
+        }
+        match decoder
+            .poll_output(Duration::from_millis(20))
+            .map_err(|e| e.to_string())?
+        {
+            SurfaceVideoOutput::EndOfStream => break,
+            SurfaceVideoOutput::Frame(frame) => {
+                let pts = frame.info().presentation_time_us;
+                if ready.len() >= 2 {
+                    return Err("extra AVC frame from bounded MP4 fixture".into());
+                }
+                ready.push(pts);
+                if pts == 200_000 {
+                    frame.submit().map_err(|e| e.to_string())?;
+                    surface_pts = Some(200_000_000);
+                } else {
+                    frame.discard().map_err(|e| e.to_string())?;
+                }
+            }
+            _ => {}
+        }
+    }
+    if queued != [0, 200_000] || ready != queued || !input_ended {
+        return Err(format!(
+            "AVC MP4 direct transfer changed order: {queued:?} → {ready:?}"
+        ));
+    }
+    let image = loop {
+        if Instant::now() >= deadline {
+            return Err("direct AVC MP4 frame not delivered to the app reader".into());
+        }
+        if let Some(image) = reader.try_acquire()? {
+            break image;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let mut actual = -1;
+    status("AVC MP4 output timestamp", unsafe {
+        AImage_getTimestamp(image.0.as_ptr(), &mut actual)
+    })?;
+    if Some(actual) != surface_pts {
+        return Err(format!("AVC MP4 surface timestamp mismatch: {actual}"));
+    }
+    drop(image);
+    if reader.try_acquire()?.is_some() {
+        return Err("discarded AVC MP4 frame appeared at the consumer".into());
+    }
+    decoder.close().map_err(|e| e.to_string())?;
+    log::info!("LutinRS verified direct MP4 AVC extractor-to-surface transfer");
     Ok(())
 }
 

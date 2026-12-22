@@ -1,8 +1,8 @@
-//! Direct NDK AAC-in-MP4 container data path on app-owned regular files.
+//! Direct NDK AAC and AVC container data paths on app-owned regular files.
 //! No paths, network URLs, protected media, append or arbitrary overwrite.
 use super::{
     AtomicAppFile, AtomicFileCommitError, CodecFormat, InputResult, MediaCodecError,
-    NativeAudioCodec,
+    NativeAudioCodec, NativeAvcSurfaceDecoder,
 };
 use crate::raw::android::AssetRegion;
 use core::{
@@ -85,7 +85,12 @@ unsafe extern "C" {
 static GET_SIZE: OnceLock<Option<SampleSize>> = OnceLock::new();
 fn sample_size() -> Option<SampleSize> {
     *GET_SIZE.get_or_init(|| {
-        let library = NonNull::new(unsafe { dlopen(c"libmediandk.so".as_ptr(), 2) })?;
+        let now = if cfg!(target_pointer_width = "64") {
+            2
+        } else {
+            0
+        };
+        let library = NonNull::new(unsafe { dlopen(c"libmediandk.so".as_ptr(), now) })?;
         let symbol = NonNull::new(unsafe {
             dlsym(library.as_ptr(), c"AMediaExtractor_getSampleSize".as_ptr())
         });
@@ -344,10 +349,148 @@ pub enum AacDecodeInput {
     WouldBlock,
     EndOfStream,
 }
-/// Read a caller-authorized bounded region of a regular file. Only AAC track
-/// selection and unencrypted sample extraction are exposed. The actual
-/// sample size is available via public API28; old devices fail closed.
-pub struct AacMediaExtractor {
+/// Read a caller-authorized bounded AAC region of a regular file.
+pub struct AacMediaExtractor(RegularMediaExtractor);
+
+impl AacMediaExtractor {
+    /// Open an uncompressed APK asset from its exact extent.
+    pub fn from_asset_region(region: AssetRegion) -> Result<Self, MediaContainerError> {
+        let (file, start, length) = region.into_file_extent();
+        Self::new(file, start, length)
+    }
+
+    pub fn new(file: File, offset: u64, length: u64) -> Result<Self, MediaContainerError> {
+        RegularMediaExtractor::new(file, offset, length).map(Self)
+    }
+
+    pub fn track_count(&self) -> usize {
+        self.0.tracks
+    }
+
+    pub fn track_format(&self, index: usize) -> Result<CodecFormat, MediaContainerError> {
+        self.0.track_format(index)
+    }
+
+    pub fn select_aac_track(&mut self, index: usize) -> Result<CodecFormat, MediaContainerError> {
+        self.0.select_track(index, c"audio/mp4a-latm")
+    }
+
+    /// Read one complete sample into caller storage, without allocation.
+    /// Capacity rejection leaves the current sample untouched.
+    pub fn read_sample(
+        &mut self,
+        destination: &mut [u8],
+    ) -> Result<Option<ExtractedSample>, MediaContainerError> {
+        let Some(sample) = self.0.current_sample()? else {
+            return Ok(None);
+        };
+        if sample.len > destination.len() {
+            return Err(MediaContainerError::BufferTooSmall {
+                required: sample.len,
+            });
+        }
+        // SAFETY: unique caller storage holds at least sample.len bytes.
+        unsafe {
+            self.0
+                .read_current_into(destination.as_mut_ptr(), sample.len)
+        }?;
+        self.0.advance_sample();
+        Ok(Some(sample))
+    }
+
+    /// Feed one complete unencrypted AAC sample directly into an app AAC
+    /// decoder slot, without Rust staging. WouldBlock and failed submissions
+    /// keep the extractor's position; the caller still owns decoder EOS.
+    pub fn queue_sample(
+        &mut self,
+        decoder: &mut NativeAudioCodec,
+        wait: std::time::Duration,
+    ) -> Result<AacDecodeInput, MediaContainerError> {
+        if !decoder.accepts_aac_samples() {
+            return Err(MediaContainerError::DecoderRequired);
+        }
+        let Some(sample) = self.0.current_sample()? else {
+            return Ok(AacDecodeInput::EndOfStream);
+        };
+        // SAFETY: queue_prepared validates capacity and the NDK fills the
+        // exact number of bytes synchronously without retaining the slot.
+        match unsafe {
+            decoder.queue_prepared(
+                sample.len,
+                sample.presentation_time_us as u64,
+                wait,
+                |dest| self.0.read_current_into(dest, sample.len),
+            )
+        }? {
+            InputResult::WouldBlock => Ok(AacDecodeInput::WouldBlock),
+            InputResult::Queued => {
+                self.0.advance_sample();
+                Ok(AacDecodeInput::Queued(sample))
+            }
+        }
+    }
+}
+
+/// Result of feeding one complete unencrypted AVC sample to a native Surface decoder.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AvcDecodeInput {
+    Queued(ExtractedSample),
+    WouldBlock,
+    EndOfStream,
+}
+
+/// Bounded, caller-owned regular-file or stored-APK source for AVC video.
+/// The underlying platform may accept MP4 and other supported containers.
+pub struct AvcMediaExtractor(RegularMediaExtractor);
+
+impl AvcMediaExtractor {
+    pub fn new(file: File, offset: u64, length: u64) -> Result<Self, MediaContainerError> {
+        RegularMediaExtractor::new(file, offset, length).map(Self)
+    }
+
+    pub fn from_asset_region(region: AssetRegion) -> Result<Self, MediaContainerError> {
+        let (file, start, length) = region.into_file_extent();
+        Self::new(file, start, length)
+    }
+
+    pub fn track_count(&self) -> usize {
+        self.0.tracks
+    }
+
+    pub fn select_avc_track(&mut self, index: usize) -> Result<CodecFormat, MediaContainerError> {
+        self.0.select_track(index, c"video/avc")
+    }
+
+    /// Feed directly into the codec-owned input slot. Before submitting, use
+    /// the selected track's format to configure the provided AVC decoder.
+    pub fn queue_sample(
+        &mut self,
+        decoder: &mut NativeAvcSurfaceDecoder<'_>,
+        wait: std::time::Duration,
+    ) -> Result<AvcDecodeInput, MediaContainerError> {
+        let Some(sample) = self.0.current_sample()? else {
+            return Ok(AvcDecodeInput::EndOfStream);
+        };
+        // SAFETY: validated slot capacity and plaintext sample length;
+        // the synchronous native extractor owns framing and initializes it.
+        match unsafe {
+            decoder.queue_prepared(
+                sample.len,
+                sample.presentation_time_us as u64,
+                wait,
+                |dest| self.0.read_current_into(dest, sample.len),
+            )
+        }? {
+            InputResult::WouldBlock => Ok(AvcDecodeInput::WouldBlock),
+            InputResult::Queued => {
+                self.0.advance_sample();
+                Ok(AvcDecodeInput::Queued(sample))
+            }
+        }
+    }
+}
+
+struct RegularMediaExtractor {
     raw: NonNull<Extractor>,
     file: File,
     get_size: SampleSize,
@@ -357,17 +500,8 @@ pub struct AacMediaExtractor {
     poisoned: bool,
     _thread: PhantomData<Rc<()>>,
 }
-impl AacMediaExtractor {
-    /// Open an uncompressed APK media asset without copying it to a file.
-    /// Use the region from AppAsset::try_region. The extent is transferred
-    /// unchanged; a prior seek on the Rust reader does not change it.
-    /// The surrounding APK descriptor is never made available to the caller.
-    pub fn from_asset_region(region: AssetRegion) -> Result<Self, MediaContainerError> {
-        let (file, start, length) = region.into_file_extent();
-        Self::new(file, start, length)
-    }
-
-    pub fn new(file: File, offset: u64, length: u64) -> Result<Self, MediaContainerError> {
+impl RegularMediaExtractor {
+    fn new(file: File, offset: u64, length: u64) -> Result<Self, MediaContainerError> {
         let metadata = file.metadata()?;
         if !metadata.is_file()
             || length == 0
@@ -405,10 +539,7 @@ impl AacMediaExtractor {
         result.tracks = tracks;
         Ok(result)
     }
-    pub fn track_count(&self) -> usize {
-        self.tracks
-    }
-    pub fn track_format(&self, index: usize) -> Result<CodecFormat, MediaContainerError> {
+    fn track_format(&self, index: usize) -> Result<CodecFormat, MediaContainerError> {
         if index >= self.tracks {
             return Err(MediaContainerError::InvalidTrack);
         }
@@ -416,7 +547,11 @@ impl AacMediaExtractor {
         // SAFETY: this is a new NDK-owned format reference transferred to us.
         Ok(unsafe { CodecFormat::from_owned_raw(raw) }?)
     }
-    pub fn select_aac_track(&mut self, index: usize) -> Result<CodecFormat, MediaContainerError> {
+    fn select_track(
+        &mut self,
+        index: usize,
+        mime: &core::ffi::CStr,
+    ) -> Result<CodecFormat, MediaContainerError> {
         if self.poisoned {
             return Err(MediaContainerError::Poisoned);
         }
@@ -424,7 +559,7 @@ impl AacMediaExtractor {
             return Err(MediaContainerError::AlreadySelected);
         }
         let format = self.track_format(index)?;
-        if !format.is_aac() {
+        if !format.has_mime(mime) {
             return Err(MediaContainerError::InvalidFormat);
         }
         if let Err(error) = check("AMediaExtractor_selectTrack", unsafe {
@@ -436,63 +571,6 @@ impl AacMediaExtractor {
         self.selected = Some(index);
         Ok(format)
     }
-    /// Read one complete sample into caller storage, without allocation.
-    /// On insufficient capacity, do not read or advance that sample.
-    pub fn read_sample(
-        &mut self,
-        destination: &mut [u8],
-    ) -> Result<Option<ExtractedSample>, MediaContainerError> {
-        let Some(sample) = self.current_sample()? else {
-            return Ok(None);
-        };
-        if sample.len > destination.len() {
-            return Err(MediaContainerError::BufferTooSmall {
-                required: sample.len,
-            });
-        }
-        // SAFETY: the unique destination holds at least sample.len bytes.
-        unsafe { self.read_current_into(destination.as_mut_ptr(), sample.len) }?;
-        self.advance_sample();
-        Ok(Some(sample))
-    }
-
-    /// Feed one complete unencrypted AAC sample directly into an app-owned
-    /// AAC decoder slot, with no Rust staging allocation or payload copy.
-    /// A non-ready/too-small slot or failed submit does not advance this
-    /// extractor. EndOfStream does not queue decoder EOS; the caller owns
-    /// that decision and must continue draining any pending output.
-    /// Construct the decoder using this track's AAC configuration.
-    pub fn queue_sample(
-        &mut self,
-        decoder: &mut NativeAudioCodec,
-        wait: std::time::Duration,
-    ) -> Result<AacDecodeInput, MediaContainerError> {
-        if !decoder.accepts_aac_samples() {
-            return Err(MediaContainerError::DecoderRequired);
-        }
-        let Some(sample) = self.current_sample()? else {
-            return Ok(AacDecodeInput::EndOfStream);
-        };
-        // SAFETY: queue_prepared checks the exact byte length before invoking
-        // this writer. The NDK read writes those bytes synchronously and the
-        // writer only succeeds upon a complete write without retaining dest.
-        let result = unsafe {
-            decoder.queue_prepared(
-                sample.len,
-                sample.presentation_time_us as u64,
-                wait,
-                |dest| self.read_current_into(dest, sample.len),
-            )
-        }?;
-        match result {
-            InputResult::WouldBlock => Ok(AacDecodeInput::WouldBlock),
-            InputResult::Queued => {
-                self.advance_sample();
-                Ok(AacDecodeInput::Queued(sample))
-            }
-        }
-    }
-
     fn current_sample(&mut self) -> Result<Option<ExtractedSample>, MediaContainerError> {
         if self.poisoned {
             return Err(MediaContainerError::Poisoned);
@@ -554,7 +632,7 @@ impl AacMediaExtractor {
         self.ended = !unsafe { AMediaExtractor_advance(self.raw.as_ptr()) };
     }
 }
-impl Drop for AacMediaExtractor {
+impl Drop for RegularMediaExtractor {
     fn drop(&mut self) {
         unsafe {
             AMediaExtractor_delete(self.raw.as_ptr());

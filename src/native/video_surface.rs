@@ -88,6 +88,51 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
         })
     }
 
+    /// Configure from a bounded, app-owned AVC extractor's track format.
+    /// Only the small codec-specific metadata is copied into Rust.
+    pub fn from_track_format(
+        window: &'window mut NativeWindow,
+        format: &CodecFormat,
+    ) -> Result<Self, MediaCodecError> {
+        if !format.has_mime(c"video/avc") {
+            return Err(MediaCodecError::InvalidConfig);
+        }
+        let dimension = |key| {
+            format
+                .int(key)
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or(MediaCodecError::InvalidConfig)
+        };
+        let sps = format
+            .buffer(c"csd-0", 65_536)?
+            .ok_or(MediaCodecError::InvalidConfig)?;
+        let pps = format
+            .buffer(c"csd-1", 65_536)?
+            .ok_or(MediaCodecError::InvalidConfig)?;
+        Self::new(
+            window,
+            AvcSurfaceConfig {
+                width: dimension(c"width")?,
+                height: dimension(c"height")?,
+                sps: &sps,
+                pps: &pps,
+            },
+        )
+    }
+
+    /// # Safety
+    /// The caller initializes exactly length bytes on success, retains no
+    /// pointer, and the data is one app-owned unencrypted AVC access unit.
+    pub(in crate::native) unsafe fn queue_prepared<E: From<MediaCodecError>>(
+        &mut self,
+        length: usize,
+        time_us: u64,
+        wait: Duration,
+        write: impl FnOnce(*mut u8) -> Result<(), E>,
+    ) -> Result<InputResult, E> {
+        unsafe { self.core.queue_prepared(length, time_us, wait, write) }
+    }
+
     /// Queue one complete access unit, already framed in Annex B order.
     /// This is not a container parser or an end-to-end playback scheduler.
     pub fn queue_access_unit(
