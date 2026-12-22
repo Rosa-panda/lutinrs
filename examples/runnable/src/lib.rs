@@ -5139,6 +5139,21 @@ fn verify_app_assets(
         {
             return Err("APK asset descriptor bounds mismatch".into());
         }
+        let mut front = [0xa5_u8; 2];
+        let mut back = [0xa5_u8; 6];
+        let mut empty = [0_u8; 0];
+        let got = region.read_vectored_at(region.len() - 5, &mut [
+            std::io::IoSliceMut::new(&mut empty),
+            std::io::IoSliceMut::new(&mut front),
+            std::io::IoSliceMut::new(&mut back),
+        ])?;
+        if got != 5 || front != FIXTURE[FIXTURE.len() - 5..FIXTURE.len() - 3]
+            || back[..3] != FIXTURE[FIXTURE.len() - 3..] || back[3..] != [0xa5; 3]
+            || region.stream_position()? != 0
+        {
+            return Err("Android positional scatter leaked ZIP neighbors or changed cursor".into());
+        }
+        log::info!("LutinRS verified native asset scatter read stays inside its ZIP extent");
         let mut region_bytes = Vec::new();
         region.read_to_end(&mut region_bytes)?;
         if region_bytes != FIXTURE {

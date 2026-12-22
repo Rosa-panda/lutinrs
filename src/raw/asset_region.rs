@@ -5,6 +5,43 @@ use std::{
     os::unix::fs::FileExt,
 };
 
+#[cfg(any(
+    target_os = "android",
+    all(test, target_os = "linux", target_env = "gnu")
+))]
+use {
+    core::ffi::c_void,
+    std::{io::IoSliceMut, os::fd::AsRawFd},
+};
+
+#[cfg(any(
+    target_os = "android",
+    all(test, target_os = "linux", target_env = "gnu")
+))]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativeIoVec {
+    base: *mut c_void,
+    length: usize,
+}
+
+#[cfg(any(
+    target_os = "android",
+    all(test, target_os = "linux", target_env = "gnu")
+))]
+const _: () = {
+    assert!(core::mem::size_of::<NativeIoVec>() == 2 * core::mem::size_of::<usize>());
+};
+
+#[cfg(any(
+    target_os = "android",
+    all(test, target_os = "linux", target_env = "gnu")
+))]
+#[link(name = "c")]
+unsafe extern "C" {
+    fn preadv64(fd: i32, iov: *const NativeIoVec, count: i32, offset: i64) -> isize;
+}
+
 /// Independent positional reader for a single packaged asset. The underlying
 /// descriptor may contain other entries, so it is never exposed by this API.
 pub struct AssetRegion {
@@ -58,11 +95,84 @@ impl AssetRegion {
         // Validated at construction, and offset < length here.
         self.file.read_at(&mut buffer[..count], self.start + offset)
     }
+
+    /// Scatter a positional read into up to sixteen nonempty slices.
+    /// Reads at most this asset's remaining bytes and leaves suffix
+    /// destination bytes untouched, even if another ZIP entry follows.
+    /// This shares the usual blocking file-I/O semantics of `read_at`.
+    #[cfg(any(
+        target_os = "android",
+        all(test, target_os = "linux", target_env = "gnu")
+    ))]
+    pub fn read_vectored_at(
+        &self,
+        offset: u64,
+        output: &mut [IoSliceMut<'_>],
+    ) -> io::Result<usize> {
+        let bound = usize::try_from(self.length.saturating_sub(offset))
+            .unwrap_or(usize::MAX)
+            .min(isize::MAX as usize);
+        if bound == 0 {
+            return Ok(0);
+        }
+        let mut vectors = [NativeIoVec {
+            base: core::ptr::null_mut(),
+            length: 0,
+        }; 16];
+        let (mut reserved, mut entries) = (0, 0);
+        for slice in output.iter_mut().filter(|s| !s.is_empty()) {
+            let size = (bound - reserved).min(slice.len());
+            if size == 0 || entries == vectors.len() {
+                break;
+            }
+            vectors[entries] = NativeIoVec {
+                base: slice.as_mut_ptr().cast(),
+                length: size,
+            };
+            entries += 1;
+            reserved += size;
+        }
+        if entries == 0 {
+            return Ok(0);
+        }
+        // SAFETY: at least one checked nonempty disjoint output slice,
+        // cumulative native lengths are in-extent, and construction
+        // checked start + length <= i64::MAX. The file remains owned.
+        let read = unsafe {
+            preadv64(
+                self.file.as_raw_fd(),
+                vectors.as_ptr(),
+                entries as i32,
+                (self.start + offset) as i64,
+            )
+        };
+        if read < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let read = read as usize;
+        if read > reserved {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "native scatter read exceeded extent",
+            ));
+        }
+        Ok(read)
+    }
 }
 
 impl Read for AssetRegion {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let count = self.read_at(self.position, buffer)?;
+        self.position += count as u64;
+        Ok(count)
+    }
+
+    #[cfg(any(
+        target_os = "android",
+        all(test, target_os = "linux", target_env = "gnu")
+    ))]
+    fn read_vectored(&mut self, output: &mut [IoSliceMut<'_>]) -> io::Result<usize> {
+        let count = self.read_vectored_at(self.position, output)?;
         self.position += count as u64;
         Ok(count)
     }
@@ -91,6 +201,70 @@ mod tests {
         io::Write,
         sync::atomic::{AtomicUsize, Ordering},
     };
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn scatter_stops_at_asset_boundary_and_preserves_positional_cursor() {
+        let mut region = AssetRegion::new(fixture(), 6, 5).unwrap();
+        let mut first = [0x55; 2];
+        let mut tail = [0x55; 4];
+        let mut extra = [0x77; 2];
+        let mut empty = [0; 0];
+        region.seek(SeekFrom::Start(1)).unwrap();
+        assert_eq!(
+            region
+                .read_vectored_at(
+                    2,
+                    &mut [
+                        IoSliceMut::new(&mut empty),
+                        IoSliceMut::new(&mut first),
+                        IoSliceMut::new(&mut tail),
+                        IoSliceMut::new(&mut extra),
+                    ]
+                )
+                .unwrap(),
+            3
+        );
+        assert_eq!(&first, b"SE");
+        assert_eq!(tail, [b'T', 0x55, 0x55, 0x55]);
+        assert_eq!(extra, [0x77; 2]);
+        assert_eq!(region.stream_position().unwrap(), 1);
+        assert_eq!(
+            region
+                .read_vectored(&mut [IoSliceMut::new(&mut first), IoSliceMut::new(&mut tail)])
+                .unwrap(),
+            4
+        );
+        assert_eq!(region.stream_position().unwrap(), 5);
+        assert_eq!(
+            region
+                .read_vectored_at(u64::MAX, &mut [IoSliceMut::new(&mut extra)])
+                .unwrap(),
+            0
+        );
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn scatter_retains_full_64_bit_asset_offset() {
+        let file = fixture();
+        let start = 0x1_0000_0010_u64;
+        file.write_all_at(b"extent-tail", start).unwrap();
+        let region = AssetRegion::new(file, start as i64 + 1, 4).unwrap();
+        let mut first = [0x55; 1];
+        let mut rest = [0x55; 4];
+        assert_eq!(
+            region
+                .read_vectored_at(
+                    0,
+                    &mut [IoSliceMut::new(&mut first), IoSliceMut::new(&mut rest)]
+                )
+                .unwrap(),
+            4
+        );
+        assert_eq!(&first, b"x");
+        assert_eq!(rest, [b't', b'e', b'n', 0x55]);
+    }
 
     fn fixture() -> File {
         static NEXT: AtomicUsize = AtomicUsize::new(0);

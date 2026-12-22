@@ -5,10 +5,16 @@ bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
 src=$(mktemp)
 trap 'rm -f "$src"' EXIT
 cat > "$src" <<'C'
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <android/asset_manager.h>
 #include <type_traits>
 #include <sys/sendfile.h>
+#include <sys/uio.h>
 static_assert(sizeof(off64_t)==8);
+static_assert(sizeof(iovec)==2*sizeof(void*));
+static_assert(std::is_same_v<decltype(&preadv64),ssize_t(*)(int,const iovec*,int,off64_t)>);
 static_assert(std::is_same_v<decltype(&AAssetManager_openDir),AAssetDir*(*)(AAssetManager*,const char*)>);
 static_assert(std::is_same_v<decltype(&AAssetDir_getNextFileName),const char*(*)(AAssetDir*)>);
 static_assert(std::is_same_v<decltype(&AAssetDir_rewind),void(*)(AAssetDir*)>);

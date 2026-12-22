@@ -154,3 +154,18 @@ This can avoid mapping a whole large anonymous file for a small range.
 See the [Bionic page-size implementation](https://android.googlesource.com/platform/bionic/+/249a7ae70e3e051d55696d5028f2c3600ab6a6f0/libc/bionic/getpagesize.cpp).
 Linux tests cover crossing a real page boundary, and the Android fixture
 checks a nonzero-offset range, empty end and overrun rejection.
+
+### Positional scatter reads from one stored APK asset
+
+`AssetRegion::read_vectored_at` uses Bionic `preadv64` for a direct
+read into up to sixteen nonempty caller destinations. It shares the
+validated one-asset descriptor extent, trims the final vector before the
+kernel call, leaves any other APK entry inaccessible, and does not move
+the sequential position. The `Read` adapter advances its own cursor by
+only the bytes actually returned. This is blocking file I/O, not an
+audio-callback operation. No containing APK descriptor is exposed.
+
+See the [Bionic positional 64-bit scatter contract](https://android.googlesource.com/platform/bionic/+/756e765fa408c6aedb1f6cbe95645ffed6874909/libc/include/sys/uio.h).
+The local test covers a sparse >4 GiB offset; the Android fixture uses
+only the app's bundled stored asset and checks its exact tail, untouched
+caller suffix, and unchanged cursor.
