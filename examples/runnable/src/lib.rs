@@ -53,6 +53,12 @@ extern "system" fn Java_dev_lutinrs_runnable_CloudReceiver_onReceive(
                 && intent.string_extra("lutinrs-receiver-text")?.as_deref() == Some("fixture")
                 && intent.int_extra("lutinrs-receiver-int", 0)? == -17
                 && intent.long_extra("lutinrs-receiver-long", 0)? == i64::MIN
+                && intent.float_extra("lutinrs-receiver-float", 0.0)? == -2.25
+                && intent.double_extra("lutinrs-receiver-double", 0.0)? == 0.125
+                && intent
+                    .byte_array_extra("lutinrs-receiver-bytes", 4)?
+                    .as_deref()
+                    == Some(&[0, 127, 128, 255])
                 && intent.bool_extra("lutinrs-receiver-bool", false)?,
         )
     })();
@@ -226,7 +232,7 @@ fn verify_app_preferences(
     // never an existing user's preference file.
     // SAFETY: app owns this current Activity.
     let prefs = unsafe { env.app_preferences(activity, "lutinrs-smoke-preferences") }?;
-    let keys = ["label", "count", "wide", "enabled", "abandoned"];
+    let keys = ["label", "count", "wide", "enabled", "abandoned", "ratio"];
     let mut reset = prefs.edit()?;
     for key in keys {
         reset.remove(key)?;
@@ -251,6 +257,7 @@ fn verify_app_preferences(
     edit.put_string("label", "文字🦀")?;
     edit.put_int("count", -17)?;
     edit.put_long("wide", i64::MAX)?;
+    edit.put_float("ratio", 0.75)?;
     edit.put_boolean("enabled", false)?;
     edit.apply()?;
     // SAFETY: same app Context, same isolated fixture file.
@@ -258,6 +265,7 @@ fn verify_app_preferences(
     if reader.string("label", None)?.as_deref() != Some("文字🦀")
         || reader.int("count", 0)? != -17
         || reader.long("wide", 0)? != i64::MAX
+        || reader.float("ratio", 0.0)? != 0.75
         || reader.boolean("enabled", true)?
         || !reader.contains("enabled")?
     {
@@ -440,6 +448,9 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 intent.put_int("lutinrs-receiver-int", -17)?;
                 intent.put_long("lutinrs-receiver-long", i64::MIN)?;
                 intent.put_boolean("lutinrs-receiver-bool", true)?;
+                intent.put_float("lutinrs-receiver-float", -2.25)?;
+                intent.put_double("lutinrs-receiver-double", 0.125)?;
+                intent.put_byte_array("lutinrs-receiver-bytes", &[0, 127, 128, 255])?;
                 unsafe { intent.send_broadcast(activity) }?;
                 *receiver_sent = true;
             }

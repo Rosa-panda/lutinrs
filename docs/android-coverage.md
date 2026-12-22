@@ -546,3 +546,26 @@ the exact argument ABI and in-memory round trips; the disposable Android
 smoke receiver checks only fixed synthetic extras addressed to itself.
 Activity launching is covered only by the host fixture until device
 acceptance.
+
+### Fractional values in typed data
+
+Intent float/double payloads use JNI CallFloatMethodA and
+CallDoubleMethodA directly, and private preferences expose float reads
+and writes (Android preferences do not have a double overload).
+[AOSP SharedPreferencesImpl, Android 15](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/app/SharedPreferencesImpl.java)
+reads typed Float values under its normal lock and applies the supplied
+fallback only when absent; the bridge does not coerce another value type.
+The Intent platform reference specifies separate float/double defaults.
+NDK header assertions check both slots and signatures; host CheckJNI
+checks exact fractional values, signed zero, infinity and missing defaults.
+The Android fixture sends known fractional values to its own receiver
+and exercises float preferences in its isolated file.
+
+Byte-array Intent extras use the exact [JNI array region functions](https://docs.oracle.com/en/java/javase/25/docs/specs/jni/functions.html#getprimitivetypearrayregion-routines).
+The bounded read checks the array length before fallible Rust allocation,
+distinguishes None from an empty array, and does not deserialize arbitrary
+objects. Writes copy into JVM-owned memory; Android's IPC size limit still
+applies. The verification-only JVM fixture covers all byte bit patterns at
+the signed-byte boundary, missing/wrong-type values, empty arrays and a
+caller limit smaller than the array. The Android sample sends only a
+fixed four-byte fixture inside the app.

@@ -38,6 +38,7 @@ struct ReadIds {
     string: MethodCache,
     int: MethodCache,
     long: MethodCache,
+    float: MethodCache,
     boolean: MethodCache,
     contains: MethodCache,
 }
@@ -47,6 +48,7 @@ struct EditIds {
     string: MethodCache,
     int: MethodCache,
     long: MethodCache,
+    float: MethodCache,
     boolean: MethodCache,
     remove: MethodCache,
     apply: MethodCache,
@@ -246,6 +248,39 @@ impl<'env, 'thread> AppPreferences<'env, 'thread> {
         }
     }
 
+    pub fn float(&self, key: &str, default: f32) -> Result<f32, Error> {
+        let env = self.value.env;
+        let id =
+            self.methods
+                .float
+                .get(env, &self.class, c"getFloat", c"(Ljava/lang/String;F)F")?;
+        let key = new_key(env, key)?;
+        let table = env.ready_table()?;
+        // SAFETY: exact CallFloatMethodA slot.
+        let call = unsafe { addr_of!((*table).call_float_method_a).read() }
+            .ok_or(Error::MissingFunction("CallFloatMethodA"))?;
+        let args = [
+            JValue {
+                object: key.ptr.as_ptr(),
+            },
+            JValue { float: default },
+        ];
+        // SAFETY: known method ID and two matching arguments.
+        let result = unsafe {
+            call(
+                env.ptr.as_ptr(),
+                self.value.ptr.as_ptr(),
+                id.as_ptr(),
+                args.as_ptr(),
+            )
+        };
+        if env.exception_pending()? {
+            Err(Error::PendingException)
+        } else {
+            Ok(result)
+        }
+    }
+
     pub fn boolean(&self, key: &str, default: bool) -> Result<bool, Error> {
         self.read_bool(key, Some(default))
     }
@@ -360,6 +395,16 @@ impl AppPreferenceEditor<'_, '_> {
         self.put(id, key, Some(JValue { long: value }))
     }
 
+    pub fn put_float(&mut self, key: &str, value: f32) -> Result<(), Error> {
+        let id = self.methods.float.get(
+            self.value.env,
+            &self.class,
+            c"putFloat",
+            c"(Ljava/lang/String;F)Landroid/content/SharedPreferences$Editor;",
+        )?;
+        self.put(id, key, Some(JValue { float: value }))
+    }
+
     pub fn put_boolean(&mut self, key: &str, value: bool) -> Result<(), Error> {
         let id = self.methods.boolean.get(
             self.value.env,
@@ -386,7 +431,7 @@ impl AppPreferenceEditor<'_, '_> {
         self.put(id, key, None)
     }
 
-    // Only the five exact Editor descriptors above can reach this call.
+    // Only the fixed Editor descriptors above can reach this call.
     fn put(&mut self, id: NonNull<c_void>, key: &str, second: Option<JValue>) -> Result<(), Error> {
         let env = self.value.env;
         let key = new_key(env, key)?;

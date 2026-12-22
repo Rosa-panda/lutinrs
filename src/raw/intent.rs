@@ -51,6 +51,159 @@ impl ActivityIntent<'_, '_> {
         unsafe { read_long_extra(env, self.intent.ptr, &class, name, default) }
     }
 
+    /// Read the typed float extra without integer conversion or coercion.
+    pub fn float_extra(&self, name: &str, default: f32) -> Result<f32, Error> {
+        let env = self.reader.env;
+        let class = env.find_class(c"android/content/Intent")?;
+        let id = method_id(
+            env,
+            &class,
+            c"getFloatExtra",
+            c"(Ljava/lang/String;F)F",
+            "Intent float extra",
+        )?;
+        let key = new_key(env, name)?;
+        let table = env.ready_table()?;
+        // SAFETY: exact CallFloatMethodA signature and matching live Intent.
+        let call = unsafe { addr_of!((*table).call_float_method_a).read() }
+            .ok_or(Error::MissingFunction("CallFloatMethodA"))?;
+        let args = [
+            JValue {
+                object: key.ptr.as_ptr(),
+            },
+            JValue { float: default },
+        ];
+        // SAFETY: exact String/float method signature and live arguments.
+        let value = unsafe {
+            call(
+                env.ptr.as_ptr(),
+                self.intent.ptr.as_ptr(),
+                id.as_ptr(),
+                args.as_ptr(),
+            )
+        };
+        if env.exception_pending()? {
+            Err(Error::PendingException)
+        } else {
+            Ok(value)
+        }
+    }
+
+    /// Read the typed double extra without integer conversion or coercion.
+    pub fn double_extra(&self, name: &str, default: f64) -> Result<f64, Error> {
+        let env = self.reader.env;
+        let class = env.find_class(c"android/content/Intent")?;
+        let id = method_id(
+            env,
+            &class,
+            c"getDoubleExtra",
+            c"(Ljava/lang/String;D)D",
+            "Intent double extra",
+        )?;
+        let key = new_key(env, name)?;
+        let table = env.ready_table()?;
+        // SAFETY: exact CallDoubleMethodA signature and matching live Intent.
+        let call = unsafe { addr_of!((*table).call_double_method_a).read() }
+            .ok_or(Error::MissingFunction("CallDoubleMethodA"))?;
+        let args = [
+            JValue {
+                object: key.ptr.as_ptr(),
+            },
+            JValue { double: default },
+        ];
+        // SAFETY: exact String/double method signature and live arguments.
+        let value = unsafe {
+            call(
+                env.ptr.as_ptr(),
+                self.intent.ptr.as_ptr(),
+                id.as_ptr(),
+                args.as_ptr(),
+            )
+        };
+        if env.exception_pending()? {
+            Err(Error::PendingException)
+        } else {
+            Ok(value)
+        }
+    }
+
+    /// Copy an optional byte-array extra, rejecting arrays larger than
+    /// max_bytes before allocating. Missing and empty arrays are distinct.
+    /// No object deserialization is performed.
+    pub fn byte_array_extra(&self, name: &str, max_bytes: usize) -> Result<Option<Vec<u8>>, Error> {
+        let env = self.reader.env;
+        let class = env.find_class(c"android/content/Intent")?;
+        let id = method_id(
+            env,
+            &class,
+            c"getByteArrayExtra",
+            c"(Ljava/lang/String;)[B",
+            "Intent.getByteArrayExtra",
+        )?;
+        let key = new_key(env, name)?;
+        let table = env.ready_table()?;
+        // SAFETY: exact object, length, byte-region and delete slots.
+        let (call, length, get, delete) = unsafe {
+            (
+                addr_of!((*table).call_object_method_a).read(),
+                addr_of!((*table).get_array_length).read(),
+                addr_of!((*table).get_byte_array_region).read(),
+                addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
+        let length = length.ok_or(Error::MissingFunction("GetArrayLength"))?;
+        let get = get.ok_or(Error::MissingFunction("GetByteArrayRegion"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        let args = [JValue {
+            object: key.ptr.as_ptr(),
+        }];
+        // SAFETY: exact String -> byte[] signature and owned receiver.
+        let raw = unsafe {
+            call(
+                env.ptr.as_ptr(),
+                self.intent.ptr.as_ptr(),
+                id.as_ptr(),
+                args.as_ptr(),
+            )
+        };
+        let array = match env.owned_ref(raw, delete, "Intent.getByteArrayExtra") {
+            Ok(array) => array,
+            Err(Error::NullResult(_)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        // SAFETY: framework method returned a live byte[].
+        let len = unsafe { length(env.ptr.as_ptr(), array.ptr.as_ptr()) };
+        if env.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        let len = usize::try_from(len).map_err(|_| Error::ArrayTooLarge)?;
+        if len > max_bytes {
+            return Err(Error::ArrayTooLarge);
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(len)
+            .map_err(|_| Error::ArrayAllocationFailed)?;
+        out.resize(len, 0u8);
+        if len != 0 {
+            // SAFETY: destination and source each have len bytes and JNI
+            // copies synchronously; uint8 and jbyte have the same bits.
+            unsafe {
+                get(
+                    env.ptr.as_ptr(),
+                    array.ptr.as_ptr(),
+                    0,
+                    len as i32,
+                    out.as_mut_ptr().cast(),
+                )
+            };
+            if env.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        Ok(Some(out))
+    }
+
     /// Read the optional action assigned to the current Intent.
     pub fn action(&self) -> Result<Option<String>, Error> {
         self.text_metadata(c"getAction")

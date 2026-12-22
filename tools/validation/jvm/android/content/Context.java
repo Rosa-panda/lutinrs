@@ -40,6 +40,7 @@ public class Context {
         private final Map<String, Object> values = new HashMap<>();
         @Override public String getString(String key, String fallback) { return (String) values.getOrDefault(key, fallback); }
         @Override public int getInt(String key, int fallback) { return (Integer) values.getOrDefault(key, fallback); }
+        @Override public float getFloat(String key, float fallback) { return (Float) values.getOrDefault(key, fallback); }
         @Override public long getLong(String key, long fallback) { return (Long) values.getOrDefault(key, fallback); }
         @Override public boolean getBoolean(String key, boolean fallback) { return (Boolean) values.getOrDefault(key, fallback); }
         @Override public boolean contains(String key) { return values.containsKey(key); }
@@ -48,6 +49,7 @@ public class Context {
                 private final Map<String, Object> pending = new HashMap<>();
                 @Override public Editor putString(String key, String value) { pending.put(key, value); return this; }
                 @Override public Editor putInt(String key, int value) { pending.put(key, value); return this; }
+                @Override public Editor putFloat(String key, float value) { pending.put(key, value); return this; }
                 @Override public Editor putLong(String key, long value) { pending.put(key, value); return this; }
                 @Override public Editor putBoolean(String key, boolean value) { pending.put(key, value); return this; }
                 @Override public Editor remove(String key) { pending.put(key, null); return this; }

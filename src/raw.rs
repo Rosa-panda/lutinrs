@@ -29,6 +29,10 @@ type CallObjectMethodAFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void, *const JValue) -> *mut c_void;
 type CallBooleanMethodAFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void, *const JValue) -> u8;
+type CallFloatMethodAFn =
+    unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void, *const JValue) -> f32;
+type CallDoubleMethodAFn =
+    unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void, *const JValue) -> f64;
 type CallStaticFloatMethodAFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void, *const JValue) -> f32;
 type CallLongMethodAFn =
@@ -74,6 +78,7 @@ type NewObjectArrayFn =
 type SetObjectArrayElementFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, *mut c_void);
 type NewByteArrayFn = unsafe extern "system" fn(*mut RawEnv, i32) -> *mut c_void;
+type GetByteArrayRegionFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *mut i8);
 type SetByteArrayRegionFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *const i8);
 
@@ -126,7 +131,11 @@ struct NativeInterface {
     call_int_method_a: Option<CallIntMethodAFn>,
     _before_call_long: [Slot; 2],
     call_long_method_a: Option<CallLongMethodAFn>,
-    _before_call_void: [Slot; 8],
+    _before_call_float: [Slot; 2],
+    call_float_method_a: Option<CallFloatMethodAFn>,
+    _before_call_double: [Slot; 2],
+    call_double_method_a: Option<CallDoubleMethodAFn>,
+    _before_call_void: [Slot; 2],
     call_void_method_a: Option<CallVoidMethodAFn>,
     _before_get_field_id: [Slot; 30],
     get_field_id: Option<GetStaticFieldIdFn>,
@@ -157,7 +166,9 @@ struct NativeInterface {
     set_object_array_element: Option<SetObjectArrayElementFn>,
     _new_boolean_array: Slot,
     new_byte_array: Option<NewByteArrayFn>,
-    _before_set_byte_array_region: [Slot; 31],
+    _before_get_byte_array_region: [Slot; 23],
+    get_byte_array_region: Option<GetByteArrayRegionFn>,
+    _before_set_byte_array_region: [Slot; 7],
     set_byte_array_region: Option<SetByteArrayRegionFn>,
     _before_register_natives: [Slot; 6],
     register_natives: Option<RegisterNativesFn>,
@@ -190,6 +201,8 @@ pub enum Error {
     TooManyNativeMethods,
     WrongDefiningLoader,
     ByteBufferTooLarge,
+    ArrayTooLarge,
+    ArrayAllocationFailed,
     RegisterNativesFailed(i32),
 }
 
@@ -223,6 +236,12 @@ impl core::fmt::Display for Error {
             Self::InvalidUtf16 => f.write_str("Java string contains an unpaired UTF-16 surrogate"),
             Self::InvalidFieldName => f.write_str("expected a non-empty ASCII JNI field name"),
             Self::InvalidClassName => f.write_str("expected a non-empty ASCII JNI class name"),
+            Self::ArrayTooLarge => {
+                f.write_str("array exceeds the caller-provided size limit or JNI jsize")
+            }
+            Self::ArrayAllocationFailed => {
+                f.write_str("could not allocate storage for a Java array")
+            }
             Self::ByteBufferTooLarge => f.write_str("byte buffer length exceeds JNI jsize"),
             Self::TooManyNativeMethods => f.write_str("too many native methods for JNI jint count"),
             Self::WrongDefiningLoader => {
@@ -1212,6 +1231,10 @@ mod tests {
             176 * size
         );
         assert_eq!(
+            core::mem::offset_of!(NativeInterface, get_byte_array_region),
+            200 * size
+        );
+        assert_eq!(
             core::mem::offset_of!(NativeInterface, set_byte_array_region),
             208 * size
         );
@@ -1239,6 +1262,14 @@ mod tests {
         assert_eq!(
             core::mem::offset_of!(InvokeInterface, detach_current_thread),
             5 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, call_float_method_a),
+            57 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, call_double_method_a),
+            60 * size
         );
         assert_eq!(
             core::mem::offset_of!(NativeInterface, call_void_method_a),
@@ -1320,7 +1351,11 @@ mod tests {
             call_int_method_a: None,
             _before_call_long: [None; 2],
             call_long_method_a: None,
-            _before_call_void: [None; 8],
+            _before_call_float: [None; 2],
+            call_float_method_a: None,
+            _before_call_double: [None; 2],
+            call_double_method_a: None,
+            _before_call_void: [None; 2],
             call_void_method_a: None,
             _before_get_field_id: [None; 30],
             get_field_id: None,
@@ -1351,7 +1386,9 @@ mod tests {
             set_object_array_element: None,
             _new_boolean_array: None,
             new_byte_array: None,
-            _before_set_byte_array_region: [None; 31],
+            _before_get_byte_array_region: [None; 23],
+            get_byte_array_region: None,
+            _before_set_byte_array_region: [None; 7],
             set_byte_array_region: None,
             _before_register_natives: [None; 6],
             register_natives: None,
@@ -1413,7 +1450,11 @@ mod tests {
             call_int_method_a: None,
             _before_call_long: [None; 2],
             call_long_method_a: None,
-            _before_call_void: [None; 8],
+            _before_call_float: [None; 2],
+            call_float_method_a: None,
+            _before_call_double: [None; 2],
+            call_double_method_a: None,
+            _before_call_void: [None; 2],
             call_void_method_a: None,
             _before_get_field_id: [None; 30],
             get_field_id: None,
@@ -1444,7 +1485,9 @@ mod tests {
             set_object_array_element: None,
             _new_boolean_array: None,
             new_byte_array: None,
-            _before_set_byte_array_region: [None; 31],
+            _before_get_byte_array_region: [None; 23],
+            get_byte_array_region: None,
+            _before_set_byte_array_region: [None; 7],
             set_byte_array_region: None,
             _before_register_natives: [None; 6],
             register_natives: None,

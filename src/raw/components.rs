@@ -184,6 +184,69 @@ impl<'env, 'thread> AppIntent<'env, 'thread> {
         )
     }
 
+    pub fn put_float(&mut self, key: &str, value: f32) -> Result<(), Error> {
+        self.put(
+            key,
+            JValue { float: value },
+            c"(Ljava/lang/String;F)Landroid/content/Intent;",
+        )
+    }
+
+    pub fn put_double(&mut self, key: &str, value: f64) -> Result<(), Error> {
+        self.put(
+            key,
+            JValue { double: value },
+            c"(Ljava/lang/String;D)Landroid/content/Intent;",
+        )
+    }
+
+    /// Copy bytes to an owned Java array. Keep IPC payloads small; Android
+    /// enforces its own transaction limits independently of this check.
+    pub fn put_byte_array(&mut self, key: &str, bytes: &[u8]) -> Result<(), Error> {
+        let len = i32::try_from(bytes.len()).map_err(|_| Error::ArrayTooLarge)?;
+        let env = self.value.env;
+        let table = env.ready_table()?;
+        // SAFETY: exact array creation, region copy and local deletion slots.
+        let (new, set, delete) = unsafe {
+            (
+                addr_of!((*table).new_byte_array).read(),
+                addr_of!((*table).set_byte_array_region).read(),
+                addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let new = new.ok_or(Error::MissingFunction("NewByteArray"))?;
+        let set = set.ok_or(Error::MissingFunction("SetByteArrayRegion"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        // SAFETY: nonnegative JNI length and exact creation call.
+        let array = env.owned_ref(
+            unsafe { new(env.ptr.as_ptr(), len) },
+            delete,
+            "NewByteArray",
+        )?;
+        if len != 0 {
+            // SAFETY: both input and array have len bytes; copies synchronously.
+            unsafe {
+                set(
+                    env.ptr.as_ptr(),
+                    array.ptr.as_ptr(),
+                    0,
+                    len,
+                    bytes.as_ptr().cast(),
+                )
+            };
+            if env.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        self.put(
+            key,
+            JValue {
+                object: array.ptr.as_ptr(),
+            },
+            c"(Ljava/lang/String;[B)Landroid/content/Intent;",
+        )
+    }
+
     pub fn put_boolean(&mut self, key: &str, value: bool) -> Result<(), Error> {
         self.put(
             key,

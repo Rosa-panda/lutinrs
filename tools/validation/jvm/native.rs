@@ -463,6 +463,20 @@ extern "system" fn Java_JniSmoke_appIntents(
     intent.set_action("dev.lutinrs.fixture.ACTION").unwrap();
     intent.put_string("text", "收件🦀").unwrap();
     intent.put_int("int", -17).unwrap();
+    intent.put_float("float", -0.0).unwrap();
+    intent.put_double("double", f64::INFINITY).unwrap();
+    intent.put_byte_array("bytes", &[0, 127, 128, 255]).unwrap();
+    intent.put_byte_array("empty", &[]).unwrap();
+    {
+        let view = intent.read().unwrap();
+        assert_eq!(
+            view.float_extra("float", 1.0).unwrap().to_bits(),
+            (-0.0_f32).to_bits()
+        );
+        assert_eq!(view.double_extra("double", 1.0), Ok(f64::INFINITY));
+        assert_eq!(view.float_extra("missing", 2.25), Ok(2.25));
+        assert!(view.double_extra("missing", f64::NAN).unwrap().is_nan());
+    }
     intent.put_long("long", i64::MIN).unwrap();
     intent.put_boolean("bool", true).unwrap();
     let view = intent.read().unwrap();
@@ -471,6 +485,14 @@ extern "system" fn Java_JniSmoke_appIntents(
     assert_eq!(view.int_extra("int", 0), Ok(-17));
     assert_eq!(view.long_extra("long", 0), Ok(i64::MIN));
     assert_eq!(view.bool_extra("bool", false), Ok(true));
+    assert_eq!(
+        view.byte_array_extra("bytes", 4),
+        Ok(Some(vec![0, 127, 128, 255]))
+    );
+    assert_eq!(view.byte_array_extra("bytes", 3), Err(Error::ArrayTooLarge));
+    assert_eq!(view.byte_array_extra("empty", 0), Ok(Some(vec![])));
+    assert_eq!(view.byte_array_extra("missing", 0), Ok(None));
+    assert_eq!(view.byte_array_extra("text", 100), Ok(None));
     drop(view);
     // SAFETY: same fixture Context.
     unsafe { intent.send_broadcast(receiver) }.unwrap();
@@ -700,6 +722,7 @@ extern "system" fn Java_JniSmoke_preferences(
     );
     assert_eq!(prefs.int("missing", -1), Ok(-1));
     assert_eq!(prefs.long("missing", i64::MIN), Ok(i64::MIN));
+    assert_eq!(prefs.float("missing", -0.5), Ok(-0.5));
     assert_eq!(prefs.boolean("missing", true), Ok(true));
     assert_eq!(prefs.contains("missing"), Ok(false));
     let mut abandoned: raw::android::AppPreferenceEditor<'_, '_> = prefs.edit().unwrap();
@@ -710,11 +733,16 @@ extern "system" fn Java_JniSmoke_preferences(
     edit.put_string("text", "姓名🦀").unwrap();
     edit.put_int("count", -17).unwrap();
     edit.put_long("wide", i64::MAX).unwrap();
+    edit.put_float("ratio", -0.0).unwrap();
     edit.put_boolean("enabled", false).unwrap();
     assert_eq!(edit.apply(), Ok(()));
     assert_eq!(prefs.string("text", None), Ok(Some("姓名🦀".into())));
     assert_eq!(prefs.int("count", 0), Ok(-17));
     assert_eq!(prefs.long("wide", 0), Ok(i64::MAX));
+    assert_eq!(
+        prefs.float("ratio", 1.0).unwrap().to_bits(),
+        (-0.0_f32).to_bits()
+    );
     assert_eq!(prefs.boolean("enabled", true), Ok(false));
     assert_eq!(prefs.contains("enabled"), Ok(true));
     let mut edit = prefs.edit().unwrap();
