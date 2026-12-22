@@ -120,6 +120,15 @@ fn get_producer_data_space_api() -> Option<GetProducerDataSpace> {
         })
     })
 }
+fn get_consumer_default_data_space_api() -> Option<GetProducerDataSpace> {
+    static API: OnceLock<Option<GetProducerDataSpace>> = OnceLock::new();
+    *API.get_or_init(|| {
+        lookup_optional(c"libnativewindow.so", c"ANativeWindow_getBuffersDefaultDataSpace")
+            .map(|ptr| unsafe {
+                core::mem::transmute::<*mut c_void, GetProducerDataSpace>(ptr.as_ptr())
+            })
+    })
+}
 pub(super) fn get_data_space_api() -> Option<GetDataSpace> {
     static API: OnceLock<Option<GetDataSpace>> = OnceLock::new();
     *API.get_or_init(|| {
@@ -412,6 +421,24 @@ impl AppRgbaQueue {
         let raw = unsafe { get(producer.as_raw().as_ptr()) };
         if raw < 0 {
             status("ANativeWindow_getBuffersDataSpace", raw)?;
+        }
+        Ok(RgbaColorTag::from_raw(raw))
+    }
+
+    /// Read this queue's native consumer default dataspace (API 34+).
+    ///
+    /// The result is not the producer override or a particular image's tag.
+    /// A reported unspecified or unrecognized tag is preserved. This call
+    /// does not request conversion or alter producer, consumer or image state.
+    pub fn consumer_default_color_tag(&self) -> Result<RgbaColorTag, ImageQueueError> {
+        let get = get_consumer_default_data_space_api()
+            .ok_or(ImageQueueError::ColorTagUnavailable)?;
+        let producer = self.producer.as_ref().ok_or(ImageQueueError::Poisoned)?;
+        // SAFETY: this queue retains the live native window; the query
+        // reads its consumer default and creates no new native reference.
+        let raw = unsafe { get(producer.as_raw().as_ptr()) };
+        if raw < 0 {
+            status("ANativeWindow_getBuffersDefaultDataSpace", raw)?;
         }
         Ok(RgbaColorTag::from_raw(raw))
     }

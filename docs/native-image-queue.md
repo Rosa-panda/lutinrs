@@ -201,3 +201,23 @@ preserved the producer tag in this getter. For example, the [Android 15 AImage
 implementation](https://android.googlesource.com/platform/frameworks/av/+/refs/tags/android-15.0.0_r1/media/ndk/NdkImage.cpp)
 derives the reported value from the reader's public format. An unavailable
 symbol returns an error rather than an invented or presumed value.
+
+### Separate consumer default from producer and image metadata
+
+On API34+, `AppRgbaQueue::consumer_default_color_tag` directly queries
+the retained native window through
+[ANativeWindow_getBuffersDefaultDataSpace](https://developer.android.com/ndk/reference/group/a-native-window#anativewindow_getbuffersdefaultdataspace).
+[AOSP native window](https://android.googlesource.com/platform/frameworks/native/+/refs/heads/main/libs/nativewindow/ANativeWindow.cpp)
+queries a separate field from the producer's current tag. The library
+does not infer the default from the frame, force a consumer dataspace,
+or convert pixel bytes. Android 15's
+[image reader constructor](https://android.googlesource.com/platform/frameworks/av/+/refs/tags/android-security-15.0.0_r8/media/ndk/NdkImageReader.cpp)
+can normalize a supplied format/dataspace pair through its public image
+format rather than preserve the requested tag. This library reports
+the value queried from the queue and does not pretend a requested tag
+became the consumer default.
+
+The disposable image test queries the native default before and after
+two distinct producer tags, then checks the usual app-owned synthetic
+pixel bytes and separate per-image report. This is not a color conversion
+or physical display test.

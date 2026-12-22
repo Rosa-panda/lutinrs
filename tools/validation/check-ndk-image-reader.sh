@@ -34,6 +34,7 @@ TYPE(AImage_getTimestamp,media_status_t(*)(const AImage*,int64_t*));
 #if __ANDROID_API__ >= 34
 TYPE(ANativeWindow_setBuffersDataSpace,int32_t(*)(ANativeWindow*,int32_t));
 TYPE(ANativeWindow_getBuffersDataSpace,int32_t(*)(ANativeWindow*));
+TYPE(ANativeWindow_getBuffersDefaultDataSpace,int32_t(*)(ANativeWindow*));
 TYPE(AImage_getDataSpace,media_status_t(*)(const AImage*,int32_t*));
 _Static_assert(STANDARD_MASK==(63 << 16) && TRANSFER_MASK==(31 << 22) && RANGE_MASK==(7 << 27),"native dataspace field masks");
 _Static_assert(ADATASPACE_JFIF==146931712 && ADATASPACE_BT2020_ITU_HLG==302383104 &&

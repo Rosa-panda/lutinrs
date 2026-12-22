@@ -1165,11 +1165,15 @@ fn verify_native_queue_color_tags() -> Result<(), Box<dyn std::error::Error>> {
     let result = std::thread::spawn(|| -> Result<(), String> {
         let pixel = [48, 88, 173, 255];
         let mut queue = AppRgbaQueue::new(3, 2, 2).map_err(|e| e.to_string())?;
+        let consumer_default = queue.consumer_default_color_tag().map_err(|e| e.to_string())?;
         queue
             .set_color_tag(RgbaColorTag::LinearSrgb)
             .map_err(|e| e.to_string())?;
         if queue.producer_color_tag().map_err(|e| e.to_string())? != RgbaColorTag::LinearSrgb {
             return Err("native window did not accept the linear producer tag".into());
+        }
+        if queue.consumer_default_color_tag().map_err(|e| e.to_string())? != consumer_default {
+            return Err("linear producer tag changed the native consumer default".into());
         }
         queue
             .post_rgba_generated(|_, _| pixel)
@@ -1201,6 +1205,10 @@ fn verify_native_queue_color_tags() -> Result<(), Box<dyn std::error::Error>> {
         if queue.producer_color_tag().map_err(|e| e.to_string())? != RgbaColorTag::Srgb {
             return Err("native window did not accept the sRGB producer tag".into());
         }
+        if queue.consumer_default_color_tag().map_err(|e| e.to_string())? != consumer_default {
+            return Err("sRGB producer tag changed the native consumer default".into());
+        }
+        log::info!("LutinRS verified native RGBA consumer default distinct from producer tags");
         let rect = PixelRect::new(0, 0, 1, 1).ok_or("bad synthetic damage bounds")?;
         if !matches!(
             queue.post_rgba_damage(rect, |_, _| unreachable!()),

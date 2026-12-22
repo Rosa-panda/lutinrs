@@ -23,19 +23,24 @@ pub enum NativeFacility {
     FrameTimestamp,
     PreferredFrameTimeline,
     RgbaImageQueue,
+    RgbaConsumerDefaultDataSpace,
     NativeImageDecode,
     NativePngEncode,
     AAudioOutput,
     AAudioPlaybackTimestamp,
     AAudioCommunicationAttributes,
+    AAudioResourceRelease,
+    AAudioHardwareOutputFormat,
     AacCodec,
     AacMp4Muxer,
     AacMediaExtractor,
     LocalBinder,
+    LocalBinderWeakOwnership,
     ThermalMonitor,
     ThermalHeadroom,
     PerformanceHint,
     AppOwnedVoipAccount,
+    AppOwnedVoipRegistrationObservation,
     DefaultNetworkCallback,
     CameraMetadata,
 }
@@ -77,19 +82,24 @@ impl NativeFacility {
         Self::FrameTimestamp,
         Self::PreferredFrameTimeline,
         Self::RgbaImageQueue,
+        Self::RgbaConsumerDefaultDataSpace,
         Self::NativeImageDecode,
         Self::NativePngEncode,
         Self::AAudioOutput,
         Self::AAudioPlaybackTimestamp,
         Self::AAudioCommunicationAttributes,
+        Self::AAudioResourceRelease,
+        Self::AAudioHardwareOutputFormat,
         Self::AacCodec,
         Self::AacMp4Muxer,
         Self::AacMediaExtractor,
         Self::LocalBinder,
+        Self::LocalBinderWeakOwnership,
         Self::ThermalMonitor,
         Self::ThermalHeadroom,
         Self::PerformanceHint,
         Self::AppOwnedVoipAccount,
+        Self::AppOwnedVoipRegistrationObservation,
         Self::DefaultNetworkCallback,
         Self::CameraMetadata,
     ];
@@ -116,19 +126,24 @@ impl NativeFacility {
             Self::FrameTimestamp => "frame-timestamp",
             Self::PreferredFrameTimeline => "preferred-frame-timeline",
             Self::RgbaImageQueue => "rgba-image-queue",
+            Self::RgbaConsumerDefaultDataSpace => "rgba-consumer-default-dataspace",
             Self::NativeImageDecode => "native-image-decode",
             Self::NativePngEncode => "native-png-encode",
             Self::AAudioOutput => "aaudio-output",
             Self::AAudioPlaybackTimestamp => "aaudio-playback-timestamp",
             Self::AAudioCommunicationAttributes => "aaudio-communication-attributes",
+            Self::AAudioResourceRelease => "aaudio-resource-release",
+            Self::AAudioHardwareOutputFormat => "aaudio-hardware-output-format",
             Self::AacCodec => "aac-codec",
             Self::AacMp4Muxer => "aac-mp4-muxer",
             Self::AacMediaExtractor => "aac-media-extractor",
             Self::LocalBinder => "local-binder",
+            Self::LocalBinderWeakOwnership => "local-binder-weak-ownership",
             Self::ThermalMonitor => "thermal-monitor",
             Self::ThermalHeadroom => "thermal-headroom",
             Self::PerformanceHint => "performance-hint",
             Self::AppOwnedVoipAccount => "app-owned-voip-account",
+            Self::AppOwnedVoipRegistrationObservation => "app-owned-voip-registration-observation",
             Self::DefaultNetworkCallback => "default-network-callback",
             Self::CameraMetadata => "camera-metadata",
         }
@@ -152,16 +167,17 @@ impl NativeFacility {
             FrameTimestamp => (if lp64 { 24 } else { 29 }, true),
             PreferredFrameTimeline => (33, true),
             RgbaImageQueue => (26, true),
+            RgbaConsumerDefaultDataSpace | AAudioHardwareOutputFormat => (34, true),
             AAudioOutput | AAudioPlaybackTimestamp => (26, true),
-            NativeImageDecode | NativePngEncode => (30, true),
+            NativeImageDecode | NativePngEncode | AAudioResourceRelease => (30, true),
             AAudioCommunicationAttributes => (28, true),
             AacCodec | AacMp4Muxer => (21, true),
             AacMediaExtractor => (28, true),
-            LocalBinder => (29, true),
+            LocalBinder | LocalBinderWeakOwnership => (29, true),
             ThermalMonitor => (30, true),
             ThermalHeadroom => (31, true),
             PerformanceHint => (33, true),
-            AppOwnedVoipAccount => (34, true),
+            AppOwnedVoipAccount | AppOwnedVoipRegistrationObservation => (34, true),
             DefaultNetworkCallback | CameraMetadata => (24, true),
         };
         NativeRequirement {
@@ -185,6 +201,28 @@ impl NativeFacility {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn new_native_seams_keep_separate_minimums_and_runtime_checks() {
+        for (facility, floor) in [
+            (NativeFacility::LocalBinderWeakOwnership, 29),
+            (NativeFacility::AAudioResourceRelease, 30),
+            (NativeFacility::AAudioHardwareOutputFormat, 34),
+            (NativeFacility::RgbaConsumerDefaultDataSpace, 34),
+            (NativeFacility::AppOwnedVoipRegistrationObservation, 34),
+        ] {
+            for lp64 in [false, true] {
+                assert_eq!(
+                    facility.eligibility(floor - 1, lp64),
+                    ApiEligibility::TooOld { minimum: floor }
+                );
+                assert_eq!(
+                    facility.eligibility(floor, lp64),
+                    ApiEligibility::NeedsRuntimeProbe
+                );
+            }
+        }
+    }
+
     #[test]
     fn declaration_inventory_has_no_false_device_guarantee() {
         for (index, facility) in NativeFacility::ALL.iter().enumerate() {
