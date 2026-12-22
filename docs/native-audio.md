@@ -328,3 +328,16 @@ device burst size and fixed callback size remain separate.
 
 Source: [Android AAudio fixed callback frames](https://developer.android.com/ndk/reference/group/audio#AAudioStreamBuilder_setFramesPerDataCallback).
 This feature does not show lower latency or provide microphone access.
+
+
+### Read native pending-frame bounds
+
+`sample_native_queue` reads writer, reader, then writer counters on the
+control thread. Per the NDK both counters are monotonic, so the writers
+bracket the reader sample without treating two racing reads as one exact
+snapshot. Unknown or reader-ahead positions do not become a fabricated
+zero backlog. This is the native output-counter interval, independent of
+the Rust PCM ring or acoustic playback latency. No queries run on the
+audio callback thread.
+
+Source: [AAudio frame counters](https://developer.android.com/ndk/reference/group/audio#AAudioStream_getFramesWritten).

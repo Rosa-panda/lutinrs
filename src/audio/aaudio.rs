@@ -1,6 +1,7 @@
 //! Rust-owned low-latency AAudio output stream.
 //! The native callback copies preallocated interleaved PCM, pads underruns,
 //! and publishes errors without blocking, allocation, JNI or network I/O.
+use super::PlaybackQueueSample;
 use super::ring::{pcm_ring, PcmConsumer, PcmProducer, PcmRingError, PcmSample};
 use super::{
     stream_notices::{self, Publisher},
@@ -223,6 +224,7 @@ pub enum AudioError {
     InvalidCallbackBuffer,
     NoticeIo(Option<i32>),
     InvalidPlaybackTimestamp,
+    InvalidQueueCounters,
     InvalidHardwareGeometry { sample_rate_hz: i32, channels: i32 },
     Native { operation: &'static str, code: i32 },
 }
@@ -835,6 +837,19 @@ impl<T: PcmSample> AudioOutputStream<T> {
             monotonic_nanos: u64::try_from(nanos)
                 .map_err(|_| AudioError::InvalidPlaybackTimestamp)?,
         }))
+    }
+
+    /// Read native queue counters in producer-reader-producer order,
+    /// independently of the application's software ring.
+    pub fn sample_native_queue(&self) -> Result<PlaybackQueueSample, AudioError> {
+        let stream = self.pointer()?;
+        let raw = stream.as_ptr();
+        // SAFETY: same live, app-owned stream for the whole sample. These
+        // are public nonblocking frame-position queries, not RT callbacks.
+        let before = unsafe { AAudioStream_getFramesWritten(raw) };
+        let read = unsafe { AAudioStream_getFramesRead(raw) };
+        let after = unsafe { AAudioStream_getFramesWritten(raw) };
+        PlaybackQueueSample::checked(before, read, after).ok_or(AudioError::InvalidQueueCounters)
     }
 
     pub fn stats(&self) -> Result<PlaybackStats, AudioError> {

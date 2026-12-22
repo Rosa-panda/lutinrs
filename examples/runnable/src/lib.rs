@@ -3984,6 +3984,13 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
         if notice.drain()?.fault.is_some() || stream.callback_error().is_some() {
             return Err("native callbacks did not obey the configured quantum".into());
         }
+        let sample = stream.sample_native_queue()?;
+        if sample.frames_written_before > sample.frames_written_after
+            || sample.pending_bounds().is_some_and(|bounds| bounds.minimum > bounds.maximum)
+        {
+            return Err("native output queue reported inconsistent bounded counters".into());
+        }
+        log::info!("LutinRS verified bracketed native AAudio queue counters");
         stream.request_stop()?;
         stream.close()?;
         log::info!("LutinRS verified exact native fixed-size AAudio output callbacks");

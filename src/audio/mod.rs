@@ -14,6 +14,8 @@ pub use capture_restriction::OutputCaptureRestriction;
 mod channel_layout;
 pub use channel_layout::OutputChannelLayout;
 pub use media_clock::{AudioMediaClock, MediaClockError, PlaybackTimestamp};
+mod queue_depth;
+pub use queue_depth::{PendingFrameBounds, PlaybackQueueSample};
 mod ring;
 pub use ring::{pcm_ring, PcmConsumer, PcmProducer, PcmRingError, PcmSample};
 
