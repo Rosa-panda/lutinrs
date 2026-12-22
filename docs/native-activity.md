@@ -64,3 +64,18 @@ public `ANativeActivity.assetManager` field. The Rust asset and directory
 guards are identical to the JNI-based adapter, but this path performs no JVM
 lookup. Children cannot outlive the live Activity callback. The independent
 fixture reads its APK's fixed asset before the first JNI query.
+
+### Native resource configuration snapshots
+
+Both the direct Activity manager and JNI-backed manager can produce a
+Rust-owned AConfiguration snapshot. The API supports fallible independent
+copies, refreshing an existing allocation, typed layout metrics, and the
+complete native diff bit mask (including unknown future flags). Rendering
+or resource caches can choose their own invalidation policies without a
+Java round trip per configuration comparison. Snapshots are thread-bound,
+independent of the borrowed manager, and have deterministic native teardown.
+This is the NDK resource configuration, not a window-size measurement or a
+substitute for a toolkit's layout engine.
+
+References: [NDK configuration](https://developer.android.com/ndk/reference/group/configuration)
+and [AOSP Android configuration.cpp](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android14-mainline-mediaprovider-release/native/android/configuration.cpp).

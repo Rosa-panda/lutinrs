@@ -5,6 +5,7 @@ use lutin_android_bridge::native::{
     ActivityEvent, InputQueueEvent, NativeActivityContext, NativeActivityError,
     NativeActivityHandler, NativeWindow, SurfaceEvent,
 };
+use lutin_android_bridge::raw::android::NativeConfiguration;
 use lutin_android_bridge::rust_native_activity;
 use std::{
     ffi::CString,
@@ -33,6 +34,8 @@ fn log_instance(id: usize, event: &str) {
 struct Demo {
     id: usize,
     finish_on_resume: bool,
+    configuration: NativeConfiguration,
+    next_configuration: NativeConfiguration,
 }
 impl NativeActivityHandler for Demo {
     fn create(
@@ -42,6 +45,20 @@ impl NativeActivityHandler for Demo {
         // Before any JNI query: direct ANativeActivity asset manager must
         // deliver the disposable APK's fixed asset bytes.
         let assets = context.assets()?;
+        let configuration = assets
+            .configuration()
+            .map_err(|_| NativeActivityError::AppRejected)?;
+        let mut copy = configuration
+            .try_clone()
+            .map_err(|_| NativeActivityError::AppRejected)?;
+        if !copy.changes_from(&configuration).is_empty()
+            || copy.layout_metrics() != configuration.layout_metrics()
+        {
+            return Err(NativeActivityError::AppRejected);
+        }
+        // Exercise in-place refresh. A real configuration change between
+        // snapshots is allowed, so do not assume its diff is always empty.
+        assets.refresh_configuration(&mut copy);
         let mut asset = assets
             .open("native-fixture.txt")
             .map_err(|_| NativeActivityError::AppRejected)?;
@@ -72,6 +89,8 @@ impl NativeActivityHandler for Demo {
         Ok(Self {
             id,
             finish_on_resume,
+            configuration,
+            next_configuration: copy,
         })
     }
     fn event(&mut self, ctx: &NativeActivityContext<'_>, event: ActivityEvent<'_>) {
@@ -84,6 +103,18 @@ impl NativeActivityHandler for Demo {
                     if ctx.finish().is_ok() {
                         log_instance(self.id, "finish requested");
                     }
+                }
+            }
+            ActivityEvent::ConfigurationChanged => {
+                if let Ok(assets) = ctx.assets() {
+                    assets.refresh_configuration(&mut self.next_configuration);
+                    let changes = self.next_configuration.changes_from(&self.configuration);
+                    if !changes.is_empty() {
+                        // App render/resource code can invalidate only the affected categories.
+                        // Keep the demo log free of locale/details and avoid per-event allocation.
+                        log(c"LutinRS direct native resource configuration changed");
+                    }
+                    std::mem::swap(&mut self.configuration, &mut self.next_configuration);
                 }
             }
             ActivityEvent::Pause => log_instance(self.id, "pause"),

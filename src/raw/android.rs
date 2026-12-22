@@ -11,6 +11,14 @@ mod assets;
 pub use assets::{AppAsset, AppAssetDir, AppAssets, AssetMode, NativeAssets};
 #[cfg(target_os = "android")]
 pub use asset_region::AssetRegion;
+#[cfg(target_os = "android")]
+#[path = "native_configuration.rs"]
+mod native_configuration;
+#[cfg(target_os = "android")]
+pub use native_configuration::{
+    ConfigurationChanges, NativeConfiguration, NativeLayoutMetrics, ResourceDensity,
+    ResourceLayoutDirection, ResourceNightMode, ResourceOrientation,
+};
 #[path = "app_info.rs"]
 mod app_info;
 #[path = "android_calls.rs"]

@@ -14,6 +14,7 @@ mod platform {
     use super::super::super::{Env, Error, OwnedRef, RawEnv};
     use super::super::asset_region::AssetRegion;
     use super::super::calls::object_no_args;
+    use super::super::native_configuration::NativeConfiguration;
     use super::valid_path;
     use core::{
         ffi::{c_char, c_void, CStr},
@@ -196,6 +197,21 @@ mod platform {
 
             pub fn open_with_mode(&self, path: &str, mode: AssetMode) -> io::Result<AppAsset<'_>> {
                 open_asset(&self.native, path, mode)
+            }
+
+            /// Copy the current app resource configuration using the public NDK.
+            pub fn configuration(&self) -> io::Result<NativeConfiguration> {
+                // SAFETY: borrowed guard preserves its manager's lifetime.
+                unsafe { NativeConfiguration::from_manager(self.native) }
+            }
+
+            /// Refresh a preallocated snapshot; no native heap allocation by
+            /// this wrapper. Keep the previous snapshot separately for diff.
+            pub fn refresh_configuration(&self, snapshot: &mut NativeConfiguration) {
+                // SAFETY: borrowed manager, unique mutable snapshot.
+                unsafe {
+                    snapshot.refresh_from_manager(self.native);
+                }
             }
 
             /// Iterate filenames directly in an asset directory (empty string = root).
