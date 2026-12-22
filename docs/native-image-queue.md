@@ -148,3 +148,14 @@ codec and there is no Rust-side full-size image or resize pass. This does not
 bound native codec working memory or claim savings for every encoding.
 
 See [Android NDK image decoder sampling](https://developer.android.com/ndk/reference/group/image-decoder#aimagedecoder_computesampledsize).
+
+
+### Explicit sRGB output
+
+If the caller needs portable sRGB pixels (for example for `encode_native_png`),
+call `decoder.into_srgb()` before decoding. Android handles the conversion
+from the encoded image's color space. The decoded view identifies an explicit
+sRGB request separately from Android's default, whose pixel data must not be
+assumed to be sRGB. The synthetic linear PNG fixture checks the conversion
+rather than only checking whether Android accepted the setting. See the
+[NDK dataspace contract](https://developer.android.com/ndk/reference/group/image-decoder#aimagedecoder_setdataspace).

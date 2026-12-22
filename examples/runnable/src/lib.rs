@@ -729,6 +729,46 @@ fn verify_native_sampled_decode() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn verify_native_srgb_decode() -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{DecodedColorSpace, NativeImageDecoder};
+    // Synthetic one-pixel PNG: gamma 1.0 and sRGB chromaticities.
+    // The explicit sRGB transform must change the three encoded linear
+    // samples (13, 64, 144) according to the sRGB transfer function.
+    const LINEAR_PNG: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0xd, 0xa, 0x1a, 0xa, 0x0, 0x0, 0x0, 0xd, 0x49, 0x48, 0x44, 0x52,
+        0x0, 0x0, 0x0, 0x1, 0x0, 0x0, 0x0, 0x1, 0x8, 0x6, 0x0, 0x0, 0x0, 0x1f, 0x15, 0xc4, 0x89,
+        0x0, 0x0, 0x0, 0x4, 0x67, 0x41, 0x4d, 0x41, 0x0, 0x1, 0x86, 0xa0, 0x31, 0xe8, 0x96, 0x5f,
+        0x0, 0x0, 0x0, 0x20, 0x63, 0x48, 0x52, 0x4d, 0x0, 0x0, 0x7a, 0x26, 0x0, 0x0, 0x80, 0x84,
+        0x0, 0x0, 0xfa, 0x0, 0x0, 0x0, 0x80, 0xe8, 0x0, 0x0, 0x75, 0x30, 0x0, 0x0, 0xea, 0x60, 0x0,
+        0x0, 0x3a, 0x98, 0x0, 0x0, 0x17, 0x70, 0x9c, 0xba, 0x51, 0x3c, 0x0, 0x0, 0x0, 0xd, 0x49,
+        0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xe0, 0x75, 0x98, 0xf0, 0x1f, 0x0, 0x3, 0x18, 0x1,
+        0xdd, 0x4, 0x57, 0xb2, 0x81, 0x0, 0x0, 0x0, 0x0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60,
+        0x82,
+    ];
+    let mut native = NativeImageDecoder::from_bytes(LINEAR_PNG, 4)?;
+    let mut native_bytes = [0; 4];
+    if native.decode_into(&mut native_bytes, 4)?.color_space() != DecodedColorSpace::Native {
+        return Err("native decode incorrectly labeled its output sRGB".into());
+    }
+    let mut srgb = native.into_srgb()?.into_srgb()?;
+    let mut converted = [0; 4];
+    let view = srgb.decode_into(&mut converted, 4)?;
+    if view.color_space() != DecodedColorSpace::Srgb
+        || native_bytes != [13, 64, 144, 255]
+        || converted
+            .iter()
+            .zip([64, 137, 198, 255])
+            .any(|(value, expected)| value.abs_diff(expected) > 2)
+        || converted[3] != 255
+    {
+        return Err(
+            format!("native sRGB transform: default={native_bytes:?}, sRGB={converted:?}").into(),
+        );
+    }
+    log::info!("LutinRS verified native linear PNG to explicit sRGB conversion");
+    Ok(())
+}
+
 fn verify_native_rgba_queue() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
         AppRgbaImage, AppRgbaQueue, FdInterest, FdToken, ImageQueueError, ImageReadiness,
@@ -2840,6 +2880,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                     verify_native_image_decode()?;
                     verify_native_png_encode()?;
                     verify_native_sampled_decode()?;
+                    verify_native_srgb_decode()?;
                 }
                 verify_native_adpf(env.android_api_level()?)?;
                 verify_native_vulkan_queue()?;

@@ -118,9 +118,18 @@ impl SampledImageDecode {
     }
 }
 
+/// Interpretation of decoded RGBA samples.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DecodedColorSpace {
+    /// The Android decoder selected its default output. Do not assume sRGB.
+    Native,
+    /// Explicitly converted by Android to sRGB.
+    Srgb,
+}
+
 #[cfg(target_os = "android")]
 mod android {
-    use super::{ImageDecodeError, RgbaDecodeLayout, SampledImageDecode};
+    use super::{DecodedColorSpace, ImageDecodeError, RgbaDecodeLayout, SampledImageDecode};
     use crate::raw::android::AppAsset;
     use core::{
         ffi::{c_char, c_void},
@@ -152,6 +161,7 @@ mod android {
         width: Dimension,
         height: Dimension,
         set_format: SetFormat,
+        set_dataspace: Option<SetFormat>,
         compute_sample: Option<ComputeSample>,
         set_target: Option<SetTarget>,
         min_stride: MinStride,
@@ -202,6 +212,7 @@ mod android {
                 width: sym!(c"AImageDecoderHeaderInfo_getWidth", Dimension),
                 height: sym!(c"AImageDecoderHeaderInfo_getHeight", Dimension),
                 set_format: sym!(c"AImageDecoder_setAndroidBitmapFormat", SetFormat),
+                set_dataspace: opt_sym!(c"AImageDecoder_setDataSpace", SetFormat),
                 compute_sample: opt_sym!(c"AImageDecoder_computeSampledSize", ComputeSample),
                 set_target: opt_sym!(c"AImageDecoder_setTargetSize", SetTarget),
                 min_stride: sym!(c"AImageDecoder_getMinimumStride", MinStride),
@@ -239,6 +250,7 @@ mod android {
     pub struct NativeImageDecoder<'encoded> {
         handle: DecoderHandle,
         layout: RgbaDecodeLayout,
+        color_space: DecodedColorSpace,
         _input: PhantomData<&'encoded [u8]>,
         _thread: PhantomData<Rc<()>>,
     }
@@ -368,6 +380,7 @@ mod android {
             Ok(Self {
                 handle,
                 layout,
+                color_space: DecodedColorSpace::Native,
                 _input: PhantomData,
                 _thread: PhantomData,
             })
@@ -375,6 +388,27 @@ mod android {
 
         pub fn layout(&self) -> RgbaDecodeLayout {
             self.layout
+        }
+
+        /// Select Android's explicit sRGB transform without a Rust heap
+        /// image or a second pixel pass. If native configuration fails, the
+        /// consumed decoder is dropped rather than returned in an unknown state.
+        pub fn into_srgb(mut self) -> Result<Self, ImageDecodeError> {
+            if self.color_space == DecodedColorSpace::Srgb {
+                return Ok(self);
+            }
+            let set = self
+                .handle
+                .api
+                .set_dataspace
+                .ok_or(ImageDecodeError::Unavailable)?;
+            const ADATASPACE_SRGB: i32 = 142_671_872;
+            // SAFETY: sole decoder owner; fixed public sRGB dataspace.
+            check("AImageDecoder_setDataSpace", unsafe {
+                set(self.handle.raw.as_ptr(), ADATASPACE_SRGB)
+            })?;
+            self.color_space = DecodedColorSpace::Srgb;
+            Ok(self)
         }
 
         /// Decode directly into the declared visible output span. Invalid
@@ -403,6 +437,7 @@ mod android {
                 output,
                 stride,
                 layout: self.layout,
+                color_space: self.color_space,
             })
         }
     }
@@ -412,8 +447,13 @@ mod android {
         output: &'output [u8],
         stride: usize,
         layout: RgbaDecodeLayout,
+        color_space: DecodedColorSpace,
     }
     impl DecodedRgba<'_> {
+        pub fn color_space(&self) -> DecodedColorSpace {
+            self.color_space
+        }
+
         pub fn row(&self, index: usize) -> Option<&[u8]> {
             if index >= self.layout.height() {
                 return None;

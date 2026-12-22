@@ -99,7 +99,7 @@ pub use image_encode::ImageEncodeError;
 #[cfg(any(target_os = "android", test))]
 mod image_decode;
 #[cfg(any(target_os = "android", test))]
-pub use image_decode::{ImageDecodeError, RgbaDecodeLayout, SampledImageDecode};
+pub use image_decode::{DecodedColorSpace, ImageDecodeError, RgbaDecodeLayout, SampledImageDecode};
 #[cfg(target_os = "android")]
 pub use image_decode::{DecodedRgba, NativeImageDecoder};
 #[cfg(any(target_os = "android", test))]
