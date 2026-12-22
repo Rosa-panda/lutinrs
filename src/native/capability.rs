@@ -47,6 +47,7 @@ pub enum NativeFacility {
     DefaultNetworkCallback,
     DefaultNetworkPolicyCallback,
     CameraMetadata,
+    SystemFontMatching,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NativeRequirement {
@@ -110,6 +111,7 @@ impl NativeFacility {
         Self::DefaultNetworkCallback,
         Self::DefaultNetworkPolicyCallback,
         Self::CameraMetadata,
+        Self::SystemFontMatching,
     ];
     /// Stable identifier used by the host capability matrix.
     pub const fn key(self) -> &'static str {
@@ -158,6 +160,7 @@ impl NativeFacility {
             Self::DefaultNetworkCallback => "default-network-callback",
             Self::DefaultNetworkPolicyCallback => "default-network-policy-callback",
             Self::CameraMetadata => "camera-metadata",
+            Self::SystemFontMatching => "system-font-matching",
         }
     }
 
@@ -185,7 +188,10 @@ impl NativeFacility {
             AAudioCommunicationAttributes | AAudioEffectSessionAllocation => (28, true),
             AacCodec | AacMp4Muxer => (21, true),
             AacMediaExtractor => (28, true),
-            LocalBinder | LocalBinderWeakOwnership | DefaultNetworkPolicyCallback => (29, true),
+            LocalBinder
+            | LocalBinderWeakOwnership
+            | DefaultNetworkPolicyCallback
+            | SystemFontMatching => (29, true),
             ThermalMonitor => (30, true),
             ThermalHeadroom => (31, true),
             PerformanceHint => (33, true),

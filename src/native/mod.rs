@@ -79,6 +79,15 @@ pub use media_codec::{
     InputResult, MediaCodecError, NativeAudioCodec, NativeAvcSurfaceDecoder, NativeAvcSurfaceEncoder,
     SurfaceVideoFrame, SurfaceVideoOutput,
 };
+mod font_text;
+pub use font_text::{FontText, FontTextError};
+#[cfg(target_os = "android")]
+mod font_matcher;
+#[cfg(target_os = "android")]
+pub use font_matcher::{
+    FontFamilyVariant, FontMatchError, FontPrefixMatch, FontVariationAxis, GenericFontFamily,
+    SystemFontFace, SystemFontMatcher,
+};
 #[cfg(any(target_os = "android", test))]
 mod codec_render_state;
 #[cfg(target_os = "android")]

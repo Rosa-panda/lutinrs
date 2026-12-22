@@ -887,6 +887,39 @@ fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> 
     Ok(())
 }
 
+fn verify_native_system_fonts() -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{
+        FontFamilyVariant, FontText, GenericFontFamily, SystemFontMatcher,
+    };
+    let units: Vec<u16> = "A日本語😀B".encode_utf16().collect();
+    let mut rest = Some(FontText::new(&units)?);
+    let mut advanced = 0;
+    let mut first_face = None;
+    let matcher = SystemFontMatcher::new(400, false, FontFamilyVariant::Default, Some(c"ja,en"))?;
+    while let Some(run) = rest {
+        let matched = matcher.match_prefix(GenericFontFamily::SansSerif, run)?;
+        advanced += matched.units_consumed as usize;
+        let _ = matched.face.collection_index();
+        if matched.face.variation_axis_count() == 0 && matched.face.variation_axis(0).is_some() {
+            return Err("system font exposed an out-of-range variation axis".into());
+        }
+        if first_face.is_none() {
+            first_face = Some(matched.face);
+        }
+        rest = matched.remainder;
+    }
+    drop(matcher);
+    if advanced != units.len() {
+        return Err("system font runs did not partition the validated UTF-16".into());
+    }
+    let face = first_face.ok_or("system font matcher returned no face")?;
+    if !face.file_path()?.to_bytes().starts_with(b"/") {
+        return Err("owned font metadata did not survive matcher destruction".into());
+    }
+    log::info!("LutinRS verified direct native system font matching and UTF-16 run ownership");
+    Ok(())
+}
+
 fn verify_local_binder() -> Result<(), Box<dyn std::error::Error>> {
     use core::num::NonZeroI32;
     use lutin_android_bridge::native::{AppLocalBinder, LocalBinderError};
@@ -3774,6 +3807,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 verify_native_vulkan_hardware_image()?;
                 if env.android_api_level()? >= 29 {
                     verify_local_binder()?;
+                    verify_native_system_fonts()?;
                 }
                 let own_cache = unsafe { env.app_cache_dir(activity) }?;
                 if env.android_api_level()? >= 28 {

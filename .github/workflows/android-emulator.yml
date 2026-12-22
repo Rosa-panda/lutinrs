@@ -24,6 +24,7 @@ on:
       - 'tools/validation/check-yuv-lifetimes.sh'
       - 'tools/validation/check-aaudio-session-lifetime.sh'
       - 'tools/validation/check-ndk-local-binder.sh'
+      - 'tools/validation/check-ndk-font.sh'
       - 'tools/validation/check-ndk-adpf.sh'
       - 'tools/validation/check-ndk-vulkan.sh'
       - 'tools/validation/check-ndk-surface-control.sh'
@@ -104,6 +105,7 @@ jobs:
           sh ../../tools/validation/check-ndk-codec.sh
           sh ../../tools/validation/check-ndk-image-reader.sh
           sh ../../tools/validation/check-ndk-local-binder.sh
+          sh ../../tools/validation/check-ndk-font.sh
           sh ../../tools/validation/check-ndk-adpf.sh
           sh ../../tools/validation/check-ndk-vulkan.sh
           sh ../../tools/validation/check-ndk-surface-control.sh
