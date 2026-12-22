@@ -1200,6 +1200,29 @@ fn verify_native_vulkan_hardware_image() -> Result<(), Box<dyn std::error::Error
             } else {
                 log::info!("LutinRS Vulkan packed RGB10 allocation unavailable");
             }
+            let format = PixelFormat::RgbaF16;
+            if HardwareBuffer::allocation_support(8, 4, format, usage)? == HardwareAllocationSupport::Supported {
+                let mut half = HardwareBuffer::allocate(8, 4, format, usage)?;
+                // SAFETY: sole current app owner, and no device work has used this allocation.
+                let mut writer = unsafe { half.lock_write() }?;
+                let word = 0x3c00_0000_3800_3c00_u64;
+                writer.write_packed(&word.to_le_bytes().repeat(8 * 4))?;
+                writer.unlock_sync()?;
+                // SAFETY: the CPU finished writes synchronously and no other owner exists.
+                match unsafe { device.bind_f16_buffer(&mut half) } {
+                    Ok(image) => {
+                        if image.pixel_format() != format || image.dimensions() != (8, 4) || image.allocation_size() == 0 {
+                            return Err("Vulkan F16 hardware image geometry".into());
+                        }
+                        drop(image);
+                        log::info!("LutinRS verified Vulkan F16 hardware image binding");
+                    }
+                    Err(VulkanError::Unavailable) => log::info!("LutinRS Vulkan F16 hardware import unavailable"),
+                    Err(error) => return Err(error.into()),
+                };
+            } else {
+                log::info!("LutinRS Vulkan F16 allocation unavailable");
+            }
             drop(device);
             drop(instance);
             Ok(true)

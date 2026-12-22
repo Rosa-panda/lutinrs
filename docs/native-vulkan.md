@@ -61,3 +61,11 @@ does not reinterpret RGBA8, transfer queue ownership, sample pixels or
 claim HDR. A device may reject allocation or packed import independently.
 See [Khronos Android hardware-buffer equivalence and import rules](https://registry.khronos.org/vulkan/specs/latest/pdf/vkspec.pdf#page=1261)
 and the [Android NDK buffer-format mapping](https://android.googlesource.com/platform/frameworks/native/+/17a9c62a2e14faabcd54387241c0c1b3e4896441/libs/nativewindow/include/android/hardware_buffer.h).
+
+`bind_f16_buffer` uses the same dedicated-memory lifecycle with the
+distinct concrete `VK_FORMAT_R16G16B16A16_SFLOAT` equivalent for an
+app-owned RGBA_F16 allocation. It never infers eligibility from packed
+10-bit or RGBA8 support; driver usage/properties must match. Vulkan
+binding alone does not authorize sampling, queue transfer, or HDR
+presentation. See [the Khronos AHB equivalence table](https://registry.khronos.org/vulkan/specs/latest/pdf/vkspec.pdf#page=1261)
+and [the Android native format declaration](https://android.googlesource.com/platform/frameworks/native/+/17a9c62a2e14faabcd54387241c0c1b3e4896441/libs/nativewindow/include/android/hardware_buffer.h).

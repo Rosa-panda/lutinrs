@@ -9,6 +9,7 @@ const HANDLE_AHB: u32 = 0x400;
 const IMPORTABLE: u32 = 4;
 const RGBA: u32 = 37;
 const RGBA_PACKED_10: u32 = 64;
+const RGBA_FLOAT_16: u32 = 97;
 const SAMPLED: u32 = 4;
 const IMAGE_2D: u32 = 1;
 const FORMAT_NOT_SUPPORTED: i32 = -11;
@@ -388,6 +389,21 @@ impl NativeVulkanImageDevice {
     ) -> Result<VulkanHardwareImage<'device, 'buffer>, VulkanError> {
         // SAFETY: forwarded exact ownership/synchronization preconditions.
         unsafe { self.bind_packed_color(buffer, PixelFormat::Rgba1010102, RGBA_PACKED_10) }
+    }
+
+    /// Bind an exact-format Android RGBA_F16 buffer as
+    /// VK_FORMAT_R16G16B16A16_SFLOAT. This only binds ownership and
+    /// memory; usage and synchronization still belong to the app.
+    ///
+    /// # Safety
+    /// As for bind_rgba_buffer: the buffer has no external writer and
+    /// all prior CPU writes/device work have completed.
+    pub unsafe fn bind_f16_buffer<'device, 'buffer>(
+        &'device mut self,
+        buffer: &'buffer mut HardwareBuffer,
+    ) -> Result<VulkanHardwareImage<'device, 'buffer>, VulkanError> {
+        // SAFETY: forwarded exact ownership/synchronization preconditions.
+        unsafe { self.bind_packed_color(buffer, PixelFormat::RgbaF16, RGBA_FLOAT_16) }
     }
 
     unsafe fn bind_packed_color<'device, 'buffer>(
