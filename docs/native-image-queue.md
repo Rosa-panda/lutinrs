@@ -3,7 +3,13 @@
 Direct `AImageReader_newWithUsage` and the reader's own native producer
 window let an application hand frames from Rust-owned bytes to the Android
 buffer queue and borrow the acquired image without a second copy. Tight native strides use one copy; padded rows preserve native padding. The
-queue deliberately has no API accepting external producer handles,
+
+For synthetic generation or software rendering, `post_rgba_generated` writes
+RGBA pixels directly in the locked Android window. It invokes the producer
+once per visible pixel in row-major order and does not touch row padding. A
+full queue does not invoke the producer. On unwind, the visible buffer is
+cleared before Android unlocks/posts it and the private queue fails closed.
+The queue deliberately has no API accepting external producer handles,
 camera inputs, display capture or other-app content. The safe post path
 initializes every visible RGBA byte, rejects invalid dimensions/size and
 applies one-in-flight backpressure before attempting a native producer lock.
@@ -25,11 +31,13 @@ guard blocks queue reuse rather than reading an invalid image pointer.
 Reader deletion follows release of the wrapper's extra producer reference.
 
 References: [NDK Media / ImageReader](https://developer.android.com/ndk/reference/group/media)
-and [Android BufferQueue producer source](https://android.googlesource.com/platform/frameworks/native/+/776399cd109d54ed2ac9dfff71a18fbf2a37f5b9/libs/gui/BufferQueueProducer.cpp), [Android 15 AOSP NdkImageReader.cpp](https://android.googlesource.com/platform/frameworks/av/+/refs/tags/android-security-15.0.0_r8/media/ndk/NdkImageReader.cpp).
+and [Android native window locking](https://developer.android.com/ndk/reference/group/a-native-window#ANativeWindow_unlockAndPost), [Android BufferQueue producer source](https://android.googlesource.com/platform/frameworks/native/+/776399cd109d54ed2ac9dfff71a18fbf2a37f5b9/libs/gui/BufferQueueProducer.cpp), [Android 15 AOSP NdkImageReader.cpp](https://android.googlesource.com/platform/frameworks/av/+/refs/tags/android-security-15.0.0_r8/media/ndk/NdkImageReader.cpp).
 NDK ABI assertions cover all four targets. Host row-layout tests check
 unpadded final rows and exact bounds; the disposable emulator fixture uses
-7×5 synthetic byte patterns, verifies single-in-flight backpressure and three distinct frame contents in order,
-and reads only this private allocated frame queue. No camera or screen data
+7×5 synthetic byte patterns, verifies single-in-flight backpressure and three frame deliveries in order, including generated pixels,
+and reads only this private allocated frame queue. When built with unwind
+support, it also aborts a synthetic partial frame and verifies that acquisition
+is disabled. No camera or screen data
 or real device performance is involved.
 
 ## Native readiness without producer polling

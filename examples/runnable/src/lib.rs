@@ -674,8 +674,19 @@ fn verify_native_rgba_queue() -> Result<(), Box<dyn std::error::Error>> {
             }
             wait_ready(&mut looper, token, &mut readiness)?;
             receive(&mut queue, &first)?;
-            queue.post_rgba(&second)?;
-            if !matches!(queue.post_rgba(&first), Err(ImageQueueError::QueueFull)) {
+            let mut visits = 0;
+            queue.post_rgba_generated(|x, y| {
+                assert_eq!(visits, y * 7 + x);
+                visits += 1;
+                let n = ((y * 7 + x) * 4) as u8;
+                [255 - n, 254 - n, 253 - n, 252 - n]
+            })?;
+            if visits != 35
+                || !matches!(
+                    queue.post_rgba_generated(|_, _| panic!("generator called on a full queue")),
+                    Err(ImageQueueError::QueueFull)
+                )
+            {
                 return Err("RGBA native queue single-flight guarantee".into());
             }
             wait_ready(&mut looper, token, &mut readiness)?;
@@ -694,13 +705,33 @@ fn verify_native_rgba_queue() -> Result<(), Box<dyn std::error::Error>> {
             }
             drop(queue);
             require_readiness_closed(&mut readiness)?;
+            #[cfg(panic = "unwind")]
+            {
+                use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+                let mut queue = AppRgbaQueue::new(7, 5, 2)?;
+                let unwind = catch_unwind(AssertUnwindSafe(|| {
+                    queue.post_rgba_generated(|x, y| {
+                        if (x, y) == (2, 1) {
+                            // Fixture-only unwind; do not run the process panic hook.
+                            resume_unwind(Box::new("synthetic partial RGBA image"));
+                        }
+                        [17, 42, 113, 255]
+                    })
+                }));
+                if unwind.is_ok()
+                    || queue.queued() != 0
+                    || !matches!(queue.try_acquire(), Err(ImageQueueError::Poisoned))
+                {
+                    return Err("partially generated RGBA frame escaped".into());
+                }
+            }
             Ok(())
         })();
         result.map_err(|e| e.to_string())
     })
     .join()
     .map_err(|_| "RGBA worker panicked")??;
-    log::info!("LutinRS verified direct NDK app RGBA image queue with native readiness");
+    log::info!("LutinRS verified direct NDK app RGBA image queue with native readiness and generated pixels");
     Ok(())
 }
 

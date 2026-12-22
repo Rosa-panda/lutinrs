@@ -2,15 +2,19 @@
 //! producer to an AImageReader consumer. Never obtains external surfaces,
 //! display content, camera frames or other apps' images.
 use super::image_readiness::{self, ImageReadyPublisher};
-use super::{BufferLayout, ImageReadiness, NativeWindow, PixelFormat, RgbaRows, WindowError};
+use super::{
+    BufferLayout, ImageReadiness, NativeWindow, PixelFormat, RgbaRows, WindowBuffer, WindowError,
+};
 use core::{
     ffi::c_void,
     marker::PhantomData,
+    mem::MaybeUninit,
     ptr::{self, NonNull},
     sync::atomic::{AtomicUsize, Ordering},
 };
 use std::{
     collections::HashMap,
+    panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
     rc::Rc,
     sync::{Arc, Mutex, OnceLock, Weak},
 };
@@ -251,29 +255,75 @@ impl AppRgbaQueue {
         if self.queued != 0 {
             return Err(ImageQueueError::QueueFull);
         }
-        let result = (|| {
-            let producer = self.producer.as_mut().ok_or(ImageQueueError::Poisoned)?;
-            let mut frame = producer.lock()?;
-            let actual = frame.layout();
-            if actual.width() != self.layout.width()
-                || actual.height() != self.layout.height()
-                || actual.format() != PixelFormat::Rgba8888
-                || actual.row_bytes() != self.layout.row_bytes()
-            {
-                return Err(ImageQueueError::InvalidFrame);
-            }
-            frame.write_packed(bytes)?;
-            frame.post()?;
-            Ok(())
-        })();
-        if result.is_err() {
-            // A failed producer operation may have posted an incomplete
-            // buffer while unwinding the native lock. Never expose it.
-            self.poisoned = true;
-        } else {
-            self.queued += 1;
+        self.post_visible(|frame| frame.write_packed(bytes))
+    }
+
+    /// Generate visible RGBA pixels directly in Android's locked native
+    /// buffer, in row-major order, without a packed Rust staging image.
+    /// The callback is not invoked if the preceding image is still pending.
+    /// On unwind the private frame is cleared before native unlock, and the
+    /// queue does not make it available to the caller.
+    pub fn post_rgba_generated(
+        &mut self,
+        mut pixel_at: impl FnMut(usize, usize) -> [u8; 4],
+    ) -> Result<(), ImageQueueError> {
+        self.ready()?;
+        if self.queued != 0 {
+            return Err(ImageQueueError::QueueFull);
         }
-        result
+        self.post_visible(|frame| {
+            let height = frame.layout().height();
+            let generated = catch_unwind(AssertUnwindSafe(|| {
+                for y in 0..height {
+                    let row = frame.row_mut(y).ok_or(WindowError::InvalidRow)?;
+                    let (pixels, remainder) = row.as_chunks_mut::<4>();
+                    if !remainder.is_empty() {
+                        return Err(WindowError::InvalidRow);
+                    }
+                    for (x, output) in pixels.iter_mut().enumerate() {
+                        *output = pixel_at(x, y).map(MaybeUninit::new);
+                    }
+                }
+                Ok(())
+            }));
+            match generated {
+                Ok(status) => status,
+                Err(panic) => {
+                    // NativeWindow has an unlock-and-post operation, not
+                    // an NDK cancel-lock equivalent. Clear every visible byte
+                    // first; post_visible remains poisoned during unwind.
+                    for y in 0..height {
+                        let _ = frame.fill_row(y, 0);
+                    }
+                    resume_unwind(panic);
+                }
+            }
+        })
+    }
+
+    /// Both callers validate queue ownership and input before reaching here.
+    fn post_visible(
+        &mut self,
+        write: impl FnOnce(&mut WindowBuffer<'_>) -> Result<(), WindowError>,
+    ) -> Result<(), ImageQueueError> {
+        // A failed write or unwind can still unlock/post on guard drop.
+        // Only a successful complete frame returns the queue to ready.
+        self.poisoned = true;
+        let producer = self.producer.as_mut().ok_or(ImageQueueError::Poisoned)?;
+        let mut frame = producer.lock()?;
+        let actual = frame.layout();
+        if actual.width() != self.layout.width()
+            || actual.height() != self.layout.height()
+            || actual.format() != PixelFormat::Rgba8888
+            || actual.row_bytes() != self.layout.row_bytes()
+        {
+            return Err(ImageQueueError::InvalidFrame);
+        }
+        write(&mut frame)?;
+        frame.post()?;
+        self.queued = 1;
+        self.poisoned = false;
+        Ok(())
     }
     /// Acquire the next fully posted app frame; no implicit retry loop.
     /// Android may wait on its producer fence before CPU data access.
