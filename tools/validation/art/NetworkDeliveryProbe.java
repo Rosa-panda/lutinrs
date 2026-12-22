@@ -7,6 +7,7 @@ import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.os.Bundle;
+import android.os.SystemClock;
 
 /** Traffic-free isolated observer; optionally marks one unconnected socket. */
 public final class NetworkDeliveryProbe extends Instrumentation {
@@ -31,7 +32,28 @@ public final class NetworkDeliveryProbe extends Instrumentation {
                 if (context.checkSelfPermission(android.Manifest.permission.INTERNET)
                         == PackageManager.PERMISSION_GRANTED) {
                     ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
-                    int socketStatus = verifySocketBinding(manager.getActiveNetwork());
+                    // The preceding test unregisters its callback. Android can
+                    // briefly have no current default after reporting the earlier
+                    // capabilities. Wait only for the fresh app default; do not
+                    // send traffic, pick another network, or retry native errors.
+                    final long deadline = SystemClock.elapsedRealtime() + 2500;
+                    Network active;
+                    do {
+                        active = manager.getActiveNetwork();
+                        if (active != null) {
+                            break;
+                        }
+                        long remaining = deadline - SystemClock.elapsedRealtime();
+                        if (remaining <= 0) {
+                            break;
+                        }
+                        SystemClock.sleep(Math.min(remaining, 50));
+                    } while (true);
+                    if (active == null) {
+                        output.putString("lutinrs_network_socket_prerequisite",
+                                "no current app default network before the deadline");
+                    }
+                    int socketStatus = verifySocketBinding(active);
                     if (socketStatus != 0) {
                         output.putInt("lutinrs_network_socket_failure", socketStatus);
                         finish(result, output);
