@@ -1,13 +1,16 @@
 //! Direct ANativeActivity ABI and Rust-owned main-thread lifecycle state.
 //! The application chooses its rendering/input/audio worker ownership.
+use super::{AppInputQueue, BorrowedInputEvent, InputError, NextInput};
 use crate::raw::{Env, Vm};
 use core::{
     cell::{Cell, RefCell},
     ffi::{c_char, c_void},
     marker::PhantomData,
     ptr::{self, NonNull},
+    sync::atomic::{AtomicUsize, Ordering},
 };
 use std::{
+    collections::HashMap,
     panic::{catch_unwind, AssertUnwindSafe},
     rc::Rc,
 };
@@ -127,11 +130,19 @@ impl ActivityWindow<'_> {
 }
 pub struct ActivityInputQueue<'frame> {
     raw: NonNull<c_void>,
+    managed: bool,
     _scope: PhantomData<&'frame ()>,
 }
 impl ActivityInputQueue<'_> {
+    /// Borrow the callback's input queue identity. Do not attach or consume
+    /// it yourself while the library owns dispatch for this queue.
     pub fn as_raw(&self) -> NonNull<c_void> {
         self.raw
+    }
+
+    /// True if this queue was attached through opt-in Activity dispatch.
+    pub fn is_managed(&self) -> bool {
+        self.managed
     }
 }
 /// Each callback is scoped to this app's live main-thread NativeActivity.
@@ -201,11 +212,29 @@ impl NativeActivityContext<'_> {
 /// be assigned to app-owned workers; window/input destruction must be
 /// synchronized before returning from their destruction callbacks.
 pub trait NativeActivityHandler: Sized + 'static {
+    /// Opt into bounded app-owned input delivery on this Activity's main
+    /// Looper. Do not attach a second consumer to a managed input queue.
+    const MANAGE_INPUT: bool = false;
     fn create(
         context: &NativeActivityContext<'_>,
         saved_state: &[u8],
     ) -> Result<Self, NativeActivityError>;
     fn event(&mut self, context: &NativeActivityContext<'_>, event: ActivityEvent<'_>);
+    /// Handle a borrowed native event, returning true only if consumed.
+    /// The framework pre-dispatch path is handled by the library; never
+    /// finish an event yourself. Keep this main-thread hook short.
+    fn input(
+        &mut self,
+        _context: &NativeActivityContext<'_>,
+        _event: BorrowedInputEvent<'_>,
+    ) -> bool {
+        false
+    }
+
+    /// A fatal queue read failure disarms delivery until the queue is
+    /// recreated. This hook does not receive input contents.
+    fn input_error(&mut self, _context: &NativeActivityContext<'_>, _error: InputError) {}
+
     /// Persist bytes only, never pointers/file descriptors. The framework
     /// receives a separate C malloc allocation (bounded to MAX_SAVED).
     fn save_state(&mut self, _context: &NativeActivityContext<'_>) -> Option<Vec<u8>> {
@@ -216,6 +245,7 @@ struct State<A> {
     alive: Cell<bool>,
     poisoned: Cell<bool>,
     app: RefCell<Option<A>>,
+    input: RefCell<Option<MainInputBinding>>,
 }
 impl<A> State<A> {
     fn context(&self, raw: NonNull<RawActivity>) -> NativeActivityContext<'_> {
@@ -305,28 +335,192 @@ surface!(window_created, Created);
 surface!(window_resized, Resized);
 surface!(window_redraw, RedrawNeeded);
 surface!(window_destroyed, Destroyed);
-macro_rules! queue {
-    ($name:ident,$variant:ident) => {
-        unsafe extern "C" fn $name<A: NativeActivityHandler>(
-            raw: *mut RawActivity,
-            queue: *mut c_void,
-        ) {
-            if let Some(raw_queue) = NonNull::new(queue) {
-                dispatch::<A>(raw, |_| {
-                    ActivityEvent::InputQueue(
-                        InputQueueEvent::$variant,
-                        ActivityInputQueue {
-                            raw: raw_queue,
-                            _scope: PhantomData,
-                        },
-                    )
-                });
+// Opaque per-attachment token, never a dereferenceable callback argument.
+static NEXT_INPUT: AtomicUsize = AtomicUsize::new(1);
+thread_local! {
+    static MAIN_INPUT: RefCell<HashMap<usize, InputIdentity>> = RefCell::new(HashMap::new());
+}
+#[derive(Clone, Copy)]
+struct InputIdentity {
+    activity: NonNull<RawActivity>,
+    queue: NonNull<c_void>,
+}
+struct MainInputBinding {
+    token: usize,
+    queue: NonNull<c_void>,
+}
+impl Drop for MainInputBinding {
+    fn drop(&mut self) {
+        // Invalidate before native detach, including any late callbacks.
+        let _ = MAIN_INPUT.try_with(|entries| entries.borrow_mut().remove(&self.token));
+        unsafe {
+            super::input::detach_activity_callback(self.queue);
+        }
+    }
+}
+
+unsafe fn bind_input<A: NativeActivityHandler>(
+    identity: InputIdentity,
+) -> Option<MainInputBinding> {
+    let token = NEXT_INPUT
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+        .ok()?;
+    MAIN_INPUT.with(|entries| entries.borrow_mut().insert(token, identity));
+    let data = ptr::without_provenance_mut(token);
+    if !unsafe { super::input::attach_activity_callback(identity.queue, input_ready::<A>, data) } {
+        MAIN_INPUT.with(|entries| entries.borrow_mut().remove(&token));
+        return None;
+    }
+    Some(MainInputBinding {
+        token,
+        queue: identity.queue,
+    })
+}
+
+unsafe extern "C" fn input_ready<A: NativeActivityHandler>(
+    _fd: i32,
+    _events: i32,
+    data: *mut c_void,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let token = data.addr();
+        let Some(identity) = MAIN_INPUT
+            .try_with(|entries| entries.try_borrow().ok()?.get(&token).copied())
+            .ok()
+            .flatten()
+        else {
+            return 0;
+        };
+        let Some(state) = (unsafe { state::<A>(identity.activity) }) else {
+            return 0;
+        };
+        let current = || {
+            state.alive.get()
+                && state
+                    .input
+                    .try_borrow()
+                    .is_ok_and(|input| input.as_ref().is_some_and(|binding| binding.token == token))
+        };
+        if !current() || state.poisoned.get() {
+            return 0;
+        }
+        let Ok(mut app) = state.app.try_borrow_mut() else {
+            return 1;
+        };
+        let Some(app) = app.as_mut() else {
+            return 1;
+        };
+        let context = state.context(identity.activity);
+        let mut scope = ();
+        // App-only, exclusive queue, with cancellation before destruction.
+        let mut queue = unsafe { AppInputQueue::from_raw(identity.queue, &mut scope) };
+        for _ in 0..32 {
+            if !current() {
+                return 0;
+            }
+            match queue.next_event() {
+                Ok(NextInput::Ready(event)) => {
+                    let handled =
+                        catch_unwind(AssertUnwindSafe(|| app.input(&context, event.event())));
+                    if !current() {
+                        // Reentrant lifecycle destruction returns the event
+                        // to Android: do not touch the old queue in Drop.
+                        core::mem::forget(event);
+                        return 0;
+                    }
+                    match handled {
+                        Ok(handled) => event.finish(handled),
+                        Err(_) => {
+                            event.finish(false);
+                            state.poisoned.set(true);
+                            return 0;
+                        }
+                    }
+                }
+                Ok(NextInput::PreDispatched) => {}
+                Ok(NextInput::Empty) => break,
+                Err(error) => {
+                    if catch_unwind(AssertUnwindSafe(|| app.input_error(&context, error))).is_err()
+                    {
+                        state.poisoned.set(true);
+                    }
+                    return 0;
+                }
             }
         }
-    };
+        1
+    }))
+    .unwrap_or(0)
 }
-queue!(input_created, Created);
-queue!(input_destroyed, Destroyed);
+
+unsafe extern "C" fn input_created<A: NativeActivityHandler>(
+    raw: *mut RawActivity,
+    queue: *mut c_void,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let (Some(activity), Some(queue)) = (NonNull::new(raw), NonNull::new(queue)) else {
+            return;
+        };
+        let Some(state) = (unsafe { state::<A>(activity) }) else {
+            return;
+        };
+        if !state.alive.get() || state.poisoned.get() {
+            return;
+        }
+        let managed = if A::MANAGE_INPUT {
+            state.input.borrow_mut().take();
+            let binding = unsafe { bind_input::<A>(InputIdentity { activity, queue }) };
+            let managed = binding.is_some();
+            *state.input.borrow_mut() = binding;
+            managed
+        } else {
+            false
+        };
+        dispatch::<A>(raw, |_| {
+            ActivityEvent::InputQueue(
+                InputQueueEvent::Created,
+                ActivityInputQueue {
+                    raw: queue,
+                    managed,
+                    _scope: PhantomData,
+                },
+            )
+        });
+    }));
+}
+
+unsafe extern "C" fn input_destroyed<A: NativeActivityHandler>(
+    raw: *mut RawActivity,
+    queue: *mut c_void,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let (Some(activity), Some(queue)) = (NonNull::new(raw), NonNull::new(queue)) else {
+            return;
+        };
+        let Some(state) = (unsafe { state::<A>(activity) }) else {
+            return;
+        };
+        let managed = {
+            let mut binding = state.input.borrow_mut();
+            if binding.as_ref().is_some_and(|entry| entry.queue == queue) {
+                binding.take();
+                true
+            } else {
+                false
+            }
+        };
+        dispatch::<A>(raw, |_| {
+            ActivityEvent::InputQueue(
+                InputQueueEvent::Destroyed,
+                ActivityInputQueue {
+                    raw: queue,
+                    managed,
+                    _scope: PhantomData,
+                },
+            )
+        });
+    }));
+}
 unsafe extern "C" fn content_rect<A: NativeActivityHandler>(
     raw: *mut RawActivity,
     rect: *const RawRect,
@@ -401,6 +595,7 @@ unsafe extern "C" fn destroy<A: NativeActivityHandler>(raw: *mut RawActivity) {
         }
         unsafe { raw.as_mut().instance = ptr::null_mut() };
         let state = unsafe { Rc::from_raw(instance) };
+        state.input.borrow_mut().take();
         if !state.poisoned.get() {
             if let Ok(mut app) = state.app.try_borrow_mut() {
                 if let Some(app) = app.as_mut() {
@@ -443,6 +638,7 @@ pub unsafe fn install_native_activity<A: NativeActivityHandler>(
         alive: Cell::new(true),
         poisoned: Cell::new(false),
         app: RefCell::new(None),
+        input: RefCell::new(None),
     });
     value.instance = Rc::into_raw(Rc::clone(&state)).cast_mut().cast();
     unsafe {

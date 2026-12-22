@@ -308,3 +308,8 @@ impl Drop for NativeLooper {
 pub(super) fn has_thread_looper() -> bool {
     !unsafe { ALooper_forThread() }.is_null()
 }
+
+// App-owned NativeActivity callback mode shares the current main Looper.
+pub(super) fn current_activity_looper() -> Option<NonNull<c_void>> {
+    NonNull::new(unsafe { ALooper_forThread() }.cast())
+}

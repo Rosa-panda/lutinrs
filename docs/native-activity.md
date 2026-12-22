@@ -79,3 +79,20 @@ substitute for a toolkit's layout engine.
 
 References: [NDK configuration](https://developer.android.com/ndk/reference/group/configuration)
 and [AOSP Android configuration.cpp](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android14-mainline-mediaprovider-release/native/android/configuration.cpp).
+
+### Opt-in main Looper input dispatch
+
+Set `NativeActivityHandler::MANAGE_INPUT` and implement `input` to
+consume events from this Activity's own queue. The dispatch and finish
+contracts use the [public NDK input queue](https://developer.android.com/ndk/reference/group/input). The library attaches and
+detaches the queue on its lifecycle thread, handles system pre-dispatch,
+limits a callback to 32 events and finishes each owned event once. The
+Rust handler receives only a borrowed event and returns whether it handled
+it. No user callback or input event can outlive the Activity.
+
+Use `ActivityInputQueue::is_managed` to distinguish a successful attachment
+from the raw lifecycle path. Apps using a managed queue must not also
+attach a manual consumer. A read failure reports to `input_error` and
+disables delivery for that queue; a panic cannot cross the native ABI.
+The default remains manual lifecycle handling. There is no input injection,
+event recording, or other-window access.

@@ -4,8 +4,8 @@ use core::ffi::{c_char, CStr};
 mod input_fixture;
 mod surface_fixture;
 use lutin_android_bridge::native::{
-    ActivityEvent, InputQueueEvent, NativeActivityContext, NativeActivityError,
-    NativeActivityHandler, NativeWindow, PixelFormat, SurfaceEvent,
+    ActivityEvent, BorrowedInputEvent, InputError, InputQueueEvent, NativeActivityContext,
+    NativeActivityError, NativeActivityHandler, NativeWindow, PixelFormat, SurfaceEvent,
 };
 use lutin_android_bridge::raw::android::NativeConfiguration;
 use lutin_android_bridge::rust_native_activity;
@@ -39,9 +39,9 @@ struct Demo {
     configuration: NativeConfiguration,
     next_configuration: NativeConfiguration,
     surface_fixture: Option<surface_fixture::Fixture>,
-    input_fixture: Option<input_fixture::Fixture>,
 }
 impl NativeActivityHandler for Demo {
+    const MANAGE_INPUT: bool = true;
     fn create(
         context: &NativeActivityContext<'_>,
         saved: &[u8],
@@ -96,7 +96,6 @@ impl NativeActivityHandler for Demo {
             configuration,
             next_configuration: copy,
             surface_fixture: None,
-            input_fixture: None,
         })
     }
     fn event(&mut self, ctx: &NativeActivityContext<'_>, event: ActivityEvent<'_>) {
@@ -138,7 +137,6 @@ impl NativeActivityHandler for Demo {
             ActivityEvent::Stop => log_instance(self.id, "stop"),
             ActivityEvent::Destroy => {
                 self.surface_fixture.take();
-                self.input_fixture.take();
                 log_instance(self.id, "destroy");
             }
             ActivityEvent::Surface(SurfaceEvent::Created, window) => {
@@ -162,24 +160,26 @@ impl NativeActivityHandler for Demo {
                 self.surface_fixture.take();
             }
             ActivityEvent::InputQueue(InputQueueEvent::Created, queue) => {
-                self.input_fixture.take();
-                // SAFETY: this app is the sole native input consumer and
-                // releases the fixture on the matching destroyed callback.
-                match unsafe { input_fixture::attach(queue.as_raw(), self.id) } {
-                    Ok(fixture) => {
-                        self.input_fixture = Some(fixture);
-                        log_instance(self.id, "input queue");
-                    }
-                    Err(()) => log(c"LutinRS native input fixture could not attach"),
+                if queue.is_managed() {
+                    log_instance(self.id, "input queue");
+                } else {
+                    log(c"LutinRS native input dispatch unavailable");
                 }
             }
             ActivityEvent::InputQueue(InputQueueEvent::Destroyed, _) => {
-                self.input_fixture.take();
                 log_instance(self.id, "input queue destroyed");
             }
             _ => {}
         }
     }
+    fn input(&mut self, _: &NativeActivityContext<'_>, event: BorrowedInputEvent<'_>) -> bool {
+        input_fixture::verify(event, self.id)
+    }
+
+    fn input_error(&mut self, _: &NativeActivityContext<'_>, _: InputError) {
+        log(c"LutinRS native input dispatch stopped after queue error");
+    }
+
     fn save_state(&mut self, _: &NativeActivityContext<'_>) -> Option<Vec<u8>> {
         log_instance(self.id, "save");
         Some(b"lutinrs-native-state".to_vec())

@@ -367,3 +367,32 @@ impl Drop for InputRegistration<'_, '_> {
         self.owner.remove_input_token(self.token);
     }
 }
+
+/// SAFETY: app-exclusive live queue, current lifecycle thread, and stable
+/// callback identity through detach.
+pub(super) unsafe fn attach_activity_callback(
+    queue: NonNull<c_void>,
+    callback: unsafe extern "C" fn(i32, i32, *mut c_void) -> i32,
+    data: *mut c_void,
+) -> bool {
+    let Some(looper) = super::looper::current_activity_looper() else {
+        return false;
+    };
+    unsafe {
+        AInputQueue_attachLooper(
+            queue.cast().as_ptr(),
+            looper.as_ptr(),
+            0,
+            Some(callback),
+            data,
+        )
+    };
+    true
+}
+
+/// SAFETY: input queue is still live in the matching lifecycle callback.
+pub(super) unsafe fn detach_activity_callback(queue: NonNull<c_void>) {
+    unsafe {
+        AInputQueue_detachLooper(queue.cast().as_ptr());
+    }
+}
