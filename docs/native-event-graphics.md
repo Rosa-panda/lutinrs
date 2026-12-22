@@ -95,3 +95,16 @@ action/index decoding. Actual input queue integration remains a separate
 native lifecycle acceptance exercise, not system-wide input monitoring.
 
 Window and hardware-buffer write guards also accept a checked complete packed image. A tight stride is transferred with one contiguous copy, while a padded stride touches only visible rows. Host tests compare both layouts and guard padding; no device throughput gain is inferred.
+
+## App-owned native timers
+
+`NativeTimer` binds [Bionic timerfd](https://android.googlesource.com/platform/bionic/+/46cce4899/libc/include/sys/timerfd.h)
+for relative one-shot and explicit periodic app deadlines. It uses a
+nonblocking close-on-exec descriptor, validates native-width seconds, and
+reports the kernel's coalesced expiration count without app-side tick
+allocation. Register a duplicate for Looper readiness; consume the count
+from the timer owner, not from the duplicate. Disarm clears the old
+schedule, and Drop disarms even when the Looper still holds a duplicate.
+Monotonic excludes suspend, while BootTime counts it; neither clock wakes
+the device. The disposable emulator validates own one-shot wake, drain,
+period interval and disarm without starting a persistent timer.

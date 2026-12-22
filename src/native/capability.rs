@@ -5,6 +5,7 @@
 pub enum NativeFacility {
     NativeActivity,
     NativeLooper,
+    NativeTimer,
     NativeWindow,
     NativeInputQueue,
     SharedMemory,
@@ -50,6 +51,7 @@ impl NativeFacility {
     pub const ALL: &[Self] = &[
         Self::NativeActivity,
         Self::NativeLooper,
+        Self::NativeTimer,
         Self::NativeWindow,
         Self::NativeInputQueue,
         Self::SharedMemory,
@@ -81,7 +83,7 @@ impl NativeFacility {
         use NativeFacility::*;
         let (min_api, runtime_probe) = match self {
             NativeActivity | NativeLooper | NativeWindow | NativeInputQueue => (9, false),
-            SharedMemory => (26, false),
+            SharedMemory | NativeTimer => (26, false),
             MotionSensors | HardwareBuffer => (26, true),
             EglContext => (9, true),
             VulkanQueue => (24, true),

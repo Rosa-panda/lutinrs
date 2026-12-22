@@ -1,0 +1,25 @@
+#!/usr/bin/env sh
+set -eu
+: "${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME}"
+bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+src=$(mktemp)
+trap 'rm -f "$src"' EXIT
+cat > "$src" <<'C'
+#include <sys/timerfd.h>
+#include <stddef.h>
+#define TYPE(fn,sig) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn),sig),#fn " prototype")
+_Static_assert(sizeof(struct timespec)==2*sizeof(long),"timespec size");
+_Static_assert(offsetof(struct timespec,tv_sec)==0 && offsetof(struct timespec,tv_nsec)==sizeof(long),"timespec layout");
+_Static_assert(__builtin_types_compatible_p(__typeof__(((struct timespec*)0)->tv_sec),long),"ABI time_t");
+_Static_assert(__builtin_types_compatible_p(__typeof__(((struct timespec*)0)->tv_nsec),long),"ABI nanoseconds");
+_Static_assert(sizeof(struct itimerspec)==2*sizeof(struct timespec),"itimerspec size");
+_Static_assert(offsetof(struct itimerspec,it_interval)==0 && offsetof(struct itimerspec,it_value)==sizeof(struct timespec),"itimerspec layout");
+_Static_assert(CLOCK_MONOTONIC==1 && CLOCK_BOOTTIME==7 && TFD_NONBLOCK==0x800 && TFD_CLOEXEC==0x80000,"timer constants");
+TYPE(timerfd_create,int(*)(int,int));
+TYPE(timerfd_settime,int(*)(int,int,const struct itimerspec*,struct itimerspec*));
+TYPE(timerfd_gettime,int(*)(int,struct itimerspec*));
+C
+for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26; do
+ "$bin/$triple-clang" -x c -std=c11 -fsyntax-only "$src"
+ printf 'Android timerfd ABI matched: %s\n' "$triple"
+done

@@ -1242,7 +1242,9 @@ fn verify_native_window(app: &AndroidApp) -> Result<(), Box<dyn std::error::Erro
 fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
     // Dedicated Rust native thread: never poll NativeActivity/main Looper.
     let result = std::thread::spawn(|| -> Result<(), String> {
-        use lutin_android_bridge::native::{FdInterest, NativeLooper, PollEvent};
+        use lutin_android_bridge::native::{
+            FdInterest, NativeLooper, NativeTimer, PollEvent, TimerClock,
+        };
         use std::{
             io::{Read, Write},
             os::fd::OwnedFd,
@@ -1285,6 +1287,71 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
         if byte != *b"x" || owner.descriptor(token).is_some() {
             return Err("stale descriptor token or wrong byte".into());
         }
+        // An app-local one-shot timer must wake the native Looper, and
+        // its owner (not a duplicate poll fd) consumes the kernel count.
+        let mut timer = NativeTimer::new(TimerClock::Monotonic).map_err(|e| e.to_string())?;
+        let timer_token = owner
+            .register(
+                timer.try_clone_poll_fd().map_err(|e| e.to_string())?,
+                FdInterest::Read,
+            )
+            .map_err(|e| e.to_string())?;
+        if timer
+            .read_expirations()
+            .map_err(|e| e.to_string())?
+            .is_some()
+        {
+            return Err("unarmed native timer was readable".into());
+        }
+        timer
+            .arm_after(Duration::from_millis(2), None)
+            .map_err(|e| e.to_string())?;
+        let mut timer_ready = false;
+        for _ in 0..10 {
+            let event = owner
+                .poll_once(Duration::from_millis(100))
+                .map_err(|e| e.to_string())?;
+            if matches!(event.event, PollEvent::Ready { token, events }
+                if token == timer_token && events.readable() && !events.error())
+            {
+                timer_ready = true;
+                break;
+            }
+        }
+        if !timer_ready
+            || timer
+                .read_expirations()
+                .map_err(|e| e.to_string())?
+                .map(|count| count.get())
+                != Some(1)
+            || timer
+                .read_expirations()
+                .map_err(|e| e.to_string())?
+                .is_some()
+            || timer
+                .schedule()
+                .map_err(|e| e.to_string())?
+                .remaining
+                .is_some()
+        {
+            return Err("native timer expiration did not drain exactly once".into());
+        }
+        let mut boot = NativeTimer::new(TimerClock::BootTime).map_err(|e| e.to_string())?;
+        boot.arm_after(Duration::from_secs(30), Some(Duration::from_secs(5)))
+            .map_err(|e| e.to_string())?;
+        if boot.schedule().map_err(|e| e.to_string())?.interval != Some(Duration::from_secs(5)) {
+            return Err("native periodic timer interval mismatch".into());
+        }
+        boot.disarm().map_err(|e| e.to_string())?;
+        if boot
+            .schedule()
+            .map_err(|e| e.to_string())?
+            .remaining
+            .is_some()
+        {
+            return Err("native timer did not disarm".into());
+        }
+        owner.remove(timer_token).map_err(|e| e.to_string())?;
         let wake = owner.wake_handle();
         let sender = wake.clone();
         let sender = std::thread::spawn(move || sender.wake());
@@ -1306,7 +1373,7 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
     .join()
     .map_err(|_| "native looper test thread panicked")?;
     result?;
-    log::info!("LutinRS verified direct NDK Looper fd and wake");
+    log::info!("LutinRS verified direct NDK Looper fd, timer and wake");
     Ok(())
 }
 
