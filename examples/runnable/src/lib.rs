@@ -5166,6 +5166,22 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
         }
         owner.remove(counter_token).map_err(|e| e.to_string())?;
         log::info!("LutinRS verified native Looper eventfd worker counts");
+        use lutin_android_bridge::native::{
+            current_worker_cpu_mask, with_narrowed_worker_affinity, WorkerCpuMask,
+        };
+        let original = current_worker_cpu_mask().map_err(|e| e.to_string())?;
+        let first_cpu = original.cpus().next().ok_or("native worker has no allowed CPU")?;
+        let target = WorkerCpuMask::from_cpus(&[first_cpu]).map_err(|e| e.to_string())?;
+        let scoped = with_narrowed_worker_affinity(&target, current_worker_cpu_mask)
+            .map_err(|e| format!("{e}; restore after apply: {:?}", e.restoration))?;
+        scoped.restoration.map_err(|e| e.to_string())?;
+        if scoped.result.map_err(|e| e.to_string())? != target
+            || current_worker_cpu_mask().map_err(|e| e.to_string())? != original
+        {
+            return Err("native worker CPU allowance did not narrow and restore exactly".into());
+        }
+        log::info!("LutinRS verified scoped native worker CPU allowance readback and restoration");
+
         // An app-local one-shot timer must wake the native Looper, and
         // its owner (not a duplicate poll fd) consumes the kernel count.
         let mut timer = NativeTimer::new(TimerClock::Monotonic).map_err(|e| e.to_string())?;

@@ -233,6 +233,10 @@ pub use datagram_timestamp::{ConnectedUdpBatchSender, DatagramParts, MAX_CONNECT
 mod tcp_transport_info;
 #[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
 pub use tcp_transport_info::{set_tcp_user_timeout, tcp_transport_info, tcp_user_timeout, TcpTransportInfo};
+#[cfg(any(target_os = "android", target_os = "linux"))]
+mod worker_affinity;
+#[cfg(any(target_os = "android", target_os = "linux"))]
+pub use worker_affinity::{current_worker_cpu_mask, with_narrowed_worker_affinity, WorkerAffinityOutcome, WorkerAffinityStartError, WorkerCpuMask};
 mod capability;
 pub use capability::{ApiEligibility, NativeFacility, NativeRequirement};
 #[cfg(target_os = "android")]

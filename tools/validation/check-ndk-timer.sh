@@ -5,7 +5,9 @@ bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
 src=$(mktemp)
 trap 'rm -f "$src"' EXIT
 cat > "$src" <<'C'
+#define _GNU_SOURCE
 #include <sys/timerfd.h>
+#include <sched.h>
 #include <sys/resource.h>
 #include <stddef.h>
 #define TYPE(fn,sig) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn),sig),#fn " prototype")
@@ -17,6 +19,9 @@ _Static_assert(sizeof(struct itimerspec)==2*sizeof(struct timespec),"itimerspec 
 _Static_assert(offsetof(struct itimerspec,it_interval)==0 && offsetof(struct itimerspec,it_value)==sizeof(struct timespec),"itimerspec layout");
 _Static_assert(CLOCK_MONOTONIC==1 && CLOCK_PROCESS_CPUTIME_ID==2 && CLOCK_THREAD_CPUTIME_ID==3 && CLOCK_BOOTTIME==7 && TFD_NONBLOCK==0x800 && TFD_CLOEXEC==0x80000 && TFD_TIMER_ABSTIME==1,"timer constants");
 TYPE(timerfd_create,int(*)(int,int));
+TYPE(sched_getaffinity,int(*)(pid_t,size_t,cpu_set_t*));
+TYPE(sched_setaffinity,int(*)(pid_t,size_t,const cpu_set_t*));
+_Static_assert(sizeof(pid_t)==4 && sizeof(__CPU_BITTYPE)==sizeof(void*),"worker affinity bit ABI");
 TYPE(timerfd_settime,int(*)(int,int,const struct itimerspec*,struct itimerspec*));
 TYPE(timerfd_gettime,int(*)(int,struct itimerspec*));
 TYPE(clock_gettime,int(*)(clockid_t,struct timespec*));

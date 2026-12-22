@@ -462,3 +462,21 @@ pass. Values are sample-major, then caller-selected pointer, then axis;
 times are common to all pointers in a sample. The fixture verifies two
 distinct pointer IDs supplied in reversed order and exact current and
 history coordinates, using only its own constructed motion event.
+
+### Scoped CPU eligibility on a dedicated app worker
+
+`current_worker_cpu_mask` reads the caller's effective kernel affinity.
+`with_narrowed_worker_affinity` accepts only a subset of that allowance,
+runs synchronous Rust work only after exact readback, and separately
+reports whether the previous mask could be restored and verified. The
+kernel may intersect the requested mask with a changed Android cpuset.
+The bridge never selects a different thread ID and does not set priority,
+CPU frequency or scheduler policy. Unwind cleanup is best-effort; use a
+dedicated application worker rather than main/UI or platform-managed threads.
+
+See [Bionic Android 15 sched.h](https://github.com/aosp-mirror/platform_bionic/blob/android-15.0.0_r1/libc/include/sched.h),
+[Linux sched_setaffinity(2)](https://man7.org/linux/man-pages/man2/sched_setaffinity.2.html)
+and [Linux v6.12 scheduler implementation](https://github.com/torvalds/linux/blob/v6.12/kernel/sched/core.c).
+A bounded 1024-bit native-word buffer uses the size-aware API. NDK C
+checks verify the prototypes and word representation separately. Do not
+infer a processor-performance benefit from an affinity test.
