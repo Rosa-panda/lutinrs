@@ -15,6 +15,7 @@ set -- "$root/tools/validation/jvm/android/content/SharedPreferences.java" \
     "$root/tools/validation/jvm/android/content/pm/PackageManager.java" \
     "$root/tools/validation/jvm/android/os/Build.java" \
     "$root/tools/validation/jvm/android/os/SystemClock.java" \
+    "$root/tools/validation/jvm/android/os/StatFs.java" \
     "$root/tools/validation/jvm/android/os/PowerManager.java" \
     "$root/tools/validation/jvm/android/net/ConnectivityManager.java" \
     "$root/tools/validation/jvm/android/net/Network.java" \
@@ -27,6 +28,7 @@ set -- "$root/tools/validation/jvm/android/content/SharedPreferences.java" \
     "$root/tools/validation/jvm/android/content/res/Configuration.java" \
     "$root/tools/validation/jvm/android/os/LocaleList.java" \
     "$root/tools/validation/jvm/android/os/Looper.java" \
+    "$root/tools/validation/jvm/android/os/Handler.java" \
     "$root/tools/validation/jvm/android/app/Activity.java" \
     "$root/tools/validation/jvm/android/app/ActivityManager.java" \
     "$root/tools/validation/jvm/android/app/LocaleManager.java" \
@@ -39,6 +41,7 @@ set -- "$root/tools/validation/jvm/android/content/SharedPreferences.java" \
     "$root/tools/validation/jvm/android/view/WindowInsetsController.java" \
     "$root/tools/validation/jvm/android/graphics/Insets.java" \
     "$root/tools/validation/jvm/android/view/View.java" \
+    "$root/tools/validation/jvm/android/view/Display.java" \
     "$root/tools/validation/jvm/android/view/Choreographer.java" \
     "$root/tools/validation/jvm/android/widget/Toast.java" \
     "$root/tools/validation/jvm/android/content/ClipData.java" \

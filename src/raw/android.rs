@@ -45,6 +45,9 @@ pub use connectivity::{ConnectivityState, NetworkAvailability};
 #[path = "power.rs"]
 mod power;
 pub use power::{AppPowerInfo, ThermalStatus};
+#[path = "display.rs"]
+mod display;
+pub use display::{AppDisplayInfo, DisplayRotation};
 #[path = "metrics.rs"]
 mod metrics;
 pub use metrics::ResourceMetrics;
@@ -52,6 +55,9 @@ pub use metrics::ResourceMetrics;
 mod clipboard;
 #[path = "documents.rs"]
 mod documents;
+#[path = "handler.rs"]
+mod handler;
+pub use handler::{AppMainHandler, RetainedMainHandler};
 #[path = "frame.rs"]
 mod frame;
 #[path = "notifications.rs"]
@@ -68,6 +74,9 @@ pub use window_insets::{AppSystemBarIcons, AppWindowInsets, Insets};
 #[path = "ui.rs"]
 mod ui;
 pub use ui::{HapticFeedback, ToastLength};
+#[path = "storage_capacity.rs"]
+mod storage_capacity;
+pub use storage_capacity::{AppStorageArea, AppStorageCapacity};
 #[path = "storage.rs"]
 pub(crate) mod storage;
 use super::{Env, Error, JValue, LocalClass, LocalInstance, OwnedRef};

@@ -6,6 +6,7 @@ public class Context {
     private final ContentResolver resolver = new ContentResolver();
     public ContentResolver getContentResolver() { return resolver; }
     public void setSyntheticFd(int fd) { resolver.fd=fd; }
+    public android.view.Display getDisplay() { return new android.view.Display(); }
     public Intent lastBroadcast;
     public void sendBroadcast(Intent intent) { lastBroadcast = intent; }
     private final ClipboardManager clipboard = new ClipboardManager();
@@ -18,6 +19,8 @@ public class Context {
     public Object getSystemService(String name) {
         return name.equals("clipboard") ? clipboard : name.equals("activity") ? new android.app.ActivityManager() : name.equals("power") ? new android.os.PowerManager() : name.equals("connectivity") ? connectivity : name.equals("notification") ? notifications : name.equals("locale") ? locale : name.equals("uimode") ? uiMode : null;
     }
+    public java.io.File getFilesDir() { return new java.io.File("/fixture/files"); }
+    public java.io.File getCacheDir() { return new java.io.File("/fixture/cache"); }
     public java.io.File getExternalFilesDir(String type) {
         if (type != null) throw new IllegalArgumentException("expected base external files");
         return new java.io.File("/fixture/external/files");

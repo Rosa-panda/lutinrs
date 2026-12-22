@@ -217,6 +217,7 @@ pub enum Error {
     StringTooLong,
     InvalidUtf16,
     InvalidDirectoryPath,
+    InvalidStorageCapacity,
     InvalidComponentName,
     InvalidActivityResultCode,
     InvalidDocumentRequest,
@@ -234,6 +235,7 @@ pub enum Error {
     ArrayAllocationFailed,
     InvalidMemoryInfo,
     InvalidClockValue,
+    InvalidCallbackDelay,
     RegisterNativesFailed(i32),
 }
 
@@ -274,6 +276,7 @@ impl core::fmt::Display for Error {
             Self::InvalidComponentName => {
                 f.write_str("expected a class name in the supplied app package")
             }
+            Self::InvalidStorageCapacity => f.write_str("Android returned a negative storage byte count"),
             Self::InvalidDirectoryPath => {
                 f.write_str("Android did not return a usable absolute directory path")
             }
@@ -283,6 +286,7 @@ impl core::fmt::Display for Error {
             Self::ArrayTooLarge => {
                 f.write_str("array exceeds the caller-provided size limit or JNI jsize")
             }
+            Self::InvalidCallbackDelay => f.write_str("callback delay exceeds Android long milliseconds"),
             Self::InvalidClockValue => f.write_str("Android returned a negative monotonic clock reading"),
             Self::InvalidMemoryInfo => {
                 f.write_str("Android returned invalid negative or zero memory limits")
@@ -673,7 +677,8 @@ impl Drop for VmOwnedRef<'_, '_> {
     }
 }
 
-/// A live, frame-local Java object allocated without invoking its constructor.
+/// A live, frame-local Java object. Objects created via alloc_instance
+/// do not run their constructor.
 pub struct LocalInstance<'env, 'thread>(OwnedRef<'env, 'thread>);
 
 impl LocalInstance<'_, '_> {

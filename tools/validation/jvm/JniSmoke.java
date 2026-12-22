@@ -12,9 +12,11 @@ public final class JniSmoke {
     private static native int readInt(boolean wrongType);
     private static native int powerInfo(android.content.Context context, boolean modern);
     private static native int connectivity(android.content.Context context, int expected);
+    private static native int storageCapacity(android.content.Context context);
     private static native int clockInfo();
     private static native int memoryInfo(android.content.Context context);
     private static native int preferences(android.content.Context context, boolean wrongType);
+    private static native int appDisplay(android.content.Context context, boolean modern);
     private static native int appTheme(android.content.Context context, boolean modern);
     private static native int appLocales(android.content.Context context, boolean modern);
     private static native int appInfo(android.content.Context context, boolean legacy);
@@ -24,7 +26,9 @@ public final class JniSmoke {
     private static native int windowInsetsMissing(android.app.Activity activity);
     private static native int sharesheet(android.app.Activity activity);
     private static native int notifications(android.app.Activity activity, boolean available);
+    private static native int handlerRequests();
     private static native int frameRequests();
+    public static final class HandlerFixture implements Runnable { static int calls; public void run(){ calls++; } }
     public static final class FrameFixture implements android.view.Choreographer.FrameCallback {
         static int calls;
         static long last;
@@ -193,11 +197,13 @@ public final class JniSmoke {
 
         android.os.Build.VERSION.SDK_INT = 26;
         if (powerInfo(prefsContext, false) != 0) throw new AssertionError("legacy power info mismatch");
+        if (appDisplay(prefsContext, false) != 0) throw new AssertionError("legacy display availability");
         if (appTheme(prefsContext, false) != 0 || prefsContext.uiMode.appNightMode != 0) throw new AssertionError("legacy theme request");
         if (appLocales(prefsContext, false) != 0) throw new AssertionError("legacy locale availability");
         if (appInfo(prefsContext, true) != 0) throw new AssertionError("legacy package version mismatch");
         android.os.Build.VERSION.SDK_INT = 35;
         if (powerInfo(prefsContext, true) != 0) throw new AssertionError("modern power info mismatch");
+        if (appDisplay(prefsContext, true) != 0) throw new AssertionError("app display ABI mismatch");
         if (appTheme(prefsContext, true) != 0 || prefsContext.uiMode.appNightMode != 2) throw new AssertionError("modern theme request");
         if (appLocales(prefsContext, true) != 0) throw new AssertionError("app locale ABI mismatch");
         if (appInfo(prefsContext, false) != 0) throw new AssertionError("modern package version mismatch");
@@ -209,6 +215,7 @@ public final class JniSmoke {
         if (connectivity(prefsContext, 2) != 0) throw new AssertionError("no default network");
         prefsContext.connectivity.mode = 2;
         if (connectivity(prefsContext, 3) != 0) throw new AssertionError("missing capabilities");
+        if (storageCapacity(prefsContext) != 0) throw new AssertionError("app filesystem capacity mismatch");
         if (clockInfo() != 0) throw new AssertionError("clock getter ABI mismatch");
         if (memoryInfo(prefsContext) != 0) throw new AssertionError("memory info signatures mismatch");
         if (metrics(prefsContext) != 0) throw new AssertionError("resource metric signatures mismatch");
@@ -316,6 +323,8 @@ public final class JniSmoke {
                 || !sharing.lastStarted.chooserPayload.getType().equals("text/plain")
                 || !sharing.lastStarted.chooserPayload.getStringExtra("android.intent.extra.TEXT").equals("分享🦀"))
             throw new AssertionError("user chooser ABI mismatch");
+        if (handlerRequests() != 0 || android.os.Handler.dispatch() != 9876543210L || HandlerFixture.calls != 1)
+            throw new AssertionError("main Handler identity and delay mismatch");
         if (frameRequests() != 0) throw new AssertionError("frame requests mismatch");
         android.view.Choreographer.getInstance().dispatch(9876543210123L);
         android.view.Choreographer.getInstance().dispatch(123L);

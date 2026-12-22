@@ -7,13 +7,14 @@ System-provided JVM/Android and SDK/NDK tooling remain prerequisites.
 
 | Area | Works in this draft | Fill next, in this order |
 | --- | --- | --- |
-| Direct JNI ABI | Thread-bound environment, exception checks, owned local/global references, typed object/primitive/string/array calls | Additional typed collections and common framework argument/result shapes |
-| Native registration | Declaration/DEX generation, direct registration, verified defining loader, scoped/retained bindings with explicit teardown | Higher-level app lifecycle integration |
-| Threading and Activity | Owned attach/detach, actual main Looper guard, Activity lifecycle/title/orientation/task actions, callbacks | Insets, keyboard and ordinary window interactions |
-| Framework components | App-local explicit Intent typed payloads, native Runnable, generated non-exported receiver | Additional app-owned component callbacks and local event integration |
-| App data and resources | Private preferences, package metadata, resources, locale/display configuration, APK assets, app-specific internal/external paths | String collections and additional app-private data shapes |
-| System signals | Passive own-app permission query/consent path, memory sizing/pressure | Ordinary app power state, accessibility display preferences and connectivity availability without identifiers |
-| Tooling | Pinned standalone app generator, DEX and APK checks, emulator and physical smoke packaging | Consumer runtime acceptance, feature examples and batch validation |
+| Direct JNI ABI | Typed object/primitive/string/array calls; scoped and VM-owned class/object references; explicit attach/detach | Additional narrow framework contracts as required |
+| Native registration | Shared declaration/DEX, registration, defining loader, retained bindings and explicit teardown | More app lifecycle callback examples |
+| Threading and Activity | Main Looper guard, Activity state/title/orientation/task operations, Runnable, Choreographer, Handler, clock domains | Integrated UI/lifecycle acceptance |
+| Framework components | App-owned explicit Intent typed payloads; own-app Activity result flow; non-exported manifest receiver; permission result decoding | Additional app-local component examples |
+| App data and resources | Private preferences and string sets, own package metadata, resources, app locales/theme, display/frame/geometry, assets and scoped paths | Additional app-configuration/resource types |
+| User-visible app operations | Toast, haptics, clipboard, window/IME, ordinary app notification, system sharesheet and explicit Storage Access Framework document picker; user-selected read-only FD | Interactive acceptance and user-approved lifecycle integration |
+| System signals | Own permission state/OS consent flow, memory/power/thermal hints, nonidentifying default-network state | Additional app workload signals only where needed |
+| Tooling | Pinned standalone app generator, exact DEX and APK verification, emulator and physical smoke packaging | User-facing examples and batched device acceptance |
 
 
 The default bridge crate has no third-party runtime dependency. The Runnable
@@ -862,3 +863,56 @@ describe the exact getters. JNI static long-call layout is checked
 against NDK headers; a JVM stub verifies 64-bit results. The Android
 fixture checks monotonicity within each domain, never reports frame
 latency or throughput from these smoke readings.
+
+### App display mode hints
+
+A visual app Activity can query its own associated display (modern
+API30+) for framework refresh rate, current mode refresh rate and mode
+pixel dimensions, plus documented display rotation. The current mode
+dimensions are not app content geometry; refresh settings are not
+measured FPS. No display enumeration, identifiers or mode changes are
+performed. The [Display reference](https://developer.android.com/reference/android/view/Display),
+[Display.Mode reference](https://developer.android.com/reference/android/view/Display.Mode)
+and [Android 15 Display source](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/view/Display.java)
+document the descriptors and distinction. Host tests check two different
+synthetic refresh values and physical dimensions; the emulator checks
+only the associated display is usable.
+
+### Main Looper Handler scheduling
+
+An app-owned Handler is explicitly constructed with the main Looper,
+including from an attached native worker. It can enqueue one app-owned
+Runnable immediately or after a caller-supplied uptime delay, and remove
+pending callbacks by the same Handler and Runnable identities. An
+explicit retained Handler wraps the existing VM-owned instance guard so
+a later JNI frame can cancel the exact original object. Closing a
+reference is not cancellation; the caller controls lifecycle, does not
+schedule an autonomous loop, and must not assume already executing
+work can be stopped.
+
+[Handler](https://developer.android.com/reference/android/os/Handler)
+and [Android 15 Handler source](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/os/Handler.java)
+define the public queue and identity behavior. Delays use checked signed
+64-bit milliseconds matching the Android uptime clock. Host CheckJNI
+tests synthetic queue identity, a long delay, overflow rejection, and
+the fact that removing from an unrelated Handler does not erase work
+submitted by the original. No actual timing benchmark is claimed.
+
+
+The in-tree Android fixture also generates a separate Handler Runnable DEX,
+posts/removes a short app-local delayed request, then posts the same
+callback once. The emulator requires exactly one main-thread marker per
+Activity, including warm-resume and replacement. The independent
+consumer template remains a minimal Runnable-only project.
+
+### App-scoped filesystem capacity
+
+StatFs reads only the filesystem behind an Android-provided app-specific
+files/cache directory. External primary directories can be absent.
+Available/free/total values are unsigned byte counts after validating
+the signed Java result; they are not app quota guarantees. The helper
+does not accept arbitrary paths, inspect files, allocate space, or evict
+anything. See [StatFs](https://developer.android.com/reference/android/os/StatFs)
+and [Android 15 implementation](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/os/StatFs.java).
+Host fixtures check synthetic values above 32-bit range and a missing
+external cache; Android smoke checks the app's own internal capacity.

@@ -16,4 +16,11 @@ fn main() {
         frames::FRAME_SPEC.emit_dex().expect("emit FrameCallback"),
     )
     .expect("write frame callback asset");
+    std::fs::write(
+        out.join("handler.dex"),
+        frames::HANDLER_SPEC
+            .emit_dex()
+            .expect("emit Handler Runnable"),
+    )
+    .expect("write Handler callback asset");
 }

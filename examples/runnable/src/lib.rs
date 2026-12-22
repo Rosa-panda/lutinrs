@@ -17,12 +17,24 @@ mod callback;
 use callback::{CALLBACK_SPEC, RUN};
 #[path = "../frames.rs"]
 mod frames;
-use frames::{DO_FRAME, FRAME_SPEC};
+use frames::{DO_FRAME, FRAME_SPEC, HANDLER_SPEC, RUN_HANDLER};
 
 const APP_PACKAGE: &str = "dev.lutinrs.runnable";
 static DEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/callback.dex"));
 
+static HANDLER_DEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/handler.dex"));
 static FRAME_DEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/frame.dex"));
+
+extern "system" fn handler_run(ptr: *mut c_void, _this: *mut c_void) {
+    // SAFETY: Android supplies the Handler callback's current frame.
+    let main = unsafe { Env::from_raw(ptr) }
+        .and_then(|env| env.android_main_thread().map(|guard| guard.is_some()));
+    if main == Ok(true) {
+        log::info!("LutinRS verified app main Handler callback");
+    } else {
+        log::error!("Handler callback did not execute on main Looper");
+    }
+}
 
 extern "system" fn do_frame(ptr: *mut c_void, _this: *mut c_void, frame_time_nanos: i64) {
     // SAFETY: Android supplies the frame callback's current JNIEnv.
@@ -63,6 +75,30 @@ extern "system" fn run(ptr: *mut c_void, this: *mut c_void) {
         }?;
         let frame = unsafe { class.alloc_instance() }?;
         unsafe { main.post_frame_callback(&frame) }?;
+        // App-owned one-shot Handler callback; same identity used to cancel
+        // an initial delayed request before posting the immediate one.
+        let handler_native = binding::NativeBinding {
+            method: RUN_HANDLER,
+            function: NonNull::new(handler_run as *mut c_void).ok_or("null Handler callback")?,
+        };
+        let handler_class = unsafe {
+            binding::bind_embedded(
+                &env,
+                Some(loader.as_raw()),
+                &HANDLER_SPEC,
+                HANDLER_DEX,
+                &[handler_native],
+            )
+        }?;
+        let callback = unsafe { handler_class.alloc_instance() }?;
+        let handler = env.app_main_handler()?;
+        if !unsafe { handler.post_delayed(&callback, std::time::Duration::from_millis(10)) }? {
+            return Err("could not enqueue Handler fixture".into());
+        }
+        unsafe { handler.remove(&callback) }?;
+        if !unsafe { handler.post(&callback) }? {
+            return Err("could not re-post Handler fixture".into());
+        }
         Ok(())
     })();
     if let Err(error) = result {
@@ -486,6 +522,31 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                     return Err("Android monotonic clock regression".into());
                 }
                 log::info!("LutinRS verified Android clock domains");
+                // Query only current app display; mode refresh is not FPS.
+                if let Some(display) = unsafe { env.app_display_info(activity) }? {
+                    if !display.refresh_hz.is_finite()
+                        || display.refresh_hz <= 0.0
+                        || display.mode_width_pixels <= 0
+                        || display.mode_height_pixels <= 0
+                    {
+                        return Err("invalid app display hints".into());
+                    }
+                } else if env.android_api_level()? >= 30 {
+                    return Err("missing display on attached Activity".into());
+                }
+                log::info!("LutinRS verified own display mode");
+                // Query coarse filesystem capacity of the app's own files dir.
+                let capacity = unsafe {
+                    env.app_storage_capacity(
+                        activity,
+                        lutin_android_bridge::raw::android::AppStorageArea::Files,
+                    )
+                }?
+                .ok_or("missing app files capacity")?;
+                if capacity.total_bytes == 0 || capacity.available_bytes > capacity.total_bytes {
+                    return Err("invalid app filesystem capacity".into());
+                }
+                log::info!("LutinRS verified app storage capacity");
                 verify_app_assets(env, activity)?;
                 verify_app_metadata(env, activity, cloud_launcher)?;
                 verify_app_resources(env, activity)?;

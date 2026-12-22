@@ -82,6 +82,12 @@ jobs:
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --apk target/debug/apk/lutinrs-runnable-demo.apk --package dev.lutinrs.runnable \
             --min-api 26 --abi x86_64 --library liblutinrs_runnable_demo.so --dex "${frame_dex[0]}"
+          mapfile -t handler_dex < <(find target/x86_64-linux-android/debug/build -type f -path '*/out/handler.dex')
+          test "${#handler_dex[@]}" = 1
+          python3 ../../tools/validation/check_callback_apk.py \
+            --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --apk target/debug/apk/lutinrs-runnable-demo.apk --package dev.lutinrs.runnable \
+            --min-api 26 --abi x86_64 --library liblutinrs_runnable_demo.so --dex "${handler_dex[0]}"
       - name: Package the generated app-local manifest receiver
         run: |
           cargo build --locked -p lutinrs

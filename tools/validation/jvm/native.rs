@@ -810,6 +810,42 @@ extern "system" fn Java_JniSmoke_notifications(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_handlerRequests(ptr: *mut c_void, _: *mut c_void) -> i32 {
+    use std::time::Duration;
+    // SAFETY: actual JVM frame and synthetic app Handler/Runnable.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let vm = env.java_vm().unwrap();
+    let class = env.find_class(c"JniSmoke$HandlerFixture").unwrap();
+    let first = unsafe { class.alloc_instance() }.unwrap();
+    let second = unsafe { class.alloc_instance() }.unwrap();
+    let handler: raw::android::AppMainHandler<'_, '_> = env.app_main_handler().unwrap();
+    let retained: raw::android::RetainedMainHandler<'_, '_> = handler.retain(&vm).unwrap();
+    let callback = vm.keep_instance(&first).unwrap();
+    assert_eq!(unsafe { handler.post(&first) }, Ok(true));
+    assert_eq!(
+        unsafe { handler.post_delayed(&second, Duration::from_millis(9876543210)) },
+        Ok(true)
+    );
+    assert_eq!(
+        unsafe { handler.post_delayed(&first, Duration::MAX) },
+        Err(Error::InvalidCallbackDelay)
+    );
+    drop(handler);
+    drop(first);
+    let local = retained.local(&env).unwrap();
+    let first = callback.local(&env).unwrap();
+    // Removing from an unrelated Handler must not remove either queued item.
+    let other = env.app_main_handler().unwrap();
+    unsafe { other.remove(&second) }.unwrap();
+    unsafe { local.remove(&first) }.unwrap();
+    drop(local);
+    drop(first);
+    retained.close().unwrap();
+    callback.close().unwrap();
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_frameRequests(ptr: *mut c_void, _: *mut c_void) -> i32 {
     // SAFETY: actual JVM frame and verification-only frame callback class.
     let env = unsafe { Env::from_raw(ptr) }.unwrap();
@@ -1056,6 +1092,30 @@ extern "system" fn Java_JniSmoke_metrics(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_appDisplay(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+    modern: u8,
+) -> i32 {
+    // SAFETY: actual JVM frame, synthetic display-associated Context.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let actual = unsafe { env.app_display_info(NonNull::new(context).unwrap()) }.unwrap();
+    use raw::android::{AppDisplayInfo, DisplayRotation};
+    assert_eq!(
+        actual,
+        (modern != 0).then_some(AppDisplayInfo {
+            refresh_hz: 59.94,
+            mode_refresh_hz: 120.,
+            mode_width_pixels: 1080,
+            mode_height_pixels: 2400,
+            rotation: DisplayRotation::Deg90
+        })
+    );
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_appTheme(
     ptr: *mut c_void,
     _: *mut c_void,
@@ -1226,6 +1286,40 @@ extern "system" fn Java_JniSmoke_connectivity(
             2 => ConnectivityState::NoDefaultNetwork,
             _ => ConnectivityState::CapabilityUnavailable,
         }
+    );
+    0
+}
+
+#[no_mangle]
+extern "system" fn Java_JniSmoke_storageCapacity(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+) -> i32 {
+    // SAFETY: actual JNI frame, synthetic app paths and StatFs fixture.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let context = NonNull::new(context).unwrap();
+    use raw::android::{AppStorageArea, AppStorageCapacity};
+    for area in [
+        AppStorageArea::Files,
+        AppStorageArea::Cache,
+        AppStorageArea::ExternalFiles,
+    ] {
+        let actual = unsafe { env.app_storage_capacity(context, area) }
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            actual,
+            AppStorageCapacity {
+                available_bytes: 4294967296,
+                free_bytes: 5368709120,
+                total_bytes: 8589934592
+            }
+        );
+    }
+    assert_eq!(
+        unsafe { env.app_storage_capacity(context, AppStorageArea::ExternalCache) },
+        Ok(None)
     );
     0
 }

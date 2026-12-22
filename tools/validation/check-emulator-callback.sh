@@ -58,6 +58,7 @@ check_callback() {
                 $3 == pid && index($0, "LutinRS verified Intent metadata") { metadata++ }
                 $3 == pid && index($0, "LutinRS verified Intent primitives") { primitives++ }
             $3 == pid && index($0, "LutinRS verified Android main Looper") { main_looper++ }
+            $3 == pid && index($0, "LutinRS verified app main Handler callback") { handler++; if ($4 == pid) handler_main++ }
             $3 == pid && index($0, "LutinRS verified main Looper frame callback") { frame++; if ($4 == pid) frame_main++ }
                 $3 == pid && index($0, "LutinRS verified non-main worker") { worker++ }
                 $3 == pid && index($0, "LutinRS verified app storage directories") { storage++ }
@@ -65,6 +66,8 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified parent-checked retained binding") { bound++ }
                 $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
             $3 == pid && index($0, "LutinRS verified APK asset read, seek and directory") { assets++ }
+            $3 == pid && index($0, "LutinRS verified app storage capacity") { capacity++ }
+            $3 == pid && index($0, "LutinRS verified own display mode") { display++ }
             $3 == pid && index($0, "LutinRS verified Android clock domains") { clocks++ }
             $3 == pid && index($0, "LutinRS verified app color contrast") { contrast++ }
             $3 == pid && index($0, "LutinRS verified own app locale query") { app_locale++ }
@@ -78,7 +81,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified resource configuration") { configuration++ }
             $3 == pid && index($0, "LutinRS verified app version and target SDK") { version++ }
             $3 == pid && index($0, "LutinRS verified app-private preferences") { prefs++ }
-                END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && frame == 1 && frame_main == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && clocks == 1 && contrast == 1 && app_locale == 1 && network_state == 1 && power == 1 && memory == 1 && external == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && retained == 1 && bound == 1 && payload == expected_receiver && received == expected_receiver && receiver_main == expected_receiver) }
+                END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && handler == 1 && handler_main == 1 && frame == 1 && frame_main == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && capacity == 1 && display == 1 && clocks == 1 && contrast == 1 && app_locale == 1 && network_state == 1 && power == 1 && memory == 1 && external == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && retained == 1 && bound == 1 && payload == expected_receiver && received == expected_receiver && receiver_main == expected_receiver) }
             ' <<< "$output"; then
                 # Wait briefly for a duplicate callback from the same launch.
                 sleep 1
@@ -91,6 +94,7 @@ check_callback() {
                     $3 == pid && index($0, "LutinRS verified Intent metadata") { metadata++ }
                     $3 == pid && index($0, "LutinRS verified Intent primitives") { primitives++ }
                     $3 == pid && index($0, "LutinRS verified Android main Looper") { main_looper++ }
+            $3 == pid && index($0, "LutinRS verified app main Handler callback") { handler++; if ($4 == pid) handler_main++ }
             $3 == pid && index($0, "LutinRS verified main Looper frame callback") { frame++; if ($4 == pid) frame_main++ }
                 $3 == pid && index($0, "LutinRS verified non-main worker") { worker++ }
                     $3 == pid && index($0, "LutinRS verified app storage directories") { storage++ }
@@ -98,7 +102,9 @@ check_callback() {
                     $3 == pid && index($0, "LutinRS verified parent-checked retained binding") { bound++ }
                     $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
                     $3 == pid && index($0, "LutinRS verified APK asset read, seek and directory") { assets++ }
-                    $3 == pid && index($0, "LutinRS verified Android clock domains") { clocks++ }
+                    $3 == pid && index($0, "LutinRS verified app storage capacity") { capacity++ }
+            $3 == pid && index($0, "LutinRS verified own display mode") { display++ }
+            $3 == pid && index($0, "LutinRS verified Android clock domains") { clocks++ }
             $3 == pid && index($0, "LutinRS verified app color contrast") { contrast++ }
             $3 == pid && index($0, "LutinRS verified own app locale query") { app_locale++ }
             $3 == pid && index($0, "LutinRS verified unavailable network-state permission") { network_state++ }
@@ -111,7 +117,7 @@ check_callback() {
                     $3 == pid && index($0, "LutinRS verified resource configuration") { configuration++ }
                     $3 == pid && index($0, "LutinRS verified app version and target SDK") { version++ }
                     $3 == pid && index($0, "LutinRS verified app-private preferences") { prefs++ }
-                    END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && frame == 1 && frame_main == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && clocks == 1 && contrast == 1 && app_locale == 1 && network_state == 1 && power == 1 && memory == 1 && external == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && retained == 1 && bound == 1 && payload == expected_receiver && received == expected_receiver && receiver_main == expected_receiver) }
+                    END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && handler == 1 && handler_main == 1 && frame == 1 && frame_main == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && capacity == 1 && display == 1 && clocks == 1 && contrast == 1 && app_locale == 1 && network_state == 1 && power == 1 && memory == 1 && external == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && retained == 1 && bound == 1 && payload == expected_receiver && received == expected_receiver && receiver_main == expected_receiver) }
                 ' <<< "$output"; then
                     printf '%s\n' "$output" >&2
                     printf '%s\n' "$pid"
@@ -151,10 +157,11 @@ check_warm_resume() {
             $3 == pid && index($0, "LutinRS activity instance 1 resumed without resubmission") { resumes++ }
             $3 == pid && index($0, "LutinRS activity instance") && index($0, "created") { created++ }
             $3 == pid && index($0, marker) { callbacks++; if ($4 == pid) main++ }
+            $3 == pid && index($0, "LutinRS verified app main Handler callback") { handler++; if ($4 == pid) handler_main++ }
             $3 == pid && index($0, "LutinRS verified main Looper frame callback") { frame++; if ($4 == pid) frame_main++ }
             $3 == pid && index($0, "LutinRS verified typed app-local Intent payload") { payload++ }
                 $3 == pid && index($0, receiver_marker) { received++; if ($4 == pid) receiver_main++ }
-            END { exit !(resumes > before && created == 1 && callbacks == 1 && main == 1 && frame == 1 && frame_main == 1 && payload == expected_receiver && received == expected_receiver && receiver_main == expected_receiver) }
+            END { exit !(resumes > before && created == 1 && callbacks == 1 && main == 1 && handler == 1 && handler_main == 1 && frame == 1 && frame_main == 1 && payload == expected_receiver && received == expected_receiver && receiver_main == expected_receiver) }
         ' <<< "$output"; then
             printf '%s\n' "$output" >&2
             printf 'Warm resume verified in process %s; no second callback.\n' "$pid"
@@ -190,12 +197,15 @@ check_activity_replacement() {
             $3 == pid && index($0, "LutinRS activity instance") && index($0, "created") { created++ }
             $3 == pid && index($0, "LutinRS verified Intent primitives") { primitives++ }
             $3 == pid && index($0, "LutinRS verified Android main Looper") { main_looper++ }
+            $3 == pid && index($0, "LutinRS verified app main Handler callback") { handler++; if ($4 == pid) handler_main++ }
             $3 == pid && index($0, "LutinRS verified main Looper frame callback") { frame++; if ($4 == pid) frame_main++ }
                 $3 == pid && index($0, "LutinRS verified non-main worker") { worker++ }
             $3 == pid && index($0, "LutinRS verified Intent metadata") { metadata++ }
             $3 == pid && index($0, "LutinRS verified Intent extras") { extras++ }
             $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
             $3 == pid && index($0, "LutinRS verified APK asset read, seek and directory") { assets++ }
+            $3 == pid && index($0, "LutinRS verified app storage capacity") { capacity++ }
+            $3 == pid && index($0, "LutinRS verified own display mode") { display++ }
             $3 == pid && index($0, "LutinRS verified Android clock domains") { clocks++ }
             $3 == pid && index($0, "LutinRS verified app color contrast") { contrast++ }
             $3 == pid && index($0, "LutinRS verified own app locale query") { app_locale++ }
@@ -215,7 +225,7 @@ check_activity_replacement() {
             $3 == pid && index($0, marker) { callbacks++; if ($4 == pid) main++ }
             $3 == pid && index($0, "LutinRS verified typed app-local Intent payload") { payload++ }
                 $3 == pid && index($0, receiver_marker) { received++; if ($4 == pid) receiver_main++ }
-            END { exit !(destroyed == 1 && new_instance == 1 && created == 2 && callbacks == 2 && main == 2 && primitives == 2 && frame == 2 && frame_main == 2 && main_looper == 2 && worker == 2 && metadata == 2 && extras == 2 && context == 2 && assets == 2 && clocks == 2 && contrast == 2 && app_locale == 2 && network_state == 2 && power == 2 && memory == 2 && external == 2 && permission == 2 && resources == 2 && metrics == 2 && configuration == 2 && version == 2 && prefs == 2 && storage == 2 && retained == 2 && bound == 2 && payload == 2 * expected_receiver && received == 2 * expected_receiver && receiver_main == 2 * expected_receiver) }
+            END { exit !(destroyed == 1 && new_instance == 1 && created == 2 && callbacks == 2 && main == 2 && primitives == 2 && handler == 2 && handler_main == 2 && frame == 2 && frame_main == 2 && main_looper == 2 && worker == 2 && metadata == 2 && extras == 2 && context == 2 && assets == 2 && capacity == 2 && display == 2 && clocks == 2 && contrast == 2 && app_locale == 2 && network_state == 2 && power == 2 && memory == 2 && external == 2 && permission == 2 && resources == 2 && metrics == 2 && configuration == 2 && version == 2 && prefs == 2 && storage == 2 && retained == 2 && bound == 2 && payload == 2 * expected_receiver && received == 2 * expected_receiver && receiver_main == 2 * expected_receiver) }
         ' <<< "$output"; then
             # Observe a second sample, to reject late double registration.
             if [[ $matched == 1 ]]; then
@@ -251,11 +261,14 @@ check_plain_cloud_launch() {
                 $3 == pid && index($0, "LutinRS verified typed app-local Intent payload") { payload++ }
                 $3 == pid && index($0, receiver_marker) { received++; if ($4 == pid) receiver_main++ }
                 $3 == pid && index($0, "LutinRS verified Android main Looper") { main_looper++ }
+            $3 == pid && index($0, "LutinRS verified app main Handler callback") { handler++; if ($4 == pid) handler_main++ }
             $3 == pid && index($0, "LutinRS verified main Looper frame callback") { frame++; if ($4 == pid) frame_main++ }
                 $3 == pid && index($0, "LutinRS verified non-main worker") { worker++ }
                 $3 == pid && index($0, "LutinRS verified app storage directories") { storage++ }
                 $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
             $3 == pid && index($0, "LutinRS verified APK asset read, seek and directory") { assets++ }
+            $3 == pid && index($0, "LutinRS verified app storage capacity") { capacity++ }
+            $3 == pid && index($0, "LutinRS verified own display mode") { display++ }
             $3 == pid && index($0, "LutinRS verified Android clock domains") { clocks++ }
             $3 == pid && index($0, "LutinRS verified app color contrast") { contrast++ }
             $3 == pid && index($0, "LutinRS verified own app locale query") { app_locale++ }
@@ -272,7 +285,7 @@ check_plain_cloud_launch() {
                 $3 == pid && index($0, "LutinRS verified parent-checked retained binding") { bound++ }
                 $3 == pid && index($0, "LutinRS verified retained class across attachments") { retained++ }
                 $3 == pid && index($0, "LutinRS verified Intent extras") { extras++ }
-                END { exit !(callbacks == 1 && main == 1 && payload == 1 && received == 1 && receiver_main == 1 && frame == 1 && frame_main == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && clocks == 1 && contrast == 1 && app_locale == 1 && network_state == 1 && power == 1 && memory == 1 && external == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && bound == 1 && retained == 1 && extras == 0) }
+                END { exit !(callbacks == 1 && main == 1 && payload == 1 && received == 1 && receiver_main == 1 && handler == 1 && handler_main == 1 && frame == 1 && frame_main == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && capacity == 1 && display == 1 && clocks == 1 && contrast == 1 && app_locale == 1 && network_state == 1 && power == 1 && memory == 1 && external == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && bound == 1 && retained == 1 && extras == 0) }
             ' <<< "$output"; then
                 printf '%s\n' "$output" >&2
                 printf 'Plain cloud launcher verified in fresh process %s.\n' "$pid"
