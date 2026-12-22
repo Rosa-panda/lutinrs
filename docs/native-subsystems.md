@@ -75,3 +75,17 @@ profiling in consumer production manifests.
 
 References: [public Android NDK tracing](https://developer.android.com/ndk/reference/group/tracing),
 [Perfetto app-only ATrace instrumentation](https://perfetto.dev/docs/getting-started/atrace).
+
+### Borrowed APK asset directory names
+
+App asset directory iteration can borrow the native filename scratch slot
+with `next_name` and rewind explicitly before another scan. There is no
+filename allocation for matching a known name. Rust rejects advancing
+or rewinding while a previous borrowed filename remains in use. The
+existing iterator still produces owned UTF-8 names for callers who want
+to retain them. This enumerates regular packaged app assets only.
+
+References: [Android NDK assets](https://developer.android.com/ndk/reference/group/asset)
+and [AOSP native filename slot and rewind](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android14-mainline-mediaprovider-release/native/android/asset_manager.cpp).
+The Android smoke checks a borrowed lookup and a real rewind in its APK,
+and an Android-target compiler check rejects rewinding across a live borrow.

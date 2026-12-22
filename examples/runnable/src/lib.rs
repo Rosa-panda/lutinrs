@@ -3388,12 +3388,28 @@ fn verify_app_assets(
     if bytes != FIXTURE {
         return Err("APK asset contents differ from fixture".into());
     }
-    if !manager
-        .open_dir("")?
-        .any(|name| matches!(name.as_deref(), Ok("lutinrs-smoke.txt")))
-    {
-        return Err("APK asset directory missing fixture".into());
+    let mut directory = manager.open_dir("")?;
+    let first = directory.next_name().ok_or("APK asset directory was empty")?.to_owned();
+    directory.rewind();
+    if directory.next_name() != Some(first.as_c_str()) {
+        return Err("native APK asset rewind changed the first file".into());
     }
+    directory.rewind();
+    let mut found = false;
+    for _ in 0..128 {
+        match directory.next_name() {
+            Some(name) if name == c"lutinrs-smoke.txt" => {
+                found = true;
+                break;
+            }
+            Some(_) => {}
+            None => break,
+        }
+    }
+    if !found {
+        return Err("borrowed APK asset directory entry missing fixture".into());
+    }
+    log::info!("LutinRS verified native borrowed APK asset names and rewind");
     // The cloud fixture packages the same known bytes twice, once compressed
     // and once uncompressed. The ordinary raw demo has only the original asset.
     if manager

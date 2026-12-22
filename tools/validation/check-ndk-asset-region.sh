@@ -9,6 +9,10 @@ cat > "$src" <<'C'
 #include <type_traits>
 #include <sys/sendfile.h>
 static_assert(sizeof(off64_t)==8);
+static_assert(std::is_same_v<decltype(&AAssetManager_openDir),AAssetDir*(*)(AAssetManager*,const char*)>);
+static_assert(std::is_same_v<decltype(&AAssetDir_getNextFileName),const char*(*)(AAssetDir*)>);
+static_assert(std::is_same_v<decltype(&AAssetDir_rewind),void(*)(AAssetDir*)>);
+static_assert(std::is_same_v<decltype(&AAssetDir_close),void(*)(AAssetDir*)>);
 static_assert(std::is_same_v<decltype(&sendfile64),ssize_t(*)(int,int,off64_t*,size_t)>);
 static_assert(std::is_same_v<decltype(&AAsset_getBuffer),const void*(*)(AAsset*)>);
 static_assert(std::is_same_v<decltype(&AAsset_isAllocated),int(*)(AAsset*)>);

@@ -50,6 +50,7 @@ mod platform {
         ) -> *mut c_void;
         fn AAssetManager_openDir(manager: *mut c_void, dirname: *const c_char) -> *mut c_void;
         fn AAssetDir_getNextFileName(dir: *mut c_void) -> *const c_char;
+        fn AAssetDir_rewind(dir: *mut c_void);
         fn AAssetDir_close(dir: *mut c_void);
         fn AAsset_read(asset: *mut c_void, buffer: *mut c_void, count: usize) -> i32;
         fn AAsset_seek64(asset: *mut c_void, offset: i64, whence: i32) -> i64;
@@ -130,8 +131,8 @@ mod platform {
         }
     }
 
-    /// Iterator over names in an APK asset directory. Names are copied
-    /// before the underlying NDK iterator advances.
+    /// Exclusive native APK asset directory iterator. Borrow native names
+    /// for one step, or use Iterator for owned UTF-8 names.
     pub struct AppAssetDir<'manager> {
         native: NonNull<c_void>,
         _manager: PhantomData<&'manager ()>,
@@ -379,23 +380,37 @@ mod platform {
         }
     }
 
+    impl AppAssetDir<'_> {
+        /// Borrow the next regular-file name as native bytes without a copy.
+        /// The exclusive borrow prevents advancing, rewinding or dropping
+        /// this iterator while the native filename scratch slot is live.
+        pub fn next_name(&mut self) -> Option<&CStr> {
+            // SAFETY: exclusive native iterator, and the NDK result remains
+            // a valid C string until the next operation on this same owner.
+            let ptr = unsafe { AAssetDir_getNextFileName(self.native.as_ptr()) };
+            if ptr.is_null() {
+                None
+            } else {
+                Some(unsafe { CStr::from_ptr(ptr) })
+            }
+        }
+
+        /// Reset the native position. Asset-directory enumeration is
+        /// packaged APK data, not filesystem traversal or recursive listing.
+        pub fn rewind(&mut self) {
+            // SAFETY: unique borrow keeps all returned names out of scope.
+            unsafe { AAssetDir_rewind(self.native.as_ptr()) };
+        }
+    }
+
     impl Iterator for AppAssetDir<'_> {
         type Item = io::Result<String>;
         fn next(&mut self) -> Option<Self::Item> {
-            // SAFETY: exclusive iterator; result lives until next operation
-            // or close, so copy to owned String before returning.
-            let ptr = unsafe { AAssetDir_getNextFileName(self.native.as_ptr()) };
-            if ptr.is_null() {
-                return None;
-            }
-            Some(
-                unsafe { CStr::from_ptr(ptr) }
-                    .to_str()
-                    .map(str::to_owned)
-                    .map_err(|_| {
-                        io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 APK asset name")
-                    }),
-            )
+            self.next_name().map(|name| {
+                name.to_str().map(str::to_owned).map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 APK asset name")
+                })
+            })
         }
     }
 

@@ -23,6 +23,7 @@ on:
       - 'tools/validation/check-ndk-image-reader.sh'
       - 'tools/validation/check-yuv-lifetimes.sh'
       - 'tools/validation/check-aaudio-session-lifetime.sh'
+      - 'tools/validation/check-asset-dir-lifetime.sh'
       - 'tools/validation/check-ndk-local-binder.sh'
       - 'tools/validation/check-ndk-font.sh'
       - 'tools/validation/check-ndk-adpf.sh'
@@ -128,6 +129,8 @@ jobs:
           sh ../../tools/validation/check-yuv-lifetimes.sh x86_64-linux-android \
             "$lifetime_target/x86_64-linux-android/debug/liblutin_android_bridge.rlib"
           sh ../../tools/validation/check-aaudio-session-lifetime.sh x86_64-linux-android \
+            "$lifetime_target/x86_64-linux-android/debug/liblutin_android_bridge.rlib"
+          sh ../../tools/validation/check-asset-dir-lifetime.sh x86_64-linux-android \
             "$lifetime_target/x86_64-linux-android/debug/liblutin_android_bridge.rlib"
           mapfile -t dex_files < <(find target/x86_64-linux-android/debug/build -type f -path '*/out/callback.dex')
           if [[ ${#dex_files[@]} != 1 ]]; then
