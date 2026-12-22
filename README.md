@@ -40,6 +40,9 @@ An app must package the output and provide its own manifest declaration
 and matching JNI exports. That packaging path is not exercised by the
 Runnable APK.
 
+See [architecture and acceptance criteria](docs/architecture.md) for module boundaries,
+upstream comparisons, and the conditions for verifying a new feature.
+
 ## Scope and validation
 
 - Host checks: `cargo test --all-features`.

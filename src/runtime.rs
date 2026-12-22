@@ -1,13 +1,129 @@
 //! JNI adapter for app-owned interface classes emitted at build time.
+use crate::{InterfaceSpec, Method};
 use jni::objects::{JClass, JObject};
 use jni::refs::Global;
+use jni::strings::JNIString;
 use jni::{jni_sig, jni_str, Env, JValue, NativeMethod};
+
+/// One function pointer for a method already declared in the shared spec.
+/// Constructing this value makes no JNI call. The ABI is checked by the
+/// caller of `bind_embedded`, not by the Rust type system.
+#[derive(Clone, Copy)]
+pub struct NativeBinding<'a> {
+    pub method: Method<'a>,
+    pub function: *mut std::ffi::c_void,
+}
+
+#[derive(Debug)]
+pub enum BindError {
+    Spec(crate::Error),
+    BindingCount,
+    UnknownMethod,
+    DuplicateBinding,
+    NullFunction,
+    Jni(jni::errors::Error),
+}
+
+impl std::fmt::Display for BindError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Spec(err) => write!(f, "invalid callback spec: {err}"),
+            Self::BindingCount => f.write_str("each declared method requires exactly one binding"),
+            Self::UnknownMethod => f.write_str("binding refers to an undeclared method"),
+            Self::DuplicateBinding => f.write_str("method has more than one binding"),
+            Self::NullFunction => f.write_str("native callback pointer is null"),
+            Self::Jni(err) => write!(f, "JNI binding failed: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for BindError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Spec(err) => Some(err),
+            Self::Jni(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<jni::errors::Error> for BindError {
+    fn from(err: jni::errors::Error) -> Self {
+        Self::Jni(err)
+    }
+}
+
+struct PreparedBinding {
+    name: JNIString,
+    signature: JNIString,
+    function: *mut std::ffi::c_void,
+}
+
+fn prepare(
+    spec: &InterfaceSpec<'_>,
+    bindings: &[NativeBinding<'_>],
+) -> Result<Vec<PreparedBinding>, BindError> {
+    spec.validate().map_err(BindError::Spec)?;
+    if bindings.len() != spec.methods().len() {
+        return Err(BindError::BindingCount);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    bindings
+        .iter()
+        .map(|b| {
+            if b.function.is_null() {
+                return Err(BindError::NullFunction);
+            }
+            if !spec.methods().contains(&b.method) {
+                return Err(BindError::UnknownMethod);
+            }
+            if !seen.insert((b.method.name, b.method.params)) {
+                return Err(BindError::DuplicateBinding);
+            }
+            Ok(PreparedBinding {
+                name: JNIString::from(b.method.name),
+                signature: JNIString::from(b.method.validated_signature()),
+                function: b.function,
+            })
+        })
+        .collect()
+}
 
 /// A registered callback class. Store this alongside your app or in a
 /// process singleton and reuse it. Dispatch thereafter is JVM-to-native.
 pub struct CallbackClass(Global<JClass<'static>>);
 
 impl CallbackClass {
+    /// Register native functions for an embedded image emitted from `spec`.
+    /// Names and signatures are checked and derived before the first JNI call.
+    ///
+    /// # Safety
+    /// `dex` must be the trusted build output of this exact spec. Each
+    /// non-null `function` must have the JNI instance ABI for its declared
+    /// method and remain valid for the life of the class; it must not unwind
+    /// into Java. Serialize initialization of the cache entry as for `bind`.
+    pub unsafe fn bind_embedded(
+        env: &mut Env<'_>,
+        parent: &JObject<'_>,
+        spec: &InterfaceSpec<'_>,
+        dex: &[u8],
+        bindings: &[NativeBinding<'_>],
+    ) -> Result<Self, BindError> {
+        let prepared = prepare(spec, bindings)?;
+        let native: Vec<_> = prepared
+            .iter()
+            .map(|entry| {
+                // SAFETY: names and signatures were derived from the validated
+                // spec; caller guarantees ABI and pointer lifetime.
+                unsafe {
+                    NativeMethod::from_raw_parts(&entry.name, &entry.signature, entry.function)
+                }
+            })
+            .collect();
+        // SAFETY: caller supplies bytes generated from this exact spec.
+        Ok(unsafe { Self::bind(env, parent, &spec.validated_binary_name(), dex, &native) }?)
+    }
+
     /// Load an app-owned DEX image and register its native methods once.
     /// InMemoryDexClassLoader requires Android API 26 or later.
     ///
@@ -49,6 +165,19 @@ impl CallbackClass {
             )?
             .l()?;
         let class = env.cast_local::<JClass>(class)?;
+        // ClassLoader.loadClass delegates to the parent first. Do not bind a
+        // same-named class owned by the parent instead of our embedded one.
+        let defining_loader = env
+            .call_method(
+                &class,
+                jni_str!("getClassLoader"),
+                jni_sig!("()Ljava/lang/ClassLoader;"),
+                &[],
+            )?
+            .l()?;
+        if !env.is_same_object(&defining_loader, &loader)? {
+            return Err(jni::errors::Error::WrongObjectType);
+        }
         // SAFETY: upheld by the caller as documented above.
         unsafe { env.register_native_methods(&class, methods) }?;
         Ok(Self(env.new_global_ref(class)?))
@@ -61,5 +190,76 @@ impl CallbackClass {
         env: &mut Env<'local>,
     ) -> jni::errors::Result<JObject<'local>> {
         env.alloc_object(&self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: Method<'_> = Method {
+        name: "onEvent",
+        params: &["I"],
+        ret: "V",
+    };
+    const B: Method<'_> = Method {
+        name: "onEvent",
+        params: &["J"],
+        ret: "V",
+    };
+    const SPEC: InterfaceSpec<'_> =
+        InterfaceSpec::new("Ldemo/Callback;", "Ldemo/Listener;", &[A, B]);
+
+    // Host-only table tests never call these function pointers.
+    extern "system" fn sample_a() {}
+    extern "system" fn sample_b() {}
+
+    #[test]
+    fn overloaded_methods_keep_their_own_signatures_without_order_dependency() {
+        let bindings = [
+            NativeBinding {
+                method: B,
+                function: sample_b as *mut _,
+            },
+            NativeBinding {
+                method: A,
+                function: sample_a as *mut _,
+            },
+        ];
+        let rows = prepare(&SPEC, &bindings).unwrap();
+        assert_eq!(rows[0].name, JNIString::from("onEvent"));
+        assert_eq!(rows[0].signature, JNIString::from("(J)V"));
+        assert_eq!(rows[0].function, bindings[0].function);
+        assert_eq!(rows[1].signature, JNIString::from("(I)V"));
+        assert_eq!(rows[1].function, bindings[1].function);
+    }
+
+    #[test]
+    fn malformed_bindings_fail_before_jni() {
+        let a = NativeBinding {
+            method: A,
+            function: sample_a as *mut _,
+        };
+        let unknown = NativeBinding {
+            method: Method { ret: "I", ..B },
+            function: sample_b as *mut _,
+        };
+        let null = NativeBinding {
+            method: B,
+            function: std::ptr::null_mut(),
+        };
+        assert!(matches!(prepare(&SPEC, &[a]), Err(BindError::BindingCount)));
+        assert!(matches!(
+            prepare(&SPEC, &[a, a]),
+            Err(BindError::DuplicateBinding)
+        ));
+        assert!(matches!(
+            prepare(&SPEC, &[a, unknown]),
+            Err(BindError::UnknownMethod)
+        ));
+        assert!(matches!(
+            prepare(&SPEC, &[a, null]),
+            Err(BindError::NullFunction)
+        ));
     }
 }

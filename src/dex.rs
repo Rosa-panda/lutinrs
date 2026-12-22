@@ -18,6 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A `public native` method of the class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Method<'a> {
     pub name: &'a str,
     /// Type descriptors of the parameters, as in `Landroid/window/BackEvent;` or `I`.

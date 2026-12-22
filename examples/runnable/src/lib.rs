@@ -5,8 +5,11 @@ use android_activity::{AndroidApp, MainEvent, PollEvent};
 use jni::errors::LogErrorAndDefault;
 use jni::objects::JObject;
 use jni::refs::Global;
-use jni::{jni_sig, jni_str, Env, EnvUnowned, JValue, JavaVM, NativeMethod};
-use lutin_android_bridge::runtime::CallbackClass;
+use jni::{jni_sig, jni_str, Env, EnvUnowned, JValue, JavaVM};
+use lutin_android_bridge::runtime::{BindError, CallbackClass, NativeBinding};
+#[path = "../callback.rs"]
+mod callback;
+use callback::{CALLBACK_SPEC, RUN};
 use std::sync::Mutex;
 
 static DEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/callback.dex"));
@@ -20,7 +23,7 @@ extern "system" fn run<'local>(mut env: EnvUnowned<'local>, _this: JObject<'loca
     .resolve::<LogErrorAndDefault>()
 }
 
-fn submit(env: &mut Env<'_>, activity: &JObject<'_>) -> jni::errors::Result<()> {
+fn submit(env: &mut Env<'_>, activity: &JObject<'_>) -> Result<(), BindError> {
     let callback = {
         let mut slot = CALLBACK.lock().unwrap_or_else(|err| err.into_inner());
         if slot.is_none() {
@@ -32,19 +35,13 @@ fn submit(env: &mut Env<'_>, activity: &JObject<'_>) -> jni::errors::Result<()> 
                     &[],
                 )?
                 .l()?;
-            // SAFETY: run is a static Rust entry point with the JNI ABI and ()V instance signature.
-            let native = unsafe {
-                NativeMethod::from_raw_parts(jni_str!("run"), jni_str!("()V"), run as *mut _)
+            let native = NativeBinding {
+                method: RUN,
+                function: run as *mut _,
             };
-            // SAFETY: DEX is produced by build.rs for exactly this class and method.
+            // SAFETY: build.rs uses the same spec, and run implements its ()V instance ABI.
             *slot = Some(unsafe {
-                CallbackClass::bind(
-                    env,
-                    &parent,
-                    "dev.lutinrs.runnable.Callback",
-                    DEX,
-                    &[native],
-                )
+                CallbackClass::bind_embedded(env, &parent, &CALLBACK_SPEC, DEX, &[native])
             }?);
         }
         slot.as_ref()
@@ -74,7 +71,7 @@ fn android_main(app: AndroidApp) {
             PollEvent::Main(MainEvent::Resume { .. }) if !submitted => {
                 // SAFETY: android-activity supplies the live VM for this app.
                 let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
-                let result = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+                let result = vm.attach_current_thread(|env| -> Result<(), BindError> {
                     let raw = app.activity_as_ptr() as jni::sys::jobject;
                     // SAFETY: android-activity owns this global reference and app is still live.
                     let activity = unsafe { env.as_cast_raw::<Global<JObject>>(&raw)? };

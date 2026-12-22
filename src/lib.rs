@@ -9,6 +9,8 @@ mod dex;
 pub mod runtime;
 
 pub use dex::Method;
+mod spec;
+pub use spec::InterfaceSpec;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -40,12 +42,7 @@ impl std::error::Error for Error {}
 /// This function validates syntax, not whether the Android interface exists
 /// or whether every required method is present on the target API level.
 pub fn interface(class: &str, interface: &str, methods: &[Method<'_>]) -> Result<Vec<u8>, Error> {
-    validate_classes(class, interface)?;
-    if class == "Ljava/lang/Object;" || interface == "Ljava/lang/Object;" {
-        return Err(Error::InvalidClass);
-    }
-    validate_methods(methods)?;
-    Ok(dex::native_class(class, interface, methods))
+    InterfaceSpec::new(class, interface, methods).emit_dex()
 }
 
 /// Emit a build-time class that calls its superclass's no-arg constructor
