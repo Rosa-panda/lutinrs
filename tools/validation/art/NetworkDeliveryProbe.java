@@ -72,6 +72,7 @@ public final class NetworkDeliveryProbe extends Instrumentation {
                     output.putString("lutinrs_udp_queue_overflow", "verified cumulative overflow on private loopback only");
                     output.putString("lutinrs_udp_receive_batch", "verified bounded recvmmsg on private loopback only");
                     output.putString("lutinrs_udp_send_batch", "verified scatter-gather datagrams and accepted prefix on private loopback only");
+                    output.putString("lutinrs_udp_same_socket", "verified timestamped receive and scatter-gather reply on the same app socket");
                     int tcp = verifyPrivateTcpInfo();
                     if (tcp != 0) {
                         output.putInt("lutinrs_tcp_info_failure", tcp);

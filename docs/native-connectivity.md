@@ -82,8 +82,9 @@ Host CheckJNI tests coalescing, equal JNI parcel wrappers and stale events.
 
 `TimestampedUdp` wraps an application-supplied connected UDP socket.
 It requests only the time64 `SO_TIMESTAMPNS_NEW` per-socket software
-receive timestamp. It does not open or connect a socket, change network
-policy, inspect a foreign socket, or send any data. The option is shared by
+receive timestamp. Setting up timestamped receive does not open or
+connect a socket, change network policy, inspect a foreign socket, or
+send any data. The option is shared by
 descriptor aliases; do not use a second reader or modifier on that socket.
 Nonblocking receive writes directly to the caller's payload buffer. An
 empty received datagram, a would-block result, payload truncation, and
@@ -134,6 +135,8 @@ benchmark is claimed.
 UDP socket. It offers at most eight datagrams in one `sendmmsg` call.
 Each datagram can carry a fixed header and a borrowed payload without first
 joining them in a Rust buffer. This does not eliminate the kernel's copy.
+The same send operation is available directly on an existing
+`TimestampedUdp` for two-way traffic without cloning its descriptor.
 A zero-length message is valid. No endpoint is selected by the bridge.
 The wrapper does not change the descriptor's nonblocking mode.
 

@@ -337,6 +337,14 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateD
         {
             return Err(24);
         }
+        // Reuse the timestamped receiver's own socket for a reply before
+        // handing the opposite endpoint to the separate send-only wrapper.
+        let reply = [DatagramParts { header: b"a", payload: b"ck" }];
+        if receiver.try_send_batch(&reply).map_err(|_| 34)? != 1 { return Err(35); }
+        sender.set_read_timeout(Some(Duration::from_millis(900))).map_err(|_| 36)?;
+        let mut echo = [0_u8; 4];
+        let echoed = sender.recv(&mut echo).map_err(|_| 37)?;
+        if echoed != 3 || &echo[..3] != b"ack" { return Err(38); }
         let mut sender = ConnectedUdpBatchSender::new(sender).map_err(|_| 25)?;
         let parts = [
             DatagramParts { header: b"w", payload: b"ide" },
