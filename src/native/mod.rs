@@ -215,7 +215,7 @@ pub use work_breakdown::{NativeWorkBreakdown, WorkBreakdownError};
 #[cfg(target_os = "android")]
 mod performance_hint;
 #[cfg(target_os = "android")]
-pub use performance_hint::{AppPerformanceHintSession, HintPowerPreference, PerformanceHintError};
+pub use performance_hint::{with_current_hint_worker, AppHintWorker, AppHintWorkerGroup, AppPerformanceHintSession, HintPowerPreference, PerformanceHintError};
 mod capability;
 pub use capability::{ApiEligibility, NativeFacility, NativeRequirement};
 #[cfg(target_os = "android")]

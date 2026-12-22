@@ -82,6 +82,18 @@ fn power_preference_api() -> Option<SetPowerPreference> {
     })
 }
 
+type SetOwnedWorkers = unsafe extern "C" fn(*mut Session, *const i32, usize) -> i32;
+fn set_owned_workers_api() -> Option<SetOwnedWorkers> {
+    static API: OnceLock<Option<SetOwnedWorkers>> = OnceLock::new();
+    *API.get_or_init(|| {
+        super::image_reader::lookup_optional(c"libandroid.so", c"APerformanceHint_setThreads")
+            // SAFETY: fixed public API34 NDK symbol checked with the NDK header.
+            .map(|ptr| unsafe {
+                core::mem::transmute::<*mut c_void, SetOwnedWorkers>(ptr.as_ptr())
+            })
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HintPowerPreference {
     Default,
@@ -160,6 +172,8 @@ fn api() -> Result<&'static Api, PerformanceHintError> {
 pub enum PerformanceHintError {
     Unavailable,
     InvalidDuration,
+    InvalidWorkerGroup,
+    WorkerRetargetUnavailable,
     StructuredReportUnavailable,
     PowerPreferenceUnavailable,
     Native { operation: &'static str, code: i32 },
@@ -186,6 +200,124 @@ fn check(operation: &'static str, code: i32) -> Result<(), PerformanceHintError>
         Err(PerformanceHintError::Native { operation, code })
     }
 }
+/// A live app-thread token, with no public numeric thread ID.
+#[derive(Clone, Copy)]
+pub struct AppHintWorker<'worker> {
+    thread: i32,
+    _lifetime: &'worker (),
+}
+
+/// Supply a live token only while this caller is on the current app thread.
+/// A nested scoped child can receive it; it cannot be saved to use after
+/// this closure returns or sent to a detached worker.
+pub fn with_current_hint_worker<R>(
+    run: impl for<'worker> FnOnce(AppHintWorker<'worker>) -> R,
+) -> Result<R, PerformanceHintError> {
+    let thread = unsafe { gettid() };
+    if thread <= 0 {
+        return Err(PerformanceHintError::Unavailable);
+    }
+    let alive = ();
+    Ok(run(AppHintWorker {
+        thread,
+        _lifetime: &alive,
+    }))
+}
+
+/// An app-owned, native multi-thread hint session. The worker lifetimes
+/// outlast this handle. This owner is not exported as a mutable single-thread
+/// session, which would lose that lifetime guarantee.
+pub struct AppHintWorkerGroup<'workers> {
+    session: AppPerformanceHintSession,
+    count: usize,
+    _workers: PhantomData<&'workers ()>,
+}
+
+fn distinct_worker_ids(workers: &[AppHintWorker<'_>]) -> Result<[i32; 8], PerformanceHintError> {
+    let mut ids = [0; 8];
+    if workers.is_empty() || workers.len() > ids.len() {
+        return Err(PerformanceHintError::InvalidWorkerGroup);
+    }
+    for (i, worker) in workers.iter().enumerate() {
+        if ids[..i].contains(&worker.thread) {
+            return Err(PerformanceHintError::InvalidWorkerGroup);
+        }
+        ids[i] = worker.thread;
+    }
+    Ok(ids)
+}
+
+impl<'workers> AppHintWorkerGroup<'workers> {
+    /// Create a fixed group of 1–8 currently scoped app workers. Duplicates
+    /// fail before reaching Android. The caller controls the measured work;
+    /// the platform owns all scheduling decisions and can refuse the session.
+    pub fn new(
+        workers: &[AppHintWorker<'workers>],
+        target: Duration,
+    ) -> Result<Self, PerformanceHintError> {
+        let ids = distinct_worker_ids(workers)?;
+        Ok(Self {
+            session: AppPerformanceHintSession::create_for_owned_workers(
+                &ids[..workers.len()],
+                target,
+            )?,
+            count: workers.len(),
+            _workers: PhantomData,
+        })
+    }
+
+    /// Move an existing app-owned native session to a new scoped worker
+    /// set (API34+). On success its target, report record and preference
+    /// stay with the same native owner. Any error closes this consumed
+    /// group rather than exposing a session with uncertain worker identity.
+    pub fn replace_workers<'replacement>(
+        self,
+        workers: &[AppHintWorker<'replacement>],
+    ) -> Result<AppHintWorkerGroup<'replacement>, PerformanceHintError> {
+        let ids = distinct_worker_ids(workers)?;
+        let set = set_owned_workers_api().ok_or(PerformanceHintError::WorkerRetargetUnavailable)?;
+        // SAFETY: both old and replacement workers are still live. Only the
+        // new lifetime is attached to a session after confirmed native success.
+        check("APerformanceHint_setThreads", unsafe {
+            set(self.session.raw.as_ptr(), ids.as_ptr(), workers.len())
+        })?;
+        Ok(AppHintWorkerGroup {
+            session: self.session,
+            count: workers.len(),
+            _workers: PhantomData,
+        })
+    }
+
+    pub fn worker_count(&self) -> usize {
+        self.count
+    }
+    pub fn target_duration(&self) -> Duration {
+        self.session.target_duration()
+    }
+    pub fn preferred_update_interval(&self) -> Option<Duration> {
+        self.session.preferred_update_interval()
+    }
+
+    pub fn update_target(&mut self, target: Duration) -> Result<(), PerformanceHintError> {
+        self.session.update_target(target)
+    }
+    pub fn report_actual(&mut self, actual: Duration) -> Result<(), PerformanceHintError> {
+        self.session.report_actual(actual)
+    }
+    pub fn report_breakdown(
+        &mut self,
+        completed: NativeWorkBreakdown,
+    ) -> Result<(), PerformanceHintError> {
+        self.session.report_breakdown(completed)
+    }
+    pub fn set_power_preference(
+        &mut self,
+        preference: HintPowerPreference,
+    ) -> Result<(), PerformanceHintError> {
+        self.session.set_power_preference(preference)
+    }
+}
+
 /// Explicit scoped hints for the current application rendering/work thread.
 /// No foreign thread IDs are accepted. No automatic update loop or claim
 /// of actual CPU/GPU performance. The caller supplies measured durations.
@@ -200,16 +332,27 @@ pub struct AppPerformanceHintSession {
 }
 impl AppPerformanceHintSession {
     pub fn for_current_thread(target: Duration) -> Result<Self, PerformanceHintError> {
-        let target_ns = nanos(target)?;
-        let api = api()?;
-        let manager =
-            NonNull::new(unsafe { (api.manager)() }).ok_or(PerformanceHintError::Unavailable)?;
         let thread = unsafe { gettid() };
         if thread <= 0 {
             return Err(PerformanceHintError::Unavailable);
         }
-        let raw = NonNull::new(unsafe { (api.create)(manager.as_ptr(), &thread, 1, target_ns) })
-            .ok_or(PerformanceHintError::Unavailable)?;
+        Self::create_for_owned_workers(&[thread], target)
+    }
+
+    fn create_for_owned_workers(
+        workers: &[i32],
+        target: Duration,
+    ) -> Result<Self, PerformanceHintError> {
+        let target_ns = nanos(target)?;
+        let api = api()?;
+        let manager =
+            NonNull::new(unsafe { (api.manager)() }).ok_or(PerformanceHintError::Unavailable)?;
+        // Only private callers can provide IDs; all come from a live Rust
+        // caller or scoped app worker token, never an external target.
+        let raw = NonNull::new(unsafe {
+            (api.create)(manager.as_ptr(), workers.as_ptr(), workers.len(), target_ns)
+        })
+        .ok_or(PerformanceHintError::Unavailable)?;
         let preferred = unsafe { (api.preferred)(manager.as_ptr()) };
         let preferred = u64::try_from(preferred)
             .ok()

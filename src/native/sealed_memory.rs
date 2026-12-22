@@ -31,6 +31,7 @@ const REQUIRED_SEALS: i32 = IMMUTABLE_SEALS | NOEXEC_SEAL;
 #[link(name = "c")]
 unsafe extern "C" {
     fn fcntl(fd: i32, command: i32, ...) -> i32;
+    fn getpagesize() -> i32;
     fn mmap(
         addr: *mut c_void,
         len: usize,
@@ -307,49 +308,74 @@ impl SealedAppMemory {
 
     /// A checked read-only mapping with a borrowed native lifetime.
     pub fn map(&self) -> io::Result<SealedAppMemoryView<'_>> {
-        if self.size == 0 {
+        self.map_range(0, self.size)
+    }
+
+    /// Map only the pages covering a checked byte range. Unaligned offsets
+    /// are supported without hard-coding the Android kernel page size.
+    pub fn map_range(&self, offset: usize, length: usize) -> io::Result<SealedAppMemoryView<'_>> {
+        if offset > self.size || length > self.size - offset {
+            return Err(size_error());
+        }
+        if length == 0 {
             return Ok(SealedAppMemoryView {
-                memory: self,
+                _memory: self,
                 pointer: None,
+                mapping_size: 0,
+                prefix: 0,
+                size: 0,
             });
         }
-        // A private PROT_READ view does not request shared writable
-        // eligibility from kernels that deny such maps of sealed files.
+        let page = usize::try_from(unsafe { getpagesize() })
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| io::Error::other("invalid native page size"))?;
+        let prefix = offset % page;
+        // Caller range is already contained by the sealed valid file size.
+        let mapping_size = prefix.checked_add(length).ok_or_else(size_error)?;
+        let mapping_offset = isize::try_from(offset - prefix).map_err(|_| size_error())?;
+        // The read scope must not request shared-write eligibility.
         let raw = unsafe {
             mmap(
                 ptr::null_mut(),
-                self.size,
+                mapping_size,
                 PROT_READ,
                 MAP_PRIVATE,
                 self.fd.as_raw_fd(),
-                0,
+                mapping_offset,
             )
         };
         if raw as usize == usize::MAX {
             return Err(io::Error::last_os_error());
         }
         let Some(pointer) = NonNull::new(raw.cast()) else {
-            unsafe { munmap(raw, self.size) };
+            unsafe { munmap(raw, mapping_size) };
             return Err(io::Error::other("native read-only mapping is null"));
         };
         Ok(SealedAppMemoryView {
-            memory: self,
+            _memory: self,
             pointer: Some(pointer),
+            mapping_size,
+            prefix,
+            size: length,
         })
     }
 }
 
 pub struct SealedAppMemoryView<'memory> {
-    memory: &'memory SealedAppMemory,
+    _memory: &'memory SealedAppMemory,
     pointer: Option<NonNull<u8>>,
+    mapping_size: usize,
+    prefix: usize,
+    size: usize,
 }
 impl SealedAppMemoryView<'_> {
     pub fn bytes(&self) -> &[u8] {
         match self.pointer {
-            // SAFETY: full kernel seals prevent any shared writer or shrink;
-            // the read-only mapping is live and the returned view borrows it.
+            // SAFETY: full kernel seals prevent shared writes or shrink,
+            // and the requested subrange is contained by the live map.
             Some(pointer) => unsafe {
-                core::slice::from_raw_parts(pointer.as_ptr(), self.memory.size)
+                core::slice::from_raw_parts(pointer.as_ptr().add(self.prefix), self.size)
             },
             None => &[],
         }
@@ -358,7 +384,7 @@ impl SealedAppMemoryView<'_> {
 impl Drop for SealedAppMemoryView<'_> {
     fn drop(&mut self) {
         if let Some(pointer) = self.pointer {
-            unsafe { munmap(pointer.as_ptr().cast(), self.memory.size) };
+            unsafe { munmap(pointer.as_ptr().cast(), self.mapping_size) };
         }
     }
 }
@@ -367,6 +393,21 @@ impl Drop for SealedAppMemoryView<'_> {
 mod tests {
     use super::*;
     use std::os::unix::fs::FileExt;
+
+    #[test]
+    fn maps_exact_ranges_on_both_sides_of_the_native_page_boundary() {
+        let page = usize::try_from(unsafe { getpagesize() }).unwrap();
+        let data = SealedAppMemory::try_generate(c"page-boundary", page + 5, |bytes| {
+            bytes[page - 1..page + 3].copy_from_slice(b"wide");
+            Ok::<_, io::Error>(page + 3)
+        })
+        .unwrap();
+        assert_eq!(data.map_range(page - 1, 4).unwrap().bytes(), b"wide");
+        assert_eq!(data.map_range(page + 1, 2).unwrap().bytes(), b"de");
+        assert!(data.map_range(data.len(), 0).unwrap().bytes().is_empty());
+        assert!(data.map_range(data.len(), 1).is_err());
+        assert!(data.map_range(usize::MAX, usize::MAX).is_err());
+    }
 
     #[test]
     fn generates_into_new_pages_and_seals_only_the_declared_prefix() {

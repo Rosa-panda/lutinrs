@@ -413,3 +413,30 @@ These counters include all app process threads and are not per-task
 attribution. No process/thread selector or scheduling change is exposed.
 See [Linux resource accounting](https://man7.org/linux/man-pages/man2/getrusage.2.html)
 and [Bionic's syscall declaration](https://android.googlesource.com/platform/bionic/+/master/libc/SYSCALLS.TXT).
+
+
+### Scope a performance-hint session to live app workers
+
+`with_current_hint_worker` gives an app thread a token usable only
+inside that synchronous scope. Nested scoped Rust threads can share a
+token without exposing or importing a raw thread ID. `AppHintWorkerGroup`
+validates a small nonempty distinct set and holds their scope lifetimes
+through native session teardown. All NDK reports remain advisory and
+must describe completed application work; no CPU control is exposed.
+
+The [public ADPF createSession contract](https://developer.android.com/ndk/reference/group/a-performance-hint#aperformancehint_createsession)
+requires all IDs to belong to the process's own thread group. See the
+[AOSP NDK header](https://android.googlesource.com/platform/frameworks/native/+/master/include/android/performance_hint.h).
+The emulator fixture proves duplicate rejection and attempts a live
+two-thread session. If the emulator refuses to create one, that is
+reported explicitly rather than counted as a working device hint.
+
+
+On API 34, `replace_workers` can move the *same* native session to
+a new set of scoped app workers. The new lifetime is assigned only
+after `APerformanceHint_setThreads` succeeds. An error closes the
+consumed group so a caller cannot keep reporting against uncertain
+ownership. No numeric IDs or unsupported foreign worker handles enter
+the API. The fixture distinguishes a real replacement from an
+unavailable group/API; creating or replacing a hint is not a CPU
+frequency or throughput claim.

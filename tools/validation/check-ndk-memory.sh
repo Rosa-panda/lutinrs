@@ -10,6 +10,7 @@ cat > "$src" <<'C'
 #include <android/sharedmem_jni.h>
 #include <sys/mman.h>
 #include <fcntl.h>
+#include <unistd.h>
 #include <linux/memfd.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -22,6 +23,7 @@ TYPE(ASharedMemory_dupFromJava,int(*)(JNIEnv*,jobject));
 #endif
 #if __ANDROID_API__ >= 30
 TYPE(memfd_create,int(*)(const char*,unsigned));
+TYPE(getpagesize,int(*)(void));
 TYPE(fcntl,int(*)(int,int,...));
 _Static_assert(F_GETFD==1 && FD_CLOEXEC==1,"descriptor-only inheritance flags");
 _Static_assert(MFD_CLOEXEC==1 && MFD_NOEXEC_SEAL==8,"memfd flags");

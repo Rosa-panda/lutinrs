@@ -1102,6 +1102,60 @@ fn verify_native_vulkan_queue() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn verify_native_adpf_workers(api_level: i32) -> Result<(), String> {
+    use lutin_android_bridge::native::{
+        with_current_hint_worker, AppHintWorkerGroup, PerformanceHintError,
+    };
+    use std::time::{Duration, Instant};
+
+    with_current_hint_worker(|parent| {
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                with_current_hint_worker(|child| {
+                    let target = Duration::from_millis(16);
+                    if !matches!(AppHintWorkerGroup::new(&[parent, parent], target),
+                        Err(PerformanceHintError::InvalidWorkerGroup))
+                    {
+                        return Err("duplicate ADPF worker token reached native creation".to_owned());
+                    }
+                    match AppHintWorkerGroup::new(&[parent, child], target) {
+                        Ok(mut group) => {
+                            if group.worker_count() != 2 || group.target_duration() != target {
+                                return Err("native ADPF group ownership geometry".to_owned());
+                            }
+                            let start = Instant::now();
+                            let mut checksum = 0_u64;
+                            for i in 1..256_u64 {
+                                checksum = std::hint::black_box(checksum.wrapping_add(i));
+                            }
+                            std::hint::black_box(checksum);
+                            group.report_actual(start.elapsed()).map_err(|error| error.to_string())?;
+                            log::info!("LutinRS verified scoped multi-worker Android ADPF session");
+                            if api_level >= 34 {
+                                match group.replace_workers(&[child]) {
+                                    Ok(rebound) if rebound.worker_count() == 1 && rebound.target_duration() == target => {
+                                        log::info!("LutinRS verified native ADPF worker replacement on one retained session");
+                                    }
+                                    Ok(_) => return Err("native ADPF replacement lost the original target".into()),
+                                    Err(PerformanceHintError::WorkerRetargetUnavailable) |
+                                    Err(PerformanceHintError::Native { operation: "APerformanceHint_setThreads", code: 38 | -38 }) =>
+                                        log::info!("LutinRS native ADPF worker replacement unavailable"),
+                                    Err(error) => return Err(error.to_string()),
+                                }
+                            }
+                        }
+                        Err(PerformanceHintError::Unavailable) => {
+                            log::info!("LutinRS Android multi-worker ADPF unavailable after scoped worker validation");
+                        }
+                        Err(error) => return Err(error.to_string()),
+                    }
+                    Ok(())
+                }).map_err(|error| error.to_string())?
+            }).join().map_err(|_| "ADPF fixture worker panicked".to_owned())?
+        })
+    }).map_err(|error| error.to_string())?
+}
+
 fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> {
     std::thread::spawn(move || -> Result<(), String> {
         use lutin_android_bridge::native::{
@@ -1263,6 +1317,7 @@ fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> 
                     }
                     Err(error) => return Err(error.into()),
                 }
+                verify_native_adpf_workers(api_level)?;
             }
             Ok(())
         })();
@@ -3515,7 +3570,18 @@ fn verify_sealed_app_memory() -> Result<(), Box<dyn std::error::Error>> {
     if observed != BYTES.len() as i64 {
         return Err("sealed descriptor did not preserve bytes across the private Binder".into());
     }
-    log::info!("LutinRS verified non-executable immutable app memfd through private Binder");
+    let windowed = SealedAppMemory::try_generate(c"lutinrs-sealed-window", 32768, |staging| {
+        staging[16383..16387].copy_from_slice(b"edge");
+        Ok::<_, std::io::Error>(16387)
+    })?;
+    if windowed.map_range(16383, 4)?.bytes() != b"edge"
+        || windowed.map_range(16385, 2)?.bytes() != b"ge"
+        || !windowed.map_range(16387, 0)?.bytes().is_empty()
+        || windowed.map_range(16387, 1).is_ok()
+    {
+        return Err("bounded nonzero-offset native sealed mapping mismatch".into());
+    }
+    log::info!("LutinRS verified sealed memfd private Binder handoff and native range mapping");
     Ok(())
 }
 

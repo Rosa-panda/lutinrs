@@ -46,6 +46,9 @@ TYPE(APerformanceHint_getPreferredUpdateRateNanos,int64_t(*)(APerformanceHintMan
 TYPE(APerformanceHint_updateTargetWorkDuration,int(*)(APerformanceHintSession*,int64_t));
 TYPE(APerformanceHint_reportActualWorkDuration,int(*)(APerformanceHintSession*,int64_t));
 TYPE(APerformanceHint_closeSession,void(*)(APerformanceHintSession*));
+#if __ANDROID_API__ >= 34
+TYPE(APerformanceHint_setThreads,int(*)(APerformanceHintSession*,const int32_t*,size_t));
+#endif
 TYPE(gettid,pid_t(*)(void));
 #endif
 C

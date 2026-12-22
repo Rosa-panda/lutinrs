@@ -146,3 +146,11 @@ This avoids requesting shared-write eligibility on kernels that
 reject even a read-only shared map from a write-capable descriptor
 after sealing. It never changes the file seals or Android policy.
 See the [Android kernel memfd mapping checks](https://android.googlesource.com/kernel/common/+/refs/heads/android-mainline/mm/memfd.c).
+
+`map_range` uses the real Bionic page size and aligns down only the
+native mapping base. The borrowed Rust slice is exactly the requested
+initialized subrange; rounded mapping bytes cannot leak into the view.
+This can avoid mapping a whole large anonymous file for a small range.
+See the [Bionic page-size implementation](https://android.googlesource.com/platform/bionic/+/249a7ae70e3e051d55696d5028f2c3600ab6a6f0/libc/bionic/getpagesize.cpp).
+Linux tests cover crossing a real page boundary, and the Android fixture
+checks a nonzero-offset range, empty end and overrun rejection.
