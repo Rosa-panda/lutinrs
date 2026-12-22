@@ -159,6 +159,25 @@ fn capabilities_reports_explicit_android_api_and_abi_without_acting_on_a_device(
             .lines()
             .any(|line| line == "aaudio-playback-timestamp\t26\tneeds-runtime-probe"));
     }
+    for api in [29, 30, 31, 33, 34, 35] {
+        let api_arg = api.to_string();
+        let run = invoke(tmp.path(), &["capabilities", "--api", &api_arg, "--abi", "arm64-v8a"]);
+        assert!(run.status.success());
+        let output = String::from_utf8(run.stdout).unwrap();
+        for (name, floor) in [
+            ("native-image-crop", 30),
+            ("native-image-straight-alpha", 30),
+            ("native-jpeg-webp-encode", 30),
+            ("native-image-animation", 31),
+            ("app-owned-voip-disconnect-reason", 34),
+            ("aaudio-exact-output-device", 26),
+            ("aaudio-boottime-playback-timestamp", 26),
+        ] {
+            let expected = if api < floor { "too-old" } else { "needs-runtime-probe" };
+            let row = format!("{name}\t{floor}\t{expected}");
+            assert_eq!(output.lines().filter(|line| *line == row).count(), 1);
+        }
+    }
     failing(invoke(
         tmp.path(),
         &["capabilities", "--api", "0", "--abi", "arm64-v8a"],

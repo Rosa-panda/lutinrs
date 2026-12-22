@@ -50,7 +50,11 @@ pub enum NativeFacility {
     NativeYuvAsyncAcquire,
     RgbaConsumerDefaultDataSpace,
     NativeImageDecode,
+    NativeImageCrop,
+    NativeImageStraightAlpha,
+    NativeImageAnimation,
     NativePngEncode,
+    NativeJpegWebpEncode,
     AAudioOutput,
     AAudioStartupObservation,
     AAudioControlNotices,
@@ -58,6 +62,8 @@ pub enum NativeFacility {
     AAudioPositionalOutput,
     AAudioOutputCaptureRestriction,
     AAudioPlaybackTimestamp,
+    AAudioExactOutputDevice,
+    AAudioBootTimePlaybackTimestamp,
     AAudioCommunicationAttributes,
     AAudioEffectSessionAllocation,
     AAudioResourceRelease,
@@ -78,6 +84,7 @@ pub enum NativeFacility {
     AppOwnedVoipRegistrationObservation,
     AppOwnedVoipMuteObservation,
     AppOwnedVoipEndpointIdentity,
+    AppOwnedVoipDisconnectReason,
     DefaultNetworkCallback,
     AppSocketRouting,
     DefaultNetworkPolicyCallback,
@@ -149,7 +156,11 @@ impl NativeFacility {
         Self::NativeYuvAsyncAcquire,
         Self::RgbaConsumerDefaultDataSpace,
         Self::NativeImageDecode,
+        Self::NativeImageCrop,
+        Self::NativeImageStraightAlpha,
+        Self::NativeImageAnimation,
         Self::NativePngEncode,
+        Self::NativeJpegWebpEncode,
         Self::AAudioOutput,
         Self::AAudioStartupObservation,
         Self::AAudioControlNotices,
@@ -157,6 +168,8 @@ impl NativeFacility {
         Self::AAudioPositionalOutput,
         Self::AAudioOutputCaptureRestriction,
         Self::AAudioPlaybackTimestamp,
+        Self::AAudioExactOutputDevice,
+        Self::AAudioBootTimePlaybackTimestamp,
         Self::AAudioCommunicationAttributes,
         Self::AAudioEffectSessionAllocation,
         Self::AAudioResourceRelease,
@@ -177,6 +190,7 @@ impl NativeFacility {
         Self::AppOwnedVoipRegistrationObservation,
         Self::AppOwnedVoipMuteObservation,
         Self::AppOwnedVoipEndpointIdentity,
+        Self::AppOwnedVoipDisconnectReason,
         Self::DefaultNetworkCallback,
         Self::AppSocketRouting,
         Self::DefaultNetworkPolicyCallback,
@@ -233,7 +247,11 @@ impl NativeFacility {
             Self::NativeYuvAsyncAcquire => "native-yuv-async-acquire",
             Self::RgbaConsumerDefaultDataSpace => "rgba-consumer-default-dataspace",
             Self::NativeImageDecode => "native-image-decode",
+            Self::NativeImageCrop => "native-image-crop",
+            Self::NativeImageStraightAlpha => "native-image-straight-alpha",
+            Self::NativeImageAnimation => "native-image-animation",
             Self::NativePngEncode => "native-png-encode",
+            Self::NativeJpegWebpEncode => "native-jpeg-webp-encode",
             Self::AAudioOutput => "aaudio-output",
             Self::AAudioStartupObservation => "aaudio-startup-observation",
             Self::AAudioControlNotices => "aaudio-control-notices",
@@ -241,6 +259,8 @@ impl NativeFacility {
             Self::AAudioPositionalOutput => "aaudio-positional-output",
             Self::AAudioOutputCaptureRestriction => "aaudio-output-capture-restriction",
             Self::AAudioPlaybackTimestamp => "aaudio-playback-timestamp",
+            Self::AAudioExactOutputDevice => "aaudio-exact-output-device",
+            Self::AAudioBootTimePlaybackTimestamp => "aaudio-boottime-playback-timestamp",
             Self::AAudioCommunicationAttributes => "aaudio-communication-attributes",
             Self::AAudioEffectSessionAllocation => "aaudio-effect-session-allocation",
             Self::AAudioResourceRelease => "aaudio-resource-release",
@@ -261,6 +281,7 @@ impl NativeFacility {
             Self::AppOwnedVoipRegistrationObservation => "app-owned-voip-registration-observation",
             Self::AppOwnedVoipMuteObservation => "app-owned-voip-mute-observation",
             Self::AppOwnedVoipEndpointIdentity => "app-owned-voip-endpoint-identity",
+            Self::AppOwnedVoipDisconnectReason => "app-owned-voip-disconnect-reason",
             Self::DefaultNetworkCallback => "default-network-callback",
             Self::AppSocketRouting => "app-socket-routing",
             Self::DefaultNetworkPolicyCallback => "default-network-policy-callback",
@@ -312,11 +333,18 @@ impl NativeFacility {
             RgbaConsumerDefaultDataSpace | AAudioHardwareOutputFormat => (34, true),
             AAudioOutput
             | AAudioPlaybackTimestamp
+            | AAudioExactOutputDevice
+            | AAudioBootTimePlaybackTimestamp
             | AAudioStartupObservation
             | AAudioControlNotices | AAudioFixedCallbackQuantum => (26, true),
             AAudioPositionalOutput => (32, true),
             AAudioOutputCaptureRestriction => (29, true),
-            NativeImageDecode | NativePngEncode | AAudioResourceRelease => (30, true),
+            NativeImageDecode
+            | NativeImageCrop
+            | NativeImageStraightAlpha
+            | NativePngEncode
+            | NativeJpegWebpEncode
+            | AAudioResourceRelease => (30, true),
             AAudioCommunicationAttributes | AAudioEffectSessionAllocation => (28, true),
             AacCodec | AacMp4Muxer => (21, true),
             AvcLiveEncoderControls | AvcDecoderSurfaceHandoff => (26, true),
@@ -328,12 +356,15 @@ impl NativeFacility {
             | SystemFontMatching
             | AppAsyncTrace => (29, true),
             ThermalMonitor => (30, true),
-            ThermalHeadroom | JavaMotionEventCopy | HardwareBufferIdentity => (31, true),
+            ThermalHeadroom | JavaMotionEventCopy | HardwareBufferIdentity | NativeImageAnimation => {
+                (31, true)
+            }
             PerformanceHint => (33, true),
             AppOwnedVoipAccount
             | AppOwnedVoipRegistrationObservation
             | AppOwnedVoipMuteObservation
-            | AppOwnedVoipEndpointIdentity => (34, true),
+            | AppOwnedVoipEndpointIdentity
+            | AppOwnedVoipDisconnectReason => (34, true),
             DefaultNetworkCallback | CameraMetadata => (24, true),
         };
         NativeRequirement {
@@ -446,6 +477,13 @@ mod tests {
             (NativeCodecDiagnostics, 28),
             (AppOwnedVoipMuteObservation, 34),
             (AppOwnedVoipEndpointIdentity, 34),
+            (NativeImageCrop, 30),
+            (NativeImageStraightAlpha, 30),
+            (NativeImageAnimation, 31),
+            (NativeJpegWebpEncode, 30),
+            (AppOwnedVoipDisconnectReason, 34),
+            (AAudioExactOutputDevice, 26),
+            (AAudioBootTimePlaybackTimestamp, 26),
         ] {
             assert!(NativeFacility::ALL.contains(&facility));
             for lp64 in [false, true] {
