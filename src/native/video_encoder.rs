@@ -1,5 +1,5 @@
 //! App-owned EGL/MediaCodec Surface encoder, without camera or raw pixel staging.
-use super::{check, CodecFormat, CodecOutput, MediaCodecError, NativeAudioCodec};
+use super::{CodecFormat, CodecOutput, MediaCodecError, NativeAudioCodec, check};
 use crate::native::NativeWindow;
 use core::{ffi::c_void, ptr::NonNull};
 use std::time::Duration;
@@ -7,6 +7,7 @@ use std::time::Duration;
 #[link(name = "mediandk")]
 unsafe extern "C" {
     fn AMediaCodec_createInputSurface(codec: *mut super::Codec, out: *mut *mut c_void) -> i32;
+    fn AMediaCodec_setParameters(codec: *mut super::Codec, params: *const super::Format) -> i32;
     fn AMediaCodec_signalEndOfInputStream(codec: *mut super::Codec) -> i32;
 }
 
@@ -56,6 +57,13 @@ pub struct AvcSurfaceEncoderOutput<'a> {
     core: &'a mut NativeAudioCodec,
 }
 impl AvcSurfaceEncoderOutput<'_> {
+    /// Request a sync frame on the same app-owned encoder while its input
+    /// Surface is borrowed. A successful request is not a frame observation.
+    /// Confirm with the flag and timestamp of a later output packet.
+    pub fn request_sync_frame(&mut self) -> Result<(), MediaCodecError> {
+        request_sync_frame(self.core)
+    }
+
     pub fn poll(&mut self, timeout: Duration) -> Result<CodecOutput<'_>, MediaCodecError> {
         self.core.output(timeout)
     }
@@ -99,6 +107,13 @@ impl NativeAvcSurfaceEncoder {
         ))
     }
 
+    /// Ask the codec to produce a sync frame soon (API 26+).
+    /// No automatic retries and no synthetic output flags. If the codec
+    /// ignores the hint, output packets remain the only authority.
+    pub fn request_sync_frame(&mut self) -> Result<(), MediaCodecError> {
+        request_sync_frame(&mut self.core)
+    }
+
     pub fn finish_input(&mut self) -> Result<(), MediaCodecError> {
         self.core.ready()?;
         if self.core.input_eos {
@@ -121,4 +136,19 @@ impl NativeAvcSurfaceEncoder {
     pub fn close(self) -> Result<(), MediaCodecError> {
         self.core.close()
     }
+}
+
+fn request_sync_frame(core: &mut NativeAudioCodec) -> Result<(), MediaCodecError> {
+    core.ready()?;
+    if core.input_eos {
+        return Err(MediaCodecError::InputEnded);
+    }
+    let mut params = CodecFormat::new()?;
+    // Android's public MediaCodec parameter key is request-sync with integer zero.
+    params.set_int(c"request-sync", 0);
+    // SAFETY: the started exclusive AVC encoder and NDK params live for the
+    // call. Android does not adopt the AMediaFormat (caller drops it).
+    check("AMediaCodec_setParameters(request-sync)", unsafe {
+        AMediaCodec_setParameters(core.raw.as_ptr(), params.raw.as_ptr())
+    })
 }

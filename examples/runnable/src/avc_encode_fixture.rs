@@ -1,6 +1,6 @@
 //! App-generated EGL colors encoded and decoded without physical capture.
 use lutin_android_bridge::native::{
-    AvcSurfaceEncodeConfig, CodecFormat, CodecOutput, EglDisplay, InputResult,
+    AvcSurfaceEncodeConfig, CodecFormat, CodecOutput, EglDisplay, InputResult, MediaCodecError,
     NativeAvcSurfaceDecoder, NativeAvcSurfaceEncoder, SurfaceVideoOutput,
 };
 use std::time::{Duration, Instant};
@@ -17,6 +17,7 @@ struct FixturePackets {
     format: Option<CodecFormat>,
     frames: Vec<(i64, Vec<u8>)>,
     output_ended: bool,
+    sync_timestamps: Vec<i64>,
 }
 impl FixturePackets {
     fn accept(&mut self, output: CodecOutput<'_>) -> Result<bool, Box<dyn std::error::Error>> {
@@ -29,10 +30,13 @@ impl FixturePackets {
             CodecOutput::Packet(packet) => {
                 let info = packet.info();
                 if !info.is_config() && !packet.bytes().is_empty() {
-                    if self.frames.len() >= 2 || packet.bytes().len() > 65_536 {
+                    if self.frames.len() >= 4 || packet.bytes().len() > 65_536 {
                         return Err("unexpected synthetic AVC encoder payload".into());
                     }
-                    // Fixture owns two tiny compressed samples for independent
+                    if info.is_sync() {
+                        self.sync_timestamps.push(info.presentation_time_us);
+                    }
+                    // Fixture owns tiny compressed samples for independent
                     // readback; no raw RGBA/YUV is copied into the encoder.
                     self.frames
                         .push((info.presentation_time_us, packet.bytes().to_vec()));
@@ -57,7 +61,7 @@ fn encode_and_decode() -> Result<(), Box<dyn std::error::Error>> {
         height: 32,
         bitrate: 150_000,
         frames_per_second: 20,
-        keyframe_seconds: 1,
+        keyframe_seconds: 10,
     })?;
     let mut output = FixturePackets::default();
     {
@@ -70,7 +74,27 @@ fn encode_and_decode() -> Result<(), Box<dyn std::error::Error>> {
         }
         let mut ctx = config.context()?;
         let mut current = ctx.bind(&mut surface)?;
-        for ((r, g, b), at) in [((1.0, 0.0, 0.0), 30), ((0.0, 0.0, 1.0), 80)] {
+        for ((r, g, b), at) in [
+            ((1.0, 0.0, 0.0), 30),
+            ((0.0, 0.0, 1.0), 80),
+            ((0.0, 1.0, 0.0), 130),
+            ((0.0, 1.0, 0.0), 180),
+        ] {
+            if at == 130 {
+                let request_deadline = Instant::now() + Duration::from_secs(2);
+                while output.frames.len() < 2 {
+                    if Instant::now() >= request_deadline || output.output_ended {
+                        return Err("native AVC output did not reach the request boundary".into());
+                    }
+                    output.accept(drain.poll(Duration::from_millis(20))?)?;
+                }
+                if output.sync_timestamps != [30_000] {
+                    return Err(
+                        "native AVC baseline did not include an ordinary non-sync frame".into(),
+                    );
+                }
+                drain.request_sync_frame()?;
+            }
             // SAFETY: current context owns the fixture Surface exclusively.
             unsafe {
                 glClearColor(r, g, b, 1.0);
@@ -89,6 +113,9 @@ fn encode_and_decode() -> Result<(), Box<dyn std::error::Error>> {
         current.unbind()?;
     }
     encoder.finish_input()?;
+    if encoder.request_sync_frame() != Err(MediaCodecError::InputEnded) {
+        return Err("native AVC encoder allowed a sync request after EOS".into());
+    }
     if encoder.split().is_ok() {
         return Err("encoder still offers a producer borrow after EOS".into());
     }
@@ -101,9 +128,13 @@ fn encode_and_decode() -> Result<(), Box<dyn std::error::Error>> {
     }
     encoder.close()?;
     let actual: Vec<_> = output.frames.iter().map(|(t, _)| *t).collect();
-    if actual != [30_000, 80_000] {
+    if actual != [30_000, 80_000, 130_000, 180_000] {
         return Err(format!("AVC encoder timestamp mismatch: {actual:?}").into());
     }
+    if !output.sync_timestamps.iter().any(|&pts| pts >= 130_000) {
+        return Err("native AVC encoder did not deliver a sync packet after the request".into());
+    }
+    log::info!("LutinRS observed an encoded sync frame after a direct NDK request");
     let format = output
         .format
         .ok_or("missing native AVC encoder output format")?;
@@ -150,6 +181,7 @@ fn verify_encoded_colors(
                 if !match (received, pts) {
                     (0, 30_000) => v.saturating_sub(u) > 30,
                     (1, 80_000) => u.saturating_sub(v) > 30,
+                    (2, 130_000) | (3, 180_000) => u < 105 && v < 105,
                     _ => false,
                 } {
                     return Err(format!("AVC encoder frame mismatch PTS={pts} U={u} V={v}").into());
@@ -159,7 +191,7 @@ fn verify_encoded_colors(
             _ => {}
         }
     }
-    if !eos || received != 2 {
+    if !eos || received != 4 {
         return Err("incorrect AVC roundtrip output count".into());
     }
     decoder.close()?;

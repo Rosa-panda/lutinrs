@@ -26,6 +26,7 @@ TYPE(AMediaCodec_createDecoderByType,AMediaCodec*(*)(const char*));
 TYPE(AMediaCodec_delete,media_status_t(*)(AMediaCodec*));
 TYPE(AMediaCodec_configure,media_status_t(*)(AMediaCodec*,const AMediaFormat*,ANativeWindow*,AMediaCrypto*,uint32_t));
 TYPE(AMediaCodec_start,media_status_t(*)(AMediaCodec*));
+TYPE(AMediaCodec_setParameters,media_status_t(*)(AMediaCodec*,const AMediaFormat*));
 TYPE(AMediaCodec_createInputSurface,media_status_t(*)(AMediaCodec*,ANativeWindow**));
 TYPE(AMediaCodec_signalEndOfInputStream,media_status_t(*)(AMediaCodec*));
 TYPE(AMediaCodec_stop,media_status_t(*)(AMediaCodec*));

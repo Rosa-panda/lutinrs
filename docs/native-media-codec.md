@@ -230,3 +230,23 @@ The fixture verifies the event's media time for a submitted synthetic frame
 and verifies retirement; it does not read physical display timing.
 
 Reference: [AOSP NDK render callback registration and dispatch](https://android.googlesource.com/platform/frameworks/av/+/e8898de104/media/ndk/NdkMediaCodec.cpp).
+
+
+### Request an AVC synchronization frame
+
+The app-owned AVC Surface encoder can ask for a sync frame with the public
+API 26 `AMediaCodec_setParameters` contract. The Rust output guard can issue
+the request while EGL borrows the input Surface. The parameter format is
+allocated only on this explicit control path, transfers no ownership, and
+is not consulted in the packet loop. Requests after end of input are rejected.
+A native OK is not proof of a keyframe: inspect the real later packet's
+`CodecPacketInfo::is_sync` and timestamp.
+
+Sources: [NDK media parameter lifetime and behavior](https://developer.android.com/ndk/reference/group/media#AMediaCodec_setParameters)
+[AOSP native parameter forwarding](https://android.googlesource.com/platform/frameworks/av/+/05b5120253a087a84f158a7e55737698269e8ae8/media/ndk/NdkMediaCodec.cpp),
+and [Android request-sync parameter](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android13-release/media/java/android/media/MediaCodec.java).
+The disposable fixture uses an interval longer than the synthetic sequence,
+checks one non-sync packet before issuing the request, requires a subsequent
+real sync flag, and decodes the app-generated EGL colors. The assertion accepts either of the
+two later packets to honor the codec's asynchronous hint contract. It does not
+measure hardware encode throughput.
