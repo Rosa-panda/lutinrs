@@ -9,6 +9,7 @@ const MANIFEST: &str = include_str!("../../../examples/runnable/Cargo.toml");
 const BUILD: &str = include_str!("../../../examples/runnable/build.rs");
 const CALLBACK: &str = include_str!("../../../examples/runnable/callback.rs");
 const APP: &str = include_str!("../../../examples/runnable/src/lib.rs");
+const ASSET: &[u8] = include_bytes!("../../../examples/runnable/assets/lutinrs-smoke.txt");
 const OLD_ID: &str = "dev.lutinrs.runnable";
 const OLD_CLASS: &str = "Ldev/lutinrs/runnable/Callback;";
 
@@ -71,6 +72,8 @@ pub fn create(
     // Atomic refusal if the destination already exists, including empty directories.
     fs::create_dir(path)?;
     fs::create_dir(path.join("src"))?;
+    fs::create_dir(path.join("assets"))?;
+    write_new(&path.join("assets/lutinrs-smoke.txt"), ASSET)?;
     for (name, content) in [
         ("Cargo.toml", manifest.as_str()),
         ("build.rs", BUILD),

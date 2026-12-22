@@ -451,3 +451,23 @@ define those contracts. Verification-only host stubs confirm exact JNI
 signatures, Unicode text, preserving unrelated window flags, and returning
 the platform boolean. The current Android smoke validates the main-thread
 guard, not real user-visible Toast/haptic output.
+
+### Direct NDK APK assets
+
+On Android, `Env::app_assets` calls the platform's AAssetManager_fromJava
+and keeps the Java AssetManager reference in the JNI frame. Opened assets
+and directory iterators borrow that guard and close on Drop. The asset
+implements Rust Read and 64-bit Seek without a whole-file buffer; the
+default access hint is streaming. Directory names are copied before the
+NDK iterator advances. Relative asset paths are required: this is APK
+asset access, not arbitrary filesystem or content-provider access.
+
+The installed [NDK asset API](https://developer.android.com/ndk/reference/group/asset)
+and asset_manager_jni.h explicitly require retention of the Java object.
+[ndk 0.9.0's asset module](https://docs.rs/crate/ndk/0.9.0/source/src/asset.rs)
+also provides streaming reads/seek and scoped native close; LutinRS
+directly binds libandroid and ties child handles to the Java-scoped owner
+instead of exposing a free-standing native pointer. The demo and standalone
+starter contain one public fixture asset, and the generated cloud packaging
+retains it exactly. The Android smoke checks partial read, seek, full
+contents, and root-directory enumeration.

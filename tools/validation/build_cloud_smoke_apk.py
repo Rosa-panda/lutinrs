@@ -13,6 +13,7 @@ from check_callback_apk import check_manifest, check_packaging, LIMIT_APK, LIMIT
 
 PACKAGE = "dev.lutinrs.runnable"
 LIBRARY = "liblutinrs_runnable_demo.so"
+ASSET = "assets/lutinrs-smoke.txt"
 CLASS = f"{PACKAGE}.CloudActivity"
 RECEIVER = f"{PACKAGE}.CloudReceiver"
 MANIFEST = f'''<manifest xmlns:android="http://schemas.android.com/apk/res/android"
@@ -87,6 +88,14 @@ def build(source, callback, cli, sdk, platform, abi, output):
                 raise ValueError("expected one native library for the selected ABI")
             result.writestr(native_path, original.read(native[0]),
                             compress_type=zipfile.ZIP_STORED)
+            assets = [entry for entry in original.infolist()
+                      if entry.filename.startswith("assets/") and not entry.is_dir()]
+            fixture = (Path(__file__).resolve().parents[2] / "examples/runnable" / ASSET).read_bytes()
+            if len(assets) != 1 or assets[0].filename != ASSET or assets[0].file_size != len(fixture):
+                raise ValueError("source APK must have the single demo asset fixture")
+            if original.read(assets[0]) != fixture:
+                raise ValueError("source APK asset differs from the build fixture")
+            result.writestr(ASSET, fixture, compress_type=zipfile.ZIP_DEFLATED)
             for filename, *_ in classes:
                 result.write(root / filename, filename, compress_type=zipfile.ZIP_STORED)
         aligned = root / "aligned.apk"
@@ -111,6 +120,9 @@ def build(source, callback, cli, sdk, platform, abi, output):
         check_receiver_manifest(tree, badging)
         check_packaging(signed, abi, LIBRARY, expected)
         with zipfile.ZipFile(signed) as final:
+            assets = [i for i in final.infolist() if i.filename == ASSET]
+            if len(assets) != 1 or final.read(assets[0]) != fixture:
+                raise ValueError("signed APK asset differs from the source fixture")
             for filename, *_ in classes:
                 entries = [i for i in final.infolist() if i.filename == filename]
                 if len(entries) != 1 or final.read(entries[0]) != (root / filename).read_bytes():

@@ -93,6 +93,38 @@ fn verify_app_storage(
     Ok(())
 }
 
+fn verify_app_assets(
+    env: &Env<'_>,
+    activity: NonNull<c_void>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::{Read, Seek, SeekFrom};
+    const FIXTURE: &[u8] = b"LutinRS packaged asset fixture\n";
+    // SAFETY: this app owns the live NativeActivity Context.
+    let manager = unsafe { env.app_assets(activity) }?;
+    let mut asset = manager.open("lutinrs-smoke.txt")?;
+    if asset.len()? != FIXTURE.len() as u64 || asset.is_empty()? {
+        return Err("APK asset length mismatch".into());
+    }
+    let mut first = [0_u8; 7];
+    asset.read_exact(&mut first)?;
+    if first != FIXTURE[..7] || asset.seek(SeekFrom::Start(0))? != 0 {
+        return Err("APK asset read/seek mismatch".into());
+    }
+    let mut bytes = Vec::new();
+    asset.read_to_end(&mut bytes)?;
+    if bytes != FIXTURE {
+        return Err("APK asset contents differ from fixture".into());
+    }
+    if !manager
+        .open_dir("")?
+        .any(|name| matches!(name.as_deref(), Ok("lutinrs-smoke.txt")))
+    {
+        return Err("APK asset directory missing fixture".into());
+    }
+    log::info!("LutinRS verified APK asset read, seek and directory");
+    Ok(())
+}
+
 fn verify_app_metadata(
     env: &Env<'_>,
     activity: NonNull<c_void>,
@@ -277,6 +309,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                     );
                 }
                 log::info!("LutinRS verified non-main worker");
+                verify_app_assets(env, activity)?;
                 verify_app_metadata(env, activity, cloud_launcher)?;
                 verify_app_resources(env, activity)?;
                 verify_app_preferences(env, activity)?;

@@ -20,6 +20,7 @@ log = "0.4"
 
 [package.metadata.android]
 package = "dev.lutinrs.runnable"
+assets = "assets"
 build_targets = ["aarch64-linux-android"]
 
 [package.metadata.android.sdk]
