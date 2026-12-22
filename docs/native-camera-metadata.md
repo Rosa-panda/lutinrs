@@ -110,3 +110,18 @@ sampling any pixels; host tests verify the front/back angle arithmetic.
 
 References: [Android camera preview orientation](https://developer.android.com/media/camera/camera2/camera-preview#orientation_calculation)
 and [NDK native window buffer transforms](https://developer.android.com/ndk/reference/group/a-native-window#ANativeWindow_setBuffersTransform).
+
+
+### Auto-exposure target frame-rate ranges
+
+`CameraMetadataRef::ae_rate_ranges` borrows the public NDK static
+`ACAMERA_CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES` pairs without allocating.
+A missing tag is distinct from malformed data: each pair must be complete,
+positive and ordered, and a present empty array is rejected. The catalog
+does not synthesize requested modes or open a capture session. These are
+advertised AE targets, not achievable rates for arbitrary stream combinations.
+Consult native per-output timing before selecting a capture configuration;
+even that calculation is not a physical frame-rate measurement.
+
+Sources: [AOSP NDK tag declaration](https://android.googlesource.com/platform/frameworks/av/+/397435cb3e8fb9955a7691530aacb39187f09604/camera/ndk/include/camera/NdkCameraMetadataTags.h),
+[Android AE target and stream duration constraints](https://developer.android.com/reference/android/hardware/camera2/CaptureRequest#CONTROL_AE_TARGET_FPS_RANGE).

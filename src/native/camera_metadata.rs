@@ -51,6 +51,7 @@ pub enum CameraMetadataError {
     InvalidCameraId,
     MalformedStreamCatalog,
     MalformedOutputTiming,
+    MalformedAeRates,
     MalformedPlacement,
     MalformedOrientationMap,
     MalformedTimestampSource,
@@ -232,6 +233,75 @@ impl Iterator for CameraStreamCatalog<'_> {
     }
 }
 impl ExactSizeIterator for CameraStreamCatalog<'_> {}
+
+/// A target capture-FPS range advertised for auto-exposure (AE).
+/// Not an observed rate or a guarantee for any combination of streams.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CameraAeRateRange {
+    pub minimum_fps: u32,
+    pub maximum_fps: u32,
+}
+
+/// Borrowed, allocation-free static metadata, invalidated with the view.
+#[derive(Clone, Debug)]
+pub struct CameraAeRateRanges<'a>(core::slice::Iter<'a, [i32; 2]>);
+
+#[cfg(any(target_os = "android", test))]
+fn ae_rate_ranges(raw: &[i32]) -> Result<CameraAeRateRanges<'_>, CameraMetadataError> {
+    let (pairs, remainder) = raw.as_chunks::<2>();
+    if !remainder.is_empty()
+        || pairs.is_empty()
+        || pairs
+            .iter()
+            .any(|&[minimum, maximum]| minimum <= 0 || maximum < minimum)
+    {
+        return Err(CameraMetadataError::MalformedAeRates);
+    }
+    Ok(CameraAeRateRanges(pairs.iter()))
+}
+
+impl Iterator for CameraAeRateRanges<'_> {
+    type Item = CameraAeRateRange;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next().map(|&[minimum, maximum]| CameraAeRateRange {
+            minimum_fps: minimum as u32,
+            maximum_fps: maximum as u32,
+        })
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+impl ExactSizeIterator for CameraAeRateRanges<'_> {}
+
+#[cfg(test)]
+#[test]
+fn ae_rate_ranges_validate_all_pairs_without_reordering() {
+    let mut ranges = ae_rate_ranges(&[12, 30, 30, 30, 30, 60]).unwrap();
+    assert_eq!(ranges.len(), 3);
+    assert_eq!(
+        ranges.next(),
+        Some(CameraAeRateRange {
+            minimum_fps: 12,
+            maximum_fps: 30
+        })
+    );
+    assert_eq!(
+        ranges.next(),
+        Some(CameraAeRateRange {
+            minimum_fps: 30,
+            maximum_fps: 30
+        })
+    );
+    for invalid in [&[][..], &[30], &[0, 30], &[60, 30], &[12, 30, -1, 60]] {
+        assert!(matches!(
+            ae_rate_ranges(invalid),
+            Err(CameraMetadataError::MalformedAeRates)
+        ));
+    }
+}
 
 /// Per-output static timing. This is not a measured frame rate or a
 /// promise about concurrent streams or a device's current processing mode.
@@ -486,12 +556,16 @@ mod android {
             let sensor_orientation = match self.entry(SENSOR_ORIENTATION)? {
                 Some(CameraMetadataValues::Int32([n])) => Some(
                     CameraSensorOrientation::decode(i64::from(*n))
-                        .ok_or(CameraMetadataError::MalformedPlacement)?
+                        .ok_or(CameraMetadataError::MalformedPlacement)?,
                 ),
                 Some(_) => return Err(CameraMetadataError::MalformedPlacement),
                 None => None,
             };
-            Ok(CameraPlacement { facing, hardware_level, sensor_orientation })
+            Ok(CameraPlacement {
+                facing,
+                hardware_level,
+                sensor_orientation,
+            })
         }
 
         fn placement_byte(&mut self, tag: u32) -> Result<Option<u8>, CameraMetadataError> {
@@ -505,9 +579,13 @@ mod android {
         /// Expose the static domain of future sensor timestamps. A missing
         /// field is not a camera-local value, and unrecognized values do not
         /// become boot time. No comparison to an audio/media clock is implied.
-        pub fn timestamp_source(&mut self) -> Result<Option<CameraTimestampSource>, CameraMetadataError> {
+        pub fn timestamp_source(
+            &mut self,
+        ) -> Result<Option<CameraTimestampSource>, CameraMetadataError> {
             match self.entry(SENSOR_TIMESTAMP_SOURCE)? {
-                Some(CameraMetadataValues::Bytes([raw])) => Ok(Some(CameraTimestampSource::from_raw(*raw))),
+                Some(CameraMetadataValues::Bytes([raw])) => {
+                    Ok(Some(CameraTimestampSource::from_raw(*raw)))
+                }
                 Some(_) => Err(CameraMetadataError::MalformedTimestampSource),
                 None => Ok(None),
             }
@@ -528,6 +606,19 @@ mod android {
         }
 
         /// Validate and iterate the camera's standard stream tuple list.
+        /// Static AE ranges; absence differs from malformed metadata.
+        /// Available output streams can impose a stricter frame-duration cap.
+        pub fn ae_rate_ranges(
+            &mut self,
+        ) -> Result<Option<CameraAeRateRanges<'_>>, CameraMetadataError> {
+            const CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES: u32 = 0x0001_0014;
+            match self.entry(CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)? {
+                Some(CameraMetadataValues::Int32(raw)) => ae_rate_ranges(raw).map(Some),
+                Some(_) => Err(CameraMetadataError::MalformedAeRates),
+                None => Ok(None),
+            }
+        }
+
         pub fn stream_catalog(
             &mut self,
         ) -> Result<Option<CameraStreamCatalog<'_>>, CameraMetadataError> {
@@ -718,9 +809,11 @@ mod tests {
     fn rejects_invalid_native_slice_before_constructing_one() {
         // SAFETY: all nonempty pointers below are rejected before use.
         unsafe {
-            assert!(borrowed_values::<u32>(core::ptr::null(), 0)
-                .unwrap()
-                .is_empty());
+            assert!(
+                borrowed_values::<u32>(core::ptr::null(), 0)
+                    .unwrap()
+                    .is_empty()
+            );
             assert_eq!(
                 borrowed_values::<u32>(core::ptr::null(), 1),
                 Err(CameraMetadataError::InvalidStorage)
@@ -743,18 +836,33 @@ fn camera_orientation_only_matches_exact_states() {
     use CameraSensorOrientation::*;
     assert_eq!(orientation_for_state(&[0, 90, 7, 180], 7), Ok(Some(Deg180)));
     assert_eq!(orientation_for_state(&[0, 90, 7, 180], 1), Ok(None));
-    assert_eq!(orientation_for_state(&[i64::MIN, 270], 1 << 63), Ok(Some(Deg270)));
+    assert_eq!(
+        orientation_for_state(&[i64::MIN, 270], 1 << 63),
+        Ok(Some(Deg270))
+    );
     for raw in [&[7, 90, 7, 180][..], &[7][..], &[7, 15][..]] {
-        assert_eq!(orientation_for_state(raw, 7), Err(CameraMetadataError::MalformedOrientationMap));
+        assert_eq!(
+            orientation_for_state(raw, 7),
+            Err(CameraMetadataError::MalformedOrientationMap)
+        );
     }
 }
 
 #[cfg(test)]
 #[test]
 fn only_documented_realtime_camera_source_is_boot_time() {
-    assert_eq!(CameraTimestampSource::from_raw(0), CameraTimestampSource::CameraLocal);
-    assert_eq!(CameraTimestampSource::from_raw(1), CameraTimestampSource::BootTime);
-    assert_eq!(CameraTimestampSource::from_raw(2), CameraTimestampSource::Unrecognized(2));
+    assert_eq!(
+        CameraTimestampSource::from_raw(0),
+        CameraTimestampSource::CameraLocal
+    );
+    assert_eq!(
+        CameraTimestampSource::from_raw(1),
+        CameraTimestampSource::BootTime
+    );
+    assert_eq!(
+        CameraTimestampSource::from_raw(2),
+        CameraTimestampSource::Unrecognized(2)
+    );
 }
 
 #[cfg(test)]
@@ -762,10 +870,28 @@ fn only_documented_realtime_camera_source_is_boot_time() {
 fn preview_rotation_respects_facing_without_assuming_mirroring() {
     use super::BufferRotation::*;
     use CameraLensFacing::{Back, External, Front};
-    assert_eq!(CameraSensorOrientation::Deg270.preview_buffer_rotation(Front, 0), Some(Clockwise90));
-    assert_eq!(CameraSensorOrientation::Deg270.preview_buffer_rotation(Front, 90), Some(Clockwise180));
-    assert_eq!(CameraSensorOrientation::Deg90.preview_buffer_rotation(Back, 270), Some(Identity));
-    assert_eq!(CameraSensorOrientation::Deg90.preview_buffer_rotation(Back, 90), Some(Clockwise180));
-    assert_eq!(CameraSensorOrientation::Deg90.preview_buffer_rotation(External, 90), None);
-    assert_eq!(CameraSensorOrientation::Deg90.preview_buffer_rotation(Back, 360), None);
+    assert_eq!(
+        CameraSensorOrientation::Deg270.preview_buffer_rotation(Front, 0),
+        Some(Clockwise90)
+    );
+    assert_eq!(
+        CameraSensorOrientation::Deg270.preview_buffer_rotation(Front, 90),
+        Some(Clockwise180)
+    );
+    assert_eq!(
+        CameraSensorOrientation::Deg90.preview_buffer_rotation(Back, 270),
+        Some(Identity)
+    );
+    assert_eq!(
+        CameraSensorOrientation::Deg90.preview_buffer_rotation(Back, 90),
+        Some(Clockwise180)
+    );
+    assert_eq!(
+        CameraSensorOrientation::Deg90.preview_buffer_rotation(External, 90),
+        None
+    );
+    assert_eq!(
+        CameraSensorOrientation::Deg90.preview_buffer_rotation(Back, 360),
+        None
+    );
 }

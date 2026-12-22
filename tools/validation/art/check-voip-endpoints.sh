@@ -2,6 +2,7 @@
 # Runs only against the already-installed, disposable local CI APK.
 set -euo pipefail
 readonly component=dev.lutinrs.runnable/dev.lutinrs.runnable.VoipEndpointsInstrumentation
+readonly camera_ae_marker='INSTRUMENTATION_RESULT: lutinrs_camera_ae_rates=verified advertised native auto-exposure FPS ranges survived copy without capture'
 readonly camera_timing_marker='INSTRUMENTATION_RESULT: lutinrs_camera_timing=verified native camera output timing by format and size on copied metadata'
 readonly camera_placement_marker='INSTRUMENTATION_RESULT: lutinrs_camera_placement=verified lens facing sensor orientation and hardware level on copied native metadata'
 readonly camera_timestamp_domain_marker='INSTRUMENTATION_RESULT: lutinrs_camera_timestamp_domain=verified native sensor timestamp source survived metadata copy'
@@ -30,6 +31,7 @@ test "$(grep -Fxc "$failure_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$answer_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$admission_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$camera_timing_marker" <<< "$result")" = 1
+test "$(grep -Fxc "$camera_ae_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$camera_placement_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$camera_timestamp_domain_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$camera_marker" <<< "$result")" = 1

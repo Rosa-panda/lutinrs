@@ -362,6 +362,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
             if (memory == 0) result.putString("lutinrs_java_shared_memory", "verified independent native duplicate of app-owned Java SharedMemory on ART");
             else result.putInt("lutinrs_java_shared_memory_failure", memory);
             if (camera == 0) {
+                result.putString("lutinrs_camera_ae_rates", "verified advertised native auto-exposure FPS ranges survived copy without capture");
                 result.putString("lutinrs_camera_timing", "verified native camera output timing by format and size on copied metadata");
                 result.putString("lutinrs_camera_placement", "verified lens facing sensor orientation and hardware level on copied native metadata");
                 result.putString("lutinrs_camera_timestamp_domain", "verified native sensor timestamp source survived metadata copy");
