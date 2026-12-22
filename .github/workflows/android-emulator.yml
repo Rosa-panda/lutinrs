@@ -23,6 +23,7 @@ on:
       - 'tools/validation/check-ndk-local-binder.sh'
       - 'tools/validation/check-ndk-adpf.sh'
       - 'tools/validation/check-ndk-vulkan.sh'
+      - 'tools/validation/check-ndk-surface-control.sh'
       - 'tools/validation/check-ndk-choreographer.sh'
       - 'tools/validation/build_cloud_smoke_apk.py'
       - 'tools/validation/test_build_cloud_smoke_apk.py'
@@ -94,6 +95,7 @@ jobs:
           sh ../../tools/validation/check-ndk-local-binder.sh
           sh ../../tools/validation/check-ndk-adpf.sh
           sh ../../tools/validation/check-ndk-vulkan.sh
+          sh ../../tools/validation/check-ndk-surface-control.sh
           sh ../../tools/validation/check-ndk-choreographer.sh
           sh ../../tools/validation/check-ndk-activity.sh
           cargo fetch --locked --target x86_64-linux-android
@@ -173,11 +175,21 @@ jobs:
             -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on > emulator.log 2>&1 &
           emulator_pid=$!
           trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
+          # Independent fixtures should all report evidence even when one
+          # fails. Keep the final job failed if any required check fails.
+          failed=0
           if ! bash tools/validation/check-emulator-callback.sh "$RUNNER_TEMP/cloud-smoke.apk" cloud "$ANDROID_TEST_API"; then
+            failed=1
+          fi
+          if ! bash tools/validation/check-consumer-emulator.sh \
+            "$RUNNER_TEMP/consumer-smoke/target/debug/apk/consumer-smoke.apk"; then
+            failed=1
+          fi
+          if ! bash tools/validation/check-native-core-emulator.sh \
+            "$GITHUB_WORKSPACE/examples/native-activity/target/debug/apk/lutinrs-native-core.apk"; then
+            failed=1
+          fi
+          if (( failed )); then
             tail -60 emulator.log
             exit 1
           fi
-          bash tools/validation/check-consumer-emulator.sh \
-            "$RUNNER_TEMP/consumer-smoke/target/debug/apk/consumer-smoke.apk"
-          bash tools/validation/check-native-core-emulator.sh \
-            "$GITHUB_WORKSPACE/examples/native-activity/target/debug/apk/lutinrs-native-core.apk"

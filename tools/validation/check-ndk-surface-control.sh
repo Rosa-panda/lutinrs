@@ -1,0 +1,27 @@
+#!/usr/bin/env sh
+set -eu
+: "${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME}"
+bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+src=$(mktemp)
+trap 'rm -f "$src"' EXIT
+cat > "$src" <<'C'
+#include <android/surface_control.h>
+#include <type_traits>
+#define TYPE(fn,sig) static_assert(std::is_same_v<decltype(&fn),sig>,#fn " prototype")
+static_assert(sizeof(ASurfaceTransactionVisibility)==1);
+static_assert(ASURFACE_TRANSACTION_VISIBILITY_SHOW==1 && ASURFACE_TRANSACTION_VISIBILITY_HIDE==0);
+static_assert(std::is_same_v<ASurfaceTransaction_OnComplete, void(*)(void*,ASurfaceTransactionStats*)>);
+TYPE(ASurfaceControl_createFromWindow,ASurfaceControl*(*)(ANativeWindow*,const char*));
+TYPE(ASurfaceControl_release,void(*)(ASurfaceControl*));
+TYPE(ASurfaceTransaction_create,ASurfaceTransaction*(*)(void));
+TYPE(ASurfaceTransaction_delete,void(*)(ASurfaceTransaction*));
+TYPE(ASurfaceTransaction_apply,void(*)(ASurfaceTransaction*));
+TYPE(ASurfaceTransaction_reparent,void(*)(ASurfaceTransaction*,ASurfaceControl*,ASurfaceControl*));
+TYPE(ASurfaceTransaction_setVisibility,void(*)(ASurfaceTransaction*,ASurfaceControl*,ASurfaceTransactionVisibility));
+TYPE(ASurfaceTransaction_setBuffer,void(*)(ASurfaceTransaction*,ASurfaceControl*,AHardwareBuffer*,int));
+TYPE(ASurfaceTransaction_setOnComplete,void(*)(ASurfaceTransaction*,void*,ASurfaceTransaction_OnComplete));
+C
+for triple in aarch64-linux-android29 armv7a-linux-androideabi29 i686-linux-android29 x86_64-linux-android29; do
+ "$bin/$triple-clang++" -x c++ -std=c++17 -fsyntax-only "$src"
+ printf 'SurfaceControl ABI matched: %s\n' "$triple"
+done

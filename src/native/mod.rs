@@ -98,3 +98,11 @@ pub use capability::{ApiEligibility, NativeFacility, NativeRequirement};
 mod vulkan;
 #[cfg(target_os = "android")]
 pub use vulkan::{NativeVulkanImageDevice, NativeVulkanInstance, NativeVulkanQueue, VulkanError, VulkanFenceWait, VulkanHardwareImage};
+#[cfg(target_os = "android")]
+mod surface_control;
+#[cfg(target_os = "android")]
+pub use surface_control::{AppSurfaceLayer, SurfaceCommit, SurfaceLayerError, SurfaceSubmitError};
+#[cfg(any(target_os = "android", test))]
+mod surface_commit_state;
+#[cfg(any(target_os = "android", test))]
+pub use surface_commit_state::SurfaceCommitStatus;

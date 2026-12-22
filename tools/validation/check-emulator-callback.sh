@@ -40,6 +40,11 @@ require_same_process() {
     printf 'Same-process lifecycle check failed: expected PID %s, observed %s.\n' "$expected" "${observed:-missing}" >&2
     adb_cmd logcat -d -t 100 -s 'AndroidRuntime:E' 'lutinrs-demo:E' 'libc:F' 'DEBUG:F' '*:S' >&2 || true
     adb_cmd logcat -d --pid="$expected" -v threadtime -s 'lutinrs-demo:I' '*:S' >&2 || true
+    # Only the disposable fixture package; API30+ records process exit reasons.
+    # Preserve a failing result even if diagnostics are unavailable.
+    if (( expected_api >= 30 )); then
+        adb_cmd shell dumpsys activity exit-info "$package" >&2 || true
+    fi
     return 1
 }
 
