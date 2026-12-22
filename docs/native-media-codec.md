@@ -107,3 +107,19 @@ The disposable fixture verifies an aborted mux and a pending replacement
 cannot change the previous bytes, then rereads every access unit from the
 published replacement. An already-open reader still sees the old inode.
 See the [NDK media muxer contract](https://developer.android.com/ndk/reference/group/media#AMediaMuxer_stop).
+
+
+### Unencrypted AVC directly to an app surface
+
+`NativeAvcSurfaceDecoder` accepts complete Annex B AVC access units and separate
+SPS/PPS for an app-owned `NativeWindow`. The codec producer exclusively borrows
+the window, and the decoded output guard either discards or submits its native
+slot exactly once. Timed submission uses a tagged CLOCK_MONOTONIC deadline.
+Frames are not read back into Rust by the decoder. Codec availability, consumer
+capacity, actual visible presentation time, and native decoder working memory
+are not guaranteed by this wrapper. The disposable fixture separately consumes
+its own offscreen YUV frames to verify their submitted timestamp and synthetic
+pixels; it does not access the display, camera, or protected media.
+
+References: [MediaCodec codec-specific data and output surfaces](https://developer.android.com/reference/android/media/MediaCodec),
+[NDK timed output](https://developer.android.com/ndk/reference/group/media#amediacodec_releaseoutputbufferattime).

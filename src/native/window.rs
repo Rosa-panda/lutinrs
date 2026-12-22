@@ -167,6 +167,9 @@ impl NativeWindow {
             _owner: PhantomData,
         })
     }
+    pub(super) fn is_poisoned(&self) -> bool {
+        self.poisoned
+    }
     /// Borrow raw ANativeWindow for a native renderer (EGL/Vulkan, etc.).
     /// The reference remains owned here; caller must not release or retain
     /// without performing the platform's corresponding acquire operation.

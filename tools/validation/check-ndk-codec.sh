@@ -35,6 +35,7 @@ TYPE(AMediaCodec_dequeueOutputBuffer,ssize_t(*)(AMediaCodec*,AMediaCodecBufferIn
 TYPE(AMediaCodec_getOutputBuffer,uint8_t*(*)(AMediaCodec*,size_t,size_t*));
 TYPE(AMediaCodec_getOutputFormat,AMediaFormat*(*)(AMediaCodec*));
 TYPE(AMediaCodec_releaseOutputBuffer,media_status_t(*)(AMediaCodec*,size_t,bool));
+TYPE(AMediaCodec_releaseOutputBufferAtTime,media_status_t(*)(AMediaCodec*,size_t,int64_t));
 _Static_assert(AMEDIAMUXER_OUTPUT_FORMAT_MPEG_4==0 && AMEDIAEXTRACTOR_SAMPLE_FLAG_SYNC==1 && AMEDIAEXTRACTOR_SAMPLE_FLAG_ENCRYPTED==2,"media container constants");
 _Static_assert(sizeof(off64_t)==8 && sizeof(OutputFormat)==4,"container offset and enum ABI");
 TYPE(AMediaMuxer_new,AMediaMuxer*(*)(int,OutputFormat));

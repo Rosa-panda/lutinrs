@@ -1,0 +1,203 @@
+//! Only the disposable app's own synthesized video and offscreen reader.
+use core::{ffi::c_void, marker::PhantomData, ptr::NonNull};
+use lutin_android_bridge::native::{
+    AvcSurfaceConfig, InputResult, NativeAvcSurfaceDecoder, NativeWindow, SurfaceVideoOutput,
+    TimerClock, TimerDeadline,
+};
+use std::time::{Duration, Instant};
+
+#[link(name = "mediandk")]
+unsafe extern "C" {
+    fn AImageReader_newWithUsage(
+        w: i32,
+        h: i32,
+        format: i32,
+        usage: u64,
+        count: i32,
+        out: *mut *mut c_void,
+    ) -> i32;
+    fn AImageReader_delete(reader: *mut c_void);
+    fn AImageReader_getWindow(reader: *mut c_void, window: *mut *mut c_void) -> i32;
+    fn AImageReader_acquireNextImage(reader: *mut c_void, image: *mut *mut c_void) -> i32;
+    fn AImage_delete(image: *mut c_void);
+    fn AImage_getNumberOfPlanes(image: *const c_void, planes: *mut i32) -> i32;
+    fn AImage_getTimestamp(image: *const c_void, nanos: *mut i64) -> i32;
+    fn AImage_getPlaneData(
+        image: *const c_void,
+        plane: i32,
+        data: *mut *mut u8,
+        length: *mut i32,
+    ) -> i32;
+}
+
+struct FixtureReader(NonNull<c_void>);
+impl Drop for FixtureReader {
+    fn drop(&mut self) {
+        unsafe { AImageReader_delete(self.0.as_ptr()) };
+    }
+}
+struct FixtureImage<'a>(NonNull<c_void>, PhantomData<&'a FixtureReader>);
+impl Drop for FixtureImage<'_> {
+    fn drop(&mut self) {
+        unsafe { AImage_delete(self.0.as_ptr()) };
+    }
+}
+fn status(api: &str, code: i32) -> Result<(), String> {
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(format!("{api}: {code}"))
+    }
+}
+impl FixtureReader {
+    fn try_acquire(&self) -> Result<Option<FixtureImage<'_>>, String> {
+        let mut image = core::ptr::null_mut();
+        let code = unsafe { AImageReader_acquireNextImage(self.0.as_ptr(), &mut image) };
+        if code == -30001 {
+            return Ok(None);
+        }
+        status("AVC AImageReader_acquireNextImage", code)?;
+        NonNull::new(image)
+            .map(|ptr| FixtureImage(ptr, PhantomData))
+            .map(Some)
+            .ok_or("AVC null image".into())
+    }
+}
+pub fn verify() -> Result<(), String> {
+    std::thread::spawn(fixture)
+        .join()
+        .map_err(|_| "AVC fixture worker panicked".to_owned())?
+}
+
+fn fixture() -> Result<(), String> {
+    // CPU-read YUV_420_888, exactly two slots. The app owns this offscreen
+    // consumer and the codec is the only producer; no physical capture.
+    let mut pointer = core::ptr::null_mut();
+    status("AVC AImageReader_newWithUsage", unsafe {
+        AImageReader_newWithUsage(32, 32, 35, 3, 2, &mut pointer)
+    })?;
+    let reader = FixtureReader(NonNull::new(pointer).ok_or("AVC null reader")?);
+    let mut surface = core::ptr::null_mut();
+    status("AVC AImageReader_getWindow", unsafe {
+        AImageReader_getWindow(reader.0.as_ptr(), &mut surface)
+    })?;
+    // SAFETY: bound to the live private reader, with ref retained until after
+    // codec shutdown. No other producer writes to the test window.
+    let mut window =
+        unsafe { NativeWindow::retain_raw(NonNull::new(surface).ok_or("AVC null window")?) };
+    let config = AvcSurfaceConfig {
+        width: 32,
+        height: 32,
+        sps: SPS,
+        pps: PPS,
+    };
+    let mut decoder =
+        NativeAvcSurfaceDecoder::new(&mut window, config).map_err(|e| e.to_string())?;
+    let input = [(FRAME_A, 100_000), (FRAME_B, 300_000)];
+    let mut sent = 0;
+    let mut input_ended = false;
+    let mut submitted = None;
+    let mut discarded = false;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if Instant::now() >= deadline {
+            return Err("AVC codec output did not complete within fixture deadline".into());
+        }
+        if let Some(&(bytes, micros)) = input.get(sent) {
+            if decoder
+                .queue_access_unit(bytes, micros, Duration::ZERO)
+                .map_err(|e| e.to_string())?
+                == InputResult::Queued
+            {
+                sent += 1;
+            }
+        } else if !input_ended {
+            input_ended = decoder
+                .finish_input(Duration::ZERO)
+                .map_err(|e| e.to_string())?
+                == InputResult::Queued;
+        }
+        match decoder
+            .poll_output(Duration::from_millis(20))
+            .map_err(|e| e.to_string())?
+        {
+            SurfaceVideoOutput::EndOfStream => break,
+            SurfaceVideoOutput::Frame(frame) => match frame.info().presentation_time_us {
+                100_000 if submitted.is_none() => {
+                    let target =
+                        TimerDeadline::after(TimerClock::Monotonic, Duration::from_millis(20))
+                            .map_err(|e| e.to_string())?;
+                    submitted = Some(target.elapsed_timestamp().as_nanos());
+                    frame.submit_at(target).map_err(|e| e.to_string())?;
+                }
+                300_000 if !discarded => {
+                    discarded = true;
+                    frame.discard().map_err(|e| e.to_string())?;
+                }
+                n => return Err(format!("unexpected AVC output PTS {n}")),
+            },
+            _ => {}
+        }
+    }
+    if !discarded || !input_ended {
+        return Err("AVC decoder did not discard the selected frame or complete EOS".into());
+    }
+    let expected_time = submitted.ok_or("AVC processed no surface submission")?;
+    let image = loop {
+        if Instant::now() >= deadline {
+            return Err("AVC submitted frame did not reach its own native reader".into());
+        }
+        if let Some(frame) = reader.try_acquire()? {
+            break frame;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let mut timestamp = -1;
+    let mut planes = 0;
+    status("AVC AImage_getTimestamp", unsafe {
+        AImage_getTimestamp(image.0.as_ptr(), &mut timestamp)
+    })?;
+    status("AVC AImage_getNumberOfPlanes", unsafe {
+        AImage_getNumberOfPlanes(image.0.as_ptr(), &mut planes)
+    })?;
+    if timestamp as u128 != expected_time || planes != 3 {
+        return Err(format!("AVC surface timestamp/layout mismatch: {timestamp}/{planes}, expected {expected_time}/3"));
+    }
+    for (i, expected) in [61_u8, 113, 157].into_iter().enumerate() {
+        let mut data = core::ptr::null_mut();
+        let mut length = 0;
+        status("AVC AImage_getPlaneData", unsafe {
+            AImage_getPlaneData(image.0.as_ptr(), i as i32, &mut data, &mut length)
+        })?;
+        // Only the first visible pixel of the known zero-crop fixture;
+        // never assume contiguous native rows, chroma stride, or padding.
+        if length <= 0 || data.is_null() || unsafe { data.read() }.abs_diff(expected) > 2 {
+            return Err(format!(
+                "AVC decoded plane {i} did not match synthetic source"
+            ));
+        }
+    }
+    drop(image);
+    if reader.try_acquire()?.is_some() {
+        return Err("AVC frame that was discarded reached the surface".into());
+    }
+    decoder.close().map_err(|e| e.to_string())?;
+    log::info!("LutinRS verified native AVC surface timestamps and app-owned YUV output");
+    Ok(())
+}
+
+// Generated from two constant 32×32 YUV420P frames (61, 113, 157) using
+// FFmpeg libx264 Baseline, QP 10, all intra. Only SPS/PPS and two IDRs retained.
+const SPS: &[u8] = &[
+    0x0, 0x0, 0x0, 0x1, 0x67, 0x42, 0xc0, 0xa, 0xdc, 0x96, 0x84, 0x0, 0x0, 0x3, 0x0, 0x4, 0x0, 0x0,
+    0x3, 0x0, 0x28, 0x3c, 0x48, 0x9e,
+];
+const PPS: &[u8] = &[0x0, 0x0, 0x0, 0x1, 0x68, 0xce, 0x1, 0xf, 0x20];
+const FRAME_A: &[u8] = &[
+    0x0, 0x0, 0x0, 0x1, 0x65, 0x88, 0x84, 0x3a, 0x11, 0x8a, 0x0, 0x2, 0xbe, 0xf1, 0xc0, 0x0, 0x42,
+    0x26, 0x38, 0x0, 0x8, 0x95, 0x49, 0xd7, 0x5e,
+];
+const FRAME_B: &[u8] = &[
+    0x0, 0x0, 0x0, 0x1, 0x65, 0x88, 0x82, 0xe, 0x84, 0x62, 0x80, 0x0, 0xaf, 0xbc, 0x70, 0x0, 0x10,
+    0x89, 0x8e, 0x0, 0x2, 0x25, 0x52, 0x75, 0xd7, 0x80,
+];

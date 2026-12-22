@@ -1,0 +1,238 @@
+//! App-owned, unencrypted AVC streamed directly into a native producer surface.
+use super::{
+    check, timeout, AMediaCodec_dequeueOutputBuffer, AMediaCodec_getOutputFormat,
+    AMediaCodec_releaseOutputBuffer, BufferInfo, Codec, CodecFormat, CodecPacketInfo, InputResult,
+    MediaCodecError, NativeAudioCodec, AGAIN, BUFFERS_CHANGED, FORMAT_CHANGED,
+};
+use crate::native::{NativeWindow, TimerClock, TimerDeadline};
+use core::marker::PhantomData;
+use std::time::Duration;
+
+#[link(name = "mediandk")]
+unsafe extern "C" {
+    fn AMediaCodec_releaseOutputBufferAtTime(codec: *mut Codec, index: usize, time_ns: i64) -> i32;
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct AvcSurfaceConfig<'a> {
+    pub width: u32,
+    pub height: u32,
+    /// One AVC sequence parameter set including a four-byte Annex B start code.
+    pub sps: &'a [u8],
+    /// One AVC picture parameter set including a four-byte Annex B start code.
+    pub pps: &'a [u8],
+}
+impl AvcSurfaceConfig<'_> {
+    fn format(self) -> Result<CodecFormat, MediaCodecError> {
+        fn nal(data: &[u8], kind: u8) -> bool {
+            (6..=65536).contains(&data.len())
+                && data.starts_with(&[0, 0, 0, 1])
+                && data[4] & 0x9f == kind
+        }
+        if !(1..=4096).contains(&self.width)
+            || !(1..=4096).contains(&self.height)
+            || !nal(self.sps, 7)
+            || !nal(self.pps, 8)
+        {
+            return Err(MediaCodecError::InvalidConfig);
+        }
+        let mut format = CodecFormat::new()?;
+        format.set_string(c"mime", c"video/avc");
+        format.set_int(c"width", self.width as i32);
+        format.set_int(c"height", self.height as i32);
+        format.set_bytes(c"csd-0", self.sps);
+        format.set_bytes(c"csd-1", self.pps);
+        Ok(format)
+    }
+}
+
+/// Native AVC decoder targeting the app's own producer. Output is returned
+/// to that surface instead of ever retrieving or mapping decoded bytes in
+/// Rust. The window is borrowed until the codec is stopped and released.
+pub struct NativeAvcSurfaceDecoder<'window> {
+    // Reuse the private native owner/input-slot machinery. Its audio output
+    // methods are not exposed for a surface codec.
+    core: NativeAudioCodec,
+    _window: PhantomData<&'window mut NativeWindow>,
+}
+
+/// Results of synchronous output polling; format and buffer changes are
+/// not frames. Terminal EOS is reported after the last output is returned.
+pub enum SurfaceVideoOutput<'codec> {
+    WouldBlock,
+    FormatChanged(CodecFormat),
+    BuffersChanged,
+    EndOfStream,
+    Frame(SurfaceVideoFrame<'codec>),
+}
+
+impl<'window> NativeAvcSurfaceDecoder<'window> {
+    /// Open the public unencrypted decoder. Native availability is device
+    /// dependent. Supply trustworthy CSD and access units; requested geometry
+    /// is not a limit on native parser/decoder internal resources.
+    pub fn new(
+        window: &'window mut NativeWindow,
+        config: AvcSurfaceConfig<'_>,
+    ) -> Result<Self, MediaCodecError> {
+        if window.is_poisoned() {
+            return Err(MediaCodecError::Poisoned);
+        }
+        Ok(Self {
+            core: NativeAudioCodec::open_configured(
+                config.format()?,
+                c"video/avc",
+                false,
+                window.as_raw().as_ptr(),
+            )?,
+            _window: PhantomData,
+        })
+    }
+
+    /// Queue one complete access unit, already framed in Annex B order.
+    /// This is not a container parser or an end-to-end playback scheduler.
+    pub fn queue_access_unit(
+        &mut self,
+        bytes: &[u8],
+        presentation_time_us: u64,
+        wait: Duration,
+    ) -> Result<InputResult, MediaCodecError> {
+        let nal = bytes
+            .strip_prefix(&[0, 0, 1])
+            .or_else(|| bytes.strip_prefix(&[0, 0, 0, 1]));
+        if nal.is_none_or(|unit| unit.is_empty()) {
+            return Err(MediaCodecError::InvalidBuffer);
+        }
+        self.core.queue(bytes, presentation_time_us, false, wait)
+    }
+
+    pub fn finish_input(&mut self, wait: Duration) -> Result<InputResult, MediaCodecError> {
+        self.core.queue(&[], 0, true, wait)
+    }
+
+    /// Poll the exclusive output slot. The app must service its surface
+    /// consumer and treat submission, visibility and display as separate.
+    pub fn poll_output(
+        &mut self,
+        wait: Duration,
+    ) -> Result<SurfaceVideoOutput<'_>, MediaCodecError> {
+        let core = &mut self.core;
+        core.ready()?;
+        if core.output_eos {
+            return Ok(SurfaceVideoOutput::EndOfStream);
+        }
+        let mut out = BufferInfo::default();
+        // SAFETY: exclusive codec control and valid output storage.
+        let index =
+            unsafe { AMediaCodec_dequeueOutputBuffer(core.raw.as_ptr(), &mut out, timeout(wait)?) };
+        match index {
+            AGAIN => return Ok(SurfaceVideoOutput::WouldBlock),
+            FORMAT_CHANGED => {
+                return CodecFormat::from_raw(unsafe {
+                    AMediaCodec_getOutputFormat(core.raw.as_ptr())
+                })
+                .map(SurfaceVideoOutput::FormatChanged)
+            }
+            BUFFERS_CHANGED => return Ok(SurfaceVideoOutput::BuffersChanged),
+            code if code < 0 => {
+                core.poisoned = true;
+                return Err(MediaCodecError::Native {
+                    operation: "AMediaCodec_dequeueOutputBuffer video",
+                    code,
+                });
+            }
+            _ => {}
+        }
+        let info = CodecPacketInfo {
+            presentation_time_us: out.time_us,
+            flags: out.flags,
+        };
+        let index = index as usize;
+        core.pending_output = Some(index);
+        if out.size < 0 {
+            core.release(index, info.is_eos())?;
+            return Err(MediaCodecError::InvalidBuffer);
+        }
+        if out.size == 0 || info.is_config() {
+            core.release(index, info.is_eos())?;
+            return Ok(if info.is_eos() {
+                SurfaceVideoOutput::EndOfStream
+            } else {
+                SurfaceVideoOutput::WouldBlock
+            });
+        }
+        Ok(SurfaceVideoOutput::Frame(SurfaceVideoFrame {
+            core,
+            index,
+            info,
+            released: false,
+        }))
+    }
+
+    pub fn close(self) -> Result<(), MediaCodecError> {
+        self.core.close()
+    }
+}
+
+/// The exact dequeued surface output slot. Dropping it does not render it.
+pub struct SurfaceVideoFrame<'codec> {
+    core: &'codec mut NativeAudioCodec,
+    index: usize,
+    info: CodecPacketInfo,
+    released: bool,
+}
+impl SurfaceVideoFrame<'_> {
+    pub fn info(&self) -> CodecPacketInfo {
+        self.info
+    }
+
+    /// Return the slot to Android for rendering with its codec presentation time.
+    pub fn submit(mut self) -> Result<(), MediaCodecError> {
+        self.submit_inner(None)
+    }
+
+    /// Return the slot to Android with an explicit CLOCK_MONOTONIC target.
+    /// Success is submission, not a guarantee of actual presentation time.
+    /// An invalid target returns an error and discards this slot.
+    pub fn submit_at(mut self, deadline: TimerDeadline) -> Result<(), MediaCodecError> {
+        if deadline.clock() != TimerClock::Monotonic {
+            return Err(MediaCodecError::InvalidTimestamp);
+        }
+        let nanos = i64::try_from(deadline.elapsed_timestamp().as_nanos())
+            .map_err(|_| MediaCodecError::InvalidTimestamp)?;
+        self.submit_inner(Some(nanos))
+    }
+
+    pub fn discard(mut self) -> Result<(), MediaCodecError> {
+        self.released = true;
+        self.core.release(self.index, self.info.is_eos())
+    }
+
+    fn submit_inner(&mut self, nanos: Option<i64>) -> Result<(), MediaCodecError> {
+        self.released = true;
+        // SAFETY: this guard owns the one dequeued slot and its core cannot
+        // be used concurrently; Android receives exactly one return call.
+        let result = unsafe {
+            if let Some(nanos) = nanos {
+                AMediaCodec_releaseOutputBufferAtTime(self.core.raw.as_ptr(), self.index, nanos)
+            } else {
+                AMediaCodec_releaseOutputBuffer(self.core.raw.as_ptr(), self.index, true)
+            }
+        };
+        let result = check("AMediaCodec_releaseOutputBuffer video", result);
+        if result.is_ok() {
+            self.core.pending_output = None;
+            self.core.output_eos = self.info.is_eos();
+        } else {
+            self.core.poisoned = true;
+        }
+        result
+    }
+}
+impl Drop for SurfaceVideoFrame<'_> {
+    fn drop(&mut self) {
+        if !self.released {
+            self.released = true;
+            let _ = self.core.release(self.index, self.info.is_eos());
+        }
+    }
+}

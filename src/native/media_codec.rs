@@ -1,4 +1,4 @@
-//! Direct NDK byte-buffer audio codec. No microphone, camera, network,
+//! Direct NDK byte-buffer AAC and app-surface AVC codecs. No microphone, camera, network,
 //! protected media, or other-app buffers. Rust owns codec and packet lifetime.
 use core::{
     ffi::{c_char, c_long, c_void, CStr},
@@ -293,10 +293,18 @@ impl NativeAudioCodec {
         Self::open(config.format(Some(decoder_config))?, false)
     }
     fn open(format: CodecFormat, encoder: bool) -> Result<Self, MediaCodecError> {
+        Self::open_configured(format, c"audio/mp4a-latm", encoder, ptr::null_mut())
+    }
+    fn open_configured(
+        format: CodecFormat,
+        mime: &CStr,
+        encoder: bool,
+        window: *mut c_void,
+    ) -> Result<Self, MediaCodecError> {
         let raw = if encoder {
-            unsafe { AMediaCodec_createEncoderByType(c"audio/mp4a-latm".as_ptr()) }
+            unsafe { AMediaCodec_createEncoderByType(mime.as_ptr()) }
         } else {
-            unsafe { AMediaCodec_createDecoderByType(c"audio/mp4a-latm".as_ptr()) }
+            unsafe { AMediaCodec_createDecoderByType(mime.as_ptr()) }
         };
         let mut codec = Self {
             raw: NonNull::new(raw).ok_or(MediaCodecError::Unavailable)?,
@@ -313,7 +321,7 @@ impl NativeAudioCodec {
             AMediaCodec_configure(
                 codec.raw.as_ptr(),
                 format.raw.as_ptr(),
-                ptr::null_mut(),
+                window,
                 ptr::null_mut(),
                 if encoder { ENCODE } else { 0 },
             )
@@ -598,3 +606,8 @@ impl Drop for CodecPacket<'_> {
         let _ = self.finish();
     }
 }
+
+
+#[path = "video_surface.rs"]
+mod video_surface;
+pub use video_surface::{AvcSurfaceConfig, NativeAvcSurfaceDecoder, SurfaceVideoFrame, SurfaceVideoOutput};
