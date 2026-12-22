@@ -117,6 +117,9 @@ jobs:
           # Build the real target library into a dedicated, known artifact path
           # for the compile-fail checks, using the same emulator ABI.
           lifetime_target="$RUNNER_TEMP/yuv-lifetime-artifacts"
+          # This is a different lockfile from the APK example's. Resolve
+          # workspace development dependencies before the isolated offline build.
+          cargo fetch --manifest-path ../../Cargo.toml --locked --target x86_64-linux-android
           CARGO_TARGET_DIR="$lifetime_target" CARGO_NET_OFFLINE=true cargo build \
             --manifest-path ../../Cargo.toml --locked --lib -p lutin-android-bridge --target x86_64-linux-android
           sh ../../tools/validation/check-yuv-lifetimes.sh x86_64-linux-android \
