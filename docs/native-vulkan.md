@@ -139,3 +139,7 @@ pending copy or uncertain failure cannot grant CPU/write or result access.
 The fixture uses two distinct synthetic PNG16 patterns in succession and
 compares both to independent CPU decoding. This is not a test of arbitrary
 foreign buffers, display/HDR presentation, or rendering performance.
+
+A mismatched decoder extent is rejected before native CPU locking, so it
+cannot change ownership or invalidate a completed view. The row API exposes
+only active packed pixels and returns no view before completion.

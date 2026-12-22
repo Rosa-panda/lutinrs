@@ -151,6 +151,11 @@ impl NativeVulkanF16Transfer {
         if !matches!(self.phase, Phase::Android | Phase::Readback) {
             return Err(VulkanF16TransferError::WrongPhase);
         }
+        let layout = decoder.layout();
+        if (layout.width(), layout.height()) != self.dimensions() {
+            // Invalid geometry hasn't touched the buffer or changed owners.
+            return Err(ImageDecodeError::IncompatibleHardwareDestination.into());
+        }
         self.phase = Phase::Poisoned;
         let buffer = self.buffer.as_mut().expect("private Android image");
         // SAFETY: release fence signaled, image is Android-owned, and no
@@ -187,6 +192,21 @@ impl NativeVulkanF16Transfer {
             })?;
         self.phase = Phase::CopyPending;
         Ok(())
+    }
+
+    pub fn dimensions(&self) -> (usize, usize) {
+        (self.extent.width as usize, self.extent.height as usize)
+    }
+
+    /// Borrow one tightly packed row without exposing native buffer stride
+    /// or mapping padding. Pending and out-of-range requests return None.
+    pub fn pixel_row(&self, y: usize) -> Option<&[[u8; 8]]> {
+        let (width, height) = self.dimensions();
+        if y >= height {
+            return None;
+        }
+        let first = y * width;
+        self.pixels()?.get(first..first + width)
     }
 
     /// Borrow tightly packed native-endian F16 channel bytes after the copy

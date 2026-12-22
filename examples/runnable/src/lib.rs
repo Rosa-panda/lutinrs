@@ -2139,12 +2139,14 @@ fn verify_native_png16_encode() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut reversed = Vec::new();
     encode_native_linear_png16(&[pixels[1], pixels[0]], 2, 1, 16, 4096, &mut reversed)?;
-    verify_vulkan_f16_roundtrip([output.as_slice(), reversed.as_slice()])?;
+    let mut mismatch = Vec::new();
+    encode_native_linear_png16(&pixels[..1], 1, 1, 8, 4096, &mut mismatch)?;
+    verify_vulkan_f16_roundtrip([output.as_slice(), reversed.as_slice()], &mismatch)?;
     log::info!("LutinRS verified native PNG16 to numeric packed RGBA10");
     Ok(())
 }
 
-fn verify_vulkan_f16_roundtrip(pngs: [&[u8]; 2]) -> Result<(), Box<dyn std::error::Error>> {
+fn verify_vulkan_f16_roundtrip(pngs: [&[u8]; 2], mismatch: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
         ImageDecodeTargetSpace, NativeImageDecoder, NativeVulkanInstance,
         VulkanError, VulkanF16TransferError, VulkanFenceWait,
@@ -2173,6 +2175,14 @@ fn verify_vulkan_f16_roundtrip(pngs: [&[u8]; 2]) -> Result<(), Box<dyn std::erro
         || transfer.wait(Duration::from_secs(2))? != VulkanFenceWait::Signaled {
         return Err("Vulkan failed the initial Android ownership handoff".into());
     }
+    if transfer.dimensions() != (2, 1)
+        || !matches!(transfer.decode(&mut decoder(mismatch)?),
+            Err(VulkanF16TransferError::Decode(
+                lutin_android_bridge::native::ImageDecodeError::IncompatibleHardwareDestination)))
+        || transfer.pixel_row(0).is_some()
+    {
+        return Err("incorrect F16 geometry changed GPU ownership".into());
+    }
     let mut previous = None;
     for png in pngs {
         let mut reference = [0u64; 2];
@@ -2195,6 +2205,13 @@ fn verify_vulkan_f16_roundtrip(pngs: [&[u8]; 2]) -> Result<(), Box<dyn std::erro
         if actual.len() != 2
             || actual.iter().zip(row).any(|(bytes, expected)| u64::from_ne_bytes(*bytes) != *expected) {
             return Err("Vulkan readback differs from Android-decoded F16 pixels".into());
+        }
+        if transfer.pixel_row(0) != Some(actual) || transfer.pixel_row(1).is_some()
+            || !matches!(transfer.decode(&mut decoder(mismatch)?),
+                Err(VulkanF16TransferError::Decode(
+                    lutin_android_bridge::native::ImageDecodeError::IncompatibleHardwareDestination)))
+            || transfer.pixels().is_none() {
+            return Err("incorrect F16 geometry invalidated a completed copy".into());
         }
         previous = Some(reference);
     }
