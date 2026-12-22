@@ -53,6 +53,9 @@ mod metrics;
 pub use metrics::ResourceMetrics;
 #[path = "clipboard.rs"]
 mod clipboard;
+#[path = "voip_account.rs"]
+mod voip_account;
+pub use voip_account::{PreparedVoipAccount, VoipAccountError};
 #[path = "communication_audio.rs"]
 mod communication_audio;
 #[path = "documents.rs"]

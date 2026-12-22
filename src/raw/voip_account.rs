@@ -1,0 +1,338 @@
+//! Public Android 14+ transactional Telecom account for the app's own VoIP.
+//! No SIM/carrier access, call interception, phone-number enumeration,
+//! call initiation or automatic account registration.
+use super::super::{Env, Error, JValue, LocalClass, OwnedRef};
+use super::{calls::method_id, intent::new_key, PermissionState};
+use core::{
+    ffi::{c_void, CStr},
+    ptr::{addr_of, NonNull},
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoipAccountError {
+    UnsupportedApi,
+    InvalidAccount,
+    PermissionUnavailable,
+    Jni(Error),
+}
+impl From<Error> for VoipAccountError {
+    fn from(value: Error) -> Self {
+        Self::Jni(value)
+    }
+}
+impl core::fmt::Display for VoipAccountError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for VoipAccountError {}
+
+const MANAGE_OWN_CALLS: &str = "android.permission.MANAGE_OWN_CALLS";
+const TRANSACTIONAL: i32 = 0x40000;
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
+}
+fn valid_label(label: &str) -> bool {
+    !label.trim().is_empty()
+        && label.encode_utf16().take(129).count() <= 128
+        && !label.chars().any(char::is_control)
+}
+fn arg(value: &OwnedRef<'_, '_>) -> JValue {
+    JValue {
+        object: value.ptr.as_ptr(),
+    }
+}
+
+unsafe fn construct<'env, 'thread>(
+    env: &'env Env<'thread>,
+    class: &LocalClass<'_, 'thread>,
+    signature: &CStr,
+    args: &[JValue],
+) -> Result<OwnedRef<'env, 'thread>, Error> {
+    let id = method_id(env, class, c"<init>", signature, "VoIP constructor")?;
+    let table = env.ready_table()?;
+    let (new, delete) = unsafe {
+        (
+            addr_of!((*table).new_object_a).read(),
+            addr_of!((*table).delete_local_ref).read(),
+        )
+    };
+    let new = new.ok_or(Error::MissingFunction("NewObjectA"))?;
+    let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+    env.owned_ref(
+        unsafe {
+            new(
+                env.ptr.as_ptr(),
+                class.0.ptr.as_ptr(),
+                id.as_ptr(),
+                args.as_ptr(),
+            )
+        },
+        delete,
+        "VoIP constructor",
+    )
+}
+unsafe fn object<'env, 'thread>(
+    env: &'env Env<'thread>,
+    receiver: NonNull<c_void>,
+    id: NonNull<c_void>,
+    args: &[JValue],
+    op: &'static str,
+) -> Result<OwnedRef<'env, 'thread>, Error> {
+    let table = env.ready_table()?;
+    let (call, delete) = unsafe {
+        (
+            addr_of!((*table).call_object_method_a).read(),
+            addr_of!((*table).delete_local_ref).read(),
+        )
+    };
+    let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
+    let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+    let args = if args.is_empty() {
+        core::ptr::null()
+    } else {
+        args.as_ptr()
+    };
+    env.owned_ref(
+        unsafe { call(env.ptr.as_ptr(), receiver.as_ptr(), id.as_ptr(), args) },
+        delete,
+        op,
+    )
+}
+
+/// Frame-local account preparation. Own package identity is derived from
+/// the provided Context, never from an external package or phone number.
+/// Construction is side-effect free: no account is registered.
+pub struct PreparedVoipAccount<'env, 'thread> {
+    env: &'env Env<'thread>,
+    package: String,
+    handle: OwnedRef<'env, 'thread>,
+    account: OwnedRef<'env, 'thread>,
+}
+impl<'thread> Env<'thread> {
+    /// Construct the public PhoneAccount / PhoneAccountHandle pair used by
+    /// Android 14+ transactional Telecom. The supplied ID is an app-local
+    /// stable logical key, not a telephone number, and label is user-visible.
+    /// # Safety
+    /// context is a live Context of this app and VM in the current frame.
+    pub unsafe fn prepare_voip_account(
+        &self,
+        context: NonNull<c_void>,
+        id: &str,
+        label: &str,
+    ) -> Result<PreparedVoipAccount<'_, 'thread>, VoipAccountError> {
+        if !valid_id(id) || !valid_label(label) {
+            return Err(VoipAccountError::InvalidAccount);
+        }
+        if self.android_api_level()? < 34 {
+            return Err(VoipAccountError::UnsupportedApi);
+        }
+        let package = unsafe { self.app_package_name(context) }?;
+        let package_key = new_key(self, &package)?;
+        let class = self.find_class(c"android/content/ComponentName")?;
+        // Transactional API uses an app package component identity rather than
+        // a Service class; no foreign package or class input is accepted.
+        let component = unsafe {
+            construct(
+                self,
+                &class,
+                c"(Ljava/lang/String;Ljava/lang/String;)V",
+                &[arg(&package_key), arg(&package_key)],
+            )
+        }?;
+        let id = new_key(self, id)?;
+        let class = self.find_class(c"android/telecom/PhoneAccountHandle")?;
+        let handle = unsafe {
+            construct(
+                self,
+                &class,
+                c"(Landroid/content/ComponentName;Ljava/lang/String;)V",
+                &[arg(&component), arg(&id)],
+            )
+        }?;
+        let label = new_key(self, label)?;
+        let class = self.find_class(c"android/telecom/PhoneAccount$Builder")?;
+        let builder = unsafe {
+            construct(
+                self,
+                &class,
+                c"(Landroid/telecom/PhoneAccountHandle;Ljava/lang/CharSequence;)V",
+                &[arg(&handle), arg(&label)],
+            )
+        }?;
+        let capability = method_id(
+            self,
+            &class,
+            c"setCapabilities",
+            c"(I)Landroid/telecom/PhoneAccount$Builder;",
+            "PhoneAccount.Builder.setCapabilities",
+        )?;
+        let builder = unsafe {
+            object(
+                self,
+                builder.ptr,
+                capability,
+                &[JValue { int: TRANSACTIONAL }],
+                "PhoneAccount.Builder.setCapabilities",
+            )
+        }?;
+        let scheme = new_key(self, "sip")?;
+        let scheme_id = method_id(
+            self,
+            &class,
+            c"addSupportedUriScheme",
+            c"(Ljava/lang/String;)Landroid/telecom/PhoneAccount$Builder;",
+            "PhoneAccount.Builder.addSupportedUriScheme",
+        )?;
+        let builder = unsafe {
+            object(
+                self,
+                builder.ptr,
+                scheme_id,
+                &[arg(&scheme)],
+                "PhoneAccount.Builder.addSupportedUriScheme",
+            )
+        }?;
+        let build = method_id(
+            self,
+            &class,
+            c"build",
+            c"()Landroid/telecom/PhoneAccount;",
+            "PhoneAccount.Builder.build",
+        )?;
+        let account =
+            unsafe { object(self, builder.ptr, build, &[], "PhoneAccount.Builder.build") }?;
+        Ok(PreparedVoipAccount {
+            env: self,
+            package,
+            handle,
+            account,
+        })
+    }
+}
+impl PreparedVoipAccount<'_, '_> {
+    /// Inspect capability bits on this freshly constructed account only.
+    pub fn is_transactional(&self) -> Result<bool, VoipAccountError> {
+        let env = self.env;
+        let class = env.find_class(c"android/telecom/PhoneAccount")?;
+        let method = method_id(
+            env,
+            &class,
+            c"getCapabilities",
+            c"()I",
+            "PhoneAccount.getCapabilities",
+        )?;
+        let table = env.ready_table()?;
+        let call = unsafe { addr_of!((*table).call_int_method_a).read() }
+            .ok_or(Error::MissingFunction("CallIntMethodA"))?;
+        let value = unsafe {
+            call(
+                env.ptr.as_ptr(),
+                self.account.ptr.as_ptr(),
+                method.as_ptr(),
+                core::ptr::null(),
+            )
+        };
+        if env.exception_pending()? {
+            return Err(Error::PendingException.into());
+        }
+        Ok(value & TRANSACTIONAL != 0)
+    }
+
+    /// Explicit app-owned account registration only. The application must
+    /// obtain the user's opt-in before invoking this method. Registration is
+    /// persistent Android state, not a call, and Drop never alters it.
+    /// # Safety
+    /// context must be a live Context from the same app/VM/frame.
+    pub unsafe fn register(&self, context: NonNull<c_void>) -> Result<(), VoipAccountError> {
+        unsafe { self.change_registration(context, true) }
+    }
+    /// Explicitly remove only this prepared account. No bulk cleanup.
+    /// # Safety
+    /// context must be a live Context from the same app/VM/frame.
+    pub unsafe fn unregister(&self, context: NonNull<c_void>) -> Result<(), VoipAccountError> {
+        unsafe { self.change_registration(context, false) }
+    }
+    unsafe fn change_registration(
+        &self,
+        context: NonNull<c_void>,
+        register: bool,
+    ) -> Result<(), VoipAccountError> {
+        let env = self.env;
+        if unsafe { env.app_package_name(context) }? != self.package {
+            return Err(VoipAccountError::InvalidAccount);
+        }
+        if unsafe { env.self_permission(context, MANAGE_OWN_CALLS) }? != PermissionState::Granted {
+            return Err(VoipAccountError::PermissionUnavailable);
+        }
+        let class = env.find_class(c"android/content/Context")?;
+        let name = new_key(env, "telecom")?;
+        let service = method_id(
+            env,
+            &class,
+            c"getSystemService",
+            c"(Ljava/lang/String;)Ljava/lang/Object;",
+            "Context.getSystemService",
+        )?;
+        let manager = unsafe {
+            object(
+                env,
+                context,
+                service,
+                &[arg(&name)],
+                "TelecomManager service",
+            )
+        }?;
+        let class = env.find_class(c"android/telecom/TelecomManager")?;
+        let (name, signature, value) = if register {
+            (
+                c"registerPhoneAccount",
+                c"(Landroid/telecom/PhoneAccount;)V",
+                &self.account,
+            )
+        } else {
+            (
+                c"unregisterPhoneAccount",
+                c"(Landroid/telecom/PhoneAccountHandle;)V",
+                &self.handle,
+            )
+        };
+        let method = method_id(env, &class, name, signature, "Telecom account registration")?;
+        let table = env.ready_table()?;
+        let call = unsafe { addr_of!((*table).call_void_method_a).read() }
+            .ok_or(Error::MissingFunction("CallVoidMethodA"))?;
+        let values = [arg(value)];
+        unsafe {
+            call(
+                env.ptr.as_ptr(),
+                manager.ptr.as_ptr(),
+                method.as_ptr(),
+                values.as_ptr(),
+            );
+        }
+        if env.exception_pending()? {
+            return Err(Error::PendingException.into());
+        }
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn local_identity_and_label_limits() {
+        assert!(valid_id("lutinrs.voip-main"));
+        assert!(!valid_id(""));
+        assert!(!valid_id("sip:alice@example.com"));
+        assert!(!valid_id(&"a".repeat(65)));
+        assert!(valid_label("应用内通话"));
+        assert!(!valid_label(" "));
+        assert!(!valid_label("a\n"));
+        assert!(!valid_label(&"😀".repeat(65)));
+    }
+}

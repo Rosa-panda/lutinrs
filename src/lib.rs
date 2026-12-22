@@ -9,6 +9,7 @@ pub mod binding;
 pub mod native;
 mod dex;
 pub mod raw;
+pub mod telecom;
 #[cfg(feature = "runtime")]
 pub mod runtime;
 

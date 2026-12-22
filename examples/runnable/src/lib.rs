@@ -878,6 +878,17 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 verify_hardware_buffer()?;
                 verify_native_shared_memory()?;
                 verify_native_egl()?;
+                if env.android_api_level()? >= 34 {
+                    // Local descriptor construction only. No account registration,
+                    // permissions, network/media, or call operations.
+                    let account = unsafe {
+                        env.prepare_voip_account(activity, "lutinrs-smoke", "LutinRS smoke")
+                    }?;
+                    if !account.is_transactional()? {
+                        return Err("VoIP transactional account capability missing".into());
+                    }
+                    log::info!("LutinRS verified local transactional VoIP account descriptor");
+                }
                 verify_app_assets(env, activity)?;
                 verify_app_metadata(env, activity, cloud_launcher)?;
                 verify_app_resources(env, activity)?;
