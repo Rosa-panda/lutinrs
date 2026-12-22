@@ -7,13 +7,17 @@ pub use media_clock::{AudioMediaClock, MediaClockError, PlaybackTimestamp};
 mod ring;
 pub use ring::{pcm_ring, PcmConsumer, PcmProducer, PcmRingError, PcmSample};
 
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+mod stream_notices;
+#[cfg(target_os = "android")]
+pub use stream_notices::{AudioCallbackFault, AudioNoticeSnapshot, AudioOutputNotices};
 #[cfg(target_os = "android")]
 mod aaudio;
 #[cfg(any(target_os = "android", test))]
 mod hardware_format;
 #[cfg(target_os = "android")]
 pub use aaudio::{
-    open_output, open_output_with_effect_session, AudioError, AudioOutputStream, AudioUsage,
+    open_output, open_output_with_effect_session, open_output_with_notices, AudioError, AudioOutputStream, AudioUsage,
     BufferTune, OutputBufferTuner, OutputConfig, OutputEffectSession, OutputFormat,
     OutputResourceRelease, PlaybackStartOutcome, PlaybackState, PlaybackStats, ReleasedAudioOutput,
 };

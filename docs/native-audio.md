@@ -228,3 +228,21 @@ before the existing real callback/timestamp checks. It does not exercise
 the microphone or any real call.
 
 References: [AAudio state transitions](https://developer.android.com/ndk/guides/audio/aaudio/aaudio#state_transitions).
+
+### Deliver stream faults to an existing app control Looper
+
+`open_output_with_notices` optionally supplies a close-on-exec eventfd
+notification source. The usual PCM callback does not write to it for
+successful buffers or underruns. On a malformed buffer or a native
+error, the callback latches the cause and does one nonblocking wake.
+Control retirement also wakes the app; retirement does not assert a
+successful native close. Reads are coalesced and the fault remains
+visible after draining. Reopen or choose a new route on the app's own
+control thread, never inside the callback. This feature neither monitors
+other apps nor starts or stops a live call.
+
+Linux host tests use an actual eventfd to verify publication and sticky
+state. The Android fixture opens a silent app-owned stream, validates
+normal operation and acknowledges exactly one clean retirement wake.
+It does not manufacture an Android routing failure or claim to simulate
+unplugging hardware.

@@ -3518,17 +3518,21 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
 
 fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::audio::{
-        open_output, AudioUsage, OutputConfig, PlaybackStartOutcome, PlaybackState,
+        open_output_with_notices, AudioUsage, OutputConfig, PlaybackStartOutcome, PlaybackState,
     };
     use std::time::{Duration, Instant};
     // Disposable smoke uses silence only; no microphone, actual call, or
     // user audio. Native AAudio callback must consume from the Rust queue.
-    let (mut producer, mut stream) = open_output::<i16>(OutputConfig {
+    let (mut producer, mut stream, mut notices) = open_output_with_notices::<i16>(OutputConfig {
         sample_rate_hz: 48000,
         channels: 1,
         ring_frames: 4096,
         usage: AudioUsage::VoiceCommunication,
     })?;
+    let initial = notices.drain()?;
+    if initial.wake || initial.retired || initial.fault.is_some() {
+        return Err("new AAudio output unexpectedly delivered a fault or retirement notice".into());
+    }
     if stream.effect_session().is_some() {
         return Err("default AAudio stream unexpectedly opted in to an effects session".into());
     }
@@ -3634,6 +3638,14 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
         (false, OutputResourceRelease::Unsupported(output)) => output.close()?,
         _ => return Err("unexpected AAudio release availability".into()),
     }
+    let retirement = notices.drain()?;
+    let drained = notices.drain()?;
+    if !retirement.wake || !retirement.retired || retirement.fault.is_some()
+        || drained.wake || !drained.retired || drained.fault.is_some()
+    {
+        return Err("AAudio retirement was not signaled exactly once without a fault".into());
+    }
+    log::info!("LutinRS verified native AAudio control notification on clean retirement");
     if api_level >= 28 {
         use lutin_android_bridge::audio::open_output_with_effect_session;
         let (_producer, session_stream) = open_output_with_effect_session::<i16>(OutputConfig {

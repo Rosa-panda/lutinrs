@@ -2,7 +2,10 @@
 //! The native callback copies preallocated interleaved PCM, pads underruns,
 //! and publishes errors without blocking, allocation, JNI or network I/O.
 use super::ring::{pcm_ring, PcmConsumer, PcmProducer, PcmRingError, PcmSample};
-use super::{HardwareOutputFormat, PlaybackTimestamp};
+use super::{
+    stream_notices::{self, Publisher},
+    AudioCallbackFault, AudioOutputNotices, HardwareOutputFormat, PlaybackTimestamp,
+};
 use core::{
     cell::UnsafeCell,
     ffi::{c_char, c_void},
@@ -211,6 +214,7 @@ pub enum AudioError {
     NegotiationMismatch,
     DelayOverflow,
     InvalidCallbackBuffer,
+    NoticeIo(Option<i32>),
     InvalidPlaybackTimestamp,
     InvalidHardwareGeometry { sample_rate_hz: i32, channels: i32 },
     Native { operation: &'static str, code: i32 },
@@ -330,12 +334,29 @@ struct CallbackState<T: PcmSample> {
     invalid_buffer: AtomicBool,
     closing: AtomicBool,
     error: AtomicI32,
+    notices: Option<Publisher>,
 }
 // SAFETY: AAudio documents callbacks on a given stream never run
 // simultaneously. Only data_callback mutably touches Consumer; owner and
-// error callback exclusively access atomics. Owner frees state only after
+// error callback access atomics or signal an optional nonblocking eventfd.\n// Owner frees state only after
 // successful AAudioStream_close, which deletes native stream resources.
 unsafe impl<T: PcmSample> Sync for CallbackState<T> {}
+
+impl<T: PcmSample> CallbackState<T> {
+    fn report_invalid_buffer(&self) {
+        self.invalid_buffer.store(true, Ordering::Release);
+        if let Some(publisher) = &self.notices {
+            publisher.fault(AudioCallbackFault::InvalidDataBuffer);
+        }
+    }
+
+    fn begin_retirement(&self) {
+        self.closing.store(true, Ordering::Release);
+        if let Some(publisher) = &self.notices {
+            publisher.retire();
+        }
+    }
+}
 
 unsafe extern "C" fn data_callback<T: PcmSample>(
     _stream: *mut Stream,
@@ -356,11 +377,11 @@ unsafe extern "C" fn data_callback<T: PcmSample>(
         .and_then(|n| n.checked_mul(state.channels));
     let Some(samples) = valid.filter(|n| *n <= isize::MAX as usize / core::mem::size_of::<T>())
     else {
-        state.invalid_buffer.store(true, Ordering::Release);
+        state.report_invalid_buffer();
         return STOP;
     };
     if data.is_null() || !data.cast::<T>().is_aligned() {
-        state.invalid_buffer.store(true, Ordering::Release);
+        state.report_invalid_buffer();
         return STOP;
     }
     // SAFETY: AAudio callback guarantees a buffer of frames * negotiated
@@ -380,7 +401,7 @@ unsafe extern "C" fn data_callback<T: PcmSample>(
         }
         Err(_) => {
             out.fill(T::ZERO);
-            state.invalid_buffer.store(true, Ordering::Release);
+            state.report_invalid_buffer();
             STOP
         }
     }
@@ -393,9 +414,11 @@ unsafe extern "C" fn error_callback<T: PcmSample>(
     if let Some(state) = NonNull::new(user.cast::<CallbackState<T>>()) {
         // SAFETY: same stable native callback context. No close, allocation,
         // lock, log or retry on native audio/error thread.
-        unsafe { state.as_ref() }
-            .error
-            .store(error, Ordering::Release);
+        let state = unsafe { state.as_ref() };
+        state.error.store(error, Ordering::Release);
+        if let Some(publisher) = &state.notices {
+            publisher.fault(AudioCallbackFault::Native(error));
+        }
     }
 }
 /// Native counters are platform snapshots; software counters wrap at usize.
@@ -754,7 +777,7 @@ impl<T: PcmSample> AudioOutputStream<T> {
         }
         let stream = self.pointer()?;
         if let Some(state) = &self.callback {
-            state.closing.store(true, Ordering::Release);
+            state.begin_retirement();
         }
         // SAFETY: the fixed public symbol has the NDK ABI below, library
         // and sole stream owner remain live through the call, and the native
@@ -773,7 +796,7 @@ impl<T: PcmSample> AudioOutputStream<T> {
             return Ok(());
         };
         if let Some(state) = &self.callback {
-            state.closing.store(true, Ordering::Release);
+            state.begin_retirement();
         }
         // SAFETY: sole owner; callback receives STOP signal and native close
         // releases stream resources. No simultaneous app control/I/O calls.
@@ -802,7 +825,7 @@ impl<T: PcmSample> Drop for AudioOutputStream<T> {
 pub fn open_output<T: PcmSample>(
     config: OutputConfig,
 ) -> Result<(PcmProducer<T>, AudioOutputStream<T>), AudioError> {
-    open_output_inner(config, None)
+    open_output_inner(config, None, None)
 }
 
 /// Open an output with a newly allocated app audio effect session (API 28+).
@@ -812,12 +835,25 @@ pub fn open_output<T: PcmSample>(
 pub fn open_output_with_effect_session<T: PcmSample>(
     config: OutputConfig,
 ) -> Result<(PcmProducer<T>, AudioOutputStream<T>), AudioError> {
-    open_output_inner(config, Some(EffectSessionApi::load()?))
+    open_output_inner(config, Some(EffectSessionApi::load()?), None)
+}
+
+/// Open ordinary app-owned output with optional pollable error/retirement
+/// notices. The normal PCM callback does not write to the descriptor.
+/// This does not start playback or arrange any automatic recovery.
+pub fn open_output_with_notices<T: PcmSample>(
+    config: OutputConfig,
+) -> Result<(PcmProducer<T>, AudioOutputStream<T>, AudioOutputNotices), AudioError> {
+    let (publisher, notices) = stream_notices::channel()
+        .map_err(|error| AudioError::NoticeIo(error.raw_os_error()))?;
+    let (producer, stream) = open_output_inner(config, None, Some(publisher))?;
+    Ok((producer, stream, notices))
 }
 
 fn open_output_inner<T: PcmSample>(
     config: OutputConfig,
     effect_api: Option<EffectSessionApi>,
+    notices: Option<Publisher>,
 ) -> Result<(PcmProducer<T>, AudioOutputStream<T>), AudioError> {
     if config.sample_rate_hz == 0 || config.sample_rate_hz > i32::MAX as u32 {
         return Err(AudioError::InvalidConfig);
@@ -831,6 +867,7 @@ fn open_output_inner<T: PcmSample>(
         invalid_buffer: AtomicBool::new(false),
         closing: AtomicBool::new(false),
         error: AtomicI32::new(0),
+        notices,
     });
     let mut builder = ptr::null_mut();
     // SAFETY: valid writable native builder out pointer.
