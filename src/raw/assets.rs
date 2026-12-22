@@ -261,6 +261,11 @@ mod platform {
     }
 
     impl AppAsset<'_> {
+        /// For crate-owned native decoders that exclusively borrow this guard.
+        pub(crate) fn native_input_ptr(&mut self) -> NonNull<c_void> {
+            self.native
+        }
+
         pub fn len(&self) -> io::Result<u64> {
             // SAFETY: this guard owns the live asset.
             u64::try_from(unsafe { AAsset_getLength64(self.native.as_ptr()) })

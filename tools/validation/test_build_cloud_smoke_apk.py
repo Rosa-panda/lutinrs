@@ -4,7 +4,8 @@ import unittest
 import zipfile
 
 from build_cloud_smoke_apk import (
-    DEFLATED_MP4, STORED_MP4, bundled_mp4, check_bundled_mp4, check_receiver_manifest,
+    DEFLATED_MP4, STORED_MP4, bundled_mp4, check_bundled_pair, check_receiver_manifest,
+    DEFLATED_PNG, STORED_PNG, bundled_png,
 )
 
 VALID = '''      E: receiver (line=13)
@@ -47,7 +48,17 @@ class BundledAssetTests(unittest.TestCase):
                     apk.writestr(STORED_MP4, fixture, compress_type=stored_encoding)
                     apk.writestr(DEFLATED_MP4, fixture, compress_type=zipfile.ZIP_DEFLATED)
                     if accepted:
-                        check_bundled_mp4(apk, fixture)
+                        check_bundled_pair(apk, fixture, STORED_MP4, DEFLATED_MP4)
                     else:
                         with self.assertRaises(ValueError):
-                            check_bundled_mp4(apk, fixture)
+                            check_bundled_pair(apk, fixture, STORED_MP4, DEFLATED_MP4)
+
+    def test_bundled_png_pair_has_exact_bytes_and_encodings(self):
+        png = bundled_png()
+        with zipfile.ZipFile(io.BytesIO(), "w") as apk:
+            apk.writestr("prefix", b"fixture archive prefix")
+            apk.writestr(STORED_PNG, png, compress_type=zipfile.ZIP_STORED)
+            apk.writestr(DEFLATED_PNG, png, compress_type=zipfile.ZIP_DEFLATED)
+            check_bundled_pair(apk, png, STORED_PNG, DEFLATED_PNG)
+            with self.assertRaises(ValueError):
+                check_bundled_pair(apk, png + b"x", STORED_PNG, DEFLATED_PNG)

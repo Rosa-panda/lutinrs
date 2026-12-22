@@ -119,3 +119,18 @@ the writer and commit it only on success. The disposable fixture verifies
 budget enforcement, a propagated write failure, and a native PNG round
 trip with exact premultiplied pixels. See [AndroidBitmap_compress](https://developer.android.com/ndk/reference/group/bitmap#AndroidBitmap_compress)
 and the [Android sRGB data space](https://developer.android.com/ndk/reference/group/a-data-space#ADATASPACE_SRGB).
+
+### Decode an APK image without reading it into Rust first
+
+Open a bundled asset and pass its mutable guard to
+`NativeImageDecoder::from_asset`. The bridge rewinds it before using
+the NDK's native `AAsset` stream without requesting a whole encoded-byte
+buffer or APK mapping from Rust. The asset cannot be used concurrently while
+the decoder borrows it. Its cursor after decoding is unspecified; seek it
+before reusing. The caller retains ownership and can read it again after
+dropping the decoder. The same checked output size and stride apply.
+
+The fixture packages one synthetic PNG twice as a stored and a deflated
+APK entry and verifies both decoders produce identical premultiplied rows.
+See the [NDK asset decoder contract](https://developer.android.com/ndk/reference/group/image-decoder#AImageDecoder_createFromAAsset)
+and the [AOSP asset stream adapter](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/native/graphics/jni/imagedecoder.cpp).

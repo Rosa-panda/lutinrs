@@ -1423,6 +1423,48 @@ fn drain_aac_extractor(
     Ok(submitted)
 }
 
+fn verify_bundled_png(
+    manager: &lutin_android_bridge::raw::android::AppAssets<'_, '_>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::NativeImageDecoder;
+    use std::io::{Read, Seek, SeekFrom};
+    for (asset_name, stored) in [
+        ("lutinrs-rgba-stored.png", true),
+        ("lutinrs-rgba-deflated.png", false),
+    ] {
+        let mut asset = manager.open(asset_name)?;
+        if asset.try_region()?.is_some() != stored {
+            return Err("PNG fixture APK storage mode mismatch".into());
+        }
+        let mut signature = [0; 8];
+        asset.read_exact(&mut signature)?;
+        if &signature != b"\x89PNG\r\n\x1a\n" {
+            return Err("packaged PNG signature mismatch".into());
+        }
+        // The decoder must open from byte zero even though we just read a
+        // prefix. It retains the native asset, not an allocated Rust copy.
+        let mut decoder = NativeImageDecoder::from_asset(&mut asset, 28)?;
+        let mut output = [0x55; 32];
+        let rows = decoder.decode_into(&mut output, 16)?;
+        if rows.row(0) != Some(&[255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255])
+            || rows.row(1) != Some(&[128, 0, 0, 128, 7, 17, 29, 255, 0, 0, 0, 0])
+            || rows.row(2).is_some()
+            || output[28..] != [0x55; 4]
+        {
+            return Err("native packaged PNG produced an unexpected image".into());
+        }
+        drop(decoder);
+        asset.seek(SeekFrom::Start(0))?;
+        let mut roundtrip = [0; 8];
+        asset.read_exact(&mut roundtrip)?;
+        if roundtrip != signature {
+            return Err("image decoder took ownership of its borrowed APK asset".into());
+        }
+    }
+    log::info!("LutinRS verified native PNG decode from stored and deflated APK assets");
+    Ok(())
+}
+
 fn verify_bundled_aac(
     manager: &lutin_android_bridge::raw::android::AppAssets<'_, '_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -2322,6 +2364,9 @@ fn verify_app_assets(
         }
         if env.android_api_level()? >= 28 {
             verify_bundled_aac(&manager)?;
+        }
+        if env.android_api_level()? >= 30 {
+            verify_bundled_png(&manager)?;
         }
         log::info!("LutinRS verified bounded APK asset descriptor");
     }

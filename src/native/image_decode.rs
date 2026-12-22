@@ -3,6 +3,7 @@
 pub enum ImageDecodeError {
     Unavailable,
     InvalidInput,
+    AssetSeekFailed,
     InvalidGeometry,
     InvalidStride,
     ExceedsOutputBudget,
@@ -77,14 +78,20 @@ impl RgbaDecodeLayout {
 #[cfg(target_os = "android")]
 mod android {
     use super::{ImageDecodeError, RgbaDecodeLayout};
+    use crate::raw::android::AppAsset;
     use core::{
         ffi::{c_char, c_void},
         marker::PhantomData,
         ptr::NonNull,
     };
-    use std::{rc::Rc, sync::OnceLock};
+    use std::{
+        io::{Seek, SeekFrom},
+        rc::Rc,
+        sync::OnceLock,
+    };
 
     type Open = unsafe extern "C" fn(*const c_void, usize, *mut *mut c_void) -> i32;
+    type OpenAsset = unsafe extern "C" fn(*mut c_void, *mut *mut c_void) -> i32;
     type Delete = unsafe extern "C" fn(*mut c_void);
     type Header = unsafe extern "C" fn(*const c_void) -> *const c_void;
     type Dimension = unsafe extern "C" fn(*const c_void) -> i32;
@@ -94,6 +101,7 @@ mod android {
 
     struct Api {
         open: Open,
+        open_asset: Option<OpenAsset>,
         delete: Delete,
         header: Header,
         width: Dimension,
@@ -129,6 +137,10 @@ mod android {
             }
             let result = Api {
                 open: sym!(c"AImageDecoder_createFromBuffer", Open),
+                open_asset: NonNull::new(unsafe {
+                    dlsym(lib.as_ptr(), c"AImageDecoder_createFromAAsset".as_ptr())
+                })
+                .map(|p| unsafe { core::mem::transmute::<*mut c_void, OpenAsset>(p.as_ptr()) }),
                 delete: sym!(c"AImageDecoder_delete", Delete),
                 header: sym!(c"AImageDecoder_getHeaderInfo", Header),
                 width: sym!(c"AImageDecoderHeaderInfo_getWidth", Dimension),
@@ -163,8 +175,9 @@ mod android {
         }
     }
 
-    /// First-frame Android NDK image decoder on API30+. The input bytes stay
-    /// borrowed for its full lifetime. No Java or Rust payload buffer.
+    /// First-frame Android NDK image decoder on API30+. The input bytes or
+    /// native asset stay borrowed for its full lifetime. No Java Bitmap or
+    /// extra Rust payload buffer.
     pub struct NativeImageDecoder<'encoded> {
         handle: DecoderHandle,
         layout: RgbaDecodeLayout,
@@ -188,6 +201,39 @@ mod android {
             check("AImageDecoder_createFromBuffer", unsafe {
                 (api.open)(encoded.as_ptr().cast(), encoded.len(), &mut raw)
             })?;
+            Self::finish_open(api, raw, max_output_bytes)
+        }
+
+        /// Decode using the already-open native APK asset as a seekable
+        /// stream, without obtaining a full asset buffer in Rust. The asset
+        /// is rewound first and is unavailable for other access while the
+        /// decoder is live. Its cursor is unspecified after decoder drop.
+        pub fn from_asset(
+            asset: &'encoded mut AppAsset<'_>,
+            max_output_bytes: usize,
+        ) -> Result<Self, ImageDecodeError> {
+            if max_output_bytes == 0 {
+                return Err(ImageDecodeError::InvalidInput);
+            }
+            let api = api()?;
+            let open = api.open_asset.ok_or(ImageDecodeError::Unavailable)?;
+            asset
+                .seek(SeekFrom::Start(0))
+                .map_err(|_| ImageDecodeError::AssetSeekFailed)?;
+            let mut raw = core::ptr::null_mut();
+            // SAFETY: the exact live AAsset stays exclusively borrowed until
+            // our decoder is deleted. Android does not own the AAsset handle.
+            check("AImageDecoder_createFromAAsset", unsafe {
+                open(asset.native_input_ptr().as_ptr(), &mut raw)
+            })?;
+            Self::finish_open(api, raw, max_output_bytes)
+        }
+
+        fn finish_open(
+            api: &'static Api,
+            raw: *mut c_void,
+            max_output_bytes: usize,
+        ) -> Result<Self, ImageDecodeError> {
             let handle = DecoderHandle {
                 api,
                 raw: NonNull::new(raw).ok_or(ImageDecodeError::InvalidInput)?,
