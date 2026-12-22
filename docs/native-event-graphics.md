@@ -215,3 +215,15 @@ directory. A move-in event proves the name became visible, not that the
 writer's directory sync finished. Keep `PublishedButUnsynced` distinct
 from a failure to publish. The disposable Android fixture exercises an
 abort and a successful reload through the native Looper.
+
+
+### Native work versus elapsed time
+
+`measure_native_work` pairs a monotonic elapsed measurement with Bionic's
+calling-thread CPU clock around one synchronous Rust operation. It can help
+separate time spent executing from time not spent on that thread, but the
+difference is not exclusively I/O or scheduler time. It neither profiles other
+threads nor starts a recording; scope work is not delayed on a measurement
+error and its return value is always preserved. Nest it inside an app-local
+native trace section when both a timeline marker and a local quantitative
+sample are useful. See [Bionic clock APIs](https://android.googlesource.com/platform/bionic/+/refs/heads/main/libc/include/time.h).

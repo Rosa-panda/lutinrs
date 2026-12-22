@@ -2191,6 +2191,33 @@ fn verify_native_directory_watch(
     Ok(())
 }
 
+fn verify_native_work_timing() -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::measure_native_work;
+    use std::{hint::black_box, time::Duration};
+    // Exercise only a synthetic test workload and sleep on the native worker.
+    let (result, busy) = measure_native_work(|| {
+        let mut accumulator = 0_u32;
+        for i in 0..8192 {
+            accumulator = accumulator.wrapping_add(black_box(i));
+        }
+        accumulator
+    });
+    let busy = busy?;
+    let sleep = Duration::from_millis(20);
+    let (_, idle) = measure_native_work(|| std::thread::sleep(sleep));
+    let idle = idle?;
+    if result != 33_550_336
+        || busy.thread_cpu.is_zero()
+        || busy.thread_cpu > busy.elapsed + Duration::from_millis(2)
+        || idle.elapsed < sleep
+        || idle.elapsed.saturating_sub(idle.thread_cpu) < sleep / 2
+    {
+        return Err("native elapsed versus calling-thread CPU clock mismatch".into());
+    }
+    log::info!("LutinRS verified native elapsed and calling-thread CPU timing");
+    Ok(())
+}
+
 fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
     // Dedicated Rust native thread: never poll NativeActivity/main Looper.
     let result = std::thread::spawn(|| -> Result<(), String> {
@@ -2946,6 +2973,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                     verify_virtual_motion_sensor(env, activity)?;
                 }
                 verify_native_looper()?;
+                verify_native_work_timing()?;
                 verify_hardware_buffer()?;
                 verify_native_shared_memory()?;
                 verify_native_egl()?;

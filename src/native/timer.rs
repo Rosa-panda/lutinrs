@@ -54,12 +54,57 @@ impl TimerClock {
 
     /// Read the native elapsed clock, not real time or wall-clock date.
     pub fn now(self) -> io::Result<Duration> {
-        let mut value = Timespec::default();
-        if unsafe { clock_gettime(self.raw(), &mut value) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(decode(value)?.unwrap_or_default())
+        clock_now(self.raw())
     }
+}
+
+fn clock_now(clock: i32) -> io::Result<Duration> {
+    let mut value = Timespec::default();
+    // SAFETY: fixed supported clock IDs and a live writable Bionic timespec.
+    if unsafe { clock_gettime(clock, &mut value) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(decode(value)?.unwrap_or_default())
+}
+
+/// Paired clocks for one synchronous scope on the calling native thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NativeWorkTiming {
+    /// Outer CLOCK_MONOTONIC scope, including blocking but not system suspend.
+    pub elapsed: Duration,
+    /// Inner CLOCK_THREAD_CPUTIME_ID scope, excluding other threads and waits.
+    pub thread_cpu: Duration,
+}
+
+/// Run a synchronous operation exactly once and measure it using Bionic
+/// nanosecond clocks. A measurement error never prevents the operation or
+/// loses its result. Does not start a recorder, adjust thread scheduling, or
+/// measure work on any other thread. If the result is a future, its polling
+/// is not measured. The before/after probes have a small nonzero cost.
+pub fn measure_native_work<T>(work: impl FnOnce() -> T) -> (T, io::Result<NativeWorkTiming>) {
+    const CLOCK_THREAD_CPUTIME_ID: i32 = 3;
+    let start = TimerClock::Monotonic
+        .now()
+        .and_then(|elapsed| clock_now(CLOCK_THREAD_CPUTIME_ID).map(|cpu| (elapsed, cpu)));
+    let result = work();
+    let measurement = start.and_then(|(elapsed_start, cpu_start)| {
+        let cpu_end = clock_now(CLOCK_THREAD_CPUTIME_ID)?;
+        let elapsed_end = TimerClock::Monotonic.now()?;
+        Ok(NativeWorkTiming {
+            elapsed: elapsed_end
+                .checked_sub(elapsed_start)
+                .ok_or_else(regressed_clock)?,
+            thread_cpu: cpu_end.checked_sub(cpu_start).ok_or_else(regressed_clock)?,
+        })
+    });
+    (result, measurement)
+}
+
+fn regressed_clock() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "native measurement clock regressed",
+    )
 }
 
 /// An absolute deadline explicitly tagged with the Android clock that
@@ -339,5 +384,19 @@ mod tests {
             }
         );
         assert_eq!(timer.read_expirations().unwrap(), None);
+    }
+    #[test]
+    fn synchronous_scope_preserves_return_and_measures_a_real_wait() {
+        let mut calls = 0;
+        let interval = Duration::from_millis(12);
+        let (value, measurement) = measure_native_work(|| {
+            calls += 1;
+            std::thread::sleep(interval);
+            "completed"
+        });
+        assert_eq!((value, calls), ("completed", 1));
+        let result = measurement.unwrap();
+        assert!(result.elapsed >= interval);
+        assert!(result.elapsed.saturating_sub(result.thread_cpu) >= interval / 2);
     }
 }
