@@ -173,3 +173,21 @@ addition to the baseline API 28 checks. References:
 The API 35 test queries the app's silent output while running and checks
 that its negotiated i16 mono PCM remains unchanged. It is not a measurement
 of a physical audio device or its conversion cost.
+
+### Split native resource release from final close (API 30+)
+
+`AudioOutputStream::release_resources` consumes the live output
+controller and calls `AAudioStream_release` on its control thread.
+Successful release yields a query/close-only Rust owner. AAudio's legacy
+path can still have callbacks active after release; their backing state
+is retained until final native close (including Drop). The callback
+observes the existing closing flag and returns STOP. No Rust control call
+can restart a released stream. If the symbol is unavailable, the original
+owner is returned without changes. A native error triggers final close
+without retrying release or resuming playback.
+
+References: [AAudio release contract](https://developer.android.com/ndk/reference/group/audio#aaudiostream_release)
+and [AOSP stream release and close ordering](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/main/media/libaaudio/src/core/AudioStream.cpp).
+The emulator checks release, the closing state, readable negotiated
+format, and final close on the app's silent stream. This does not prove
+immediate release of physical audio resources on a legacy route.

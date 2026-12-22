@@ -41,6 +41,9 @@ _Static_assert(__builtin_types_compatible_p(AAudioStream_dataCallback, int32_t (
 _Static_assert(__builtin_types_compatible_p(AAudioStream_errorCallback, void (*)(AAudioStream*, void*, int32_t)), "error callback");
 #define CTRL(fn) TYPE(fn, int32_t (*)(AAudioStream*))
 CTRL(AAudioStream_close);
+#if __ANDROID_API__ >= 30
+CTRL(AAudioStream_release);
+#endif
 CTRL(AAudioStream_requestStart);
 CTRL(AAudioStream_requestPause);
 CTRL(AAudioStream_requestFlush);
@@ -68,7 +71,7 @@ TYPE(AAudioStream_getFramesWritten, int64_t (*)(AAudioStream*));
 TYPE(AAudioStream_getFramesRead, int64_t (*)(AAudioStream*));
 TYPE(AAudioStream_getTimestamp, int32_t (*)(AAudioStream*, clockid_t, int64_t*, int64_t*));
 C
-for api in 28 34; do
+for api in 28 30 34; do
     for triple in aarch64-linux-android armv7a-linux-androideabi i686-linux-android x86_64-linux-android; do
         "$bin/$triple$api-clang" -x c -std=c11 -Werror=unguarded-availability -fsyntax-only "$src"
         printf 'AAudio ABI matched: %s%s\n' "$triple" "$api"

@@ -3183,7 +3183,18 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
     if matches!(state, PlaybackState::Stopping) {
         let _ = stream.wait_state_change(state, Duration::from_millis(500));
     }
-    stream.close()?;
+    use lutin_android_bridge::audio::OutputResourceRelease;
+    match (api_level >= 30, stream.release_resources()?) {
+        (true, OutputResourceRelease::Released(released)) => {
+            if released.state()? != PlaybackState::Closing || released.format() != app_format {
+                return Err("AAudio release did not preserve a queryable closing owner".into());
+            }
+            released.close()?;
+            log::info!("LutinRS verified native AAudio two-phase release and final close");
+        }
+        (false, OutputResourceRelease::Unsupported(output)) => output.close()?,
+        _ => return Err("unexpected AAudio release availability".into()),
+    }
     log::info!("LutinRS verified advancing native AAudio playback timestamp");
     log::info!("LutinRS verified native AAudio silence output");
     Ok(())

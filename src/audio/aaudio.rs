@@ -439,6 +439,33 @@ pub struct AudioOutputStream<T: PcmSample> {
     callback: Option<Box<CallbackState<T>>>,
     format: OutputFormat,
 }
+/// Result of an explicit two-phase native output shutdown.
+pub enum OutputResourceRelease<T: PcmSample> {
+    /// No API 30 release symbol. The original stream is unmodified.
+    Unsupported(AudioOutputStream<T>),
+    /// Native release succeeded, but the stream still needs final close.
+    Released(ReleasedAudioOutput<T>),
+}
+
+/// Query/close-only owner after native AAudio release. Legacy output may
+/// still have callbacks in flight, so this type retains their context until
+/// final native close. It does not expose restarting or buffer configuration.
+pub struct ReleasedAudioOutput<T: PcmSample>(AudioOutputStream<T>);
+
+impl<T: PcmSample> ReleasedAudioOutput<T> {
+    pub fn state(&self) -> Result<PlaybackState, AudioError> {
+        self.0.state()
+    }
+
+    pub fn format(&self) -> OutputFormat {
+        self.0.format()
+    }
+
+    pub fn close(self) -> Result<(), AudioError> {
+        self.0.close()
+    }
+}
+
 impl<T: PcmSample> AudioOutputStream<T> {
     fn pointer(&self) -> Result<NonNull<Stream>, AudioError> {
         self.stream.ok_or(AudioError::Closed)
@@ -611,6 +638,33 @@ impl<T: PcmSample> AudioOutputStream<T> {
             }
         })
     }
+    /// Begin API 30+ native resource release without destroying the
+    /// stream object. The returned owner is query/close-only, on the same
+    /// control thread. This may block and is never a callback operation.
+    ///
+    /// A native error consumes the stream and attempts final close via Drop
+    /// rather than assuming the partially released stream can be reused.
+    pub fn release_resources(self) -> Result<OutputResourceRelease<T>, AudioError> {
+        let Some(library) = AudioLibrary::open() else {
+            return Ok(OutputResourceRelease::Unsupported(self));
+        };
+        let release = library.symbol(c"AAudioStream_release");
+        if release.is_null() {
+            return Ok(OutputResourceRelease::Unsupported(self));
+        }
+        let stream = self.pointer()?;
+        if let Some(state) = &self.callback {
+            state.closing.store(true, Ordering::Release);
+        }
+        // SAFETY: the fixed public symbol has the NDK ABI below, library
+        // and sole stream owner remain live through the call, and the native
+        // callback context is not freed here even on native success.
+        type Release = unsafe extern "C" fn(*mut Stream) -> i32;
+        let release: Release = unsafe { core::mem::transmute(release) };
+        status("AAudioStream_release", unsafe { release(stream.as_ptr()) })?;
+        Ok(OutputResourceRelease::Released(ReleasedAudioOutput(self)))
+    }
+
     pub fn close(mut self) -> Result<(), AudioError> {
         self.release()
     }

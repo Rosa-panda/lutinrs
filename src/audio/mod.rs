@@ -12,9 +12,10 @@ mod aaudio;
 #[cfg(any(target_os = "android", test))]
 mod hardware_format;
 #[cfg(target_os = "android")]
-pub use hardware_format::{HardwareOutputFormat, HardwareSampleFormat};
-#[cfg(target_os = "android")]
 pub use aaudio::{
     open_output, AudioError, AudioOutputStream, AudioUsage, BufferTune, OutputBufferTuner,
-    OutputConfig, OutputFormat, PlaybackState, PlaybackStats,
+    OutputConfig, OutputFormat, OutputResourceRelease, PlaybackState, PlaybackStats,
+    ReleasedAudioOutput,
 };
+#[cfg(target_os = "android")]
+pub use hardware_format::{HardwareOutputFormat, HardwareSampleFormat};
