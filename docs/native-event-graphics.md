@@ -440,3 +440,9 @@ ownership. No numeric IDs or unsupported foreign worker handles enter
 the API. The fixture distinguishes a real replacement from an
 unavailable group/API; creating or replacing a hint is not a CPU
 frequency or throughput claim.
+
+`tools/validation/check-native-worker-lifetimes.sh` compiles a normal
+consumer for the Android Rust target, then verifies the compiler rejects
+escape of a worker token, a worker-group session, and a sealed mapping's
+borrowed bytes. This checks the actual exposed Rust types rather than
+assuming that a lifetime marker creates the intended boundary.
