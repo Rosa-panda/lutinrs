@@ -29,6 +29,14 @@ pub(super) fn method_id(
 }
 
 pub(super) fn copy_string(value: OwnedRef<'_, '_>) -> Result<String, Error> {
+    copy_string_bounded(value, usize::MAX).map(|(text, _)| text)
+}
+
+/// Return decoded text and the exact Java UTF-16 length.
+pub(super) fn copy_string_bounded(
+    value: OwnedRef<'_, '_>,
+    max_units: usize,
+) -> Result<(String, usize), Error> {
     let env = value.env;
     let table = env.ready_table()?;
     // SAFETY: the caller obtained a String via an exact return descriptor.
@@ -44,11 +52,18 @@ pub(super) fn copy_string(value: OwnedRef<'_, '_>) -> Result<String, Error> {
         return Err(Error::PendingException);
     }
     let size = usize::try_from(len).map_err(|_| Error::StringTooLong)?;
+    if size > max_units {
+        return Err(Error::StringTooLong);
+    }
     if size == 0 {
-        return Ok(String::new());
+        return Ok((String::new(), 0));
     }
     let copy = copy.ok_or(Error::MissingFunction("GetStringRegion"))?;
-    let mut units = vec![0_u16; size];
+    let mut units = Vec::new();
+    units
+        .try_reserve_exact(size)
+        .map_err(|_| Error::ArrayAllocationFailed)?;
+    units.resize(size, 0_u16);
     // SAFETY: String is immutable; the region length just returned by the
     // JVM fits in the live output buffer of size UTF-16 units.
     unsafe {
@@ -63,7 +78,9 @@ pub(super) fn copy_string(value: OwnedRef<'_, '_>) -> Result<String, Error> {
     if env.exception_pending()? {
         return Err(Error::PendingException);
     }
-    String::from_utf16(&units).map_err(|_| Error::InvalidUtf16)
+    String::from_utf16(&units)
+        .map(|text| (text, size))
+        .map_err(|_| Error::InvalidUtf16)
 }
 
 /// Caller supplies a live receiver with a matching zero-argument object signature.

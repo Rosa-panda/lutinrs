@@ -14,6 +14,9 @@ set -- "$root/tools/validation/jvm/android/content/SharedPreferences.java" \
     "$root/tools/validation/jvm/android/content/pm/PackageManager.java" \
     "$root/tools/validation/jvm/android/os/Build.java" \
     "$root/tools/validation/jvm/android/os/PowerManager.java" \
+    "$root/tools/validation/jvm/android/net/ConnectivityManager.java" \
+    "$root/tools/validation/jvm/android/net/Network.java" \
+    "$root/tools/validation/jvm/android/net/NetworkCapabilities.java" \
     "$root/tools/validation/jvm/android/util/DisplayMetrics.java" \
     "$root/tools/validation/jvm/android/util/TypedValue.java" \
     "$root/tools/validation/jvm/android/content/res/Resources.java" \
@@ -23,6 +26,9 @@ set -- "$root/tools/validation/jvm/android/content/SharedPreferences.java" \
     "$root/tools/validation/jvm/android/app/Activity.java" \
     "$root/tools/validation/jvm/android/app/ActivityManager.java" \
     "$root/tools/validation/jvm/android/view/Window.java" \
+    "$root/tools/validation/jvm/android/view/WindowInsets.java" \
+    "$root/tools/validation/jvm/android/view/WindowInsetsController.java" \
+    "$root/tools/validation/jvm/android/graphics/Insets.java" \
     "$root/tools/validation/jvm/android/view/View.java" \
     "$root/tools/validation/jvm/android/widget/Toast.java" \
     "$root/tools/validation/jvm/android/content/ClipData.java" \

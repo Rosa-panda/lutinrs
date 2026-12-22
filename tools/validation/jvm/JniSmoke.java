@@ -11,12 +11,14 @@ public final class JniSmoke {
     private static native int parentIdentity(ClassLoader parent, ClassLoader different, ClassLoader platformParent);
     private static native int readInt(boolean wrongType);
     private static native int powerInfo(android.content.Context context, boolean modern);
+    private static native int connectivity(android.content.Context context, int expected);
     private static native int memoryInfo(android.content.Context context);
     private static native int preferences(android.content.Context context, boolean wrongType);
     private static native int appInfo(android.content.Context context, boolean legacy);
     private static native int externalPaths(android.content.Context context);
     private static native int metrics(android.content.Context context);
     private static native int configuration(android.content.Context context);
+    private static native int windowInsetsMissing(android.app.Activity activity);
     private static native int activityThread(android.app.Activity activity);
     private static native int clipboard(android.app.Activity activity, boolean nonText);
     private static native int appIntents(android.app.Activity activity);
@@ -178,6 +180,13 @@ public final class JniSmoke {
         if (powerInfo(prefsContext, true) != 0) throw new AssertionError("modern power info mismatch");
         if (appInfo(prefsContext, false) != 0) throw new AssertionError("modern package version mismatch");
 
+        if (connectivity(prefsContext, 0) != 0) throw new AssertionError("permission unavailable");
+        prefsContext.allowNetworkState = true;
+        if (connectivity(prefsContext, 1) != 0) throw new AssertionError("default network");
+        prefsContext.connectivity.mode = 1;
+        if (connectivity(prefsContext, 2) != 0) throw new AssertionError("no default network");
+        prefsContext.connectivity.mode = 2;
+        if (connectivity(prefsContext, 3) != 0) throw new AssertionError("missing capabilities");
         if (memoryInfo(prefsContext) != 0) throw new AssertionError("memory info signatures mismatch");
         if (metrics(prefsContext) != 0) throw new AssertionError("resource metric signatures mismatch");
 
@@ -188,6 +197,8 @@ public final class JniSmoke {
         if (activityThread(fixtureActivity) != 0)
             throw new AssertionError("main-thread guard or Activity ABI mismatch");
         if (fixtureActivity.getWindow().flags != 0x4000
+                || fixtureActivity.getWindow().lastImeMask != 8
+                || fixtureActivity.getWindow().showIme
                 || fixtureActivity.getWindow().getDecorView().calls != 2
                 || fixtureActivity.getWindow().getDecorView().last != 0
                 || !"提示🦀".equals(android.widget.Toast.shownText)
@@ -197,6 +208,9 @@ public final class JniSmoke {
                     new String[]{"dev.fixture.ONE", "dev.fixture.TWO"}))
             throw new AssertionError("UI interaction ABI mismatch");
 
+        fixtureActivity.getWindow().controllerAvailable = false;
+        fixtureActivity.getWindow().getDecorView().attached = false;
+        if (windowInsetsMissing(fixtureActivity) != 0) throw new AssertionError("detached insets mismatch");
         if (externalPaths(prefsContext) != 0) throw new AssertionError("external app paths mismatch");
 
         android.app.Activity clipboardActivity = new android.app.Activity();

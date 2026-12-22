@@ -31,6 +31,9 @@ pub use main_thread::{MainThread, RequestedOrientation};
 #[path = "memory.rs"]
 mod memory;
 pub use memory::AppMemoryInfo;
+#[path = "connectivity.rs"]
+mod connectivity;
+pub use connectivity::{ConnectivityState, NetworkAvailability};
 #[path = "power.rs"]
 mod power;
 pub use power::{AppPowerInfo, ThermalStatus};
@@ -41,6 +44,9 @@ pub use metrics::ResourceMetrics;
 mod clipboard;
 #[path = "resources.rs"]
 pub(crate) mod resources;
+#[path = "window_insets.rs"]
+mod window_insets;
+pub use window_insets::{AppWindowInsets, Insets};
 #[path = "ui.rs"]
 mod ui;
 pub use ui::{HapticFeedback, ToastLength};

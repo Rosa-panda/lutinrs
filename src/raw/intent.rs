@@ -1,6 +1,6 @@
 //! Scoped Intent metadata and UTF-16 decoding for the typed Android API.
 use super::super::{Env, Error, JValue, LocalClass, OwnedRef};
-use super::calls::{copy_string, method_id, object_no_args};
+use super::calls::{copy_string, copy_string_bounded, method_id, object_no_args};
 use core::{
     ffi::{c_void, CStr},
     ptr::{addr_of, NonNull},
@@ -199,6 +199,248 @@ impl ActivityIntent<'_, '_> {
             };
             if env.exception_pending()? {
                 return Err(Error::PendingException);
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// Copy an optional int-array extra, rejecting arrays larger than
+    /// max_elements before allocating. Missing and empty arrays are distinct.
+    /// No object deserialization is performed.
+    pub fn int_array_extra(
+        &self,
+        name: &str,
+        max_elements: usize,
+    ) -> Result<Option<Vec<i32>>, Error> {
+        let env = self.reader.env;
+        let class = env.find_class(c"android/content/Intent")?;
+        let id = method_id(
+            env,
+            &class,
+            c"getIntArrayExtra",
+            c"(Ljava/lang/String;)[I",
+            "Intent.getIntArrayExtra",
+        )?;
+        let key = new_key(env, name)?;
+        let table = env.ready_table()?;
+        // SAFETY: exact object, length, int-region and delete slots.
+        let (call, length, get, delete) = unsafe {
+            (
+                addr_of!((*table).call_object_method_a).read(),
+                addr_of!((*table).get_array_length).read(),
+                addr_of!((*table).get_int_array_region).read(),
+                addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
+        let length = length.ok_or(Error::MissingFunction("GetArrayLength"))?;
+        let get = get.ok_or(Error::MissingFunction("GetIntArrayRegion"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        let args = [JValue {
+            object: key.ptr.as_ptr(),
+        }];
+        // SAFETY: exact String -> int[] signature and owned receiver.
+        let raw = unsafe {
+            call(
+                env.ptr.as_ptr(),
+                self.intent.ptr.as_ptr(),
+                id.as_ptr(),
+                args.as_ptr(),
+            )
+        };
+        let array = match env.owned_ref(raw, delete, "Intent.getIntArrayExtra") {
+            Ok(array) => array,
+            Err(Error::NullResult(_)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        // SAFETY: framework method returned a live int[].
+        let len = unsafe { length(env.ptr.as_ptr(), array.ptr.as_ptr()) };
+        if env.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        let len = usize::try_from(len).map_err(|_| Error::ArrayTooLarge)?;
+        if len > max_elements {
+            return Err(Error::ArrayTooLarge);
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(len)
+            .map_err(|_| Error::ArrayAllocationFailed)?;
+        out.resize(len, 0i32);
+        if len != 0 {
+            // SAFETY: destination and source each have len elements and JNI
+            // copies synchronously using the exact fixed-width element type.
+            unsafe {
+                get(
+                    env.ptr.as_ptr(),
+                    array.ptr.as_ptr(),
+                    0,
+                    len as i32,
+                    out.as_mut_ptr(),
+                )
+            };
+            if env.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// Copy an optional long-array extra, rejecting arrays larger than
+    /// max_elements before allocating. Missing and empty arrays are distinct.
+    /// No object deserialization is performed.
+    pub fn long_array_extra(
+        &self,
+        name: &str,
+        max_elements: usize,
+    ) -> Result<Option<Vec<i64>>, Error> {
+        let env = self.reader.env;
+        let class = env.find_class(c"android/content/Intent")?;
+        let id = method_id(
+            env,
+            &class,
+            c"getLongArrayExtra",
+            c"(Ljava/lang/String;)[J",
+            "Intent.getLongArrayExtra",
+        )?;
+        let key = new_key(env, name)?;
+        let table = env.ready_table()?;
+        // SAFETY: exact object, length, long-region and delete slots.
+        let (call, length, get, delete) = unsafe {
+            (
+                addr_of!((*table).call_object_method_a).read(),
+                addr_of!((*table).get_array_length).read(),
+                addr_of!((*table).get_long_array_region).read(),
+                addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
+        let length = length.ok_or(Error::MissingFunction("GetArrayLength"))?;
+        let get = get.ok_or(Error::MissingFunction("GetLongArrayRegion"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        let args = [JValue {
+            object: key.ptr.as_ptr(),
+        }];
+        // SAFETY: exact String -> long[] signature and owned receiver.
+        let raw = unsafe {
+            call(
+                env.ptr.as_ptr(),
+                self.intent.ptr.as_ptr(),
+                id.as_ptr(),
+                args.as_ptr(),
+            )
+        };
+        let array = match env.owned_ref(raw, delete, "Intent.getLongArrayExtra") {
+            Ok(array) => array,
+            Err(Error::NullResult(_)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        // SAFETY: framework method returned a live long[].
+        let len = unsafe { length(env.ptr.as_ptr(), array.ptr.as_ptr()) };
+        if env.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        let len = usize::try_from(len).map_err(|_| Error::ArrayTooLarge)?;
+        if len > max_elements {
+            return Err(Error::ArrayTooLarge);
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(len)
+            .map_err(|_| Error::ArrayAllocationFailed)?;
+        out.resize(len, 0i64);
+        if len != 0 {
+            // SAFETY: destination and source each have len elements and JNI
+            // copies synchronously using the exact fixed-width element type.
+            unsafe {
+                get(
+                    env.ptr.as_ptr(),
+                    array.ptr.as_ptr(),
+                    0,
+                    len as i32,
+                    out.as_mut_ptr(),
+                )
+            };
+            if env.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// Copy a String[] extra into Rust, preserving null elements and empty
+    /// arrays. Both element count and aggregate UTF-16 length are bounded
+    /// before allocation/copy. No arbitrary object decoding is performed.
+    pub fn string_array_extra(
+        &self,
+        name: &str,
+        max_elements: usize,
+        max_utf16_units: usize,
+    ) -> Result<Option<Vec<Option<String>>>, Error> {
+        let env = self.reader.env;
+        let class = env.find_class(c"android/content/Intent")?;
+        let id = method_id(
+            env,
+            &class,
+            c"getStringArrayExtra",
+            c"(Ljava/lang/String;)[Ljava/lang/String;",
+            "Intent.getStringArrayExtra",
+        )?;
+        let key = new_key(env, name)?;
+        let table = env.ready_table()?;
+        // SAFETY: exact typed JNI array and object call slots.
+        let (call, length, get, delete) = unsafe {
+            (
+                addr_of!((*table).call_object_method_a).read(),
+                addr_of!((*table).get_array_length).read(),
+                addr_of!((*table).get_object_array_element).read(),
+                addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
+        let length = length.ok_or(Error::MissingFunction("GetArrayLength"))?;
+        let get = get.ok_or(Error::MissingFunction("GetObjectArrayElement"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        let args = [JValue {
+            object: key.ptr.as_ptr(),
+        }];
+        // SAFETY: exact String[] result descriptor and live Intent.
+        let raw = unsafe {
+            call(
+                env.ptr.as_ptr(),
+                self.intent.ptr.as_ptr(),
+                id.as_ptr(),
+                args.as_ptr(),
+            )
+        };
+        let array = match env.owned_ref(raw, delete, "Intent.getStringArrayExtra") {
+            Ok(array) => array,
+            Err(Error::NullResult(_)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        // SAFETY: array is a live String[].
+        let len = unsafe { length(env.ptr.as_ptr(), array.ptr.as_ptr()) };
+        if env.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        let count = usize::try_from(len).map_err(|_| Error::ArrayTooLarge)?;
+        if count > max_elements {
+            return Err(Error::ArrayTooLarge);
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(count)
+            .map_err(|_| Error::ArrayAllocationFailed)?;
+        let mut remaining = max_utf16_units;
+        for index in 0..len {
+            // SAFETY: index is in bounds; each String or null yields at most
+            // one scoped reference and is consumed before the next element.
+            let value = unsafe { get(env.ptr.as_ptr(), array.ptr.as_ptr(), index) };
+            match env.owned_ref(value, delete, "String[] element") {
+                Ok(value) => {
+                    let (text, units) = copy_string_bounded(value, remaining)?;
+                    remaining -= units;
+                    out.push(Some(text));
+                }
+                Err(Error::NullResult(_)) => out.push(None),
+                Err(e) => return Err(e),
             }
         }
         Ok(Some(out))

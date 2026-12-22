@@ -247,6 +247,153 @@ impl<'env, 'thread> AppIntent<'env, 'thread> {
         )
     }
 
+    /// Copy signed int values to an owned Java array. Keep IPC payloads small; Android
+    /// enforces its own transaction limits independently of this check.
+    pub fn put_int_array(&mut self, key: &str, values: &[i32]) -> Result<(), Error> {
+        let len = i32::try_from(values.len()).map_err(|_| Error::ArrayTooLarge)?;
+        let env = self.value.env;
+        let table = env.ready_table()?;
+        // SAFETY: exact array creation, region copy and local deletion slots.
+        let (new, set, delete) = unsafe {
+            (
+                addr_of!((*table).new_int_array).read(),
+                addr_of!((*table).set_int_array_region).read(),
+                addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let new = new.ok_or(Error::MissingFunction("NewIntArray"))?;
+        let set = set.ok_or(Error::MissingFunction("SetIntArrayRegion"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        // SAFETY: nonnegative JNI length and exact creation call.
+        let array = env.owned_ref(unsafe { new(env.ptr.as_ptr(), len) }, delete, "NewIntArray")?;
+        if len != 0 {
+            // SAFETY: both input and array have len elements; copies synchronously.
+            unsafe {
+                set(
+                    env.ptr.as_ptr(),
+                    array.ptr.as_ptr(),
+                    0,
+                    len,
+                    values.as_ptr(),
+                )
+            };
+            if env.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        self.put(
+            key,
+            JValue {
+                object: array.ptr.as_ptr(),
+            },
+            c"(Ljava/lang/String;[I)Landroid/content/Intent;",
+        )
+    }
+
+    /// Copy signed long values to an owned Java array. Keep IPC payloads small; Android
+    /// enforces its own transaction limits independently of this check.
+    pub fn put_long_array(&mut self, key: &str, values: &[i64]) -> Result<(), Error> {
+        let len = i32::try_from(values.len()).map_err(|_| Error::ArrayTooLarge)?;
+        let env = self.value.env;
+        let table = env.ready_table()?;
+        // SAFETY: exact array creation, region copy and local deletion slots.
+        let (new, set, delete) = unsafe {
+            (
+                addr_of!((*table).new_long_array).read(),
+                addr_of!((*table).set_long_array_region).read(),
+                addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let new = new.ok_or(Error::MissingFunction("NewLongArray"))?;
+        let set = set.ok_or(Error::MissingFunction("SetLongArrayRegion"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        // SAFETY: nonnegative JNI length and exact creation call.
+        let array = env.owned_ref(
+            unsafe { new(env.ptr.as_ptr(), len) },
+            delete,
+            "NewLongArray",
+        )?;
+        if len != 0 {
+            // SAFETY: both input and array have len elements; copies synchronously.
+            unsafe {
+                set(
+                    env.ptr.as_ptr(),
+                    array.ptr.as_ptr(),
+                    0,
+                    len,
+                    values.as_ptr(),
+                )
+            };
+            if env.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        self.put(
+            key,
+            JValue {
+                object: array.ptr.as_ptr(),
+            },
+            c"(Ljava/lang/String;[J)Landroid/content/Intent;",
+        )
+    }
+
+    /// Copy strings (including null and empty entries) into a Java-owned
+    /// String[] extra. Android's IPC transaction limit still applies.
+    pub fn put_string_array(&mut self, key: &str, values: &[Option<&str>]) -> Result<(), Error> {
+        let len = i32::try_from(values.len()).map_err(|_| Error::ArrayTooLarge)?;
+        let env = self.value.env;
+        let class = env.find_class(c"java/lang/String")?;
+        let table = env.ready_table()?;
+        // SAFETY: exact object-array creation and setter slots.
+        let (new, set, delete) = unsafe {
+            (
+                addr_of!((*table).new_object_array).read(),
+                addr_of!((*table).set_object_array_element).read(),
+                addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let new = new.ok_or(Error::MissingFunction("NewObjectArray"))?;
+        let set = set.ok_or(Error::MissingFunction("SetObjectArrayElement"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        // SAFETY: zero or positive length, live String class, nullable initializer.
+        let array = env.owned_ref(
+            unsafe {
+                new(
+                    env.ptr.as_ptr(),
+                    len,
+                    class.0.ptr.as_ptr(),
+                    core::ptr::null_mut(),
+                )
+            },
+            delete,
+            "NewObjectArray String",
+        )?;
+        for (index, value) in values.iter().enumerate() {
+            if let Some(text) = value {
+                let string = new_key(env, text)?;
+                // SAFETY: index is in bounds and string belongs to this JVM.
+                unsafe {
+                    set(
+                        env.ptr.as_ptr(),
+                        array.ptr.as_ptr(),
+                        index as i32,
+                        string.ptr.as_ptr(),
+                    )
+                };
+                if env.exception_pending()? {
+                    return Err(Error::PendingException);
+                }
+            }
+        }
+        self.put(
+            key,
+            JValue {
+                object: array.ptr.as_ptr(),
+            },
+            c"(Ljava/lang/String;[Ljava/lang/String;)Landroid/content/Intent;",
+        )
+    }
+
     pub fn put_boolean(&mut self, key: &str, value: bool) -> Result<(), Error> {
         self.put(
             key,

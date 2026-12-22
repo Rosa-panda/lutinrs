@@ -605,3 +605,59 @@ and the [Android 15 implementation](https://github.com/aosp-mirror/platform_fram
 specify the exact boolean and integer getters. CheckJNI uses a synthetic
 PowerManager stub, and the emulator checks presence of the documented
 modern status without logging real device values.
+
+### Additional ordinary array payloads
+
+The same Intent API supports bounded int[], long[] and String[] read and
+write operations. The primitive region calls preserve the entire 32/64-bit
+signed range. String reads preserve nullable entries, empty text,
+supplementary Unicode and absent arrays, and check both element count and
+aggregate UTF-16 units before decoding. Each Java string local reference
+is released before the next item. The caller chooses an appropriate cap;
+these are small app-local IPC values, not bulk-transfer channels.
+
+The [Android Intent reference](https://developer.android.com/reference/android/content/Intent)
+documents the typed array overloads. JNI region and object-array functions
+are taken from the official JNI contract and checked against the NDK.
+CheckJNI fixtures cover signed extrema, a short caller limit, absent and
+empty arrays, null string entries and Unicode surrogate-pair counts.
+The Android app-local receiver checks fixed synthetic payloads.
+
+### Window insets and keyboard requests
+
+MainThread reads its own Activity root window's system bar, display cutout
+and IME insets in physical pixels, plus IME visibility. On API 30+ it can
+submit an explicit show/hide IME request for that same app window. Missing
+root insets or controller are distinct from a visible keyboard. A successful
+request does not imply actual visibility; the app remains responsible for
+editor focus and lifecycle. Earlier APIs return unavailable rather than
+making an unrelated fallback call. No input contents, input interception,
+screen observation or other-app window controls are involved.
+
+See [WindowInsetsController](https://developer.android.com/reference/android/view/WindowInsetsController),
+[WindowInsets.Type](https://developer.android.com/reference/android/view/WindowInsets.Type),
+and [AndroidX SoftwareKeyboardControllerCompat](https://github.com/androidx/androidx/blob/ce4a69f26b7a715e92d02c4e8885f6d55a3e77fd/core/core/src/main/java/androidx/core/view/SoftwareKeyboardControllerCompat.java).
+The standard modern implementation uses the IME type mask and controller;
+we resolve the documented static type getters directly. CheckJNI verifies
+distinct masks, all four edge fields, nullable attachment/controller,
+and request dispatch with verification-only stubs. Real keyboard/layout
+behavior requires an interactive Activity acceptance test and is not
+claimed by the empty smoke demo.
+
+### Default network availability (not network discovery)
+
+`Env::app_connectivity` first checks only the app's own ACCESS_NETWORK_STATE
+permission. It returns permission unavailable, no active default network,
+capabilities temporarily unavailable, or the snapshot of INTERNET,
+VALIDATED and NOT_METERED flags. These are Android's current hints and do
+not establish that an arbitrary host can be reached. No connection,
+network enumeration, addresses, SSIDs, transport identifiers, active
+probe or background monitoring occurs.
+
+The [Android network state guide](https://developer.android.com/develop/connectivity/network-ops/reading-network-state)
+and [ConnectivityManager](https://developer.android.com/reference/android/net/ConnectivityManager)
+and [NetworkCapabilities](https://developer.android.com/reference/android/net/NetworkCapabilities)
+define the nullable snapshot and the capability flags. The host fixture
+simulates all four states with no real network activity; the disposable
+Android APK has no network-state permission and checks only that the
+permission-unavailable result is returned.

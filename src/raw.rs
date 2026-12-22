@@ -79,7 +79,13 @@ type NewObjectArrayFn =
     unsafe extern "system" fn(*mut RawEnv, i32, *mut c_void, *mut c_void) -> *mut c_void;
 type SetObjectArrayElementFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, *mut c_void);
-type NewByteArrayFn = unsafe extern "system" fn(*mut RawEnv, i32) -> *mut c_void;
+type NewPrimitiveArrayFn = unsafe extern "system" fn(*mut RawEnv, i32) -> *mut c_void;
+type GetIntArrayRegionFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *mut i32);
+type GetLongArrayRegionFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *mut i64);
+type SetIntArrayRegionFn =
+    unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *const i32);
+type SetLongArrayRegionFn =
+    unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *const i64);
 type GetByteArrayRegionFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *mut i8);
 type SetByteArrayRegionFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *const i8);
@@ -151,7 +157,9 @@ struct NativeInterface {
     get_static_method_id: Option<GetMethodIdFn>,
     _before_call_static_object: [Slot; 2],
     call_static_object_method_a: Option<CallObjectMethodAFn>,
-    _before_call_static_float: [Slot; 20],
+    _before_call_static_int: [Slot; 14],
+    call_static_int_method_a: Option<CallIntMethodAFn>,
+    _before_call_static_float: [Slot; 5],
     call_static_float_method_a: Option<CallStaticFloatMethodAFn>,
     _before_get_static_field_id: [Slot; 6],
     get_static_field_id: Option<GetStaticFieldIdFn>,
@@ -168,12 +176,21 @@ struct NativeInterface {
     get_object_array_element: Option<GetObjectArrayElementFn>,
     set_object_array_element: Option<SetObjectArrayElementFn>,
     _new_boolean_array: Slot,
-    new_byte_array: Option<NewByteArrayFn>,
-    _before_get_byte_array_region: [Slot; 23],
+    new_byte_array: Option<NewPrimitiveArrayFn>,
+    _before_new_int_array: [Slot; 2],
+    new_int_array: Option<NewPrimitiveArrayFn>,
+    new_long_array: Option<NewPrimitiveArrayFn>,
+    _before_get_byte_array_region: [Slot; 19],
     get_byte_array_region: Option<GetByteArrayRegionFn>,
-    _before_set_byte_array_region: [Slot; 7],
+    _before_get_int_array_region: [Slot; 2],
+    get_int_array_region: Option<GetIntArrayRegionFn>,
+    get_long_array_region: Option<GetLongArrayRegionFn>,
+    _before_set_byte_array_region: [Slot; 3],
     set_byte_array_region: Option<SetByteArrayRegionFn>,
-    _before_register_natives: [Slot; 6],
+    _before_set_int_array_region: [Slot; 2],
+    set_int_array_region: Option<SetIntArrayRegionFn>,
+    set_long_array_region: Option<SetLongArrayRegionFn>,
+    _before_register_natives: [Slot; 2],
     register_natives: Option<RegisterNativesFn>,
     _before_get_java_vm: [Slot; 3],
     get_java_vm: Option<GetJavaVmFn>,
@@ -1214,6 +1231,10 @@ mod tests {
             102 * size
         );
         assert_eq!(
+            core::mem::offset_of!(NativeInterface, call_static_int_method_a),
+            131 * size
+        );
+        assert_eq!(
             core::mem::offset_of!(NativeInterface, call_static_float_method_a),
             137 * size
         );
@@ -1244,6 +1265,30 @@ mod tests {
         assert_eq!(
             core::mem::offset_of!(NativeInterface, new_byte_array),
             176 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, new_int_array),
+            179 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, new_long_array),
+            180 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, get_int_array_region),
+            203 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, get_long_array_region),
+            204 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, set_int_array_region),
+            211 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, set_long_array_region),
+            212 * size
         );
         assert_eq!(
             core::mem::offset_of!(NativeInterface, get_byte_array_region),
@@ -1384,7 +1429,9 @@ mod tests {
             get_static_method_id: None,
             _before_call_static_object: [None; 2],
             call_static_object_method_a: None,
-            _before_call_static_float: [None; 20],
+            _before_call_static_int: [None; 14],
+            call_static_int_method_a: None,
+            _before_call_static_float: [None; 5],
             call_static_float_method_a: None,
             _before_get_static_field_id: [None; 6],
             get_static_field_id: None,
@@ -1402,11 +1449,20 @@ mod tests {
             set_object_array_element: None,
             _new_boolean_array: None,
             new_byte_array: None,
-            _before_get_byte_array_region: [None; 23],
+            _before_new_int_array: [None; 2],
+            new_int_array: None,
+            new_long_array: None,
+            _before_get_byte_array_region: [None; 19],
             get_byte_array_region: None,
-            _before_set_byte_array_region: [None; 7],
+            _before_get_int_array_region: [None; 2],
+            get_int_array_region: None,
+            get_long_array_region: None,
+            _before_set_byte_array_region: [None; 3],
             set_byte_array_region: None,
-            _before_register_natives: [None; 6],
+            _before_set_int_array_region: [None; 2],
+            set_int_array_region: None,
+            set_long_array_region: None,
+            _before_register_natives: [None; 2],
             register_natives: None,
             _before_get_java_vm: [None; 3],
             get_java_vm: None,
@@ -1484,7 +1540,9 @@ mod tests {
             get_static_method_id: None,
             _before_call_static_object: [None; 2],
             call_static_object_method_a: None,
-            _before_call_static_float: [None; 20],
+            _before_call_static_int: [None; 14],
+            call_static_int_method_a: None,
+            _before_call_static_float: [None; 5],
             call_static_float_method_a: None,
             _before_get_static_field_id: [None; 6],
             get_static_field_id: None,
@@ -1502,11 +1560,20 @@ mod tests {
             set_object_array_element: None,
             _new_boolean_array: None,
             new_byte_array: None,
-            _before_get_byte_array_region: [None; 23],
+            _before_new_int_array: [None; 2],
+            new_int_array: None,
+            new_long_array: None,
+            _before_get_byte_array_region: [None; 19],
             get_byte_array_region: None,
-            _before_set_byte_array_region: [None; 7],
+            _before_get_int_array_region: [None; 2],
+            get_int_array_region: None,
+            get_long_array_region: None,
+            _before_set_byte_array_region: [None; 3],
             set_byte_array_region: None,
-            _before_register_natives: [None; 6],
+            _before_set_int_array_region: [None; 2],
+            set_int_array_region: None,
+            set_long_array_region: None,
+            _before_register_natives: [None; 2],
             register_natives: None,
             _before_get_java_vm: [None; 3],
             get_java_vm: None,

@@ -6,8 +6,10 @@ public class Context {
     public Intent lastBroadcast;
     public void sendBroadcast(Intent intent) { lastBroadcast = intent; }
     private final ClipboardManager clipboard = new ClipboardManager();
+    public boolean allowNetworkState;
+    public final android.net.ConnectivityManager connectivity = new android.net.ConnectivityManager();
     public Object getSystemService(String name) {
-        return name.equals("clipboard") ? clipboard : name.equals("activity") ? new android.app.ActivityManager() : name.equals("power") ? new android.os.PowerManager() : null;
+        return name.equals("clipboard") ? clipboard : name.equals("activity") ? new android.app.ActivityManager() : name.equals("power") ? new android.os.PowerManager() : name.equals("connectivity") ? connectivity : null;
     }
     public java.io.File getExternalFilesDir(String type) {
         if (type != null) throw new IllegalArgumentException("expected base external files");
@@ -21,7 +23,7 @@ public class Context {
         return new java.io.File[]{null, new java.io.File("/fixture/secondary/cache")};
     }
     public int checkSelfPermission(String permission) {
-        return permission.equals("dev.fixture.GRANTED") ? 0 : -1;
+        return permission.equals("dev.fixture.GRANTED") || (allowNetworkState && permission.equals("android.permission.ACCESS_NETWORK_STATE")) ? 0 : -1;
     }
     public android.content.res.Resources getResources() { return new android.content.res.Resources(); }
     public String getPackageName() { return "dev.lutinrs.fixture"; }

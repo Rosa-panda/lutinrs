@@ -59,6 +59,16 @@ extern "system" fn Java_dev_lutinrs_runnable_CloudReceiver_onReceive(
                     .byte_array_extra("lutinrs-receiver-bytes", 4)?
                     .as_deref()
                     == Some(&[0, 127, 128, 255])
+                && intent.string_array_extra("lutinrs-receiver-strings", 3, 3)?
+                    == Some(vec![Some("🦀".into()), None, Some("字".into())])
+                && intent
+                    .int_array_extra("lutinrs-receiver-ints", 2)?
+                    .as_deref()
+                    == Some(&[i32::MIN, i32::MAX])
+                && intent
+                    .long_array_extra("lutinrs-receiver-longs", 2)?
+                    .as_deref()
+                    == Some(&[i64::MIN, i64::MAX])
                 && intent.bool_extra("lutinrs-receiver-bool", false)?,
         )
     })();
@@ -379,6 +389,16 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                     return Err("missing modern Android thermal status".into());
                 }
                 log::info!("LutinRS verified Android power sizing");
+                // The disposable APK declares no ACCESS_NETWORK_STATE.
+                // Only the permission-not-available branch is tested here.
+                if unsafe { env.app_connectivity(activity) }?
+                    != lutin_android_bridge::raw::android::ConnectivityState::PermissionUnavailable(
+                        lutin_android_bridge::raw::android::PermissionState::Denied,
+                    )
+                {
+                    return Err("unexpected network-state permission in smoke APK".into());
+                }
+                log::info!("LutinRS verified unavailable network-state permission");
                 verify_app_assets(env, activity)?;
                 verify_app_metadata(env, activity, cloud_launcher)?;
                 verify_app_resources(env, activity)?;
@@ -464,6 +484,12 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 intent.put_float("lutinrs-receiver-float", -2.25)?;
                 intent.put_double("lutinrs-receiver-double", 0.125)?;
                 intent.put_byte_array("lutinrs-receiver-bytes", &[0, 127, 128, 255])?;
+                intent.put_int_array("lutinrs-receiver-ints", &[i32::MIN, i32::MAX])?;
+                intent.put_long_array("lutinrs-receiver-longs", &[i64::MIN, i64::MAX])?;
+                intent.put_string_array(
+                    "lutinrs-receiver-strings",
+                    &[Some("🦀"), None, Some("字")],
+                )?;
                 unsafe { intent.send_broadcast(activity) }?;
                 *receiver_sent = true;
             }

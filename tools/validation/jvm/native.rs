@@ -467,6 +467,17 @@ extern "system" fn Java_JniSmoke_appIntents(
     intent.put_double("double", f64::INFINITY).unwrap();
     intent.put_byte_array("bytes", &[0, 127, 128, 255]).unwrap();
     intent.put_byte_array("empty", &[]).unwrap();
+    intent
+        .put_int_array("ints", &[i32::MIN, 0, i32::MAX])
+        .unwrap();
+    intent
+        .put_long_array("longs", &[i64::MIN, 0, i64::MAX])
+        .unwrap();
+    intent.put_long_array("empty_longs", &[]).unwrap();
+    intent
+        .put_string_array("array", &[Some("🦀"), None, Some(""), Some("字")])
+        .unwrap();
+    intent.put_string_array("empty_array", &[]).unwrap();
     {
         let view = intent.read().unwrap();
         assert_eq!(
@@ -492,7 +503,40 @@ extern "system" fn Java_JniSmoke_appIntents(
     assert_eq!(view.byte_array_extra("bytes", 3), Err(Error::ArrayTooLarge));
     assert_eq!(view.byte_array_extra("empty", 0), Ok(Some(vec![])));
     assert_eq!(view.byte_array_extra("missing", 0), Ok(None));
+    assert_eq!(
+        view.int_array_extra("ints", 3),
+        Ok(Some(vec![i32::MIN, 0, i32::MAX]))
+    );
+    assert_eq!(view.int_array_extra("ints", 2), Err(Error::ArrayTooLarge));
+    assert_eq!(
+        view.long_array_extra("longs", 3),
+        Ok(Some(vec![i64::MIN, 0, i64::MAX]))
+    );
+    assert_eq!(view.long_array_extra("empty_longs", 0), Ok(Some(vec![])));
+    assert_eq!(view.long_array_extra("ints", 3), Ok(None));
     assert_eq!(view.byte_array_extra("text", 100), Ok(None));
+    assert_eq!(
+        view.string_array_extra("array", 4, 3),
+        Ok(Some(vec![
+            Some("🦀".into()),
+            None,
+            Some("".into()),
+            Some("字".into())
+        ]))
+    );
+    assert_eq!(
+        view.string_array_extra("array", 3, 3),
+        Err(Error::ArrayTooLarge)
+    );
+    assert_eq!(
+        view.string_array_extra("array", 4, 2),
+        Err(Error::StringTooLong)
+    );
+    assert_eq!(
+        view.string_array_extra("empty_array", 0, 0),
+        Ok(Some(vec![]))
+    );
+    assert_eq!(view.string_array_extra("missing", 0, 0), Ok(None));
     drop(view);
     // SAFETY: same fixture Context.
     unsafe { intent.send_broadcast(receiver) }.unwrap();
@@ -529,6 +573,24 @@ extern "system" fn Java_JniSmoke_clipboard(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_windowInsetsMissing(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    activity: *mut c_void,
+) -> i32 {
+    // SAFETY: actual JVM frame and matching verification Activity stub.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let main = env.android_main_thread().unwrap().unwrap();
+    let activity = NonNull::new(activity).unwrap();
+    assert_eq!(unsafe { main.app_window_insets(activity) }, Ok(None));
+    assert_eq!(
+        unsafe { main.request_ime_visibility(activity, true) },
+        Ok(false)
+    );
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_activityThread(
     ptr: *mut c_void,
     _: *mut c_void,
@@ -551,6 +613,22 @@ extern "system" fn Java_JniSmoke_activityThread(
         assert_eq!(main.activity_is_destroyed(receiver), Ok(false));
         assert_eq!(main.move_activity_task_to_back(receiver, true), Ok(true));
         assert_eq!(main.move_activity_task_to_back(receiver, false), Ok(false));
+        let insets: raw::android::AppWindowInsets =
+            main.app_window_insets(receiver).unwrap().unwrap();
+        assert_eq!(
+            insets.system_bars,
+            raw::android::Insets {
+                left: 0,
+                top: 24,
+                right: 0,
+                bottom: 48
+            }
+        );
+        assert_eq!(insets.display_cutout.left, 10);
+        assert_eq!(insets.keyboard.bottom, 300);
+        assert!(insets.keyboard_visible);
+        assert_eq!(main.request_ime_visibility(receiver, true), Ok(true));
+        assert_eq!(main.request_ime_visibility(receiver, false), Ok(true));
         main.set_keep_screen_on(receiver, true).unwrap();
         main.set_keep_screen_on(receiver, false).unwrap();
         assert_eq!(
@@ -717,6 +795,33 @@ extern "system" fn Java_JniSmoke_powerInfo(
     assert_eq!(
         raw::android::ThermalStatus::from(9),
         raw::android::ThermalStatus::Unknown(9)
+    );
+    0
+}
+
+#[no_mangle]
+extern "system" fn Java_JniSmoke_connectivity(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+    expected: i32,
+) -> i32 {
+    // SAFETY: actual JVM frame and matching verification-only app service.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let actual = unsafe { env.app_connectivity(NonNull::new(context).unwrap()) }.unwrap();
+    use raw::android::{ConnectivityState, NetworkAvailability, PermissionState};
+    assert_eq!(
+        actual,
+        match expected {
+            0 => ConnectivityState::PermissionUnavailable(PermissionState::Denied),
+            1 => ConnectivityState::Available(NetworkAvailability {
+                internet_capability: true,
+                validated: true,
+                not_metered: false
+            }),
+            2 => ConnectivityState::NoDefaultNetwork,
+            _ => ConnectivityState::CapabilityUnavailable,
+        }
     );
     0
 }

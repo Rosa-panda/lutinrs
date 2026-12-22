@@ -31,5 +31,11 @@ public final class Intent {
     public double getDoubleExtra(String name, double fallback) { Object value = extras.get(name); return value instanceof Double x ? x : fallback; }
     public Intent putExtra(String name, byte[] value) { extras.put(name, value); return this; }
     public byte[] getByteArrayExtra(String name) { Object value = extras.get(name); return value instanceof byte[] x ? x : null; }
+    public Intent putExtra(String name, String[] value) { extras.put(name, value); return this; }
+    public String[] getStringArrayExtra(String name) { Object value = extras.get(name); return value instanceof String[] x ? x : null; }
+    public Intent putExtra(String name, int[] value) { extras.put(name, value); return this; }
+    public int[] getIntArrayExtra(String name) { Object value = extras.get(name); return value instanceof int[] x ? x : null; }
+    public Intent putExtra(String name, long[] value) { extras.put(name, value); return this; }
+    public long[] getLongArrayExtra(String name) { Object value = extras.get(name); return value instanceof long[] x ? x : null; }
     public boolean hasExtra(String name) { return extras.containsKey(name); }
 }
