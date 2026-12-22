@@ -92,15 +92,30 @@ pub fn telecom_binding_class(class: &str) -> Result<Vec<u8>, Error> {
 /// Load it with the app's loader as parent and register the methods before
 /// constructing or handing the instance to Android.
 pub fn default_network_callback_class(class: &str) -> Result<Vec<u8>, Error> {
+    emit_default_network_callback(class, false)
+}
+
+/// Opt in to the API29 app-network policy event in addition to the three
+/// baseline network callbacks. Register the extra native override with JNI
+/// descriptor `(Landroid/net/Network;Z)V` before constructing the class.
+/// This generator does not query or alter any policy.
+pub fn default_network_policy_callback_class(class: &str) -> Result<Vec<u8>, Error> {
+    emit_default_network_callback(class, true)
+}
+
+fn emit_default_network_callback(class: &str, include_policy: bool) -> Result<Vec<u8>, Error> {
     const PARENT: &str = "Landroid/net/ConnectivityManager$NetworkCallback;";
     const NETWORK: &str = "Landroid/net/Network;";
     const CAPABILITIES: &str = "Landroid/net/NetworkCapabilities;";
     validate_app_subclass(class, PARENT)?;
-    Ok(dex::registered_subclass(class, PARENT, &[
+    let methods = [
         Method { name: "onAvailable", ret: "V", params: &[NETWORK] },
         Method { name: "onCapabilitiesChanged", ret: "V", params: &[NETWORK, CAPABILITIES] },
         Method { name: "onLost", ret: "V", params: &[NETWORK] },
-    ]))
+        Method { name: "onBlockedStatusChanged", ret: "V", params: &[NETWORK, "Z"] },
+    ];
+    let count = methods.len() - usize::from(!include_policy);
+    Ok(dex::registered_subclass(class, PARENT, &methods[..count]))
 }
 
 fn validate_app_subclass(class: &str, parent: &str) -> Result<(), Error> {
@@ -246,6 +261,17 @@ mod tests {
         for forbidden in ["<clinit>", "loadLibrary"] {
             assert!(!dex.windows(forbidden.len()).any(|w| w == forbidden.as_bytes()));
         }
+    }
+
+    #[test]
+    fn network_policy_callback_is_an_explicit_additive_opt_in() {
+        let name = "Ldev/example/Callback;";
+        let baseline = default_network_callback_class(name).unwrap();
+        let extended = default_network_policy_callback_class(name).unwrap();
+        let method = b"onBlockedStatusChanged";
+        assert!(!baseline.windows(method.len()).any(|w| w == method));
+        assert!(extended.windows(method.len()).any(|w| w == method));
+        assert_eq!(extended, default_network_policy_callback_class(name).unwrap());
     }
 
     #[test]

@@ -45,6 +45,7 @@ pub enum NativeFacility {
     AppOwnedVoipAccount,
     AppOwnedVoipRegistrationObservation,
     DefaultNetworkCallback,
+    DefaultNetworkPolicyCallback,
     CameraMetadata,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -107,6 +108,7 @@ impl NativeFacility {
         Self::AppOwnedVoipAccount,
         Self::AppOwnedVoipRegistrationObservation,
         Self::DefaultNetworkCallback,
+        Self::DefaultNetworkPolicyCallback,
         Self::CameraMetadata,
     ];
     /// Stable identifier used by the host capability matrix.
@@ -154,6 +156,7 @@ impl NativeFacility {
             Self::AppOwnedVoipAccount => "app-owned-voip-account",
             Self::AppOwnedVoipRegistrationObservation => "app-owned-voip-registration-observation",
             Self::DefaultNetworkCallback => "default-network-callback",
+            Self::DefaultNetworkPolicyCallback => "default-network-policy-callback",
             Self::CameraMetadata => "camera-metadata",
         }
     }
@@ -182,7 +185,7 @@ impl NativeFacility {
             AAudioCommunicationAttributes | AAudioEffectSessionAllocation => (28, true),
             AacCodec | AacMp4Muxer => (21, true),
             AacMediaExtractor => (28, true),
-            LocalBinder | LocalBinderWeakOwnership => (29, true),
+            LocalBinder | LocalBinderWeakOwnership | DefaultNetworkPolicyCallback => (29, true),
             ThermalMonitor => (30, true),
             ThermalHeadroom => (31, true),
             PerformanceHint => (33, true),

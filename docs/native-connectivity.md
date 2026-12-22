@@ -59,3 +59,21 @@ unregister, not the absence of every callback already queued by Android.
 The packaging check rejects any additional permission or app component and
 checks the exact self-target instrumentation, signature and 16 KiB entry
 alignment before the CLI smoke job installs it on its own emulator.
+
+### App policy is separate from capabilities (API 29+)
+
+Opt into the fourth native override with
+`default_network_policy_callback_class`; the baseline three-method DEX is
+unchanged. Register `onBlockedStatusChanged(Network, boolean)` using
+`(Landroid/net/Network;Z)V`. Feed it to the same ordered
+`DefaultNetworkTracker` to get a separate app-policy snapshot. Replacement,
+loss or close resets that value. Stale defaults, superseded registration
+generations and repeated values are ignored. An unreported policy is
+distinct from an explicit not-blocked event, and neither implies actual
+reachability. The bridge neither toggles policy nor sends traffic.
+
+References: [Android NetworkCallback API](https://developer.android.com/reference/android/net/ConnectivityManager.NetworkCallback#onBlockedStatusChanged(android.net.Network,%20boolean))
+and [Android 35 ConnectivityManager](https://android.googlesource.com/platform/prebuilts/fullsdk/sources/+/dc3f885ebe8ddc75bd9cf2d567eef4d1ed433a09/android-35/android/net/ConnectivityManager.java).
+The disposable permission-limited ART callback requires a real policy
+notification and original-object unregister, without changing system settings.
+Host CheckJNI tests coalescing, equal JNI parcel wrappers and stale events.

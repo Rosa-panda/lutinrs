@@ -23,6 +23,7 @@ public final class NetworkDeliveryProbe extends Instrumentation {
             int status = observe(context, context.getClassLoader());
             if (status == 0) {
                 output.putString("lutinrs_network_delivery", "received Android default-network capabilities and unregistered on ART");
+                output.putString("lutinrs_network_policy", "received Android app default-network policy on ART");
                 result = Activity.RESULT_OK;
             } else {
                 output.putInt("lutinrs_network_delivery_failure", status);

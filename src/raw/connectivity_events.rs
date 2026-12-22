@@ -15,6 +15,14 @@ pub enum DefaultNetworkSnapshot {
     Available(NetworkAvailability),
 }
 
+/// Latest platform policy bit for this app and the current default network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DefaultNetworkAccess {
+    NotReported,
+    Blocked,
+    NotBlocked,
+}
+
 /// The only durable payload is a private VM reference to the current Network.
 /// Do not share borrowed JNI callback arguments or perform synchronous
 /// ConnectivityManager queries from callbacks. Serialize this tracker on an
@@ -24,6 +32,7 @@ pub struct DefaultNetworkTracker<'owner, 'vm> {
     generation: Option<NonZeroU64>,
     current: Option<VmGlobalInstance<'owner, 'vm>>,
     snapshot: DefaultNetworkSnapshot,
+    access: DefaultNetworkAccess,
 }
 
 impl<'owner, 'vm> DefaultNetworkTracker<'owner, 'vm> {
@@ -33,6 +42,7 @@ impl<'owner, 'vm> DefaultNetworkTracker<'owner, 'vm> {
             generation: Some(generation),
             current: None,
             snapshot: DefaultNetworkSnapshot::NoDefault,
+            access: DefaultNetworkAccess::NotReported,
         }
     }
 
@@ -40,11 +50,18 @@ impl<'owner, 'vm> DefaultNetworkTracker<'owner, 'vm> {
         self.snapshot
     }
 
+    /// The reported app-access bit, independent of network capabilities.
+    /// NotBlocked does not imply reachability or successful internet use.
+    pub fn access(&self) -> DefaultNetworkAccess {
+        self.access
+    }
+
     /// Fence queued events before explicitly unregistering the Android callback.
     pub fn close(&mut self) {
         self.generation = None;
         self.current = None;
         self.snapshot = DefaultNetworkSnapshot::NoDefault;
+        self.access = DefaultNetworkAccess::NotReported;
     }
 
     /// Return a state update only when the current default changes.
@@ -87,6 +104,7 @@ impl<'owner, 'vm> DefaultNetworkTracker<'owner, 'vm> {
         let local = LocalInstance(env.owned_ref(local, delete, "Network")?);
         self.current = Some(self.vm.keep_instance(&local)?);
         self.snapshot = DefaultNetworkSnapshot::WaitingForCapabilities;
+        self.access = DefaultNetworkAccess::NotReported;
         Ok(Some(self.snapshot))
     }
 
@@ -118,6 +136,35 @@ impl<'owner, 'vm> DefaultNetworkTracker<'owner, 'vm> {
         Ok(Some(next))
     }
 
+    /// Apply only a matching Android API29 policy event. Duplicate
+    /// notifications and stale networks/registrations do not change state.
+    ///
+    /// # Safety
+    /// The event belongs to the same ordered callback stream for this app;
+    /// a matched generation's network argument is a live reference usable
+    /// in this JNI frame. Do not substitute a synchronous policy query.
+    pub unsafe fn blocked_status_changed(
+        &mut self,
+        env: &Env<'_>,
+        generation: NonZeroU64,
+        network: NonNull<c_void>,
+        blocked: bool,
+    ) -> Result<Option<DefaultNetworkAccess>, Error> {
+        if self.generation != Some(generation) || !unsafe { self.matches(env, network) }? {
+            return Ok(None);
+        }
+        let next = if blocked {
+            DefaultNetworkAccess::Blocked
+        } else {
+            DefaultNetworkAccess::NotBlocked
+        };
+        if next == self.access {
+            return Ok(None);
+        }
+        self.access = next;
+        Ok(Some(next))
+    }
+
     /// Ignore late losses for an old default (including an old generation).
     ///
     /// # Safety
@@ -135,6 +182,7 @@ impl<'owner, 'vm> DefaultNetworkTracker<'owner, 'vm> {
         }
         self.current = None;
         self.snapshot = DefaultNetworkSnapshot::NoDefault;
+        self.access = DefaultNetworkAccess::NotReported;
         Ok(Some(self.snapshot))
     }
 

@@ -1508,7 +1508,7 @@ extern "system" fn Java_JniSmoke_networkTracker(
     caps: *mut c_void,
 ) {
     use raw::android::{
-        DefaultNetworkSnapshot as State, DefaultNetworkTracker, NetworkAvailability,
+        DefaultNetworkAccess as Access, DefaultNetworkSnapshot as State, DefaultNetworkTracker, NetworkAvailability,
     };
     let env = unsafe { Env::from_raw(ptr) }.unwrap();
     let vm = env.java_vm().unwrap();
@@ -1526,6 +1526,13 @@ extern "system" fn Java_JniSmoke_networkTracker(
             Some(State::WaitingForCapabilities)
         );
         assert_eq!(tracker.available(&env, generation, equal).unwrap(), None);
+        assert_eq!(tracker.access(), Access::NotReported);
+        assert_eq!(tracker.blocked_status_changed(&env, stale, equal, true).unwrap(), None);
+        assert_eq!(tracker.blocked_status_changed(&env, generation, other, true).unwrap(), None);
+        assert_eq!(tracker.blocked_status_changed(&env, generation, equal, true).unwrap(), Some(Access::Blocked));
+        assert_eq!(tracker.blocked_status_changed(&env, generation, first, true).unwrap(), None);
+        assert_eq!(tracker.snapshot(), State::WaitingForCapabilities);
+
         assert_eq!(
             tracker
                 .capabilities_changed(&env, generation, equal, caps)
@@ -1546,6 +1553,9 @@ extern "system" fn Java_JniSmoke_networkTracker(
             tracker.available(&env, generation, other).unwrap(),
             Some(State::WaitingForCapabilities)
         );
+        assert_eq!(tracker.access(), Access::NotReported);
+        assert_eq!(tracker.blocked_status_changed(&env, generation, first, false).unwrap(), None);
+        assert_eq!(tracker.blocked_status_changed(&env, generation, other, false).unwrap(), Some(Access::NotBlocked));
         assert_eq!(
             tracker
                 .capabilities_changed(&env, generation, equal, caps)
@@ -1563,6 +1573,8 @@ extern "system" fn Java_JniSmoke_networkTracker(
             Some(State::WaitingForCapabilities)
         );
         tracker.close();
+        assert_eq!(tracker.access(), Access::NotReported);
+        assert_eq!(tracker.blocked_status_changed(&env, generation, first, true).unwrap(), None);
         assert_eq!(tracker.available(&env, generation, other).unwrap(), None);
         assert_eq!(tracker.snapshot(), State::NoDefault);
     }
