@@ -78,6 +78,8 @@ mod clipboard;
 #[path = "voip_handshake.rs"]
 mod voip_handshake;
 pub use voip_handshake::{VoipDisconnectCause, VoipHandshake, VoipHandshakeError};
+#[cfg(target_os = "android")]
+pub use voip_handshake::{VoipAckBudget, VoipAckBudgetError};
 #[path = "voip_control.rs"]
 mod voip_control;
 pub use voip_control::{

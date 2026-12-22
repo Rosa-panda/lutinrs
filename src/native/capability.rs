@@ -94,6 +94,7 @@ pub enum NativeFacility {
     AppOwnedVoipMuteObservation,
     AppOwnedVoipEndpointIdentity,
     AppOwnedVoipDisconnectReason,
+    AppOwnedVoipCallbackBudget,
     DefaultNetworkCallback,
     AppSocketRouting,
     DefaultNetworkPolicyCallback,
@@ -209,6 +210,7 @@ impl NativeFacility {
         Self::AppOwnedVoipMuteObservation,
         Self::AppOwnedVoipEndpointIdentity,
         Self::AppOwnedVoipDisconnectReason,
+        Self::AppOwnedVoipCallbackBudget,
         Self::DefaultNetworkCallback,
         Self::AppSocketRouting,
         Self::DefaultNetworkPolicyCallback,
@@ -309,6 +311,7 @@ impl NativeFacility {
             Self::AppOwnedVoipMuteObservation => "app-owned-voip-mute-observation",
             Self::AppOwnedVoipEndpointIdentity => "app-owned-voip-endpoint-identity",
             Self::AppOwnedVoipDisconnectReason => "app-owned-voip-disconnect-reason",
+            Self::AppOwnedVoipCallbackBudget => "app-owned-voip-callback-budget",
             Self::DefaultNetworkCallback => "default-network-callback",
             Self::AppSocketRouting => "app-socket-routing",
             Self::DefaultNetworkPolicyCallback => "default-network-policy-callback",
@@ -395,7 +398,8 @@ impl NativeFacility {
             | AppOwnedVoipRegistrationObservation
             | AppOwnedVoipMuteObservation
             | AppOwnedVoipEndpointIdentity
-            | AppOwnedVoipDisconnectReason => (34, true),
+            | AppOwnedVoipDisconnectReason
+            | AppOwnedVoipCallbackBudget => (34, true),
             DefaultNetworkCallback | CameraMetadata => (24, true),
         };
         NativeRequirement {

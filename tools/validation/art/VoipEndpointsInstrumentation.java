@@ -465,6 +465,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 result.putString("lutinrs_voip_current_endpoint", "matched opaque endpoint identity across wrappers and rejected ambiguous choices");
                 result.putString("lutinrs_voip_route_abi", "verified CallEndpoint request descriptor on ART");
                 result.putString("lutinrs_voip_disconnect_reason", "verified actual Android DisconnectCause and once-only synthetic acknowledgement");
+                result.putString("lutinrs_voip_callback_budget", "expired own Consumer was not invoked on ART");
                 result.putString("lutinrs_voip_disconnect_abi", "verified local VoIP disconnect descriptor on ART");
                 result.putString("lutinrs_voip_failure", "verified native CallException codes on ART");
                 result.putString("lutinrs_voip_answer_abi", "verified audio-only VoIP answer descriptor on ART");

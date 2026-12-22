@@ -245,7 +245,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     wrong: *mut c_void,
 ) -> i32 {
     use lutin_android_bridge::{
-        raw::android::{VoipDisconnectCause, VoipHandshakeError},
+        raw::android::{VoipAckBudget, VoipDisconnectCause, VoipHandshakeError},
         telecom::{AppCallSession, CallDirection, CallOrigin, CallPhase, CallTransition, Completion},
     };
     let result = (|| -> Result<i32, Box<dyn std::error::Error>> {
@@ -279,6 +279,13 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         if reason != VoipDisconnectCause::Remote || session.pending() != Some(pending) {
             return Ok(3);
         }
+        let budget = VoipAckBudget::capture(pending, std::time::Duration::from_secs(3))?;
+        handshake.bind_ack_budget(budget)?;
+        if !matches!(handshake.bind_ack_budget(VoipAckBudget::capture(pending, std::time::Duration::from_secs(4))?),
+            Err(VoipHandshakeError::BudgetAlreadyBound))
+        {
+            return Ok(7);
+        }
         if handshake.acknowledge(&env, &mut session, true)?
             != Completion::Applied(CallPhase::Disconnected)
             || !matches!(
@@ -287,6 +294,51 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
             )
         {
             return Ok(4);
+        }
+        // A second synthetic session has its own local transition. Its
+        // expired budget must never submit a duplicate Boolean to Java.
+        let mut late = AppCallSession::new(CallDirection::Incoming)?;
+        late.platform_ready(true)?;
+        let pending_late = late.begin(CallOrigin::Platform, CallTransition::Answer)?;
+        let expired = VoipAckBudget::capture(pending_late, std::time::Duration::from_nanos(1))?;
+        let mut late_handshake = unsafe { env.retain_voip_handshake(&vm, consumer, &late, pending_late) }?;
+        if !matches!(late_handshake.bind_ack_budget(VoipAckBudget::capture(pending, std::time::Duration::from_secs(1))?),
+            Err(VoipHandshakeError::WrongTransaction))
+        {
+            return Ok(8);
+        }
+        late_handshake.bind_ack_budget(expired)?;
+        // Ensure a real boot-time advancement without a long or flaky sleep.
+        let start = lutin_android_bridge::native::TimerClock::BootTime.now()?;
+        let stop = std::time::Instant::now() + std::time::Duration::from_millis(10);
+        while lutin_android_bridge::native::TimerClock::BootTime.now()? <= start {
+            if std::time::Instant::now() >= stop { return Ok(9); }
+            std::thread::yield_now();
+        }
+        if !matches!(late_handshake.acknowledge(&env, &mut late, true), Err(VoipHandshakeError::BudgetElapsed))
+            || late.phase() != CallPhase::Uncertain || late.pending().is_some()
+            || !matches!(late_handshake.acknowledge(&env, &mut late, true), Err(VoipHandshakeError::AlreadyAttempted))
+        {
+            return Ok(10);
+        }
+        let mut timer_call = AppCallSession::new(CallDirection::Incoming)?;
+        timer_call.platform_ready(true)?;
+        let timer_pending = timer_call.begin(CallOrigin::Platform, CallTransition::Answer)?;
+        let timer_budget = VoipAckBudget::capture(timer_pending, std::time::Duration::from_nanos(1))?;
+        let mut timed = unsafe { env.retain_voip_handshake(&vm, consumer, &timer_call, timer_pending) }?;
+        timed.bind_ack_budget(timer_budget)?;
+        let cutoff = timed.ack_timer_deadline()?.ok_or("missing VoIP timer cutoff")?;
+        let mut timer = lutin_android_bridge::native::NativeTimer::new(cutoff.clock())?;
+        timer.arm_at(cutoff, None)?;
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(50);
+        while timer.read_expirations()?.is_none() {
+            if std::time::Instant::now() >= end { return Ok(11); }
+            std::thread::yield_now();
+        }
+        if !timed.retire_expired_budget(&mut timer_call)?
+            || timer_call.phase() != CallPhase::Uncertain || timed.ack_timer_deadline()?.is_some()
+        {
+            return Ok(12);
         }
         Ok(0)
     })();

@@ -14,6 +14,14 @@ use core::{
 pub enum VoipHandshakeError {
     WrongTransaction,
     AlreadyAttempted,
+    #[cfg(target_os = "android")]
+    BudgetAlreadyBound,
+    #[cfg(target_os = "android")]
+    BudgetNotBound,
+    #[cfg(target_os = "android")]
+    BudgetElapsed,
+    #[cfg(target_os = "android")]
+    Budget(VoipAckBudgetError),
     WrongDisconnectCauseObject,
     WrongConsumerObject,
     Jni(Error),
@@ -77,6 +85,89 @@ impl From<i32> for VoipDisconnectCause {
     }
 }
 
+#[cfg(any(target_os = "android", test))]
+use std::time::Duration;
+
+/// Nonrenewable local budget for one Android callback, not the OS deadline.
+#[cfg(any(target_os = "android", test))]
+#[derive(Debug)]
+pub struct VoipAckBudget {
+    pending: PendingTransition,
+    captured: Duration,
+    cutoff: Duration,
+}
+#[cfg(any(target_os = "android", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoipAckBudgetError {
+    WrongTransaction,
+    InvalidBudget,
+    #[cfg(target_os = "android")]
+    Clock(Option<i32>),
+}
+#[cfg(any(target_os = "android", test))]
+impl core::fmt::Display for VoipAckBudgetError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+#[cfg(any(target_os = "android", test))]
+impl std::error::Error for VoipAckBudgetError {}
+
+#[cfg(any(target_os = "android", test))]
+impl VoipAckBudget {
+    /// Capture immediately after reserving the platform-origin transaction at
+    /// callback entry. This uses CLOCK_BOOTTIME, which counts device suspend.
+    /// The platform's own timeout may already have started.
+    #[cfg(target_os = "android")]
+    pub fn capture(
+        pending: PendingTransition,
+        budget: Duration,
+    ) -> Result<Self, VoipAckBudgetError> {
+        Self::from_sample(pending, Self::now()?, budget)
+    }
+
+    #[cfg(target_os = "android")]
+    fn now() -> Result<Duration, VoipAckBudgetError> {
+        crate::native::TimerClock::BootTime
+            .now()
+            .map_err(|e| VoipAckBudgetError::Clock(e.raw_os_error()))
+    }
+
+    fn from_sample(
+        pending: PendingTransition,
+        captured: Duration,
+        budget: Duration,
+    ) -> Result<Self, VoipAckBudgetError> {
+        if pending.origin() != CallOrigin::Platform {
+            return Err(VoipAckBudgetError::WrongTransaction);
+        }
+        if budget.is_zero() || budget > Duration::from_secs(5) {
+            return Err(VoipAckBudgetError::InvalidBudget);
+        }
+        let cutoff = captured
+            .checked_add(budget)
+            .ok_or(VoipAckBudgetError::InvalidBudget)?;
+        Ok(Self {
+            pending,
+            captured,
+            cutoff,
+        })
+    }
+
+    fn open_at(&self, now: Duration) -> bool {
+        self.captured <= now && now < self.cutoff
+    }
+}
+#[cfg(target_os = "android")]
+fn budget_failure(budget: Option<&VoipAckBudget>) -> Option<VoipHandshakeError> {
+    let budget = budget?;
+    match VoipAckBudget::now() {
+        Ok(now) if budget.open_at(now) => None,
+        Ok(_) => Some(VoipHandshakeError::BudgetElapsed),
+        Err(e) => Some(VoipHandshakeError::Budget(e)),
+    }
+}
+
 /// The exact Boolean Consumer tied to one pending platform-origin transition.
 /// It is retained before the callback frame exits. Never auto-acknowledges on
 /// Drop; the app owns its deadline and media/control decision.
@@ -84,6 +175,8 @@ pub struct VoipHandshake<'owner, 'vm> {
     consumer: VmGlobalInstance<'owner, 'vm>,
     pending: PendingTransition,
     attempted: bool,
+    #[cfg(target_os = "android")]
+    budget: Option<VoipAckBudget>,
 }
 impl Env<'_> {
     /// Decode a boxed Boolean from a known app-owned callback result.
@@ -201,6 +294,8 @@ impl Env<'_> {
             consumer: vm.keep_instance(&local)?,
             pending,
             attempted: false,
+            #[cfg(target_os = "android")]
+            budget: None,
         })
     }
 }
@@ -248,6 +343,72 @@ fn boolean<'env, 'thread>(
     )
 }
 impl VoipHandshake<'_, '_> {
+    /// Attach one budget to the exact platform callback. A second bind
+    /// cannot move an existing cutoff.
+    #[cfg(target_os = "android")]
+    pub fn bind_ack_budget(&mut self, budget: VoipAckBudget) -> Result<(), VoipHandshakeError> {
+        if self.attempted {
+            return Err(VoipHandshakeError::AlreadyAttempted);
+        }
+        if budget.pending != self.pending {
+            return Err(VoipHandshakeError::WrongTransaction);
+        }
+        if self.budget.is_some() {
+            return Err(VoipHandshakeError::BudgetAlreadyBound);
+        }
+        self.budget = Some(budget);
+        Ok(())
+    }
+
+    /// Expose the bound cutoff in the exact clock domain for an app-owned
+    /// one-shot NativeTimer. This does not create a timer or dispatch JNI.
+    #[cfg(target_os = "android")]
+    pub fn ack_timer_deadline(
+        &self,
+    ) -> Result<Option<crate::native::TimerDeadline>, VoipAckBudgetError> {
+        if self.attempted {
+            return Ok(None);
+        }
+        self.budget
+            .as_ref()
+            .map(|budget| {
+                crate::native::TimerDeadline::at(crate::native::TimerClock::BootTime, budget.cutoff)
+                    .map_err(|e| VoipAckBudgetError::Clock(e.raw_os_error()))
+            })
+            .transpose()
+    }
+
+    /// Retire the still-pending callback after a timer wake without
+    /// sending any acknowledgement. False means it is not due yet.
+    #[cfg(target_os = "android")]
+    pub fn retire_expired_budget(
+        &mut self,
+        session: &mut AppCallSession,
+    ) -> Result<bool, VoipHandshakeError> {
+        if self.attempted {
+            return Err(VoipHandshakeError::AlreadyAttempted);
+        }
+        if session.pending() != Some(self.pending) {
+            return Err(VoipHandshakeError::WrongTransaction);
+        }
+        let budget = self
+            .budget
+            .as_ref()
+            .ok_or(VoipHandshakeError::BudgetNotBound)?;
+        match budget_failure(Some(budget)) {
+            None => Ok(false),
+            Some(reason) => {
+                session.expire(self.pending.id())?;
+                self.attempted = true;
+                if reason == VoipHandshakeError::BudgetElapsed {
+                    Ok(true)
+                } else {
+                    Err(reason)
+                }
+            }
+        }
+    }
+
     /// Send the actual app operation's result exactly once. Prepare JNI
     /// resources before consuming the attempt. Once Consumer.accept is
     /// invoked, a JNI exception is an uncertain outcome, never a retry.
@@ -266,6 +427,12 @@ impl VoipHandshake<'_, '_> {
         {
             return Err(VoipHandshakeError::WrongTransaction);
         }
+        #[cfg(target_os = "android")]
+        if let Some(err) = budget_failure(self.budget.as_ref()) {
+            session.expire(self.pending.id())?;
+            self.attempted = true;
+            return Err(err);
+        }
         let consumer = self.consumer.local(env)?;
         let boxed = boolean(env, accepted)?;
         let class = env.find_class(c"java/util/function/Consumer")?;
@@ -282,6 +449,12 @@ impl VoipHandshake<'_, '_> {
         let args = [JValue {
             object: boxed.ptr.as_ptr(),
         }];
+        #[cfg(target_os = "android")]
+        if let Some(err) = budget_failure(self.budget.as_ref()) {
+            session.expire(self.pending.id())?;
+            self.attempted = true;
+            return Err(err);
+        }
         // Treat the native invocation as irrevocable. An exception can occur
         // after dispatch; never repeat or optimistically mark success.
         self.attempted = true;
@@ -309,7 +482,34 @@ impl VoipHandshake<'_, '_> {
 
 #[cfg(test)]
 mod tests {
-    use super::VoipDisconnectCause;
+    use super::*;
+
+    #[test]
+    fn ack_budget_validates_transaction_and_exclusive_cutoff() {
+        use crate::telecom_state::CallDirection;
+        let mut call = AppCallSession::new(CallDirection::Incoming).unwrap();
+        call.platform_ready(true).unwrap();
+        let tx = call
+            .begin(CallOrigin::Platform, CallTransition::Answer)
+            .unwrap();
+        let start = Duration::from_secs(10);
+        let budget = VoipAckBudget::from_sample(tx, start, Duration::from_secs(4)).unwrap();
+        assert_eq!(budget.pending, tx);
+        assert!(!budget.open_at(Duration::from_secs(9)));
+        assert!(budget.open_at(start));
+        assert!(budget.open_at(Duration::from_secs(14) - Duration::from_nanos(1)));
+        assert!(!budget.open_at(Duration::from_secs(14)));
+        for (captured, limit) in [
+            (start, Duration::ZERO),
+            (start, Duration::from_secs(6)),
+            (Duration::MAX, Duration::from_nanos(1)),
+        ] {
+            assert!(matches!(
+                VoipAckBudget::from_sample(tx, captured, limit),
+                Err(VoipAckBudgetError::InvalidBudget)
+            ));
+        }
+    }
 
     #[test]
     fn preserves_unknown_future_values_without_mapping_to_success_or_local() {

@@ -441,3 +441,31 @@ and [AOSP AudioManager's focus dispatcher](https://android.googlesource.com/plat
 The synthetic CheckJNI test covers an event before registration, wrong
 listener, valid loss and gain, post-close delivery, and reuse of the same
 fixture listener with an earlier token, without actual audio focus changes.
+
+### Bound deferred acknowledgements to the callback that owns them
+
+On Android, capture a `VoipAckBudget` at callback entry and bind it to
+the exact pending platform transition before deferring app work. A budget
+can be attached once and cannot be moved from another call or transition.
+The local elapsed clock is `CLOCK_BOOTTIME`, including suspend. Rust checks
+it before preparing JNI arguments and again immediately before invoking
+`Consumer.accept`. If the cutoff is reached or the clock read fails, Rust
+does not invoke that Consumer, retires the transition as uncertain, and
+requires app reconciliation. Dropping a handshake still sends nothing.
+For existing clients, an unbound handshake continues to rely on the
+adapter's own timing check.
+
+The budget is local, not a measurement of Android's remaining time.
+Android documents a five-second callback timeout, and AOSP schedules
+server-side callback transactions independently of the client's executor.
+A local budget must leave time for dispatch and is not a guarantee of
+acceptance by Telecom. See [CallControlCallback](https://developer.android.com/reference/android/telecom/CallControlCallback)
+and [AOSP's Telecom callback transaction dispatch](https://android.googlesource.com/platform/packages/services/Telecomm/+/e20864c052e3eea526f91f4145f50e2d6dcda893/src/com/android/server/telecom/TransactionalServiceWrapper.java).
+The fixture uses only synthetic sessions and one private Java consumer;
+it never starts or answers a call.
+
+For an adapter that defers work without a completion callback,
+`ack_timer_deadline` exposes a typed absolute cutoff for the existing
+native BootTime timer. On wake, `retire_expired_budget` checks that
+the same request is still pending before retiring it, without a JNI
+call. An early wake is not expiry and cannot change call state.
