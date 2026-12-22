@@ -116,7 +116,14 @@ impl P010HardwareBuffer {
             return Err(P010HardwareError::Unavailable);
         }
         // SAFETY: exact public API and valid initialized descriptor.
-        Ok(unsafe { probe(&desc) } == 1)
+        match unsafe { probe(&desc) } {
+            0 => Ok(false),
+            1 => Ok(true),
+            status => Err(P010HardwareError::Native {
+                call: "AHardwareBuffer_isSupported",
+                status,
+            }),
+        }
     }
 
     pub fn allocate(width: u32, height: u32) -> Result<Self, P010HardwareError> {
@@ -130,6 +137,22 @@ impl P010HardwareBuffer {
             AHardwareBuffer_allocate(&desc, &mut raw)
         })?;
         let raw = NonNull::new(raw).ok_or(P010HardwareError::InvalidNativeLayout)?;
+        let mut actual = MaybeUninit::<Description>::zeroed();
+        // SAFETY: successful allocation owns this live native reference.
+        unsafe { AHardwareBuffer_describe(raw.as_ptr(), actual.as_mut_ptr()) };
+        // SAFETY: zero initialization and all descriptor fields are valid.
+        let actual = unsafe { actual.assume_init() };
+        if actual.width != desc.width
+            || actual.height != desc.height
+            || actual.layers != 1
+            || actual.format != desc.format
+            || actual.usage & desc.usage != desc.usage
+        {
+            // SAFETY: the sole reference has not been locked or published.
+            unsafe { AHardwareBuffer_release(raw.as_ptr()) };
+            return Err(P010HardwareError::InvalidNativeLayout);
+        }
+
         Ok(Self {
             raw,
             width: width as usize,

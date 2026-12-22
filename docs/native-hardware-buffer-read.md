@@ -149,3 +149,8 @@ occupy descriptor 0, then checks that the reserved positive descriptor
 still carries the same data and is close-on-exec. It never alters the
 test runner's standard input, and it tests descriptor ownership rather
 than claiming a device-generated graphics fence on descriptor 0.
+
+The packed allocation owner records its successful native lock, not only the
+temporary Rust guard. Forgetting a guard does not permit reacquisition or use
+of the allocation through the library's checked GPU/JNI handoffs. The
+allocation releases that remaining lock before its reference on drop.

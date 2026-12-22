@@ -3790,6 +3790,17 @@ fn verify_hardware_buffer() -> Result<(), Box<dyn std::error::Error>> {
         Err(lutin_android_bridge::native::HardwareBufferError::ReadUsageNotDeclared)) {
         return Err("CPU read accepted on a write-only hardware buffer".into());
     }
+    // SAFETY: sole CPU owner, no producer or GPU alias.
+    let forgotten = unsafe { retained.lock_write() }?;
+    core::mem::forget(forgotten);
+    // SAFETY: there is still no alias and this path must reject the stale
+    // native lock before calling Android.
+    if !matches!(unsafe { retained.lock_write() },
+        Err(lutin_android_bridge::native::HardwareBufferError::LockOutstanding)) {
+        return Err("forgotten packed-buffer lock allowed a nested native lock".into());
+    }
+    drop(retained);
+    log::info!("LutinRS verified packed hardware-buffer forgotten-guard recovery");
     log::info!("LutinRS verified direct NDK hardware buffer");
     Ok(())
 }

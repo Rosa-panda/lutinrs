@@ -177,6 +177,7 @@ pub enum HardwareBufferError {
     NullBuffer,
     Layout(LayoutError),
     Poisoned,
+    LockOutstanding,
     InvalidRow,
     ReadUsageNotDeclared,
     UnexpectedMappedLayout,
@@ -270,6 +271,7 @@ pub struct HardwareBuffer {
     layout: BufferLayout,
     usage: u64,
     poisoned: bool,
+    cpu_locked: bool,
     _owner: PhantomData<Rc<()>>,
 }
 impl HardwareBuffer {
@@ -343,6 +345,7 @@ impl HardwareBuffer {
             layout,
             usage: actual.usage,
             poisoned: false,
+            cpu_locked: false,
             _owner: PhantomData,
         })
     }
@@ -350,7 +353,7 @@ impl HardwareBuffer {
         self.layout
     }
     pub(super) fn gpu_importable(&self) -> bool {
-        !self.poisoned && self.usage & GPU_SAMPLED != 0
+        !self.poisoned && !self.cpu_locked && self.usage & GPU_SAMPLED != 0
     }
     /// Native identity of this allocation (API 31+), independent of its
     /// JNI wrapper or dimensions. This makes no claim about pixel readiness.
@@ -363,7 +366,7 @@ impl HardwareBuffer {
         self.usage
     }
     pub(crate) fn java_export_handle(&self) -> Option<NonNull<c_void>> {
-        (!self.poisoned).then(|| self.ptr.cast())
+        (!self.poisoned && !self.cpu_locked).then(|| self.ptr.cast())
     }
 
     /// Borrow the native allocation for explicit EGL/Vulkan interop.
@@ -376,7 +379,8 @@ impl HardwareBuffer {
     /// simultaneously with the original and must manage GPU fences.
     /// # Safety
     /// Caller coordinates all access to shared native memory and obeys
-    /// CPU/GPU synchronization; no external producer may race a CPU write.
+    /// CPU/GPU synchronization. No native CPU lock, including a forgotten
+    /// guard, may be outstanding on this owner when retaining it.
     pub unsafe fn retain(&self) -> Self {
         unsafe { AHardwareBuffer_acquire(self.ptr.as_ptr()) };
         Self {
@@ -384,6 +388,7 @@ impl HardwareBuffer {
             layout: self.layout,
             usage: self.usage,
             poisoned: self.poisoned,
+            cpu_locked: false, // A retained reference never owns this reference's CPU lock.
             _owner: PhantomData,
         }
     }
@@ -400,7 +405,6 @@ impl HardwareBuffer {
         Ok(HardwareRead {
             owner: self,
             bits,
-            locked: true,
         })
     }
 
@@ -434,21 +438,20 @@ impl HardwareBuffer {
                 &mut bytes_per_stride,
             )
         })?;
+        self.cpu_locked = true;
         let bits = NonNull::new(address.cast::<u8>());
         if bits.is_none()
             || usize::try_from(bytes_per_pixel).ok() != self.layout.format().bytes_per_pixel()
             || usize::try_from(bytes_per_stride).ok() != Some(self.layout.stride_bytes())
         {
-            let mut acquired = true;
             // A successful native lock must be balanced, even on validation failure.
-            unlock_cpu(self, &mut acquired, false)?;
+            unlock_cpu(self, false)?;
             return Err(HardwareBufferError::UnexpectedMappedLayout);
         }
         let bits = bits.ok_or(HardwareBufferError::NullBuffer)?;
         Ok(Some(HardwareRead {
             owner: self,
             bits,
-            locked: true,
         }))
     }
 
@@ -485,6 +488,9 @@ impl HardwareBuffer {
         if self.poisoned {
             return Err(HardwareBufferError::Poisoned);
         }
+        if self.cpu_locked {
+            return Err(HardwareBufferError::LockOutstanding);
+        }
         if usage == CPU_READ_OFTEN && self.usage & CPU_READ_OFTEN != CPU_READ_OFTEN {
             return Err(HardwareBufferError::ReadUsageNotDeclared);
         }
@@ -502,7 +508,6 @@ impl HardwareBuffer {
         Ok(HardwareWrite {
             owner: self,
             bits,
-            locked: true,
         })
     }
 
@@ -513,15 +518,9 @@ impl HardwareBuffer {
         status("AHardwareBuffer_lock", unsafe {
             AHardwareBuffer_lock(self.ptr.as_ptr(), usage, -1, ptr::null(), &mut address)
         })?;
+        self.cpu_locked = true;
         let Some(bits) = NonNull::new(address.cast::<u8>()) else {
-            let code = unsafe { AHardwareBuffer_unlock(self.ptr.as_ptr(), ptr::null_mut()) };
-            if code != 0 {
-                self.poisoned = true;
-                return Err(HardwareBufferError::Native {
-                    operation: "AHardwareBuffer_unlock",
-                    code,
-                });
-            }
+            unlock_cpu(self, false)?;
             return Err(HardwareBufferError::NullBuffer);
         };
         Ok(bits)
@@ -529,6 +528,10 @@ impl HardwareBuffer {
 }
 impl Drop for HardwareBuffer {
     fn drop(&mut self) {
+        // An intentionally forgotten guard leaves a tracked native lock;
+        // reclaim it here before releasing this native reference.
+        let _ = unlock_cpu(self, false);
+        // SAFETY: this owner holds one acquired native reference.
         unsafe { AHardwareBuffer_release(self.ptr.as_ptr()) }
     }
 }
@@ -536,7 +539,6 @@ impl Drop for HardwareBuffer {
 pub struct HardwareRead<'buffer> {
     owner: &'buffer mut HardwareBuffer,
     bits: NonNull<u8>,
-    locked: bool,
 }
 impl HardwareRead<'_> {
     pub fn layout(&self) -> BufferLayout {
@@ -550,22 +552,21 @@ impl HardwareRead<'_> {
             core::slice::from_raw_parts(self.bits.as_ptr().add(range.start), range.len())
         })
     }
-    pub fn unlock_sync(mut self) -> Result<(), HardwareBufferError> {
-        unlock_cpu(self.owner, &mut self.locked, false).map(|_| ())
+    pub fn unlock_sync(self) -> Result<(), HardwareBufferError> {
+        unlock_cpu(self.owner, false).map(|_| ())
     }
 }
 impl Drop for HardwareRead<'_> {
     fn drop(&mut self) {
-        let _ = unlock_cpu(self.owner, &mut self.locked, false);
+        let _ = unlock_cpu(self.owner, false);
     }
 }
 
 fn unlock_cpu(
     owner: &mut HardwareBuffer,
-    locked: &mut bool,
     with_fence: bool,
 ) -> Result<Option<OwnedFd>, HardwareBufferError> {
-    if !core::mem::replace(locked, false) {
+    if !core::mem::replace(&mut owner.cpu_locked, false) {
         return Ok(None);
     }
     let mut fd = -1;
@@ -590,7 +591,6 @@ fn unlock_cpu(
 pub struct HardwareWrite<'buffer> {
     owner: &'buffer mut HardwareBuffer,
     bits: NonNull<u8>,
-    locked: bool,
 }
 impl HardwareWrite<'_> {
     pub fn layout(&self) -> BufferLayout {
@@ -608,7 +608,7 @@ impl HardwareWrite<'_> {
     // native CPU writer. It need not have been initialized and is never promoted
     // to a read view here.
     pub(super) fn native_write_bytes(&mut self, length: usize) -> Option<&mut [MaybeUninit<u8>]> {
-        if !self.locked || length > self.owner.layout.total_bytes() {
+        if !self.owner.cpu_locked || length > self.owner.layout.total_bytes() {
             return None;
         }
         // SAFETY: exclusive live CPU lock on single-layer packed storage.
@@ -654,7 +654,7 @@ impl HardwareWrite<'_> {
     }
 
     fn unlock(&mut self, with_fence: bool) -> Result<Option<OwnedFd>, HardwareBufferError> {
-        unlock_cpu(self.owner, &mut self.locked, with_fence)
+        unlock_cpu(self.owner, with_fence)
     }
 }
 impl Drop for HardwareWrite<'_> {
