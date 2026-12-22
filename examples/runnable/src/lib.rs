@@ -3475,7 +3475,8 @@ fn verify_sealed_app_memory() -> Result<(), Box<dyn std::error::Error>> {
     use std::{fs::File, os::unix::fs::FileExt};
 
     const BYTES: &[u8] = &[0x07, 0x80, 0xff];
-    let immutable = SealedAppMemory::from_bytes(c"lutinrs-sealed-copy", BYTES, BYTES.len())?;
+    let immutable = SealedAppMemory::from_bytes(c"lutinrs-sealed-copy", BYTES, BYTES.len())
+        .map_err(|error| format!("native non-executable memfd create/write/seal: {error}"))?;
     if immutable.len() != BYTES.len() || immutable.map()?.bytes() != BYTES {
         return Err("initial native sealed mapping contents changed".into());
     }
@@ -3486,7 +3487,7 @@ fn verify_sealed_app_memory() -> Result<(), Box<dyn std::error::Error>> {
         staging[..BYTES.len()].copy_from_slice(BYTES);
         staging[31] = 0x87;
         Ok(BYTES.len())
-    })?;
+    }).map_err(|error| format!("native non-executable staging memfd: {error}"))?;
     if source.len() != BYTES.len() || source.map()?.bytes() != BYTES {
         return Err("native generated sealed mapping retained bytes outside its declared prefix".into());
     }
@@ -3509,7 +3510,7 @@ fn verify_sealed_app_memory() -> Result<(), Box<dyn std::error::Error>> {
     if endpoint.call_with_fd(1, source.as_fd())? != BYTES.len() as i64 {
         return Err("sealed descriptor did not preserve bytes across the private Binder".into());
     }
-    log::info!("LutinRS verified sealed close-on-exec generated memfd through private Binder");
+    log::info!("LutinRS verified non-executable immutable app memfd through private Binder");
     Ok(())
 }
 

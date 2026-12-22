@@ -7,11 +7,15 @@ use std::{
     ffi::CStr,
     fs::File,
     io::{self, Write},
-    os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
+    os::{
+        fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
+        unix::fs::PermissionsExt,
+    },
 };
 
 const MFD_CLOEXEC: u32 = 1;
-const MFD_ALLOW_SEALING: u32 = 2;
+// Since Linux 6.3 this explicitly chooses non-executable, sealable memfd.
+const MFD_NOEXEC_SEAL: u32 = 8;
 const ADD_SEALS: i32 = 1033;
 const GET_SEALS: i32 = 1034;
 const GET_DESCRIPTOR_FLAGS: i32 = 1;
@@ -19,7 +23,9 @@ const CLOSE_ON_EXEC: i32 = 1;
 const PROT_READ: i32 = 1;
 const PROT_WRITE: i32 = 2;
 const MAP_SHARED: i32 = 1;
+const NOEXEC_SEAL: i32 = 0x20;
 const IMMUTABLE_SEALS: i32 = 0x0f; // SEAL, SHRINK, GROW, WRITE; not just FUTURE_WRITE.
+const REQUIRED_SEALS: i32 = IMMUTABLE_SEALS | NOEXEC_SEAL;
 
 #[link(name = "c")]
 unsafe extern "C" {
@@ -81,7 +87,7 @@ fn size_error() -> io::Error {
 fn seal_error() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        "descriptor does not carry full immutable content and size seals",
+        "descriptor does not carry immutable content, size and non-executable mode seals",
     )
 }
 
@@ -121,7 +127,7 @@ fn private_file(name: &CStr) -> io::Result<File> {
     let create = memfd_api().ok_or_else(|| {
         io::Error::new(io::ErrorKind::Unsupported, "memfd_create is not available")
     })?;
-    let raw = unsafe { create(name.as_ptr(), MFD_CLOEXEC | MFD_ALLOW_SEALING) };
+    let raw = unsafe { create(name.as_ptr(), MFD_CLOEXEC | MFD_NOEXEC_SEAL) };
     if raw < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -268,12 +274,15 @@ impl SealedAppMemory {
         if seals < 0 {
             return Err(io::Error::last_os_error());
         }
-        if seals & IMMUTABLE_SEALS != IMMUTABLE_SEALS {
+        if seals & REQUIRED_SEALS != REQUIRED_SEALS {
             return Err(seal_error());
         }
         let file = File::from(fd);
         let meta = file.metadata()?;
         let size = usize::try_from(meta.len()).map_err(|_| size_error())?;
+        if meta.permissions().mode() & 0o111 != 0 {
+            return Err(seal_error());
+        }
         if !meta.is_file() || size > maximum || size > isize::MAX as usize {
             return Err(size_error());
         }
@@ -392,7 +401,7 @@ mod tests {
     #[test]
     fn distinguishes_inheritable_even_when_the_content_is_fully_sealed() {
         let create = memfd_api().unwrap();
-        let raw = unsafe { create(c"inheritable-test".as_ptr(), MFD_ALLOW_SEALING) };
+        let raw = unsafe { create(c"inheritable-test".as_ptr(), MFD_NOEXEC_SEAL) };
         assert!(raw >= 0);
         let fd = unsafe { OwnedFd::from_raw_fd(raw) };
         assert_eq!(
@@ -414,6 +423,12 @@ mod tests {
     fn checks_immutability_after_independent_descriptor_adoption() {
         let source = SealedAppMemory::from_bytes(c"test", &[8, 3, 112], 3).unwrap();
         assert_eq!(source.map().unwrap().bytes(), [8, 3, 112]);
+        let flags = unsafe { fcntl(source.as_fd().as_raw_fd(), GET_SEALS) };
+        assert_eq!(flags & NOEXEC_SEAL, NOEXEC_SEAL);
+        let meta = File::from(source.as_fd().try_clone_to_owned().unwrap())
+            .metadata()
+            .unwrap();
+        assert_eq!(meta.permissions().mode() & 0o111, 0);
         let guard = File::from(source.as_fd().try_clone_to_owned().unwrap());
         assert!(guard.write_at(&[3], 0).is_err());
         assert!(guard.set_len(1).is_err());
@@ -422,7 +437,7 @@ mod tests {
         drop(source);
         assert_eq!(received.map().unwrap().bytes(), [8, 3, 112]);
         let raw =
-            unsafe { memfd_api().unwrap()(c"unsealed".as_ptr(), MFD_ALLOW_SEALING | MFD_CLOEXEC) };
+            unsafe { memfd_api().unwrap()(c"unsealed".as_ptr(), MFD_NOEXEC_SEAL | MFD_CLOEXEC) };
         assert!(raw >= 0);
         let unsealed = unsafe { OwnedFd::from_raw_fd(raw) };
         assert!(SealedAppMemory::from_owned_descriptor(unsealed, 3).is_err());

@@ -100,9 +100,10 @@ duplicate closes. No external data, processes, or writable shared reads.
 ### Immutable data across app-owned descriptor handoff
 
 `SealedAppMemory` writes initialized bytes into an anonymous API 30
-memfd and installs WRITE, GROW, SHRINK and SEAL together before
+memfd explicitly created with MFD_NOEXEC_SEAL, then installs WRITE, GROW,
+SHRINK and SEAL together before
 exposing a descriptor. A receiver independently checks the full kernel
-seals and a size cap before mapping read-only. Denial of future writes
+seals, non-executable mode and a size cap before mapping read-only. Denial of future writes
 alone is insufficient: a pre-existing writable shared map would prevent
 the required full WRITE seal. Plain ASharedMemory is intentionally not a
 fallback for this contract.
@@ -129,3 +130,11 @@ an inheritable handoff even if the payload is fully sealed, rather than
 setting the flag after receipt and implying that the descriptor was
 non-inheritable all along. A fresh native create and the app's local
 handoff use independently owned non-inheritable descriptors.
+
+Linux kernels and Android application policies may require explicit
+non-executable memfd creation. LutinRS always requests `MFD_NOEXEC_SEAL`
+and checks `F_SEAL_EXEC` and non-executable mode on adoption. It neither
+retries with executable-capable flags nor changes platform policy. Older
+kernels without the required flags return an error. See
+[AOSP Android 15's memfd allocation](https://android.googlesource.com/platform/system/core/+/refs/tags/android-15.0.0_r36/libcutils/ashmem-dev.cpp)
+and [Android kernel memfd policy](https://android.googlesource.com/kernel/common/+/refs/tags/android15-6.6-2025-04_r2/mm/memfd.c).

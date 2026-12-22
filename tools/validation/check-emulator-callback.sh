@@ -119,7 +119,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified native motion status alongside virtual samples") { sensor_accuracy++ }
             $3 == pid && index($0, "LutinRS verified direct NDK native window producer") { native_window++ }
             $3 == pid && index($0, "LutinRS verified direct NDK SharedMemory mapping") { shared_memory++ }
-            $3 == pid && index($0, "LutinRS verified sealed close-on-exec generated memfd through private Binder") { kernel_sealed_memory++ }
+            $3 == pid && index($0, "LutinRS verified non-executable immutable app memfd through private Binder") { kernel_sealed_memory++ }
             $3 == pid && index($0, "LutinRS verified sealed native shared snapshot on two reader threads") { shared_snapshot++ }
             $3 == pid && index($0, "LutinRS verified native EGL own pbuffer rendering") { egl++ }
             $3 == pid && index($0, "LutinRS verified own hardware buffer EGLImage import") { gpu_import++ }
@@ -262,7 +262,7 @@ check_callback() {
                     $3 == pid && index($0, "LutinRS verified native motion status alongside virtual samples") { sensor_accuracy++ }
             $3 == pid && index($0, "LutinRS verified direct NDK native window producer") { native_window++ }
             $3 == pid && index($0, "LutinRS verified direct NDK SharedMemory mapping") { shared_memory++ }
-            $3 == pid && index($0, "LutinRS verified sealed close-on-exec generated memfd through private Binder") { kernel_sealed_memory++ }
+            $3 == pid && index($0, "LutinRS verified non-executable immutable app memfd through private Binder") { kernel_sealed_memory++ }
             $3 == pid && index($0, "LutinRS verified sealed native shared snapshot on two reader threads") { shared_snapshot++ }
             $3 == pid && index($0, "LutinRS verified native EGL own pbuffer rendering") { egl++ }
             $3 == pid && index($0, "LutinRS verified own hardware buffer EGLImage import") { gpu_import++ }
@@ -471,7 +471,7 @@ check_activity_replacement() {
             $3 == pid && index($0, "LutinRS verified native motion status alongside virtual samples") { sensor_accuracy++ }
             $3 == pid && index($0, "LutinRS verified direct NDK native window producer") { native_window++ }
             $3 == pid && index($0, "LutinRS verified direct NDK SharedMemory mapping") { shared_memory++ }
-            $3 == pid && index($0, "LutinRS verified sealed close-on-exec generated memfd through private Binder") { kernel_sealed_memory++ }
+            $3 == pid && index($0, "LutinRS verified non-executable immutable app memfd through private Binder") { kernel_sealed_memory++ }
             $3 == pid && index($0, "LutinRS verified sealed native shared snapshot on two reader threads") { shared_snapshot++ }
             $3 == pid && index($0, "LutinRS verified native EGL own pbuffer rendering") { egl++ }
             $3 == pid && index($0, "LutinRS verified own hardware buffer EGLImage import") { gpu_import++ }
@@ -641,7 +641,7 @@ check_plain_cloud_launch() {
             $3 == pid && index($0, "LutinRS verified native motion status alongside virtual samples") { sensor_accuracy++ }
             $3 == pid && index($0, "LutinRS verified direct NDK native window producer") { native_window++ }
             $3 == pid && index($0, "LutinRS verified direct NDK SharedMemory mapping") { shared_memory++ }
-            $3 == pid && index($0, "LutinRS verified sealed close-on-exec generated memfd through private Binder") { kernel_sealed_memory++ }
+            $3 == pid && index($0, "LutinRS verified non-executable immutable app memfd through private Binder") { kernel_sealed_memory++ }
             $3 == pid && index($0, "LutinRS verified sealed native shared snapshot on two reader threads") { shared_snapshot++ }
             $3 == pid && index($0, "LutinRS verified native EGL own pbuffer rendering") { egl++ }
             $3 == pid && index($0, "LutinRS verified own hardware buffer EGLImage import") { gpu_import++ }
