@@ -71,8 +71,10 @@ mod looper;
 pub use looper::{NativeLooper, RearmError, RegisterError, WakeHandle};
 #[cfg(target_os = "android")]
 mod egl;
+#[cfg(any(target_os = "android", test))]
+mod egl_damage;
 #[cfg(target_os = "android")]
-pub use egl::{CurrentEgl, EglConfig, EglContext, EglDisplay, EglError, EglSurface, EglSurfaceKind};
+pub use egl::{CurrentEgl, EglConfig, EglContext, EglDisplay, EglError, EglSurface, EglSurfaceKind, EglSwapDamage};
 #[cfg(target_os = "android")]
 mod media_codec;
 #[cfg(target_os = "android")]

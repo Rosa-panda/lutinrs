@@ -28,6 +28,10 @@ TYPE(eglDestroySurface,EGLBoolean(*)(EGLDisplay,EGLSurface));
 TYPE(eglGetCurrentContext,EGLContext(*)(void));
 TYPE(eglMakeCurrent,EGLBoolean(*)(EGLDisplay,EGLSurface,EGLSurface,EGLContext));
 TYPE(eglSwapBuffers,EGLBoolean(*)(EGLDisplay,EGLSurface));
+_Static_assert(__builtin_types_compatible_p(PFNEGLSWAPBUFFERSWITHDAMAGEKHRPROC,
+    EGLBoolean(*)(EGLDisplay,EGLSurface,EGLint*,EGLint)),"KHR swap-with-damage ABI");
+_Static_assert(__builtin_types_compatible_p(PFNEGLSWAPBUFFERSWITHDAMAGEEXTPROC,
+    EGLBoolean(*)(EGLDisplay,EGLSurface,EGLint*,EGLint)),"EXT swap-with-damage ABI");
 _Static_assert(EGL_RECORDABLE_ANDROID==0x3142,"recordable EGL config");
 _Static_assert(__builtin_types_compatible_p(PFNEGLPRESENTATIONTIMEANDROIDPROC,EGLBoolean(*)(EGLDisplay,EGLSurface,EGLnsecsANDROID)) && sizeof(EGLnsecsANDROID)==8,"presentation time ABI");
 TYPE(eglQuerySurface,EGLBoolean(*)(EGLDisplay,EGLSurface,EGLint,EGLint*));

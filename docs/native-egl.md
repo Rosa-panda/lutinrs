@@ -75,3 +75,23 @@ by the caller; only a new duplicate is transferred to EGL. The library
 does not perform a client-side wait or infer which allocation the fence
 guards. The smoke test queues an app-produced fence dependency and checks
 a subsequent native fence; unsupported extensions are explicit.
+
+
+### Submit compositor damage with an app-owned EGL window
+
+`CurrentEgl::swap_with_damage` accepts up to eight top-left pixel
+rectangles and converts them to EGL's bottom-left x/y/width/height layout.
+It resolves an advertised KHR or EXT swap-damage extension once per display
+token, and falls back to a full swap for a new or resized surface, an empty
+list, or no extension. Invalid dimensions or rectangles never trigger a
+swap. A failed native swap is not automatically retried.
+
+The app still initializes every pixel in the acquired back buffer. This
+describes changes from the previous image to the compositor, not buffer
+age, permission to repaint only a patch, or a performance guarantee.
+The disposable fixture checks top-left-to-bottom-left geometry, first-frame
+full fallback, and real delivery to a private offscreen consumer. It reports
+whether the driver extension or full fallback was used.
+
+Sources: [Khronos KHR extension](https://registry.khronos.org/EGL/extensions/KHR/EGL_KHR_swap_buffers_with_damage.txt),
+[AOSP EGL implementation](https://android.googlesource.com/platform/frameworks/native/+/510a81f514523c555174f40316887f22838d5e58/opengl/libs/EGL/egl_platform_entries.cpp).

@@ -1,9 +1,10 @@
 //! Native EGL 1.4 rendering resources for the application's own surfaces.
 //! EGL displays are process-global and therefore are never auto-terminated
 //! by this module. Contexts and surfaces have independent Rust ownership.
-use super::NativeWindow;
+use super::{NativeWindow, PixelRect, egl_damage::to_egl_rectangles};
 use core::{
-    ffi::{c_char, c_void, CStr},
+    cell::OnceCell,
+    ffi::{CStr, c_char, c_void},
     ptr,
 };
 use std::{marker::PhantomData, rc::Rc};
@@ -28,6 +29,7 @@ const NATIVE_VISUAL_ID: i32 = 0x302e;
 const EXTENSIONS: i32 = 0x3055;
 const RECORDABLE_ANDROID: i32 = 0x3142;
 type EglProc = unsafe extern "C" fn();
+type SwapDamageFn = unsafe extern "C" fn(Handle, Handle, *mut i32, i32) -> EglBoolean;
 type PresentationTime = unsafe extern "C" fn(Handle, Handle, i64) -> EglBoolean;
 
 #[link(name = "EGL")]
@@ -77,6 +79,7 @@ unsafe extern "C" {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EglError {
     InvalidSize,
+    InvalidDamage,
     InvalidTimestamp,
     UnsupportedExtension,
     NoConfiguration,
@@ -135,6 +138,7 @@ pub enum EglSurfaceKind {
 pub struct EglDisplay {
     raw: Handle,
     version: (i32, i32),
+    swap_damage: OnceCell<Option<SwapDamageFn>>,
     _thread: PhantomData<Rc<()>>,
 }
 impl EglDisplay {
@@ -147,12 +151,36 @@ impl EglDisplay {
         Ok(Self {
             raw,
             version: (major, minor),
+            swap_damage: OnceCell::new(),
             _thread: PhantomData,
         })
     }
     pub fn version(&self) -> (i32, i32) {
         self.version
     }
+    fn damage_api(&self) -> Option<SwapDamageFn> {
+        *self.swap_damage.get_or_init(|| {
+            for (extension, entry) in [
+                (
+                    &b"EGL_KHR_swap_buffers_with_damage"[..],
+                    c"eglSwapBuffersWithDamageKHR",
+                ),
+                (
+                    &b"EGL_EXT_swap_buffers_with_damage"[..],
+                    c"eglSwapBuffersWithDamageEXT",
+                ),
+            ] {
+                if has_extension(self.raw, extension) {
+                    if let Some(p) = unsafe { eglGetProcAddress(entry.as_ptr()) } {
+                        // SAFETY: both extension typedefs use the same fixed ABI.
+                        return Some(unsafe { core::mem::transmute::<EglProc, SwapDamageFn>(p) });
+                    }
+                }
+            }
+            None
+        })
+    }
+
     /// Explicitly terminate the process display, invalidating ALL its EGL resources.
     /// # Safety
     /// No other display tokens, contexts, surfaces, threads or external
@@ -278,6 +306,7 @@ impl<'d> EglConfig<'d> {
             config: self.raw,
             raw,
             kind: EglSurfaceKind::Pbuffer,
+            damage_baseline: None,
             _window: PhantomData,
         })
     }
@@ -300,6 +329,7 @@ impl<'d> EglConfig<'d> {
             config: self.raw,
             raw,
             kind: EglSurfaceKind::Window,
+            damage_baseline: None,
             _window: PhantomData,
         })
     }
@@ -310,6 +340,7 @@ pub struct EglSurface<'d, 'w> {
     config: Handle,
     raw: Handle,
     kind: EglSurfaceKind,
+    damage_baseline: Option<(i32, i32)>,
     _window: PhantomData<&'w mut NativeWindow>,
 }
 impl EglSurface<'_, '_> {
@@ -387,6 +418,13 @@ impl Drop for EglContext<'_> {
     }
 }
 
+/// Which API submitted the current frame, not evidence of actual compositor savings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EglSwapDamage {
+    Full,
+    DamageHint,
+}
+
 pub struct CurrentEgl<'a, 'd, 'w> {
     context: &'a mut EglContext<'d>,
     surface: &'a mut EglSurface<'d, 'w>,
@@ -395,10 +433,46 @@ pub struct CurrentEgl<'a, 'd, 'w> {
 }
 impl CurrentEgl<'_, '_, '_> {
     pub fn swap(&mut self) -> Result<(), EglError> {
+        self.surface.damage_baseline = None;
         check("eglSwapBuffers", unsafe {
             eglSwapBuffers(self.context.display.raw, self.surface.raw)
         })
     }
+    /// Submit fully initialized window pixels with an optional compositor
+    /// damage hint. The rectangles use top-left surface coordinates. An empty
+    /// list, initial frame, observed resize or missing extension uses
+    /// ordinary full swap. No retry is issued after a native swap failure.
+    /// This is not partial rendering or a buffer-age guarantee.
+    pub fn swap_with_damage(&mut self, damage: &[PixelRect]) -> Result<EglSwapDamage, EglError> {
+        if self.surface.kind != EglSurfaceKind::Window {
+            return Err(EglError::SurfaceMismatch);
+        }
+        let size = self.surface.size()?;
+        let mut native = to_egl_rectangles(size, damage).ok_or(EglError::InvalidDamage)?;
+        let call = self
+            .context
+            .display
+            .damage_api()
+            .filter(|_| !damage.is_empty() && self.surface.damage_baseline == Some(size));
+        self.surface.damage_baseline = None;
+        let result = if let Some(call) = call {
+            check("eglSwapBuffersWithDamage", unsafe {
+                call(
+                    self.context.display.raw,
+                    self.surface.raw,
+                    native.as_mut_ptr().cast(),
+                    damage.len() as i32,
+                )
+            })?;
+            EglSwapDamage::DamageHint
+        } else {
+            self.swap()?;
+            EglSwapDamage::Full
+        };
+        self.surface.damage_baseline = Some(size);
+        Ok(result)
+    }
+
     /// Tag and submit a window frame to EGL with an encoder media
     /// timestamp. On a display surface use CLOCK_MONOTONIC instead; this
     /// does not guarantee physical presentation at that time.

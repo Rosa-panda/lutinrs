@@ -161,11 +161,18 @@ pub fn verify(completed_release_fence: Option<NativeSyncFence>) -> Result<(), St
 }
 
 pub(super) fn offscreen() -> Result<(FixtureReader, NativeWindow), String> {
-    // CPU-read YUV_420_888, exactly two slots. The app owns this offscreen
-    // consumer and the codec is the only producer; no physical capture.
+    offscreen_with_format(32, 32, 35)
+}
+
+pub(super) fn offscreen_rgba() -> Result<(FixtureReader, NativeWindow), String> {
+    offscreen_with_format(16, 8, 1)
+}
+
+fn offscreen_with_format(width: i32, height: i32, format: i32) -> Result<(FixtureReader, NativeWindow), String> {
+    // CPU-readable, exactly two slots, with an app-owned producer.
     let mut pointer = core::ptr::null_mut();
-    status("AVC AImageReader_newWithUsage", unsafe {
-        AImageReader_newWithUsage(32, 32, 35, 3, 2, &mut pointer)
+    status("fixture AImageReader_newWithUsage", unsafe {
+        AImageReader_newWithUsage(width, height, format, 3, 2, &mut pointer)
     })?;
     let reader = FixtureReader(NonNull::new(pointer).ok_or("AVC null reader")?);
     let mut surface = core::ptr::null_mut();

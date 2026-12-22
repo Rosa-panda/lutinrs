@@ -2776,11 +2776,17 @@ fn verify_native_codec(
 fn verify_native_egl() -> Result<(), Box<dyn std::error::Error>> {
     // Own off-screen buffer: no display capture and no other app surface.
     std::thread::spawn(|| -> Result<(), String> {
-        use lutin_android_bridge::native::{EglDisplay, EglSurfaceKind};
+        use lutin_android_bridge::native::{
+            EglDisplay, EglError, EglSurfaceKind, EglSwapDamage, PixelRect,
+        };
+        use std::time::Duration;
         #[link(name = "GLESv2")]
         unsafe extern "C" {
             fn glClearColor(r: f32, g: f32, b: f32, a: f32);
             fn glClear(mask: u32);
+            fn glEnable(cap: u32);
+            fn glDisable(cap: u32);
+            fn glScissor(x: i32, y: i32, width: i32, height: i32);
             fn glReadPixels(
                 x: i32,
                 y: i32,
@@ -2819,6 +2825,69 @@ fn verify_native_egl() -> Result<(), Box<dyn std::error::Error>> {
             current.unbind()?;
             other_context.bind(&mut other_surface)?.unbind()?;
             context.bind(&mut surface)?.unbind()?;
+
+            let (reader, mut window) = avc_fixture::offscreen_rgba()?;
+            let config = display.rgba8_config(EglSurfaceKind::Window)?;
+            let mut surface = config.window(&mut window)?;
+            if surface.size()? != (16, 8) {
+                return Err("EGL damage window dimensions".into());
+            }
+            let mut context = config.context()?;
+            let mut current = context.bind(&mut surface)?;
+            let damage = PixelRect::new(2, 1, 6, 3).ok_or("fixture damage bounds")?;
+            let invalid = PixelRect::new(2, 1, 17, 3).ok_or("fixture invalid damage bounds")?;
+            if !matches!(current.swap_with_damage(&[invalid]), Err(EglError::InvalidDamage)) {
+                return Err("EGL accepted damage outside the private surface".into());
+            }
+            let wait_for_buffer = || -> Result<(), Box<dyn std::error::Error>> {
+                let deadline = std::time::Instant::now() + Duration::from_secs(1);
+                loop {
+                    if let Some(image) = reader.try_acquire()? {
+                        drop(image);
+                        return Ok(());
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        return Err("EGL damage fixture did not deliver a private buffer".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(3));
+                }
+            };
+            // Draw each back buffer in full. Only the second frame's small
+            // blue patch differs from the preceding surface image.
+            unsafe {
+                glDisable(0x0C11);
+                glClearColor(1.0, 0.0, 0.0, 1.0);
+                glClear(0x4000);
+            }
+            if current.swap_with_damage(&[damage])? != EglSwapDamage::Full {
+                return Err("EGL first damaged swap did not establish a full baseline".into());
+            }
+            wait_for_buffer()?;
+            unsafe {
+                glClearColor(1.0, 0.0, 0.0, 1.0);
+                glClear(0x4000);
+                glEnable(0x0C11);
+                glScissor(2, 5, 4, 2);
+                glClearColor(0.0, 0.0, 1.0, 1.0);
+                glClear(0x4000);
+                glDisable(0x0C11);
+            }
+            let mut changed = [0u8; 4];
+            let mut unchanged = [0u8; 4];
+            unsafe {
+                glReadPixels(3, 6, 1, 1, 0x1908, 0x1401, changed.as_mut_ptr().cast());
+                glReadPixels(3, 2, 1, 1, 0x1908, 0x1401, unchanged.as_mut_ptr().cast());
+                if glGetError() != 0 || changed != [0, 0, 255, 255] || unchanged != [255, 0, 0, 255] {
+                    return Err("EGL synthetic damage did not match initialized pixels".into());
+                }
+            }
+            let result = current.swap_with_damage(&[damage])?;
+            wait_for_buffer()?;
+            current.unbind()?;
+            match result {
+                EglSwapDamage::DamageHint => log::info!("LutinRS submitted native EGL window damage via a driver extension"),
+                EglSwapDamage::Full => log::info!("LutinRS verified full-swap fallback for native EGL window damage"),
+            }
             Ok(())
         })();
         result.map_err(|e| e.to_string())
