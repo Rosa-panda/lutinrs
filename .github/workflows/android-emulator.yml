@@ -21,6 +21,7 @@ on:
       - 'tools/validation/check-ndk-egl.sh'
       - 'tools/validation/check-ndk-codec.sh'
       - 'tools/validation/check-ndk-image-reader.sh'
+      - 'tools/validation/check-yuv-lifetimes.sh'
       - 'tools/validation/check-ndk-local-binder.sh'
       - 'tools/validation/check-ndk-adpf.sh'
       - 'tools/validation/check-ndk-vulkan.sh'
@@ -112,6 +113,10 @@ jobs:
           sh ../../tools/validation/check-ndk-activity.sh
           cargo fetch --locked --target x86_64-linux-android
           CARGO_NET_OFFLINE=true cargo apk build --target x86_64-linux-android
+          mapfile -t yuv_rlibs < <(find target/x86_64-linux-android/debug/deps -maxdepth 1 \
+            -name 'liblutin_android_bridge-*.rlib')
+          test "${#yuv_rlibs[@]}" = 1
+          sh ../../tools/validation/check-yuv-lifetimes.sh x86_64-linux-android "$(realpath "${yuv_rlibs[0]}")"
           mapfile -t dex_files < <(find target/x86_64-linux-android/debug/build -type f -path '*/out/callback.dex')
           if [[ ${#dex_files[@]} != 1 ]]; then
             echo 'Expected exactly one fresh callback.dex in the emulator build.' >&2

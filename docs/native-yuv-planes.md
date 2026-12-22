@@ -87,3 +87,11 @@ Neither input is consumed and Rust does not wait in the merge call.
 The fixture uses two actual EGL fences, observes combined readiness through
 the Looper, checks the originals remain signaled, and uses the completed
 merged descriptor to verify the synthetic YUV slot release.
+
+
+The Android cross-compile acceptance also checks the ownership boundary
+with the actual target rlib: one producer and one consumer can be borrowed
+together, but a second acquired frame, dropping a frame before its plane,
+or closing a reader with a live slot must fail for the expected Rust
+borrow-checker error. These tests never open a camera or allocate a device
+resource.
