@@ -537,6 +537,61 @@ mod tests {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[test]
+    fn private_file_lease_contends_across_host_processes() {
+        const CHILD_PID: &str = "LUTINRS_PRIVATE_LEASE_HOST_FIXTURE_PARENT_PID";
+        const CHILD_EXPECTED: &str = "LUTINRS_PRIVATE_LEASE_HOST_FIXTURE_EXPECTED";
+        const SAME_TEST: &str =
+            "native::atomic_file::tests::private_file_lease_contends_across_host_processes";
+        let test_dir = |pid| std::env::temp_dir().join(format!("lutinrs-lease-process-{pid}"));
+        let name = OsStr::new("anchor");
+        if let Ok(pid) = std::env::var(CHILD_PID) {
+            let pid = pid.parse::<u32>().unwrap();
+            let directory = File::open(test_dir(pid)).unwrap();
+            let expected = std::env::var(CHILD_EXPECTED).unwrap();
+            let acquired = try_app_file_lease(&directory, name).unwrap();
+            assert_eq!(acquired.is_some(), expected == "owner");
+            if expected == "owner" {
+                // Keep the lease alive across process exit. This verifies
+                // kernel descriptor cleanup, independently of Rust Drop.
+                std::process::exit(0);
+            }
+            return;
+        }
+        let pid = std::process::id();
+        let path = test_dir(pid);
+        fs::create_dir(&path).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let directory = File::open(&path).unwrap();
+        let local = try_app_file_lease(&directory, name).unwrap().unwrap();
+        let child = |expected: &str| {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg(SAME_TEST)
+                .arg("--nocapture")
+                .env(CHILD_PID, pid.to_string())
+                .env(CHILD_EXPECTED, expected)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("running 1 test"));
+        };
+        child("busy");
+        drop(local);
+        child("owner");
+        let _after_child_exit = try_app_file_lease(&directory, name).unwrap().unwrap();
+    }
+
+    #[test]
     fn independently_opened_local_file_leases_contend_and_anchor_survives_release() {
         let path = std::env::temp_dir().join(format!("lutinrs-app-lease-{}", std::process::id()));
         fs::create_dir(&path).unwrap();

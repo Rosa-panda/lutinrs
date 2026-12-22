@@ -256,6 +256,8 @@ control or network filesystem locking.
 See [flock(2) open-file-description semantics](https://man7.org/linux/man-pages/man2/flock.2.html),
 [Linux v6.12 lock implementation](https://github.com/torvalds/linux/blob/v6.12/fs/locks.c)
 and [Bionic Android 15 declarations](https://github.com/aosp-mirror/platform_bionic/blob/android-15.0.0_r1/libc/include/sys/file.h).
-The fixtures use separate open descriptions in the same app process,
-then reopen after releasing the first holder and verify the anchor inode
-is unchanged. They do not claim testing separate Android processes.
+The Android fixture uses separate open descriptions in one app process,
+then reopens after releasing the first holder and verifies the anchor inode
+is unchanged. A separate Linux fixture starts another process, verifies
+contention and confirms release when that process exits with its lease
+still alive. Separate Android processes have not been tested.
