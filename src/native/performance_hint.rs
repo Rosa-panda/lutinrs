@@ -1,5 +1,6 @@
 //! Public Android Dynamic Performance Framework for an app's own current
 //! thread. Hints are advisory, not CPU-frequency changes, boosts or overrides.
+use super::NativeWorkBreakdown;
 use core::{
     ffi::{c_char, c_void},
     marker::PhantomData,
@@ -14,6 +15,59 @@ struct Manager {
 #[repr(C)]
 struct Session {
     _opaque: [u8; 0],
+}
+#[repr(C)]
+struct Work {
+    _opaque: [u8; 0],
+}
+type WorkSetter = unsafe extern "C" fn(*mut Work, i64);
+struct StructuredApi {
+    create: unsafe extern "C" fn() -> *mut Work,
+    release: unsafe extern "C" fn(*mut Work),
+    start: WorkSetter,
+    elapsed: WorkSetter,
+    cpu: WorkSetter,
+    gpu: WorkSetter,
+    report: unsafe extern "C" fn(*mut Session, *mut Work) -> i32,
+}
+struct WorkSlot {
+    raw: NonNull<Work>,
+    api: &'static StructuredApi,
+}
+impl Drop for WorkSlot {
+    fn drop(&mut self) {
+        // SAFETY: this slot owns exactly one NDK work structure.
+        unsafe { (self.api.release)(self.raw.as_ptr()) };
+    }
+}
+fn structured_api() -> Option<&'static StructuredApi> {
+    static API: OnceLock<Option<StructuredApi>> = OnceLock::new();
+    API.get_or_init(|| {
+        macro_rules! get {
+            ($name:expr, $kind:ty) => {{
+                let symbol = super::image_reader::lookup_optional(c"libandroid.so", $name)?;
+                // SAFETY: each symbol is a fixed public API-35 NDK function
+                // with its exact header-checked ABI.
+                unsafe { core::mem::transmute::<*mut c_void, $kind>(symbol.as_ptr()) }
+            }};
+        }
+        Some(StructuredApi {
+            create: get!(c"AWorkDuration_create", unsafe extern "C" fn() -> *mut Work),
+            release: get!(c"AWorkDuration_release", unsafe extern "C" fn(*mut Work)),
+            start: get!(
+                c"AWorkDuration_setWorkPeriodStartTimestampNanos",
+                WorkSetter
+            ),
+            elapsed: get!(c"AWorkDuration_setActualTotalDurationNanos", WorkSetter),
+            cpu: get!(c"AWorkDuration_setActualCpuDurationNanos", WorkSetter),
+            gpu: get!(c"AWorkDuration_setActualGpuDurationNanos", WorkSetter),
+            report: get!(
+                c"APerformanceHint_reportActualWorkDuration2",
+                unsafe extern "C" fn(*mut Session, *mut Work) -> i32
+            ),
+        })
+    })
+    .as_ref()
 }
 struct Api {
     manager: unsafe extern "C" fn() -> *mut Manager,
@@ -87,6 +141,7 @@ fn api() -> Result<&'static Api, PerformanceHintError> {
 pub enum PerformanceHintError {
     Unavailable,
     InvalidDuration,
+    StructuredReportUnavailable,
     Native { operation: &'static str, code: i32 },
 }
 impl core::fmt::Display for PerformanceHintError {
@@ -119,6 +174,7 @@ pub struct AppPerformanceHintSession {
     raw: NonNull<Session>,
     target_ns: i64,
     preferred: Option<Duration>,
+    structured: Option<WorkSlot>,
     _thread: PhantomData<Rc<()>>,
 }
 impl AppPerformanceHintSession {
@@ -143,6 +199,7 @@ impl AppPerformanceHintSession {
             raw,
             target_ns,
             preferred,
+            structured: None,
             _thread: PhantomData,
         })
     }
@@ -169,6 +226,36 @@ impl AppPerformanceHintSession {
             (self.api.report)(self.raw.as_ptr(), value)
         })
     }
+    /// Submit already measured timing to the existing app-owned session
+    /// through API 35's structured NDK report. One native record is reused
+    /// per session; unmeasured components stay zero. This does not request
+    /// CPU boosts or infer a GPU duration from a wall-clock sample.
+    pub fn report_breakdown(
+        &mut self,
+        completed: NativeWorkBreakdown,
+    ) -> Result<(), PerformanceHintError> {
+        if self.structured.is_none() {
+            let api = structured_api().ok_or(PerformanceHintError::StructuredReportUnavailable)?;
+            let raw = NonNull::new(unsafe { (api.create)() })
+                .ok_or(PerformanceHintError::StructuredReportUnavailable)?;
+            self.structured = Some(WorkSlot { raw, api });
+        }
+        let slot = self
+            .structured
+            .as_mut()
+            .ok_or(PerformanceHintError::StructuredReportUnavailable)?;
+        // SAFETY: the session owns its sole private work record. All fields
+        // are rewritten from a checked completed sample before reporting.
+        let result = unsafe {
+            (slot.api.start)(slot.raw.as_ptr(), completed.start_ns);
+            (slot.api.elapsed)(slot.raw.as_ptr(), completed.elapsed_ns);
+            (slot.api.cpu)(slot.raw.as_ptr(), completed.cpu_ns);
+            (slot.api.gpu)(slot.raw.as_ptr(), completed.gpu_ns);
+            (slot.api.report)(self.raw.as_ptr(), slot.raw.as_ptr())
+        };
+        check("APerformanceHint_reportActualWorkDuration2", result)
+    }
+
     pub fn target_duration(&self) -> Duration {
         Duration::from_nanos(self.target_ns as u64)
     }

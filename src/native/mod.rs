@@ -158,6 +158,10 @@ pub use thermal_state::{NativeThermalSnapshot, NativeThermalStatus};
 mod thermal;
 #[cfg(target_os = "android")]
 pub use thermal::{NativeThermalError, NativeThermalMonitor, NativeThermalThresholdReport, ThermalObserver};
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+mod work_breakdown;
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+pub use work_breakdown::{NativeWorkBreakdown, WorkBreakdownError};
 #[cfg(target_os = "android")]
 mod performance_hint;
 #[cfg(target_os = "android")]

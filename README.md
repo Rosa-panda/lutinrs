@@ -96,6 +96,7 @@ See [borrowed native YUV planes](docs/native-yuv-planes.md) for CPU-readable app
 See [direct hardware-buffer CPU reads](docs/native-hardware-buffer-read.md) for initialized app-owned packed buffers.
 See [native motion registration boundaries](docs/native-sensor-epochs.md) for app-scoped sensor restarts.
 See [native thermal-headroom thresholds](docs/native-thermal-thresholds.md) for borrowed Android 15 thermal estimates.
+See [structured native work reports](docs/native-structured-work.md) for measured ADPF feedback.
 
 `native::NativeFacility` provides a typed minimum-API inventory. Its
 host `capabilities` command emits the same inventory as TSV for an explicit

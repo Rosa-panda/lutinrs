@@ -70,6 +70,8 @@ fn clock_now(clock: i32) -> io::Result<Duration> {
 /// Paired clocks for one synchronous scope on the calling native thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NativeWorkTiming {
+    /// Work-start timestamp in the same monotonic domain as Android ADPF.
+    pub monotonic_start: Duration,
     /// Outer CLOCK_MONOTONIC scope, including blocking but not system suspend.
     pub elapsed: Duration,
     /// Inner CLOCK_THREAD_CPUTIME_ID scope, excluding other threads and waits.
@@ -91,6 +93,7 @@ pub fn measure_native_work<T>(work: impl FnOnce() -> T) -> (T, io::Result<Native
         let cpu_end = clock_now(CLOCK_THREAD_CPUTIME_ID)?;
         let elapsed_end = TimerClock::Monotonic.now()?;
         Ok(NativeWorkTiming {
+            monotonic_start: elapsed_start,
             elapsed: elapsed_end
                 .checked_sub(elapsed_start)
                 .ok_or_else(regressed_clock)?,

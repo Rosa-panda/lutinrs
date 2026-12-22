@@ -28,6 +28,13 @@ TYPE(AThermal_getThermalHeadroom,float(*)(AThermalManager*,int));
 #if __ANDROID_API__ >= 35
 TYPE(android_get_device_api_level,int(*)(void));
 TYPE(AThermal_getThermalHeadroomThresholds,int(*)(AThermalManager*,const AThermalHeadroomThreshold**,size_t*));
+TYPE(AWorkDuration_create,AWorkDuration*(*)(void));
+TYPE(AWorkDuration_release,void(*)(AWorkDuration*));
+TYPE(AWorkDuration_setWorkPeriodStartTimestampNanos,void(*)(AWorkDuration*,int64_t));
+TYPE(AWorkDuration_setActualTotalDurationNanos,void(*)(AWorkDuration*,int64_t));
+TYPE(AWorkDuration_setActualCpuDurationNanos,void(*)(AWorkDuration*,int64_t));
+TYPE(AWorkDuration_setActualGpuDurationNanos,void(*)(AWorkDuration*,int64_t));
+TYPE(APerformanceHint_reportActualWorkDuration2,int(*)(APerformanceHintSession*,AWorkDuration*));
 static_assert(sizeof(AThermalHeadroomThreshold)==8 && offsetof(AThermalHeadroomThreshold,thermalStatus)==4);
 #endif
 #endif
