@@ -4,6 +4,7 @@ public final class JniSmoke {
     private static native int missingClass();
     private static native int loadClass(ClassLoader loader, int mode) throws ClassNotFoundException;
     private static native int callback(int input);
+    private static native java.nio.ByteBuffer buffer(boolean empty);
 
     public static void main(String[] args) throws ClassNotFoundException {
         System.load(args[0]);
@@ -20,6 +21,11 @@ public final class JniSmoke {
             // The direct loader must not clear Java exceptions.
         }
         if (bind(own) != 0) throw new AssertionError("reference or registration failed");
+        java.nio.ByteBuffer nonempty = buffer(false);
+        if (nonempty.position() != 0 || nonempty.limit() != 4
+                || nonempty.getInt() != 0x00017fff)
+            throw new AssertionError("buffer bytes or bounds differ");
+        if (buffer(true).remaining() != 0) throw new AssertionError("empty buffer failed");
         if (callback(41) != 42) throw new AssertionError("callback not registered");
         try {
             missingClass();

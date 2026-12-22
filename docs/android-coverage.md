@@ -8,7 +8,7 @@ System-provided JVM/Android and SDK/NDK tooling remain prerequisites.
 | Area | Works in this draft | Fill next, in this order |
 | --- | --- | --- |
 | Direct JNI ABI | Thread-bound environment, GetVersion, ExceptionCheck, FindClass, and scoped local/global class references | Process-lifetime references with VM-owned cleanup; typed calls and object references |
-| Native registration | Shared declaration and DEX generation; direct RegisterNatives and explicit class loading with defining-loader checks | Direct allocation of the DEX byte buffer and Android loader, followed by VM-owned binding lifecycle and example migration |
+| Native registration | Shared declaration and DEX generation; direct RegisterNatives and explicit class loading with defining-loader checks | Java-owned byte buffer now works directly; next construct the Android loader, then migrate the binding lifecycle and example |
 | Threading and Activity | Runnable smoke example; no separate task runtime | Direct VM attach ownership, main-thread dispatch, Activity recreation and cleanup |
 | Framework components | Interface callbacks; manifest subclass DEX output | Manifest receiver packaging and device acceptance; then services/components when an app needs them |
 | Framework and NDK calls | No broad convenience wrappers yet | Add small API-level-checked modules from actual app needs, e.g. system information, Intent extras and scoped file access |
@@ -71,3 +71,14 @@ OpenJDK fixture checks that exact loader succeeds, parent delegation and
 bootstrap classes are rejected, and missing-class exceptions propagate.
 This slice does not yet construct Android's InMemoryDexClassLoader; the
 APK still uses the transitional runtime for the embedded DEX path.
+
+### Java-owned DEX payload staging
+
+The direct bridge builds a Java byte array with a single copy from Rust
+and wraps it with [ByteBuffer.wrap](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/nio/ByteBuffer.html#wrap(byte%5B%5D)).
+This keeps the payload alive independently of the Rust source and avoids a
+borrowed direct-buffer lifetime. The Linux JVM test verifies bytes after the
+source is dropped, including the high bit, the buffer bounds and empty data.
+This is the input for the eventual
+[Android API 26+ loader](https://developer.android.com/reference/dalvik/system/InMemoryDexClassLoader);
+we do not yet invoke that Android constructor from the direct bridge.

@@ -99,3 +99,20 @@ extern "system" fn Java_JniSmoke_loadClass(
         _ => 4,
     }
 }
+
+#[no_mangle]
+extern "system" fn Java_JniSmoke_buffer(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    empty: u8,
+) -> *mut c_void {
+    // SAFETY: Java calls this directly, with an active JNI local frame.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let raw = {
+        let input = vec![0_u8, 1, 127, 255];
+        let bytes = if empty == 0 { input.as_slice() } else { &[] };
+        env.copy_byte_buffer(bytes).unwrap().into_raw()
+    };
+    // Rust's source is already dropped; Java must still see the owned bytes.
+    raw
+}

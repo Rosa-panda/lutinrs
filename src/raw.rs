@@ -33,6 +33,10 @@ union JValue {
     double: f64,
 }
 
+type NewByteArrayFn = unsafe extern "system" fn(*mut RawEnv, i32) -> *mut c_void;
+type SetByteArrayRegionFn =
+    unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *const i8);
+
 type Slot = Option<unsafe extern "system" fn()>;
 type ExceptionCheckFn = unsafe extern "system" fn(*mut RawEnv) -> u8;
 
@@ -51,9 +55,17 @@ struct NativeInterface {
     get_method_id: Option<GetMethodIdFn>,
     _before_call_object: [Slot; 2],
     call_object_method_a: Option<CallObjectMethodAFn>,
-    _before_new_string_utf: [Slot; 130],
+    _before_get_static_method_id: [Slot; 76],
+    get_static_method_id: Option<GetMethodIdFn>,
+    _before_call_static_object: [Slot; 2],
+    call_static_object_method_a: Option<CallObjectMethodAFn>,
+    _before_new_string_utf: [Slot; 50],
     new_string_utf: Option<NewStringUtfFn>,
-    _before_register_natives: [Slot; 47],
+    _before_new_byte_array: [Slot; 8],
+    new_byte_array: Option<NewByteArrayFn>,
+    _before_set_byte_array_region: [Slot; 31],
+    set_byte_array_region: Option<SetByteArrayRegionFn>,
+    _before_register_natives: [Slot; 6],
     register_natives: Option<RegisterNativesFn>,
     _before_exception_check: [Slot; 12],
     exception_check: Option<ExceptionCheckFn>,
@@ -69,6 +81,7 @@ pub enum Error {
     InvalidClassName,
     TooManyNativeMethods,
     WrongDefiningLoader,
+    ByteBufferTooLarge,
     RegisterNativesFailed(i32),
 }
 
@@ -81,6 +94,7 @@ impl core::fmt::Display for Error {
             Self::MissingFunction(name) => write!(f, "JNI table does not contain {name}"),
             Self::NullResult(name) => write!(f, "{name} returned null without a Java exception"),
             Self::InvalidClassName => f.write_str("expected a non-empty ASCII JNI class name"),
+            Self::ByteBufferTooLarge => f.write_str("byte buffer length exceeds JNI jsize"),
             Self::TooManyNativeMethods => f.write_str("too many native methods for JNI jint count"),
             Self::WrongDefiningLoader => {
                 f.write_str("class was not defined by the supplied loader")
@@ -114,6 +128,20 @@ pub struct LocalClass<'env, 'thread>(OwnedRef<'env, 'thread>);
 /// This initial API ties cleanup to the creating environment. It is not
 /// a cross-thread or cross-attachment cache.
 pub struct GlobalClass<'env, 'thread>(OwnedRef<'env, 'thread>);
+
+/// A Java-owned byte buffer referenced by the current JNI local frame.
+/// The buffer never borrows the Rust slice used to initialize it.
+pub struct LocalByteBuffer<'env, 'thread>(OwnedRef<'env, 'thread>);
+
+impl LocalByteBuffer<'_, '_> {
+    /// Leave cleanup to the current Java native-call frame. Use this only
+    /// when returning this object to Java or taking over its JNI ownership.
+    /// On explicitly attached threads, the caller must arrange cleanup.
+    pub fn into_raw(self) -> *mut c_void {
+        let this = core::mem::ManuallyDrop::new(self);
+        this.0.ptr.as_ptr()
+    }
+}
 
 struct OwnedRef<'env, 'thread> {
     env: &'env Env<'thread>,
@@ -389,6 +417,67 @@ impl<'thread> Env<'thread> {
         NonNull::new(ptr).ok_or(Error::NullResult(name))
     }
 
+    /// Copy bytes into a JVM-owned array and wrap it in a ByteBuffer with
+    /// position zero and limit equal to the input length. There is no
+    /// borrowed direct-buffer backing memory or second payload copy here.
+    pub fn copy_byte_buffer(&self, bytes: &[u8]) -> Result<LocalByteBuffer<'_, 'thread>, Error> {
+        let len = i32::try_from(bytes.len()).map_err(|_| Error::ByteBufferTooLarge)?;
+        let table = self.ready_table()?;
+        // SAFETY: these exact JNI slots are checked against the headers.
+        let (new_array, set_array, get_static, call_static, delete) = unsafe {
+            (
+                core::ptr::addr_of!((*table).new_byte_array).read(),
+                core::ptr::addr_of!((*table).set_byte_array_region).read(),
+                core::ptr::addr_of!((*table).get_static_method_id).read(),
+                core::ptr::addr_of!((*table).call_static_object_method_a).read(),
+                core::ptr::addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let new_array = new_array.ok_or(Error::MissingFunction("NewByteArray"))?;
+        let set_array = set_array.ok_or(Error::MissingFunction("SetByteArrayRegion"))?;
+        let get_static = get_static.ok_or(Error::MissingFunction("GetStaticMethodID"))?;
+        let call_static = call_static.ok_or(Error::MissingFunction("CallStaticObjectMethodA"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        let buffer_class = self.find_class(c"java/nio/ByteBuffer")?;
+        let vm = self.ptr.as_ptr();
+
+        // SAFETY: class and method signature identify the standard ByteBuffer.wrap(byte[]) method.
+        let wrap = unsafe {
+            get_static(
+                vm,
+                buffer_class.0.ptr.as_ptr(),
+                c"wrap".as_ptr(),
+                c"([B)Ljava/nio/ByteBuffer;".as_ptr(),
+            )
+        };
+        let wrap = self.checked_pointer(wrap, "ByteBuffer.wrap method ID")?;
+        // SAFETY: len is nonnegative and fits JNI jsize.
+        let array = unsafe { new_array(vm, len) };
+        let array = self.owned_ref(array, delete, "NewByteArray")?;
+        if len != 0 {
+            // SAFETY: the source and destination each have len bytes. JNI
+            // copies synchronously and reads the same bits as signed jbyte.
+            unsafe { set_array(vm, array.ptr.as_ptr(), 0, len, bytes.as_ptr().cast()) };
+            if self.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        let args = [JValue {
+            object: array.ptr.as_ptr(),
+        }];
+        // SAFETY: the live byte array matches the method's only parameter.
+        let buffer = unsafe {
+            call_static(
+                vm,
+                buffer_class.0.ptr.as_ptr(),
+                wrap.as_ptr(),
+                args.as_ptr(),
+            )
+        };
+        self.owned_ref(buffer, delete, "ByteBuffer.wrap")
+            .map(LocalByteBuffer)
+    }
+
     fn owned_ref(
         &self,
         ptr: *mut c_void,
@@ -480,6 +569,22 @@ mod tests {
             core::mem::offset_of!(NativeInterface, new_string_utf),
             167 * size
         );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, get_static_method_id),
+            113 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, call_static_object_method_a),
+            116 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, new_byte_array),
+            176 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, set_byte_array_region),
+            208 * size
+        );
         assert_eq!(core::mem::size_of::<JValue>(), 8);
         assert_eq!(
             core::mem::align_of::<JValue>(),
@@ -511,9 +616,17 @@ mod tests {
             get_method_id: None,
             _before_call_object: [None; 2],
             call_object_method_a: None,
-            _before_new_string_utf: [None; 130],
+            _before_get_static_method_id: [None; 76],
+            get_static_method_id: None,
+            _before_call_static_object: [None; 2],
+            call_static_object_method_a: None,
+            _before_new_string_utf: [None; 50],
             new_string_utf: None,
-            _before_register_natives: [None; 47],
+            _before_new_byte_array: [None; 8],
+            new_byte_array: None,
+            _before_set_byte_array_region: [None; 31],
+            set_byte_array_region: None,
+            _before_register_natives: [None; 6],
             register_natives: None,
             _before_exception_check: [None; 12],
             exception_check: Some(fake_exception),
@@ -557,9 +670,17 @@ mod tests {
             get_method_id: None,
             _before_call_object: [None; 2],
             call_object_method_a: None,
-            _before_new_string_utf: [None; 130],
+            _before_get_static_method_id: [None; 76],
+            get_static_method_id: None,
+            _before_call_static_object: [None; 2],
+            call_static_object_method_a: None,
+            _before_new_string_utf: [None; 50],
             new_string_utf: None,
-            _before_register_natives: [None; 47],
+            _before_new_byte_array: [None; 8],
+            new_byte_array: None,
+            _before_set_byte_array_region: [None; 31],
+            set_byte_array_region: None,
+            _before_register_natives: [None; 6],
             register_natives: None,
             _before_exception_check: [None; 12],
             exception_check: None,
