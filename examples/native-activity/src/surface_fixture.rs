@@ -7,7 +7,7 @@ use core::{
     ptr::{self, NonNull},
 };
 use lutin_android_bridge::native::{
-    AppSurfaceLayer, HardwareBuffer, HardwareBufferUsage, NativeFrameBudgetResult,
+    AppSurfaceLayer, BufferRotation, HardwareBuffer, HardwareBufferUsage, NativeFrameBudgetResult,
     NativeFrameBudgetTicket, NativePresentationTarget, NativeSyncFence, NativeWindow, PixelFormat,
     PixelRect, RetiredSurfaceBuffer, SurfaceCommit, SurfaceCommitStatus, SurfaceLayerError,
     SurfaceReclaim, SurfaceReleaseStatus, SyncFenceStatus, TimerClock,
@@ -56,6 +56,8 @@ enum Phase {
     Release(RetiredSurfaceBuffer),
     Reused(SurfaceCommit),
     FreshFull(SurfaceCommit),
+    Rotated(SurfaceCommit),
+    IdentityRestored(SurfaceCommit),
     Finished,
 }
 pub(crate) struct Fixture(usize);
@@ -187,6 +189,8 @@ impl Probe {
             Phase::Replacement(ticket) => (ticket.status(), 2),
             Phase::Reused(ticket) => (ticket.status(), 3),
             Phase::FreshFull(ticket) => (ticket.status(), 4),
+            Phase::Rotated(ticket) => (ticket.status(), 5),
+            Phase::IdentityRestored(ticket) => (ticket.status(), 6),
             Phase::WaitingForNoBudget(_)
             | Phase::WaitingForBudget(_, _)
             | Phase::Release(_)
@@ -195,12 +199,30 @@ impl Probe {
         match status {
             SurfaceCommitStatus::Pending => true,
             SurfaceCommitStatus::Cancelled => false,
-            SurfaceCommitStatus::Completed if submission >= 3 => {
+            SurfaceCommitStatus::Completed if matches!(submission, 3 | 4) => {
                 if submission == 3 {
                     marker("verified own SurfaceControl buffer reused", self.instance);
                 }
                 marker(
                     "verified own SurfaceControl full after partial completed",
+                    self.instance,
+                );
+                if !self.layer.supports_rotation() {
+                    self.phase = Phase::Finished;
+                    return false;
+                }
+                self.submit_rotated_fixture()
+            }
+            SurfaceCommitStatus::Completed if submission == 5 => {
+                marker(
+                    "verified own SurfaceControl rotated buffer completed",
+                    self.instance,
+                );
+                self.clear_rotation_fixture()
+            }
+            SurfaceCommitStatus::Completed if submission == 6 => {
+                marker(
+                    "verified own SurfaceControl identity restoration completed",
                     self.instance,
                 );
                 self.phase = Phase::Finished;
@@ -327,6 +349,66 @@ impl Probe {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    fn submit_rotated_fixture(&mut self) -> bool {
+        match fresh_buffer().and_then(|mut buffer| {
+            let mut pixels = [0u8; 8 * 8 * 4];
+            pixels.as_chunks_mut::<4>().0.fill([0x20, 0x30, 0x60, 0xff]);
+            pixels[0..4].copy_from_slice(&[0xfb, 0x50, 0x10, 0xff]);
+            write_pixels(&mut buffer, &pixels)?;
+            unsafe {
+                self.layer
+                    .submit_rotated(buffer, None, BufferRotation::Clockwise90, None, false)
+            }
+            .map_err(|_| ())
+        }) {
+            Ok(ticket) => {
+                self.phase = Phase::Rotated(ticket);
+                self.frames = 0;
+                true
+            }
+            Err(()) => {
+                log(c"LutinRS own rotated SurfaceControl submission failed");
+                self.phase = Phase::Finished;
+                false
+            }
+        }
+    }
+
+    fn clear_rotation_fixture(&mut self) -> bool {
+        let cleared = fresh_buffer().and_then(|mut buffer| {
+            let mut pixels = [0u8; 8 * 8 * 4];
+            pixels.as_chunks_mut::<4>().0.fill([0x80, 0x30, 0x50, 0xff]);
+            write_pixels(&mut buffer, &pixels)?;
+            let damage = PixelRect::new(0, 0, 1, 1).ok_or(())?;
+            let buffer = match unsafe {
+                self.layer
+                    .submit_damaged(buffer, None, None, false, &[damage])
+            } {
+                Err(rejected) if rejected.error == SurfaceLayerError::InvalidDamage => {
+                    rejected.buffer
+                }
+                _ => return Err(()),
+            };
+            marker(
+                "verified own SurfaceControl partial damage after rotation rejected",
+                self.instance,
+            );
+            unsafe { self.layer.submit(buffer, None) }.map_err(|_| ())
+        });
+        match cleared {
+            Ok(ticket) => {
+                self.phase = Phase::IdentityRestored(ticket);
+                self.frames = 0;
+                true
+            }
+            Err(()) => {
+                log(c"LutinRS own SurfaceControl identity restoration failed");
+                self.phase = Phase::Finished;
+                false
             }
         }
     }

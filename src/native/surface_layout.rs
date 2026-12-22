@@ -335,6 +335,39 @@ pub enum BufferRotation {
     Clockwise180,
     Clockwise270,
 }
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn layer_rotation_update(
+    previous: BufferRotation,
+    next: BufferRotation,
+    partial: bool,
+) -> Result<Option<BufferRotation>, ()> {
+    // Partial comparisons are admitted only on untransformed frames.
+    if partial && (previous != BufferRotation::Identity || next != BufferRotation::Identity) {
+        return Err(());
+    }
+    Ok((previous != next).then_some(next))
+}
+
+#[cfg(test)]
+#[test]
+fn layer_rotation_is_cleared_and_partial_hints_require_unrotated_history() {
+    use BufferRotation::*;
+    assert_eq!(
+        layer_rotation_update(Identity, Clockwise90, false),
+        Ok(Some(Clockwise90))
+    );
+    assert_eq!(
+        layer_rotation_update(Clockwise90, Identity, false),
+        Ok(Some(Identity))
+    );
+    assert_eq!(
+        layer_rotation_update(Clockwise90, Clockwise90, false),
+        Ok(None)
+    );
+    assert_eq!(layer_rotation_update(Clockwise90, Identity, true), Err(()));
+    assert_eq!(layer_rotation_update(Identity, Clockwise90, true), Err(()));
+    assert_eq!(layer_rotation_update(Identity, Identity, true), Ok(None));
+}
 impl BufferRotation {
     pub const fn from_clockwise_degrees(degrees: u16) -> Option<Self> {
         match degrees {

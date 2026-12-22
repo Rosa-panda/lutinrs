@@ -117,3 +117,18 @@ References: [public NDK transaction API](https://developer.android.com/ndk/refer
 [SurfaceFlinger layer state](https://android.googlesource.com/platform/frameworks/native/+/aedcfe8397afed5eb5f823e5fe40b7cbf3c1c908/services/surfaceflinger/BufferStateLayer.cpp),
 [AOSP buffer queue coordinate conventions](https://android.googlesource.com/platform/frameworks/native/+/master/libs/gui/Surface.cpp),
 [AndroidX previous-buffer contract](https://android.googlesource.com/platform/frameworks/support/+/ca605bb8252537ca981b60ec9d6ea341d7a9512c/graphics/graphics-core/src/main/java/androidx/graphics/surface/SurfaceControlCompat.kt).
+
+
+### Set an app child layer's rotation with its buffer
+
+`submit_rotated` uses the public API 31 buffer transform in the same
+SurfaceControl transaction as the fully initialized app buffer. A later
+ordinary submission restores the identity transform. The bridge rejects
+a partial-damage comparison following a rotated frame: it requires an
+unrotated full baseline again. Transform availability and the partial
+damage restriction are checked before handing Android any fence.
+This attaches a transform; it does not rotate CPU pixels, adjust a camera
+sensor, mirror an image, or change the physical display.
+
+Sources: [native transform declaration](https://developer.android.com/ndk/reference/group/native-activity#ASurfaceTransaction_setBufferTransform),
+[AOSP SurfaceControl transaction binding](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/native/android/surface_control.cpp).

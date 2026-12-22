@@ -89,7 +89,8 @@ if (( api >= 29 )); then
         output=$(adb_cmd logcat -d -v threadtime --pid="$pid" -s 'lutinrs-native:I' '*:S')
         if grep -Eq "LutinRS verified own SurfaceControl completion instance=$instance$" <<< "$output" \
             && grep -Eq "LutinRS verified own SurfaceControl replacement instance=$instance$" <<< "$output" \
-            && grep -Eq "LutinRS verified own SurfaceControl full after partial completed instance=$instance$" <<< "$output"; then
+            && grep -Eq "LutinRS verified own SurfaceControl full after partial completed instance=$instance$" <<< "$output" \
+            && { (( api < 31 )) || grep -Eq "LutinRS verified own SurfaceControl identity restoration completed instance=$instance$" <<< "$output"; }; then
             if grep -Eq "LutinRS received own previous SurfaceControl release fence instance=$instance$" <<< "$output"; then
                 if grep -Eq "LutinRS verified own previous SurfaceControl fence signaled instance=$instance$" <<< "$output" \
                     && grep -Eq "LutinRS verified own SurfaceControl buffer reused instance=$instance$" <<< "$output"; then
@@ -110,6 +111,12 @@ if (( api >= 29 )); then
     grep -E "LutinRS verified own SurfaceControl partial damage completed instance=$instance$" <<< "$output" ||
         { printf '%s\n' "$output" >&2; exit 1; }
     grep -E "LutinRS verified own SurfaceControl full after partial completed instance=$instance$" <<< "$output"
+    if (( api >= 31 )); then
+        for entry in 'rotated buffer completed' 'partial damage after rotation rejected' 'identity restoration completed'; do
+            grep -E "LutinRS verified own SurfaceControl $entry instance=$instance$" <<< "$output" ||
+                { printf '%s\n' "$output" >&2; exit 1; }
+        done
+    fi
     printf 'Own SurfaceControl first and replacement transactions completed PID %s instance %s.\n' "$pid" "$instance"
     grep -E "LutinRS verified own SurfaceControl latch report instance=$instance$" <<< "$output" ||
         { printf '%s\n' "$output" >&2; exit 1; }

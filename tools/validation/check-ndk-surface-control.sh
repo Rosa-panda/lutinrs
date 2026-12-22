@@ -27,6 +27,9 @@ static_assert(offsetof(ARect,right)==8 && offsetof(ARect,bottom)==12);
 TYPE(ASurfaceTransaction_setDamageRegion,void(*)(ASurfaceTransaction*,ASurfaceControl*,const ARect*,uint32_t));
 TYPE(ASurfaceTransaction_setBuffer,void(*)(ASurfaceTransaction*,ASurfaceControl*,AHardwareBuffer*,int));
 TYPE(ASurfaceTransaction_setOnComplete,void(*)(ASurfaceTransaction*,void*,ASurfaceTransaction_OnComplete));
+#if __ANDROID_API__ >= 31
+TYPE(ASurfaceTransaction_setBufferTransform,void(*)(ASurfaceTransaction*,ASurfaceControl*,int32_t));
+#endif
 #if __ANDROID_API__ >= 33
 static_assert(sizeof(AVsyncId)==8);
 TYPE(ASurfaceTransaction_setFrameTimeline,void(*)(ASurfaceTransaction*,AVsyncId));
