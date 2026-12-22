@@ -4760,6 +4760,16 @@ fn verify_native_directory_watch(
                 if closed && from.is_some_and(|cookie| cookie != 0 && Some(cookie) == to) {
                     let target = path.join(AFTER);
                     let mut old_reader = fs::File::open(&target)?;
+                    use lutin_android_bridge::native::AppFileVolume;
+                    let root_volume = AppFileVolume::for_file(&root)?;
+                    let live_volume = AppFileVolume::for_file(&old_reader)?;
+                    if live_volume.fragment_bytes != root_volume.fragment_bytes
+                        || live_volume.total_bytes != root_volume.total_bytes
+                        || live_volume.total_bytes == 0
+                    {
+                        return Err("app directory and live inode volume geometry disagreed".into());
+                    }
+                    log::info!("LutinRS verified native app file and directory descriptor volume accounting");
                     {
                         let mut staging = AtomicAppFile::begin(&root, OsStr::new(AFTER))?;
                         staging.write_all(b"discard this stage")?;

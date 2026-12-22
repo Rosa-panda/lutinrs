@@ -7,6 +7,10 @@ mod atomic_file;
 pub use atomic_file::{AppFileLease, AtomicAppFile, AtomicFileCommitError, open_published_app_file, try_app_file_lease};
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
 pub use atomic_file::StagedPipeProgress;
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_arch = "x86_64", target_pointer_width = "64", target_env = "gnu")))]
+mod file_volume;
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_arch = "x86_64", target_pointer_width = "64", target_env = "gnu")))]
+pub use file_volume::AppFileVolume;
 mod event;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 mod event_counter;

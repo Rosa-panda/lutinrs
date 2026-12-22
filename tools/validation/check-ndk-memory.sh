@@ -10,6 +10,7 @@ cat > "$src" <<'C'
 #include <android/sharedmem_jni.h>
 #include <sys/mman.h>
 #include <sys/file.h>
+#include <sys/statvfs.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <linux/memfd.h>
@@ -23,6 +24,15 @@ _Static_assert(sizeof(off64_t)==8 && FALLOC_FL_KEEP_SIZE==1,"staging allocation 
 TYPE(fallocate64,int(*)(int,int,off64_t,off64_t));
 _Static_assert(LOCK_EX==2 && LOCK_NB==4,"local advisory file lease");
 TYPE(flock,int(*)(int,int));
+TYPE(fstatvfs,int(*)(int,struct statvfs*));
+_Static_assert(ST_RDONLY==1 && sizeof(fsblkcnt_t)==sizeof(unsigned long) &&
+               sizeof(fsfilcnt_t)==sizeof(unsigned long),"volume counter ABI");
+_Static_assert(offsetof(struct statvfs,f_blocks)==2*sizeof(unsigned long) &&
+               offsetof(struct statvfs,f_bavail)==4*sizeof(unsigned long) &&
+               offsetof(struct statvfs,f_flag)==9*sizeof(unsigned long),
+               "descriptor volume offsets");
+_Static_assert(sizeof(struct statvfs)==(sizeof(unsigned long)==8 ? 112 : 44),
+               "descriptor volume layout");
 _Static_assert(SPLICE_F_NONBLOCK==2,"pipe transfer flag");
 TYPE(splice,ssize_t(*)(int,off64_t*,int,off64_t*,size_t,unsigned int));
 #if __ANDROID_API__ >= 27

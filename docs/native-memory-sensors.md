@@ -271,3 +271,22 @@ then reopens after releasing the first holder and verifies the anchor inode
 is unchanged. A separate Linux fixture starts another process, verifies
 contention and confirms release when that process exits with its lease
 still alive. Separate Android processes have not been tested.
+
+### Volume budget from an open app descriptor
+
+`AppFileVolume::for_file` reads Bionic `fstatvfs` directly on an
+already-open regular file or directory. It avoids reopening any path.
+Byte totals multiply native block counts by the accounting fragment
+size, not the I/O block size. Reserved space and the mount's read-only
+flag are kept separate from app quota and access decisions. Neither the
+partition identity nor file contents are exposed. A snapshot may change
+before allocation; actual reservation is the source of truth.
+
+See [Bionic Android 15 struct and prototype](https://github.com/aosp-mirror/platform_bionic/blob/android-15.0.0_r1/libc/include/sys/statvfs.h),
+[Bionic conversion code](https://github.com/aosp-mirror/platform_bionic/blob/android-15.0.0_r1/libc/bionic/statvfs.cpp)
+and [statvfs(3) block accounting](https://man7.org/linux/man-pages/man3/statvfs.3.html).
+C validation compares offsets and widths across the four Android ABIs.
+On Bionic 32-bit, block counters are native 32-bit fields even in the
+suffixed statvfs64 structure; this interface does not invent missing bits.
+The Linux fixture verifies the same open file after a rename; the API 35
+fixture compares an open app cache directory and its file descriptor.
