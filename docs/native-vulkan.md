@@ -143,3 +143,11 @@ foreign buffers, display/HDR presentation, or rendering performance.
 A mismatched decoder extent is rejected before native CPU locking, so it
 cannot change ownership or invalidate a completed view. The row API exposes
 only active packed pixels and returns no view before completion.
+
+Fence-gated readback can copy a checked rectangle instead of every F16
+pixel. The whole image still follows Android/Vulkan ownership transitions,
+but the GPU copies only the requested texels into a tight prefix. A
+region-relative row view never forms a Rust slice over an unwritten or stale
+tail. This path uses the same private graphics queue; [Vulkan's transfer
+granularity](https://docs.vulkan.org/refpages/latest/refpages/source/VkQueueFamilyProperties.html)
+allows pixel-aligned copies on graphics-capable queue families.

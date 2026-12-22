@@ -232,16 +232,15 @@ impl Readback {
         }
     }
 
-    pub(super) fn f16_pixels(&self) -> &[[u8; 8]] {
-        // The owner uses two words for every pixel and allows this borrow
-        // only after the copy, host dependency and completion fence.
-        let (pixels, trailing) = {
-            let words = self.words();
-            // SAFETY: u32 consists of four initialized bytes.
-            unsafe { core::slice::from_raw_parts(words.as_ptr().cast::<u8>(), words.len() * 4) }
-        }.as_chunks::<8>();
-        debug_assert!(trailing.is_empty());
-        pixels
+    /// Only the caller that observed the GPU completion may know how much
+    /// of the mapping is initialized. Never form a slice over its unused tail.
+    pub(super) unsafe fn f16_prefix(&self, pixels: usize) -> Option<&[[u8; 8]]> {
+        if pixels == 0 || pixels.checked_mul(2)? > self.words {
+            return None;
+        }
+        let raw = self.mapped?.cast::<[u8; 8]>();
+        // SAFETY: checked mapping extent, byte alignment and caller-proven initialization.
+        Some(unsafe { core::slice::from_raw_parts(raw.as_ptr(), pixels) })
     }
 
     fn words(&self) -> &[u32] {

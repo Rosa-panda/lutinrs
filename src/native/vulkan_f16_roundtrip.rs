@@ -2,7 +2,7 @@
 use super::*;
 use crate::native::{
     DecodedHardwareRgba, HardwareAllocationSupport, HardwareBufferError, HardwareBufferUsage,
-    ImageDecodeError, NativeF16ImageDecoder,
+    ImageDecodeError, NativeF16ImageDecoder, PixelRect,
 };
 
 #[derive(Debug)]
@@ -11,6 +11,7 @@ pub enum VulkanF16TransferError {
     Hardware(HardwareBufferError),
     Decode(ImageDecodeError),
     WrongPhase,
+    InvalidRegion,
 }
 
 impl core::fmt::Display for VulkanF16TransferError {
@@ -55,6 +56,7 @@ pub struct NativeVulkanF16Transfer {
     output: Option<readback::Readback>,
     extent: Extent,
     phase: Phase,
+    copy_region: Option<PixelRect>,
 }
 impl NativeVulkanInstance {
     /// Prepare a small app-owned F16 buffer with a Vulkan image and release
@@ -99,6 +101,7 @@ impl NativeVulkanInstance {
                 depth: 1,
             },
             phase: Phase::InitialRelease,
+            copy_region: None,
         };
         transfer
             .commands
@@ -170,12 +173,32 @@ impl NativeVulkanF16Transfer {
     /// Copy the decoded pixels without a Rust-side upload. The source image
     /// is returned to Android in the same GENERAL layout before the fence.
     pub fn submit_copy(&mut self) -> Result<(), VulkanF16TransferError> {
+        let rect = PixelRect::new(0, 0, self.extent.width as i32, self.extent.height as i32)
+            .ok_or(VulkanF16TransferError::InvalidRegion)?;
+        self.submit_copy_region(rect)
+    }
+
+    /// Copy only a checked source rectangle to the start of coherent
+    /// staging. The source image is still wholly acquired/released. No
+    /// bytes beyond the copied prefix become visible as pixels.
+    pub fn submit_copy_region(&mut self, rect: PixelRect) -> Result<(), VulkanF16TransferError> {
         if self.phase != Phase::Decoded {
             return Err(VulkanF16TransferError::WrongPhase);
         }
+        let (width, height) = self.dimensions();
+        if !rect.fits_in(width, height) {
+            return Err(VulkanF16TransferError::InvalidRegion);
+        }
+        let x = rect.x();
+        let y = rect.y();
         let bridge = self.bridge.as_ref().expect("private Vulkan image");
         let output = self.output.as_ref().expect("private readback");
-        let extent = self.extent;
+        let extent = Extent {
+            width: x.len() as u32,
+            height: y.len() as u32,
+            depth: 1,
+        };
+        let offset = [x.start as i32, y.start as i32, 0];
         self.phase = Phase::Poisoned;
         self.commands
             .as_mut()
@@ -185,11 +208,13 @@ impl NativeVulkanF16Transfer {
                     command,
                     bridge.active_image,
                     bridge.family,
+                    offset,
                     extent,
                     output,
                 );
                 Ok(())
             })?;
+        self.copy_region = Some(rect);
         self.phase = Phase::CopyPending;
         Ok(())
     }
@@ -198,11 +223,20 @@ impl NativeVulkanF16Transfer {
         (self.extent.width as usize, self.extent.height as usize)
     }
 
-    /// Borrow one tightly packed row without exposing native buffer stride
-    /// or mapping padding. Pending and out-of-range requests return None.
+    /// Region represented by the latest successful, fence-completed copy.
+    pub fn copied_region(&self) -> Option<PixelRect> {
+        if self.phase == Phase::Readback {
+            self.copy_region
+        } else {
+            None
+        }
+    }
+
+    /// Borrow one tightly packed row relative to the completed copy region.
     pub fn pixel_row(&self, y: usize) -> Option<&[[u8; 8]]> {
-        let (width, height) = self.dimensions();
-        if y >= height {
+        let rect = self.copied_region()?;
+        let width = rect.x().len();
+        if y >= rect.y().len() {
             return None;
         }
         let first = y * width;
@@ -212,8 +246,11 @@ impl NativeVulkanF16Transfer {
     /// Borrow tightly packed native-endian F16 channel bytes after the copy
     /// and release fence completes. No view is exposed on errors or timeout.
     pub fn pixels(&self) -> Option<&[[u8; 8]]> {
-        (self.phase == Phase::Readback)
-            .then(|| self.output.as_ref().expect("private readback").f16_pixels())
+        let rect = self.copied_region()?;
+        let count = rect.x().len() * rect.y().len();
+        // SAFETY: exact checked rectangle uses two u32 words/pixel;
+        // only this prefix was initialized by the fence-completed copy.
+        unsafe { self.output.as_ref()?.f16_prefix(count) }
     }
 }
 impl Drop for NativeVulkanF16Transfer {

@@ -325,7 +325,7 @@ pub(in crate::native::vulkan) fn release_uninitialized_image(
 }
 
 pub(in crate::native::vulkan) fn copy_foreign_f16_image(
-    command: Handle, image: NonDispatch, family: u32, extent: Extent, output: &Readback,
+    command: Handle, image: NonDispatch, family: u32, offset: [i32; 3], extent: Extent, output: &Readback,
 ) {
     let acquire = ImageBarrier {
         stype: 45, next: ptr::null(), from_access: 0, to_access: TRANSFER_READ,
@@ -336,7 +336,7 @@ pub(in crate::native::vulkan) fn copy_foreign_f16_image(
     let copy = ImageCopy {
         buffer_offset: 0, row_length: 0, image_height: 0,
         layers: ImageLayers { aspect: 1, mip: 0, base_layer: 0, layer_count: 1 },
-        image_offset: [0; 3], extent,
+        image_offset: offset, extent,
     };
     unsafe {
         vkCmdCopyImageToBuffer(command, image, TRANSFER_SRC_LAYOUT, output.buffer, 1, &copy);

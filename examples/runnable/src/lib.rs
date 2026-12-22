@@ -2215,6 +2215,26 @@ fn verify_vulkan_f16_roundtrip(pngs: [&[u8]; 2], mismatch: &[u8]) -> Result<(), 
         }
         previous = Some(reference);
     }
+    use lutin_android_bridge::native::PixelRect;
+    let crop = PixelRect::new(1, 0, 2, 1).ok_or("F16 test crop is empty")?;
+    let outside = PixelRect::new(1, 0, 3, 1).ok_or("F16 test crop is empty")?;
+    transfer.decode(&mut decoder(pngs[0])?)?;
+    if !matches!(transfer.submit_copy_region(outside), Err(VulkanF16TransferError::InvalidRegion)) {
+        return Err("out-of-range F16 GPU copy was admitted".into());
+    }
+    transfer.submit_copy_region(crop)?;
+    if transfer.copied_region().is_some() || transfer.pixel_row(0).is_some()
+        || transfer.wait(Duration::from_secs(2))? != VulkanFenceWait::Signaled {
+        return Err("F16 region was exposed before the GPU release fence".into());
+    }
+    let mut reference = [0u64; 2];
+    decoder(pngs[0])?.decode_into(&mut reference, 16)?;
+    let only = [reference[1].to_ne_bytes()];
+    if transfer.copied_region() != Some(crop) || transfer.pixels() != Some(&only)
+        || transfer.pixel_row(0) != Some(&only) || transfer.pixel_row(1).is_some() {
+        return Err("fenced F16 region exposed a wrong pixel or stale packing tail".into());
+    }
+    log::info!("LutinRS verified bounded exact F16 GPU readback without stale tail pixels");
     log::info!("LutinRS verified exact Android-decoded F16 pixels through Vulkan foreign ownership and copy");
     Ok(())
 }
