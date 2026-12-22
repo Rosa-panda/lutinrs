@@ -102,3 +102,20 @@ premultiplied alpha, verifies a too-small destination does not get written,
 and checks that bytes beyond the permitted span remain unchanged.
 See [Android NDK image decoding](https://developer.android.com/ndk/reference/group/image-decoder)
 and the [AOSP native library exports](https://android.googlesource.com/platform/frameworks/base/+/adb9ce4ffe87c91cd0cc35ac1d30bc17ce316661/native/graphics/jni/libjnigraphics.map.txt).
+
+### Stream an app-owned RGBA frame as PNG
+
+`encode_native_png` uses the public API30 Android bitmap compressor on
+premultiplied sRGB RGBA8888 supplied by the app. It checks complete source
+rows, including stride padding, and streams compressed bytes directly
+to the caller's `Write` sink. The output cap is checked before each
+chunk reaches the sink. Writer errors remain distinguishable from native
+encoder errors, and a writer panic resumes after the native call returns.
+The inputs and writer remain alive for the synchronous call.
+
+A generic writer can contain partial output after an error. To publish a
+file only after complete encoding, pass a private `AtomicAppFile` as
+the writer and commit it only on success. The disposable fixture verifies
+budget enforcement, a propagated write failure, and a native PNG round
+trip with exact premultiplied pixels. See [AndroidBitmap_compress](https://developer.android.com/ndk/reference/group/bitmap#AndroidBitmap_compress)
+and the [Android sRGB data space](https://developer.android.com/ndk/reference/group/a-data-space#ADATASPACE_SRGB).

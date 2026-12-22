@@ -626,6 +626,52 @@ fn verify_native_image_decode() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn verify_native_png_encode() -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{encode_native_png, ImageEncodeError, NativeImageDecoder};
+    use std::io::{self, Write};
+    // App-owned synthetic premultiplied rows, including initialized stride padding.
+    let rgba = [255, 0, 0, 255, 128, 0, 0, 128, 17, 17, 17, 17];
+    let mut output = Vec::new();
+    if !matches!(
+        encode_native_png(&rgba, 2, 1, 12, 2, &mut output),
+        Err(ImageEncodeError::OutputLimit)
+    ) || output.len() > 2
+    {
+        return Err("native PNG output budget not enforced".into());
+    }
+    output.clear();
+    struct BrokenSink;
+    impl Write for BrokenSink {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "synthetic write failure",
+            ))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    if !matches!(
+        encode_native_png(&rgba, 2, 1, 12, 4096, &mut BrokenSink),
+        Err(ImageEncodeError::Writer(error)) if error.kind() == io::ErrorKind::BrokenPipe
+    ) {
+        return Err("native PNG writer failure was lost".into());
+    }
+    let written = encode_native_png(&rgba, 2, 1, 12, 4096, &mut output)?;
+    if written != output.len() || !output.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("native bitmap compressor did not emit a complete PNG stream".into());
+    }
+    let mut decoder = NativeImageDecoder::from_bytes(&output, 8)?;
+    let mut decoded = [0; 8];
+    let image = decoder.decode_into(&mut decoded, 8)?;
+    if image.row(0) != Some(&rgba[..8]) || image.row(1).is_some() {
+        return Err("native PNG premultiplied roundtrip mismatch".into());
+    }
+    log::info!("LutinRS verified native PNG stream and RGBA roundtrip");
+    Ok(())
+}
+
 fn verify_native_rgba_queue() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
         AppRgbaImage, AppRgbaQueue, FdInterest, FdToken, ImageQueueError, ImageReadiness,
@@ -2610,6 +2656,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 verify_native_rgba_queue()?;
                 if env.android_api_level()? >= 30 {
                     verify_native_image_decode()?;
+                    verify_native_png_encode()?;
                 }
                 verify_native_adpf(env.android_api_level()?)?;
                 verify_native_vulkan_queue()?;
