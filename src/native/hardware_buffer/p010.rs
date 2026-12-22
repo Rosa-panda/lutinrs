@@ -1,7 +1,7 @@
 //! Rust-owned CPU mapping of Android's public P010 allocation format.
 use super::*;
 use crate::native::{
-    p010::{check_crop, convert_to_rgba10},
+    p010::{check_crop, convert_to_hardware_rgba10, convert_to_rgba10},
     P010Error, P010RgbaMatrix, YuvCrop,
 };
 
@@ -411,6 +411,27 @@ impl P010HardwareRead<'_> {
             // coordinate to active words initialized before acquiring this lock.
             |x, y| unsafe { luma.read(x, y) },
             // SAFETY: half-resolution coordinates of that same checked crop.
+            |x, y| unsafe { [cb.read(x, y), cr.read(x, y)] },
+        )
+    }
+
+    /// Write a distinct Rust-owned packed hardware allocation directly
+    /// while both buffers are CPU locked. No implicit import or fence wait.
+    pub fn to_hardware_rgba10(
+        &self,
+        crop: YuvCrop,
+        matrix: P010RgbaMatrix,
+        target: &mut HardwareWrite<'_>,
+    ) -> Result<(), P010Error> {
+        check_crop(crop, self.lock.owner.width, self.lock.owner.height)?;
+        let [luma, cb, cr] = self.planes;
+        convert_to_hardware_rgba10(
+            crop,
+            matrix,
+            target,
+            // SAFETY: the checked crop bounds active initialized words.
+            |x, y| unsafe { luma.read(x, y) },
+            // SAFETY: the kernel uses matching bounded chroma coordinates.
             |x, y| unsafe { [cb.read(x, y), cr.read(x, y)] },
         )
     }

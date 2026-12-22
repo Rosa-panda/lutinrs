@@ -1072,6 +1072,9 @@ fn verify_synthetic_p010() -> Result<(), String> {
     {
         return Err("synthetic 10-bit P010 conversion mismatch".into());
     }
+    verify_p010_packed_destination(3, 1, &output, 4, |write| {
+        view.to_hardware_rgba10(P010RgbaMatrix::Bt709Limited, write)
+    })?;
     log::info!("LutinRS verified synthetic P010 to packed RGBA10 without eight-bit intermediate");
     Ok(())
 }
@@ -1124,6 +1127,9 @@ fn verify_p010_hardware_mapping() -> Result<(), String> {
     if a != 107 || a != b || actual != expected || actual[17] != 0x777 || actual[107] != 0x777 {
         return Err("native P010 direct output differed from synthetic source".into());
     }
+    verify_p010_packed_destination(17, 6, &expected, 18, |write| {
+        lock.to_hardware_rgba10(crop, P010RgbaMatrix::Bt2020NonConstantLimited, write)
+    })?;
     lock.unlock().map_err(|e| e.to_string())?;
     let forgotten = buffer.read().map_err(|e| e.to_string())?;
     core::mem::forget(forgotten);
@@ -1132,5 +1138,47 @@ fn verify_p010_hardware_mapping() -> Result<(), String> {
     }
     drop(buffer); // Owner explicitly recovers the forgotten native lock.
     log::info!("LutinRS verified native P010 CPU planes, exclusive locking, and direct RGBA10 output");
+    Ok(())
+}
+
+fn verify_p010_packed_destination(
+    width: i32, height: i32, expected: &[u32], stride: usize,
+    write_samples: impl FnOnce(
+        &mut lutin_android_bridge::native::HardwareWrite<'_>
+    ) -> Result<(), lutin_android_bridge::native::P010Error>,
+) -> Result<(), String> {
+    use lutin_android_bridge::native::{
+        HardwareAllocationSupport, HardwareBuffer, HardwareBufferUsage, PixelFormat,
+    };
+    let format = PixelFormat::Rgba1010102;
+    let usage = HardwareBufferUsage::CpuReadWrite;
+    match HardwareBuffer::allocation_support(width, height, format, usage)
+        .map_err(|e| e.to_string())? {
+        HardwareAllocationSupport::Supported => {}
+        _ => {
+            log::info!("LutinRS packed RGBA10 native destination is not exposed by this runtime");
+            return Ok(());
+        }
+    }
+    let mut packed = HardwareBuffer::allocate(width, height, format, usage).map_err(|e| e.to_string())?;
+    // SAFETY: this new owner has no aliases or unfinished producer work.
+    let mut write = unsafe { packed.lock_write() }.map_err(|e| e.to_string())?;
+    write_samples(&mut write).map_err(|e| e.to_string())?;
+    write.unlock_sync().map_err(|e| e.to_string())?;
+    // SAFETY: conversion initialized all visible bytes and unlocked
+    // synchronously; no other producer or GPU sees this allocation.
+    let read = unsafe { packed.lock_read() }.map_err(|e| e.to_string())?;
+    for y in 0..height as usize {
+        let bytes = read.row(y).ok_or("native RGBA10 output row missing")?;
+        let (pixels, tail) = bytes.as_chunks::<4>();
+        let words = &expected[y * stride..y * stride + width as usize];
+        if !tail.is_empty() || pixels.len() != words.len()
+            || pixels.iter().zip(words).any(|(pixel, word)| u32::from_le_bytes(*pixel) != *word)
+        {
+            return Err("native RGBA10 destination byte order or stride mismatch".into());
+        }
+    }
+    read.unlock_sync().map_err(|e| e.to_string())?;
+    log::info!("LutinRS verified direct packed RGBA10 hardware destination");
     Ok(())
 }

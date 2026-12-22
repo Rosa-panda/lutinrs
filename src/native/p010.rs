@@ -1,5 +1,7 @@
 //! Checked projection of app-owned Android-style P010 semiplanar storage.
 use super::YuvCrop;
+#[cfg(target_os = "android")]
+use super::{HardwareWrite, PixelFormat};
 
 #[derive(Clone, Copy, Debug)]
 pub struct P010Rows<'a> {
@@ -14,6 +16,7 @@ pub enum P010Error {
     InvalidStride,
     LayoutOverflow,
     TruncatedInput,
+    IncompatibleDestination,
     DestinationTooSmall { required_words: usize },
 }
 
@@ -124,6 +127,28 @@ impl<'a> P010View<'a> {
             },
         )
     }
+    /// Convert directly into an exclusive CPU lock on a matching Android
+    /// packed RGBA10 allocation, without a temporary RGB frame.
+    #[cfg(target_os = "android")]
+    pub fn to_hardware_rgba10(
+        self,
+        matrix: P010RgbaMatrix,
+        target: &mut HardwareWrite<'_>,
+    ) -> Result<(), P010Error> {
+        convert_to_hardware_rgba10(
+            self.crop,
+            matrix,
+            target,
+            |x, y| sample_word(self.y.bytes, y * self.y.stride_bytes + x * 2),
+            |x, y| {
+                let offset = y * self.uv.stride_bytes + x * 4;
+                [
+                    sample_word(self.uv.bytes, offset),
+                    sample_word(self.uv.bytes, offset + 2),
+                ]
+            },
+        )
+    }
 }
 
 pub(super) fn check_crop(crop: YuvCrop, width: usize, height: usize) -> Result<(), P010Error> {
@@ -159,11 +184,56 @@ pub(super) fn convert_to_rgba10(
         .ok_or(P010Error::DestinationTooSmall {
             required_words: required,
         })?;
+    convert_pixels(crop, matrix, read_luma, read_chroma, |x, row, word| {
+        output[row * stride_words + x] = word;
+    });
+    Ok(required)
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn convert_to_hardware_rgba10(
+    crop: YuvCrop,
+    matrix: P010RgbaMatrix,
+    target: &mut HardwareWrite<'_>,
+    read_luma: impl Fn(usize, usize) -> u16,
+    read_chroma: impl Fn(usize, usize) -> [u16; 2],
+) -> Result<(), P010Error> {
+    let layout = target.layout();
+    let (width, height) = (crop.right - crop.left, crop.bottom - crop.top);
+    if layout.format() != PixelFormat::Rgba1010102
+        || (layout.width(), layout.height()) != (width, height)
+    {
+        return Err(P010Error::IncompatibleDestination);
+    }
+    let stride = layout.stride_bytes();
+    let length = (height - 1)
+        .checked_mul(stride)
+        .and_then(|n| n.checked_add(layout.row_bytes()))
+        .ok_or(P010Error::LayoutOverflow)?;
+    let bytes = target
+        .native_write_bytes(length)
+        .ok_or(P010Error::IncompatibleDestination)?;
+    convert_pixels(crop, matrix, read_luma, read_chroma, |x, row, word| {
+        let offset = row * stride + x * 4;
+        for (slot, byte) in bytes[offset..offset + 4].iter_mut().zip(word.to_le_bytes()) {
+            slot.write(byte);
+        }
+    });
+    Ok(())
+}
+
+fn convert_pixels(
+    crop: YuvCrop,
+    matrix: P010RgbaMatrix,
+    read_luma: impl Fn(usize, usize) -> u16,
+    read_chroma: impl Fn(usize, usize) -> [u16; 2],
+    mut write_word: impl FnMut(usize, usize, u32),
+) {
+    let (width, height) = (crop.right - crop.left, crop.bottom - crop.top);
     for row in 0..height {
         let y = crop.top + row;
-        let dest = &mut output[row * stride_words..row * stride_words + width];
         let mut offsets = [0; 3];
-        for (x, dest) in dest.iter_mut().enumerate() {
+        for x in 0..width {
             let absolute = crop.left + x;
             if x == 0 || absolute & 1 == 0 {
                 let [cb, cr] = read_chroma(absolute / 2, y / 2);
@@ -171,11 +241,11 @@ pub(super) fn convert_to_rgba10(
             }
             let luma = 4783 * (i32::from(read_luma(absolute, y)) - 64) + 2048;
             let code = |offset: i32| ((luma + offset) >> 12).clamp(0, 1023) as u32;
-            *dest =
+            let word =
                 (3 << 30) | (code(offsets[2]) << 20) | (code(offsets[1]) << 10) | code(offsets[0]);
+            write_word(x, row, word);
         }
     }
-    Ok(required)
 }
 
 fn validate_plane(plane: P010Rows<'_>, visible: usize, rows: usize) -> Result<(), P010Error> {

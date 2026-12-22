@@ -136,3 +136,15 @@ from the mapped native planes into caller-owned RGB10A2 words, with no
 temporary frame or RGB8 conversion. Its fixture checks an odd-origin crop
 against the same codes in an independently laid out Rust buffer, and checks
 that output padding remains unchanged.
+
+Both a checked P010 byte view and a successfully mapped P010 hardware
+read lock can target `HardwareWrite` directly. The destination must be
+an exactly sized, exclusively CPU-locked `PixelFormat::Rgba1010102`
+allocation; its Android format is `AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM`.
+The sink writes the four little-endian bytes of each visible pixel, without
+initializing or reading row padding, requiring aligned Rust words, or
+allocating any intermediate RGB frame. Output channel order agrees with
+[the NDK hardware buffer header](https://android.googlesource.com/platform/frameworks/native/+/17a9c62a2e14faabcd54387241c0c1b3e4896441/libs/nativewindow/AHardwareBuffer.cpp)
+and [Android's native bitmap format mapping](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android14-mainline-media-release/libs/hwui/HardwareBitmapUploader.cpp).
+The fixture only claims successful native output if the exact destination
+allocation is reported as supported and its active bytes round-trip.

@@ -4,6 +4,8 @@
 pub enum PixelFormat {
     Rgba8888,
     Rgbx8888,
+    /// R in bits 0..9, G in 10..19, B in 20..29, and A in 30..31.
+    Rgba1010102,
     Rgb565,
     Other(i32),
 }
@@ -12,6 +14,7 @@ impl From<i32> for PixelFormat {
         match n {
             1 => Self::Rgba8888,
             2 => Self::Rgbx8888,
+            0x2b => Self::Rgba1010102,
             4 => Self::Rgb565,
             v => Self::Other(v),
         }
@@ -20,7 +23,7 @@ impl From<i32> for PixelFormat {
 impl PixelFormat {
     pub fn bytes_per_pixel(self) -> Option<usize> {
         match self {
-            Self::Rgba8888 | Self::Rgbx8888 => Some(4),
+            Self::Rgba8888 | Self::Rgbx8888 | Self::Rgba1010102 => Some(4),
             Self::Rgb565 => Some(2),
             Self::Other(_) => None,
         }
@@ -30,6 +33,7 @@ impl PixelFormat {
         match self {
             Self::Rgba8888 => Some(1),
             Self::Rgbx8888 => Some(2),
+            Self::Rgba1010102 => Some(0x2b),
             Self::Rgb565 => Some(4),
             Self::Other(_) => None,
         }
