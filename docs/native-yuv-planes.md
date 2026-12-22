@@ -43,3 +43,15 @@ image slot exactly once. Old pending frames may be discarded explicitly
 using acquire-latest; there is no automatic capture or polling. The
 synthetic AVC CI test verifies the reader's safe acquisition, timestamp,
 borrowed samples and frame teardown without a physical camera.
+
+
+The acquired slot can report `AImage_getDataSpace` (API 34+) independently
+of requesting CPU samples. An unavailable API, an explicit unknown tag,
+and a tag with unspecified components are distinct. The exact tag survives
+classification, including future fields and opaque legacy/special values.
+Color standards, transfer functions and ranges follow
+[the native dataspace header](https://android.googlesource.com/platform/frameworks/native/+/master/libs/nativewindow/include/android/data_space.h).
+No default transform or inferred YUV-to-RGB conversion is applied.
+The API 34+ smoke gate reads the exact reported tag before and after
+sampling the synthetic decoded image. This checks runtime availability and
+metadata stability, not that the decoder supplies a specific color tag.

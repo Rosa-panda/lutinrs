@@ -291,8 +291,16 @@ fn fixture() -> Result<(), String> {
             ));
         }
     }
+    let before = image.data_space().map_err(|e| format!("YUV native dataspace: {e:?}"))?;
     let view = image.view().map_err(|e| format!("owned YUV view: {e:?}"))?;
     compare_yuv_projection(raw, view)?;
+    let after = image.data_space().map_err(|e| format!("YUV native dataspace: {e:?}"))?;
+    if before != after {
+        return Err("mapping unexpectedly changed reported YUV dataspace".into());
+    }
+    if after.is_some() {
+        log::info!("LutinRS verified native YUV dataspace before and after mapping");
+    }
     log::info!("LutinRS verified borrowed YUV plane projection from synthetic AVC");
     drop(image);
     if consumer.try_latest().map_err(|e| format!("owned YUV latest: {e:?}"))?.is_some() {

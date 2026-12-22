@@ -101,7 +101,7 @@ fn lookup_optional(lib: &CStr, name: &CStr) -> Option<NonNull<c_void>> {
 }
 type GetProducerDataSpace = unsafe extern "C" fn(*mut c_void) -> i32;
 type SetDataSpace = unsafe extern "C" fn(*mut c_void, i32) -> i32;
-type GetDataSpace = unsafe extern "C" fn(*const Image, *mut i32) -> i32;
+pub(super) type GetDataSpace = unsafe extern "C" fn(*const Image, *mut i32) -> i32;
 fn set_data_space_api() -> Option<SetDataSpace> {
     static API: OnceLock<Option<SetDataSpace>> = OnceLock::new();
     *API.get_or_init(|| {
@@ -117,7 +117,7 @@ fn get_producer_data_space_api() -> Option<GetProducerDataSpace> {
         })
     })
 }
-fn get_data_space_api() -> Option<GetDataSpace> {
+pub(super) fn get_data_space_api() -> Option<GetDataSpace> {
     static API: OnceLock<Option<GetDataSpace>> = OnceLock::new();
     *API.get_or_init(|| {
         lookup_optional(c"libmediandk.so", c"AImage_getDataSpace")

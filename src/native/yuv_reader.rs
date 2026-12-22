@@ -2,11 +2,11 @@
 //! Does not create a camera, capture session, or route from another app.
 use super::{
     image_reader::{
-        AImageReader_acquireLatestImage, AImageReader_acquireNextImage, AImageReader_delete,
-        AImageReader_getWindow, AImageReader_newWithUsage, AImage_delete, AImage_getTimestamp,
-        Image, Reader,
+        get_data_space_api, AImageReader_acquireLatestImage, AImageReader_acquireNextImage,
+        AImageReader_delete, AImageReader_getWindow, AImageReader_newWithUsage, AImage_delete,
+        AImage_getTimestamp, Image, Reader,
     },
-    NativeWindow, Yuv420View, YuvPlaneError,
+    AndroidDataSpace, NativeWindow, Yuv420View, YuvPlaneError,
 };
 use core::{ffi::c_void, marker::PhantomData, ptr::NonNull};
 use std::rc::Rc;
@@ -165,6 +165,21 @@ impl AppYuvFrame<'_> {
             AImage_getTimestamp(self.image.as_ptr(), &mut nanos)
         })?;
         Ok(nanos)
+    }
+
+    /// Read per-image reported color metadata when the native API is
+    /// available (API 34+). None means the symbol is unavailable, not that
+    /// Android returned an unknown dataspace. Does not map image planes.
+    pub fn data_space(&self) -> Result<Option<AndroidDataSpace>, YuvReaderError> {
+        let Some(get) = get_data_space_api() else {
+            return Ok(None);
+        };
+        let mut raw = 0;
+        // SAFETY: a live acquired image, with a stack output of the NDK ABI.
+        check("AImage_getDataSpace", unsafe {
+            get(self.image.as_ptr(), &mut raw)
+        })?;
+        Ok(Some(AndroidDataSpace::from_raw(raw)))
     }
 
     pub fn view(&mut self) -> Result<Yuv420View<'_>, YuvReaderError> {
