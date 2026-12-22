@@ -54,8 +54,20 @@ jobs:
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify target/debug/apk/lutinrs-runnable-demo.apk
       - name: Cold launch twice and verify the Rust callback
         run: |
-          printf 'no\n' | avdmanager create avd -n lutinrs-smoke -k 'system-images;android-35;google_apis;x86_64' --force
-          "$ANDROID_HOME/emulator/emulator" -avd lutinrs-smoke -port 5554 \
+          # Make avdmanager and the emulator resolve the same SDK user and
+          # AVD paths, independent of the runner's preexisting environment.
+          export ANDROID_USER_HOME="$RUNNER_TEMP/lutinrs-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          unset ANDROID_SDK_HOME
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | avdmanager create avd -n lutinrs-smoke \
+            --path "$ANDROID_AVD_HOME/lutinrs-smoke.avd" \
+            -k 'system-images;android-35;google_apis;x86_64' --force
+          emulator="$ANDROID_HOME/emulator/emulator"
+          test -s "$ANDROID_AVD_HOME/lutinrs-smoke.ini"
+          "$emulator" -list-avds | grep -Fxq lutinrs-smoke
+          "$emulator" -avd lutinrs-smoke -port 5554 \
             -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on > emulator.log 2>&1 &
           emulator_pid=$!
           trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
