@@ -76,3 +76,18 @@ on the configured virtual camera; host tests cover the map on bounded
 synthetic values, not a physical foldable.
 
 References: [public NDK camera metadata tags](https://developer.android.com/ndk/reference/group/camera).
+
+### Keep camera sensor timestamps in their stated clock domain
+
+`timestamp_source()` distinguishes the native camera-local source from
+Android elapsed-realtime (`CLOCK_BOOTTIME`), and keeps missing or unknown
+platform values explicit. Do not pass a BOOTTIME value as a MONOTONIC
+presentation deadline merely because both use nanoseconds; they differ
+across suspend. This metadata does not align clocks, read frames or
+measure sensor/audio offsets.
+
+The virtual-camera fixture verifies that a reported domain survives the
+native metadata copy. It does not capture, compare physical clocks, or
+promise the domain of another camera.
+
+Reference: [NDK camera timestamp source values](https://developer.android.com/ndk/reference/group/camera#acamera_metadata_enum_acamera_sensor_info_timestamp_source).

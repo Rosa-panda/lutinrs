@@ -53,6 +53,7 @@ pub enum CameraMetadataError {
     MalformedOutputTiming,
     MalformedPlacement,
     MalformedOrientationMap,
+    MalformedTimestampSource,
     InconsistentTag,
     UnknownType(u8),
     InvalidStorage,
@@ -121,6 +122,26 @@ pub struct CameraPlacement {
     pub facing: Option<CameraLensFacing>,
     pub hardware_level: Option<CameraHardwareLevel>,
     pub sensor_orientation: Option<CameraSensorOrientation>,
+}
+
+/// Timestamp domain advertised for this camera's SENSOR_TIMESTAMP metadata.
+/// Not an actual timestamp, offset measurement, or proof of frame delivery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CameraTimestampSource {
+    /// Camera-local monotonic timestamps; do not assume a shared clock.
+    CameraLocal,
+    /// Android elapsedRealtimeNanos domain, i.e. CLOCK_BOOTTIME.
+    BootTime,
+    Unrecognized(u8),
+}
+impl CameraTimestampSource {
+    fn from_raw(raw: u8) -> Self {
+        match raw {
+            0 => Self::CameraLocal,
+            1 => Self::BootTime,
+            other => Self::Unrecognized(other),
+        }
+    }
 }
 
 fn orientation_for_state(
@@ -286,6 +307,7 @@ mod android {
     const STALL_DURATIONS: u32 = 0x000d_000c;
     const LENS_FACING: u32 = 0x0008_0005;
     const SENSOR_ORIENTATION: u32 = 0x000e_000e;
+    const SENSOR_TIMESTAMP_SOURCE: u32 = 0x000f_0008;
     const HARDWARE_LEVEL: u32 = 0x0015_0000;
     const DEVICE_STATE_ORIENTATIONS: u32 = 0x0015_0003;
 
@@ -457,6 +479,17 @@ mod android {
             match self.entry(tag)? {
                 Some(CameraMetadataValues::Bytes([n])) => Ok(Some(*n)),
                 Some(_) => Err(CameraMetadataError::MalformedPlacement),
+                None => Ok(None),
+            }
+        }
+
+        /// Expose the static domain of future sensor timestamps. A missing
+        /// field is not a camera-local value, and unrecognized values do not
+        /// become boot time. No comparison to an audio/media clock is implied.
+        pub fn timestamp_source(&mut self) -> Result<Option<CameraTimestampSource>, CameraMetadataError> {
+            match self.entry(SENSOR_TIMESTAMP_SOURCE)? {
+                Some(CameraMetadataValues::Bytes([raw])) => Ok(Some(CameraTimestampSource::from_raw(*raw))),
+                Some(_) => Err(CameraMetadataError::MalformedTimestampSource),
                 None => Ok(None),
             }
         }
@@ -695,4 +728,12 @@ fn camera_orientation_only_matches_exact_states() {
     for raw in [&[7, 90, 7, 180][..], &[7][..], &[7, 15][..]] {
         assert_eq!(orientation_for_state(raw, 7), Err(CameraMetadataError::MalformedOrientationMap));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn only_documented_realtime_camera_source_is_boot_time() {
+    assert_eq!(CameraTimestampSource::from_raw(0), CameraTimestampSource::CameraLocal);
+    assert_eq!(CameraTimestampSource::from_raw(1), CameraTimestampSource::BootTime);
+    assert_eq!(CameraTimestampSource::from_raw(2), CameraTimestampSource::Unrecognized(2));
 }

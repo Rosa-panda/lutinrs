@@ -147,6 +147,7 @@ mod camera_metadata;
 pub use camera_metadata::{
     CameraHardwareLevel, CameraLensFacing, CameraMetadataError, CameraMetadataValues,
     CameraOutputTiming, CameraPlacement, CameraRational, CameraSensorOrientation, CameraStreamCatalog,
+    CameraTimestampSource,
     CameraStreamDirection, CameraStreamMode,
 };
 #[cfg(target_os = "android")]

@@ -41,6 +41,9 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
             return Ok(20);
         }
         let orientation = view.orientation_for_device_state(0)?;
+        let Some(timestamp_source) = view.timestamp_source()? else {
+            return Ok(24);
+        };
         let mut known_timing = None;
         for mode in expected
             .iter()
@@ -69,6 +72,9 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         if second.placement()? != placement || second.orientation_for_device_state(0)? != orientation {
             return Ok(21);
         }
+        if second.timestamp_source()? != Some(timestamp_source) {
+            return Ok(25);
+        }
         if second.output_timing(mode)? != Some(timing) {
             return Ok(8);
         }
@@ -95,5 +101,6 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         Err(CameraMetadataError::MalformedOutputTiming) => 19,
         Err(CameraMetadataError::MalformedPlacement) => 22,
         Err(CameraMetadataError::MalformedOrientationMap) => 23,
+        Err(CameraMetadataError::MalformedTimestampSource) => 26,
     }
 }
