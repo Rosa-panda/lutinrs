@@ -124,6 +124,11 @@ The app-owned synthetic AVC check verifies empty-queue acquisition,
 promotion of the decoded image, pixel contents, and normal reader
 eviction. It separately logs whether the simulator actually supplied a
 producer fence; the no-fence case is not evidence of a real fence wait.
+A separate cancellation phase discards three actual decoded images without
+promotion on a dedicated reader that allows two outstanding image leases,
+without asserting a count of physical allocations. The fixture logs how many of those
+images actually carried producer fences, rather than inferring that every
+discard exercised fence forwarding.
 
 References: [NDK image-reader ABI](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/main/media/ndk/include/media/NdkImageReader.h)
 [AOSP reader acquire/release implementation](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/main/media/ndk/NdkImageReader.cpp),

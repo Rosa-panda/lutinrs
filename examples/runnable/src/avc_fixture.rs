@@ -444,6 +444,68 @@ fn fixture(completed_release_fence: Option<NativeSyncFence>) -> Result<(), Strin
     log::info!("LutinRS verified owned YUV reader and slot lifecycle");
     log::info!("LutinRS verified native AVC surface timestamps and app-owned YUV output");
     log::info!("LutinRS verified native AVC timestamp from a synthetic audio anchor");
+    verify_async_cancellation()?;
+    Ok(())
+}
+
+fn verify_async_cancellation() -> Result<(), String> {
+    // A separate reader keeps this lease test independent of eviction caused
+    // by the earlier decoder's actual disconnect. Limit acquired leases to two.
+    let mut reader = AppYuvReader::new(32, 32, 2).map_err(|e| format!("cancel YUV reader: {e:?}"))?;
+    let (window, mut consumer) = reader.split();
+    let mut decoder = NativeAvcSurfaceDecoder::new(window, AvcSurfaceConfig {
+        width: 32, height: 32, sps: SPS, pps: PPS,
+    }).map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let samples = [500_000, 600_000, 700_000];
+    let mut queued = 0;
+    let mut discarded = 0;
+    let mut input_ended = false;
+    let mut fenced = 0;
+    loop {
+        if Instant::now() >= deadline {
+            return Err("native async YUV cancellation ran out of time".into());
+        }
+        if let Some(&pts) = samples.get(queued) {
+            if decoder.queue_access_unit(FRAME_A, pts, Duration::ZERO)
+                .map_err(|e| e.to_string())? == InputResult::Queued
+            {
+                queued += 1;
+            }
+        } else if !input_ended {
+            input_ended = decoder.finish_input(Duration::ZERO)
+                .map_err(|e| e.to_string())? == InputResult::Queued;
+        }
+        match decoder.poll_output(Duration::from_millis(20)).map_err(|e| e.to_string())? {
+            SurfaceVideoOutput::EndOfStream => break,
+            SurfaceVideoOutput::Frame(frame) => {
+                if samples.get(discarded).copied() != u64::try_from(frame.info().presentation_time_us).ok() {
+                    return Err("native async YUV cancellation received a stale decoded frame".into());
+                }
+                frame.submit().map_err(|e| e.to_string())?;
+                loop {
+                    if Instant::now() >= deadline {
+                        return Err("decoder did not publish an app YUV slot to discard".into());
+                    }
+                    if let Some(pending) = consumer.try_next_async().map_err(|e| format!("cancel native YUV: {e:?}"))? {
+                        fenced += usize::from(pending.acquire_fence_fd().is_some());
+                        pending.discard();
+                        discarded += 1;
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            _ => {}
+        }
+    }
+    if !input_ended || queued != samples.len() || discarded != samples.len()
+        || consumer.try_latest().map_err(|e| format!("check cancellation: {e:?}"))?.is_some()
+    {
+        return Err("native async YUV cancellation did not recycle all in-flight slots".into());
+    }
+    decoder.close().map_err(|e| e.to_string())?;
+    log::info!("LutinRS verified async YUV cancellation recycled three leases on a two-slot reader (producer fences: {fenced})");
     Ok(())
 }
 

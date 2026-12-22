@@ -283,6 +283,12 @@ pub enum YuvFrameWaitError {
     Io(Option<i32>),
 }
 impl<'reader> PendingYuvFrame<'reader> {
+    /// Give this untouched slot back to Android with its producer dependency.
+    /// Does not wait on the CPU or imply successful producer completion.
+    pub fn discard(self) {
+        drop(self);
+    }
+
     /// Borrow the real sync-file for an app Looper. None means no fence was
     /// required; it does not create a descriptor or consume the frame.
     pub fn acquire_fence_fd(&self) -> Option<BorrowedFd<'_>> {
