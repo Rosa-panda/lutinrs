@@ -3526,6 +3526,7 @@ fn verify_bundled_png(
 }
 
 fn verify_bundled_aac(
+    api_level: i32,
     manager: &lutin_android_bridge::raw::android::AppAssets<'_, '_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{AacAudioConfig, AacMediaExtractor, NativeAudioCodec};
@@ -3576,16 +3577,23 @@ fn verify_bundled_aac(
         return Err("APK AAC samples did not retain order and count".into());
     }
     log::info!("LutinRS verified direct AAC decode from stored APK asset extent");
+    if api_level < 30 {
+        return Ok(());
+    }
     let mut compressed = manager.open("lutinrs-silent-deflated.mp4")?;
     let borrowed = compressed.borrow_buffer(128 * 1024)?;
-    let bytes: std::sync::Arc<[u8]> = std::sync::Arc::from(borrowed.as_bytes());
-    let compressed_extent = manager.open("lutinrs-silent-stored.mp4")?
-        .try_region()?.ok_or("stored AAC byte comparison descriptor")?;
-    let mut exact = vec![0; bytes.len()];
-    if compressed_extent.read_at(0, &mut exact)? != exact.len() || exact.as_slice() != bytes.as_ref() {
-        return Err("compressed and stored MP4 do not contain the same media bytes".into());
+    let sealed = lutin_android_bridge::native::SealedAppMemory::from_bytes(
+        c"lutinrs-media", borrowed.as_bytes(), 128 * 1024,
+    )?;
+    let length = sealed.len() as u64;
+    if !matches!(
+        AacMediaExtractor::from_sealed_memory(&sealed, length, 1),
+        Err(lutin_android_bridge::native::MediaContainerError::InvalidFile)
+    ) {
+        return Err("out-of-range sealed source passed descriptor-open check".into());
     }
-    let mut memory = AacMediaExtractor::from_bytes(bytes)?;
+    let mut memory = AacMediaExtractor::from_sealed_memory(&sealed, 0, length)?;
+    drop(sealed);
     if memory.track_count() != 1 {
         return Err("memory AAC track count".into());
     }
@@ -3609,7 +3617,7 @@ fn verify_bundled_aac(
     if file.read_sample(&mut by_file)?.is_some() || memory.read_sample(&mut by_memory)?.is_some() {
         return Err("native AAC source did not end on the exact same sample".into());
     }
-    log::info!("LutinRS verified native media random reads from immutable app bytes");
+    log::info!("LutinRS verified native media reads from an app-sealed anonymous extent");
     Ok(())
 }
 
@@ -5460,10 +5468,11 @@ fn verify_app_assets(
         if region_bytes != FIXTURE {
             return Err("APK asset descriptor bytes mismatch".into());
         }
-        if env.android_api_level()? >= 28 {
-            verify_bundled_aac(&manager)?;
+        let api_level = env.android_api_level()?;
+        if api_level >= 28 {
+            verify_bundled_aac(api_level, &manager)?;
         }
-        if env.android_api_level()? >= 30 {
+        if api_level >= 30 {
             verify_bundled_png(&manager)?;
         }
         log::info!("LutinRS verified bounded APK asset descriptor");

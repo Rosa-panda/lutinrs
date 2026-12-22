@@ -2,7 +2,7 @@
 //! No paths, network URLs, protected media, append or arbitrary overwrite.
 use super::{
     AtomicAppFile, AtomicFileCommitError, CodecFormat, CodecPacket, InputResult, MediaCodecError,
-    NativeAudioCodec, NativeAvcSurfaceDecoder,
+    NativeAudioCodec, NativeAvcSurfaceDecoder, SealedAppMemory,
 };
 use crate::raw::android::AssetRegion;
 use core::{
@@ -16,7 +16,7 @@ use std::{
     io::{Seek, SeekFrom},
     os::fd::AsRawFd,
     rc::Rc,
-    sync::{Arc, OnceLock},
+    sync::OnceLock,
 };
 
 #[repr(C)]
@@ -38,10 +38,6 @@ const _: () = {
     assert!(core::mem::offset_of!(SampleBufferInfo, time_us) == 8);
     assert!(core::mem::offset_of!(SampleBufferInfo, flags) == 16);
 };
-#[path = "media_byte_source.rs"]
-mod media_byte_source;
-use media_byte_source::ByteSource;
-
 const SAMPLE_SYNC: u32 = 1;
 const SAMPLE_ENCRYPTED: u32 = 2;
 type SampleSize = unsafe extern "C" fn(*mut Extractor) -> isize;
@@ -127,16 +123,6 @@ pub enum MediaContainerError {
     Native {
         operation: &'static str,
         code: isize,
-    },
-    /// Native parser refused attachment; only counts from this source's
-    /// callbacks are retained, never offsets or content.
-    CustomSourceRejected {
-        code: i32,
-        reads: usize,
-        copied: usize,
-        size_queries: usize,
-        available_queries: usize,
-        closed: bool,
     },
     Io(std::io::Error),
     Codec(MediaCodecError),
@@ -627,10 +613,16 @@ impl AacMediaExtractor {
         RegularMediaExtractor::new(file, offset, length).map(Self)
     }
 
-    /// Extract from complete, immutable app bytes via native Android
-    /// random-read callbacks, without creating an intermediate file.
-    pub fn from_bytes(data: Arc<[u8]>) -> Result<Self, MediaContainerError> {
-        RegularMediaExtractor::from_bytes(data).map(Self)
+    /// Read a checked byte range directly from app-owned, kernel-sealed
+    /// anonymous memory. The media service receives only a descriptor
+    /// and bounded extent, not a path, mutable view, or Rust callback.
+    pub fn from_sealed_memory(
+        memory: &SealedAppMemory,
+        offset: u64,
+        length: u64,
+    ) -> Result<Self, MediaContainerError> {
+        let file = File::from(memory.as_fd().try_clone_to_owned()?);
+        Self::new(file, offset, length)
     }
 
     pub fn track_count(&self) -> usize {
@@ -726,10 +718,16 @@ impl AvcMediaExtractor {
         Self::new(file, start, length)
     }
 
-    /// Extract from complete, immutable app bytes via native Android
-    /// random-read callbacks, without creating an intermediate file.
-    pub fn from_bytes(data: Arc<[u8]>) -> Result<Self, MediaContainerError> {
-        RegularMediaExtractor::from_bytes(data).map(Self)
+    /// Read a checked byte range directly from app-owned, kernel-sealed
+    /// anonymous memory. The media service receives only a descriptor
+    /// and bounded extent, not a path, mutable view, or Rust callback.
+    pub fn from_sealed_memory(
+        memory: &SealedAppMemory,
+        offset: u64,
+        length: u64,
+    ) -> Result<Self, MediaContainerError> {
+        let file = File::from(memory.as_fd().try_clone_to_owned()?);
+        Self::new(file, offset, length)
     }
 
     pub fn track_count(&self) -> usize {
@@ -811,14 +809,9 @@ impl AvcMediaExtractor {
     }
 }
 
-enum ExtractorInput {
-    Regular { file: File, offset: i64, length: i64 },
-    Bytes(ByteSource),
-}
-
 struct RegularMediaExtractor {
     raw: NonNull<Extractor>,
-    source: ExtractorInput,
+    file: File,
     get_size: SampleSize,
     selected: Option<usize>,
     tracks: usize,
@@ -837,24 +830,12 @@ impl RegularMediaExtractor {
         {
             return Err(MediaContainerError::InvalidFile);
         }
-        Self::open(ExtractorInput::Regular {
-            file,
-            offset: offset as i64,
-            length: length as i64,
-        })
-    }
-
-    fn from_bytes(data: Arc<[u8]>) -> Result<Self, MediaContainerError> {
-        Self::open(ExtractorInput::Bytes(ByteSource::new(data)?))
-    }
-
-    fn open(source: ExtractorInput) -> Result<Self, MediaContainerError> {
         let get_size = sample_size().ok_or(MediaContainerError::Unsupported)?;
         let raw = NonNull::new(unsafe { AMediaExtractor_new() })
             .ok_or(MediaContainerError::Unsupported)?;
         let mut result = Self {
             raw,
-            source,
+            file,
             get_size,
             selected: None,
             tracks: 0,
@@ -862,14 +843,14 @@ impl RegularMediaExtractor {
             poisoned: false,
             _thread: PhantomData,
         };
-        match &result.source {
-            ExtractorInput::Regular { file, offset, length } => {
-                check("AMediaExtractor_setDataSourceFd", unsafe {
-                    AMediaExtractor_setDataSourceFd(raw.as_ptr(), file.as_raw_fd(), *offset, *length)
-                })?;
-            }
-            ExtractorInput::Bytes(source) => source.attach(raw)?,
-        }
+        check("AMediaExtractor_setDataSourceFd", unsafe {
+            AMediaExtractor_setDataSourceFd(
+                raw.as_ptr(),
+                result.file.as_raw_fd(),
+                offset as i64,
+                length as i64,
+            )
+        })?;
         let tracks = unsafe { AMediaExtractor_getTrackCount(raw.as_ptr()) };
         if tracks == 0 || tracks > 64 {
             return Err(MediaContainerError::InvalidFormat);

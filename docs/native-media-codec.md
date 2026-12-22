@@ -315,18 +315,19 @@ capture, or protected buffer is used.
 Sources: [NDK Surface switch](https://developer.android.com/ndk/reference/group/media#AMediaCodec_setOutputSurface),
 [Android compatibility and decoder state contract](https://developer.android.com/reference/android/media/MediaCodec#setOutputSurface(android.view.Surface)).
 
-### Native random reads from app-owned memory
+### Native extraction from app-owned sealed memory
 
-The AAC and AVC extractors accept immutable `Arc<[u8]>` through the
-public API 28 `AMediaDataSource` callbacks. Android requests byte ranges
-by offset. Rust clips each read to the available suffix and reports end
-of input separately. This is not a zero-copy path and does not open a
-network source or a temporary file. Prefer the descriptor extent for
-an uncompressed APK asset.
+The AAC and AVC extractors accept a bounded region of `SealedAppMemory`.
+Rust duplicates its descriptor and uses the public
+[AMediaExtractor_setDataSourceFd](https://developer.android.com/ndk/reference/group/media#amediaextractor_setdatasourcefd)
+contract. The caller may drop its original sealed-memory object after open.
+Extraction creates no named file, does not take write access, and does not
+copy media bytes into an intermediate Rust buffer. Starting from a compressed
+APK asset does require decompression and initially filling the sealed region;
+an uncompressed asset should use the existing APK descriptor extent instead.
 
-The [NDK callback contract](https://developer.android.com/ndk/reference/group/media#amediadatasourcereadat)
-permits different worker threads. [AOSP's native adapter](https://android.googlesource.com/platform/frameworks/av/+/master/media/ndk/NdkMediaDataSource.cpp)
-copies callback identities, not user data. LutinRS uses non-recycled opaque
-identities and clones the immutable allocation under a short lock. Close
-retires the identity; an in-flight reader holding the allocation can finish.
-Destroying the extractor releases its reader before dropping the registration.
+Android API 35 rejected the publicly defined custom callback attachment
+during development. This implementation does not use an unverified custom
+source, retry a private service, or represent anonymous descriptor extraction
+as callback validation. The disposable fixture compares the exact synthetic
+AAC access units and end of stream against the stored APK descriptor path.
