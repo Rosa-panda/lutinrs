@@ -93,3 +93,17 @@ ffmpeg -f lavfi -i anullsrc=r=48000:cl=mono -t 0.085333 \
   -movflags +faststart -use_editlist 0 fixture.mp4
 base64 fixture.mp4 > tools/validation/bundled-aac.mp4.b64
 ```
+
+### Finalize and publish AAC atomically
+
+`AtomicAacMp4Muxer` writes encoded AAC access units to a private staging
+inode in a caller-opened app directory. It publishes the replacement only
+after Android has finalized and closed the MP4 muxer, the staged file is
+synced, and the same-directory rename succeeds. A failed directory sync
+after that point is reported as published but unsynced; it is not rolled
+back. Dropping the muxer leaves any prior published output unchanged.
+
+The disposable fixture verifies an aborted mux and a pending replacement
+cannot change the previous bytes, then rereads every access unit from the
+published replacement. An already-open reader still sees the old inode.
+See the [NDK media muxer contract](https://developer.android.com/ndk/reference/group/media#AMediaMuxer_stop).

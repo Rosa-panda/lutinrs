@@ -1,6 +1,9 @@
 //! Direct NDK AAC-in-MP4 container data path on app-owned regular files.
 //! No paths, network URLs, protected media, append or arbitrary overwrite.
-use super::{CodecFormat, InputResult, MediaCodecError, NativeAudioCodec};
+use super::{
+    AtomicAppFile, AtomicFileCommitError, CodecFormat, InputResult, MediaCodecError,
+    NativeAudioCodec,
+};
 use crate::raw::android::AssetRegion;
 use core::{
     ffi::{c_char, c_void},
@@ -8,6 +11,7 @@ use core::{
     ptr::NonNull,
 };
 use std::{
+    ffi::OsStr,
     fs::File,
     io::{Seek, SeekFrom},
     os::fd::AsRawFd,
@@ -262,6 +266,68 @@ impl AacMp4Muxer {
 impl Drop for AacMp4Muxer {
     fn drop(&mut self) {
         let _ = self.close_native();
+    }
+}
+
+/// The atomic container could not finalize or the local file publication failed.
+#[derive(Debug)]
+pub enum AtomicAacError {
+    Finalize(MediaContainerError),
+    Publish(AtomicFileCommitError),
+}
+impl core::fmt::Display for AtomicAacError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Finalize(error) => write!(f, "AAC container not published: {error}"),
+            Self::Publish(error) => error.fmt(f),
+        }
+    }
+}
+impl std::error::Error for AtomicAacError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Finalize(error) => Some(error),
+            Self::Publish(error) => Some(error),
+        }
+    }
+}
+
+/// A native AAC MP4 writer that only publishes a finalized container.
+/// Android writes directly into the app-owned staging inode. Existing
+/// readers keep the previous complete file until a new reader opens the
+/// published replacement. Dropping without finish never changes the name.
+pub struct AtomicAacMp4Muxer<'directory> {
+    // Drop the native writer before unlinking the still-private stage.
+    muxer: AacMp4Muxer,
+    stage: AtomicAppFile<'directory>,
+}
+impl<'directory> AtomicAacMp4Muxer<'directory> {
+    pub fn new(
+        directory: &'directory File,
+        target: &OsStr,
+        format: &CodecFormat,
+    ) -> Result<Self, MediaContainerError> {
+        let stage = AtomicAppFile::begin(directory, target)?;
+        let muxer = AacMp4Muxer::new(stage.try_clone_staging_file()?, format)?;
+        Ok(Self { muxer, stage })
+    }
+
+    /// Hand an already encoded access unit to the native muxer.
+    pub fn write_sample(
+        &mut self,
+        bytes: &[u8],
+        time_us: i64,
+        is_sync: bool,
+    ) -> Result<(), MediaContainerError> {
+        self.muxer.write_sample(bytes, time_us, is_sync)
+    }
+
+    /// Close native muxing before syncing and publishing the replacement.
+    /// An error reported after publication is not a rollback.
+    pub fn finish(self) -> Result<(), AtomicAacError> {
+        let Self { muxer, stage } = self;
+        drop(muxer.finish().map_err(AtomicAacError::Finalize)?);
+        stage.commit().map_err(AtomicAacError::Publish)
     }
 }
 

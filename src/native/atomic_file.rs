@@ -10,7 +10,7 @@ use std::{
     },
 };
 
-const WRITE_ONLY: i32 = 1;
+const READ_WRITE: i32 = 2;
 const CREATE: i32 = 0x40;
 const EXCLUSIVE: i32 = 0x80;
 const CLOSE_ON_EXEC: i32 = 0x80000;
@@ -102,7 +102,7 @@ impl<'directory> AtomicAppFile<'directory> {
                 openat(
                     directory.as_raw_fd(),
                     stage.as_ptr(),
-                    WRITE_ONLY | CREATE | EXCLUSIVE | CLOSE_ON_EXEC,
+                    READ_WRITE | CREATE | EXCLUSIVE | CLOSE_ON_EXEC,
                     0o600_i32,
                 )
             };
@@ -124,6 +124,13 @@ impl<'directory> AtomicAppFile<'directory> {
             io::ErrorKind::AlreadyExists,
             "no unused app staging name",
         ))
+    }
+
+    /// In-crate native writers hold this private staging inode, never the
+    /// published destination. They must finish before the stage is committed.
+    #[cfg(target_os = "android")]
+    pub(super) fn try_clone_staging_file(&self) -> io::Result<File> {
+        self.file.try_clone()
     }
 
     /// Sync the staged bytes, atomically publish the directory entry, then

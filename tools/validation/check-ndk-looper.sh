@@ -25,7 +25,7 @@ _Static_assert(IN_ONLYDIR==0x01000000&&IN_Q_OVERFLOW==0x4000&&IN_IGNORED==0x8000
 _Static_assert(sizeof(struct inotify_event)==16&&offsetof(struct inotify_event,wd)==0
     &&offsetof(struct inotify_event,mask)==4&&offsetof(struct inotify_event,cookie)==8
     &&offsetof(struct inotify_event,len)==12,"inotify event layout");
-_Static_assert(O_WRONLY==1&&O_CREAT==0x40&&O_EXCL==0x80&&O_CLOEXEC==0x80000,"atomic file open flags");
+_Static_assert(O_RDWR==2&&O_CREAT==0x40&&O_EXCL==0x80&&O_CLOEXEC==0x80000,"atomic file open flags");
 TYPE(openat,int(*)(int,const char*,int,...));
 TYPE(renameat,int(*)(int,const char*,int,const char*));
 TYPE(unlinkat,int(*)(int,const char*,int));

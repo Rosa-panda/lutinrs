@@ -1155,8 +1155,10 @@ fn verify_aac_container(
     if extractor.track_count() != 1 {
         return Err("MP4 track count".into());
     }
-    let format = extractor.select_aac_track(0)?;
-    if format.int(c"sample-rate") != Some(48_000) || format.int(c"channel-count") != Some(1) {
+    let extracted_format = extractor.select_aac_track(0)?;
+    if extracted_format.int(c"sample-rate") != Some(48_000)
+        || extracted_format.int(c"channel-count") != Some(1)
+    {
         return Err("MP4 AAC track metadata".into());
     }
     if !matches!(extractor.read_sample(&mut []), Err(MediaContainerError::BufferTooSmall { required }) if required == packets[0].0.len())
@@ -1183,8 +1185,8 @@ fn verify_aac_container(
     }
     drop(extractor);
     let mut extractor = AacMediaExtractor::new(file, 0, length)?;
-    let format = extractor.select_aac_track(0)?;
-    let csd = format
+    let extracted_format = extractor.select_aac_track(0)?;
+    let csd = extracted_format
         .buffer(c"csd-0", 1024)?
         .ok_or("MP4 AAC configuration missing")?;
     let config = AacAudioConfig {
@@ -1209,6 +1211,78 @@ fn verify_aac_container(
     }
     log::info!("LutinRS verified direct AAC extractor-to-codec transfer");
     log::info!("LutinRS verified direct NDK own-file AAC MP4 container");
+    verify_atomic_aac_container(cache, format, packets)?;
+    Ok(())
+}
+
+fn verify_atomic_aac_container(
+    cache: &std::path::Path,
+    format: &lutin_android_bridge::native::CodecFormat,
+    packets: &[(Vec<u8>, u64)],
+) -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{AacMediaExtractor, AtomicAacMp4Muxer};
+    use std::{
+        ffi::OsStr,
+        fs,
+        io::{Read, Write},
+    };
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let name = format!("lutinrs-atomic-aac-{}-{n}.mp4", std::process::id());
+    let path = cache.join(&name);
+    let mut seed = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&path)?;
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(path.clone());
+    let sentinel = b"previous disposable export";
+    seed.write_all(sentinel)?;
+    drop(seed);
+    let dir = fs::File::open(cache)?;
+    let mut reader = fs::File::open(&path)?;
+    let mut aborted = AtomicAacMp4Muxer::new(&dir, OsStr::new(&name), format)?;
+    aborted.write_sample(&packets[0].0, packets[0].1 as i64, true)?;
+    drop(aborted);
+    if fs::read(&path)? != sentinel {
+        return Err("uncommitted AAC mux modified its old destination".into());
+    }
+
+    let mut export = AtomicAacMp4Muxer::new(&dir, OsStr::new(&name), format)?;
+    for (packet, pts) in packets {
+        export.write_sample(packet, *pts as i64, true)?;
+    }
+    if fs::read(&path)? != sentinel {
+        return Err("active AAC mux exposed partial output at the destination".into());
+    }
+    export.finish()?;
+    let mut old_bytes = Vec::new();
+    reader.read_to_end(&mut old_bytes)?;
+    if old_bytes != sentinel {
+        return Err("atomic AAC replacement changed previous reader".into());
+    }
+    let source = fs::File::open(&path)?;
+    let size = source.metadata()?.len();
+    let mut extractor = AacMediaExtractor::new(source, 0, size)?;
+    extractor.select_aac_track(0)?;
+    let mut scratch = vec![0; 65_536];
+    for (expected, _) in packets {
+        let sample = extractor
+            .read_sample(&mut scratch)?
+            .ok_or("atomic AAC sample missing")?;
+        if &scratch[..sample.len] != expected.as_slice() {
+            return Err("atomic AAC extracted different packet contents".into());
+        }
+    }
+    if extractor.read_sample(&mut scratch)?.is_some() {
+        return Err("unexpected extra atomic AAC sample".into());
+    }
+    log::info!("LutinRS verified atomic native AAC container publication and abort");
     Ok(())
 }
 
