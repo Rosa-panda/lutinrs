@@ -26,3 +26,10 @@ and [AOSP image reader crop handling](https://android.googlesource.com/platform/
 Host tests use synthetic data and the ABI header comparisons do not
 substitute for Android YUV runtime acceptance. No camera or image source
 is opened by this API.
+
+
+The disposable Android fixture decodes bundled synthetic AVC into an
+app-owned CPU-readable image reader. It compares near, odd-offset and
+far-edge values against independent NDK plane data and stride lookup, and
+rejects reads outside the visible crop. This uses no camera. Host tests
+exercise odd crop origins and actual uninitialized padding independently.

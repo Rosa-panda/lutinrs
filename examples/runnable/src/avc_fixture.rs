@@ -3,7 +3,7 @@ use core::{ffi::c_void, marker::PhantomData, ptr::NonNull};
 use lutin_android_bridge::audio::{AudioMediaClock, PlaybackTimestamp};
 use lutin_android_bridge::native::{
     AvcDecodeInput, AvcMediaExtractor, AvcSurfaceConfig, AvcSyncSeek, InputResult, MediaCodecError,
-    NativeAvcSurfaceDecoder, NativeWindow, SurfaceVideoOutput, TimerClock, TimerDeadline,
+    NativeAvcSurfaceDecoder, NativeWindow, SurfaceVideoOutput, TimerClock, TimerDeadline, Yuv420View, YuvCrop,
 };
 use std::time::{Duration, Instant};
 
@@ -23,6 +23,8 @@ unsafe extern "C" {
     fn AImage_delete(image: *mut c_void);
     fn AImage_getNumberOfPlanes(image: *const c_void, planes: *mut i32) -> i32;
     fn AImage_getTimestamp(image: *const c_void, nanos: *mut i64) -> i32;
+    fn AImage_getPlanePixelStride(image: *const c_void, plane: i32, stride: *mut i32) -> i32;
+    fn AImage_getPlaneRowStride(image: *const c_void, plane: i32, stride: *mut i32) -> i32;
     fn AImage_getPlaneData(
         image: *const c_void,
         plane: i32,
@@ -61,6 +63,80 @@ impl FixtureImage<'_> {
         Ok(samples)
     }
 }
+fn compare_yuv_projection(image: &FixtureImage<'_>) -> Result<(), String> {
+    // SAFETY: this app-owned acquired image waited for its producer fence.
+    // The fixture retains its reader and leaves the image immutable.
+    let view =
+        unsafe { Yuv420View::from_ndk_image(image.0) }.map_err(|e| format!("YUV view: {e:?}"))?;
+    if view.crop()
+        != (YuvCrop {
+            left: 0,
+            top: 0,
+            right: 32,
+            bottom: 32,
+        })
+    {
+        return Err("synthetic YUV crop does not cover expected image".into());
+    }
+    let (y, cb, cr) = view.planes();
+    if (
+        y.width(),
+        y.height(),
+        cb.width(),
+        cb.height(),
+        cr.width(),
+        cr.height(),
+    ) != (32, 32, 16, 16, 16, 16)
+    {
+        return Err("synthetic YUV plane dimensions".into());
+    }
+    for (x, y) in [(0usize, 0usize), (17, 19), (31, 31)] {
+        let mut expected = [0; 3];
+        for (i, expected) in expected.iter_mut().enumerate() {
+            let mut data = core::ptr::null_mut();
+            let (mut len, mut row, mut step) = (0_i32, 0_i32, 0_i32);
+            let i = i as i32;
+            // SAFETY: independently query this live acquired image, no writes
+            // to the buffer and no changes to ownership or synchronization.
+            unsafe {
+                status(
+                    "raw YUV plane",
+                    AImage_getPlaneData(image.0.as_ptr(), i, &mut data, &mut len),
+                )?;
+                status(
+                    "raw YUV row stride",
+                    AImage_getPlaneRowStride(image.0.as_ptr(), i, &mut row),
+                )?;
+                status(
+                    "raw YUV pixel stride",
+                    AImage_getPlanePixelStride(image.0.as_ptr(), i, &mut step),
+                )?;
+            }
+            let divisor = if i == 0 { 1 } else { 2 };
+            let offset = (y / divisor)
+                .checked_mul(usize::try_from(row).map_err(|e| e.to_string())?)
+                .and_then(|vertical| {
+                    (x / divisor)
+                        .checked_mul(usize::try_from(step).ok()?)
+                        .and_then(|horizontal| vertical.checked_add(horizontal))
+                })
+                .ok_or("synthetic plane offset overflow")?;
+            if data.is_null() || offset >= usize::try_from(len).map_err(|e| e.to_string())? {
+                return Err("synthetic plane offset outside data".into());
+            }
+            // SAFETY: this is an active sample inside the acquired plane.
+            *expected = unsafe { data.add(offset).read() };
+        }
+        if view.sample(x, y) != Some(expected) {
+            return Err("Rust projection does not match acquired YUV sample".into());
+        }
+    }
+    if view.sample(32, 31).is_some() || cr.row(16).is_some() {
+        return Err("YUV crop exposed samples outside the visible image".into());
+    }
+    Ok(())
+}
+
 fn status(api: &str, code: i32) -> Result<(), String> {
     if code == 0 {
         Ok(())
@@ -220,6 +296,8 @@ fn fixture() -> Result<(), String> {
             ));
         }
     }
+    compare_yuv_projection(&image)?;
+    log::info!("LutinRS verified borrowed YUV plane projection from synthetic AVC");
     drop(image);
     if reader.try_acquire()?.is_some() {
         return Err("AVC frame that was discarded reached the surface".into());
