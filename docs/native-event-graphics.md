@@ -260,3 +260,18 @@ and [AOSP event sequence handling](https://android.googlesource.com/platform/sys
 inform the split. The emulator uses a disposable app socketpair with
 readable bytes already queued, switches to write-only readiness, switches
 back, and verifies the original bytes and absence of retired token lookup.
+
+### Independently owned app MotionEvent copies (API 31+)
+
+`Env::copy_app_motion_event` accepts only a Java MotionEvent already
+held by this app and copies it through the public NDK. Its Rust view is
+borrowed from the owned copy; Android releases the copy exactly once via
+`AInputEvent_release`. The Java original can be recycled after the copy
+returns. This is not a queue event: there is no queue dispatch, global
+input access, or event injection.
+
+See the [NDK input copy/release contract](https://developer.android.com/ndk/reference/group/input#amotionevent_fromjava)
+and [pinned AOSP copy implementation](https://android.googlesource.com/platform/frameworks/base/+/547209805008e837bfdfd2ef43bab7aa2459819c/native/android/input.cpp).
+The ART fixture locally constructs a synthetic movement and history,
+without dispatch, and checks positions and nanosecond timestamps after
+the Java original has been recycled.

@@ -307,6 +307,51 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_export
         .map_or(core::ptr::null_mut(), |object| object.into_raw())
 }
 
+thread_local! {
+    static RETAINED_JAVA_MOTION: std::cell::RefCell<Option<lutin_android_bridge::native::AppMotionSnapshot>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_copyOwnMotionEvent(
+    raw: *mut c_void,
+    _: *mut c_void,
+    event: *mut c_void,
+    wrong: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::Error;
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 1 };
+    let (Some(event), Some(wrong)) = (NonNull::new(event), NonNull::new(wrong)) else { return 2 };
+    if !matches!(unsafe { env.copy_app_motion_event(wrong) }, Err(Error::UnexpectedJavaType("MotionEvent"))) {
+        return 3;
+    }
+    // Only our synthetic app fixture, not an event intercepted or injected.
+    let Ok(owned) = (unsafe { env.copy_app_motion_event(event) }) else { return 4 };
+    let _ = RETAINED_JAVA_MOTION.with(|state| state.replace(Some(owned)));
+    0
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspectCopiedMotionEvent(
+    _: *mut c_void,
+    _: *mut c_void,
+) -> i32 {
+    // Java already recycled its own source event on this thread.
+    let Some(owned) = RETAINED_JAVA_MOTION.with(|state| state.take()) else { return 1 };
+    let borrowed = owned.event();
+    let Some(event) = borrowed.motion() else { return 2 };
+    let (Some(now), Some(prior)) = (event.pointer(0), event.historical_pointer(0, 0)) else { return 3 };
+    if event.pointer_count() != 1 || event.history_count() != 1
+        || (now.x, now.y, now.pressure) != (5.25, 6.5, 0.75)
+        || (prior.x, prior.y) != (3.5, 4.25)
+        || event.time_nanos() != 1_020_000_000
+        || event.historical_time_nanos(0) != Some(1_010_000_000)
+    {
+        return 4;
+    }
+    0
+}
+
 // Isolated positive ART fixture: only resolve metadata in its own package.
 #[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkProtectedBinding(

@@ -371,3 +371,6 @@ pub use java_shared_memory::JavaSharedMemoryError;
 
 #[cfg(target_os = "android")]
 mod java_hardware_buffer;
+
+#[cfg(target_os = "android")]
+mod java_motion_event;

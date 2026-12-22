@@ -6,6 +6,7 @@ src=$(mktemp)
 trap 'rm -f "$src"' EXIT
 cat > "$src" <<'C'
 #include <android/input.h>
+#include <jni.h>
 #define TYPE(fn,sig) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn),sig),#fn " prototype")
 _Static_assert(AINPUT_EVENT_TYPE_KEY==1&&AINPUT_EVENT_TYPE_MOTION==2,"input type");
 _Static_assert(AMOTION_EVENT_ACTION_MASK==0xff&&AMOTION_EVENT_ACTION_POINTER_INDEX_MASK==0xff00&&AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT==8,"motion action packing");
@@ -43,9 +44,13 @@ TYPE(AInputQueue_getEvent,int32_t(*)(AInputQueue*,AInputEvent**));
 TYPE(AInputQueue_preDispatchEvent,int32_t(*)(AInputQueue*,AInputEvent*));
 TYPE(AInputQueue_finishEvent,void(*)(AInputQueue*,AInputEvent*,int));
 TYPE(AInputQueue_attachLooper,void(*)(AInputQueue*,ALooper*,int,ALooper_callbackFunc,void*));
+#if __ANDROID_API__ >= 31
+TYPE(AMotionEvent_fromJava,const AInputEvent*(*)(JNIEnv*,jobject));
+TYPE(AInputEvent_release,void(*)(const AInputEvent*));
+#endif
 TYPE(AInputQueue_detachLooper,void(*)(AInputQueue*));
 C
-for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26; do
+for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26 aarch64-linux-android31 armv7a-linux-androideabi31 i686-linux-android31 x86_64-linux-android31; do
  "$bin/$triple-clang" -x c -std=c11 -fsyntax-only "$src"
  printf 'AInputQueue/AInputEvent ABI matched: %s\n' "$triple"
 done

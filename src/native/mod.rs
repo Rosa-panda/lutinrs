@@ -47,6 +47,7 @@ mod input;
 #[cfg(target_os = "android")]
 pub use input::{
     AppInputQueue, BorrowedInputEvent, InputEventGuard, InputRegistration, MotionEvent, NextInput,
+    AppMotionSnapshot,
 };
 #[cfg(target_os = "android")]
 mod hardware_buffer;
