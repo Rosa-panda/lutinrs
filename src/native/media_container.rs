@@ -154,25 +154,46 @@ fn check(operation: &'static str, code: i32) -> Result<(), MediaContainerError> 
     }
 }
 
+fn valid_aac_format(format: &CodecFormat) -> Result<(), MediaContainerError> {
+    if !format.is_aac()
+        || !format.int(c"sample-rate").is_some_and(|rate| rate > 0)
+        || !format
+            .int(c"channel-count")
+            .is_some_and(|count| matches!(count, 1 | 2))
+    {
+        return Err(MediaContainerError::InvalidFormat);
+    }
+    Ok(())
+}
+
+fn valid_avc_format(format: &CodecFormat) -> Result<(), MediaContainerError> {
+    if !format.has_mime(c"video/avc")
+        || !format
+            .int(c"width")
+            .is_some_and(|width| (1..=4096).contains(&width))
+        || !format
+            .int(c"height")
+            .is_some_and(|height| (1..=4096).contains(&height))
+        || !format
+            .buffer(c"csd-0", 65_536)?
+            .is_some_and(|bytes| !bytes.is_empty())
+        || !format
+            .buffer(c"csd-1", 65_536)?
+            .is_some_and(|bytes| !bytes.is_empty())
+    {
+        return Err(MediaContainerError::InvalidFormat);
+    }
+    Ok(())
+}
+
 /// Explicit new AAC MP4 output on an empty app-owned regular file. The caller
 /// transfers a file with read/write access and exclusive ownership. We never
 /// open paths, truncate a file, append, or write protected media.
-pub struct AacMp4Muxer(SingleTrackMp4Muxer);
+pub struct AacMp4Muxer(Mp4Writer<1>);
 
 impl AacMp4Muxer {
     pub fn new(file: File, format: &CodecFormat) -> Result<Self, MediaContainerError> {
-        SingleTrackMp4Muxer::open(file, format, |format| {
-            if !format.is_aac()
-                || !format.int(c"sample-rate").is_some_and(|rate| rate > 0)
-                || !format
-                    .int(c"channel-count")
-                    .is_some_and(|count| matches!(count, 1 | 2))
-            {
-                return Err(MediaContainerError::InvalidFormat);
-            }
-            Ok(())
-        })
-        .map(Self)
+        Mp4Writer::open(file, [format], || valid_aac_format(format)).map(Self)
     }
 
     /// Write a complete encoded AAC sample with no Rust payload staging.
@@ -182,7 +203,7 @@ impl AacMp4Muxer {
         presentation_time_us: i64,
         is_sync: bool,
     ) -> Result<(), MediaContainerError> {
-        self.0.write_sample(bytes, presentation_time_us, is_sync)
+        self.0.write_sample(0, bytes, presentation_time_us, is_sync)
     }
 
     pub fn finish(self) -> Result<File, MediaContainerError> {
@@ -193,30 +214,11 @@ impl AacMp4Muxer {
 /// A single ordered AVC video track on an empty app-owned file.
 /// This first writer supports strictly increasing PTS and starts at a sync
 /// frame. Do not feed reordered B-frame output or a different codec format.
-pub struct AvcMp4Muxer(SingleTrackMp4Muxer);
+pub struct AvcMp4Muxer(Mp4Writer<1>);
 
 impl AvcMp4Muxer {
     pub fn new(file: File, format: &CodecFormat) -> Result<Self, MediaContainerError> {
-        SingleTrackMp4Muxer::open(file, format, |format| {
-            if !format.has_mime(c"video/avc")
-                || !format
-                    .int(c"width")
-                    .is_some_and(|width| (1..=4096).contains(&width))
-                || !format
-                    .int(c"height")
-                    .is_some_and(|height| (1..=4096).contains(&height))
-                || !format
-                    .buffer(c"csd-0", 65_536)?
-                    .is_some_and(|bytes| !bytes.is_empty())
-                || !format
-                    .buffer(c"csd-1", 65_536)?
-                    .is_some_and(|bytes| !bytes.is_empty())
-            {
-                return Err(MediaContainerError::InvalidFormat);
-            }
-            Ok(())
-        })
-        .map(Self)
+        Mp4Writer::open(file, [format], || valid_avc_format(format)).map(Self)
     }
 
     pub fn write_sample(
@@ -225,16 +227,7 @@ impl AvcMp4Muxer {
         time_us: i64,
         is_sync: bool,
     ) -> Result<(), MediaContainerError> {
-        let nal = bytes
-            .strip_prefix(&[0, 0, 1])
-            .or_else(|| bytes.strip_prefix(&[0, 0, 0, 1]));
-        if nal.is_none_or(|unit| unit.is_empty())
-            || self.0.last_time.is_none() && !is_sync
-            || self.0.last_time.is_some_and(|previous| previous >= time_us)
-        {
-            return Err(MediaContainerError::InvalidPacket);
-        }
-        self.0.write_sample(bytes, time_us, is_sync)
+        self.0.write_avc_sample(0, bytes, time_us, is_sync)
     }
 
     /// Directly borrow an encoded AVC payload from the encoder's output slot.
@@ -252,54 +245,84 @@ impl AvcMp4Muxer {
     }
 }
 
-struct SingleTrackMp4Muxer {
+struct Mp4Writer<const N: usize> {
     raw: Option<NonNull<Muxer>>,
     file: Option<File>,
-    track: usize,
+    tracks: [usize; N],
     started: bool,
     poisoned: bool,
-    last_time: Option<i64>,
+    last_time: [Option<i64>; N],
     _thread: PhantomData<Rc<()>>,
 }
-impl SingleTrackMp4Muxer {
+impl<const N: usize> Mp4Writer<N> {
     fn open(
         mut file: File,
-        format: &CodecFormat,
-        validate: impl FnOnce(&CodecFormat) -> Result<(), MediaContainerError>,
+        formats: [&CodecFormat; N],
+        validate: impl FnOnce() -> Result<(), MediaContainerError>,
     ) -> Result<Self, MediaContainerError> {
         let metadata = file.metadata()?;
         if !metadata.is_file() || metadata.len() != 0 {
             return Err(MediaContainerError::InvalidFile);
         }
-        validate(format)?;
+        validate()?;
         file.seek(SeekFrom::Start(0))?;
         let raw = NonNull::new(unsafe { AMediaMuxer_new(file.as_raw_fd(), 0) })
             .ok_or(MediaContainerError::Unsupported)?;
         let mut result = Self {
             raw: Some(raw),
             file: Some(file),
-            track: 0,
+            tracks: [0; N],
             started: false,
             poisoned: false,
-            last_time: None,
+            last_time: [None; N],
             _thread: PhantomData,
         };
-        let track = unsafe { AMediaMuxer_addTrack(raw.as_ptr(), format.as_raw()) };
-        if track < 0 {
-            return Err(MediaContainerError::Native {
-                operation: "AMediaMuxer_addTrack",
-                code: track,
-            });
+        for (index, format) in formats.into_iter().enumerate() {
+            let track = unsafe { AMediaMuxer_addTrack(raw.as_ptr(), format.as_raw()) };
+            if track < 0 {
+                return Err(MediaContainerError::Native {
+                    operation: "AMediaMuxer_addTrack",
+                    code: track,
+                });
+            }
+            let track = track as usize;
+            if result.tracks[..index].contains(&track) {
+                return Err(MediaContainerError::InvalidTrack);
+            }
+            result.tracks[index] = track;
         }
-        result.track = track as usize;
         check("AMediaMuxer_start", unsafe {
             AMediaMuxer_start(raw.as_ptr())
         })?;
         result.started = true;
         Ok(result)
     }
+    fn write_avc_sample(
+        &mut self,
+        slot: usize,
+        bytes: &[u8],
+        time_us: i64,
+        is_sync: bool,
+    ) -> Result<(), MediaContainerError> {
+        let nal = bytes
+            .strip_prefix(&[0, 0, 1])
+            .or_else(|| bytes.strip_prefix(&[0, 0, 0, 1]));
+        let last = *self
+            .last_time
+            .get(slot)
+            .ok_or(MediaContainerError::InvalidTrack)?;
+        if nal.is_none_or(|unit| unit.is_empty())
+            || last.is_none() && !is_sync
+            || last.is_some_and(|previous| previous >= time_us)
+        {
+            return Err(MediaContainerError::InvalidPacket);
+        }
+        self.write_sample(slot, bytes, time_us, is_sync)
+    }
+
     fn write_sample(
         &mut self,
+        slot: usize,
         bytes: &[u8],
         presentation_time_us: i64,
         is_sync: bool,
@@ -307,11 +330,13 @@ impl SingleTrackMp4Muxer {
         if self.poisoned || !self.started {
             return Err(MediaContainerError::Poisoned);
         }
+        let track = *self
+            .tracks
+            .get(slot)
+            .ok_or(MediaContainerError::InvalidTrack)?;
         if bytes.is_empty()
             || presentation_time_us < 0
-            || self
-                .last_time
-                .is_some_and(|last| last > presentation_time_us)
+            || self.last_time[slot].is_some_and(|last| last > presentation_time_us)
         {
             return Err(MediaContainerError::InvalidPacket);
         }
@@ -324,19 +349,19 @@ impl SingleTrackMp4Muxer {
         };
         let raw = self.raw.ok_or(MediaContainerError::Poisoned)?;
         let result = check("AMediaMuxer_writeSampleData", unsafe {
-            AMediaMuxer_writeSampleData(raw.as_ptr(), self.track, bytes.as_ptr(), &info)
+            AMediaMuxer_writeSampleData(raw.as_ptr(), track, bytes.as_ptr(), &info)
         });
         if result.is_err() {
             self.poisoned = true;
         } else {
-            self.last_time = Some(presentation_time_us);
+            self.last_time[slot] = Some(presentation_time_us);
         }
         result
     }
     /// Finalize and return the original file only after native stop/delete
     /// succeed. No success is inferred from Drop or a partial output.
     fn finish(mut self) -> Result<File, MediaContainerError> {
-        if self.poisoned || !self.started || self.last_time.is_none() {
+        if self.poisoned || !self.started || self.last_time.iter().any(Option::is_none) {
             return Err(MediaContainerError::Poisoned);
         }
         self.close_native()?;
@@ -360,7 +385,7 @@ impl SingleTrackMp4Muxer {
         result.and(delete)
     }
 }
-impl Drop for SingleTrackMp4Muxer {
+impl<const N: usize> Drop for Mp4Writer<N> {
     fn drop(&mut self) {
         let _ = self.close_native();
     }
@@ -483,6 +508,80 @@ impl<'directory> AtomicAvcMp4Muxer<'directory> {
     pub fn finish(self) -> Result<(), AtomicAvcError> {
         let Self { muxer, stage } = self;
         drop(muxer.finish().map_err(AtomicAvcError::Finalize)?);
+        stage.commit().map_err(AtomicAvcError::Publish)
+    }
+}
+
+/// A paired AVC and AAC MP4 written directly into an app-owned staging inode.
+/// The caller interleaves the streams on a common time base. Video timestamps
+/// are strictly increasing and must begin at a sync frame; the AAC track
+/// preserves nondecreasing timestamps. Neither lane waits for the other in
+/// Rust. Both must have samples before successful atomic publication.
+pub struct AtomicAvcAacMp4Muxer<'directory> {
+    writer: Mp4Writer<2>,
+    stage: AtomicAppFile<'directory>,
+}
+impl<'directory> AtomicAvcAacMp4Muxer<'directory> {
+    pub fn new(
+        directory: &'directory File,
+        target: &OsStr,
+        video: &CodecFormat,
+        audio: &CodecFormat,
+    ) -> Result<Self, MediaContainerError> {
+        let stage = AtomicAppFile::begin(directory, target)?;
+        let writer = Mp4Writer::open(stage.try_clone_staging_file()?, [video, audio], || {
+            valid_avc_format(video)?;
+            valid_aac_format(audio)
+        })?;
+        Ok(Self { writer, stage })
+    }
+
+    pub fn write_video_sample(
+        &mut self,
+        bytes: &[u8],
+        time_us: i64,
+        is_sync: bool,
+    ) -> Result<(), MediaContainerError> {
+        self.writer.write_avc_sample(0, bytes, time_us, is_sync)
+    }
+
+    pub fn write_audio_sample(
+        &mut self,
+        bytes: &[u8],
+        time_us: i64,
+        is_sync: bool,
+    ) -> Result<(), MediaContainerError> {
+        self.writer.write_sample(1, bytes, time_us, is_sync)
+    }
+
+    /// Borrow an already encoded sample directly, without a Rust copy.
+    pub fn write_video_packet(
+        &mut self,
+        packet: &CodecPacket<'_>,
+    ) -> Result<(), MediaContainerError> {
+        let info = packet.info();
+        if info.is_config() {
+            return Err(MediaContainerError::InvalidPacket);
+        }
+        self.write_video_sample(packet.bytes(), info.presentation_time_us, info.is_sync())
+    }
+
+    pub fn write_audio_packet(
+        &mut self,
+        packet: &CodecPacket<'_>,
+    ) -> Result<(), MediaContainerError> {
+        let info = packet.info();
+        if info.is_config() {
+            return Err(MediaContainerError::InvalidPacket);
+        }
+        self.write_audio_sample(packet.bytes(), info.presentation_time_us, info.is_sync())
+    }
+
+    /// Both lanes must have a complete sample before finishing or the
+    /// staging file is discarded. A post-publication sync error is not rollback.
+    pub fn finish(self) -> Result<(), AtomicAvcError> {
+        let Self { writer, stage } = self;
+        drop(writer.finish().map_err(AtomicAvcError::Finalize)?);
         stage.commit().map_err(AtomicAvcError::Publish)
     }
 }

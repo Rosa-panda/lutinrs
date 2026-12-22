@@ -560,6 +560,145 @@ pub fn verify_atomic_mux(cache: &std::path::Path) -> Result<(), Box<dyn std::err
     Ok(())
 }
 
+pub fn verify_atomic_paired_mux(
+    cache: &std::path::Path,
+    audio_format: &lutin_android_bridge::native::CodecFormat,
+    audio_packets: &[(Vec<u8>, u64)],
+) -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{AacMediaExtractor, AtomicAvcAacMp4Muxer, AtomicAvcError};
+    use std::{
+        ffi::OsStr,
+        fs,
+        io::Write,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+    const SOURCE: &[u8] = &include!("avc_container.inc");
+    const TARGET: &str = "paired.mp4";
+    const PRIOR: &[u8] = b"previous synthetic paired export";
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let index = NEXT.fetch_add(1, Ordering::Relaxed);
+    let path = cache.join(format!("lutinrs-avc-aac-{}-{index}", std::process::id()));
+    fs::create_dir(&path)?;
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(self.0.join("source.mp4"));
+            let _ = fs::remove_file(self.0.join(TARGET));
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(path.clone());
+    let own_video = path.join("source.mp4");
+    let target = path.join(TARGET);
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&own_video)?
+        .write_all(SOURCE)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)?
+        .write_all(PRIOR)?;
+
+    let mut native_video =
+        AvcMediaExtractor::new(fs::File::open(&own_video)?, 0, SOURCE.len() as u64)?;
+    let video_format = native_video.select_avc_track(0)?;
+    let mut video = Vec::new();
+    let mut scratch = [0_u8; 4096];
+    while let Some(info) = native_video.read_sample(&mut scratch)? {
+        if video.len() >= 2 {
+            return Err("extra synthetic AVC sample".into());
+        }
+        video.push((scratch[..info.len].to_vec(), info));
+    }
+    if video.len() != 2 || audio_packets.len() < 2 {
+        return Err("fixture requires two synthetic samples on each track".into());
+    }
+    let audio = &audio_packets[..2];
+    let audio_base = audio[0].1;
+    let video_base = video[0].1.presentation_time_us;
+    let parent = fs::File::open(&path)?;
+    let mut incomplete =
+        AtomicAvcAacMp4Muxer::new(&parent, OsStr::new(TARGET), &video_format, audio_format)?;
+    incomplete.write_video_sample(&video[0].0, 0, video[0].1.is_sync)?;
+    if !matches!(incomplete.finish(), Err(AtomicAvcError::Finalize(_)))
+        || fs::read(&target)? != PRIOR
+    {
+        return Err("paired export published without an audio sample".into());
+    }
+
+    let mut samples = Vec::new();
+    for (bytes, info) in &video {
+        samples.push((
+            info.presentation_time_us - video_base,
+            true,
+            info.is_sync,
+            bytes.as_slice(),
+        ));
+    }
+    for (bytes, time) in audio {
+        let relative = time
+            .checked_sub(audio_base)
+            .ok_or("regressing synthetic audio timestamp")?;
+        samples.push((i64::try_from(relative)?, false, true, bytes.as_slice()));
+    }
+    samples.sort_by_key(|sample| sample.0);
+    let mut muxer =
+        AtomicAvcAacMp4Muxer::new(&parent, OsStr::new(TARGET), &video_format, audio_format)?;
+    for (time, is_video, sync, bytes) in samples {
+        if is_video {
+            muxer.write_video_sample(bytes, time, sync)?;
+        } else {
+            muxer.write_audio_sample(bytes, time, sync)?;
+        }
+    }
+    if fs::read(&target)? != PRIOR {
+        return Err("paired output visible before finalization".into());
+    }
+    muxer.finish()?;
+
+    let video_file = fs::File::open(&target)?;
+    let len = video_file.metadata()?.len();
+    let mut video_out = AvcMediaExtractor::new(video_file, 0, len)?;
+    let mut audio_out = AacMediaExtractor::new(fs::File::open(&target)?, 0, len)?;
+    if video_out.track_count() != 2 || audio_out.track_count() != 2 {
+        return Err("paired MP4 did not expose exactly two tracks".into());
+    }
+    let vi = (0..2)
+        .find(|&index| video_out.select_avc_track(index).is_ok())
+        .ok_or("missing AVC lane")?;
+    audio_out.select_aac_track(1 - vi)?;
+    for (bytes, expected) in &video {
+        let actual = video_out
+            .read_sample(&mut scratch)?
+            .ok_or("missing paired AVC packet")?;
+        if actual.presentation_time_us != expected.presentation_time_us - video_base
+            || actual.is_sync != expected.is_sync
+            || scratch[..actual.len] != bytes[..]
+        {
+            return Err("paired AVC payload, sync flag or timestamp mismatch".into());
+        }
+    }
+    for (bytes, expected) in audio {
+        let actual = audio_out
+            .read_sample(&mut scratch)?
+            .ok_or("missing paired AAC packet")?;
+        if actual.presentation_time_us != i64::try_from(expected - audio_base)?
+            || scratch[..actual.len] != bytes[..]
+        {
+            return Err("paired AAC payload or timestamp mismatch".into());
+        }
+    }
+    if video_out.read_sample(&mut scratch)?.is_some()
+        || audio_out.read_sample(&mut scratch)?.is_some()
+    {
+        return Err("paired MP4 contained unexpected sample counts".into());
+    }
+    log::info!("LutinRS verified native atomic AVC AAC MP4 with independent track timestamps");
+    Ok(())
+}
+
 // Generated from two constant 32×32 YUV420P frames (61, 113, 157) using
 // FFmpeg libx264 Baseline, QP 10, all intra. Only SPS/PPS and two IDRs retained.
 const SPS: &[u8] = &[

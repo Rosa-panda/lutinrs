@@ -176,3 +176,16 @@ remain on their original inode. The fixture remuxes two known AVC samples
 and reopens with native extraction to check bytes, sync flags and relative PTS.
 
 See [Android NDK muxer sample ordering](https://developer.android.com/ndk/reference/group/media#amediamuxer_writesampledata).
+
+
+### Publish paired AVC and AAC atomically
+
+`AtomicAvcAacMp4Muxer` registers video and audio formats up front and writes
+borrowed encoded access units to distinct native tracks in one staging inode.
+Keep timestamps in a common media time base and interleave the tracks before
+calling the muxer; this component does not retime or resample. Each lane has
+its own ordering checks, and video starts on a sync frame. A completed export
+requires both lanes to contain samples. Native finalization precedes
+publication, so an incomplete lane cannot replace an existing complete file.
+The fixture uses only generated audio/video, then opens both tracks and
+compares exact payloads and times.

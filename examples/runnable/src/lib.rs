@@ -1609,6 +1609,7 @@ fn verify_aac_container(
     log::info!("LutinRS verified direct AAC extractor-to-codec transfer");
     log::info!("LutinRS verified direct NDK own-file AAC MP4 container");
     verify_atomic_aac_container(cache, format, packets)?;
+    avc_fixture::verify_atomic_paired_mux(cache, format, packets)?;
     Ok(())
 }
 
