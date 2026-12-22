@@ -3509,7 +3509,7 @@ fn verify_sealed_app_memory() -> Result<(), Box<dyn std::error::Error>> {
     if endpoint.call_with_fd(1, source.as_fd())? != BYTES.len() as i64 {
         return Err("sealed descriptor did not preserve bytes across the private Binder".into());
     }
-    log::info!("LutinRS verified kernel immutable generated memfd across private Binder handoff");
+    log::info!("LutinRS verified sealed close-on-exec generated memfd through private Binder");
     Ok(())
 }
 

@@ -14,6 +14,8 @@ const MFD_CLOEXEC: u32 = 1;
 const MFD_ALLOW_SEALING: u32 = 2;
 const ADD_SEALS: i32 = 1033;
 const GET_SEALS: i32 = 1034;
+const GET_DESCRIPTOR_FLAGS: i32 = 1;
+const CLOSE_ON_EXEC: i32 = 1;
 const PROT_READ: i32 = 1;
 const PROT_WRITE: i32 = 2;
 const MAP_SHARED: i32 = 1;
@@ -249,8 +251,19 @@ impl SealedAppMemory {
 
     /// Adopt a descriptor delivered by the app's own native handoff.
     /// The kernel's full seals are checked before the size is read and
-    /// no source path or peer service is opened.
+    /// no source path or peer service is opened. An inherited-on-exec
+    /// descriptor is rejected rather than retroactively changing flags.
     pub fn from_owned_descriptor(fd: OwnedFd, maximum: usize) -> io::Result<Self> {
+        let flags = unsafe { fcntl(fd.as_raw_fd(), GET_DESCRIPTOR_FLAGS) };
+        if flags < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if flags & CLOSE_ON_EXEC == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "sealed data handoff requires a close-on-exec descriptor",
+            ));
+        }
         let seals = unsafe { fcntl(fd.as_raw_fd(), GET_SEALS) };
         if seals < 0 {
             return Err(io::Error::last_os_error());
@@ -377,6 +390,27 @@ mod tests {
     }
 
     #[test]
+    fn distinguishes_inheritable_even_when_the_content_is_fully_sealed() {
+        let create = memfd_api().unwrap();
+        let raw = unsafe { create(c"inheritable-test".as_ptr(), MFD_ALLOW_SEALING) };
+        assert!(raw >= 0);
+        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+        assert_eq!(
+            unsafe { fcntl(fd.as_raw_fd(), ADD_SEALS, IMMUTABLE_SEALS) },
+            0
+        );
+        assert_eq!(
+            unsafe { fcntl(fd.as_raw_fd(), GET_SEALS) } & IMMUTABLE_SEALS,
+            IMMUTABLE_SEALS
+        );
+        let owned_cloexec = fd.as_fd().try_clone_to_owned().unwrap();
+        assert!(SealedAppMemory::from_owned_descriptor(fd, 0).is_err());
+        assert!(SealedAppMemory::from_owned_descriptor(owned_cloexec, 0)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
     fn checks_immutability_after_independent_descriptor_adoption() {
         let source = SealedAppMemory::from_bytes(c"test", &[8, 3, 112], 3).unwrap();
         assert_eq!(source.map().unwrap().bytes(), [8, 3, 112]);
@@ -387,7 +421,8 @@ mod tests {
         let received = SealedAppMemory::from_owned_descriptor(guard.into(), 3).unwrap();
         drop(source);
         assert_eq!(received.map().unwrap().bytes(), [8, 3, 112]);
-        let raw = unsafe { memfd_api().unwrap()(c"unsealed".as_ptr(), MFD_ALLOW_SEALING) };
+        let raw =
+            unsafe { memfd_api().unwrap()(c"unsealed".as_ptr(), MFD_ALLOW_SEALING | MFD_CLOEXEC) };
         assert!(raw >= 0);
         let unsealed = unsafe { OwnedFd::from_raw_fd(raw) };
         assert!(SealedAppMemory::from_owned_descriptor(unsealed, 3).is_err());

@@ -23,6 +23,7 @@ TYPE(ASharedMemory_dupFromJava,int(*)(JNIEnv*,jobject));
 #if __ANDROID_API__ >= 30
 TYPE(memfd_create,int(*)(const char*,unsigned));
 TYPE(fcntl,int(*)(int,int,...));
+_Static_assert(F_GETFD==1 && FD_CLOEXEC==1,"descriptor-only inheritance flags");
 _Static_assert(MFD_CLOEXEC==1 && MFD_ALLOW_SEALING==2,"memfd flags");
 _Static_assert(F_ADD_SEALS==1033 && F_GET_SEALS==1034 && F_SEAL_SEAL==1 && F_SEAL_SHRINK==2 &&
                F_SEAL_GROW==4 && F_SEAL_WRITE==8,"full immutable memfd seals");

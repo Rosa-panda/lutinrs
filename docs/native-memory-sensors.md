@@ -122,3 +122,10 @@ then seals and verifies the exact size before returning a read-only owner.
 An error, oversize return or unwind drops the staging region. The native
 fixture generates into a larger region, confirms only the declared prefix
 survives, and passes the sealed descriptor through the same private Binder.
+
+
+The receiver also requires `FD_CLOEXEC` on its own descriptor. It rejects
+an inheritable handoff even if the payload is fully sealed, rather than
+setting the flag after receipt and implying that the descriptor was
+non-inheritable all along. A fresh native create and the app's local
+handoff use independently owned non-inheritable descriptors.
