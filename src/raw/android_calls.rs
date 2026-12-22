@@ -114,3 +114,53 @@ pub(super) unsafe fn object_no_args<'env, 'thread>(
     };
     env.owned_ref(value, delete, operation)
 }
+
+/// Copy an owned Java String[] through bounded local references.
+/// # Safety
+/// array must be a live Java String[] in its Env.
+pub(super) unsafe fn copy_string_array(
+    array: OwnedRef<'_, '_>,
+    max_elements: usize,
+    max_utf16_units: usize,
+) -> Result<Vec<Option<String>>, Error> {
+    let env = array.env;
+    let table = env.ready_table()?;
+    // SAFETY: exact array slots.
+    let (length, get, delete) = unsafe {
+        (
+            addr_of!((*table).get_array_length).read(),
+            addr_of!((*table).get_object_array_element).read(),
+            addr_of!((*table).delete_local_ref).read(),
+        )
+    };
+    let length = length.ok_or(Error::MissingFunction("GetArrayLength"))?;
+    let get = get.ok_or(Error::MissingFunction("GetObjectArrayElement"))?;
+    let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+    // SAFETY: caller guarantees live String[].
+    let len = unsafe { length(env.ptr.as_ptr(), array.ptr.as_ptr()) };
+    if env.exception_pending()? {
+        return Err(Error::PendingException);
+    }
+    let count = usize::try_from(len).map_err(|_| Error::ArrayTooLarge)?;
+    if count > max_elements {
+        return Err(Error::ArrayTooLarge);
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(count)
+        .map_err(|_| Error::ArrayAllocationFailed)?;
+    let mut remaining = max_utf16_units;
+    for index in 0..len {
+        // SAFETY: in-bounds index, valid String[] element or null.
+        let raw = unsafe { get(env.ptr.as_ptr(), array.ptr.as_ptr(), index) };
+        match env.owned_ref(raw, delete, "String[] element") {
+            Ok(value) => {
+                let (text, units) = copy_string_bounded(value, remaining)?;
+                remaining -= units;
+                out.push(Some(text));
+            }
+            Err(Error::NullResult(_)) => out.push(None),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(out)
+}

@@ -19,6 +19,8 @@ public final class JniSmoke {
     private static native int metrics(android.content.Context context);
     private static native int configuration(android.content.Context context);
     private static native int windowInsetsMissing(android.app.Activity activity);
+    private static native int sharesheet(android.app.Activity activity);
+    private static native int notifications(android.app.Activity activity, boolean available);
     private static native int activityThread(android.app.Activity activity);
     private static native int clipboard(android.app.Activity activity, boolean nonText);
     private static native int appIntents(android.app.Activity activity);
@@ -211,6 +213,24 @@ public final class JniSmoke {
         fixtureActivity.getWindow().controllerAvailable = false;
         fixtureActivity.getWindow().getDecorView().attached = false;
         if (windowInsetsMissing(fixtureActivity) != 0) throw new AssertionError("detached insets mismatch");
+        android.app.Activity notice = new android.app.Activity();
+        if (notifications(notice, false) != 0 || notice.notifications.posts != 0)
+            throw new AssertionError("denied notification must not send");
+        notice.allowNotifications = true;
+        notice.notifications.enabled = false;
+        if (notifications(notice, false) != 0 || notice.notifications.posts != 0)
+            throw new AssertionError("disabled notification must not send");
+        notice.notifications.enabled = true;
+        if (notifications(notice, true) != 0 || notice.notifications.posts != 1
+                || notice.notifications.lastId != 17 || notice.notifications.cancelled != 17
+                || !notice.notifications.channel.id.equals("fixture")
+                || notice.notifications.channel.importance != 2
+                || !notice.notifications.channel.label.equals("Fixture")
+                || !notice.notifications.last.channel.equals("fixture")
+                || !notice.notifications.last.title.equals("标题")
+                || !notice.notifications.last.text.equals("内容🦀")
+                || notice.notifications.last.icon != 123 || notice.notifications.last.visibility != 0)
+            throw new AssertionError("notification API mismatch");
         if (externalPaths(prefsContext) != 0) throw new AssertionError("external app paths mismatch");
 
         android.app.Activity clipboardActivity = new android.app.Activity();
@@ -227,6 +247,14 @@ public final class JniSmoke {
                 || !fixtureActivity.lastStarted.targetClass.equals("dev.lutinrs.fixture.Detail"))
             throw new AssertionError("app-local Intent routing mismatch");
 
+        android.app.Activity sharing = new android.app.Activity();
+        if (sharesheet(sharing) != 0 || !sharing.lastStarted.getAction().equals("android.intent.action.CHOOSER")
+                || sharing.lastStarted.targetPackage != null
+                || sharing.lastStarted.chooserPayload.targetPackage != null
+                || !sharing.lastStarted.chooserPayload.getAction().equals("android.intent.action.SEND")
+                || !sharing.lastStarted.chooserPayload.getType().equals("text/plain")
+                || !sharing.lastStarted.chooserPayload.getStringExtra("android.intent.extra.TEXT").equals("分享🦀"))
+            throw new AssertionError("user chooser ABI mismatch");
         ClassLoader own = JniSmoke.class.getClassLoader();
         ClassLoader platform = java.sql.Driver.class.getClassLoader();
         if (parentIdentity(own.getParent(), own, platform.getParent()) != 0)

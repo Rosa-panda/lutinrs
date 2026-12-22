@@ -6,8 +6,16 @@ public final class Intent {
     public String targetPackage;
     public String targetClass;
     private String action;
+    private String mime;
+    public Intent chooserPayload;
     private final Map<String,Object> extras = new HashMap<>();
     public Intent() {}
+    public Intent(String action) { this.action=action; }
+    public Intent setType(String value) { mime=value; return this; }
+    public static Intent createChooser(Intent payload, CharSequence title) {
+        Intent value = new Intent("android.intent.action.CHOOSER");
+        value.chooserPayload = payload; return value;
+    }
     public Intent setClassName(Context context, String name) {
         targetPackage = context.getPackageName();
         targetClass = name;
@@ -16,7 +24,7 @@ public final class Intent {
     public Intent setAction(String value) { action = value; return this; }
     public String getAction() { return action; }
     public String getDataString() { return null; }
-    public String getType() { return null; }
+    public String getType() { return mime; }
     public Intent putExtra(String name, String value) { extras.put(name, value); return this; }
     public Intent putExtra(String name, int value) { extras.put(name, value); return this; }
     public Intent putExtra(String name, long value) { extras.put(name, value); return this; }

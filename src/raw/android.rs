@@ -42,8 +42,13 @@ mod metrics;
 pub use metrics::ResourceMetrics;
 #[path = "clipboard.rs"]
 mod clipboard;
+#[path = "notifications.rs"]
+mod notifications;
 #[path = "resources.rs"]
 pub(crate) mod resources;
+#[path = "sharing.rs"]
+mod sharing;
+pub use notifications::{NotificationImportance, TextNotification};
 #[path = "window_insets.rs"]
 mod window_insets;
 pub use window_insets::{AppWindowInsets, Insets};

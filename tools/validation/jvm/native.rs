@@ -591,6 +591,60 @@ extern "system" fn Java_JniSmoke_windowInsetsMissing(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_sharesheet(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    activity: *mut c_void,
+) -> i32 {
+    // SAFETY: JVM fixture; these calls build a synthetic in-memory chooser.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let main = env.android_main_thread().unwrap().unwrap();
+    unsafe { main.show_text_sharesheet(NonNull::new(activity).unwrap(), "分享🦀") }.unwrap();
+    0
+}
+
+#[no_mangle]
+extern "system" fn Java_JniSmoke_notifications(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    activity: *mut c_void,
+    available: u8,
+) -> i32 {
+    // SAFETY: current JVM frame and in-memory verification Activity.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let main = env.android_main_thread().unwrap().unwrap();
+    let activity = NonNull::new(activity).unwrap();
+    use raw::android::{NotificationImportance, TextNotification};
+    unsafe {
+        assert_eq!(main.app_notifications_enabled(activity), Ok(available != 0));
+        if available != 0 {
+            main.ensure_notification_channel(
+                activity,
+                "fixture",
+                "Fixture",
+                NotificationImportance::Low,
+            )
+            .unwrap();
+        }
+        let result = main.post_text_notification(
+            activity,
+            TextNotification {
+                id: 17,
+                channel_id: "fixture",
+                small_icon: 123,
+                title: "标题",
+                text: "内容🦀",
+            },
+        );
+        assert_eq!(result, Ok(available != 0));
+        if available != 0 {
+            main.cancel_notification(activity, 17).unwrap();
+        }
+    }
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_activityThread(
     ptr: *mut c_void,
     _: *mut c_void,
@@ -875,6 +929,7 @@ extern "system" fn Java_JniSmoke_preferences(
     assert_eq!(prefs.int("missing", -1), Ok(-1));
     assert_eq!(prefs.long("missing", i64::MIN), Ok(i64::MIN));
     assert_eq!(prefs.float("missing", -0.5), Ok(-0.5));
+    assert_eq!(prefs.string_set("missing", 0, 0), Ok(None));
     assert_eq!(prefs.boolean("missing", true), Ok(true));
     assert_eq!(prefs.contains("missing"), Ok(false));
     let mut abandoned: raw::android::AppPreferenceEditor<'_, '_> = prefs.edit().unwrap();
@@ -886,6 +941,8 @@ extern "system" fn Java_JniSmoke_preferences(
     edit.put_int("count", -17).unwrap();
     edit.put_long("wide", i64::MAX).unwrap();
     edit.put_float("ratio", -0.0).unwrap();
+    edit.put_string_set("tags", &["z", "🦀", "z", ""]).unwrap();
+    edit.put_string_set("empty_tags", &[]).unwrap();
     edit.put_boolean("enabled", false).unwrap();
     assert_eq!(edit.apply(), Ok(()));
     assert_eq!(prefs.string("text", None), Ok(Some("姓名🦀".into())));
@@ -896,11 +953,33 @@ extern "system" fn Java_JniSmoke_preferences(
         (-0.0_f32).to_bits()
     );
     assert_eq!(prefs.boolean("enabled", true), Ok(false));
+    assert_eq!(
+        prefs.string_set("tags", 3, 3),
+        Ok(Some(vec!["".into(), "z".into(), "🦀".into()]))
+    );
+    assert_eq!(prefs.string_set("tags", 2, 3), Err(Error::ArrayTooLarge));
+    assert_eq!(prefs.string_set("tags", 3, 2), Err(Error::StringTooLong));
+    assert_eq!(prefs.string_set("empty_tags", 0, 0), Ok(Some(vec![])));
     assert_eq!(prefs.contains("enabled"), Ok(true));
     let mut edit = prefs.edit().unwrap();
     edit.remove("count").unwrap();
     assert_eq!(edit.commit(), Ok(true));
     assert_eq!(prefs.contains("count"), Ok(false));
+    let clear_fixture = unsafe { env.app_preferences(receiver, "fixture-clear") }.unwrap();
+    let mut seed = clear_fixture.edit().unwrap();
+    seed.put_string_set("tags", &["synthetic"]).unwrap();
+    seed.commit().unwrap();
+    let mut abandoned_clear = clear_fixture.edit().unwrap();
+    abandoned_clear.clear().unwrap();
+    drop(abandoned_clear);
+    assert_eq!(clear_fixture.contains("tags"), Ok(true));
+    let mut reset = clear_fixture.edit().unwrap();
+    reset.put_string("keep", "value").unwrap();
+    reset.clear().unwrap();
+    assert_eq!(clear_fixture.contains("tags"), Ok(true));
+    reset.commit().unwrap();
+    assert_eq!(clear_fixture.contains("tags"), Ok(false));
+    assert_eq!(clear_fixture.string("keep", None), Ok(Some("value".into())));
     0
 }
 

@@ -661,3 +661,61 @@ define the nullable snapshot and the capability flags. The host fixture
 simulates all four states with no real network activity; the disposable
 Android APK has no network-state permission and checks only that the
 permission-unavailable result is returned.
+
+### Private preference string sets
+
+SharedPreferences now supports all of its ordinary scalar value types
+and string-set snapshots. Missing and empty sets remain distinct. Reads
+copy a bounded String[] into Rust in deterministic sorted order without
+mutating the Android-owned Set. Writes stage a Java HashSet, eliminate
+duplicate entries, and still require an explicit apply/commit.
+[AOSP SharedPreferencesImpl](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/app/SharedPreferencesImpl.java)
+and the [SharedPreferences contract](https://developer.android.com/reference/android/content/SharedPreferences)
+specify that callers must not modify returned sets. The JNI read uses
+the ordinary typed Set.toArray contract, with a size cap before conversion
+and another cap on the resulting array. The fixture verifies duplicates,
+Unicode, missing/empty cases, and both size limits. The Android test uses
+only its isolated preference file.
+
+### App-owned local notifications
+
+The main-thread guard can query the app's ordinary notification policy,
+ensure a named channel with a normal initial importance, submit a simple
+text notification with an app-owned resource icon, and cancel that app's
+individual ID. Android's POST_NOTIFICATIONS permission is checked on
+modern APIs, as is the user's app notification setting. The bridge does
+not request permission implicitly, override channel settings or DND,
+use full-screen notifications, access other notifications, install
+listeners, or send anything externally. Content uses private lockscreen
+visibility; actual display remains Android's decision.
+
+[Android notification channels](https://developer.android.com/develop/ui/views/notifications/channels),
+[notification permission](https://developer.android.com/develop/ui/views/notifications/notification-permission)
+and [notification construction](https://developer.android.com/develop/ui/views/notifications/build-notification)
+define the public channel/builder path. [AndroidX NotificationCompat](https://github.com/androidx/androidx/blob/ce4a69f26b7a715e92d02c4e8885f6d55a3e77fd/core/core/src/main/java/androidx/core/app/NotificationCompat.java)
+uses the same normal platform contracts, while this API directly owns
+the scoped Rust/JNI references. CheckJNI exercises the exact channel,
+builder, manager and denied/disabled condition with synthetic app-local
+stubs. No actual notifications are posted by automated Android smoke
+tests; interactive user-visible behavior is not claimed.
+
+### Explicit text sharing through Android's chooser
+
+The main-thread helper can open the Android Sharesheet for an explicit
+user Share action with caller-supplied plain text, using ACTION_SEND,
+text/plain, EXTRA_TEXT and the public Intent.createChooser overload.
+It never picks a target, sends a message, grants URI permissions, reads
+another provider, or reports that sharing completed. Unlike app-local
+explicit components, this separate helper always opens the OS chooser.
+
+The [Android Sharesheet guide](https://developer.android.com/training/sharing/send)
+and [Android 15 Intent implementation](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/content/Intent.java)
+define the normal chooser construction. The host fixture verifies its
+nested text payload, absent target and exact JNI calls without opening a
+real sharesheet. Interactive display and user selection remain untested.
+
+The preference editor can also stage a clear of its one named app-private
+file. Clear is deferred until apply/commit, and Android applies it before
+puts from that same editor regardless of call order. The tests use only
+dedicated disposable preference files and verify abandoned edits and
+clear/put ordering against the existing application model.

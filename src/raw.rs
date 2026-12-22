@@ -217,6 +217,8 @@ pub enum Error {
     InvalidDirectoryPath,
     InvalidComponentName,
     InvalidPreferenceName,
+    InvalidPreferenceValue,
+    InvalidNotification,
     InvalidPermissionRequest,
     TooManyNativeMethods,
     WrongDefiningLoader,
@@ -245,6 +247,12 @@ impl core::fmt::Display for Error {
             Self::InvalidPermissionRequest => f.write_str(
                 "expected non-empty, distinct permission names and a nonnegative request code",
             ),
+            Self::InvalidNotification => {
+                f.write_str("notification requires an app channel and valid label or icon")
+            }
+            Self::InvalidPreferenceValue => {
+                f.write_str("preference string set contains a null value")
+            }
             Self::InvalidPreferenceName => {
                 f.write_str("expected a non-empty app-private preference filename")
             }

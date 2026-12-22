@@ -242,7 +242,15 @@ fn verify_app_preferences(
     // never an existing user's preference file.
     // SAFETY: app owns this current Activity.
     let prefs = unsafe { env.app_preferences(activity, "lutinrs-smoke-preferences") }?;
-    let keys = ["label", "count", "wide", "enabled", "abandoned", "ratio"];
+    let keys = [
+        "label",
+        "count",
+        "wide",
+        "enabled",
+        "abandoned",
+        "ratio",
+        "tags",
+    ];
     let mut reset = prefs.edit()?;
     for key in keys {
         reset.remove(key)?;
@@ -268,6 +276,7 @@ fn verify_app_preferences(
     edit.put_int("count", -17)?;
     edit.put_long("wide", i64::MAX)?;
     edit.put_float("ratio", 0.75)?;
+    edit.put_string_set("tags", &["🦀", "a", "a"])?;
     edit.put_boolean("enabled", false)?;
     edit.apply()?;
     // SAFETY: same app Context, same isolated fixture file.
@@ -276,6 +285,7 @@ fn verify_app_preferences(
         || reader.int("count", 0)? != -17
         || reader.long("wide", 0)? != i64::MAX
         || reader.float("ratio", 0.0)? != 0.75
+        || reader.string_set("tags", 2, 3)? != Some(vec!["a".into(), "🦀".into()])
         || reader.boolean("enabled", true)?
         || !reader.contains("enabled")?
     {
@@ -293,6 +303,17 @@ fn verify_app_preferences(
     // android_main runs on the native Activity worker, not the UI thread.
     if !cleanup.commit()? || reader.contains("label")? || reader.contains("enabled")? {
         return Err("isolated preference cleanup failed".into());
+    }
+    let mut clear = reader.edit()?;
+    clear.put_string("clear-order-fixture", "keep")?;
+    clear.clear()?;
+    if !clear.commit()? || reader.string("clear-order-fixture", None)?.as_deref() != Some("keep") {
+        return Err("preference clear ordering mismatch".into());
+    }
+    let mut cleanup = reader.edit()?;
+    cleanup.remove("clear-order-fixture")?;
+    if !cleanup.commit()? {
+        return Err("isolated clear fixture cleanup failed".into());
     }
     log::info!("LutinRS verified app-private preferences");
     Ok(())

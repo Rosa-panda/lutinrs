@@ -1,7 +1,7 @@
 //! App-private SharedPreferences with frame-scoped reads and explicit edits.
 use super::super::{Env, Error, JValue, LocalClass, OwnedRef};
 use super::{
-    calls::{copy_string, method_id, object_no_args},
+    calls::{copy_string, copy_string_array, method_id, object_no_args},
     intent::new_key,
 };
 use core::{
@@ -36,6 +36,7 @@ impl MethodCache {
 #[derive(Default)]
 struct ReadIds {
     string: MethodCache,
+    string_set: MethodCache,
     int: MethodCache,
     long: MethodCache,
     float: MethodCache,
@@ -46,11 +47,13 @@ struct ReadIds {
 #[derive(Default)]
 struct EditIds {
     string: MethodCache,
+    string_set: MethodCache,
     int: MethodCache,
     long: MethodCache,
     float: MethodCache,
     boolean: MethodCache,
     remove: MethodCache,
+    clear: MethodCache,
     apply: MethodCache,
     commit: MethodCache,
 }
@@ -137,7 +140,11 @@ unsafe fn call_object<'env, 'thread>(
             env.ptr.as_ptr(),
             receiver.as_ptr(),
             id.as_ptr(),
-            args.as_ptr(),
+            if args.is_empty() {
+                core::ptr::null()
+            } else {
+                args.as_ptr()
+            },
         )
     };
     env.owned_ref(value, delete, operation)
@@ -180,6 +187,113 @@ impl<'env, 'thread> AppPreferences<'env, 'thread> {
             Err(Error::NullResult(_)) => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    /// Read a private string set as a sorted, independent Rust snapshot.
+    /// The Java Set returned by SharedPreferences is never mutated.
+    /// Missing and empty sets are distinct; null entries are rejected.
+    pub fn string_set(
+        &self,
+        key: &str,
+        max_elements: usize,
+        max_utf16_units: usize,
+    ) -> Result<Option<Vec<String>>, Error> {
+        let env = self.value.env;
+        let id = self.methods.string_set.get(
+            env,
+            &self.class,
+            c"getStringSet",
+            c"(Ljava/lang/String;Ljava/util/Set;)Ljava/util/Set;",
+        )?;
+        let name = new_key(env, key)?;
+        let args = [
+            JValue {
+                object: name.ptr.as_ptr(),
+            },
+            JValue {
+                object: core::ptr::null_mut(),
+            },
+        ];
+        // SAFETY: exact nullable Set getter, on this owned SharedPreferences.
+        let set = match unsafe {
+            call_object(
+                env,
+                self.value.ptr,
+                id,
+                &args,
+                "SharedPreferences.getStringSet",
+            )
+        } {
+            Ok(set) => set,
+            Err(Error::NullResult(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let class = env.find_class(c"java/util/Set")?;
+        let size_id = method_id(env, &class, c"size", c"()I", "Set.size")?;
+        let array_id = method_id(
+            env,
+            &class,
+            c"toArray",
+            c"([Ljava/lang/Object;)[Ljava/lang/Object;",
+            "Set.toArray",
+        )?;
+        let string_class = env.find_class(c"java/lang/String")?;
+        let table = env.ready_table()?;
+        // SAFETY: typed int and array creation slots.
+        let (size, new, delete) = unsafe {
+            (
+                addr_of!((*table).call_int_method_a).read(),
+                addr_of!((*table).new_object_array).read(),
+                addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let size = size.ok_or(Error::MissingFunction("CallIntMethodA"))?;
+        let new = new.ok_or(Error::MissingFunction("NewObjectArray"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        // SAFETY: no-argument Set.size on returned Set.
+        let len = unsafe {
+            size(
+                env.ptr.as_ptr(),
+                set.ptr.as_ptr(),
+                size_id.as_ptr(),
+                core::ptr::null(),
+            )
+        };
+        if env.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        if usize::try_from(len).map_err(|_| Error::ArrayTooLarge)? > max_elements {
+            return Err(Error::ArrayTooLarge);
+        }
+        // SAFETY: a zero-length String[] directs Java to create the result
+        // with the same reified component type. An incompatible value raises ArrayStoreException.
+        let empty = env.owned_ref(
+            unsafe {
+                new(
+                    env.ptr.as_ptr(),
+                    0,
+                    string_class.0.ptr.as_ptr(),
+                    core::ptr::null_mut(),
+                )
+            },
+            delete,
+            "NewObjectArray String",
+        )?;
+        let args = [JValue {
+            object: empty.ptr.as_ptr(),
+        }];
+        // SAFETY: exact Set.toArray(T[]) Java contract. This set belongs to
+        // SharedPreferences, and neither this bridge nor app callers may mutate it.
+        let array = unsafe { call_object(env, set.ptr, array_id, &args, "Set.toArray String[]") }?;
+        let values = unsafe { copy_string_array(array, max_elements, max_utf16_units) }?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(values.len())
+            .map_err(|_| Error::ArrayAllocationFailed)?;
+        for value in values {
+            out.push(value.ok_or(Error::InvalidPreferenceValue)?);
+        }
+        out.sort_unstable();
+        Ok(Some(out))
     }
 
     pub fn int(&self, key: &str, default: i32) -> Result<i32, Error> {
@@ -375,6 +489,71 @@ impl AppPreferenceEditor<'_, '_> {
         )
     }
 
+    /// Stage a private string set. Duplicates are eliminated using the
+    /// normal Java HashSet contract; applying remains explicit.
+    pub fn put_string_set(&mut self, key: &str, values: &[&str]) -> Result<(), Error> {
+        let env = self.value.env;
+        let class = env.find_class(c"java/util/HashSet")?;
+        let constructor = method_id(env, &class, c"<init>", c"()V", "HashSet constructor")?;
+        let add_id = method_id(env, &class, c"add", c"(Ljava/lang/Object;)Z", "HashSet.add")?;
+        let table = env.ready_table()?;
+        // SAFETY: exact NewObjectA, CallBooleanMethodA and deletion slots.
+        let (new, add, delete) = unsafe {
+            (
+                addr_of!((*table).new_object_a).read(),
+                addr_of!((*table).call_boolean_method_a).read(),
+                addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let new = new.ok_or(Error::MissingFunction("NewObjectA"))?;
+        let add = add.ok_or(Error::MissingFunction("CallBooleanMethodA"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        // SAFETY: exact no-argument HashSet constructor.
+        let set = env.owned_ref(
+            unsafe {
+                new(
+                    env.ptr.as_ptr(),
+                    class.0.ptr.as_ptr(),
+                    constructor.as_ptr(),
+                    core::ptr::null(),
+                )
+            },
+            delete,
+            "HashSet",
+        )?;
+        for value in values {
+            let text = new_key(env, value)?;
+            let args = [JValue {
+                object: text.ptr.as_ptr(),
+            }];
+            // SAFETY: String is a Java Object; HashSet.add copies reference.
+            unsafe {
+                add(
+                    env.ptr.as_ptr(),
+                    set.ptr.as_ptr(),
+                    add_id.as_ptr(),
+                    args.as_ptr(),
+                )
+            };
+            if env.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        let id = self.methods.string_set.get(
+            env,
+            &self.class,
+            c"putStringSet",
+            c"(Ljava/lang/String;Ljava/util/Set;)Landroid/content/SharedPreferences$Editor;",
+        )?;
+        self.put(
+            id,
+            key,
+            Some(JValue {
+                object: set.ptr.as_ptr(),
+            }),
+        )
+    }
+
     pub fn put_int(&mut self, key: &str, value: i32) -> Result<(), Error> {
         let id = self.methods.int.get(
             self.value.env,
@@ -429,6 +608,30 @@ impl AppPreferenceEditor<'_, '_> {
             c"(Ljava/lang/String;)Landroid/content/SharedPreferences$Editor;",
         )?;
         self.put(id, key, None)
+    }
+
+    /// Stage clearing this one app-private preferences file. Like Android's
+    /// ordinary Editor contract, clear is applied before pending puts, and
+    /// no changes become visible until the caller applies or commits.
+    pub fn clear(&mut self) -> Result<(), Error> {
+        let env = self.value.env;
+        let id = self.methods.clear.get(
+            env,
+            &self.class,
+            c"clear",
+            c"()Landroid/content/SharedPreferences$Editor;",
+        )?;
+        // SAFETY: exact no-argument Editor.clear on owned matching object.
+        self.value = unsafe {
+            call_object(
+                env,
+                self.value.ptr,
+                id,
+                &[],
+                "SharedPreferences.Editor.clear",
+            )
+        }?;
+        Ok(())
     }
 
     // Only the fixed Editor descriptors above can reach this call.

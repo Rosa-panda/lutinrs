@@ -7,9 +7,11 @@ public class Context {
     public void sendBroadcast(Intent intent) { lastBroadcast = intent; }
     private final ClipboardManager clipboard = new ClipboardManager();
     public boolean allowNetworkState;
+    public boolean allowNotifications;
+    public final android.app.NotificationManager notifications = new android.app.NotificationManager();
     public final android.net.ConnectivityManager connectivity = new android.net.ConnectivityManager();
     public Object getSystemService(String name) {
-        return name.equals("clipboard") ? clipboard : name.equals("activity") ? new android.app.ActivityManager() : name.equals("power") ? new android.os.PowerManager() : name.equals("connectivity") ? connectivity : null;
+        return name.equals("clipboard") ? clipboard : name.equals("activity") ? new android.app.ActivityManager() : name.equals("power") ? new android.os.PowerManager() : name.equals("connectivity") ? connectivity : name.equals("notification") ? notifications : null;
     }
     public java.io.File getExternalFilesDir(String type) {
         if (type != null) throw new IllegalArgumentException("expected base external files");
@@ -23,7 +25,7 @@ public class Context {
         return new java.io.File[]{null, new java.io.File("/fixture/secondary/cache")};
     }
     public int checkSelfPermission(String permission) {
-        return permission.equals("dev.fixture.GRANTED") || (allowNetworkState && permission.equals("android.permission.ACCESS_NETWORK_STATE")) ? 0 : -1;
+        return permission.equals("dev.fixture.GRANTED") || (allowNetworkState && permission.equals("android.permission.ACCESS_NETWORK_STATE")) || (allowNotifications && permission.equals("android.permission.POST_NOTIFICATIONS")) ? 0 : -1;
     }
     public android.content.res.Resources getResources() { return new android.content.res.Resources(); }
     public String getPackageName() { return "dev.lutinrs.fixture"; }
@@ -40,6 +42,7 @@ public class Context {
     }
     private static final class MemoryPreferences implements SharedPreferences {
         private final Map<String, Object> values = new HashMap<>();
+        @SuppressWarnings("unchecked") @Override public java.util.Set<String> getStringSet(String key, java.util.Set<String> fallback) { return (java.util.Set<String>) values.getOrDefault(key, fallback); }
         @Override public String getString(String key, String fallback) { return (String) values.getOrDefault(key, fallback); }
         @Override public int getInt(String key, int fallback) { return (Integer) values.getOrDefault(key, fallback); }
         @Override public float getFloat(String key, float fallback) { return (Float) values.getOrDefault(key, fallback); }
@@ -49,6 +52,9 @@ public class Context {
         @Override public Editor edit() {
             return new Editor() {
                 private final Map<String, Object> pending = new HashMap<>();
+                private boolean clear;
+                @Override public Editor clear() { clear=true; return this; }
+                @Override public Editor putStringSet(String key, java.util.Set<String> value) { pending.put(key, new java.util.HashSet<>(value)); return this; }
                 @Override public Editor putString(String key, String value) { pending.put(key, value); return this; }
                 @Override public Editor putInt(String key, int value) { pending.put(key, value); return this; }
                 @Override public Editor putFloat(String key, float value) { pending.put(key, value); return this; }
@@ -56,6 +62,7 @@ public class Context {
                 @Override public Editor putBoolean(String key, boolean value) { pending.put(key, value); return this; }
                 @Override public Editor remove(String key) { pending.put(key, null); return this; }
                 @Override public void apply() {
+                    if (clear) values.clear();
                     for (var entry : pending.entrySet()) {
                         if (entry.getValue() == null) values.remove(entry.getKey());
                         else values.put(entry.getKey(), entry.getValue());

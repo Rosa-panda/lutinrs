@@ -1,6 +1,6 @@
 //! Scoped Intent metadata and UTF-16 decoding for the typed Android API.
 use super::super::{Env, Error, JValue, LocalClass, OwnedRef};
-use super::calls::{copy_string, copy_string_bounded, method_id, object_no_args};
+use super::calls::{copy_string, copy_string_array, method_id, object_no_args};
 use core::{
     ffi::{c_void, CStr},
     ptr::{addr_of, NonNull},
@@ -387,17 +387,13 @@ impl ActivityIntent<'_, '_> {
         let key = new_key(env, name)?;
         let table = env.ready_table()?;
         // SAFETY: exact typed JNI array and object call slots.
-        let (call, length, get, delete) = unsafe {
+        let (call, delete) = unsafe {
             (
                 addr_of!((*table).call_object_method_a).read(),
-                addr_of!((*table).get_array_length).read(),
-                addr_of!((*table).get_object_array_element).read(),
                 addr_of!((*table).delete_local_ref).read(),
             )
         };
         let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
-        let length = length.ok_or(Error::MissingFunction("GetArrayLength"))?;
-        let get = get.ok_or(Error::MissingFunction("GetObjectArrayElement"))?;
         let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
         let args = [JValue {
             object: key.ptr.as_ptr(),
@@ -416,34 +412,8 @@ impl ActivityIntent<'_, '_> {
             Err(Error::NullResult(_)) => return Ok(None),
             Err(e) => return Err(e),
         };
-        // SAFETY: array is a live String[].
-        let len = unsafe { length(env.ptr.as_ptr(), array.ptr.as_ptr()) };
-        if env.exception_pending()? {
-            return Err(Error::PendingException);
-        }
-        let count = usize::try_from(len).map_err(|_| Error::ArrayTooLarge)?;
-        if count > max_elements {
-            return Err(Error::ArrayTooLarge);
-        }
-        let mut out = Vec::new();
-        out.try_reserve_exact(count)
-            .map_err(|_| Error::ArrayAllocationFailed)?;
-        let mut remaining = max_utf16_units;
-        for index in 0..len {
-            // SAFETY: index is in bounds; each String or null yields at most
-            // one scoped reference and is consumed before the next element.
-            let value = unsafe { get(env.ptr.as_ptr(), array.ptr.as_ptr(), index) };
-            match env.owned_ref(value, delete, "String[] element") {
-                Ok(value) => {
-                    let (text, units) = copy_string_bounded(value, remaining)?;
-                    remaining -= units;
-                    out.push(Some(text));
-                }
-                Err(Error::NullResult(_)) => out.push(None),
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(Some(out))
+        // SAFETY: exact getStringArrayExtra return descriptor is String[].
+        unsafe { copy_string_array(array, max_elements, max_utf16_units) }.map(Some)
     }
 
     /// Read the optional action assigned to the current Intent.
