@@ -13,6 +13,7 @@ lutin-android-bridge = { path = "../.." }
 
 [package.metadata.android]
 package = "dev.lutinrs.nativecore"
+assets = "assets"
 build_targets = ["aarch64-linux-android"]
 
 [package.metadata.android.sdk]

@@ -74,6 +74,7 @@ const MAX_SAVED: usize = 1 << 20;
 pub enum NativeActivityError {
     NullActivity,
     NullCallbacks,
+    NullAssetManager,
     AlreadyInstalled,
     InvalidSavedState,
     AppRejected,
@@ -164,6 +165,14 @@ impl NativeActivityContext<'_> {
     }
     pub fn sdk_version(&self) -> Result<i32, NativeActivityError> {
         Ok(self.check()?.sdk_version)
+    }
+    /// Borrow the Activity's own public native asset manager directly.
+    /// No JVM lookup or reference creation is required.
+    pub fn assets(&self) -> Result<crate::raw::android::NativeAssets<'_>, NativeActivityError> {
+        let manager = NonNull::new(self.check()?.asset_manager)
+            .ok_or(NativeActivityError::NullAssetManager)?;
+        // SAFETY: ANativeActivity owns assetManager throughout this live callback.
+        Ok(unsafe { crate::raw::android::NativeAssets::from_activity(manager) })
     }
     /// Scoped JNI main-thread environment. Never store it across callbacks.
     pub fn env(&self) -> Result<Env<'_>, NativeActivityError> {

@@ -1,11 +1,16 @@
 //! Narrow Android framework operations. Calls that resolve Android platform
 //! classes require Android; building the API on a host does not execute them.
 
+#[cfg(any(target_os = "android", all(test, unix)))]
+#[path = "asset_region.rs"]
+mod asset_region;
 #[cfg(any(target_os = "android", test))]
 #[path = "assets.rs"]
 mod assets;
 #[cfg(target_os = "android")]
-pub use assets::{AppAsset, AppAssetDir, AppAssets, AssetMode};
+pub use assets::{AppAsset, AppAssetDir, AppAssets, AssetMode, NativeAssets};
+#[cfg(target_os = "android")]
+pub use asset_region::AssetRegion;
 #[path = "app_info.rs"]
 mod app_info;
 #[path = "android_calls.rs"]

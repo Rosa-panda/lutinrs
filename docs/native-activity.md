@@ -56,3 +56,11 @@ requests normal app-only finish to observe Destroy. No global input,
 capture or other-window interactions.
 
 The independent fixture records a distinct instance identity for each create. Android may legitimately recreate the Activity during initial configuration before attaching its window; verification now checks balanced earlier lifetimes and one settled main-thread instance, then requires that exact instance and PID to survive warm pause/resume. A new finish launch must have a distinct process and balanced create/destroy events. This does not treat a restarted or unbalanced Activity as success.
+
+### Direct asset manager
+
+The callback-scoped `NativeActivityContext::assets` borrows the platform's
+public `ANativeActivity.assetManager` field. The Rust asset and directory
+guards are identical to the JNI-based adapter, but this path performs no JVM
+lookup. Children cannot outlive the live Activity callback. The independent
+fixture reads its APK's fixed asset before the first JNI query.

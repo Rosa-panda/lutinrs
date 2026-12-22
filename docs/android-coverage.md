@@ -917,3 +917,14 @@ anything. See [StatFs](https://developer.android.com/reference/android/os/StatFs
 and [Android 15 implementation](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/os/StatFs.java).
 Host fixtures check synthetic values above 32-bit range and a missing
 external cache; Android smoke checks the app's own internal capacity.
+
+### Bounded APK asset descriptor
+
+The public [NDK asset API](https://developer.android.com/ndk/reference/group/asset)
+returns a fresh descriptor plus a 64-bit start and length for an uncompressed
+asset. [AOSP's native implementation](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android14-mainline-mediaprovider-release/native/android/asset_manager.cpp)
+is the reference for this boundary. LutinRS owns the descriptor independently
+of the AssetManager and restricts positional and sequential reads to the
+validated extent; a caller cannot obtain the surrounding APK descriptor from
+this API. Compressed assets continue to use the existing streaming reader.
+This is a bounded data-plane path, not a measured throughput improvement.

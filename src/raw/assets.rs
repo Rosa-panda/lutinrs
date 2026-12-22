@@ -12,6 +12,7 @@ fn valid_path(path: &str, directory: bool) -> bool {
 #[cfg(target_os = "android")]
 mod platform {
     use super::super::super::{Env, Error, OwnedRef, RawEnv};
+    use super::super::asset_region::AssetRegion;
     use super::super::calls::object_no_args;
     use super::valid_path;
     use core::{
@@ -21,7 +22,9 @@ mod platform {
     };
     use std::{
         ffi::CString,
+        fs::File,
         io::{self, Read, Seek, SeekFrom},
+        os::fd::{FromRawFd, OwnedFd},
         rc::Rc,
     };
 
@@ -40,6 +43,11 @@ mod platform {
         fn AAsset_read(asset: *mut c_void, buffer: *mut c_void, count: usize) -> i32;
         fn AAsset_seek64(asset: *mut c_void, offset: i64, whence: i32) -> i64;
         fn AAsset_getLength64(asset: *mut c_void) -> i64;
+        fn AAsset_openFileDescriptor64(
+            asset: *mut c_void,
+            start: *mut i64,
+            length: *mut i64,
+        ) -> i32;
         fn AAsset_close(asset: *mut c_void);
     }
 
@@ -58,6 +66,29 @@ mod platform {
     pub struct AppAssets<'env, 'thread> {
         _java: OwnedRef<'env, 'thread>,
         native: NonNull<c_void>,
+    }
+
+    /// Borrowed native manager of this application's current Activity.
+    /// Unlike AppAssets, this path needs no Java object lookup or JNI frame.
+    /// The Activity callback owns the native manager; open children cannot
+    /// outlive the borrowed context.
+    pub struct NativeAssets<'activity> {
+        native: NonNull<c_void>,
+        _context: PhantomData<&'activity ()>,
+        _thread: PhantomData<Rc<()>>,
+    }
+
+    impl NativeAssets<'_> {
+        /// Only the native Activity implementation constructs this guard.
+        /// SAFETY: the raw manager is live for the returned borrow and belongs
+        /// to the app's current callback scope.
+        pub(crate) unsafe fn from_activity(native: NonNull<c_void>) -> Self {
+            Self {
+                native,
+                _context: PhantomData,
+                _thread: PhantomData,
+            }
+        }
     }
 
     /// Open read-only APK asset. Not shared across threads; close on Drop.
@@ -119,44 +150,67 @@ mod platform {
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid asset name"))
     }
 
+    fn open_asset<'manager>(
+        manager: &'manager NonNull<c_void>,
+        path: &str,
+        mode: AssetMode,
+    ) -> io::Result<AppAsset<'manager>> {
+        let path = name(path, false)?;
+        // SAFETY: callers borrow a live platform manager and valid path.
+        let native = unsafe { AAssetManager_open(manager.as_ptr(), path.as_ptr(), mode as i32) };
+        let native = NonNull::new(native).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "APK asset could not be opened")
+        })?;
+        Ok(AppAsset {
+            native,
+            _manager: PhantomData,
+            _thread: PhantomData,
+        })
+    }
+
+    fn open_asset_dir<'manager>(
+        manager: &'manager NonNull<c_void>,
+        path: &str,
+    ) -> io::Result<AppAssetDir<'manager>> {
+        let path = name(path, true)?;
+        // SAFETY: callers borrow a live platform manager and valid path.
+        let native = unsafe { AAssetManager_openDir(manager.as_ptr(), path.as_ptr()) };
+        let native = NonNull::new(native).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "APK asset directory could not be opened",
+            )
+        })?;
+        Ok(AppAssetDir {
+            native,
+            _manager: PhantomData,
+            _thread: PhantomData,
+        })
+    }
+
+    macro_rules! asset_access {
+        () => {
+            pub fn open(&self, path: &str) -> io::Result<AppAsset<'_>> {
+                self.open_with_mode(path, AssetMode::Streaming)
+            }
+
+            pub fn open_with_mode(&self, path: &str, mode: AssetMode) -> io::Result<AppAsset<'_>> {
+                open_asset(&self.native, path, mode)
+            }
+
+            /// Iterate filenames directly in an asset directory (empty string = root).
+            pub fn open_dir(&self, path: &str) -> io::Result<AppAssetDir<'_>> {
+                open_asset_dir(&self.native, path)
+            }
+        };
+    }
+
     impl AppAssets<'_, '_> {
-        pub fn open(&self, path: &str) -> io::Result<AppAsset<'_>> {
-            self.open_with_mode(path, AssetMode::Streaming)
-        }
+        asset_access!();
+    }
 
-        pub fn open_with_mode(&self, path: &str, mode: AssetMode) -> io::Result<AppAsset<'_>> {
-            let path = name(path, false)?;
-            // SAFETY: native manager remains valid through its held Java
-            // owner; path is a live relative C string.
-            let native =
-                unsafe { AAssetManager_open(self.native.as_ptr(), path.as_ptr(), mode as i32) };
-            let native = NonNull::new(native).ok_or_else(|| {
-                io::Error::new(io::ErrorKind::NotFound, "APK asset could not be opened")
-            })?;
-            Ok(AppAsset {
-                native,
-                _manager: PhantomData,
-                _thread: PhantomData,
-            })
-        }
-
-        /// Iterate filenames directly in an asset directory (empty string = root).
-        pub fn open_dir(&self, path: &str) -> io::Result<AppAssetDir<'_>> {
-            let path = name(path, true)?;
-            // SAFETY: held manager and valid C string.
-            let native = unsafe { AAssetManager_openDir(self.native.as_ptr(), path.as_ptr()) };
-            let native = NonNull::new(native).ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "APK asset directory could not be opened",
-                )
-            })?;
-            Ok(AppAssetDir {
-                native,
-                _manager: PhantomData,
-                _thread: PhantomData,
-            })
-        }
+    impl NativeAssets<'_> {
+        asset_access!();
     }
 
     impl AppAsset<'_> {
@@ -164,6 +218,30 @@ mod platform {
             // SAFETY: this guard owns the live asset.
             u64::try_from(unsafe { AAsset_getLength64(self.native.as_ptr()) })
                 .map_err(|_| io::Error::other("invalid APK asset length"))
+        }
+
+        /// Obtain an independent bounded positional reader for an uncompressed
+        /// asset. Compressed assets have no direct descriptor; keep using Read.
+        pub fn try_region(&self) -> io::Result<Option<AssetRegion>> {
+            let (mut start, mut length) = (-1i64, -1i64);
+            // SAFETY: live asset; both output slots match off64_t. Android
+            // returns a newly owned descriptor on success.
+            let fd = unsafe {
+                AAsset_openFileDescriptor64(self.native.as_ptr(), &mut start, &mut length)
+            };
+            if fd < 0 {
+                return Ok(None);
+            }
+            // SAFETY: successful native return transfers a fresh descriptor.
+            let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+            let region = AssetRegion::new(File::from(fd), start, length)?;
+            if region.len() != self.len()? {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "APK asset extent length mismatch",
+                ));
+            }
+            Ok(Some(region))
         }
 
         pub fn is_empty(&self) -> io::Result<bool> {
@@ -243,7 +321,7 @@ mod platform {
 }
 
 #[cfg(target_os = "android")]
-pub use platform::{AppAsset, AppAssetDir, AppAssets, AssetMode};
+pub use platform::{AppAsset, AppAssetDir, AppAssets, AssetMode, NativeAssets};
 
 #[cfg(test)]
 mod tests {

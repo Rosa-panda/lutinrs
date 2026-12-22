@@ -1354,6 +1354,38 @@ fn verify_app_assets(
     {
         return Err("APK asset directory missing fixture".into());
     }
+    // The cloud fixture packages the same known bytes twice, once compressed
+    // and once uncompressed. The ordinary raw demo has only the original asset.
+    if manager
+        .open_dir("")?
+        .any(|name| matches!(name.as_deref(), Ok("lutinrs-smoke-stored.bin")))
+    {
+        if asset.try_region()?.is_some() {
+            return Err("compressed APK asset unexpectedly offered a descriptor".into());
+        }
+        let mut region = {
+            let stored = manager.open("lutinrs-smoke-stored.bin")?;
+            stored
+                .try_region()?
+                .ok_or("stored APK asset has no descriptor")?
+        };
+        let mut tail = [0x55u8; 8];
+        if region.len() != FIXTURE.len() as u64
+            || region.read_at(region.len() - 3, &mut tail)? != 3
+            || tail[..3] != FIXTURE[FIXTURE.len() - 3..]
+            || tail[3..] != [0x55; 5]
+            || region.stream_position()? != 0
+            || region.seek(SeekFrom::End(1)).is_ok()
+        {
+            return Err("APK asset descriptor bounds mismatch".into());
+        }
+        let mut region_bytes = Vec::new();
+        region.read_to_end(&mut region_bytes)?;
+        if region_bytes != FIXTURE {
+            return Err("APK asset descriptor bytes mismatch".into());
+        }
+        log::info!("LutinRS verified bounded APK asset descriptor");
+    }
     log::info!("LutinRS verified APK asset read, seek and directory");
     Ok(())
 }

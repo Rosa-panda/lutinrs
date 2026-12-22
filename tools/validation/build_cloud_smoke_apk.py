@@ -14,6 +14,7 @@ from check_callback_apk import check_manifest, check_packaging, LIMIT_APK, LIMIT
 PACKAGE = "dev.lutinrs.runnable"
 LIBRARY = "liblutinrs_runnable_demo.so"
 ASSET = "assets/lutinrs-smoke.txt"
+STORED_ASSET = "assets/lutinrs-smoke-stored.bin"
 CLASS = f"{PACKAGE}.CloudActivity"
 RECEIVER = f"{PACKAGE}.CloudReceiver"
 MANIFEST = f'''<manifest xmlns:android="http://schemas.android.com/apk/res/android"
@@ -96,6 +97,7 @@ def build(source, callback, cli, sdk, platform, abi, output):
             if original.read(assets[0]) != fixture:
                 raise ValueError("source APK asset differs from the build fixture")
             result.writestr(ASSET, fixture, compress_type=zipfile.ZIP_DEFLATED)
+            result.writestr(STORED_ASSET, fixture, compress_type=zipfile.ZIP_STORED)
             for filename, *_ in classes:
                 result.write(root / filename, filename, compress_type=zipfile.ZIP_STORED)
         aligned = root / "aligned.apk"
@@ -121,8 +123,11 @@ def build(source, callback, cli, sdk, platform, abi, output):
         check_packaging(signed, abi, LIBRARY, expected)
         with zipfile.ZipFile(signed) as final:
             assets = [i for i in final.infolist() if i.filename == ASSET]
-            if len(assets) != 1 or final.read(assets[0]) != fixture:
-                raise ValueError("signed APK asset differs from the source fixture")
+            stored = [i for i in final.infolist() if i.filename == STORED_ASSET]
+            if (len(assets) != 1 or assets[0].compress_type != zipfile.ZIP_DEFLATED
+                    or final.read(assets[0]) != fixture or len(stored) != 1
+                    or stored[0].compress_type != zipfile.ZIP_STORED or final.read(stored[0]) != fixture):
+                raise ValueError("signed APK asset fixtures differ from expected storage and bytes")
             for filename, *_ in classes:
                 entries = [i for i in final.infolist() if i.filename == filename]
                 if len(entries) != 1 or final.read(entries[0]) != (root / filename).read_bytes():

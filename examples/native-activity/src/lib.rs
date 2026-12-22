@@ -8,6 +8,7 @@ use lutin_android_bridge::native::{
 use lutin_android_bridge::rust_native_activity;
 use std::{
     ffi::CString,
+    io::Read,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
@@ -38,6 +39,19 @@ impl NativeActivityHandler for Demo {
         context: &NativeActivityContext<'_>,
         saved: &[u8],
     ) -> Result<Self, NativeActivityError> {
+        // Before any JNI query: direct ANativeActivity asset manager must
+        // deliver the disposable APK's fixed asset bytes.
+        let assets = context.assets()?;
+        let mut asset = assets
+            .open("native-fixture.txt")
+            .map_err(|_| NativeActivityError::AppRejected)?;
+        let mut bytes = Vec::new();
+        asset
+            .read_to_end(&mut bytes)
+            .map_err(|_| NativeActivityError::AppRejected)?;
+        if bytes != b"LutinRS native Activity asset fixture\n" {
+            return Err(NativeActivityError::AppRejected);
+        }
         let env = context.env()?;
         let activity = context.activity()?;
         let package = unsafe { env.app_package_name(activity) }?;
