@@ -12,7 +12,7 @@ subject to normal Android permissions and policy.
 | JNI and ART | Thread/VM-bound local and global references, owned attachment, exact typed function table, exception discipline, trusted bundled callback DEX, distinct app object and class owners | In use; expand exact typed ABI and callback lifecycle where demanded |
 | Native audio and app calling | AAudio stream/native callback lifetime, preallocated SPSC PCM, async control/disconnect, app-owned focus and communication route ownership, explicit app-call consent; later native input and latency/underrun policy | **Active first** |
 | Native event loop | ALooper owner and fd registration, poll / wake, tokenized stale event handling, explicit unregister/teardown; no indefinite autonomous loop | Implemented; actual isolated native worker validation pending |
-| Native graphics / surfaces | ANativeWindow ownership and checked producer lock/post; AHardwareBuffer allocation/write/sync-fence ownership; EGL/Vulkan interop seam | Native resource layer implemented; next explicit GPU import and frame timing |
+| Native graphics / surfaces | ANativeWindow ownership and checked producer lock/post; AHardwareBuffer allocation/write/sync-fence ownership; EGL/Vulkan interop seam | Native resources plus direct EGL context/surface ownership; next explicit GPU import and frame timing |
 | Input | App-owned NDK input queue/event lifetime, typed key/touch queries and historical pointer batches, checked pre-dispatch/finish and dedicated-looper registration | Implemented direct layer; native Activity integration in progress |
 | Core Android service calls | Typed public framework contracts and explicit callback/resource ownership; ordinary app-only phone/VoIP integration, OS dialer and Telecom app-call lifecycle | In progress |
 | Storage and memory | App-owned dirs/assets, user-selected grant-scoped descriptors, direct ASharedMemory allocation/mmap/protection ownership, app-synchronized zero-copy seam | Native shared-memory layer in use; additional explicit IPC integration |
@@ -38,6 +38,7 @@ Each subsystem should distinguish:
    build and real platform callbacks are separately reported. No claim
    of measured performance without the relevant device workload.
 
+Direct EGL is documented in [native-egl.md](native-egl.md).
 Native audio work is documented in [native-audio.md](native-audio.md);
 current implemented API groups and evidence are tracked in
 [android-coverage.md](android-coverage.md). This is an open extension

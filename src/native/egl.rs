@@ -1,0 +1,390 @@
+//! Native EGL 1.4 rendering resources for the application's own surfaces.
+//! EGL displays are process-global and therefore are never auto-terminated
+//! by this module. Contexts and surfaces have independent Rust ownership.
+use super::NativeWindow;
+use core::{ffi::c_void, ptr};
+use std::{marker::PhantomData, rc::Rc};
+
+type Handle = *mut c_void;
+type EglBoolean = u32;
+const NONE: i32 = 0x3038;
+const SURFACE_TYPE: i32 = 0x3033;
+const PBUFFER_BIT: i32 = 1;
+const WINDOW_BIT: i32 = 4;
+const RENDERABLE_TYPE: i32 = 0x3040;
+const ES2_BIT: i32 = 4;
+const ES_API: u32 = 0x30a0;
+const CLIENT_VERSION: i32 = 0x3098;
+const WIDTH: i32 = 0x3057;
+const HEIGHT: i32 = 0x3056;
+const RED_SIZE: i32 = 0x3024;
+const GREEN_SIZE: i32 = 0x3023;
+const BLUE_SIZE: i32 = 0x3022;
+const ALPHA_SIZE: i32 = 0x3021;
+const NATIVE_VISUAL_ID: i32 = 0x302e;
+
+#[link(name = "EGL")]
+unsafe extern "C" {
+    fn eglGetDisplay(native_display: Handle) -> Handle;
+    fn eglInitialize(display: Handle, major: *mut i32, minor: *mut i32) -> EglBoolean;
+    fn eglGetError() -> i32;
+    fn eglBindAPI(api: u32) -> EglBoolean;
+    fn eglQueryAPI() -> u32;
+    fn eglChooseConfig(
+        display: Handle,
+        attrs: *const i32,
+        configs: *mut Handle,
+        size: i32,
+        count: *mut i32,
+    ) -> EglBoolean;
+    fn eglGetConfigAttrib(
+        display: Handle,
+        config: Handle,
+        attr: i32,
+        value: *mut i32,
+    ) -> EglBoolean;
+    fn eglCreateContext(
+        display: Handle,
+        config: Handle,
+        share: Handle,
+        attrs: *const i32,
+    ) -> Handle;
+    fn eglDestroyContext(display: Handle, context: Handle) -> EglBoolean;
+    fn eglCreatePbufferSurface(display: Handle, config: Handle, attrs: *const i32) -> Handle;
+    fn eglCreateWindowSurface(
+        display: Handle,
+        config: Handle,
+        window: Handle,
+        attrs: *const i32,
+    ) -> Handle;
+    fn eglDestroySurface(display: Handle, surface: Handle) -> EglBoolean;
+    fn eglGetCurrentContext() -> Handle;
+    fn eglMakeCurrent(display: Handle, draw: Handle, read: Handle, ctx: Handle) -> EglBoolean;
+    fn eglSwapBuffers(display: Handle, surface: Handle) -> EglBoolean;
+    fn eglQuerySurface(display: Handle, surface: Handle, attr: i32, value: *mut i32) -> EglBoolean;
+    fn eglTerminate(display: Handle) -> EglBoolean;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EglError {
+    InvalidSize,
+    NoConfiguration,
+    ContextAlreadyCurrent,
+    SurfaceMismatch,
+    ContextPoisoned,
+    Native { operation: &'static str, code: i32 },
+}
+impl core::fmt::Display for EglError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for EglError {}
+fn error(operation: &'static str) -> EglError {
+    EglError::Native {
+        operation,
+        code: unsafe { eglGetError() },
+    }
+}
+fn check(operation: &'static str, ok: EglBoolean) -> Result<(), EglError> {
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(error(operation))
+    }
+}
+fn handle(operation: &'static str, ptr: Handle) -> Result<Handle, EglError> {
+    if ptr.is_null() {
+        Err(error(operation))
+    } else {
+        Ok(ptr)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EglSurfaceKind {
+    Pbuffer,
+    Window,
+}
+
+/// An initialized default display. EGL shares this handle across the process;
+/// dropping this token does not invalidate another renderer's resources.
+pub struct EglDisplay {
+    raw: Handle,
+    version: (i32, i32),
+    _thread: PhantomData<Rc<()>>,
+}
+impl EglDisplay {
+    pub fn initialize_default() -> Result<Self, EglError> {
+        let raw = handle("eglGetDisplay", unsafe { eglGetDisplay(ptr::null_mut()) })?;
+        let (mut major, mut minor) = (0, 0);
+        check("eglInitialize", unsafe {
+            eglInitialize(raw, &mut major, &mut minor)
+        })?;
+        Ok(Self {
+            raw,
+            version: (major, minor),
+            _thread: PhantomData,
+        })
+    }
+    pub fn version(&self) -> (i32, i32) {
+        self.version
+    }
+    /// Explicitly terminate the process display, invalidating ALL its EGL resources.
+    /// # Safety
+    /// No other display tokens, contexts, surfaces, threads or external
+    /// renderers may be using this display, including Android framework ones.
+    pub unsafe fn terminate_exclusive(self) -> Result<(), EglError> {
+        check("eglTerminate", unsafe { eglTerminate(self.raw) })
+    }
+    /// Select an ES2 configuration with at least eight bits per RGBA channel.
+    pub fn rgba8_config(&self, kind: EglSurfaceKind) -> Result<EglConfig<'_>, EglError> {
+        let bit = match kind {
+            EglSurfaceKind::Pbuffer => PBUFFER_BIT,
+            EglSurfaceKind::Window => WINDOW_BIT,
+        };
+        let attrs = [
+            SURFACE_TYPE,
+            bit,
+            RENDERABLE_TYPE,
+            ES2_BIT,
+            RED_SIZE,
+            8,
+            GREEN_SIZE,
+            8,
+            BLUE_SIZE,
+            8,
+            ALPHA_SIZE,
+            8,
+            NONE,
+        ];
+        let mut raw = ptr::null_mut();
+        let mut count = 0;
+        check("eglChooseConfig", unsafe {
+            eglChooseConfig(self.raw, attrs.as_ptr(), &mut raw, 1, &mut count)
+        })?;
+        if count != 1 || raw.is_null() {
+            return Err(EglError::NoConfiguration);
+        }
+        Ok(EglConfig {
+            display: self,
+            raw,
+            kind,
+        })
+    }
+}
+
+pub struct EglConfig<'d> {
+    display: &'d EglDisplay,
+    raw: Handle,
+    kind: EglSurfaceKind,
+}
+impl<'d> EglConfig<'d> {
+    /// Window producer pixel format compatible with this config.
+    pub fn native_visual_id(&self) -> Result<i32, EglError> {
+        let mut value = 0;
+        check("eglGetConfigAttrib", unsafe {
+            eglGetConfigAttrib(self.display.raw, self.raw, NATIVE_VISUAL_ID, &mut value)
+        })?;
+        Ok(value)
+    }
+    pub fn context(&self) -> Result<EglContext<'d>, EglError> {
+        // Binding changes thread-local EGL client API. Do not replace another
+        // live context; restore previous API regardless of create outcome.
+        if !unsafe { eglGetCurrentContext() }.is_null() {
+            return Err(EglError::ContextAlreadyCurrent);
+        }
+        let previous = unsafe { eglQueryAPI() };
+        check("eglBindAPI", unsafe { eglBindAPI(ES_API) })?;
+        // eglGetCurrentContext is scoped to the currently bound client API.
+        // Repeat after binding ES before making any context changes.
+        if !unsafe { eglGetCurrentContext() }.is_null() {
+            check("eglBindAPI restore", unsafe { eglBindAPI(previous) })?;
+            return Err(EglError::ContextAlreadyCurrent);
+        }
+        let attrs = [CLIENT_VERSION, 2, NONE];
+        let result = handle("eglCreateContext", unsafe {
+            eglCreateContext(self.display.raw, self.raw, ptr::null_mut(), attrs.as_ptr())
+        });
+        let restore = check("eglBindAPI restore", unsafe { eglBindAPI(previous) });
+        let raw = result?;
+        if let Err(e) = restore {
+            unsafe {
+                eglDestroyContext(self.display.raw, raw);
+            }
+            return Err(e);
+        }
+        Ok(EglContext {
+            display: self.display,
+            config: self.raw,
+            raw,
+            poisoned: false,
+        })
+    }
+    pub fn pbuffer(&self, width: i32, height: i32) -> Result<EglSurface<'d, 'static>, EglError> {
+        if self.kind != EglSurfaceKind::Pbuffer {
+            return Err(EglError::SurfaceMismatch);
+        }
+        if width <= 0 || height <= 0 {
+            return Err(EglError::InvalidSize);
+        }
+        let attrs = [WIDTH, width, HEIGHT, height, NONE];
+        let raw = handle("eglCreatePbufferSurface", unsafe {
+            eglCreatePbufferSurface(self.display.raw, self.raw, attrs.as_ptr())
+        })?;
+        Ok(EglSurface {
+            display: self.display,
+            config: self.raw,
+            raw,
+            _window: PhantomData,
+        })
+    }
+    /// The mutable borrow prevents simultaneous CPU lock or geometry changes
+    /// via this NativeWindow until EGL destroys its surface.
+    pub fn window<'w>(&self, window: &'w mut NativeWindow) -> Result<EglSurface<'d, 'w>, EglError> {
+        if self.kind != EglSurfaceKind::Window {
+            return Err(EglError::SurfaceMismatch);
+        }
+        let raw = handle("eglCreateWindowSurface", unsafe {
+            eglCreateWindowSurface(
+                self.display.raw,
+                self.raw,
+                window.as_raw().as_ptr(),
+                [NONE].as_ptr(),
+            )
+        })?;
+        Ok(EglSurface {
+            display: self.display,
+            config: self.raw,
+            raw,
+            _window: PhantomData,
+        })
+    }
+}
+
+pub struct EglSurface<'d, 'w> {
+    display: &'d EglDisplay,
+    config: Handle,
+    raw: Handle,
+    _window: PhantomData<&'w mut NativeWindow>,
+}
+impl EglSurface<'_, '_> {
+    pub fn size(&self) -> Result<(i32, i32), EglError> {
+        let (mut w, mut h) = (0, 0);
+        check("eglQuerySurface width", unsafe {
+            eglQuerySurface(self.display.raw, self.raw, WIDTH, &mut w)
+        })?;
+        check("eglQuerySurface height", unsafe {
+            eglQuerySurface(self.display.raw, self.raw, HEIGHT, &mut h)
+        })?;
+        Ok((w, h))
+    }
+}
+impl Drop for EglSurface<'_, '_> {
+    fn drop(&mut self) {
+        unsafe {
+            eglDestroySurface(self.display.raw, self.raw);
+        }
+    }
+}
+
+pub struct EglContext<'d> {
+    display: &'d EglDisplay,
+    config: Handle,
+    raw: Handle,
+    poisoned: bool,
+}
+impl<'d> EglContext<'d> {
+    /// Bind an owned context and surface for native GL rendering on this
+    /// thread. No existing current context is silently replaced.
+    pub fn bind<'a, 'w>(
+        &'a mut self,
+        surface: &'a mut EglSurface<'d, 'w>,
+    ) -> Result<CurrentEgl<'a, 'd, 'w>, EglError> {
+        if self.poisoned {
+            return Err(EglError::ContextPoisoned);
+        }
+        if self.display.raw != surface.display.raw || self.config != surface.config {
+            return Err(EglError::SurfaceMismatch);
+        }
+        if !unsafe { eglGetCurrentContext() }.is_null() {
+            return Err(EglError::ContextAlreadyCurrent);
+        }
+        let previous = unsafe { eglQueryAPI() };
+        check("eglBindAPI", unsafe { eglBindAPI(ES_API) })?;
+        if !unsafe { eglGetCurrentContext() }.is_null() {
+            if let Err(e) = check("eglBindAPI restore", unsafe { eglBindAPI(previous) }) {
+                self.poisoned = true;
+                return Err(e);
+            }
+            return Err(EglError::ContextAlreadyCurrent);
+        }
+        if let Err(e) = check("eglMakeCurrent", unsafe {
+            eglMakeCurrent(self.display.raw, surface.raw, surface.raw, self.raw)
+        }) {
+            if unsafe { eglBindAPI(previous) } == 0 {
+                self.poisoned = true;
+            }
+            return Err(e);
+        }
+        Ok(CurrentEgl {
+            context: self,
+            surface,
+            previous,
+            bound: true,
+        })
+    }
+}
+impl Drop for EglContext<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            eglDestroyContext(self.display.raw, self.raw);
+        }
+    }
+}
+
+pub struct CurrentEgl<'a, 'd, 'w> {
+    context: &'a mut EglContext<'d>,
+    surface: &'a mut EglSurface<'d, 'w>,
+    previous: u32,
+    bound: bool,
+}
+impl CurrentEgl<'_, '_, '_> {
+    pub fn swap(&mut self) -> Result<(), EglError> {
+        check("eglSwapBuffers", unsafe {
+            eglSwapBuffers(self.context.display.raw, self.surface.raw)
+        })
+    }
+    /// Borrow the native display, context and surface handles for the current
+    /// renderer. Caller must not destroy or rebind them through external GL.
+    pub fn raw_handles(&self) -> (Handle, Handle, Handle) {
+        (self.context.display.raw, self.context.raw, self.surface.raw)
+    }
+    pub fn unbind(mut self) -> Result<(), EglError> {
+        self.release()
+    }
+    fn release(&mut self) -> Result<(), EglError> {
+        if !self.bound {
+            return Ok(());
+        }
+        self.bound = false;
+        let release = check("eglMakeCurrent release", unsafe {
+            eglMakeCurrent(
+                self.context.display.raw,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        });
+        let restore = check("eglBindAPI restore", unsafe { eglBindAPI(self.previous) });
+        if release.is_err() || restore.is_err() {
+            self.context.poisoned = true;
+        }
+        release.and(restore)
+    }
+}
+impl Drop for CurrentEgl<'_, '_, '_> {
+    fn drop(&mut self) {
+        let _ = self.release();
+    }
+}

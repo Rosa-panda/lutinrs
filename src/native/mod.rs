@@ -43,3 +43,7 @@ pub use window::{NativeWindow, WindowBuffer, WindowError};
 mod looper;
 #[cfg(target_os = "android")]
 pub use looper::{NativeLooper, RegisterError, WakeHandle};
+#[cfg(target_os = "android")]
+mod egl;
+#[cfg(target_os = "android")]
+pub use egl::{CurrentEgl, EglConfig, EglContext, EglDisplay, EglError, EglSurface, EglSurfaceKind};

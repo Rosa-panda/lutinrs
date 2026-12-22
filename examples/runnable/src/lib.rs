@@ -219,6 +219,62 @@ fn verify_virtual_motion_sensor(
     Ok(())
 }
 
+fn verify_native_egl() -> Result<(), Box<dyn std::error::Error>> {
+    // Own off-screen buffer: no display capture and no other app surface.
+    std::thread::spawn(|| -> Result<(), String> {
+        use lutin_android_bridge::native::{EglDisplay, EglSurfaceKind};
+        #[link(name = "GLESv2")]
+        unsafe extern "C" {
+            fn glClearColor(r: f32, g: f32, b: f32, a: f32);
+            fn glClear(mask: u32);
+            fn glReadPixels(
+                x: i32,
+                y: i32,
+                w: i32,
+                h: i32,
+                format: u32,
+                kind: u32,
+                data: *mut core::ffi::c_void,
+            );
+            fn glGetError() -> u32;
+        }
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let display = EglDisplay::initialize_default()?;
+            let config = display.rgba8_config(EglSurfaceKind::Pbuffer)?;
+            let mut surface = config.pbuffer(16, 8)?;
+            if surface.size()? != (16, 8) || config.pbuffer(0, 8).is_ok() {
+                return Err("EGL pbuffer dimensions".into());
+            }
+            let mut context = config.context()?;
+            let mut other_context = config.context()?;
+            let mut other_surface = config.pbuffer(2, 2)?;
+            let current = context.bind(&mut surface)?;
+            if other_context.bind(&mut other_surface).is_ok() {
+                return Err("EGL replaced existing context".into());
+            }
+            let mut pixel = [0u8; 4];
+            // SAFETY: current ES2 pbuffer; RGBA unsigned byte, precisely 4 bytes.
+            unsafe {
+                glClearColor(1.0, 0.0, 0.0, 1.0);
+                glClear(0x4000);
+                glReadPixels(5, 3, 1, 1, 0x1908, 0x1401, pixel.as_mut_ptr().cast());
+                if glGetError() != 0 || pixel != [255, 0, 0, 255] {
+                    return Err("EGL RGBA clear/readback mismatch".into());
+                }
+            }
+            current.unbind()?;
+            other_context.bind(&mut other_surface)?.unbind()?;
+            context.bind(&mut surface)?.unbind()?;
+            Ok(())
+        })();
+        result.map_err(|e| e.to_string())
+    })
+    .join()
+    .map_err(|_| "EGL worker panicked")??;
+    log::info!("LutinRS verified native EGL own pbuffer rendering");
+    Ok(())
+}
+
 fn verify_native_shared_memory() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{SharedMemory, SharedMemoryError};
     let mut memory = SharedMemory::create(c"lutinrs-smoke", 4096)?;
@@ -821,6 +877,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 verify_native_looper()?;
                 verify_hardware_buffer()?;
                 verify_native_shared_memory()?;
+                verify_native_egl()?;
                 verify_app_assets(env, activity)?;
                 verify_app_metadata(env, activity, cloud_launcher)?;
                 verify_app_resources(env, activity)?;
