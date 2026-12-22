@@ -11,6 +11,7 @@ case "$mode" in
     *) echo "Unknown smoke mode: $mode" >&2; exit 2 ;;
 esac
 receiver_marker='Android delivered app-local manifest receiver to Rust'
+expected_api=${3:-35}
 marker='Android delivered Runnable.run() to Rust'
 test -f "$apk"
 adb_cmd() { timeout 25 adb -s "$serial" "$@"; }
@@ -24,6 +25,12 @@ done
 if [[ $booted == 0 ]]; then echo 'Emulator did not finish booting.' >&2; exit 1; fi
 # A physical Android phone is never selected, even if connected.
 [[ $(adb_cmd shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
+actual_api=$(adb_cmd shell getprop ro.build.version.sdk | tr -d '\r')
+[[ "$actual_api" == "$expected_api" ]] || {
+    printf 'Expected Android API %s, got %s.\n' "$expected_api" "$actual_api" >&2
+    exit 1
+}
+printf 'Verified emulator Android API %s.\n' "$actual_api"
 adb_cmd shell input keyevent 82
 adb_cmd install -r "$apk"
 

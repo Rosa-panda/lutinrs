@@ -21,7 +21,12 @@ jobs:
   callback:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [26, 35]
     env:
+      ANDROID_TEST_API: ${{ matrix.api }}
       RUSTUP_TOOLCHAIN: 1.100.1
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_DEV_STRIP: debuginfo
@@ -45,7 +50,7 @@ jobs:
           manager="$sdk/cmdline-tools/20.0/bin/sdkmanager"
           (set +o pipefail; yes | "$manager" --sdk_root="$sdk" --licenses > /dev/null)
           "$manager" --sdk_root="$sdk" --install 'ndk;27.2.12479018' 'platforms;android-35' 'build-tools;35.0.0' \
-            platform-tools emulator 'system-images;android-35;google_apis;x86_64'
+            platform-tools emulator "system-images;android-${ANDROID_TEST_API};google_apis;x86_64"
           printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk" "$sdk" >> "$GITHUB_ENV"
           printf '%s\n' "$sdk/platform-tools" "$sdk/cmdline-tools/20.0/bin" >> "$GITHUB_PATH"
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target x86_64-linux-android
@@ -88,7 +93,7 @@ jobs:
           mkdir -p "$ANDROID_AVD_HOME"
           printf 'no\n' | avdmanager create avd -n lutinrs-smoke \
             --path "$ANDROID_AVD_HOME/lutinrs-smoke.avd" \
-            -k 'system-images;android-35;google_apis;x86_64' --force
+            -k "system-images;android-${ANDROID_TEST_API};google_apis;x86_64" --force
           emulator="$ANDROID_HOME/emulator/emulator"
           test -s "$ANDROID_AVD_HOME/lutinrs-smoke.ini"
           "$emulator" -list-avds | grep -Fxq lutinrs-smoke
@@ -96,7 +101,7 @@ jobs:
             -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on > emulator.log 2>&1 &
           emulator_pid=$!
           trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
-          if ! bash tools/validation/check-emulator-callback.sh "$RUNNER_TEMP/cloud-smoke.apk" cloud; then
+          if ! bash tools/validation/check-emulator-callback.sh "$RUNNER_TEMP/cloud-smoke.apk" cloud "$ANDROID_TEST_API"; then
             tail -60 emulator.log
             exit 1
           fi
