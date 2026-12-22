@@ -102,3 +102,16 @@ The Android instrumentation uses the existing socket-enabled test APK only.
 It also binds both peers to the same app's IPv4 loopback and sends three
 synthetic bytes; the regular observer APK still has no socket permission
 and sends nothing. Neither test talks to a remote host.
+
+`enable_queue_drop_count` opts that same socket in to Linux
+`SO_RXQ_OVFL`. A present record reports the wrapping cumulative kernel
+receive-queue count attached to this datagram. An absent record is not
+a confirmed zero, and a locally truncated payload is separate from
+a kernel queue drop. This is not an estimate of end-to-end packet loss.
+See [Android common kernel ancillary dispatch](https://android.googlesource.com/kernel/common/+/e095493091e850d5292ad01d8fbf5cde1d89ac53/net/socket.c).
+The host fixture fills and drains only its two private loopback endpoints
+to validate the genuine kernel record alongside the time64 timestamp.
+The corresponding Android socket fixture uses a bounded 4 KiB of
+generated payload sent only within its own loopback pair. It does not
+saturate any external interface or observe a different application's
+queue.

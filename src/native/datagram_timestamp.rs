@@ -8,6 +8,7 @@ use std::{
 
 const SOL_SOCKET: i32 = 1;
 const SO_TIMESTAMPNS_NEW: i32 = 64;
+const SO_RXQ_OVFL: i32 = 40;
 const MSG_CTRUNC: i32 = 8;
 const MSG_TRUNC: i32 = 0x20;
 const MSG_DONTWAIT: i32 = 0x40;
@@ -58,12 +59,23 @@ pub enum DatagramStamp {
     InvalidControl,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatagramQueueDrops {
+    /// Cumulative kernel receive-queue count carried by this datagram.
+    /// This is a wrapping u32, not a delta or network loss estimate.
+    Cumulative(u32),
+    /// No count record: not equivalent to zero known drops.
+    Absent,
+    TruncatedControl,
+    InvalidControl,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReceivedDatagram {
     /// Bytes written into the caller-supplied buffer.
     pub copied: usize,
     /// The native stack discarded the remainder of this datagram.
     pub payload_truncated: bool,
     pub stamp: DatagramStamp,
+    pub queue_drops: DatagramQueueDrops,
 }
 
 /// One application-owned UDP socket, with only the per-socket software
@@ -78,21 +90,16 @@ impl TimestampedUdp {
         if let Err(error) = socket.peer_addr() {
             return Err((socket, error));
         }
-        let enabled = 1_i32;
-        // SAFETY: own native fd, exact option, initialized int and socklen_t.
-        if unsafe {
-            setsockopt(
-                socket.as_raw_fd(),
-                SOL_SOCKET,
-                SO_TIMESTAMPNS_NEW,
-                ptr::from_ref(&enabled).cast(),
-                size_of::<i32>() as u32,
-            )
-        } != 0
-        {
-            return Err((socket, io::Error::last_os_error()));
+        if let Err(error) = set_socket_int(&socket, SO_TIMESTAMPNS_NEW, 1) {
+            return Err((socket, error));
         }
         Ok(Self(socket))
+    }
+
+    /// Opt in to kernel SO_RXQ_OVFL records on this socket. Changing this
+    /// option does not read, drain, resize, or otherwise alter its queue.
+    pub fn enable_queue_drop_count(&mut self) -> io::Result<()> {
+        set_socket_int(&self.0, SO_RXQ_OVFL, 1)
     }
 
     /// Nonblocking for this receive only. None means there is no ready
@@ -132,19 +139,23 @@ impl TimestampedUdp {
                 "native datagram footprint exceeded its destination",
             ));
         }
-        let stamp = if message.flags & MSG_CTRUNC != 0 {
-            DatagramStamp::TruncatedControl
+        let (stamp, queue_drops) = if message.flags & MSG_CTRUNC != 0 {
+            (
+                DatagramStamp::TruncatedControl,
+                DatagramQueueDrops::TruncatedControl,
+            )
         } else {
             // SAFETY: native reported a validated length in this initialized buffer.
             let bytes = unsafe {
                 core::slice::from_raw_parts(ancillary.as_ptr().cast(), message.ancillary_len)
             };
-            parse_stamp(bytes)
+            parse_ancillary(bytes)
         };
         Ok(Some(ReceivedDatagram {
             copied: count as usize,
             payload_truncated: message.flags & MSG_TRUNC != 0,
             stamp,
+            queue_drops,
         }))
     }
 }
@@ -154,39 +165,74 @@ impl AsFd for TimestampedUdp {
     }
 }
 
-fn parse_stamp(mut bytes: &[u8]) -> DatagramStamp {
+fn set_socket_int(socket: &UdpSocket, option: i32, value: i32) -> io::Result<()> {
+    // SAFETY: exact Linux/Bionic integer option, live own V4/V6 UDP fd.
+    let status = unsafe {
+        setsockopt(
+            socket.as_raw_fd(),
+            SOL_SOCKET,
+            option,
+            ptr::from_ref(&value).cast(),
+            size_of::<i32>() as u32,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn parse_ancillary(mut bytes: &[u8]) -> (DatagramStamp, DatagramQueueDrops) {
     let word = size_of::<usize>();
-    let mut known = None;
+    let invalid = (
+        DatagramStamp::InvalidControl,
+        DatagramQueueDrops::InvalidControl,
+    );
+    let (mut stamp, mut drops) = (None, None);
     while !bytes.is_empty() {
         let Some(header) = bytes.get(..CMSG_HEADER) else {
-            return DatagramStamp::InvalidControl;
+            return invalid;
         };
         let len = usize::from_ne_bytes(header[..word].try_into().unwrap());
         if len < CMSG_HEADER || len > bytes.len() {
-            return DatagramStamp::InvalidControl;
+            return invalid;
         }
         let level = i32::from_ne_bytes(header[word..word + 4].try_into().unwrap());
         let kind = i32::from_ne_bytes(header[word + 4..word + 8].try_into().unwrap());
-        if level == SOL_SOCKET && kind == SO_TIMESTAMPNS_NEW {
-            if known.is_some() || len != CMSG_HEADER + 16 {
-                return DatagramStamp::InvalidControl;
+        let payload = &bytes[CMSG_HEADER..len];
+        match (level, kind) {
+            (SOL_SOCKET, SO_TIMESTAMPNS_NEW) => {
+                if stamp.is_some() || payload.len() != 16 {
+                    return invalid;
+                }
+                let seconds = i64::from_ne_bytes(payload[..8].try_into().unwrap());
+                let nanoseconds = i64::from_ne_bytes(payload[8..].try_into().unwrap());
+                if !(0..1_000_000_000).contains(&nanoseconds) {
+                    return invalid;
+                }
+                stamp = Some(DatagramRealtime {
+                    seconds,
+                    nanoseconds: nanoseconds as u32,
+                });
             }
-            let ts = &bytes[CMSG_HEADER..len];
-            let seconds = i64::from_ne_bytes(ts[..8].try_into().unwrap());
-            let nanoseconds = i64::from_ne_bytes(ts[8..].try_into().unwrap());
-            if !(0..1_000_000_000).contains(&nanoseconds) {
-                return DatagramStamp::InvalidControl;
+            (SOL_SOCKET, SO_RXQ_OVFL) => {
+                let Ok(raw) = payload.try_into() else {
+                    return invalid;
+                };
+                if drops.replace(u32::from_ne_bytes(raw)).is_some() {
+                    return invalid;
+                }
             }
-            known = Some(DatagramRealtime {
-                seconds,
-                nanoseconds: nanoseconds as u32,
-            });
+            _ => {}
         }
         let aligned = (len + word - 1) & !(word - 1);
-        // A final native record may omit trailing alignment padding.
         bytes = &bytes[aligned.min(bytes.len())..];
     }
-    known.map_or(DatagramStamp::Absent, DatagramStamp::Realtime)
+    (
+        stamp.map_or(DatagramStamp::Absent, DatagramStamp::Realtime),
+        drops.map_or(DatagramQueueDrops::Absent, DatagramQueueDrops::Cumulative),
+    )
 }
 
 #[cfg(test)]
@@ -203,24 +249,71 @@ mod tests {
         record.extend((-1_i64).to_ne_bytes());
         record.extend((999_999_999_i64).to_ne_bytes());
         assert_eq!(
-            parse_stamp(&record),
+            parse_ancillary(&record).0,
             DatagramStamp::Realtime(DatagramRealtime {
                 seconds: -1,
                 nanoseconds: 999_999_999
             })
         );
         assert_eq!(
-            parse_stamp(&record[..record.len() - 1]),
+            parse_ancillary(&record[..record.len() - 1]).0,
             DatagramStamp::InvalidControl
         );
         assert_eq!(
-            parse_stamp(&[record.as_slice(), &record].concat()),
+            parse_ancillary(&[record.as_slice(), &record].concat()).0,
             DatagramStamp::InvalidControl
         );
         let last = record.len() - 8;
         record[last..].copy_from_slice(&1_000_000_000_i64.to_ne_bytes());
-        assert_eq!(parse_stamp(&record), DatagramStamp::InvalidControl);
-        assert_eq!(parse_stamp(&[]), DatagramStamp::Absent);
+        assert_eq!(parse_ancillary(&record).0, DatagramStamp::InvalidControl);
+        assert_eq!(parse_ancillary(&[]).0, DatagramStamp::Absent);
+    }
+
+    #[test]
+    fn queue_counter_is_optional_and_wrapping_metadata() {
+        let mut record = Vec::new();
+        record.extend((CMSG_HEADER + 4).to_ne_bytes());
+        record.extend(SOL_SOCKET.to_ne_bytes());
+        record.extend(SO_RXQ_OVFL.to_ne_bytes());
+        record.extend(u32::MAX.to_ne_bytes());
+        assert_eq!(
+            parse_ancillary(&record),
+            (
+                DatagramStamp::Absent,
+                DatagramQueueDrops::Cumulative(u32::MAX)
+            )
+        );
+        assert_eq!(parse_ancillary(&[]).1, DatagramQueueDrops::Absent);
+        assert_eq!(
+            parse_ancillary(&record[..record.len() - 1]).1,
+            DatagramQueueDrops::InvalidControl
+        );
+    }
+
+    #[test]
+    fn overflow_marker_from_bounded_private_loopback_queue() {
+        use std::net::Ipv4Addr;
+        let receive = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let send = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        receive.connect(send.local_addr().unwrap()).unwrap();
+        send.connect(receive.local_addr().unwrap()).unwrap();
+        set_socket_int(&receive, 8, 4096).unwrap(); // SO_RCVBUF; disposable test only.
+        let mut receive = TimestampedUdp::new(receive).unwrap();
+        receive.enable_queue_drop_count().unwrap();
+        for _ in 0..64 {
+            send.send(&[0; 64]).unwrap();
+        }
+        let mut data = [0_u8; 64];
+        for _ in 0..64 {
+            if receive.try_receive(&mut data).unwrap().is_none() {
+                break;
+            }
+        }
+        send.send(b"done").unwrap();
+        let last = receive.try_receive(&mut data).unwrap().unwrap();
+        assert_eq!(&data[..last.copied], b"done");
+        assert!(matches!(last.stamp, DatagramStamp::Realtime(_)));
+        assert!(matches!(last.queue_drops, DatagramQueueDrops::Cumulative(n) if n > 0));
     }
 
     #[test]

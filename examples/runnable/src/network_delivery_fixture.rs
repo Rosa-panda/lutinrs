@@ -1,4 +1,4 @@
-//! Traffic-free network acceptance in isolated CI probe APKs.
+//! Isolated default-network observation and private loopback acceptance.
 use core::{
     ffi::c_void,
     ptr::NonNull,
@@ -284,7 +284,12 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateD
     _: *mut core::ffi::c_void,
     _: *mut core::ffi::c_void,
 ) -> i32 {
-    use lutin_android_bridge::native::{DatagramStamp, TimestampedUdp};
+    use lutin_android_bridge::native::{DatagramQueueDrops, DatagramStamp, TimestampedUdp};
+    use std::os::fd::AsRawFd;
+    #[link(name = "c")]
+    unsafe extern "C" {
+        fn setsockopt(fd: i32, level: i32, option: i32, value: *const c_void, len: u32) -> i32;
+    }
     use std::{net::{Ipv4Addr, UdpSocket}, time::{Duration, Instant}};
     // Both peers are bound by this same disposable app, to loopback only.
     // No LAN endpoint, unspecified address, DNS or external routing is used.
@@ -296,7 +301,14 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateD
         if !red.ip().is_loopback() || !blue.ip().is_loopback() { return Err(5); }
         receiver.connect(blue).map_err(|_| 6)?;
         sender.connect(red).map_err(|_| 7)?;
+        let size = 4096_i32;
+        // SAFETY: exact socket option ABI on this same disposable private
+        // endpoint. This never resizes a real application socket.
+        if unsafe { setsockopt(receiver.as_raw_fd(), 1, 8, core::ptr::from_ref(&size).cast(), 4) } != 0 {
+            return Err(17);
+        }
         let mut receiver = TimestampedUdp::new(receiver).map_err(|_| 8)?;
+        receiver.enable_queue_drop_count().map_err(|_| 18)?;
         let mut storage = [0_u8; 3];
         if receiver.try_receive(&mut storage).map_err(|_| 9)?.is_some() { return Err(10); }
         if sender.send(b"udp").map_err(|_| 11)? != 3 { return Err(12); }
@@ -307,10 +319,25 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateD
             std::thread::sleep(Duration::from_millis(2));
         };
         if storage != *b"udp" || packet.copied != 3 || packet.payload_truncated { return Err(15); }
-        match packet.stamp {
-            DatagramStamp::Realtime(stamp) if stamp.seconds > 0 => Ok(()),
-            _ => Err(16),
+        if !matches!(packet.stamp, DatagramStamp::Realtime(stamp) if stamp.seconds > 0) { return Err(16); }
+        for _ in 0..64 { sender.send(&[0; 64]).map_err(|_| 19)?; }
+        for _ in 0..64 {
+            if receiver.try_receive(&mut storage).map_err(|_| 20)?.is_none() { break; }
         }
+        sender.send(b"end").map_err(|_| 21)?;
+        let end = Instant::now() + Duration::from_millis(900);
+        let packet = loop {
+            if let Some(packet) = receiver.try_receive(&mut storage).map_err(|_| 22)? { break packet; }
+            if Instant::now() >= end { return Err(23); }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        if storage != *b"end" || packet.copied != 3 || packet.payload_truncated
+            || !matches!(packet.stamp, DatagramStamp::Realtime(_))
+            || !matches!(packet.queue_drops, DatagramQueueDrops::Cumulative(n) if n > 0)
+        {
+            return Err(24);
+        }
+        Ok(())
     })();
     result.err().map_or(0, i32::from)
 }

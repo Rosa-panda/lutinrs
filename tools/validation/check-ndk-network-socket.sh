@@ -13,7 +13,7 @@ cat > "$src" <<'C'
 static_assert(std::is_same_v<net_handle_t,uint64_t>);
 static_assert(std::is_same_v<decltype(&android_setsocknetwork),int(*)(uint64_t,int)>);
 static_assert(NETWORK_UNSPECIFIED == uint64_t{0});
-static_assert(SOL_SOCKET==1 && SO_TIMESTAMPNS_NEW==64 && MSG_CTRUNC==8 && MSG_TRUNC==0x20 && MSG_DONTWAIT==0x40);
+static_assert(SOL_SOCKET==1 && SO_RCVBUF==8 && SO_TIMESTAMPNS_NEW==64 && SO_RXQ_OVFL==40 && MSG_CTRUNC==8 && MSG_TRUNC==0x20 && MSG_DONTWAIT==0x40);
 static_assert(sizeof(socklen_t)==4 && sizeof(iovec)==2*sizeof(void*));
 static_assert(sizeof(msghdr)==7*sizeof(void*) && offsetof(msghdr,msg_iov)==2*sizeof(void*) && offsetof(msghdr,msg_control)==4*sizeof(void*) && offsetof(msghdr,msg_flags)==6*sizeof(void*));
 static_assert(sizeof(cmsghdr)==sizeof(void*)+8 && offsetof(cmsghdr,cmsg_level)==sizeof(void*) && CMSG_LEN(16)==sizeof(void*)+24);
