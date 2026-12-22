@@ -11,12 +11,22 @@ System-provided JVM/Android and SDK/NDK tooling remain prerequisites.
 | Native lifecycle and event loop | Rust-only NativeActivity bootstrap alongside the Runnable example, native windows and input queues, Looper, worker wake, timers and frame callbacks | More app-owned cancellation and re-creation fixtures |
 | Framework and app resources | Private preferences, own package/configuration, app-local components, permission results and scoped document selection | Broaden public app-component arguments and denial paths |
 | App filesystem and IPC | Atomic file publication, file watches, direct regular-file range copy, app-local FD channel, private shared memory and native weak Binder ownership | Better composition of app-owned native resources without public peer discovery |
-| Graphics and media | Own surfaces/images and hardware buffers, EGL/Vulkan, fences, composition deadlines, native AVC/AAC codecs and atomic MP4 | More documented interop paths and app-owned producer/consumer backpressure |
+| Graphics and media | Own hardware buffers, EGL, Vulkan private-queue transfer and image readback, native media extraction from bounded app storage or sealed memory | Explicit Android-to-Vulkan image ownership and content-preserving transfer |
 | Native image and camera metadata | Bounded NDK PNG/JPEG/WebP streams, caller-owned RGBA decode, native crop/alpha/animation, read-only camera sensor geometry and stream timing | Expand typed static characteristics and producer interop; no capture in the fixture |
 | Native audio | AAudio output callbacks, bounded PCM ring, separate hardware geometry, monotonic and boot playback timestamps, requested device readback, two-phase release, xrun tuning and decoder PCM ring feed | Longer synthetic pipeline tests; do not infer device latency from the emulator |
 | App-owned Telecom | Direct JNI account/attributes, read-only prepared account observation, user-mediated dialer handoff, one-shot platform acknowledgements, typed own-call disconnect requests, exact endpoint identities and app-origin activation/hold bookkeeping | Finish scoped creation and route-selection adapters; no carrier/private call access |
 | Device and workload signals | Public sensor queue, thermal and performance-hint lifecycle, nonidentifying network state | Expand public, explicitly app-scoped observation and release contracts |
 | Tooling and packaging | Pinned standalone app generator, exact DEX and APK verification, 64-bit ELF/ZIP alignment checks | Batch physical tests separately from development emulator |
+
+The CLI inventory distinguishes Vulkan queue support, coherent readback, and
+private RGBA8 image readback. It lists hardware-backed half-float image decode
+and sealed-memory media extraction separately from CPU decode and ordinary
+descriptor extraction. These rows are minimum platform checks only; they do
+not prove a device can allocate compatible buffers, use hardware acceleration,
+or read an imported Android image on the GPU. See Android's
+[Vulkan availability](https://developer.android.com/games/develop/vulkan/native-engine-support)
+and [NDK image decoder](https://developer.android.com/ndk/reference/group/image-decoder)
+contracts; the kernel's no-execute seal remains a separate runtime check.
 
 The bridge's default runtime path is implemented in Rust, without a
 third-party JNI wrapper. The Runnable example keeps android-activity for

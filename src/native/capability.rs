@@ -35,6 +35,8 @@ pub enum NativeFacility {
     EglFrameEventTimestamps,
     EglCompositorTiming,
     VulkanQueue,
+    VulkanCoherentReadback,
+    VulkanRgba8ImageReadback,
     VulkanHardwareImage,
     OwnSurfaceLayer,
     OwnSurfaceLayerDamage,
@@ -58,6 +60,7 @@ pub enum NativeFacility {
     NativeImageCrop,
     NativeImageStraightAlpha,
     NativeImageHalfFloat,
+    NativeImageHardwareHalfFloat,
     NativeImageTargetColorSpace,
     NativeImageAnimation,
     NativePngEncode,
@@ -82,6 +85,7 @@ pub enum NativeFacility {
     CodecSurfaceRenderObservation,
     AacMp4Muxer,
     AacMediaExtractor,
+    SealedMemoryMediaExtractor,
     LocalBinder,
     LocalBinderWeakOwnership,
     ThermalMonitor,
@@ -151,6 +155,8 @@ impl NativeFacility {
         Self::EglFrameEventTimestamps,
         Self::EglCompositorTiming,
         Self::VulkanQueue,
+        Self::VulkanCoherentReadback,
+        Self::VulkanRgba8ImageReadback,
         Self::VulkanHardwareImage,
         Self::OwnSurfaceLayer,
         Self::OwnSurfaceLayerDamage,
@@ -174,6 +180,7 @@ impl NativeFacility {
         Self::NativeImageCrop,
         Self::NativeImageStraightAlpha,
         Self::NativeImageHalfFloat,
+        Self::NativeImageHardwareHalfFloat,
         Self::NativeImageTargetColorSpace,
         Self::NativeImageAnimation,
         Self::NativePngEncode,
@@ -198,6 +205,7 @@ impl NativeFacility {
         Self::CodecSurfaceRenderObservation,
         Self::AacMp4Muxer,
         Self::AacMediaExtractor,
+        Self::SealedMemoryMediaExtractor,
         Self::LocalBinder,
         Self::LocalBinderWeakOwnership,
         Self::ThermalMonitor,
@@ -252,6 +260,8 @@ impl NativeFacility {
             Self::EglFrameEventTimestamps => "egl-frame-event-timestamps",
             Self::EglCompositorTiming => "egl-compositor-timing",
             Self::VulkanQueue => "vulkan-queue",
+            Self::VulkanCoherentReadback => "vulkan-coherent-readback",
+            Self::VulkanRgba8ImageReadback => "vulkan-rgba8-image-readback",
             Self::VulkanHardwareImage => "vulkan-hardware-image",
             Self::OwnSurfaceLayer => "own-surface-layer",
             Self::OwnSurfaceLayerDamage => "own-surface-layer-damage",
@@ -275,6 +285,7 @@ impl NativeFacility {
             Self::NativeImageCrop => "native-image-crop",
             Self::NativeImageStraightAlpha => "native-image-straight-alpha",
             Self::NativeImageHalfFloat => "native-image-half-float",
+            Self::NativeImageHardwareHalfFloat => "native-image-hardware-half-float",
             Self::NativeImageTargetColorSpace => "native-image-target-color-space",
             Self::NativeImageAnimation => "native-image-animation",
             Self::NativePngEncode => "native-png-encode",
@@ -299,6 +310,7 @@ impl NativeFacility {
             Self::CodecSurfaceRenderObservation => "codec-surface-render-observation",
             Self::AacMp4Muxer => "aac-mp4-muxer",
             Self::AacMediaExtractor => "aac-media-extractor",
+            Self::SealedMemoryMediaExtractor => "sealed-memory-media-extractor",
             Self::LocalBinder => "local-binder",
             Self::LocalBinderWeakOwnership => "local-binder-weak-ownership",
             Self::ThermalMonitor => "thermal-monitor",
@@ -347,7 +359,9 @@ impl NativeFacility {
             | EglCompositorTiming => (26, true),
             WindowBufferRotation => (26, false),
             WindowProducerDataSpace => (28, true),
-            VulkanQueue => (24, true),
+            // These require a physical graphics queue plus compatible host
+            // memory/image support; the API number is not a claim of either.
+            VulkanQueue | VulkanCoherentReadback | VulkanRgba8ImageReadback => (24, true),
             VulkanHardwareImage => (26, true),
             OwnSurfaceLayer
             | OwnSurfaceLayerDamage
@@ -374,6 +388,7 @@ impl NativeFacility {
             | NativeImageCrop
             | NativeImageStraightAlpha
             | NativeImageHalfFloat
+            | NativeImageHardwareHalfFloat
             | NativeImageTargetColorSpace
             | NativePngEncode
             | NativeJpegWebpEncode
@@ -388,7 +403,7 @@ impl NativeFacility {
             | DefaultNetworkPolicyCallback
             | SystemFontMatching
             | AppAsyncTrace => (29, true),
-            ThermalMonitor | SealedAppMemory => (30, true),
+            ThermalMonitor | SealedAppMemory | SealedMemoryMediaExtractor => (30, true),
             ThermalHeadroom | JavaMotionEventCopy | HardwareBufferIdentity | NativeImageAnimation => {
                 (31, true)
             }
@@ -476,6 +491,10 @@ mod tests {
                 26,
             ),
             (NativeFacility::AppSocketRouting, "app-socket-routing", 23),
+            (NativeFacility::VulkanCoherentReadback, "vulkan-coherent-readback", 24),
+            (NativeFacility::VulkanRgba8ImageReadback, "vulkan-rgba8-image-readback", 24),
+            (NativeFacility::NativeImageHardwareHalfFloat, "native-image-hardware-half-float", 30),
+            (NativeFacility::SealedMemoryMediaExtractor, "sealed-memory-media-extractor", 30),
         ] {
             assert!(NativeFacility::ALL.contains(&facility));
             assert_eq!(facility.key(), key);
