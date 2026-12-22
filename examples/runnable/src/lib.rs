@@ -85,6 +85,29 @@ fn verify_app_storage(
     Ok(())
 }
 
+fn verify_app_resources(
+    env: &Env<'_>,
+    activity: NonNull<c_void>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Use actual public framework resource IDs, not assumed numeric values.
+    let ok = env.find_class(c"android/R$string")?.static_int(c"ok")?;
+    let transparent = env
+        .find_class(c"android/R$color")?
+        .static_int(c"transparent")?;
+    let icon_size = env
+        .find_class(c"android/R$dimen")?
+        .static_int(c"app_icon_size")?;
+    // SAFETY: the demo owns this current Activity; APIs use its Context.
+    if unsafe { env.app_string_resource(activity, ok) }?.is_empty()
+        || unsafe { env.app_color_resource(activity, transparent) }? != 0
+        || unsafe { env.app_dimension_pixels(activity, icon_size) }? <= 0
+    {
+        return Err("Android resource values differ from public framework fixtures".into());
+    }
+    log::info!("LutinRS verified Context resources");
+    Ok(())
+}
+
 fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std::error::Error>> {
     // SAFETY: NativeActivity owns the VM and the Activity; app remains live
     // throughout this call. with_attached_env supplies only this thread's env.
@@ -123,6 +146,9 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
             // A cloud Robo launcher need not supply Intent extras. Run the
             // private-directory and package checks on every demo launch.
             verify_app_storage(env, app, activity)?;
+            if verify_retention {
+                verify_app_resources(env, activity)?;
+            }
             let native = binding::NativeBinding {
                 method: RUN,
                 function: NonNull::new(run as *mut c_void).ok_or("null callback pointer")?,

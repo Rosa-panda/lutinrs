@@ -7,6 +7,8 @@ mod calls;
 mod components;
 #[path = "intent.rs"]
 pub(crate) mod intent;
+#[path = "resources.rs"]
+pub(crate) mod resources;
 #[path = "storage.rs"]
 pub(crate) mod storage;
 use super::{Env, Error, JValue, LocalClass, LocalInstance, OwnedRef};

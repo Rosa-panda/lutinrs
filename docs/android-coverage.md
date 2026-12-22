@@ -314,3 +314,19 @@ test checks both DEX files, the launcher, exported=false, no permissions,
 signature, alignment, and native ARM64 callback symbol. The emulator must
 separately observe exactly one Rust main-thread receiver callback per
 Activity instance; a repeated warm resume must not send another.
+
+### Localized Context resources
+
+`app_string_resource` returns the current localized plain text,
+`app_color_resource` preserves Android's themed ARGB bits, and
+`app_dimension_pixels` takes Android's density-aware rounded pixel
+size directly. All operate on the provided Context, not on global
+configuration guesses; invalid resource exceptions remain pending. The
+implementation follows [AOSP Android 15 Context.getString/getColor](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/content/Context.java),
+which resolves the resource and theme, and [Resources.getDimensionPixelSize](https://developer.android.com/reference/android/content/res/Resources#getDimensionPixelSize(int)).
+[AndroidX ContextCompat](https://github.com/androidx/androidx/blob/ce4a69f26b7a715e92d02c4e8885f6d55a3e77fd/core/core/src/main/java/androidx/core/content/ContextCompat.java)
+also delegates color lookup to the Context; the API 26 floor avoids legacy
+fallbacks. The host fixture checks exact Unicode, empty string, ARGB bits,
+signed pixel sizes and exceptions. The Android smoke uses actual public
+android.R resource IDs and checks nonempty text, transparent color and
+positive icon size without logging localized data.

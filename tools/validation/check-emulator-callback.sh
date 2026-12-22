@@ -51,7 +51,8 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified retained class across attachments") { retained++ }
             $3 == pid && index($0, "LutinRS verified parent-checked retained binding") { bound++ }
                 $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
-                END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && storage == 1 && context == 1 && retained == 1 && bound == 1 && received == expected_receiver && receiver_main == expected_receiver) }
+            $3 == pid && index($0, "LutinRS verified Context resources") { resources++ }
+                END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && storage == 1 && context == 1 && resources == 1 && retained == 1 && bound == 1 && received == expected_receiver && receiver_main == expected_receiver) }
             ' <<< "$output"; then
                 # Wait briefly for a duplicate callback from the same launch.
                 sleep 1
@@ -66,7 +67,8 @@ check_callback() {
                     $3 == pid && index($0, "LutinRS verified retained class across attachments") { retained++ }
                     $3 == pid && index($0, "LutinRS verified parent-checked retained binding") { bound++ }
                     $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
-                    END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && storage == 1 && context == 1 && retained == 1 && bound == 1 && received == expected_receiver && receiver_main == expected_receiver) }
+                    $3 == pid && index($0, "LutinRS verified Context resources") { resources++ }
+                    END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && storage == 1 && context == 1 && resources == 1 && retained == 1 && bound == 1 && received == expected_receiver && receiver_main == expected_receiver) }
                 ' <<< "$output"; then
                     printf '%s\n' "$output" >&2
                     printf '%s\n' "$pid"
@@ -145,12 +147,13 @@ check_activity_replacement() {
             $3 == pid && index($0, "LutinRS verified Intent metadata") { metadata++ }
             $3 == pid && index($0, "LutinRS verified Intent extras") { extras++ }
             $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
+            $3 == pid && index($0, "LutinRS verified Context resources") { resources++ }
             $3 == pid && index($0, "LutinRS verified app storage directories") { storage++ }
             $3 == pid && index($0, "LutinRS verified retained class across attachments") { retained++ }
             $3 == pid && index($0, "LutinRS verified parent-checked retained binding") { bound++ }
             $3 == pid && index($0, marker) { callbacks++; if ($4 == pid) main++ }
             $3 == pid && index($0, receiver_marker) { received++; if ($4 == pid) receiver_main++ }
-            END { exit !(destroyed == 1 && new_instance == 1 && created == 2 && callbacks == 2 && main == 2 && primitives == 2 && metadata == 2 && extras == 2 && context == 2 && storage == 2 && retained == 2 && bound == 2 && received == 2 * expected_receiver && receiver_main == 2 * expected_receiver) }
+            END { exit !(destroyed == 1 && new_instance == 1 && created == 2 && callbacks == 2 && main == 2 && primitives == 2 && metadata == 2 && extras == 2 && context == 2 && resources == 2 && storage == 2 && retained == 2 && bound == 2 && received == 2 * expected_receiver && receiver_main == 2 * expected_receiver) }
         ' <<< "$output"; then
             # Observe a second sample, to reject late double registration.
             if [[ $matched == 1 ]]; then

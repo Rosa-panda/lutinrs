@@ -415,6 +415,39 @@ extern "system" fn Java_JniSmoke_primitives(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_resourceValues(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    target: *mut c_void,
+    mode: i32,
+) -> i32 {
+    // SAFETY: the real Java fixture passes a live environment and its receiver.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let class = env.find_class(c"JniSmoke$ResourceFixture").unwrap();
+    let receiver = NonNull::new(target).unwrap();
+    let text = |id| {
+        // SAFETY: fixture implements the exact getString(int) signature.
+        unsafe { raw::android::resources::read_string_resource(&env, receiver, &class, id) }
+    };
+    let integer = |name, id| {
+        // SAFETY: fixture declares the selected int(int) signature.
+        unsafe { raw::android::resources::read_int_resource(&env, receiver, &class, name, id) }
+    };
+    if mode == 1 {
+        return i32::from(text(-1) != Err(Error::PendingException));
+    }
+    if mode == 2 {
+        return i32::from(integer(c"getColor", -1) != Err(Error::PendingException));
+    }
+    let ok = text(7) == Ok("文字🦀".into())
+        && text(0) == Ok(String::new())
+        && integer(c"getColor", 7).map(|value| value as u32) == Ok(0xff123456)
+        && integer(c"getDimensionPixelSize", 7) == Ok(19)
+        && integer(c"getDimensionPixelSize", 0) == Ok(-3);
+    i32::from(!ok)
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_storage(
     ptr: *mut c_void,
     _: *mut c_void,

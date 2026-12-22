@@ -66,6 +66,19 @@ public final class JniSmoke {
         }
     }
 
+    private static native int resourceValues(ResourceFixture target, int mode);
+    static final class ResourceFixture {
+        String getString(int id) {
+            if (id == -1) throw new IllegalArgumentException("string resource");
+            return id == 7 ? "文字🦀" : "";
+        }
+        int getColor(int id) {
+            if (id == -1) throw new IllegalArgumentException("color resource");
+            return 0xff123456;
+        }
+        int getDimensionPixelSize(int id) { return id == 7 ? 19 : -3; }
+    }
+
     private static native int storage(DirectoryFixture target, boolean throwing);
     static final class DirectoryFixture {
         java.io.File getFilesDir() { return new java.io.File("/fixture/文件"); }
@@ -123,6 +136,18 @@ public final class JniSmoke {
                 throw new AssertionError("primitive exception not preserved");
             } catch (IllegalStateException expected) {
                 if (!expected.getMessage().equals(mode == 1 ? "boolean fixture" : "long fixture"))
+                    throw expected;
+            }
+        }
+
+        ResourceFixture resources = new ResourceFixture();
+        if (resourceValues(resources, 0) != 0) throw new AssertionError("resource values mismatch");
+        for (int mode = 1; mode <= 2; mode++) {
+            try {
+                resourceValues(resources, mode);
+                throw new AssertionError("resource exception not preserved");
+            } catch (IllegalArgumentException expected) {
+                if (!expected.getMessage().equals(mode == 1 ? "string resource" : "color resource"))
                     throw expected;
             }
         }
