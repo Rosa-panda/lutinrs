@@ -2984,9 +2984,36 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
         let (read, mut write) = UnixStream::pair().map_err(|e| e.to_string())?;
         read.set_nonblocking(true).map_err(|e| e.to_string())?;
         write.write_all(b"x").map_err(|e| e.to_string())?;
-        let token = owner
+        let read_token = owner
             .register(OwnedFd::from(read), FdInterest::Read)
             .map_err(|e| e.to_string())?;
+        let write_token = owner.rearm(read_token, FdInterest::Write)
+            .map_err(|e| e.to_string())?
+            .ok_or("could not switch the app socket to writable")?;
+        if owner.descriptor(read_token).is_some()
+            || owner.rearm(read_token, FdInterest::Read).map_err(|e| e.to_string())?.is_some()
+        {
+            return Err("stale Looper registration was not retired".into());
+        }
+        let mut writable = false;
+        for _ in 0..5 {
+            let event = owner.poll_once(Duration::from_millis(100)).map_err(|e| e.to_string())?;
+            if matches!(event.event, PollEvent::Ready { token, events }
+                if token == write_token && events.writable() && !events.readable())
+            {
+                writable = true;
+                break;
+            }
+        }
+        if !writable {
+            return Err("native rearm did not replace read interest with write interest".into());
+        }
+        let token = owner.rearm(write_token, FdInterest::Read)
+            .map_err(|e| e.to_string())?
+            .ok_or("could not rearm the app socket for reading")?;
+        if owner.descriptor(write_token).is_some() || token == read_token || token == write_token {
+            return Err("native rearm reused a retired descriptor token".into());
+        }
         let mut ready = false;
         for _ in 0..5 {
             let event = owner
@@ -3016,6 +3043,8 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
         if byte != *b"x" || owner.descriptor(token).is_some() {
             return Err("stale descriptor token or wrong byte".into());
         }
+
+        log::info!("LutinRS verified native Looper interest rearm with fresh owned token");
 
         // Two ordinary Rust worker senders share one app counter. The
         // owning Looper watches a duplicate but the counter consumes it.

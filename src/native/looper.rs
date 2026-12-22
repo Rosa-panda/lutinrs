@@ -84,6 +84,24 @@ impl core::fmt::Display for RegisterError {
     }
 }
 impl std::error::Error for RegisterError {}
+/// Failure of a non-atomic interest change, with explicit FD ownership.
+#[derive(Debug)]
+pub enum RearmError {
+    /// Rust still owns the old descriptor and token. If Android returned
+    /// a removal error, this is not a guarantee of native membership.
+    OwnerRetained(LoopError),
+    /// Old registration is retired. The returned error owns the live FD.
+    Returned(RegisterError),
+}
+impl core::fmt::Display for RearmError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::OwnerRetained(error) => write!(f, "descriptor retained: {error}"),
+            Self::Returned(error) => write!(f, "descriptor returned: {error}"),
+        }
+    }
+}
+impl std::error::Error for RearmError {}
 /// Own a dedicated native thread's ALooper reference, with a bounded
 /// poll-once API and explicitly owned descriptors. Not Send or Sync.
 pub struct NativeLooper {
@@ -207,9 +225,9 @@ impl NativeLooper {
     pub fn descriptor(&self, token: FdToken) -> Option<BorrowedFd<'_>> {
         self.registrations.get(&token).map(AsFd::as_fd)
     }
-    /// Unregister and return ownership. On error keep the fd registered and
-    /// alive for explicit retry. No app descriptor is closed under a live
-    /// native registration.
+    /// Unregister and return ownership. On error retain the fd and token in
+    /// Rust for explicit recovery; native membership can be uncertain. No
+    /// app descriptor is closed under an uncertain native registration.
     pub fn remove(&mut self, token: FdToken) -> Result<Option<OwnedFd>, LoopError> {
         let Some(fd) = self.registrations.get(&token) else {
             return Ok(None);
@@ -223,6 +241,28 @@ impl NativeLooper {
         }
         Ok(self.registrations.remove(&token))
     }
+    /// Change interest for an owned descriptor, retiring the old token.
+    /// The original descriptor is neither duplicated nor closed on success.
+    /// The two native operations are not atomic. Pending old readiness
+    /// can appear only as Stale, never as readiness for the new token.
+    /// Old, foreign, input or sensor tokens return None without a syscall.
+    pub fn rearm(
+        &mut self,
+        current: FdToken,
+        interest: FdInterest,
+    ) -> Result<Option<FdToken>, RearmError> {
+        if !self.registrations.contains_key(&current) {
+            return Ok(None);
+        }
+        if self.next_token.is_none() {
+            return Err(RearmError::OwnerRetained(LoopError::TokenExhausted));
+        }
+        let Some(fd) = self.remove(current).map_err(RearmError::OwnerRetained)? else {
+            return Ok(None);
+        };
+        self.register(fd, interest).map(Some).map_err(RearmError::Returned)
+    }
+
     /// Poll one bounded event on this dedicated owning thread. Wakes are
     /// observed independently of native event code. A stale event is never
     /// dispatched to a newly registered descriptor. No autonomous loop.

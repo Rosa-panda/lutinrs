@@ -244,3 +244,19 @@ filesystems. There is no automatic buffered fallback and no user-space payload
 roundtrip. Filesystem implementations may still copy internally. Use a worker
 thread and keep the source range stable; the method does not snapshot a writer.
 Commit remains explicit, with the existing sync and rename semantics.
+
+### Rearm readiness without losing descriptor ownership
+
+A dedicated `NativeLooper` can switch an owned descriptor's interest
+between read, write and both. `rearm` retires the previous token and
+registers the same descriptor under a new token; the transition is not
+atomic. On remove failure Rust retains ownership for recovery without
+promising Android's internal registration state. If fresh registration
+fails after removal, the error returns an owned descriptor. An old token
+or a token from another loop cannot rearm a descriptor.
+
+The [public ALooper add/remove contract](https://developer.android.com/ndk/reference/group/looper)
+and [AOSP event sequence handling](https://android.googlesource.com/platform/system/core/+/refs/heads/main/libutils/Looper.cpp)
+inform the split. The emulator uses a disposable app socketpair with
+readable bytes already queued, switches to write-only readiness, switches
+back, and verifies the original bytes and absence of retired token lookup.
