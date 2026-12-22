@@ -40,6 +40,19 @@ type NewByteArrayFn = unsafe extern "system" fn(*mut RawEnv, i32) -> *mut c_void
 type SetByteArrayRegionFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *const i8);
 
+type RawVm = *const InvokeInterface;
+type GetJavaVmFn = unsafe extern "system" fn(*mut RawEnv, *mut *mut RawVm) -> i32;
+type GetEnvFn = unsafe extern "system" fn(*mut RawVm, *mut *mut c_void, i32) -> i32;
+const JNI_VERSION_1_6: i32 = 0x0001_0006;
+const JNI_EDETACHED: i32 = -2;
+
+#[repr(C)]
+struct InvokeInterface {
+    reserved: [*mut c_void; 3],
+    _before_get_env: [Slot; 3],
+    get_env: Option<GetEnvFn>,
+}
+
 type Slot = Option<unsafe extern "system" fn()>;
 type ExceptionCheckFn = unsafe extern "system" fn(*mut RawEnv) -> u8;
 
@@ -74,13 +87,17 @@ struct NativeInterface {
     set_byte_array_region: Option<SetByteArrayRegionFn>,
     _before_register_natives: [Slot; 6],
     register_natives: Option<RegisterNativesFn>,
-    _before_exception_check: [Slot; 12],
+    _before_get_java_vm: [Slot; 3],
+    get_java_vm: Option<GetJavaVmFn>,
+    _before_exception_check: [Slot; 8],
     exception_check: Option<ExceptionCheckFn>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     NullEnv,
+    NullVm,
+    VmStatus { function: &'static str, code: i32 },
     NullTable,
     PendingException,
     MissingFunction(&'static str),
@@ -95,6 +112,8 @@ pub enum Error {
 impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            Self::NullVm => f.write_str("JavaVM pointer is null"),
+            Self::VmStatus { function, code } => write!(f, "{function} returned JNI status {code}"),
             Self::NullEnv => f.write_str("JNIEnv pointer is null"),
             Self::NullTable => f.write_str("JNI function table is null"),
             Self::PendingException => f.write_str("JNI call requires no pending Java exception"),
@@ -125,6 +144,60 @@ impl std::error::Error for Error {}
 pub struct Env<'thread> {
     ptr: NonNull<RawEnv>,
     _thread: PhantomData<&'thread mut RawEnv>,
+}
+
+/// A borrowed, live JavaVM handle. The VM may be queried across threads,
+/// but the environment returned by GetEnv is usable only on its own thread.
+pub struct Vm<'vm> {
+    ptr: NonNull<RawVm>,
+    _lifetime: PhantomData<&'vm ()>,
+}
+
+// SAFETY: the JNI invocation interface expressly permits sharing JavaVM
+// across threads. We never destroy it or expose a cross-thread Env.
+unsafe impl Send for Vm<'_> {}
+// SAFETY: no thread-affine state is stored in this wrapper.
+unsafe impl Sync for Vm<'_> {}
+
+impl Vm<'_> {
+    fn table(&self) -> Result<*const InvokeInterface, Error> {
+        // SAFETY: the supplied handle is a live JavaVM*.
+        let table = unsafe { self.ptr.as_ptr().read() };
+        if table.is_null() {
+            Err(Error::NullTable)
+        } else {
+            Ok(table)
+        }
+    }
+
+    /// Run with the current thread's already-attached JNI environment.
+    /// Returns None on a detached thread. Never attaches or detaches,
+    /// changes no exception state, and cannot return a borrowed Env.
+    pub fn with_current_env<T>(
+        &self,
+        run: impl for<'frame> FnOnce(&Env<'frame>) -> T,
+    ) -> Result<Option<T>, Error> {
+        let table = self.table()?;
+        // SAFETY: JNI invocation interface slot 6 is GetEnv.
+        let get_env = unsafe { core::ptr::addr_of!((*table).get_env).read() }
+            .ok_or(Error::MissingFunction("GetEnv"))?;
+        let mut env = core::ptr::null_mut();
+        // SAFETY: the VM is live, and env is an out pointer to a writable slot.
+        let status = unsafe { get_env(self.ptr.as_ptr(), &mut env, JNI_VERSION_1_6) };
+        match status {
+            JNI_EDETACHED => Ok(None),
+            0 => {
+                // SAFETY: GetEnv succeeded for this exact thread. The callback
+                // cannot retain the borrowed environment past this call.
+                let env = unsafe { Env::from_raw(env) }?;
+                Ok(Some(run(&env)))
+            }
+            code => Err(Error::VmStatus {
+                function: "GetEnv",
+                code,
+            }),
+        }
+    }
 }
 
 /// A class reference local to the current JNI call and local reference frame.
@@ -337,6 +410,31 @@ impl<'thread> Env<'thread> {
             return Err(Error::PendingException);
         }
         self.table()
+    }
+
+    /// Get the live VM underlying this current JNI environment. The handle
+    /// may be shared with scoped Rust threads while the caller keeps it live.
+    pub fn java_vm(&self) -> Result<Vm<'_>, Error> {
+        let table = self.ready_table()?;
+        // SAFETY: fixed JNI slot 219.
+        let get_vm = unsafe { core::ptr::addr_of!((*table).get_java_vm).read() }
+            .ok_or(Error::MissingFunction("GetJavaVM"))?;
+        let mut vm = core::ptr::null_mut();
+        // SAFETY: env is live, and vm is writable storage for the out parameter.
+        let status = unsafe { get_vm(self.ptr.as_ptr(), &mut vm) };
+        if status != 0 {
+            return Err(Error::VmStatus {
+                function: "GetJavaVM",
+                code: status,
+            });
+        }
+        let ptr = NonNull::new(vm).ok_or(Error::NullVm)?;
+        let vm = Vm {
+            ptr,
+            _lifetime: PhantomData,
+        };
+        vm.table()?;
+        Ok(vm)
     }
 
     /// Find a class from the current native call using an ASCII JNI name,
@@ -710,6 +808,11 @@ mod tests {
             core::mem::offset_of!(NativeInterface, alloc_object),
             27 * size
         );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, get_java_vm),
+            219 * size
+        );
+        assert_eq!(core::mem::offset_of!(InvokeInterface, get_env), 6 * size);
         assert_eq!(core::mem::size_of::<JValue>(), 8);
         assert_eq!(
             core::mem::align_of::<JValue>(),
@@ -757,7 +860,9 @@ mod tests {
             set_byte_array_region: None,
             _before_register_natives: [None; 6],
             register_natives: None,
-            _before_exception_check: [None; 12],
+            _before_get_java_vm: [None; 3],
+            get_java_vm: None,
+            _before_exception_check: [None; 8],
             exception_check: Some(fake_exception),
         };
         let mut ptr: RawEnv = &table;
@@ -815,7 +920,9 @@ mod tests {
             set_byte_array_region: None,
             _before_register_natives: [None; 6],
             register_natives: None,
-            _before_exception_check: [None; 12],
+            _before_get_java_vm: [None; 3],
+            get_java_vm: None,
+            _before_exception_check: [None; 8],
             exception_check: None,
         };
         ptr = &table;

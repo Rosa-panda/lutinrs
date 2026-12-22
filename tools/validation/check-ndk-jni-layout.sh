@@ -31,6 +31,9 @@ JNI_SLOT(CallStaticObjectMethodA, 116);
 JNI_SLOT(NewByteArray, 176);
 JNI_SLOT(SetByteArrayRegion, 208);
 JNI_SLOT(RegisterNatives, 215);
+JNI_SLOT(GetJavaVM, 219);
+_Static_assert(offsetof(struct JNIInvokeInterface, GetEnv) == 6 * sizeof(void *), "GetEnv slot");
+_Static_assert(__builtin_types_compatible_p(__typeof__(((struct JNIInvokeInterface*)0)->GetEnv), jint (*)(JavaVM*, void**, jint)), "GetEnv type");
 JNI_TYPE(FindClass, jclass (*)(JNIEnv*, const char*));
 JNI_TYPE(NewGlobalRef, jobject (*)(JNIEnv*, jobject));
 JNI_TYPE(DeleteGlobalRef, void (*)(JNIEnv*, jobject));
@@ -47,6 +50,7 @@ JNI_TYPE(GetStaticMethodID, jmethodID (*)(JNIEnv*, jclass, const char*, const ch
 JNI_TYPE(CallStaticObjectMethodA, jobject (*)(JNIEnv*, jclass, jmethodID, const jvalue*));
 JNI_TYPE(NewByteArray, jbyteArray (*)(JNIEnv*, jsize));
 JNI_TYPE(SetByteArrayRegion, void (*)(JNIEnv*, jbyteArray, jsize, jsize, const jbyte*));
+JNI_TYPE(GetJavaVM, jint (*)(JNIEnv*, JavaVM**));
 JNI_TYPE(RegisterNatives, jint (*)(JNIEnv*, jclass, const JNINativeMethod*, jint));
 _Static_assert(sizeof(JNINativeMethod) == 3 * sizeof(void *), "native table row width");
 _Static_assert(offsetof(JNINativeMethod, name) == 0, "native method name");

@@ -9,7 +9,7 @@ System-provided JVM/Android and SDK/NDK tooling remain prerequisites.
 | --- | --- | --- |
 | Direct JNI ABI | Thread-bound environment, GetVersion, ExceptionCheck, FindClass, and scoped local/global class references | Process-lifetime references with VM-owned cleanup; typed calls and object references |
 | Native registration | Shared declaration and DEX generation; direct RegisterNatives and explicit class loading with defining-loader checks | Direct API 26+ scoped binding and instance allocation; next add lifetime-safe process reuse and migrate the sample app |
-| Threading and Activity | Runnable smoke example; no separate task runtime | Direct VM attach ownership, main-thread dispatch, Activity recreation and cleanup |
+| Threading and Activity | Direct GetJavaVM/GetEnv with attached-thread borrowing; runnable smoke example | Own native-thread attachment, safe detach, main-thread dispatch and Activity cleanup |
 | Framework components | Interface callbacks; manifest subclass DEX output | Manifest receiver packaging and device acceptance; then services/components when an app needs them |
 | Framework and NDK calls | No broad convenience wrappers yet | Add small API-level-checked modules from actual app needs, e.g. system information, Intent extras and scoped file access |
 | Tooling | Scaffold a pinned standalone app, validate declarations, emit DEX | Add explicit packaging checks and a device/benchmark command only as they become repeatable |
@@ -96,3 +96,12 @@ returning a frame-local class guard. Use `alloc_instance` only for classes
 that can be allocated without a constructor, such as the stateless emitted
 callbacks. Its borrowed raw handle must not outlive the guard. Do not cache
 a scoped reference; an attachment-aware cache is still to be implemented.
+
+### Java VM thread state
+
+`Env::java_vm` borrows the VM and `Vm::with_current_env` queries it for
+the calling thread (JNI 1.6). Per the [JNI invocation API](https://docs.oracle.com/en/java/javase/25/docs/specs/jni/invocation.html),
+JavaVM can be shared but JNIEnv belongs to the creating thread. This API
+reports a detached thread without attaching it: host CheckJNI verifies both
+states, using an actual Rust thread. Owning a new attachment and its cleanup
+is intentionally separate from borrowing a Java-owned attachment.

@@ -6,6 +6,7 @@ public final class JniSmoke {
     private static native int callback(int input);
     private static native java.nio.ByteBuffer buffer(boolean empty);
     private static native Stateless allocStateless();
+    private static native int vmThreads();
     private static int constructions;
     static final class Stateless {
         Stateless() { constructions++; }
@@ -46,6 +47,7 @@ public final class JniSmoke {
         } catch (IllegalStateException expected) {
             if (!expected.getMessage().equals("fixture rejection")) throw expected;
         }
+        if (vmThreads() != 0) throw new AssertionError("incorrect VM thread state");
         if (allocStateless() == null || constructions != 0)
             throw new AssertionError("instance must not invoke its constructor");
         if (bind(own) != 0) throw new AssertionError("reference or registration failed");

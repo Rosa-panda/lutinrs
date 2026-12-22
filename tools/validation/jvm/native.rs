@@ -152,3 +152,19 @@ extern "system" fn Java_JniSmoke_allocStateless(ptr: *mut c_void, _: *mut c_void
     // SAFETY: test class has no per-instance state or invariants.
     unsafe { class.alloc_instance() }.unwrap().into_raw()
 }
+
+#[no_mangle]
+extern "system" fn Java_JniSmoke_vmThreads(ptr: *mut c_void, _: *mut c_void) -> i32 {
+    // SAFETY: JVM supplied the live environment on this thread.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let vm = env.java_vm().unwrap();
+    let native_thread =
+        std::thread::scope(|scope| scope.spawn(|| vm.with_current_env(|_| ())).join().unwrap());
+    if !matches!(native_thread, Ok(None)) {
+        return 1;
+    }
+    match vm.with_current_env(|current| current.version()) {
+        Ok(Some(Ok(version))) if version >= 0x0001_0006 => 0,
+        _ => 2,
+    }
+}
