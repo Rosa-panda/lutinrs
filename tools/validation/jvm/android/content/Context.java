@@ -3,6 +3,10 @@ package android.content;
 import java.util.HashMap;
 import java.util.Map;
 public class Context {
+    private final ClipboardManager clipboard = new ClipboardManager();
+    public Object getSystemService(String name) {
+        return name.equals("clipboard") ? clipboard : null;
+    }
     public java.io.File getExternalFilesDir(String type) {
         if (type != null) throw new IllegalArgumentException("expected base external files");
         return new java.io.File("/fixture/external/files");

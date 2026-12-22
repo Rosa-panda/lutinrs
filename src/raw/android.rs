@@ -30,6 +30,8 @@ pub use main_thread::{MainThread, RequestedOrientation};
 #[path = "metrics.rs"]
 mod metrics;
 pub use metrics::ResourceMetrics;
+#[path = "clipboard.rs"]
+mod clipboard;
 #[path = "resources.rs"]
 pub(crate) mod resources;
 #[path = "ui.rs"]

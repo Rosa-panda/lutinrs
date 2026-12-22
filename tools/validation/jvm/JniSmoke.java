@@ -16,6 +16,7 @@ public final class JniSmoke {
     private static native int metrics(android.content.Context context);
     private static native int configuration(android.content.Context context);
     private static native int activityThread(android.app.Activity activity);
+    private static native int clipboard(android.app.Activity activity, boolean nonText);
     static final int LEVEL = 42;
     static final long WRONG = 1;
     private static int constructions;
@@ -191,6 +192,14 @@ public final class JniSmoke {
             throw new AssertionError("UI interaction ABI mismatch");
 
         if (externalPaths(prefsContext) != 0) throw new AssertionError("external app paths mismatch");
+
+        android.app.Activity clipboardActivity = new android.app.Activity();
+        if (clipboard(clipboardActivity, false) != 0)
+            throw new AssertionError("plain clipboard ABI mismatch");
+        ((android.content.ClipboardManager) clipboardActivity.getSystemService("clipboard"))
+            .setPrimaryClip(android.content.ClipData.nonTextFixture());
+        if (clipboard(clipboardActivity, true) != 0)
+            throw new AssertionError("non-text clipboard not ignored");
 
         ClassLoader own = JniSmoke.class.getClassLoader();
         ClassLoader platform = java.sql.Driver.class.getClassLoader();

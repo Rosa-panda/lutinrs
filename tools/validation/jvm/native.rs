@@ -448,6 +448,31 @@ extern "system" fn Java_JniSmoke_resourceValues(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_clipboard(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    activity: *mut c_void,
+    non_text: u8,
+) -> i32 {
+    // SAFETY: current JVM fixture frame; Activity owns its in-memory clipboard stub.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let main = env.android_main_thread().unwrap().unwrap();
+    let context = NonNull::new(activity).unwrap();
+    // SAFETY: this is only the fixture's in-memory clipboard; no real device data.
+    unsafe {
+        assert_eq!(main.paste_plain_text(context), Ok(None));
+        if non_text == 0 {
+            main.copy_plain_text(context, "fixture", "剪贴板🦀")
+                .unwrap();
+            assert_eq!(main.paste_plain_text(context), Ok(Some("剪贴板🦀".into())));
+            main.copy_plain_text(context, "fixture", "").unwrap();
+            assert_eq!(main.paste_plain_text(context), Ok(Some(String::new())));
+        }
+    }
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_activityThread(
     ptr: *mut c_void,
     _: *mut c_void,

@@ -509,3 +509,21 @@ delegates its multiple-volume helpers directly to Context. The host ABI
 fixture checks actual JNI File[] length and element calls, a missing
 primary cache, and mixed present/null secondary volume entries. Android
 smoke calls only the app's own path getters; no files are read or written.
+
+### Explicit app copy and paste
+
+The main-thread guard exposes normal plain-text clipboard operations for
+explicit user copy/paste actions in a foreground app. Android decides
+clipboard access; missing/inaccessible clips and non-text first items map
+to None. This code never installs a listener or polls the clipboard.
+It uses ClipData.Item.getText, not coerceToText (which can dereference a
+URI or convert non-text content). No provider resolution, hidden
+background reads, logging or external delivery of clipboard contents.
+
+[Android copy/paste guide](https://developer.android.com/develop/ui/views/touch-and-input/copy-paste)
+and [ClipData.Item](https://developer.android.com/reference/android/content/ClipData.Item)
+distinguish explicit plain-text retrieval from coercion of other types.
+Host CheckJNI verifies the actual method declarations against an in-memory
+clipboard ABI stub, including empty and non-text items and Unicode; the
+test never touches an OS clipboard. Real Android user-initiated UI
+acceptance remains separate.
