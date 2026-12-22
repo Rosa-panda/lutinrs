@@ -5039,7 +5039,7 @@ fn verify_app_storage(
     drop(file);
     std::fs::remove_file(probe)?;
     if env.android_api_level()? >= 30 {
-        use lutin_android_bridge::native::{AtomicAppFile, AtomicFileCommitError};
+        use lutin_android_bridge::native::{AtomicAppFile, AtomicFileCommitError, DirectoryChangeFlags, NativeDirectoryWatch};
         use std::{ffi::OsStr, io::Write};
         struct Clean(std::path::PathBuf);
         impl Drop for Clean {
@@ -5050,11 +5050,20 @@ fn verify_app_storage(
         let _cleanup = Clean(directory.clone());
         let owned = std::fs::File::open(&directory)?;
         let name = OsStr::new("native-winner");
+        let mut watch = NativeDirectoryWatch::new(&owned)?;
+        let mut directory_buffer = [0_u8; 4096];
         let mut first = AtomicAppFile::begin(&owned, name)?;
         let mut second = AtomicAppFile::begin(&owned, name)?;
         first.write_all(b"winner")?;
         second.write_all(b"loser")?;
         first.commit_if_absent()?;
+        let published = watch.read_target_batch(name, &mut directory_buffer)?;
+        if !published.needs_refresh() || published.rescan_required || published.directory_changed
+            || !published.flags.is_some_and(|flags| flags.raw() & DirectoryChangeFlags::MOVED_TO != 0)
+        {
+            return Err("native target observer missed atomic publication".into());
+        }
+
         if !matches!(second.commit_if_absent(), Err(AtomicFileCommitError::BeforePublish(e))
             if e.kind() == std::io::ErrorKind::AlreadyExists)
             || std::fs::read(directory.join(name))? != b"winner"
@@ -5062,6 +5071,11 @@ fn verify_app_storage(
         {
             return Err("native no-replace publication lost its original entry".into());
         }
+        let rejected = watch.read_target_batch(name, &mut directory_buffer)?;
+        if rejected.needs_refresh() {
+            return Err("failed publication unexpectedly invalidated the public entry".into());
+        }
+        log::info!("LutinRS verified native target watch reports atomic publication only");
         log::info!("LutinRS verified native atomic no-replace app file publication");
     }
     log::info!("LutinRS verified app storage directories");

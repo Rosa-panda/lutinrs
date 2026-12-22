@@ -184,3 +184,14 @@ See [Bionic's public API](https://android.googlesource.com/platform/bionic/+/73e
 and [the Linux kernel's atomic name check](https://android.googlesource.com/kernel/common/+/refs/heads/android15-6.6-2025-10/fs/namei.c).
 The host fixture races two independent stages and tests a symlink; the
 Android fixture uses only a disposable app-private cache directory.
+
+A dedicated `NativeDirectoryWatch::read_target_batch` filters one exact
+entry within the caller-owned watched directory. It reports the union of
+matching event flags and keeps overflow or watch invalidation even if no
+names match. Unrelated stage names are consumed but not treated as a
+target change. An event is a refresh signal, not evidence the file still
+exists, and the API performs no scan. See the
+[Android common kernel inotify UAPI](https://android.googlesource.com/kernel/common/+/refs/heads/android-mainline/include/uapi/linux/inotify.h).
+The Android fixture checks that successful atomic publication produces
+a destination event and rejected publication removes only its temporary
+stage without invalidating the published name.

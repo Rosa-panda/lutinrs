@@ -61,6 +61,23 @@ pub enum DirectoryChange<'buffer> {
     DirectoryChanged,
 }
 
+/// Summarized invalidation for one app-directory entry. Flags may have
+/// been coalesced in the kernel and are not proof of the current file state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DirectoryTargetBatch {
+    /// Bitwise union of flags on the selected name in this batch.
+    pub flags: Option<DirectoryChangeFlags>,
+    /// Number of matching records, not number of kernel operations.
+    pub observed_events: usize,
+    pub rescan_required: bool,
+    pub directory_changed: bool,
+}
+impl DirectoryTargetBatch {
+    pub const fn needs_refresh(self) -> bool {
+        self.observed_events != 0 || self.rescan_required || self.directory_changed
+    }
+}
+
 /// One watch over a caller-owned directory. Nonrecursive, and only watches
 /// the inode already opened by the caller; no scan or background thread.
 pub struct NativeDirectoryWatch {
@@ -133,6 +150,30 @@ impl NativeDirectoryWatch {
             watch: self.watch,
         })
     }
+
+    /// Consume one available batch for an exact, byte-preserved child
+    /// name. The watcher is dedicated to this check: unrelated entry
+    /// notices in this batch are consumed, but overflow and directory
+    /// watch changes always survive filtering. No rescan is performed.
+    pub fn read_target_batch(
+        &mut self,
+        target: &OsStr,
+        buffer: &mut [u8],
+    ) -> io::Result<DirectoryTargetBatch> {
+        let bytes = target.as_bytes();
+        if bytes.is_empty()
+            || bytes.len() > 255
+            || matches!(bytes, b"." | b"..")
+            || bytes.contains(&b'/')
+            || bytes.contains(&0)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected one app directory entry name",
+            ));
+        }
+        summarize_target(target, self.read_batch(buffer)?)
+    }
 }
 
 pub struct DirectoryChanges<'buffer> {
@@ -191,6 +232,31 @@ impl<'buffer> Iterator for DirectoryChanges<'buffer> {
     }
 }
 
+fn summarize_target(
+    target: &OsStr,
+    events: DirectoryChanges<'_>,
+) -> io::Result<DirectoryTargetBatch> {
+    let mut result = DirectoryTargetBatch {
+        flags: None,
+        observed_events: 0,
+        rescan_required: false,
+        directory_changed: false,
+    };
+    for event in events {
+        match event? {
+            DirectoryChange::Entry { name, flags, .. } if name == target => {
+                let combined = result.flags.map_or(0, DirectoryChangeFlags::raw) | flags.raw();
+                result.flags = Some(DirectoryChangeFlags(combined));
+                result.observed_events = result.observed_events.saturating_add(1);
+            }
+            DirectoryChange::Entry { .. } => {}
+            DirectoryChange::RescanRequired => result.rescan_required = true,
+            DirectoryChange::DirectoryChanged => result.directory_changed = true,
+        }
+    }
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,6 +268,42 @@ mod tests {
         }
         out.extend_from_slice(name);
         out
+    }
+
+    #[test]
+    fn target_filter_preserves_barriers_even_with_no_matching_names() {
+        let mut bytes = record(1, DirectoryChangeFlags::MOVED_TO, 31, b"other\0");
+        bytes.extend(record(-1, OVERFLOW, 0, &[]));
+        bytes.extend(record(1, IGNORED, 0, &[]));
+        let changes = summarize_target(
+            OsStr::new("target"),
+            DirectoryChanges {
+                remaining: &bytes,
+                watch: 1,
+            },
+        )
+        .unwrap();
+        assert!(changes.needs_refresh() && changes.rescan_required && changes.directory_changed);
+        assert_eq!((changes.flags, changes.observed_events), (None, 0));
+        let bytes = [
+            record(9, DirectoryChangeFlags::CREATED, 0, &[0xef, 0]),
+            record(9, DirectoryChangeFlags::CLOSED_AFTER_WRITE, 0, &[0xef, 0]),
+        ]
+        .concat();
+        let changes = summarize_target(
+            OsStr::from_bytes(&[0xef]),
+            DirectoryChanges {
+                remaining: &bytes,
+                watch: 9,
+            },
+        )
+        .unwrap();
+        assert!(changes.needs_refresh());
+        assert_eq!(changes.observed_events, 2);
+        assert_eq!(
+            changes.flags.unwrap().raw(),
+            DirectoryChangeFlags::CREATED | DirectoryChangeFlags::CLOSED_AFTER_WRITE
+        );
     }
 
     #[test]
