@@ -7,6 +7,8 @@ trap 'rm -f "$src"' EXIT
 cat > "$src" <<'C'
 #include <media/NdkImageReader.h>
 #include <android/hardware_buffer.h>
+#include <android/native_window.h>
+#include <android/data_space.h>
 #include <stddef.h>
 #define TYPE(fn,sig) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn),sig),#fn " prototype")
 _Static_assert(AIMAGE_FORMAT_RGBA_8888==1 && AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN==3 && AMEDIA_IMGREADER_NO_BUFFER_AVAILABLE==-30001,"image queue constants");
@@ -26,11 +28,18 @@ TYPE(AImage_getFormat,media_status_t(*)(const AImage*,int32_t*));
 TYPE(AImage_getNumberOfPlanes,media_status_t(*)(const AImage*,int32_t*));
 TYPE(AImage_getCropRect,media_status_t(*)(const AImage*,AImageCropRect*));
 TYPE(AImage_getTimestamp,media_status_t(*)(const AImage*,int64_t*));
+#if __ANDROID_API__ >= 34
+TYPE(ANativeWindow_setBuffersDataSpace,int32_t(*)(ANativeWindow*,int32_t));
+TYPE(AImage_getDataSpace,media_status_t(*)(const AImage*,int32_t*));
+_Static_assert(ADATASPACE_UNKNOWN==0 && ADATASPACE_SRGB==142671872 &&
+    ADATASPACE_SRGB_LINEAR==138477568 && ADATASPACE_DISPLAY_P3==143261696,"RGBA dataspace constants");
+#endif
 TYPE(AImage_getPlaneData,media_status_t(*)(const AImage*,int,uint8_t**,int*));
 TYPE(AImage_getPlaneRowStride,media_status_t(*)(const AImage*,int,int32_t*));
 TYPE(AImage_getPlanePixelStride,media_status_t(*)(const AImage*,int,int32_t*));
 C
 for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26; do
  "$bin/$triple-clang" -x c -std=c11 -fsyntax-only "$src"
- printf 'AImageReader ABI matched: %s\n' "$triple"
+ "$bin/${triple%26}34-clang" -x c -std=c11 -fsyntax-only "$src"
+ printf 'AImageReader ABI matched: %s (API 26 and 34)\n' "$triple"
 done

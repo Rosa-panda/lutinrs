@@ -184,3 +184,14 @@ Android's queue or a bounded fence-wait duration. At least two acquisition
 slots are kept and no Rust image can remain live during acquisition. Preview
 mode does not accept damage writes, whose baseline is verified on the lossless
 path only. See the [NDK newest-image contract](https://developer.android.com/ndk/reference/group/media#aimagereader_acquirelatestimage).
+
+
+### Color tags on unconverted native RGBA buffers
+
+On API 28+ the queue author may request a fixed color interpretation for
+future submissions using `ANativeWindow_setBuffersDataSpace`. This labels
+matching app-written bytes and does not perform any conversion. The queue
+must be drained, and a tag change requires a new complete frame before
+accepting damage. API 34+ can query the exact acquired frame via
+`AImage_getDataSpace` before mapping it. Unsupported APIs report unavailability
+rather than substituting a guessed color interpretation.

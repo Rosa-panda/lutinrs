@@ -7,7 +7,7 @@ use super::{
     WindowError,
 };
 use core::{
-    ffi::c_void,
+    ffi::{c_char, c_void, CStr},
     marker::PhantomData,
     mem::MaybeUninit,
     ptr::{self, NonNull},
@@ -76,12 +76,95 @@ unsafe extern "C" {
     fn AImage_getPlaneRowStride(image: *const Image, index: i32, stride: *mut i32) -> i32;
     fn AImage_getPlanePixelStride(image: *const Image, index: i32, stride: *mut i32) -> i32;
 }
+#[link(name = "dl")]
+unsafe extern "C" {
+    fn dlopen(name: *const c_char, flags: i32) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    fn dlclose(handle: *mut c_void) -> i32;
+}
+
+fn lookup_optional(lib: &CStr, name: &CStr) -> Option<NonNull<c_void>> {
+    let now = if cfg!(target_pointer_width = "64") {
+        2
+    } else {
+        0
+    };
+    // Only the two fixed public NDK symbols below use this resolver.
+    let library = NonNull::new(unsafe { dlopen(lib.as_ptr(), now) })?;
+    let result = NonNull::new(unsafe { dlsym(library.as_ptr(), name.as_ptr()) });
+    if result.is_none() {
+        unsafe { dlclose(library.as_ptr()) };
+    }
+    // Keep a successful library reference for its cached function pointer.
+    result
+}
+type SetDataSpace = unsafe extern "C" fn(*mut c_void, i32) -> i32;
+type GetDataSpace = unsafe extern "C" fn(*const Image, *mut i32) -> i32;
+fn set_data_space_api() -> Option<SetDataSpace> {
+    static API: OnceLock<Option<SetDataSpace>> = OnceLock::new();
+    *API.get_or_init(|| {
+        lookup_optional(c"libandroid.so", c"ANativeWindow_setBuffersDataSpace")
+            .map(|ptr| unsafe { core::mem::transmute::<*mut c_void, SetDataSpace>(ptr.as_ptr()) })
+    })
+}
+fn get_data_space_api() -> Option<GetDataSpace> {
+    static API: OnceLock<Option<GetDataSpace>> = OnceLock::new();
+    *API.get_or_init(|| {
+        lookup_optional(c"libmediandk.so", c"AImage_getDataSpace")
+            .map(|ptr| unsafe { core::mem::transmute::<*mut c_void, GetDataSpace>(ptr.as_ptr()) })
+    })
+}
+
+/// Color interpretation attached to an app-owned RGBA buffer. A tag is
+/// metadata, not a request to convert or modify pixel bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RgbaColorTag {
+    Unspecified,
+    Srgb,
+    LinearSrgb,
+    DisplayP3,
+    /// An observed platform value outside the supported producer tags.
+    Other(i32),
+}
+impl RgbaColorTag {
+    fn raw(self) -> Result<i32, ImageQueueError> {
+        match self {
+            Self::Unspecified => Ok(0),
+            Self::Srgb => Ok(142_671_872),
+            Self::LinearSrgb => Ok(138_477_568),
+            Self::DisplayP3 => Ok(143_261_696),
+            Self::Other(_) => Err(ImageQueueError::InvalidColorTag),
+        }
+    }
+    fn from_raw(raw: i32) -> Self {
+        match raw {
+            0 => Self::Unspecified,
+            142_671_872 => Self::Srgb,
+            138_477_568 => Self::LinearSrgb,
+            143_261_696 => Self::DisplayP3,
+            value => Self::Other(value),
+        }
+    }
+}
+
+fn image_color_tag(slot: &ImageSlot<'_>) -> Result<RgbaColorTag, ImageQueueError> {
+    let get = get_data_space_api().ok_or(ImageQueueError::ColorTagUnavailable)?;
+    let mut raw = 0;
+    // SAFETY: the slot keeps this exact owned image live.
+    status("AImage_getDataSpace", unsafe {
+        get(slot.image.as_ptr(), &mut raw)
+    })?;
+    Ok(RgbaColorTag::from_raw(raw))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageQueueError {
     InvalidConfig,
     InvalidFrame,
     MissingInitialFrame,
     DamageRequiresLosslessQueue,
+    InvalidColorTag,
+    ColorTagUnavailable,
     QueueFull,
     OutstandingImage,
     ReadinessAlreadyAttached,
@@ -284,6 +367,26 @@ impl AppRgbaQueue {
             Ok(())
         }
     }
+    /// Attach color interpretation to future buffers (Android API 28+).
+    /// The queue must be drained. Bytes are not converted: initialize a
+    /// full frame in the matching color space before requesting damage.
+    pub fn set_color_tag(&mut self, tag: RgbaColorTag) -> Result<(), ImageQueueError> {
+        self.ready()?;
+        if self.queued != 0 {
+            return Err(ImageQueueError::QueueFull);
+        }
+        let raw = tag.raw()?;
+        let set = set_data_space_api().ok_or(ImageQueueError::ColorTagUnavailable)?;
+        let producer = self.producer.as_ref().ok_or(ImageQueueError::Poisoned)?;
+        // SAFETY: exclusive queue owns the live producer and no frame is
+        // acquired or pending; raw is a fixed allowed public dataspace.
+        status("ANativeWindow_setBuffersDataSpace", unsafe {
+            set(producer.as_raw().as_ptr(), raw)
+        })?;
+        self.has_baseline = false;
+        Ok(())
+    }
+
     /// Post a fully initialized tightly packed app-owned RGBA image.
     /// The lossless queue rejects a second pending post. The preview queue
     /// accepts at most two pending posts and may discard the older image.
@@ -559,6 +662,12 @@ impl<'queue> AppRgbaFrame<'queue> {
         self.info
     }
 
+    /// Query this exact acquired buffer's tag, without mapping CPU pixels
+    /// (Android API 34+). Missing API is distinct from an unspecified tag.
+    pub fn color_tag(&self) -> Result<RgbaColorTag, ImageQueueError> {
+        image_color_tag(&self.slot)
+    }
+
     /// Request the CPU plane and move the exact native slot into a row view.
     /// On failure the slot is released rather than exposing invalid bytes.
     pub fn map(self) -> Result<AppRgbaImage<'queue>, ImageQueueError> {
@@ -603,6 +712,10 @@ pub struct AppRgbaImage<'a> {
 impl AppRgbaImage<'_> {
     pub fn info(&self) -> RgbaFrameInfo {
         self.info
+    }
+    /// Query the color interpretation of this exact native buffer.
+    pub fn color_tag(&self) -> Result<RgbaColorTag, ImageQueueError> {
+        image_color_tag(&self._slot)
     }
     pub fn rows(&self) -> RgbaRows {
         self.rows

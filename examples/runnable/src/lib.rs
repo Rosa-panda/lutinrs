@@ -844,6 +844,69 @@ fn verify_native_png_file(cache: &std::path::Path) -> Result<(), Box<dyn std::er
     Ok(())
 }
 
+fn verify_native_queue_color_tags() -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{AppRgbaQueue, ImageQueueError, PixelRect, RgbaColorTag};
+    let result = std::thread::spawn(|| -> Result<(), String> {
+        let pixel = [48, 88, 173, 255];
+        let mut queue = AppRgbaQueue::new(3, 2, 2).map_err(|e| e.to_string())?;
+        queue
+            .set_color_tag(RgbaColorTag::LinearSrgb)
+            .map_err(|e| e.to_string())?;
+        queue
+            .post_rgba_generated(|_, _| pixel)
+            .map_err(|e| e.to_string())?;
+        if !matches!(
+            queue.set_color_tag(RgbaColorTag::Srgb),
+            Err(ImageQueueError::QueueFull)
+        ) {
+            return Err("queue accepted relabeling during a pending frame".into());
+        }
+        let frame = queue
+            .try_acquire_frame()
+            .map_err(|e| e.to_string())?
+            .ok_or("missing linear frame")?;
+        if frame.color_tag().map_err(|e| e.to_string())? != RgbaColorTag::LinearSrgb {
+            return Err("consumer did not observe the actual linear buffer tag".into());
+        }
+        let image = frame.map().map_err(|e| e.to_string())?;
+        let expected = pixel.repeat(3);
+        if image.row(0) != Some(expected.as_slice()) || image.row(1) != Some(expected.as_slice()) {
+            return Err("changing color metadata converted pixels".into());
+        }
+        drop(image);
+
+        queue
+            .set_color_tag(RgbaColorTag::Srgb)
+            .map_err(|e| e.to_string())?;
+        let rect = PixelRect::new(0, 0, 1, 1).ok_or("bad synthetic damage bounds")?;
+        if !matches!(
+            queue.post_rgba_damage(rect, |_, _| unreachable!()),
+            Err(ImageQueueError::MissingInitialFrame)
+        ) {
+            return Err("color change did not invalidate the damage baseline".into());
+        }
+        queue
+            .post_rgba_generated(|_, _| pixel)
+            .map_err(|e| e.to_string())?;
+        let image = queue
+            .try_acquire()
+            .map_err(|e| e.to_string())?
+            .ok_or("missing sRGB frame")?;
+        if image.color_tag().map_err(|e| e.to_string())? != RgbaColorTag::Srgb
+            || image.row(0) != Some(expected.as_slice())
+            || image.row(1) != Some(expected.as_slice())
+        {
+            return Err("consumer did not observe sRGB metadata over the original bytes".into());
+        }
+        Ok(())
+    })
+    .join()
+    .map_err(|_| "native color tags worker panicked")?;
+    result?;
+    log::info!("LutinRS verified native RGBA buffer color tags without conversion");
+    Ok(())
+}
+
 fn verify_native_latest_queue() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{AppRgbaQueue, ImageQueueError, PixelRect};
     let result = std::thread::spawn(|| -> Result<(), String> {
@@ -3038,6 +3101,9 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 verify_gpu_import()?;
                 verify_native_rgba_queue()?;
                 verify_native_latest_queue()?;
+                if env.android_api_level()? >= 34 {
+                    verify_native_queue_color_tags()?;
+                }
                 if env.android_api_level()? >= 30 {
                     verify_native_image_decode()?;
                     verify_native_png_encode()?;
