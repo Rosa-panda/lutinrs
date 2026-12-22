@@ -23,4 +23,11 @@ fn main() {
             .expect("emit Handler Runnable"),
     )
     .expect("write Handler callback asset");
+    std::fs::write(
+        out.join("voip-consumer.dex"),
+        frames::BOOLEAN_CONSUMER_SPEC
+            .emit_dex()
+            .expect("emit synthetic VoIP Consumer"),
+    )
+    .expect("write private Consumer fixture");
 }

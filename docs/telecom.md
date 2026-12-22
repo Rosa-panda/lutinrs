@@ -21,10 +21,12 @@ subsequent app-owned adapter. It distinguishes:
 
 The caller serializes each session on one executor. Tokens do not contain
 personal information, and no phone or media data is collected. This state
-machine intentionally does not initiate calls, acknowledge Android callbacks
-or select routes. The next adapter must retain exact app-owned CallControl
-and Consumer identities, acknowledge callback outcomes once within the
-platform deadline, separate events from requests, and use independent
+machine intentionally does not initiate calls or select routes. The
+`VoipHandshake` adapter retains an exact app-owned Consumer and
+acknowledges only a matching pending platform transition once; a JNI error
+after attempted invocation marks the transition uncertain. The future
+CallControl adapter must still retain exact app-owned control identity,
+separate events from requests, and use independent
 endpoint observation and user-consented routing. On timeout do not report
 success or blindly repeat a side-effecting operation.
 
@@ -55,3 +57,5 @@ for all API 35 `CallControlCallback` and `CallEventCallback` methods plus the
 erased `OutcomeReceiver` signatures. This is a build-time extension seam,
 not a running adapter. In particular, a streaming request must be rejected
 by apps that do not implement streaming; the library does not enable it.
+
+The synthetic on-device Consumer fixture receives boxed true and false outcomes, rejects a different session and duplicate/late acknowledgement, and exercises retained JNI reference identity. No Telecom call is created or registered. The adapter must serialize session access, respect the platform callback deadline, and invoke acknowledgement only after actual app operation completion.

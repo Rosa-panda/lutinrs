@@ -59,3 +59,8 @@ mod choreographer;
 pub use frame_ticket::FrameError;
 #[cfg(target_os = "android")]
 pub use choreographer::NativeFrameTicket;
+
+#[cfg(target_os = "android")]
+mod egl_image;
+#[cfg(target_os = "android")]
+pub use egl_image::{EglHardwareTexture, EglImageError};

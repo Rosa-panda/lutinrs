@@ -17,13 +17,117 @@ mod callback;
 use callback::{CALLBACK_SPEC, RUN};
 #[path = "../frames.rs"]
 mod frames;
-use frames::{DO_FRAME, FRAME_SPEC, HANDLER_SPEC, RUN_HANDLER};
+use frames::{
+    ACCEPT_BOOLEAN, BOOLEAN_CONSUMER_SPEC, DO_FRAME, FRAME_SPEC, HANDLER_SPEC, RUN_HANDLER,
+};
 
 const APP_PACKAGE: &str = "dev.lutinrs.runnable";
 static DEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/callback.dex"));
 
 static HANDLER_DEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/handler.dex"));
 static FRAME_DEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/frame.dex"));
+
+thread_local! {
+    static FIXTURE_ACKS: core::cell::Cell<(usize, usize)> = const { core::cell::Cell::new((0, 0)) };
+}
+extern "system" fn voip_fixture_ack(env: *mut c_void, _this: *mut c_void, value: *mut c_void) {
+    // SAFETY: private generated Consumer receives only Boolean.valueOf
+    // from the synthetic test below. No Android call is active.
+    let result = unsafe { Env::from_raw(env) }.and_then(|env| {
+        let value = NonNull::new(value).ok_or(lutin_android_bridge::raw::Error::NullResult(
+            "Boolean fixture",
+        ))?;
+        unsafe { env.read_boxed_boolean(value) }
+    });
+    match result {
+        Ok(value) => {
+            let _ = FIXTURE_ACKS.try_with(|cell| {
+                let (yes, no) = cell.get();
+                cell.set(if value {
+                    (yes.saturating_add(1), no)
+                } else {
+                    (yes, no.saturating_add(1))
+                });
+            });
+        }
+        Err(error) => log::error!("synthetic Boolean Consumer: {error:?}"),
+    }
+}
+fn verify_voip_handshake(
+    vm: &Vm<'_>,
+    env: &Env<'_>,
+    activity: NonNull<c_void>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::{
+        raw::android::VoipHandshakeError,
+        telecom::{
+            AppCallSession, CallDirection, CallOrigin, CallPhase, CallTransition, Completion,
+        },
+    };
+    let loader = unsafe { env.activity_class_loader(activity) }?;
+    let native = binding::NativeBinding {
+        method: ACCEPT_BOOLEAN,
+        function: NonNull::new(voip_fixture_ack as *mut c_void).ok_or("null fixture consumer")?,
+    };
+    let dex = include_bytes!(concat!(env!("OUT_DIR"), "/voip-consumer.dex"));
+    let class = unsafe {
+        binding::bind_embedded(
+            env,
+            Some(loader.as_raw()),
+            &BOOLEAN_CONSUMER_SPEC,
+            dex,
+            &[native],
+        )
+    }?;
+    let (true_before, false_before) = FIXTURE_ACKS.with(|cell| cell.get());
+    let mut session = AppCallSession::new(CallDirection::Incoming)?;
+    session.platform_ready(true)?;
+    let answer = session.begin(CallOrigin::Platform, CallTransition::Answer)?;
+    let consumer = unsafe { class.alloc_instance() }?;
+    let raw = NonNull::new(consumer.as_raw()).ok_or("null Consumer")?;
+    let mut ack = unsafe { env.retain_voip_handshake(vm, raw, &session, answer) }?;
+    drop(consumer);
+    let mut wrong = AppCallSession::new(CallDirection::Incoming)?;
+    wrong.platform_ready(true)?;
+    wrong.begin(CallOrigin::Platform, CallTransition::Answer)?;
+    if !matches!(
+        ack.acknowledge(env, &mut wrong, true),
+        Err(VoipHandshakeError::WrongTransaction)
+    ) {
+        return Err("cross-session handshake accepted".into());
+    }
+    if ack.acknowledge(env, &mut session, true)? != Completion::Applied(CallPhase::Active)
+        || !matches!(
+            ack.acknowledge(env, &mut session, true),
+            Err(VoipHandshakeError::AlreadyAttempted)
+        )
+    {
+        return Err("incorrect once-only answer handshake".into());
+    }
+    let hold = session.begin(CallOrigin::Platform, CallTransition::Hold)?;
+    let consumer = unsafe { class.alloc_instance() }?;
+    let raw = NonNull::new(consumer.as_raw()).ok_or("null Consumer")?;
+    let mut ack = unsafe { env.retain_voip_handshake(vm, raw, &session, hold) }?;
+    drop(consumer);
+    if ack.acknowledge(env, &mut session, false)? != Completion::Rejected(CallPhase::Active) {
+        return Err("incorrect rejection handshake".into());
+    }
+    let late = session.begin(CallOrigin::Platform, CallTransition::Hold)?;
+    let consumer = unsafe { class.alloc_instance() }?;
+    let raw = NonNull::new(consumer.as_raw()).ok_or("null Consumer")?;
+    let mut ack = unsafe { env.retain_voip_handshake(vm, raw, &session, late) }?;
+    drop(consumer);
+    session.expire(late.id())?;
+    if !matches!(
+        ack.acknowledge(env, &mut session, true),
+        Err(VoipHandshakeError::WrongTransaction)
+    ) || FIXTURE_ACKS.with(|cell| cell.get()) != (true_before + 1, false_before + 1)
+    {
+        return Err("late or duplicate Consumer callback".into());
+    }
+    log::info!("LutinRS verified synthetic VoIP Boolean handshake");
+    Ok(())
+}
 
 extern "system" fn handler_run(ptr: *mut c_void, _this: *mut c_void) {
     // SAFETY: Android supplies the Handler callback's current frame.
@@ -216,6 +320,138 @@ fn verify_virtual_motion_sensor(
     .join()
     .map_err(|_| "sensor fixture worker panicked")??;
     log::info!("LutinRS verified virtual NDK sensor event batches");
+    Ok(())
+}
+
+fn verify_gpu_import() -> Result<(), Box<dyn std::error::Error>> {
+    // Own buffer filled on CPU and read via an EGLImage texture FBO.
+    // This is not a screen readback, camera frame or external buffer.
+    let supported = std::thread::spawn(|| -> Result<bool, String> {
+        use lutin_android_bridge::native::{
+            EglDisplay, EglImageError, EglSurfaceKind, HardwareBuffer, HardwareBufferUsage,
+            PixelFormat,
+        };
+        #[link(name = "GLESv2")]
+        unsafe extern "C" {
+            fn glGenFramebuffers(n: i32, names: *mut u32);
+            fn glBindFramebuffer(target: u32, name: u32);
+            fn glFramebufferTexture2D(
+                target: u32,
+                attachment: u32,
+                texture_target: u32,
+                texture: u32,
+                level: i32,
+            );
+            fn glCheckFramebufferStatus(target: u32) -> u32;
+            fn glReadPixels(
+                x: i32,
+                y: i32,
+                w: i32,
+                h: i32,
+                format: u32,
+                kind: u32,
+                data: *mut core::ffi::c_void,
+            );
+            fn glDeleteFramebuffers(n: i32, names: *const u32);
+            fn glGetError() -> u32;
+        }
+        let result = (|| -> Result<bool, Box<dyn std::error::Error>> {
+            let display = EglDisplay::initialize_default()?;
+            let config = display.rgba8_config(EglSurfaceKind::Pbuffer)?;
+            let mut surface = config.pbuffer(16, 8)?;
+            let mut context = config.context()?;
+            let mut current = context.bind(&mut surface)?;
+            if !current.supports_hardware_texture()? {
+                return Ok(false);
+            }
+            let mut buffer = HardwareBuffer::allocate(
+                8,
+                8,
+                PixelFormat::Rgba8888,
+                HardwareBufferUsage::GpuRenderTarget,
+            )?;
+            // SAFETY: fresh private allocation, no competing producers.
+            let mut write = unsafe { buffer.lock_write() }?;
+            let row = [0u8, 255, 0, 255].repeat(8);
+            for y in 0..8 {
+                write.write_row(y, &row)?;
+            }
+            write.unlock_sync()?;
+            // SAFETY: synchronous CPU unlock; no external producer/consumer.
+            let mut texture = match unsafe { current.import_hardware_texture(&mut buffer) } {
+                Ok(texture) => texture,
+                Err(EglImageError::Unsupported) => return Ok(false),
+                Err(error) => return Err(error.into()),
+            };
+            let mut framebuffer = 0;
+            let mut pixel = [0u8; 4];
+            // SAFETY: known current ES2 context and its own imported texture;
+            // glReadPixels writes precisely four bytes to our local array.
+            let status = unsafe {
+                glGenFramebuffers(1, &mut framebuffer);
+                glBindFramebuffer(0x8d40, framebuffer);
+                glFramebufferTexture2D(0x8d40, 0x8ce0, 0x0de1, texture.texture_name(), 0);
+                let status = glCheckFramebufferStatus(0x8d40);
+                if status == 0x8cd5 {
+                    glReadPixels(3, 3, 1, 1, 0x1908, 0x1401, pixel.as_mut_ptr().cast());
+                }
+                glBindFramebuffer(0x8d40, 0);
+                glDeleteFramebuffers(1, &framebuffer);
+                status
+            };
+            if unsafe { glGetError() } != 0 || status != 0x8cd5 || pixel != [0, 255, 0, 255] {
+                return Err("app-owned EGLImage texture readback mismatch".into());
+            }
+            match texture.completion_fence() {
+                Ok(fd) => {
+                    // A fresh worker owns this duplicate and waits for its
+                    // signal through the existing direct native Looper.
+                    std::thread::spawn(move || -> Result<(), String> {
+                        use lutin_android_bridge::native::{FdInterest, NativeLooper, PollEvent};
+                        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+                            let mut looper = NativeLooper::prepare()?;
+                            let token = looper.register(fd, FdInterest::Read)?;
+                            for _ in 0..20 {
+                                let event =
+                                    looper.poll_once(std::time::Duration::from_millis(100))?;
+                                if let PollEvent::Ready {
+                                    token: found,
+                                    events,
+                                } = event.event
+                                {
+                                    if found == token && events.readable() && !events.error() {
+                                        looper.remove(token)?;
+                                        return Ok(());
+                                    }
+                                }
+                            }
+                            Err("native GPU fence did not signal".into())
+                        })();
+                        result.map_err(|e| e.to_string())
+                    })
+                    .join()
+                    .map_err(|_| "native fence worker panicked")??;
+                    log::info!("LutinRS verified own GPU completion fence fd");
+                }
+                Err(EglImageError::Unsupported) => {
+                    texture.finish_gpu()?;
+                    log::info!("LutinRS native GPU fence extension unavailable");
+                }
+                Err(error) => return Err(error.into()),
+            }
+            drop(texture);
+            current.unbind()?;
+            Ok(true)
+        })();
+        result.map_err(|e| e.to_string())
+    })
+    .join()
+    .map_err(|_| "GPU import fixture worker panicked")??;
+    if supported {
+        log::info!("LutinRS verified own hardware buffer EGLImage import");
+    } else {
+        log::info!("LutinRS native EGLImage extensions unavailable");
+    }
     Ok(())
 }
 
@@ -1040,6 +1276,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 verify_hardware_buffer()?;
                 verify_native_shared_memory()?;
                 verify_native_egl()?;
+                verify_gpu_import()?;
                 verify_native_codec()?;
                 if env.android_api_level()? >= 29 || cfg!(target_pointer_width = "64") {
                     verify_native_frame_ticket()?;
@@ -1054,6 +1291,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                         return Err("VoIP transactional account capability missing".into());
                     }
                     log::info!("LutinRS verified local transactional VoIP account descriptor");
+                    verify_voip_handshake(&vm, env, activity)?;
                 }
                 verify_app_assets(env, activity)?;
                 verify_app_metadata(env, activity, cloud_launcher)?;

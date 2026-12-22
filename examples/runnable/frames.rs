@@ -20,3 +20,14 @@ pub const HANDLER_SPEC: InterfaceSpec<'static> = InterfaceSpec::new(
     "Ljava/lang/Runnable;",
     &[RUN_HANDLER],
 );
+
+pub const ACCEPT_BOOLEAN: Method<'static> = Method {
+    name: "accept",
+    params: &["Ljava/lang/Object;"],
+    ret: "V",
+};
+pub const BOOLEAN_CONSUMER_SPEC: InterfaceSpec<'static> = InterfaceSpec::new(
+    "Ldev/lutinrs/runnable/SmokeVoipConsumer;",
+    "Ljava/util/function/Consumer;",
+    &[ACCEPT_BOOLEAN],
+);

@@ -53,6 +53,9 @@ mod metrics;
 pub use metrics::ResourceMetrics;
 #[path = "clipboard.rs"]
 mod clipboard;
+#[path = "voip_handshake.rs"]
+mod voip_handshake;
+pub use voip_handshake::{VoipHandshake, VoipHandshakeError};
 #[path = "voip_account.rs"]
 mod voip_account;
 pub use voip_account::{PreparedVoipAccount, VoipAccountError};

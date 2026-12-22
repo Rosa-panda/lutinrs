@@ -6,6 +6,9 @@ src=$(mktemp)
 trap 'rm -f "$src"' EXIT
 cat > "$src" <<'C'
 #include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES2/gl2.h>
+#include <GLES2/gl2ext.h>
 #define TYPE(fn,sig) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn),sig),#fn " prototype")
 _Static_assert(sizeof(EGLBoolean)==4 && sizeof(EGLint)==4 && sizeof(EGLenum)==4,"EGL integer ABI");
 _Static_assert(sizeof(EGLDisplay)==sizeof(void*) && sizeof(EGLContext)==sizeof(void*) && sizeof(EGLSurface)==sizeof(void*) && sizeof(EGLConfig)==sizeof(void*),"pointer ABI");
@@ -26,6 +29,27 @@ TYPE(eglGetCurrentContext,EGLContext(*)(void));
 TYPE(eglMakeCurrent,EGLBoolean(*)(EGLDisplay,EGLSurface,EGLSurface,EGLContext));
 TYPE(eglSwapBuffers,EGLBoolean(*)(EGLDisplay,EGLSurface));
 TYPE(eglQuerySurface,EGLBoolean(*)(EGLDisplay,EGLSurface,EGLint,EGLint*));
+_Static_assert(EGL_NATIVE_BUFFER_ANDROID==0x3140 && EGL_IMAGE_PRESERVED_KHR==0x30d2 && EGL_EXTENSIONS==0x3055,"EGLImage constants");
+_Static_assert(GL_EXTENSIONS==0x1f03 && GL_TEXTURE_2D==0x0de1 && GL_TEXTURE_BINDING_2D==0x8069 && GL_TEXTURE_MIN_FILTER==0x2801 && GL_TEXTURE_MAG_FILTER==0x2800 && GL_TEXTURE_WRAP_S==0x2802 && GL_TEXTURE_WRAP_T==0x2803 && GL_NEAREST==0x2600 && GL_CLAMP_TO_EDGE==0x812f,"texture constants");
+_Static_assert(__builtin_types_compatible_p(PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC,EGLClientBuffer(*)(const struct AHardwareBuffer*)),"get native client buffer");
+_Static_assert(__builtin_types_compatible_p(PFNEGLCREATEIMAGEKHRPROC,EGLImageKHR(*)(EGLDisplay,EGLContext,EGLenum,EGLClientBuffer,const EGLint*)),"create image");
+_Static_assert(__builtin_types_compatible_p(PFNEGLDESTROYIMAGEKHRPROC,EGLBoolean(*)(EGLDisplay,EGLImageKHR)),"destroy image");
+_Static_assert(__builtin_types_compatible_p(PFNGLEGLIMAGETARGETTEXTURE2DOESPROC,void(*)(GLenum,GLeglImageOES)),"bind image texture");
+TYPE(eglGetProcAddress,__eglMustCastToProperFunctionPointerType(*)(const char*));
+TYPE(eglQueryString,const char*(*)(EGLDisplay,EGLint));
+TYPE(glGetString,const GLubyte*(*)(GLenum));
+TYPE(glGetError,GLenum(*)(void));
+TYPE(glGetIntegerv,void(*)(GLenum,GLint*));
+TYPE(glGenTextures,void(*)(GLsizei,GLuint*));
+TYPE(glBindTexture,void(*)(GLenum,GLuint));
+TYPE(glTexParameteri,void(*)(GLenum,GLenum,GLint));
+TYPE(glDeleteTextures,void(*)(GLsizei,const GLuint*));
+TYPE(glFinish,void(*)(void));
+TYPE(glFlush,void(*)(void));
+_Static_assert(EGL_SYNC_NATIVE_FENCE_ANDROID==0x3144,"native fence type");
+_Static_assert(__builtin_types_compatible_p(PFNEGLCREATESYNCKHRPROC,EGLSyncKHR(*)(EGLDisplay,EGLenum,const EGLint*)),"create sync");
+_Static_assert(__builtin_types_compatible_p(PFNEGLDESTROYSYNCKHRPROC,EGLBoolean(*)(EGLDisplay,EGLSyncKHR)),"destroy sync");
+_Static_assert(__builtin_types_compatible_p(PFNEGLDUPNATIVEFENCEFDANDROIDPROC,EGLint(*)(EGLDisplay,EGLSyncKHR)),"dup fence");
 TYPE(eglTerminate,EGLBoolean(*)(EGLDisplay));
 C
 for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26; do

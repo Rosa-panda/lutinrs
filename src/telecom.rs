@@ -41,6 +41,13 @@ pub enum TransactionError {
     InvalidTransition,
     StaleTransaction,
 }
+impl core::fmt::Display for TransactionError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for TransactionError {}
+
 /// Opaque, nonreusable identity. Never derive from a phone number, call ID
 /// or Java object. Copying a token cannot make it valid for a second session.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

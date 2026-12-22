@@ -173,6 +173,9 @@ impl HardwareBuffer {
     pub fn layout(&self) -> BufferLayout {
         self.layout
     }
+    pub(super) fn gpu_importable(&self) -> bool {
+        !self.poisoned && self.usage & GPU_SAMPLED != 0
+    }
     pub fn usage_flags(&self) -> u64 {
         self.usage
     }

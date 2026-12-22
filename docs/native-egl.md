@@ -39,3 +39,23 @@ Source: [NDK Choreographer reference](https://developer.android.com/ndk/referenc
 and [AOSP Android 15 Choreographer](https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-security-15.0.0_r10/libs/gui/Choreographer.cpp).
 Host slot state tests are independent of timing; the Android fixture requires
 actual NDK dispatch on a dedicated Looper and rejects duplicate delivery.
+
+## App-owned hardware-buffer image import
+
+`CurrentEgl::import_hardware_texture` uses the public
+[ANDROID_get_native_client_buffer](https://registry.khronos.org/EGL/extensions/ANDROID/EGL_ANDROID_get_native_client_buffer.txt),
+[ANDROID_image_native_buffer](https://registry.khronos.org/EGL/extensions/ANDROID/EGL_ANDROID_image_native_buffer.txt)
+and [OES_EGL_image](https://registry.khronos.org/OpenGL/extensions/OES/OES_EGL_image.txt)
+contracts. It checks the exact extension tokens and entry points, borrows the
+own sampled hardware buffer and current context exclusively, creates the
+EGLImage and associated texture, restores the prior texture binding,
+and destroys the texture before the EGLImage. There is no Rust-side pixel
+copy. Actual GPU/driver cost is not measured. The explicit unsafe producer
+ownership contract requires completion of previous CPU/GPU access; callers
+may use explicit GPU completion or a native completion fence
+rather than inserting an implicit finish on every frame. The [ANDROID_native_fence_sync](https://registry.khronos.org/EGL/extensions/ANDROID/EGL_ANDROID_native_fence_sync.txt) path inserts a fence, flushes, duplicates an independently owned FD and destroys the EGLSync. It does not import foreign descriptors, block, or silently synchronize every frame. No arbitrary
+application buffers or display acquisition are exposed.
+
+The optional emulator fixture fills a private RGBA allocation, imports it,
+then reads a single pixel via its own framebuffer. Unavailable extensions
+are recorded distinctly rather than claimed as successful GPU import.
