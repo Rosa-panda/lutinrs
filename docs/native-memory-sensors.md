@@ -77,3 +77,21 @@ incremental update, external descriptor import, or interprocess publishing
 protocol. Android's protection change does not affect existing mappings; that
 is why the writer is unmapped before protection and why the raw descriptor is
 not exposed. See the [NDK shared memory contract](https://developer.android.com/ndk/reference/group/memory).
+
+### App Java shared-memory handoff (API 27+)
+
+`Env::duplicate_app_shared_memory` checks the app-supplied Java object,
+copies its descriptor through the public Android JNI ABI, bounds the
+reported native size, and publishes an independent close-on-exec owner.
+The app must coordinate source close and not launch another process
+during the call: the Android NDK can return a temporary non-CLOEXEC
+descriptor. The Rust API does not expose that descriptor or alter the
+original allocation. A read-only Rust mapping still requires the app
+to synchronize every foreign writer and initialized byte range.
+
+References: [NDK shared memory](https://developer.android.com/ndk/reference/group/memory)
+and [pinned AOSP duplication implementation](https://android.googlesource.com/platform/frameworks/base/+/a61f94ef827bfbaad7c76e8a297bf8d9ecf290be/native/android/sharedmem.cpp).
+A disposable ART probe creates and seals its own memory, exercises
+wrong type and size rejection, reads the exact first bytes in Rust, then
+confirms the original Java memory can still be read after the Rust
+duplicate closes. No external data, processes, or writable shared reads.

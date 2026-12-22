@@ -27,7 +27,7 @@ pub use sensor_types::{
 };
 #[cfg(target_os = "android")]
 pub use shared_memory::{
-    SharedMapping, SharedMemory, SharedMemoryError, SharedSnapshot, SharedSnapshotError,
+    JavaSharedMemory, SharedMapping, SharedMemory, SharedMemoryError, SharedSnapshot, SharedSnapshotError,
     SharedSnapshotRead, SharedSnapshotWriter,
 };
 #[cfg(target_os = "android")]
@@ -151,6 +151,8 @@ mod image_readiness;
 pub use image_readiness::{ImageReadiness, ImageReadinessEvent};
 #[cfg(target_os = "android")]
 mod image_reader;
+#[cfg(target_os = "android")]
+pub(crate) use image_reader::lookup_optional as lookup_native_symbol;
 #[cfg(target_os = "android")]
 pub use image_reader::{AppRgbaFrame, AppRgbaImage, AppRgbaQueue, ImageQueueError, RgbaColorTag, RgbaFrameInfo};
 #[cfg(target_os = "android")]

@@ -30,4 +30,5 @@ test "$(grep -Fxc "$camera_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$network_dex_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$network_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$service_marker" <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_shared_memory=verified independent native duplicate of app-owned Java SharedMemory on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1

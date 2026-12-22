@@ -6,6 +6,7 @@ src=$(mktemp)
 trap 'rm -f "$src"' EXIT
 cat > "$src" <<'C'
 #include <android/sharedmem.h>
+#include <android/sharedmem_jni.h>
 #include <sys/mman.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -13,12 +14,15 @@ cat > "$src" <<'C'
 _Static_assert(PROT_READ==1&&PROT_WRITE==2&&MAP_SHARED==1,"mapping flags");
 _Static_assert(sizeof(off_t)==sizeof(void*),"native mmap offset width");
 TYPE(ASharedMemory_create,int(*)(const char*,size_t));
+#if __ANDROID_API__ >= 27
+TYPE(ASharedMemory_dupFromJava,int(*)(JNIEnv*,jobject));
+#endif
 TYPE(ASharedMemory_getSize,size_t(*)(int));
 TYPE(ASharedMemory_setProt,int(*)(int,int));
 TYPE(mmap,void*(*)(void*,size_t,int,int,int,off_t));
 TYPE(munmap,int(*)(void*,size_t));
 C
-for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26; do
+for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26 aarch64-linux-android27 armv7a-linux-androideabi27 i686-linux-android27 x86_64-linux-android27; do
  "$bin/$triple-clang" -x c -std=c11 -fsyntax-only "$src"
  printf 'ASharedMemory/mmap ABI matched: %s\n' "$triple"
 done

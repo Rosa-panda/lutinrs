@@ -212,6 +212,46 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     0
 }
 
+// Disposable same-process JNI test. Java unmaps and seals its own buffer
+// before passing it; no external writer, process launch or descriptor export.
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifySharedMemory(
+    raw: *mut c_void,
+    _: *mut c_void,
+    memory: *mut c_void,
+    wrong: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::native::SharedMemoryError;
+    use lutin_android_bridge::raw::android::JavaSharedMemoryError;
+    use lutin_android_bridge::raw::Error;
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 1 };
+    let (Some(memory), Some(wrong)) = (NonNull::new(memory), NonNull::new(wrong)) else { return 2 };
+    if !matches!(
+        unsafe { env.duplicate_app_shared_memory(wrong, 32) },
+        Err(JavaSharedMemoryError::Jni(Error::UnexpectedJavaType("SharedMemory")))
+    ) || !matches!(
+        unsafe { env.duplicate_app_shared_memory(memory, 4) },
+        Err(JavaSharedMemoryError::Memory(SharedMemoryError::InvalidSize))
+    ) {
+        return 3;
+    }
+    let Ok(owned) = (unsafe { env.duplicate_app_shared_memory(memory, 32) }) else { return 4 };
+    if owned.size() != 32 {
+        return 5;
+    }
+    let Ok(mapping) = (unsafe { owned.map_read() }) else { return 6 };
+    if unsafe { mapping.bytes(0, 4) }.ok() != Some(&[17, 34, 51, 68][..])
+        || !matches!(unsafe { mapping.bytes(31, 2) }, Err(SharedMemoryError::InvalidRange))
+    {
+        return 7;
+    }
+    if mapping.close().is_err() {
+        return 8;
+    }
+    drop(owned);
+    0
+}
+
 // Isolated positive ART fixture: only resolve metadata in its own package.
 #[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkProtectedBinding(

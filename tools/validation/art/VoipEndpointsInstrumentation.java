@@ -3,6 +3,10 @@ package dev.lutinrs.runnable;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.os.Bundle;
+import android.os.SharedMemory;
+import android.system.ErrnoException;
+import android.system.OsConstants;
+import java.nio.ByteBuffer;
 import android.content.Context;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraManager;
@@ -36,6 +40,29 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
     private static native ConnectivityManager.NetworkCallback newNetworkFixture(ClassLoader loader);
     private static native int networkFixtureCount();
     private static native int verifyStaticCameraMetadata(int fixtureId);
+    private static native int verifySharedMemory(Object memory, Object wrong);
+
+    private static int checkSharedMemoryHandoff() throws ErrnoException {
+        try (SharedMemory source = SharedMemory.create("lutinrs-java-smoke", 32)) {
+            ByteBuffer writable = source.mapReadWrite();
+            try {
+                writable.put(new byte[]{17, 34, 51, 68});
+            } finally {
+                SharedMemory.unmap(writable);
+            }
+            if (!source.setProtect(OsConstants.PROT_READ)) return 31;
+            int verified = verifySharedMemory(source, new Object());
+            if (verified != 0) return verified;
+            ByteBuffer stillOpen = source.mapReadOnly();
+            try {
+                if (stillOpen.get(0) != 17 || stillOpen.get(3) != 68) return 32;
+            } finally {
+                SharedMemory.unmap(stillOpen);
+            }
+            return 0;
+        }
+    }
+
     private int verifyConfiguredCamera() throws CameraAccessException {
         CameraManager manager = getTargetContext().getSystemService(CameraManager.class);
         if (manager == null) return 21;
@@ -113,6 +140,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
             }
             int network = verifyNetworkRefusal(getTargetContext(), callback);
             int camera = verifyConfiguredCamera();
+            int memory = checkSharedMemoryHandoff();
+            if (memory == 0) result.putString("lutinrs_java_shared_memory", "verified independent native duplicate of app-owned Java SharedMemory on ART");
+            else result.putInt("lutinrs_java_shared_memory_failure", memory);
             if (camera == 0) {
                 result.putString("lutinrs_camera_timing", "verified native camera output timing by format and size on copied metadata");
                 result.putString("lutinrs_camera_metadata", "verified native virtual camera static metadata copy and stream tuples without capture");
@@ -120,7 +150,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
                 result.putInt("camera_metadata_verification_status", camera);
             }
             if (verification == 0 && failureVerification == 0 && network == 0) {
-                if (camera == 0) code = Activity.RESULT_OK;
+                if (camera == 0 && memory == 0) code = Activity.RESULT_OK;
                 result.putString("lutinrs_network_dex", "verified Rust-generated NetworkCallback construction and dispatch on ART");
                 result.putString("lutinrs_network_callback", "verified default-network ABI and permission refusal on ART");
                 result.putString("lutinrs_voip", "verified exact native VoIP endpoint choices on ART");
@@ -137,7 +167,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
                 result.putInt("network_verification_status", network);
                 result.putInt("failure_verification_status", failureVerification);
             }
-        } catch (ReflectiveOperationException | CameraAccessException | RuntimeException | LinkageError exception) {
+        } catch (ReflectiveOperationException | CameraAccessException | ErrnoException | RuntimeException | LinkageError exception) {
             result.putString("failure", exception.getClass().getSimpleName());
         }
         finish(code, result);

@@ -363,3 +363,8 @@ impl LocalClass<'_, '_> {
         }
     }
 }
+
+#[cfg(target_os = "android")]
+mod java_shared_memory;
+#[cfg(target_os = "android")]
+pub use java_shared_memory::JavaSharedMemoryError;

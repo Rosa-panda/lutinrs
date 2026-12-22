@@ -159,6 +159,46 @@ impl SharedMemory {
         })
     }
 }
+/// Owned Rust duplicate of an app-supplied Java SharedMemory descriptor.
+/// Rust exposes only read mapping, not a raw FD or changes to the original
+/// memory's protection. This does not assert that foreign writers stopped.
+pub struct JavaSharedMemory(SharedMemory);
+
+impl JavaSharedMemory {
+    pub(crate) fn from_native_duplicate(
+        temporary: OwnedFd, max_bytes: usize,
+    ) -> Result<Self, SharedMemoryError> {
+        // Native returned an independently owned descriptor, which can be
+        // temporarily non-CLOEXEC. Replace it with Rust's CLOEXEC dup before
+        // publishing the owner; temporary closes on every path.
+        let fd = temporary.try_clone().map_err(|error| SharedMemoryError::Native {
+            operation: "clone shared descriptor with close-on-exec",
+            errno: error.raw_os_error(),
+        })?;
+        drop(temporary);
+        let actual = unsafe { ASharedMemory_getSize(fd.as_raw_fd()) };
+        if actual == 0 || actual > max_bytes || actual > isize::MAX as usize {
+            return Err(SharedMemoryError::InvalidSize);
+        }
+        Ok(Self(SharedMemory { fd, size: actual, writable: false }))
+    }
+
+    pub fn size(&self) -> usize {
+        self.0.size()
+    }
+
+    /// Map the same allocation with read-only protection.
+    ///
+    /// # Safety
+    /// No unsynchronized writer may access the borrowed bytes through any
+    /// other Java, native or process mapping. The caller must ensure region
+    /// contents are initialized before reading with SharedMapping::bytes.
+    pub unsafe fn map_read(&self) -> Result<SharedMapping<'_>, SharedMemoryError> {
+        // SAFETY: caller explicitly upholds shared-memory synchronization.
+        unsafe { self.0.map_read() }
+    }
+}
+
 /// Scoped mmap region; unmaps independently of fd ownership. App-defined
 /// synchronization is explicit rather than implicitly promising data races
 /// cannot occur through a separately exported fd.
