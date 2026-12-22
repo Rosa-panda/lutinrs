@@ -1,6 +1,7 @@
 //! Fixed-schema, strictly application-local Binder endpoint. No service
 //! manager lookup, foreign Binder import, raw transaction interface, system
 //! service control, identity changes, or cross-process exposure.
+use super::SealedAppMemory;
 use core::{
     ffi::{c_char, c_void},
     marker::PhantomData,
@@ -39,6 +40,7 @@ const RTLD_NOW: i32 = 2;
 #[cfg(target_pointer_width = "32")]
 const RTLD_NOW: i32 = 0;
 const CALL_BYTE_REPLY: u32 = 4;
+const CALL_SEALED_REPLY: u32 = 5;
 const REPLY_OK: i32 = 0;
 const REPLY_REJECTED: i32 = 1;
 const REPLY_OVER_BUDGET: i32 = 2;
@@ -53,6 +55,13 @@ type Handler = dyn Fn(u16, i64) -> Result<i64, NonZeroI32> + Send + Sync + 'stat
 type FdHandler = dyn Fn(u16, OwnedFd) -> Result<i64, NonZeroI32> + Send + Sync + 'static;
 type BytesHandler = dyn Fn(u16, &[u8]) -> Result<i64, NonZeroI32> + Send + Sync + 'static;
 type ByteReplyHandler = dyn Fn(u16, &[u8]) -> Result<Vec<u8>, NonZeroI32> + Send + Sync + 'static;
+type SealedReplyHandler =
+    dyn Fn(u16, SealedAppMemory) -> Result<SealedAppMemory, NonZeroI32> + Send + Sync + 'static;
+const MAX_LOCAL_SEALED_BYTES: usize = 16 * 1024 * 1024;
+struct BoundedSealedReplyHandler {
+    handler: Box<SealedReplyHandler>,
+    maximum: usize,
+}
 const MAX_LOCAL_BYTES: usize = 64 * 1024;
 struct BoundedBytesHandler {
     handler: Box<BytesHandler>,
@@ -68,6 +77,7 @@ struct State {
     fd_handler: Option<Box<FdHandler>>,
     bytes_handler: Option<BoundedBytesHandler>,
     byte_reply_handler: Option<BoundedByteReplyHandler>,
+    sealed_reply_handler: Option<BoundedSealedReplyHandler>,
 }
 
 #[link(name = "dl")]
@@ -391,13 +401,66 @@ fn write_byte_reply(
     }
 }
 
+fn read_sealed_descriptor(
+    parcel: *const Parcel,
+    read: ReadFd,
+    maximum: usize,
+) -> Result<SealedAppMemory, i32> {
+    let mut result = -1;
+    let status = unsafe { read(parcel, &mut result) };
+    if status != 0 {
+        return Err(status);
+    }
+    if result < 0 {
+        return Err(BAD_VALUE);
+    }
+    // SAFETY: successful non-null NDK descriptor read transfers exactly one FD.
+    let owned = unsafe { OwnedFd::from_raw_fd(result) };
+    SealedAppMemory::from_owned_descriptor(owned, maximum).map_err(|_| BAD_VALUE)
+}
+
+fn write_sealed_reply(
+    api: &Api,
+    input: *const Parcel,
+    output: *mut Parcel,
+    operation: u16,
+    handler: &BoundedSealedReplyHandler,
+) -> i32 {
+    let Some((write, read)) = api.fd else {
+        return UNKNOWN_TRANSACTION;
+    };
+    let request = match read_sealed_descriptor(input, read, handler.maximum) {
+        Ok(request) => request,
+        Err(status) => return status,
+    };
+    match invoke(|| (handler.handler)(operation, request)) {
+        Ok(Ok(reply)) if reply.len() <= handler.maximum => {
+            let status = unsafe { (api.write32)(output, REPLY_OK) };
+            if status != 0 {
+                return status;
+            }
+            // The native parcel duplicates this live descriptor.
+            unsafe { write(output, reply.as_fd().as_raw_fd()) }
+        }
+        Ok(Ok(_)) => unsafe { (api.write32)(output, REPLY_OVER_BUDGET) },
+        Ok(Err(code)) => {
+            let status = unsafe { (api.write32)(output, REPLY_REJECTED) };
+            if status != 0 {
+                return status;
+            }
+            unsafe { (api.write32)(output, code.get()) }
+        }
+        Err(_) => FAILED_TRANSACTION,
+    }
+}
+
 unsafe extern "C" fn on_transact(
     binder: *mut Binder,
     code: u32,
     input: *const Parcel,
     output: *mut Parcel,
 ) -> i32 {
-    if !matches!(code, CALL | CALL_FD | CALL_BYTES | CALL_BYTE_REPLY) {
+    if !matches!(code, CALL | CALL_FD | CALL_BYTES | CALL_BYTE_REPLY | CALL_SEALED_REPLY) {
         return UNKNOWN_TRANSACTION;
     }
     if binder.is_null() || input.is_null() || output.is_null() {
@@ -425,6 +488,12 @@ unsafe extern "C" fn on_transact(
             return UNKNOWN_TRANSACTION;
         };
         return write_byte_reply(api, input, output, operation, handler);
+    }
+    if code == CALL_SEALED_REPLY {
+        let Some(handler) = &state.sealed_reply_handler else {
+            return UNKNOWN_TRANSACTION;
+        };
+        return write_sealed_reply(api, input, output, operation, handler);
     }
     let response = if code == CALL {
         let mut value = 0;
@@ -480,6 +549,10 @@ pub enum LocalBinderError {
     BytesHandlerNotConfigured,
     ByteReplyHandlerNotConfigured,
     ByteReplyTooLarge { maximum: usize },
+    SealedReplyHandlerNotConfigured,
+    InvalidSealedLimit,
+    SealedPayloadTooLarge { maximum: usize },
+    InvalidSealedReply,
     ByteReplyDestinationTooSmall { required: usize },
     InvalidByteReply,
     InvalidByteLimit,
@@ -623,6 +696,23 @@ impl AppLocalBinderBuilder {
         Ok(self)
     }
 
+    /// Opt into a same-process protocol that exchanges immutable anonymous
+    /// memory. Only fully sealed, bounded descriptors can reach its handler.
+    pub fn with_sealed_reply_handler(
+        mut self,
+        maximum: usize,
+        handler: impl Fn(u16, SealedAppMemory) -> Result<SealedAppMemory, NonZeroI32>
+            + Send + Sync + 'static,
+    ) -> Result<Self, LocalBinderError> {
+        if !(1..=MAX_LOCAL_SEALED_BYTES).contains(&maximum) {
+            return Err(LocalBinderError::InvalidSealedLimit);
+        }
+        self.state.sealed_reply_handler = Some(BoundedSealedReplyHandler {
+            handler: Box::new(handler), maximum,
+        });
+        Ok(self)
+    }
+
     pub fn build(self) -> Result<AppLocalBinder, LocalBinderError> {
         AppLocalBinder::from_state(self.state)
     }
@@ -643,6 +733,7 @@ impl AppLocalBinder {
                 fd_handler: None,
                 bytes_handler: None,
                 byte_reply_handler: None,
+                sealed_reply_handler: None,
             },
         }
     }
@@ -659,7 +750,7 @@ impl AppLocalBinder {
 
     fn from_state(state: State) -> Result<Self, LocalBinderError> {
         let api = api()?;
-        if (state.fd_handler.is_some() && api.fd.is_none())
+        if ((state.fd_handler.is_some() || state.sealed_reply_handler.is_some()) && api.fd.is_none())
             || ((state.bytes_handler.is_some() || state.byte_reply_handler.is_some())
                 && api.bytes.is_none())
         {
@@ -815,6 +906,49 @@ impl AppLocalBinder {
                 maximum: handler.reply_maximum,
             }),
             _ => Err(LocalBinderError::InvalidByteReply),
+        }
+    }
+
+    /// Exchange checked anonymous memory with this private endpoint. Binder
+    /// transfers independent FD ownership; both sides recheck the complete
+    /// immutable and non-executable seals before a descriptor is exposed.
+    pub fn exchange_sealed_memory(
+        &self,
+        operation: u16,
+        memory: &SealedAppMemory,
+    ) -> Result<SealedAppMemory, LocalBinderError> {
+        let handler = self.state.sealed_reply_handler.as_ref()
+            .ok_or(LocalBinderError::SealedReplyHandlerNotConfigured)?;
+        if memory.len() > handler.maximum {
+            return Err(LocalBinderError::SealedPayloadTooLarge { maximum: handler.maximum });
+        }
+        let (write, read) = self.api.fd.ok_or(LocalBinderError::Unsupported)?;
+        let input = self.prepare(operation)?;
+        check("AParcel_writeParcelFileDescriptor sealed request", unsafe {
+            write(input.raw, memory.as_fd().as_raw_fd())
+        })?;
+        let output = self.transact_parcel(input, CALL_SEALED_REPLY)?;
+        let mut envelope = 0;
+        check("AParcel_readInt32 sealed reply envelope", unsafe {
+            (self.api.read32)(output.raw, &mut envelope)
+        })?;
+        match envelope {
+            REPLY_OK => read_sealed_descriptor(output.raw, read, handler.maximum)
+                .map_err(|_| LocalBinderError::InvalidSealedReply),
+            REPLY_REJECTED => {
+                let mut code = 0;
+                check("AParcel_readInt32 sealed application status", unsafe {
+                    (self.api.read32)(output.raw, &mut code)
+                })?;
+                Err(NonZeroI32::new(code).map_or(
+                    LocalBinderError::InvalidSealedReply,
+                    LocalBinderError::Rejected,
+                ))
+            }
+            REPLY_OVER_BUDGET => Err(LocalBinderError::SealedPayloadTooLarge {
+                maximum: handler.maximum,
+            }),
+            _ => Err(LocalBinderError::InvalidSealedReply),
         }
     }
 

@@ -1687,7 +1687,7 @@ fn verify_native_system_fonts() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn verify_local_binder() -> Result<(), Box<dyn std::error::Error>> {
+fn verify_local_binder(api_level: i32) -> Result<(), Box<dyn std::error::Error>> {
     use core::num::NonZeroI32;
     use lutin_android_bridge::native::{AppLocalBinder, LocalBinderError};
     use std::sync::Arc;
@@ -1732,6 +1732,9 @@ fn verify_local_binder() -> Result<(), Box<dyn std::error::Error>> {
     }
     verify_local_binder_descriptor()?;
     verify_local_binder_bytes()?;
+    if api_level >= 30 {
+        verify_local_binder_sealed_reply()?;
+    }
     log::info!("LutinRS verified native local Binder weak promotion and expiry");
     log::info!("LutinRS verified direct NDK private local Binder descriptors and bounded byte replies");
     Ok(())
@@ -1782,6 +1785,47 @@ fn verify_local_binder_descriptor() -> Result<(), Box<dyn std::error::Error>> {
     if u32::from_le_bytes(payload) != 41 {
         return Err("private Binder disturbed the original descriptor ownership".into());
     }
+    Ok(())
+}
+
+fn verify_local_binder_sealed_reply() -> Result<(), Box<dyn std::error::Error>> {
+    use core::num::NonZeroI32;
+    use lutin_android_bridge::native::{AppLocalBinder, LocalBinderError, SealedAppMemory};
+    let reject = NonZeroI32::new(-19).ok_or("fixture rejection code")?;
+    let request = SealedAppMemory::from_bytes(c"lutinrs-binder-request", &[4, 9, 0, 0xff], 4)?;
+    let endpoint = AppLocalBinder::builder(|_, value| Ok(value))
+        .with_sealed_reply_handler(4, move |op, request| {
+            if op == 2 {
+                return SealedAppMemory::from_bytes(c"lutinrs-reply-oversize", &[0xff; 5], 5)
+                    .map_err(|_| reject);
+            }
+            if op != 1 {
+                return Err(reject);
+            }
+            let input = request.map().map_err(|_| reject)?;
+            let bytes = input.bytes();
+            SealedAppMemory::try_generate(c"lutinrs-binder-reply", bytes.len(), |out| {
+                for (destination, source) in out.iter_mut().zip(bytes.iter().rev()) {
+                    *destination = *source;
+                }
+                Ok::<usize, core::convert::Infallible>(out.len())
+            }).map_err(|_| reject)
+        })?
+        .build()?;
+    let output = endpoint.exchange_sealed_memory(1, &request)?;
+    if !matches!(endpoint.exchange_sealed_memory(2, &request),
+        Err(LocalBinderError::SealedPayloadTooLarge { maximum: 4 }))
+        || !matches!(endpoint.exchange_sealed_memory(3, &request),
+            Err(LocalBinderError::Rejected(code)) if code == reject)
+        || request.map()?.bytes() != [4, 9, 0, 0xff] {
+        return Err("sealed Binder reply policy or original descriptor changed".into());
+    }
+    drop(endpoint);
+    drop(request);
+    if output.map()?.bytes() != [0xff, 0, 9, 4] {
+        return Err("sealed Binder reply did not outlive its endpoint and request".into());
+    }
+    log::info!("LutinRS verified independent sealed anonymous memory through two-way private Binder");
     Ok(())
 }
 
@@ -6095,7 +6139,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 verify_native_vulkan_queue()?;
                 verify_native_vulkan_hardware_image()?;
                 if env.android_api_level()? >= 29 {
-                    verify_local_binder()?;
+                    verify_local_binder(env.android_api_level()?)?;
                     verify_native_system_fonts()?;
                 }
                 let own_cache = unsafe { env.app_cache_dir(activity) }?;

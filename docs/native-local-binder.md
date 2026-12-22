@@ -123,3 +123,11 @@ small before providing a writable pointer. The borrowed reply is only the
 initialized prefix after a successful read. The unused tail never becomes
 part of the reply, and no bytes are promised on error. It avoids allocating
 a Rust reply vector; it does not remove Binder parcel serialization.
+
+The separate opt-in `exchange_sealed_memory` protocol carries only
+immutable anonymous descriptors, not paths or payload bytes. The local
+client and handler check complete kernel seals and the same configured
+length limit after reading each duplicated descriptor. The reply can
+outlive its parcel, endpoint and request. The fixture also verifies a
+handler rejection and an over-budget reply. This is app-owned same-process
+Binder, not an endpoint discovery or cross-application protocol.
