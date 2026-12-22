@@ -1449,7 +1449,7 @@ fn verify_native_jpeg_webp_encode() -> Result<(), Box<dyn std::error::Error>> {
         let row = image.row(15).ok_or("missing last native lossy row")?;
         if row.len() != 64
             || image.row(16).is_some()
-            || row.chunks_exact(4).any(|sample| {
+            || row.as_chunks::<4>().0.iter().any(|sample| {
                 sample[3] != 255
                     || sample[..3]
                         .iter()
@@ -1531,7 +1531,91 @@ fn verify_native_sampled_decode() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("native half-size PNG pixels or tail canary mismatch".into());
     }
-    log::info!("LutinRS verified native half-size RGBA decode with separate budgets");
+    verify_native_region_decode()?;
+    log::info!("LutinRS verified native sampled and cropped RGBA decode with separate budgets");
+    Ok(())
+}
+
+fn verify_native_region_decode() -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{
+        encode_native_png, ImageCrop, ImageDecodeError, NativeImageDecoder, SampledImageDecode,
+    };
+    let source = (0..16u8)
+        .flat_map(|i| [i * 11, i * 7, i * 13, 255])
+        .collect::<Vec<_>>();
+    let mut png = Vec::new();
+    encode_native_png(&source, 4, 4, 16, 4096, &mut png)?;
+    let options = SampledImageDecode {
+        sample_size: 1,
+        max_source_pixels: 16,
+        max_output_bytes: 20,
+    };
+    let crop = ImageCrop {
+        left: 1,
+        top: 1,
+        right: 3,
+        bottom: 3,
+    };
+    if !matches!(
+        NativeImageDecoder::cropped_from_bytes(&png, options, ImageCrop { right: 5, ..crop }),
+        Err(ImageDecodeError::InvalidCrop),
+    ) || !matches!(
+        NativeImageDecoder::cropped_from_bytes(
+            &png,
+            SampledImageDecode {
+                max_source_pixels: 15,
+                ..options
+            },
+            crop,
+        ),
+        Err(ImageDecodeError::ExceedsSourcePixelBudget),
+    ) {
+        return Err("native image crop failed to validate its full source or bounds".into());
+    }
+    let mut decoder = NativeImageDecoder::cropped_from_bytes(&png, options, crop)?;
+    let layout = decoder.layout();
+    if (layout.width(), layout.height(), layout.required_bytes(12)?) != (2, 2, 20) {
+        return Err("native image crop output layout mismatch".into());
+    }
+    let mut output = [0x4a; 24];
+    let view = decoder.decode_into(&mut output, 12)?;
+    if view.row(0) != Some(&source[20..28])
+        || view.row(1) != Some(&source[36..44])
+        || view.row(2).is_some()
+        || output[20..] != [0x4a; 4]
+    {
+        return Err("native image crop pixels or tail canary mismatch".into());
+    }
+    let scaled = SampledImageDecode {
+        sample_size: 2,
+        max_output_bytes: 4,
+        ..options
+    };
+    if !matches!(
+        NativeImageDecoder::cropped_from_bytes(&png, scaled, crop),
+        Err(ImageDecodeError::InvalidCrop),
+    ) {
+        return Err("native image crop coordinates were not checked after sizing".into());
+    }
+    let mut decoder = NativeImageDecoder::cropped_from_bytes(
+        &png,
+        scaled,
+        ImageCrop {
+            left: 1,
+            top: 1,
+            right: 2,
+            bottom: 2,
+        },
+    )?;
+    let mut pixel = [0; 4];
+    let view = decoder.decode_into(&mut pixel, 4)?;
+    if !view
+        .row(0)
+        .is_some_and(|row| row.len() == 4 && row[3] == 255)
+        || view.row(1).is_some()
+    {
+        return Err("native cropped thumbnail did not decode its one-pixel output".into());
+    }
     Ok(())
 }
 

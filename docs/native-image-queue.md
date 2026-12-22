@@ -103,6 +103,25 @@ and checks that bytes beyond the permitted span remain unchanged.
 See [Android NDK image decoding](https://developer.android.com/ndk/reference/group/image-decoder)
 and the [AOSP native library exports](https://android.googlesource.com/platform/frameworks/base/+/adb9ce4ffe87c91cd0cc35ac1d30bc17ce316661/native/graphics/jni/libjnigraphics.map.txt).
 
+### Decode a bounded region without a full Rust output image
+
+`NativeImageDecoder::cropped_from_bytes`, `cropped_from_asset`, and
+`cropped_from_file` call `AImageDecoder_setCrop` with a checked by-value
+NDK `ARect`. Coordinates use half-open bounds in Android's output
+image *after* native sampling. Empty or out-of-bounds crops fail before
+native decoding. The original source pixel limit still applies; the
+caller byte/stride budget applies to the crop, not the full target.
+Android may decode or allocate private intermediates, so this does not
+promise region-only decode work inside a codec.
+
+The API 30 contract comes from NDK r27c and
+[Android's image-decoder reference](https://developer.android.com/ndk/reference/group/image-decoder#aimagedecoder_setcrop).
+The [AOSP ImageDecoder implementation](https://android.googlesource.com/platform/frameworks/base/+/android14-qpr2-release/libs/hwui/hwui/ImageDecoder.cpp)
+validates the crop against target geometry and derives its output
+dimensions from the crop. The emulator fixture verifies distinct
+coordinate-dependent pixels, padded stride and a tail canary, source
+budget rejection, and the crop coordinate system after native sampling.
+
 ### Stream app-owned RGBA to PNG, JPEG, or WebP
 
 `encode_native_png` uses the public API30 Android bitmap compressor on

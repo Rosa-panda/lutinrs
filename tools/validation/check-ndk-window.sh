@@ -70,6 +70,8 @@ TYPE(AImageDecoder_setAndroidBitmapFormat,int(*)(AImageDecoder*,int32_t));
 TYPE(AImageDecoder_setDataSpace,int(*)(AImageDecoder*,int32_t));
 TYPE(AImageDecoder_computeSampledSize,int(*)(const AImageDecoder*,int,int32_t*,int32_t*));
 TYPE(AImageDecoder_setTargetSize,int(*)(AImageDecoder*,int32_t,int32_t));
+_Static_assert(sizeof(ARect)==16&&_Alignof(ARect)==4&&offsetof(ARect,bottom)==12,"image crop ARect ABI");
+TYPE(AImageDecoder_setCrop,int(*)(AImageDecoder*,ARect));
 TYPE(AImageDecoder_getMinimumStride,size_t(*)(AImageDecoder*));
 TYPE(AImageDecoder_decodeImage,int(*)(AImageDecoder*,void*,size_t,size_t));
 TYPE(ANativeWindow_setFrameRate,int32_t(*)(ANativeWindow*,float,int8_t));

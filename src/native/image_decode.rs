@@ -7,6 +7,7 @@ pub enum ImageDecodeError {
     FileMetadataFailed(std::io::ErrorKind),
     FileSeekFailed(std::io::ErrorKind),
     InvalidGeometry,
+    InvalidCrop,
     InvalidStride,
     ExceedsOutputBudget,
     ExceedsSourcePixelBudget,
@@ -120,6 +121,32 @@ impl SampledImageDecode {
     }
 }
 
+/// Nonempty half-open bounds in native output coordinates after subsampling.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ImageCrop {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl ImageCrop {
+    fn dimensions(self, (width, height): (i32, i32)) -> Result<(i32, i32), ImageDecodeError> {
+        if self.left < 0
+            || self.top < 0
+            || self.right <= self.left
+            || self.bottom <= self.top
+            || self.right > width
+            || self.bottom > height
+        {
+            return Err(ImageDecodeError::InvalidCrop);
+        }
+        Ok((self.right - self.left, self.bottom - self.top))
+    }
+}
+
 /// Interpretation of decoded RGBA samples.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DecodedColorSpace {
@@ -131,7 +158,9 @@ pub enum DecodedColorSpace {
 
 #[cfg(target_os = "android")]
 mod android {
-    use super::{DecodedColorSpace, ImageDecodeError, RgbaDecodeLayout, SampledImageDecode};
+    use super::{
+        DecodedColorSpace, ImageCrop, ImageDecodeError, RgbaDecodeLayout, SampledImageDecode,
+    };
     use crate::raw::android::AppAsset;
     use core::{
         ffi::{c_char, c_void},
@@ -155,6 +184,12 @@ mod android {
     type SetFormat = unsafe extern "C" fn(*mut c_void, i32) -> i32;
     type ComputeSample = unsafe extern "C" fn(*const c_void, i32, *mut i32, *mut i32) -> i32;
     type SetTarget = unsafe extern "C" fn(*mut c_void, i32, i32) -> i32;
+    const _: () = {
+        assert!(core::mem::size_of::<ImageCrop>() == 16);
+        assert!(core::mem::align_of::<ImageCrop>() == 4);
+        assert!(core::mem::offset_of!(ImageCrop, bottom) == 12);
+    };
+    type SetCrop = unsafe extern "C" fn(*mut c_void, ImageCrop) -> i32;
     type MinStride = unsafe extern "C" fn(*mut c_void) -> usize;
     type Decode = unsafe extern "C" fn(*mut c_void, *mut c_void, usize, usize) -> i32;
 
@@ -170,6 +205,7 @@ mod android {
         set_dataspace: Option<SetFormat>,
         compute_sample: Option<ComputeSample>,
         set_target: Option<SetTarget>,
+        set_crop: Option<SetCrop>,
         min_stride: MinStride,
         decode: Decode,
     }
@@ -222,6 +258,7 @@ mod android {
                 set_dataspace: opt_sym!(c"AImageDecoder_setDataSpace", SetFormat),
                 compute_sample: opt_sym!(c"AImageDecoder_computeSampledSize", ComputeSample),
                 set_target: opt_sym!(c"AImageDecoder_setTargetSize", SetTarget),
+                set_crop: opt_sym!(c"AImageDecoder_setCrop", SetCrop),
                 min_stride: sym!(c"AImageDecoder_getMinimumStride", MinStride),
                 decode: sym!(c"AImageDecoder_decodeImage", Decode),
             };
@@ -248,6 +285,25 @@ mod android {
     impl Drop for DecoderHandle {
         fn drop(&mut self) {
             unsafe { (self.api.delete)(self.raw.as_ptr()) };
+        }
+    }
+
+    struct DecodePlan {
+        options: SampledImageDecode,
+        sample: i32,
+        crop: Option<ImageCrop>,
+    }
+
+    impl DecodePlan {
+        fn new(
+            options: SampledImageDecode,
+            crop: Option<ImageCrop>,
+        ) -> Result<Self, ImageDecodeError> {
+            Ok(Self {
+                sample: options.checked_sample()?,
+                options,
+                crop,
+            })
         }
     }
 
@@ -279,14 +335,33 @@ mod android {
             encoded: &'encoded [u8],
             options: SampledImageDecode,
         ) -> Result<Self, ImageDecodeError> {
-            let sample = options.checked_sample()?;
-            Self::open_bytes(encoded, options.max_output_bytes, Some((options, sample)))
+            Self::open_bytes(
+                encoded,
+                options.max_output_bytes,
+                Some(DecodePlan::new(options, None)?),
+            )
+        }
+
+        /// Decode the requested region directly into the caller's smaller
+        /// output. Crop coordinates are measured after Android subsampling.
+        /// The source-pixel cap still covers the full encoded image. A crop
+        /// does not bound Android's internal working allocation.
+        pub fn cropped_from_bytes(
+            encoded: &'encoded [u8],
+            options: SampledImageDecode,
+            crop: ImageCrop,
+        ) -> Result<Self, ImageDecodeError> {
+            Self::open_bytes(
+                encoded,
+                options.max_output_bytes,
+                Some(DecodePlan::new(options, Some(crop))?),
+            )
         }
 
         fn open_bytes(
             encoded: &'encoded [u8],
             max_output_bytes: usize,
-            sampled: Option<(SampledImageDecode, i32)>,
+            sampled: Option<DecodePlan>,
         ) -> Result<Self, ImageDecodeError> {
             if encoded.is_empty() || max_output_bytes == 0 {
                 return Err(ImageDecodeError::InvalidInput);
@@ -316,14 +391,30 @@ mod android {
             asset: &'encoded mut AppAsset<'_>,
             options: SampledImageDecode,
         ) -> Result<Self, ImageDecodeError> {
-            let sample = options.checked_sample()?;
-            Self::open_asset(asset, options.max_output_bytes, Some((options, sample)))
+            Self::open_asset(
+                asset,
+                options.max_output_bytes,
+                Some(DecodePlan::new(options, None)?),
+            )
+        }
+
+        /// Apply native sampling and cropping to a borrowed APK asset.
+        pub fn cropped_from_asset(
+            asset: &'encoded mut AppAsset<'_>,
+            options: SampledImageDecode,
+            crop: ImageCrop,
+        ) -> Result<Self, ImageDecodeError> {
+            Self::open_asset(
+                asset,
+                options.max_output_bytes,
+                Some(DecodePlan::new(options, Some(crop))?),
+            )
         }
 
         fn open_asset(
             asset: &'encoded mut AppAsset<'_>,
             max_output_bytes: usize,
-            sampled: Option<(SampledImageDecode, i32)>,
+            sampled: Option<DecodePlan>,
         ) -> Result<Self, ImageDecodeError> {
             if max_output_bytes == 0 {
                 return Err(ImageDecodeError::InvalidInput);
@@ -359,14 +450,30 @@ mod android {
             file: &'encoded mut File,
             options: SampledImageDecode,
         ) -> Result<Self, ImageDecodeError> {
-            let sample = options.checked_sample()?;
-            Self::open_file(file, options.max_output_bytes, Some((options, sample)))
+            Self::open_file(
+                file,
+                options.max_output_bytes,
+                Some(DecodePlan::new(options, None)?),
+            )
+        }
+
+        /// Apply native sampling and cropping to a borrowed regular file.
+        pub fn cropped_from_file(
+            file: &'encoded mut File,
+            options: SampledImageDecode,
+            crop: ImageCrop,
+        ) -> Result<Self, ImageDecodeError> {
+            Self::open_file(
+                file,
+                options.max_output_bytes,
+                Some(DecodePlan::new(options, Some(crop))?),
+            )
         }
 
         fn open_file(
             file: &'encoded mut File,
             max_output_bytes: usize,
-            sampled: Option<(SampledImageDecode, i32)>,
+            sampled: Option<DecodePlan>,
         ) -> Result<Self, ImageDecodeError> {
             if max_output_bytes == 0 {
                 return Err(ImageDecodeError::InvalidInput);
@@ -394,7 +501,7 @@ mod android {
             api: &'static Api,
             raw: *mut c_void,
             max_output_bytes: usize,
-            sampled: Option<(SampledImageDecode, i32)>,
+            sampled: Option<DecodePlan>,
         ) -> Result<Self, ImageDecodeError> {
             let handle = DecoderHandle {
                 api,
@@ -407,7 +514,12 @@ mod android {
             }
             let width = unsafe { (api.width)(header) };
             let height = unsafe { (api.height)(header) };
-            let layout = if let Some((options, sample)) = sampled {
+            let layout = if let Some(DecodePlan {
+                options,
+                sample,
+                crop,
+            }) = sampled
+            {
                 options.check_source(width, height)?;
                 let compute = api.compute_sample.ok_or(ImageDecodeError::Unavailable)?;
                 let target = api.set_target.ok_or(ImageDecodeError::Unavailable)?;
@@ -415,11 +527,26 @@ mod android {
                 check("AImageDecoder_computeSampledSize", unsafe {
                     compute(decoder, sample, &mut out_width, &mut out_height)
                 })?;
-                let layout = options.layout((width, height), (out_width, out_height))?;
-                if (width, height) != (out_width, out_height) {
+                let sampled = (out_width, out_height);
+                if sampled.0 <= 0 || sampled.1 <= 0 || sampled.0 > width || sampled.1 > height {
+                    return Err(ImageDecodeError::InvalidGeometry);
+                }
+                let layout = if let Some(crop) = crop {
+                    let (w, h) = crop.dimensions(sampled)?;
+                    RgbaDecodeLayout::new(w, h, options.max_output_bytes)?
+                } else {
+                    options.layout((width, height), sampled)?
+                };
+                if (width, height) != sampled {
                     check("AImageDecoder_setTargetSize", unsafe {
                         target(decoder, out_width, out_height)
                     })?;
+                }
+                if let Some(crop) = crop {
+                    let set = api.set_crop.ok_or(ImageDecodeError::Unavailable)?;
+                    // SAFETY: exact by-value ARect ABI and an in-bounds rectangle
+                    // in the Android decoder's current target dimensions.
+                    check("AImageDecoder_setCrop", unsafe { set(decoder, crop) })?;
                 }
                 layout
             } else {
@@ -525,6 +652,34 @@ pub use android::{DecodedRgba, NativeImageDecoder};
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rejects_empty_unordered_and_outside_crop_rectangles() {
+        let crop = ImageCrop {
+            left: 2,
+            top: 1,
+            right: 5,
+            bottom: 4,
+        };
+        assert_eq!(crop.dimensions((5, 4)), Ok((3, 3)));
+        assert_eq!(crop.dimensions((4, 4)), Err(ImageDecodeError::InvalidCrop));
+        assert_eq!(
+            ImageCrop { top: -1, ..crop }.dimensions((5, 4)),
+            Err(ImageDecodeError::InvalidCrop)
+        );
+        assert_eq!(
+            ImageCrop { right: 2, ..crop }.dimensions((5, 4)),
+            Err(ImageDecodeError::InvalidCrop)
+        );
+        assert_eq!(
+            ImageCrop {
+                left: i32::MIN,
+                ..crop
+            }
+            .dimensions((5, 4)),
+            Err(ImageDecodeError::InvalidCrop)
+        );
+    }
+
     #[test]
     fn checks_layout_stride_and_budget() {
         let shape = RgbaDecodeLayout::new(3, 2, 28).unwrap();
