@@ -55,3 +55,16 @@ See [NDK sensor declarations](https://developer.android.com/ndk/reference/group/
 and [AOSP native getters](https://android.googlesource.com/platform/frameworks/base/+/main/native/android/sensor.cpp).
 The API35 test checks that Android reports a continuous virtual
 accelerometer before registering the existing synthetic sample queue.
+
+### Inactive direct-channel ownership
+
+`AppMotionSensors::open_inactive_direct_channel` asks the selected app
+sensor whether it advertises the shared-memory transport, then allocates
+a bounded native event-record region and (if supported) obtains an inactive
+direct channel. Using the [NDK ownership contract](https://developer.android.com/ndk/reference/group/sensor)
+and [AOSP channel fd handling](https://android.googlesource.com/platform/frameworks/base/+/main/native/android/sensor.cpp),
+the Rust owner destroys the channel first and closes its own shared-memory
+fd afterward. No descriptor or raw channel ID is exported. Neither
+sampling configuration, a shared-memory reader, nor a high sampling rate
+is implied. The virtual fixture distinguishes a created channel from
+unavailable transport or native refusal.

@@ -23,6 +23,8 @@ _Static_assert(__builtin_types_compatible_p(__typeof__(((ASensorVector*)0)->stat
 _Static_assert(ASENSOR_STATUS_NO_CONTACT==-1 && ASENSOR_STATUS_UNRELIABLE==0 &&
     ASENSOR_STATUS_ACCURACY_LOW==1 && ASENSOR_STATUS_ACCURACY_MEDIUM==2 &&
     ASENSOR_STATUS_ACCURACY_HIGH==3,"native motion accuracy constants");
+TYPE(ASensorManager_createSharedMemoryDirectChannel,int(*)(ASensorManager*,int,size_t));
+TYPE(ASensorManager_destroyDirectChannel,void(*)(ASensorManager*,int));
 TYPE(ASensor_getMinDelay,int(*)(ASensor const*));
 TYPE(ASensor_getResolution,float(*)(ASensor const*));
 TYPE(ASensor_getReportingMode,int(*)(ASensor const*));

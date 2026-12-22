@@ -4,15 +4,17 @@ use super::sensor_types::SensorEpoch;
 use super::{
     FdToken, LoopError, MotionAccuracy, MotionSample, MotionSampleWithAccuracy, MotionSampling,
     MotionSensor, MotionSensorCapabilities, MotionSensorProperties, NativeLooper, PollOutcome, SensorBatch, SensorError,
-    TimerClock,
+    SharedMemory, SharedMemoryError, TimerClock,
 };
 use core::{
     ffi::{c_char, c_void},
+    marker::PhantomData,
     mem::MaybeUninit,
+    num::NonZeroI32,
     ptr::{self, addr_of, NonNull},
     time::Duration,
 };
-use std::{ffi::CString, sync::OnceLock};
+use std::{ffi::CString, os::fd::AsRawFd, rc::Rc, sync::OnceLock};
 #[repr(C)]
 struct Manager {
     _opaque: [u8; 0],
@@ -61,6 +63,10 @@ const _: () = {
 unsafe extern "C" {
     fn ASensorManager_getInstanceForPackage(package: *const c_char) -> *mut Manager;
     fn ASensorManager_getDefaultSensor(manager: *mut Manager, kind: i32) -> *const Sensor;
+    fn ASensorManager_createSharedMemoryDirectChannel(
+        manager: *mut Manager, fd: i32, size: usize,
+    ) -> i32;
+    fn ASensorManager_destroyDirectChannel(manager: *mut Manager, channel: i32);
     fn ASensorManager_createEventQueue(
         manager: *mut Manager,
         looper: *mut c_void,
@@ -119,6 +125,53 @@ fn status(op: &'static str, code: i32) -> Result<(), SensorError> {
         })
     }
 }
+const DIRECT_SHARED_MEMORY: i32 = 1;
+const DIRECT_HARDWARE_BUFFER: i32 = 2;
+const MAX_DIRECT_RECORDS: usize = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirectMotionChannelError {
+    InvalidCapacity,
+    ManagerUnavailable,
+    SensorUnavailable,
+    Memory(SharedMemoryError),
+    Native(i32),
+    InvalidNativeChannel,
+}
+impl core::fmt::Display for DirectMotionChannelError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for DirectMotionChannelError {}
+
+/// Unconfigured public sensor direct-channel ownership. Allocating this
+/// resource does not start sampling or expose the concurrently writable ring.
+/// The app cannot retrieve its native ID, file descriptor, or mapped memory.
+pub struct DirectMotionChannel {
+    manager: NonNull<Manager>,
+    channel: NonZeroI32,
+    memory: SharedMemory,
+    _thread: PhantomData<Rc<()>>,
+}
+impl DirectMotionChannel {
+    pub fn record_capacity(&self) -> usize {
+        self.memory.size() / core::mem::size_of::<RawEvent>()
+    }
+
+    pub fn close(self) {
+        drop(self);
+    }
+}
+impl Drop for DirectMotionChannel {
+    fn drop(&mut self) {
+        // SAFETY: the system owns the app manager and the Rust owner holds
+        // exactly one successful channel. Keep shared memory open until after
+        // destroy; the Rust-owned fd is closed separately by field Drop.
+        unsafe { ASensorManager_destroyDirectChannel(self.manager.as_ptr(), self.channel.get()) };
+    }
+}
+
 /// App package binding derived from its own Android Context; no arbitrary
 /// package names or cross-app queries. Create the actual queue on its
 /// dedicated native worker only during an explicit app feature.
@@ -131,6 +184,45 @@ impl AppMotionSensors {
             package: CString::new(package).map_err(|_| SensorError::InvalidPackage)?,
         })
     }
+    /// Allocate an app-owned, inactive shared-memory channel if the
+    /// selected motion sensor advertises this transport. Returns None when
+    /// it does not. An existing app permission is never expanded by this
+    /// method, and neither configuration nor sampling is performed.
+    pub fn open_inactive_direct_channel(
+        &self, kind: MotionSensor, record_capacity: usize,
+    ) -> Result<Option<DirectMotionChannel>, DirectMotionChannelError> {
+        use DirectMotionChannelError as Error;
+        if !(1..=MAX_DIRECT_RECORDS).contains(&record_capacity) {
+            return Err(Error::InvalidCapacity);
+        }
+        let bytes = record_capacity.checked_mul(core::mem::size_of::<RawEvent>())
+            .ok_or(Error::InvalidCapacity)?;
+        // SAFETY: package was derived from our own Android context, not caller
+        // input; manager and default sensor are process-owned platform objects.
+        let manager = NonNull::new(unsafe { ASensorManager_getInstanceForPackage(self.package.as_ptr()) })
+            .ok_or(Error::ManagerUnavailable)?;
+        let sensor = unsafe { ASensorManager_getDefaultSensor(manager.as_ptr(), kind.raw()) };
+        if sensor.is_null() {
+            return Err(Error::SensorUnavailable);
+        }
+        if !unsafe { ASensor_isDirectChannelTypeSupported(sensor, DIRECT_SHARED_MEMORY) } {
+            return Ok(None);
+        }
+        let memory = SharedMemory::create(c"lutinrs-motion-direct", bytes).map_err(Error::Memory)?;
+        // SAFETY: fd is borrowed by NDK and kept open by this owner; capacity
+        // is exactly the checked native ASensorEvent record allocation.
+        let channel = unsafe {
+            ASensorManager_createSharedMemoryDirectChannel(
+                manager.as_ptr(), memory.as_fd().as_raw_fd(), bytes,
+            )
+        };
+        if channel < 0 {
+            return Err(Error::Native(channel));
+        }
+        let channel = NonZeroI32::new(channel).ok_or(Error::InvalidNativeChannel)?;
+        Ok(Some(DirectMotionChannel { manager, channel, memory, _thread: PhantomData }))
+    }
+
     /// Open an empty queue. No sensor is enabled until the app explicitly
     /// chooses one while its foreground motion feature is active.
     pub fn open<'owner>(
@@ -224,8 +316,6 @@ impl MotionSensorQueue<'_> {
     /// channel. Advertised support is not permission or sampling evidence.
     pub fn properties(&self, kind: MotionSensor) -> Result<MotionSensorProperties, SensorError> {
         let sensor = self.default_sensor(kind)?.as_ptr();
-        const SHARED_MEMORY: i32 = 1;
-        const HARDWARE_BUFFER: i32 = 2;
         // SAFETY: all queries use the same borrowed default sensor from
         // our live app manager and the fixed public NDK channel constants.
         Ok(unsafe {
@@ -234,8 +324,8 @@ impl MotionSensorQueue<'_> {
                 ASensor_getReportingMode(sensor),
                 ASensor_isWakeUpSensor(sensor),
                 ASensor_getHighestDirectReportRateLevel(sensor),
-                ASensor_isDirectChannelTypeSupported(sensor, SHARED_MEMORY),
-                ASensor_isDirectChannelTypeSupported(sensor, HARDWARE_BUFFER),
+                ASensor_isDirectChannelTypeSupported(sensor, DIRECT_SHARED_MEMORY),
+                ASensor_isDirectChannelTypeSupported(sensor, DIRECT_HARDWARE_BUFFER),
             )
         })
     }

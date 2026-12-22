@@ -480,6 +480,27 @@ fn verify_virtual_motion_sensor(
     // default: CI alone supplies a synthetic virtual-sensor test flag.
     let sensors = unsafe { env.app_motion_sensors(activity) }?;
     std::thread::spawn(move || -> Result<(), String> {
+        use lutin_android_bridge::native::DirectMotionChannelError;
+        if !matches!(
+            sensors.open_inactive_direct_channel(MotionSensor::Accelerometer, 0),
+            Err(DirectMotionChannelError::InvalidCapacity)
+        ) {
+            return Err("direct motion channel accepted an empty record region".into());
+        }
+        match sensors.open_inactive_direct_channel(MotionSensor::Accelerometer, 8) {
+            Ok(Some(channel)) => {
+                if channel.record_capacity() != 8 {
+                    return Err("inactive sensor direct channel had unexpected capacity".into());
+                }
+                channel.close();
+                log::info!("LutinRS verified native inactive direct motion channel ownership");
+            }
+            Ok(None) => log::info!("LutinRS virtual motion sensor has no shared-memory direct transport"),
+            Err(DirectMotionChannelError::Native(_)) => {
+                log::info!("LutinRS Android refused an inactive direct motion channel");
+            }
+            Err(error) => return Err(error.to_string()),
+        }
         let mut owner = NativeLooper::prepare().map_err(|e| e.to_string())?;
         let mut queue = sensors.open(&mut owner).map_err(|e| e.to_string())?;
         let capability = queue

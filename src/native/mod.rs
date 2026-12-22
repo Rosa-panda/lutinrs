@@ -39,7 +39,7 @@ pub use activity::{
     SurfaceEvent,
 };
 #[cfg(target_os = "android")]
-pub use sensors::{AppMotionSensors, MotionSensorQueue};
+pub use sensors::{AppMotionSensors, DirectMotionChannel, DirectMotionChannelError, MotionSensorQueue};
 mod input_types;
 pub use input_types::{InputError, KeyDetails, MotionAction, MotionAxesSample, MotionAxis, MotionSampleTime, PointerSample, PointerTool};
 #[cfg(target_os = "android")]
