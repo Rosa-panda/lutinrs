@@ -110,6 +110,10 @@ if (( api >= 29 )); then
     grep -E "LutinRS (verified own SurfaceControl present fence signaled|own SurfaceControl present fence not available) instance=$instance$" <<< "$output" ||
         { printf '%s\n' "$output" >&2; exit 1; }
     if (( api >= 33 )); then
+        grep -E "LutinRS verified impossible native frame budget returned no target instance=$instance$" <<< "$output" ||
+            { printf '%s\n' "$output" >&2; exit 1; }
+        grep -E "LutinRS verified native frame target satisfies budget instance=$instance$" <<< "$output" ||
+            { printf '%s\n' "$output" >&2; exit 1; }
         grep -E "LutinRS verified own SurfaceControl timeline-tagged completion instance=$instance$" <<< "$output" ||
             { printf '%s\n' "$output" >&2; exit 1; }
     fi

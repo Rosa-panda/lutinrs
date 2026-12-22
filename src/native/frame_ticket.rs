@@ -14,7 +14,7 @@ impl core::fmt::Display for FrameError {
     }
 }
 impl std::error::Error for FrameError {}
-/// Preferred platform timeline for the app's next rendering work. These
+/// Platform timeline for the app's next rendering work. These
 /// timestamps are predictions/deadlines, not measured frame throughput.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PreferredFrameTimeline {
@@ -55,21 +55,51 @@ impl FrameTiming {
         expected: i64,
         deadline: i64,
     ) -> Result<Self, FrameError> {
-        if vsync_id < 0 || deadline < 0 || expected < deadline {
-            return Err(FrameError::InvalidTimeline);
-        }
         let mut result = Self::legacy(nanos)?;
-        result.preferred = Some(PreferredFrameTimeline {
-            vsync_id,
-            expected_presentation_ns: expected as u64,
-            deadline_ns: deadline as u64,
-        });
+        result.preferred = Some(timeline_values(vsync_id, expected, deadline)?);
         Ok(result)
     }
 }
+
+pub(crate) fn timeline_values(
+    vsync_id: i64,
+    expected: i64,
+    deadline: i64,
+) -> Result<PreferredFrameTimeline, FrameError> {
+    if vsync_id < 0 || deadline < 0 || expected < deadline {
+        return Err(FrameError::InvalidTimeline);
+    }
+    Ok(PreferredFrameTimeline {
+        vsync_id,
+        expected_presentation_ns: expected as u64,
+        deadline_ns: deadline as u64,
+    })
+}
+
+pub(crate) fn choose_timeline(
+    minimum_deadline_ns: u64,
+    preferred_index: usize,
+    candidates: impl IntoIterator<Item = Result<PreferredFrameTimeline, FrameError>>,
+) -> Result<Option<PreferredFrameTimeline>, FrameError> {
+    let mut best: Option<(PreferredFrameTimeline, bool)> = None;
+    for (index, candidate) in candidates.into_iter().enumerate() {
+        let candidate = candidate?;
+        if candidate.deadline_ns < minimum_deadline_ns {
+            continue;
+        }
+        let is_preferred = index == preferred_index;
+        if best.is_none_or(|(prior, prior_preferred)| {
+            (candidate.expected_presentation_ns, !is_preferred)
+                < (prior.expected_presentation_ns, !prior_preferred)
+        }) {
+            best = Some((candidate, is_preferred));
+        }
+    }
+    Ok(best.map(|(value, _)| value))
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Phase {
-    Waiting,
+    Waiting { minimum_deadline_ns: Option<u64> },
     Cancelled,
     Ready(Result<FrameTiming, FrameError>),
 }
@@ -86,17 +116,39 @@ impl FrameSlot {
         }
     }
     pub fn reserve(&mut self) -> Result<usize, FrameError> {
+        self.reserve_with_minimum(None)
+    }
+    pub fn reserve_with_minimum(
+        &mut self,
+        minimum_deadline_ns: Option<u64>,
+    ) -> Result<usize, FrameError> {
         if self.current.is_some() {
             return Err(FrameError::Busy);
         }
         let id = self.next;
         self.next = id.checked_add(1).ok_or(FrameError::TokenExhausted)?;
-        self.current = Some((id, Phase::Waiting));
+        self.current = Some((
+            id,
+            Phase::Waiting {
+                minimum_deadline_ns,
+            },
+        ));
         Ok(id)
+    }
+    pub fn waiting_minimum(&self, id: usize) -> Option<Option<u64>> {
+        match self.current {
+            Some((
+                current,
+                Phase::Waiting {
+                    minimum_deadline_ns,
+                },
+            )) if current == id => Some(minimum_deadline_ns),
+            _ => None,
+        }
     }
     pub fn deliver(&mut self, id: usize, timing: Result<FrameTiming, FrameError>) {
         match self.current {
-            Some((current, Phase::Waiting)) if current == id => {
+            Some((current, Phase::Waiting { .. })) if current == id => {
                 self.current = Some((id, Phase::Ready(timing)))
             }
             Some((current, Phase::Cancelled)) if current == id => self.current = None,
@@ -105,7 +157,7 @@ impl FrameSlot {
     }
     pub fn cancel(&mut self, id: usize) {
         match self.current {
-            Some((current, Phase::Waiting)) if current == id => {
+            Some((current, Phase::Waiting { .. })) if current == id => {
                 self.current = Some((id, Phase::Cancelled))
             }
             Some((current, Phase::Ready(_))) if current == id => self.current = None,
@@ -114,7 +166,7 @@ impl FrameSlot {
     }
     pub fn take(&mut self, id: usize) -> Result<Option<FrameTiming>, FrameError> {
         match self.current {
-            Some((current, Phase::Waiting)) if current == id => Ok(None),
+            Some((current, Phase::Waiting { .. })) if current == id => Ok(None),
             Some((current, Phase::Ready(value))) if current == id => {
                 self.current = None;
                 value.map(Some)
@@ -147,6 +199,49 @@ mod tests {
         slot.deliver(second, FrameTiming::legacy(-1));
         assert_eq!(slot.take(second), Err(FrameError::InvalidTimestamp));
         assert_eq!(slot.take(second), Err(FrameError::Stale));
+    }
+    #[test]
+    fn budget_chooses_earliest_meeting_deadline_and_platform_tie() {
+        let candidates = [
+            timeline_values(1, 25, 13),
+            timeline_values(2, 32, 20),
+            timeline_values(3, 32, 21),
+            timeline_values(4, 45, 38),
+        ];
+        assert_eq!(
+            choose_timeline(20, 2, candidates)
+                .unwrap()
+                .unwrap()
+                .vsync_id,
+            3
+        );
+        assert_eq!(
+            choose_timeline(20, 0, candidates)
+                .unwrap()
+                .unwrap()
+                .vsync_id,
+            2
+        );
+        assert_eq!(
+            choose_timeline(22, 0, candidates)
+                .unwrap()
+                .unwrap()
+                .vsync_id,
+            4
+        );
+        assert_eq!(choose_timeline(u64::MAX, 0, candidates), Ok(None));
+        assert_eq!(
+            choose_timeline(0, 0, [timeline_values(1, 4, 5)]),
+            Err(FrameError::InvalidTimeline)
+        );
+        let mut slot = FrameSlot::new();
+        let id = slot.reserve_with_minimum(Some(20)).unwrap();
+        assert_eq!(slot.waiting_minimum(id), Some(Some(20)));
+        slot.cancel(id);
+        assert_eq!(slot.waiting_minimum(id), None);
+        slot.deliver(id, FrameTiming::legacy(42));
+        let id = slot.reserve().unwrap();
+        assert_eq!(slot.waiting_minimum(id), Some(None));
     }
     #[test]
     fn cancelled_ticket_waits_for_native_delivery_before_reuse() {

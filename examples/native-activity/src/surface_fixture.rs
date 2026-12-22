@@ -7,9 +7,10 @@ use core::{
     ptr::{self, NonNull},
 };
 use lutin_android_bridge::native::{
-    AppSurfaceLayer, HardwareBuffer, HardwareBufferUsage, NativeFrameTicket,
-    NativePresentationTarget, NativeSyncFence, NativeWindow, PixelFormat, RetiredSurfaceBuffer,
-    SurfaceCommit, SurfaceCommitStatus, SurfaceReclaim, SurfaceReleaseStatus, SyncFenceStatus,
+    AppSurfaceLayer, HardwareBuffer, HardwareBufferUsage, NativeFrameBudgetResult,
+    NativeFrameBudgetTicket, NativePresentationTarget, NativeSyncFence, NativeWindow, PixelFormat,
+    RetiredSurfaceBuffer, SurfaceCommit, SurfaceCommitStatus, SurfaceReclaim, SurfaceReleaseStatus,
+    SyncFenceStatus, TimerClock,
 };
 use std::{
     collections::HashMap,
@@ -48,7 +49,8 @@ struct Probe {
 }
 enum Phase {
     First(SurfaceCommit),
-    WaitingForTimeline(NativeFrameTicket),
+    WaitingForNoBudget(NativeFrameBudgetTicket),
+    WaitingForBudget(NativeFrameBudgetTicket, u64),
     Replacement(SurfaceCommit),
     Release(RetiredSurfaceBuffer),
     Reused(SurfaceCommit),
@@ -126,12 +128,53 @@ impl Probe {
         if matches!(self.phase, Phase::Release(_)) {
             return self.advance_release();
         }
-        if let Phase::WaitingForTimeline(ticket) = &mut self.phase {
-            return match ticket.try_take_presentation_target() {
-                Ok(Some(target)) => self.submit_replacement(Some(target)),
-                Ok(None) => true,
-                Err(_) => {
-                    log(c"LutinRS own SurfaceControl timeline target unavailable");
+        if let Phase::WaitingForNoBudget(ticket) = &mut self.phase {
+            return match ticket.try_take() {
+                Ok(NativeFrameBudgetResult::Waiting) => true,
+                Ok(NativeFrameBudgetResult::NoFeasibleTimeline) => {
+                    let threshold = TimerClock::Monotonic
+                        .now()
+                        .ok()
+                        .and_then(|now| u64::try_from(now.as_nanos()).ok());
+                    if let Some((next, threshold)) = threshold.and_then(|value| {
+                        NativeFrameBudgetTicket::request(value)
+                            .ok()
+                            .map(|ticket| (ticket, value))
+                    }) {
+                        marker(
+                            "verified impossible native frame budget returned no target",
+                            self.instance,
+                        );
+                        self.phase = Phase::WaitingForBudget(next, threshold);
+                        self.frames = 0;
+                        true
+                    } else {
+                        log(c"LutinRS own SurfaceControl could not queue a second budget");
+                        self.phase = Phase::Finished;
+                        false
+                    }
+                }
+                _ => {
+                    log(c"LutinRS impossible frame budget did not explicitly produce no target");
+                    self.phase = Phase::Finished;
+                    false
+                }
+            };
+        }
+        if let Phase::WaitingForBudget(ticket, threshold) = &mut self.phase {
+            return match ticket.try_take() {
+                Ok(NativeFrameBudgetResult::Waiting) => true,
+                Ok(NativeFrameBudgetResult::Target(target))
+                    if target.timing().deadline_ns >= *threshold =>
+                {
+                    marker(
+                        "verified native frame target satisfies budget",
+                        self.instance,
+                    );
+                    self.submit_replacement(Some(target))
+                }
+                _ => {
+                    log(c"LutinRS own SurfaceControl budget target unavailable");
                     self.phase = Phase::Finished;
                     false
                 }
@@ -141,7 +184,10 @@ impl Probe {
             Phase::First(ticket) => (ticket.status(), 1),
             Phase::Replacement(ticket) => (ticket.status(), 2),
             Phase::Reused(ticket) => (ticket.status(), 3),
-            Phase::WaitingForTimeline(_) | Phase::Release(_) | Phase::Finished => return false,
+            Phase::WaitingForNoBudget(_)
+            | Phase::WaitingForBudget(_, _)
+            | Phase::Release(_)
+            | Phase::Finished => return false,
         };
         match status {
             SurfaceCommitStatus::Pending => true,
@@ -159,14 +205,14 @@ impl Probe {
                     return false;
                 }
                 if self.attach_timeline {
-                    match NativeFrameTicket::request_preferred_timeline() {
+                    match NativeFrameBudgetTicket::request(u64::MAX) {
                         Ok(ticket) => {
-                            self.phase = Phase::WaitingForTimeline(ticket);
+                            self.phase = Phase::WaitingForNoBudget(ticket);
                             self.frames = 0;
                             true
                         }
                         Err(_) => {
-                            log(c"LutinRS own SurfaceControl could not request a preferred timeline");
+                            log(c"LutinRS own SurfaceControl could not request a budget timeline");
                             self.phase = Phase::Finished;
                             false
                         }

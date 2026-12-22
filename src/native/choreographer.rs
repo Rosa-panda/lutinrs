@@ -1,6 +1,8 @@
 //! Public NDK display frame and refresh timing for the application's rendering
 //! thread. No rendering scheduler, perpetual loop, display capture or JNI.
-use super::frame_ticket::{FrameError, FrameSlot, FrameTiming, NativePresentationTarget};
+use super::frame_ticket::{
+    choose_timeline, timeline_values, FrameError, FrameSlot, FrameTiming, NativePresentationTarget,
+};
 use super::refresh_slot::{NativeRefreshPeriod, RefreshSlot};
 use crate::raw::Env;
 use core::{
@@ -102,35 +104,61 @@ fn vsync_api() -> Option<&'static VsyncApi> {
     }).as_ref()
 }
 unsafe extern "C" fn deliver_timeline(native: *const c_void, data: *mut c_void) {
-    let result = (|| {
-        if native.is_null() {
-            return Err(FrameError::InvalidTimeline);
-        }
-        let api = vsync_api().ok_or(FrameError::Unavailable)?;
-        // SAFETY: NDK callback owns this frame data only for the callback
-        // duration. Check preferred index before any timeline dereference.
-        let count = unsafe { (api.count)(native) };
-        let preferred = unsafe { (api.preferred)(native) };
-        if preferred >= count {
-            return Err(FrameError::InvalidTimeline);
-        }
-        FrameTiming::timeline(
-            unsafe { (api.time)(native) },
-            unsafe { (api.id)(native, preferred) },
-            unsafe { (api.expected)(native, preferred) },
-            unsafe { (api.deadline)(native, preferred) },
-        )
-    })();
+    let id = data.addr();
     let _ = SLOT.try_with(|cell| {
         let mut slot = cell.get();
-        slot.deliver(data.addr(), result);
+        let result = (|| {
+            let mode = slot.waiting_minimum(id).ok_or(FrameError::Stale)?;
+            if native.is_null() {
+                return Err(FrameError::InvalidTimeline);
+            }
+            let api = vsync_api().ok_or(FrameError::Unavailable)?;
+            // SAFETY: native owns these records until this callback returns.
+            let count = unsafe { (api.count)(native) };
+            let preferred = unsafe { (api.preferred)(native) };
+            if preferred >= count {
+                return Err(FrameError::InvalidTimeline);
+            }
+            let nanos = unsafe { (api.time)(native) };
+            let candidate = |index| unsafe {
+                (
+                    (api.id)(native, index),
+                    (api.expected)(native, index),
+                    (api.deadline)(native, index),
+                )
+            };
+            if let Some(minimum) = mode {
+                // Current platform lists only several candidates. Bound the
+                // Rust callback work without silently truncating native data.
+                if count > 64 {
+                    return Err(FrameError::InvalidTimeline);
+                }
+                let mut timing = FrameTiming::legacy(nanos)?;
+                timing.preferred = choose_timeline(
+                    minimum,
+                    preferred,
+                    (0..count).map(|index| {
+                        let (vsync, expected, deadline) = candidate(index);
+                        timeline_values(vsync, expected, deadline)
+                    }),
+                )?;
+                Ok(timing)
+            } else {
+                let (vsync, expected, deadline) = candidate(preferred);
+                FrameTiming::timeline(nanos, vsync, expected, deadline)
+            }
+        })();
+        slot.deliver(id, result);
         cell.set(slot);
     });
 }
-fn reserve() -> Result<usize, FrameError> {
+fn reserve(minimum_deadline_ns: Option<u64>) -> Result<usize, FrameError> {
     SLOT.try_with(|cell| {
         let mut slot = cell.get();
-        let id = slot.reserve()?;
+        let id = match minimum_deadline_ns {
+            Some(minimum) => slot.reserve_with_minimum(Some(minimum)),
+            None => slot.reserve(),
+        }?;
         cell.set(slot);
         Ok(id)
     })
@@ -155,7 +183,7 @@ impl NativeFrameTicket {
         if post.is_none() {
             return Err(FrameError::Unavailable);
         }
-        let id = reserve()?;
+        let id = reserve(None)?;
         let data = core::ptr::without_provenance_mut::<c_void>(id);
         if let Some(post) = post {
             unsafe {
@@ -183,13 +211,17 @@ impl NativeFrameTicket {
     /// and vsync identity). No raw callback data escapes the native stack.
     /// On older devices call request() for timestamp-only behavior.
     pub fn request_preferred_timeline() -> Result<Self, FrameError> {
+        Self::post_timeline(None)
+    }
+
+    fn post_timeline(minimum_deadline_ns: Option<u64>) -> Result<Self, FrameError> {
         if !super::looper::has_thread_looper() {
             return Err(FrameError::NoLooper);
         }
         let api = vsync_api().ok_or(FrameError::Unavailable)?;
         let instance =
             NonNull::new(unsafe { AChoreographer_getInstance() }).ok_or(FrameError::Unavailable)?;
-        let id = reserve()?;
+        let id = reserve(minimum_deadline_ns)?;
         unsafe {
             (api.post)(
                 instance.as_ptr(),
@@ -237,6 +269,42 @@ impl Drop for NativeFrameTicket {
             slot.cancel(self.id);
             cell.set(slot);
         });
+    }
+}
+
+/// Result of checking a rendering deadline ticket. A callback with no
+/// suitable timeline is complete, not an instruction to keep polling.
+pub enum NativeFrameBudgetResult {
+    Waiting,
+    NoFeasibleTimeline,
+    Target(NativePresentationTarget),
+}
+
+/// Choose a platform-provided presentation target for app-owned rendering.
+/// Shares the ordinary ticket's single in-flight slot on its Looper thread.
+pub struct NativeFrameBudgetTicket(NativeFrameTicket);
+
+impl NativeFrameBudgetTicket {
+    /// API 33+. Choose the earliest predicted presentation whose native
+    /// deadline is at or after the given CLOCK_MONOTONIC nanosecond value.
+    /// Prefer Android's own preferred timeline when predictions tie. This
+    /// does not move a deadline or guarantee Android will present on time.
+    pub fn request(minimum_deadline_ns: u64) -> Result<Self, FrameError> {
+        NativeFrameTicket::post_timeline(Some(minimum_deadline_ns)).map(Self)
+    }
+
+    /// Once a callback is consumed, another read returns FrameError::Stale.
+    pub fn try_take(&mut self) -> Result<NativeFrameBudgetResult, FrameError> {
+        Ok(match self.0.try_take_timing()? {
+            None => NativeFrameBudgetResult::Waiting,
+            Some(FrameTiming {
+                preferred: None, ..
+            }) => NativeFrameBudgetResult::NoFeasibleTimeline,
+            Some(FrameTiming {
+                preferred: Some(timing),
+                ..
+            }) => NativeFrameBudgetResult::Target(NativePresentationTarget::from_platform(timing)),
+        })
     }
 }
 

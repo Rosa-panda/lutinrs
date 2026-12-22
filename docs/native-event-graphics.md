@@ -314,3 +314,23 @@ cannot be released before its borrowed view, and that a producer borrowed
 from a SurfaceTexture's wrapper cannot outlive that wrapper. Shared memory
 is similarly tested for drop-order protection of the borrowed mapping.
 These compile checks complement rather than replace the real ART fixture.
+
+### Select a platform timeline against an app rendering budget
+
+On API 33+, `NativeFrameBudgetTicket::request` accepts an absolute
+`CLOCK_MONOTONIC` deadline floor, such as the app's estimated completion
+time. In the native callback Rust picks the earliest predicted
+presentation among Android's candidates that meet that floor, using the
+platform-preferred timeline on a tie. The result is explicitly waiting,
+no feasible timeline, or a single-use target; the callback copies only the
+selected values and does not retain Android memory or allocate a list.
+The original preferred-timeline fast path still reads just one candidate.
+The cost estimate comes from the app, not a device-performance claim.
+
+The own-surface fixture first submits an impossible floor, observes an
+explicit no-target result, then requests a live monotonic floor and tags
+its private SurfaceControl transaction with the selected target. Target,
+transaction completion, and actual presentation remain distinct.
+
+References: [NDK Choreographer API](https://developer.android.com/ndk/reference/group/choreographer)
+and [AOSP Choreographer contract](https://android.googlesource.com/platform/frameworks/native/+/refs/heads/main/include/android/choreographer.h).
