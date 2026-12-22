@@ -4,10 +4,12 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativeFacility {
     NativeActivity,
+    NativeResourceQualifierMatch,
     NativeLooper,
     NativeTimer,
     ThreadWorkTiming,
     AppTrace,
+    AppAsyncTrace,
     NativeWindow,
     AppSurfaceJniHandoff,
     SurfaceTextureProducer,
@@ -19,6 +21,7 @@ pub enum NativeFacility {
     MotionSensors,
     MotionInactiveDirectChannel,
     HardwareBuffer,
+    HardwareBufferIdentity,
     JavaHardwareBufferMetadata,
     EglContext,
     VulkanQueue,
@@ -26,9 +29,13 @@ pub enum NativeFacility {
     OwnSurfaceLayer,
     HardwareTexture,
     GpuCompletionFence,
+    GpuFenceWait,
     FrameTimestamp,
     PreferredFrameTimeline,
+    BudgetedFrameTimeline,
     RgbaImageQueue,
+    NativeYuvBufferRemovals,
+    NativeYuvAsyncAcquire,
     RgbaConsumerDefaultDataSpace,
     NativeImageDecode,
     NativePngEncode,
@@ -50,6 +57,7 @@ pub enum NativeFacility {
     AppOwnedVoipAccount,
     AppOwnedVoipRegistrationObservation,
     DefaultNetworkCallback,
+    AppSocketRouting,
     DefaultNetworkPolicyCallback,
     CameraMetadata,
     SystemFontMatching,
@@ -73,10 +81,12 @@ pub enum ApiEligibility {
 impl NativeFacility {
     pub const ALL: &[Self] = &[
         Self::NativeActivity,
+        Self::NativeResourceQualifierMatch,
         Self::NativeLooper,
         Self::NativeTimer,
         Self::ThreadWorkTiming,
         Self::AppTrace,
+        Self::AppAsyncTrace,
         Self::NativeWindow,
         Self::AppSurfaceJniHandoff,
         Self::SurfaceTextureProducer,
@@ -88,6 +98,7 @@ impl NativeFacility {
         Self::MotionSensors,
         Self::MotionInactiveDirectChannel,
         Self::HardwareBuffer,
+        Self::HardwareBufferIdentity,
         Self::JavaHardwareBufferMetadata,
         Self::EglContext,
         Self::VulkanQueue,
@@ -95,9 +106,13 @@ impl NativeFacility {
         Self::OwnSurfaceLayer,
         Self::HardwareTexture,
         Self::GpuCompletionFence,
+        Self::GpuFenceWait,
         Self::FrameTimestamp,
         Self::PreferredFrameTimeline,
+        Self::BudgetedFrameTimeline,
         Self::RgbaImageQueue,
+        Self::NativeYuvBufferRemovals,
+        Self::NativeYuvAsyncAcquire,
         Self::RgbaConsumerDefaultDataSpace,
         Self::NativeImageDecode,
         Self::NativePngEncode,
@@ -119,6 +134,7 @@ impl NativeFacility {
         Self::AppOwnedVoipAccount,
         Self::AppOwnedVoipRegistrationObservation,
         Self::DefaultNetworkCallback,
+        Self::AppSocketRouting,
         Self::DefaultNetworkPolicyCallback,
         Self::CameraMetadata,
         Self::SystemFontMatching,
@@ -127,10 +143,12 @@ impl NativeFacility {
     pub const fn key(self) -> &'static str {
         match self {
             Self::NativeActivity => "native-activity",
+            Self::NativeResourceQualifierMatch => "native-resource-qualifier-match",
             Self::NativeLooper => "native-looper",
             Self::NativeTimer => "native-timer",
             Self::ThreadWorkTiming => "thread-work-timing",
             Self::AppTrace => "app-trace",
+            Self::AppAsyncTrace => "app-async-trace",
             Self::NativeWindow => "native-window",
             Self::AppSurfaceJniHandoff => "app-surface-jni-handoff",
             Self::SurfaceTextureProducer => "surface-texture-producer",
@@ -142,6 +160,7 @@ impl NativeFacility {
             Self::MotionSensors => "motion-sensors",
             Self::MotionInactiveDirectChannel => "motion-inactive-direct-channel",
             Self::HardwareBuffer => "hardware-buffer",
+            Self::HardwareBufferIdentity => "hardware-buffer-identity",
             Self::JavaHardwareBufferMetadata => "java-hardware-buffer-metadata",
             Self::EglContext => "egl-context",
             Self::VulkanQueue => "vulkan-queue",
@@ -149,9 +168,13 @@ impl NativeFacility {
             Self::OwnSurfaceLayer => "own-surface-layer",
             Self::HardwareTexture => "hardware-texture",
             Self::GpuCompletionFence => "gpu-completion-fence",
+            Self::GpuFenceWait => "gpu-fence-wait",
             Self::FrameTimestamp => "frame-timestamp",
             Self::PreferredFrameTimeline => "preferred-frame-timeline",
+            Self::BudgetedFrameTimeline => "budgeted-frame-timeline",
             Self::RgbaImageQueue => "rgba-image-queue",
+            Self::NativeYuvBufferRemovals => "native-yuv-buffer-removals",
+            Self::NativeYuvAsyncAcquire => "native-yuv-async-acquire",
             Self::RgbaConsumerDefaultDataSpace => "rgba-consumer-default-dataspace",
             Self::NativeImageDecode => "native-image-decode",
             Self::NativePngEncode => "native-png-encode",
@@ -173,6 +196,7 @@ impl NativeFacility {
             Self::AppOwnedVoipAccount => "app-owned-voip-account",
             Self::AppOwnedVoipRegistrationObservation => "app-owned-voip-registration-observation",
             Self::DefaultNetworkCallback => "default-network-callback",
+            Self::AppSocketRouting => "app-socket-routing",
             Self::DefaultNetworkPolicyCallback => "default-network-policy-callback",
             Self::CameraMetadata => "camera-metadata",
             Self::SystemFontMatching => "system-font-matching",
@@ -187,8 +211,10 @@ impl NativeFacility {
         let (min_api, runtime_probe) = match self {
             NativeActivity | NativeLooper | NativeWindow | NativeInputQueue => (9, false),
             SharedMemory | NativeTimer | ThreadWorkTiming | ReadOnlySharedSnapshot => (26, false),
-            AppSurfaceJniHandoff => (26, false),
-            AppTrace => (23, true),
+            // These checked direct symbols work at the toolkit's API 26
+            // package floor; this does not date the matcher introduction.
+            AppSurfaceJniHandoff | NativeResourceQualifierMatch => (26, false),
+            AppTrace | AppSocketRouting => (23, true),
             JavaSharedMemoryDuplication => (27, true),
             MotionSensors
             | MotionInactiveDirectChannel
@@ -198,10 +224,12 @@ impl NativeFacility {
             VulkanQueue => (24, true),
             VulkanHardwareImage => (26, true),
             OwnSurfaceLayer => (29, true),
-            HardwareTexture | GpuCompletionFence => (26, true),
+            HardwareTexture | GpuCompletionFence | GpuFenceWait => (26, true),
             FrameTimestamp => (if lp64 { 24 } else { 29 }, true),
-            PreferredFrameTimeline | CodecSurfaceRenderObservation => (33, true),
-            RgbaImageQueue => (26, true),
+            PreferredFrameTimeline | BudgetedFrameTimeline | CodecSurfaceRenderObservation => {
+                (33, true)
+            }
+            RgbaImageQueue | NativeYuvBufferRemovals | NativeYuvAsyncAcquire => (26, true),
             RgbaConsumerDefaultDataSpace | AAudioHardwareOutputFormat => (34, true),
             AAudioOutput | AAudioPlaybackTimestamp => (26, true),
             NativeImageDecode | NativePngEncode | AAudioResourceRelease => (30, true),
@@ -211,9 +239,10 @@ impl NativeFacility {
             LocalBinder
             | LocalBinderWeakOwnership
             | DefaultNetworkPolicyCallback
-            | SystemFontMatching => (29, true),
+            | SystemFontMatching
+            | AppAsyncTrace => (29, true),
             ThermalMonitor => (30, true),
-            ThermalHeadroom | JavaMotionEventCopy => (31, true),
+            ThermalHeadroom | JavaMotionEventCopy | HardwareBufferIdentity => (31, true),
             PerformanceHint => (33, true),
             AppOwnedVoipAccount | AppOwnedVoipRegistrationObservation => (34, true),
             DefaultNetworkCallback | CameraMetadata => (24, true),
@@ -249,6 +278,52 @@ mod tests {
             (NativeFacility::RgbaConsumerDefaultDataSpace, 34),
             (NativeFacility::AppOwnedVoipRegistrationObservation, 34),
         ] {
+            for lp64 in [false, true] {
+                assert_eq!(
+                    facility.eligibility(floor - 1, lp64),
+                    ApiEligibility::TooOld { minimum: floor }
+                );
+                assert_eq!(
+                    facility.eligibility(floor, lp64),
+                    ApiEligibility::NeedsRuntimeProbe
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn app_owned_native_extensions_report_distinct_floors() {
+        assert_eq!(
+            NativeFacility::NativeResourceQualifierMatch.eligibility(26, true),
+            ApiEligibility::ApiEligible
+        );
+        for (facility, key, floor) in [
+            (NativeFacility::AppAsyncTrace, "app-async-trace", 29),
+            (
+                NativeFacility::HardwareBufferIdentity,
+                "hardware-buffer-identity",
+                31,
+            ),
+            (NativeFacility::GpuFenceWait, "gpu-fence-wait", 26),
+            (
+                NativeFacility::BudgetedFrameTimeline,
+                "budgeted-frame-timeline",
+                33,
+            ),
+            (
+                NativeFacility::NativeYuvBufferRemovals,
+                "native-yuv-buffer-removals",
+                26,
+            ),
+            (
+                NativeFacility::NativeYuvAsyncAcquire,
+                "native-yuv-async-acquire",
+                26,
+            ),
+            (NativeFacility::AppSocketRouting, "app-socket-routing", 23),
+        ] {
+            assert!(NativeFacility::ALL.contains(&facility));
+            assert_eq!(facility.key(), key);
             for lp64 in [false, true] {
                 assert_eq!(
                     facility.eligibility(floor - 1, lp64),
