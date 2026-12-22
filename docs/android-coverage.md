@@ -401,3 +401,18 @@ Use the exact same packaged app and JNI smoke across both APIs; API 26
 exercises the minSdk class loader and legacy PackageInfo int path on real ART.
 After this milestone, keep older-image checks on demand rather than
 using older physical phones or allocating an extra emulator on every commit.
+
+### Per-Context locale and UI configuration
+
+The direct configuration snapshot reads ordered BCP-47 language tags,
+orientation, night mode, layout direction, resource screen dimensions
+in dp, and font-scale metadata from the supplied Context. It does not
+change system locale/theme or infer window size from resource dimensions.
+The night-mode mask excludes unrelated UI-mode bits. Unknown enum values
+are preserved; SP conversion still uses TypedValue rather than this
+font-scale value. Refresh when the app receives a configuration change.
+[AndroidX ConfigurationCompat](https://github.com/androidx/androidx/blob/ce4a69f26b7a715e92d02c4e8885f6d55a3e77fd/core/core/src/main/java/androidx/core/os/ConfigurationCompat.java)
+uses the Android LocaleList API at API 24+, already below our API 26
+minimum; see also [Configuration](https://developer.android.com/reference/android/content/res/Configuration).
+Host ABI checks verify tag ordering and masked modes; the Android smoke
+checks a valid actual resource configuration without logging locale values.

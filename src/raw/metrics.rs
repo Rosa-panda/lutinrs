@@ -142,7 +142,7 @@ unsafe fn get_metrics<'env, 'thread>(
     }
 }
 
-unsafe fn float_field(
+pub(super) unsafe fn float_field(
     env: &Env<'_>,
     receiver: NonNull<c_void>,
     class: &LocalClass<'_, '_>,

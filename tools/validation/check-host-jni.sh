@@ -15,7 +15,9 @@ set -- "$root/tools/validation/jvm/android/content/SharedPreferences.java" \
     "$root/tools/validation/jvm/android/os/Build.java" \
     "$root/tools/validation/jvm/android/util/DisplayMetrics.java" \
     "$root/tools/validation/jvm/android/util/TypedValue.java" \
-    "$root/tools/validation/jvm/android/content/res/Resources.java"
+    "$root/tools/validation/jvm/android/content/res/Resources.java" \
+    "$root/tools/validation/jvm/android/content/res/Configuration.java" \
+    "$root/tools/validation/jvm/android/os/LocaleList.java"
 if command -v javac >/dev/null 2>&1; then
     javac -d "$out" "$@"
 else

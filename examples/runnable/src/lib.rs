@@ -138,6 +138,20 @@ fn verify_app_resources(
     {
         return Err("Android resource display metrics are invalid".into());
     }
+    // SAFETY: the same app-owned live Activity supplies its resource configuration.
+    let config = unsafe { env.app_configuration(activity) }?;
+    if config.language_tags.is_empty()
+        || config.language_tags.iter().any(String::is_empty)
+        || config.screen_width_dp <= 0
+        || config.screen_height_dp <= 0
+        || config.smallest_screen_width_dp <= 0
+        || !config.font_scale.is_finite()
+        || config.font_scale <= 0.0
+    {
+        return Err("invalid Android resource configuration".into());
+    }
+    // The locale and theme values themselves are deliberately not logged.
+    log::info!("LutinRS verified resource configuration");
     log::info!("LutinRS verified resource metrics and SP conversion");
     log::info!("LutinRS verified Context resources");
     Ok(())

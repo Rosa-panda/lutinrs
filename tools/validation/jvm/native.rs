@@ -448,6 +448,27 @@ extern "system" fn Java_JniSmoke_resourceValues(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_configuration(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+) -> i32 {
+    // SAFETY: actual JVM frame plus exact verification-only Context ABI stub.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let actual: raw::android::ResourceConfiguration =
+        unsafe { env.app_configuration(NonNull::new(context).unwrap()) }.unwrap();
+    let ok = actual.language_tags == ["en-US", "zh-Hant-TW"]
+        && actual.orientation == raw::android::Orientation::Landscape
+        && actual.night_mode == raw::android::NightMode::Dark
+        && actual.layout_direction == raw::android::LayoutDirection::RightToLeft
+        && actual.screen_width_dp == 800
+        && actual.screen_height_dp == 480
+        && actual.smallest_screen_width_dp == 360
+        && actual.font_scale == 1.25;
+    i32::from(!ok)
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_metrics(
     ptr: *mut c_void,
     _: *mut c_void,
