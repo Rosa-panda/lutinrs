@@ -161,5 +161,5 @@ its context is still current, then destroys the EGLImage on its own display.
 No GL name is deleted from a different current context. Resource release is
 not a fence or proof that the buffer can be written again.
 
-The lifetime split follows [EGL 1.5, §2.5.2](https://registry.khronos.org/EGL/specs/eglspec.1.5.pdf)
+The lifetime split follows [EGL 1.5, §3.9.1](https://registry.khronos.org/EGL/specs/eglspec.1.5.pdf)
 and [EGL_KHR_image_base](https://registry.khronos.org/EGL/extensions/KHR/EGL_KHR_image_base.txt).

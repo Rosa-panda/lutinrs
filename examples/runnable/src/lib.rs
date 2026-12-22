@@ -3550,6 +3550,34 @@ fn verify_bundled_aac(
         return Err("APK AAC samples did not retain order and count".into());
     }
     log::info!("LutinRS verified direct AAC decode from stored APK asset extent");
+    let mut compressed = manager.open("lutinrs-silent-deflated.mp4")?;
+    let borrowed = compressed.borrow_buffer(128 * 1024)?;
+    let bytes: std::sync::Arc<[u8]> = std::sync::Arc::from(borrowed.as_bytes());
+    let mut memory = AacMediaExtractor::from_bytes(bytes)?;
+    if memory.track_count() != 1 {
+        return Err("memory AAC track count".into());
+    }
+    let format = memory.select_aac_track(0)?;
+    if format.int(c"sample-rate") != Some(48_000) || format.int(c"channel-count") != Some(1) {
+        return Err("memory AAC track format".into());
+    }
+    let stored = manager.open("lutinrs-silent-stored.mp4")?
+        .try_region()?.ok_or("stored AAC comparison descriptor")?;
+    let mut file = AacMediaExtractor::from_asset_region(stored)?;
+    file.select_aac_track(0)?;
+    let mut by_file = [0u8; 4096];
+    let mut by_memory = [0u8; 4096];
+    for _ in 0..5 {
+        let expected = file.read_sample(&mut by_file)?.ok_or("stored comparison sample")?;
+        let actual = memory.read_sample(&mut by_memory)?.ok_or("memory comparison sample")?;
+        if actual != expected || by_memory[..actual.len] != by_file[..expected.len] {
+            return Err("native memory AAC sample differs from descriptor source".into());
+        }
+    }
+    if file.read_sample(&mut by_file)?.is_some() || memory.read_sample(&mut by_memory)?.is_some() {
+        return Err("native AAC source did not end on the exact same sample".into());
+    }
+    log::info!("LutinRS verified native media random reads from immutable app bytes");
     Ok(())
 }
 

@@ -16,7 +16,7 @@ use std::{
     io::{Seek, SeekFrom},
     os::fd::AsRawFd,
     rc::Rc,
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
 
 #[repr(C)]
@@ -38,6 +38,10 @@ const _: () = {
     assert!(core::mem::offset_of!(SampleBufferInfo, time_us) == 8);
     assert!(core::mem::offset_of!(SampleBufferInfo, flags) == 16);
 };
+#[path = "media_byte_source.rs"]
+mod media_byte_source;
+use media_byte_source::ByteSource;
+
 const SAMPLE_SYNC: u32 = 1;
 const SAMPLE_ENCRYPTED: u32 = 2;
 type SampleSize = unsafe extern "C" fn(*mut Extractor) -> isize;
@@ -613,6 +617,12 @@ impl AacMediaExtractor {
         RegularMediaExtractor::new(file, offset, length).map(Self)
     }
 
+    /// Extract from complete, immutable app bytes via native Android
+    /// random-read callbacks, without creating an intermediate file.
+    pub fn from_bytes(data: Arc<[u8]>) -> Result<Self, MediaContainerError> {
+        RegularMediaExtractor::from_bytes(data).map(Self)
+    }
+
     pub fn track_count(&self) -> usize {
         self.0.tracks
     }
@@ -706,6 +716,12 @@ impl AvcMediaExtractor {
         Self::new(file, start, length)
     }
 
+    /// Extract from complete, immutable app bytes via native Android
+    /// random-read callbacks, without creating an intermediate file.
+    pub fn from_bytes(data: Arc<[u8]>) -> Result<Self, MediaContainerError> {
+        RegularMediaExtractor::from_bytes(data).map(Self)
+    }
+
     pub fn track_count(&self) -> usize {
         self.0.tracks
     }
@@ -785,9 +801,14 @@ impl AvcMediaExtractor {
     }
 }
 
+enum ExtractorInput {
+    Regular { file: File, offset: i64, length: i64 },
+    Bytes(ByteSource),
+}
+
 struct RegularMediaExtractor {
     raw: NonNull<Extractor>,
-    file: File,
+    source: ExtractorInput,
     get_size: SampleSize,
     selected: Option<usize>,
     tracks: usize,
@@ -806,12 +827,24 @@ impl RegularMediaExtractor {
         {
             return Err(MediaContainerError::InvalidFile);
         }
+        Self::open(ExtractorInput::Regular {
+            file,
+            offset: offset as i64,
+            length: length as i64,
+        })
+    }
+
+    fn from_bytes(data: Arc<[u8]>) -> Result<Self, MediaContainerError> {
+        Self::open(ExtractorInput::Bytes(ByteSource::new(data)?))
+    }
+
+    fn open(source: ExtractorInput) -> Result<Self, MediaContainerError> {
         let get_size = sample_size().ok_or(MediaContainerError::Unsupported)?;
         let raw = NonNull::new(unsafe { AMediaExtractor_new() })
             .ok_or(MediaContainerError::Unsupported)?;
         let mut result = Self {
             raw,
-            file,
+            source,
             get_size,
             selected: None,
             tracks: 0,
@@ -819,14 +852,14 @@ impl RegularMediaExtractor {
             poisoned: false,
             _thread: PhantomData,
         };
-        check("AMediaExtractor_setDataSourceFd", unsafe {
-            AMediaExtractor_setDataSourceFd(
-                raw.as_ptr(),
-                result.file.as_raw_fd(),
-                offset as i64,
-                length as i64,
-            )
-        })?;
+        match &result.source {
+            ExtractorInput::Regular { file, offset, length } => {
+                check("AMediaExtractor_setDataSourceFd", unsafe {
+                    AMediaExtractor_setDataSourceFd(raw.as_ptr(), file.as_raw_fd(), *offset, *length)
+                })?;
+            }
+            ExtractorInput::Bytes(source) => source.attach(raw)?,
+        }
         let tracks = unsafe { AMediaExtractor_getTrackCount(raw.as_ptr()) };
         if tracks == 0 || tracks > 64 {
             return Err(MediaContainerError::InvalidFormat);

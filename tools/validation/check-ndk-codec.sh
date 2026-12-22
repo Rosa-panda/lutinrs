@@ -8,6 +8,7 @@ cat > "$src" <<'C'
 #include <media/NdkMediaCodec.h>
 #include <media/NdkMediaFormat.h>
 #include <media/NdkMediaExtractor.h>
+#include <media/NdkMediaDataSource.h>
 #include <media/NdkMediaMuxer.h>
 #include <stddef.h>
 #define TYPE(fn,sig) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn),sig),#fn " signature")
@@ -73,6 +74,19 @@ TYPE(AMediaCodec_getInputFormat,AMediaFormat*(*)(AMediaCodec*));
 TYPE(AMediaCodec_getBufferFormat,AMediaFormat*(*)(AMediaCodec*,size_t));
 TYPE(AMediaCodec_getName,media_status_t(*)(AMediaCodec*,char**));
 TYPE(AMediaCodec_releaseName,void(*)(AMediaCodec*,char*));
+_Static_assert(__builtin_types_compatible_p(AMediaDataSourceReadAt,
+ ssize_t(*)(void*,off64_t,void*,size_t)), "custom media read callback ABI");
+_Static_assert(__builtin_types_compatible_p(AMediaDataSourceGetSize,
+ ssize_t(*)(void*)), "custom media size callback ABI");
+_Static_assert(__builtin_types_compatible_p(AMediaDataSourceClose,
+ void(*)(void*)), "custom media close callback ABI");
+TYPE(AMediaDataSource_new,AMediaDataSource*(*)(void));
+TYPE(AMediaDataSource_delete,void(*)(AMediaDataSource*));
+TYPE(AMediaDataSource_setUserdata,void(*)(AMediaDataSource*,void*));
+TYPE(AMediaDataSource_setReadAt,void(*)(AMediaDataSource*,AMediaDataSourceReadAt));
+TYPE(AMediaDataSource_setGetSize,void(*)(AMediaDataSource*,AMediaDataSourceGetSize));
+TYPE(AMediaDataSource_setClose,void(*)(AMediaDataSource*,AMediaDataSourceClose));
+TYPE(AMediaExtractor_setDataSourceCustom,media_status_t(*)(AMediaExtractor*,AMediaDataSource*));
 TYPE(AMediaExtractor_getSampleSize,ssize_t(*)(AMediaExtractor*));
 #endif
 
