@@ -268,6 +268,11 @@ fn fixture() -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(5));
     };
+    // The app's own image exposes a borrowed native handle, but this
+    // fixture does not import it or exercise GPU release-fence submission.
+    let buffer = image.hardware_buffer().map_err(|e| format!("borrowed YUV hardware handle: {e:?}"))?;
+    let _borrowed = unsafe { buffer.as_raw() };
+    log::info!("LutinRS verified borrowed native YUV hardware handle");
     let raw = image.as_raw();
     let timestamp = image.timestamp_nanos().map_err(|e| format!("owned YUV timestamp: {e:?}"))?;
     let mut planes = 0;

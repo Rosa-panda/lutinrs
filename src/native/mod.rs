@@ -106,7 +106,7 @@ mod yuv_planes;
 #[cfg(target_os = "android")]
 mod yuv_reader;
 #[cfg(target_os = "android")]
-pub use yuv_reader::{AppYuvFrame, AppYuvReader, YuvConsumer, YuvReaderError};
+pub use yuv_reader::{AppYuvFrame, AppYuvReader, BorrowedYuvHardwareBuffer, YuvConsumer, YuvReaderError};
 
 pub use yuv_planes::{Yuv420View, YuvCrop, YuvPlane, YuvPlaneBytes, YuvPlaneError};
 #[cfg(any(target_os = "android", test))]

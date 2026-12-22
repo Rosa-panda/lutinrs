@@ -22,6 +22,8 @@ TYPE(AImageReader_getWindow,media_status_t(*)(AImageReader*,ANativeWindow**));
 TYPE(AImageReader_acquireNextImage,media_status_t(*)(AImageReader*,AImage**));
 TYPE(AImageReader_acquireLatestImage,media_status_t(*)(AImageReader*,AImage**));
 TYPE(AImage_delete,void(*)(AImage*));
+TYPE(AImage_deleteAsync,void(*)(AImage*,int));
+TYPE(AImage_getHardwareBuffer,media_status_t(*)(const AImage*,AHardwareBuffer**));
 TYPE(AImage_getWidth,media_status_t(*)(const AImage*,int32_t*));
 TYPE(AImage_getHeight,media_status_t(*)(const AImage*,int32_t*));
 TYPE(AImage_getFormat,media_status_t(*)(const AImage*,int32_t*));

@@ -55,3 +55,17 @@ No default transform or inferred YUV-to-RGB conversion is applied.
 The API 34+ smoke gate reads the exact reported tag before and after
 sampling the synthetic decoded image. This checks runtime availability and
 metadata stability, not that the decoder supplies a specific color tag.
+
+
+The slot also exposes a borrowed `AHardwareBuffer` with no extra reference.
+It does not promise that GPU import is available, does not retain the
+buffer beyond the image, and does not register a buffer-removal listener.
+For native integrations that track device work, the unsafe
+`release_after` method consumes the frame and one native sync fd. The
+caller must establish that work for this exact frame is covered by the
+release fence; Android receives the image slot and descriptor only once.
+No fence matching or hardware timing is inferred. See the
+[public NDK media API](https://developer.android.com/ndk/reference/group/media)
+and [AOSP queue fence handoff](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/main/media/ndk/NdkImageReader.cpp).
+The decoder fixture checks only acquisition of its own borrowed hardware
+handle, not GPU sampling or asynchronous fence transfer.

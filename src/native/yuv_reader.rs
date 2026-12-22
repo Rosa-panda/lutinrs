@@ -4,12 +4,12 @@ use super::{
     image_reader::{
         get_data_space_api, AImageReader_acquireLatestImage, AImageReader_acquireNextImage,
         AImageReader_delete, AImageReader_getWindow, AImageReader_newWithUsage, AImage_delete,
-        AImage_getTimestamp, Image, Reader,
+        AImage_deleteAsync, AImage_getHardwareBuffer, AImage_getTimestamp, Image, Reader,
     },
-    AndroidDataSpace, NativeWindow, Yuv420View, YuvPlaneError,
+    AndroidDataSpace, NativeSyncFence, NativeWindow, Yuv420View, YuvPlaneError,
 };
-use core::{ffi::c_void, marker::PhantomData, ptr::NonNull};
-use std::rc::Rc;
+use core::{ffi::c_void, marker::PhantomData, mem::ManuallyDrop, ptr::NonNull};
+use std::{os::fd::IntoRawFd, rc::Rc};
 
 const CPU_READ_OFTEN: u64 = 3;
 const YUV_420_888: i32 = 0x23;
@@ -155,6 +155,25 @@ pub struct AppYuvFrame<'reader> {
     _reader: PhantomData<&'reader mut ReaderOwner>,
     _thread: PhantomData<Rc<()>>,
 }
+/// Borrowed hardware handle from an acquired image. No reference is
+/// acquired or transferred; this handle does not own the reader or slot.
+pub struct BorrowedYuvHardwareBuffer<'frame> {
+    buffer: NonNull<c_void>,
+    _frame: PhantomData<&'frame ()>,
+}
+
+impl BorrowedYuvHardwareBuffer<'_> {
+    /// Borrow the raw Android handle without transferring a reference.
+    ///
+    /// # Safety
+    /// Use only while the originating frame remains live. The caller must
+    /// provide correct native device synchronization, and must not retain
+    /// this returned buffer beyond the lease or release the borrowed handle.
+    pub unsafe fn as_raw(&self) -> NonNull<c_void> {
+        self.buffer
+    }
+}
+
 impl AppYuvFrame<'_> {
     /// This is an app-reader timestamp in the producer's domain. It is not
     /// converted to wall clock, audio timestamp or display presentation time.
@@ -187,6 +206,39 @@ impl AppYuvFrame<'_> {
         // handling. The exclusive borrow prevents release/reuse until views
         // end, and the holder borrows the reader so it cannot be closed.
         unsafe { Yuv420View::from_ndk_image(self.image.cast()) }.map_err(YuvReaderError::Planes)
+    }
+
+    /// Get a borrowed hardware handle without creating a GPU import,
+    /// acquiring another reference, or mapping the CPU planes.
+    pub fn hardware_buffer(&self) -> Result<BorrowedYuvHardwareBuffer<'_>, YuvReaderError> {
+        let mut raw = core::ptr::null_mut();
+        // SAFETY: owned live AImage and an aligned output. The native
+        // handle is kept alive by this frame, not returned as an owner.
+        check("AImage_getHardwareBuffer", unsafe {
+            AImage_getHardwareBuffer(self.image.as_ptr(), &mut raw)
+        })?;
+        Ok(BorrowedYuvHardwareBuffer {
+            buffer: NonNull::new(raw).ok_or(YuvReaderError::MissingOutput)?,
+            _frame: PhantomData,
+        })
+    }
+
+    /// Transfer the slot and one release fence back to Android (API 26+).
+    /// The underlying queue controls when a producer can reuse the buffer.
+    ///
+    /// # Safety
+    /// The fence must represent completion of every in-flight operation
+    /// on this exact image allocation. No subsequent use may reference
+    /// this image or its borrowed hardware handle. This function cannot
+    /// validate that the fence is paired with the resource.
+    pub unsafe fn release_after(self, fence: NativeSyncFence) {
+        let frame = ManuallyDrop::new(self);
+        // SAFETY: uniquely acquired live image, and the caller supplies
+        // the matching fence. Android takes both resources. Do not run
+        // AppYuvFrame::drop or independently close the transferred fd.
+        unsafe {
+            AImage_deleteAsync(frame.image.as_ptr(), fence.into_fd().into_raw_fd());
+        }
     }
 
     /// Borrow the native image identifier for integration. Do not release
