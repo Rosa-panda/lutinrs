@@ -6,7 +6,7 @@ use std::{
     io::{self, Write},
     os::{
         fd::{AsRawFd, FromRawFd},
-        unix::ffi::OsStrExt,
+        unix::{ffi::OsStrExt, fs::MetadataExt},
     },
 };
 
@@ -14,6 +14,12 @@ const READ_WRITE: i32 = 2;
 const CREATE: i32 = 0x40;
 const EXCLUSIVE: i32 = 0x80;
 const CLOSE_ON_EXEC: i32 = 0x80000;
+const PATH_ONLY: i32 = 0x20_0000;
+// Bionic uses the ARM fcntl flag layout on both ARM32 and ARM64.
+#[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
+const NO_FOLLOW: i32 = 0x8000;
+#[cfg(not(any(target_arch = "arm", target_arch = "aarch64")))]
+const NO_FOLLOW: i32 = 0x2_0000;
 const PREFIX: &str = ".lutinrs-stage-";
 const ATTEMPTS: usize = 16;
 static NEXT: AtomicUsize = AtomicUsize::new(1);
@@ -69,6 +75,59 @@ fn entry_name(target: &OsStr) -> io::Result<CString> {
     }
     CString::new(bytes)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid app file name"))
+}
+
+/// Open a read-only inode snapshot for one published regular file in
+/// a caller-controlled app directory. A later atomic replacement changes
+/// the name but not this open descriptor. This does not freeze in-place
+/// writes; use atomically replaced entries for immutable generations.
+///
+/// Reject symbolic links and nonregular entries before opening content.
+/// If the platform cannot reopen this process's verified path descriptor,
+/// return the error rather than fall back to a second lookup of the name.
+pub fn open_published_app_file(directory: &File, name: &OsStr) -> io::Result<File> {
+    let name = entry_name(name)?;
+    if !directory.metadata()?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected an app directory",
+        ));
+    }
+    // SAFETY: exact directory-relative ABI; the path is one validated
+    // component. O_PATH does not open file contents, devices or FIFOs.
+    let raw = unsafe {
+        openat(
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            PATH_ONLY | NO_FOLLOW | CLOSE_ON_EXEC,
+        )
+    };
+    if raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: successful native call transferred an owned descriptor.
+    let anchored = unsafe { File::from_raw_fd(raw) };
+    let metadata = anchored.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected a regular published file",
+        ));
+    }
+    // This fixed procfs name only describes the live descriptor we opened
+    // above. Its descriptor slot cannot be reused while anchored is alive.
+    // Linux still checks read access when reopening the file.
+    let opened = File::open(format!("/proc/self/fd/{}", anchored.as_raw_fd()))?;
+    let confirmed = opened.metadata()?;
+    if !confirmed.is_file()
+        || (confirmed.dev(), confirmed.ino()) != (metadata.dev(), metadata.ino())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "published inode changed while opening",
+        ));
+    }
+    Ok(opened)
 }
 
 /// A failure either prevented publication or occurred while syncing the
@@ -363,6 +422,38 @@ mod tests {
             PathBuf::from("missing")
         );
         assert_eq!(fs::read_dir(&path).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn published_snapshot_rejects_symlinks_and_holds_the_original_inode() {
+        let path =
+            std::env::temp_dir().join(format!("lutinrs-inode-snapshot-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        struct Clean(PathBuf);
+        impl Drop for Clean {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Clean(path.clone());
+        let directory = File::open(&path).unwrap();
+        fs::write(path.join("record"), b"before").unwrap();
+        std::os::unix::fs::symlink("record", path.join("pretend")).unwrap();
+        fs::create_dir(path.join("folder")).unwrap();
+        assert!(open_published_app_file(&directory, OsStr::new("pretend")).is_err());
+        assert!(open_published_app_file(&directory, OsStr::new("folder")).is_err());
+        assert!(open_published_app_file(&directory, OsStr::new("../record")).is_err());
+        let mut old = open_published_app_file(&directory, OsStr::new("record")).unwrap();
+        let mut stage = AtomicAppFile::begin(&directory, OsStr::new("record")).unwrap();
+        stage.write_all(b"after").unwrap();
+        stage.commit().unwrap();
+        let mut new = open_published_app_file(&directory, OsStr::new("record")).unwrap();
+        let mut retained = Vec::new();
+        old.read_to_end(&mut retained).unwrap();
+        assert_eq!(&retained, b"before");
+        let mut latest = Vec::new();
+        new.read_to_end(&mut latest).unwrap();
+        assert_eq!(&latest, b"after");
     }
 
     #[test]

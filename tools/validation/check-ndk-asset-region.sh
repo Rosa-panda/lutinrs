@@ -11,9 +11,16 @@ cat > "$src" <<'C'
 #include <android/asset_manager.h>
 #include <type_traits>
 #include <stdio.h>
+#include <fcntl.h>
 #include <sys/sendfile.h>
 #include <sys/uio.h>
 static_assert(sizeof(off64_t)==8);
+static_assert(O_PATH==0x200000 && O_CLOEXEC==0x80000);
+#if defined(__aarch64__) || defined(__arm__)
+static_assert(O_NOFOLLOW==0x8000);
+#else
+static_assert(O_NOFOLLOW==0x20000);
+#endif
 static_assert(sizeof(iovec)==2*sizeof(void*));
 static_assert(std::is_same_v<decltype(&preadv64),ssize_t(*)(int,const iovec*,int,off64_t)>);
 static_assert(std::is_same_v<decltype(&AAssetManager_openDir),AAssetDir*(*)(AAssetManager*,const char*)>);

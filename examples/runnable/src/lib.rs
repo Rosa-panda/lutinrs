@@ -5039,8 +5039,8 @@ fn verify_app_storage(
     drop(file);
     std::fs::remove_file(probe)?;
     if env.android_api_level()? >= 30 {
-        use lutin_android_bridge::native::{AtomicAppFile, AtomicFileCommitError, DirectoryChangeFlags, NativeDirectoryWatch};
-        use std::{ffi::OsStr, io::Write};
+        use lutin_android_bridge::native::{AtomicAppFile, AtomicFileCommitError, DirectoryChangeFlags, NativeDirectoryWatch, open_published_app_file};
+        use std::{ffi::OsStr, io::{Read, Write}};
         struct Clean(std::path::PathBuf);
         impl Drop for Clean {
             fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
@@ -5075,6 +5075,21 @@ fn verify_app_storage(
         if rejected.needs_refresh() {
             return Err("failed publication unexpectedly invalidated the public entry".into());
         }
+        let mut old = open_published_app_file(&owned, name)?;
+        let mut next = AtomicAppFile::begin(&owned, name)?;
+        next.write_all(b"fresh")?;
+        next.commit()?;
+        let mut new = open_published_app_file(&owned, name)?;
+        let (mut old_bytes, mut new_bytes) = (Vec::new(), Vec::new());
+        old.read_to_end(&mut old_bytes)?;
+        new.read_to_end(&mut new_bytes)?;
+        std::os::unix::fs::symlink(name, directory.join("linked"))?;
+        if old_bytes != b"winner" || new_bytes != b"fresh"
+            || open_published_app_file(&owned, OsStr::new("linked")).is_ok()
+        {
+            return Err("anchored app-private read followed a symlink or changed generations".into());
+        }
+        log::info!("LutinRS verified app-private snapshot keeps the original inode after publication");
         log::info!("LutinRS verified native target watch reports atomic publication only");
         log::info!("LutinRS verified native atomic no-replace app file publication");
     }

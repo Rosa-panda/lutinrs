@@ -195,3 +195,17 @@ exists, and the API performs no scan. See the
 The Android fixture checks that successful atomic publication produces
 a destination event and rejected publication removes only its temporary
 stage without invalidating the published name.
+
+`open_published_app_file` gives a read-only, generation-stable inode
+from the same app-owned directory. It validates a single relative name,
+takes a no-follow path descriptor, accepts only a regular inode, and
+reopens that held process descriptor instead of re-resolving the mutable
+name. The normal read permission check still applies. It then confirms
+device/inode identity. Symbolic links and nonregular entries are refused
+before a content open. A later atomic rename does not replace the already
+open descriptor; in-place writes are not made immutable.
+
+See [Android's open flag handling](https://android.googlesource.com/kernel/common/+/refs/heads/android15-6.6-lts/fs/open.c)
+and [Linux procfs descriptor semantics](https://docs.kernel.org/filesystems/proc.html).
+The ABI check accounts for different ARM and x86 `O_NOFOLLOW` bits.
+The fixtures exercise a replacement and reject an app-local symlink.
