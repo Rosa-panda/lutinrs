@@ -2,27 +2,29 @@
 //! Only the explicit foreground API may submit a prepared own-app call.
 use super::super::{Env, Error, JValue, Vm, VmGlobalInstance};
 use super::{
+    AppVoipControl, AppVoipMuteObserver, MainThread, PreparedVoipCallAttributes,
+    VoipBindingReadiness, VoipControlError, VoipFailureDisposition, VoipFailureReport,
     calls::method_id,
     intent::new_key,
     voip_account::object,
     voip_control::{retain_object, verify_receiver},
-    AppVoipControl, MainThread, PreparedVoipCallAttributes, VoipBindingReadiness, VoipControlError,
-    VoipFailureDisposition, VoipFailureReport,
 };
 use crate::telecom_state::AppCallSession;
 use core::{
     ffi::c_void,
-    ptr::{addr_of, NonNull},
+    ptr::{NonNull, addr_of},
 };
 
 /// One-shot token for an app's own platform add-call outcome. The caller
 /// owns dispatch, account/manifest configuration and timeout policy.
-/// Drop releases the receiver only, not the pending logical admission.
+/// Drop releases retained callbacks, not the pending logical admission.
 pub struct AppVoipAdmission<'owner, 'vm> {
     vm: &'owner Vm<'vm>,
     receiver: VmGlobalInstance<'owner, 'vm>,
     session: u64,
     submitted: bool,
+    observe_mute: bool,
+    mute: Option<AppVoipMuteObserver<'owner, 'vm>>,
 }
 impl Env<'_> {
     /// Remember one exact fresh app-owned OutcomeReceiver before a caller
@@ -56,6 +58,8 @@ impl Env<'_> {
             receiver,
             session: session.identity(),
             submitted: false,
+            observe_mute: false,
+            mute: None,
         })
     }
 }
@@ -65,6 +69,31 @@ impl<'owner, 'vm> AppVoipAdmission<'owner, 'vm> {
             return Err(VoipControlError::WrongTransaction);
         }
         Ok(())
+    }
+
+    /// Opt in before submitting the call. The existing admission path does
+    /// not retain a CallEventCallback by default.
+    pub fn observe_mute_on_submit(&mut self) -> Result<(), VoipControlError> {
+        if self.submitted {
+            return Err(VoipControlError::AdmissionAlreadySubmitted);
+        }
+        self.observe_mute = true;
+        Ok(())
+    }
+
+    /// Take the observer once after a successful admission outcome.
+    /// Queue any earlier event behind the admission result on the app's
+    /// serial adapter. Before the first observation the state is Unknown.
+    pub fn take_mute_observer(
+        &mut self,
+        session: &AppCallSession,
+    ) -> Result<Option<AppVoipMuteObserver<'owner, 'vm>>, VoipControlError> {
+        if let Some(observer) = self.mute.as_ref() {
+            observer.check_session(session)?;
+        } else if session.identity() != self.session {
+            return Err(VoipControlError::WrongTransaction);
+        }
+        Ok(self.mute.take())
     }
 
     /// Submit this app's prepared audio-only VoIP session to Android
@@ -170,6 +199,13 @@ impl<'owner, 'vm> AppVoipAdmission<'owner, 'vm> {
                 object: events.as_ptr(),
             },
         ];
+        let mute = if self.observe_mute {
+            Some(AppVoipMuteObserver::new(session, unsafe {
+                retain_object(env, self.vm, events)?
+            }))
+        } else {
+            None
+        };
         self.submitted = true;
         // SAFETY: permission, app package, documented protected service,
         // exact frame-local references and control/event types checked.
@@ -182,7 +218,10 @@ impl<'owner, 'vm> AppVoipAdmission<'owner, 'vm> {
             )
         };
         match env.exception_pending() {
-            Ok(false) => Ok(()),
+            Ok(false) => {
+                self.mute = mute;
+                Ok(())
+            }
             status => {
                 session.expire_admission()?;
                 Err(VoipControlError::SubmissionUncertain(

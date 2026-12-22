@@ -346,3 +346,21 @@ Host CheckJNI tests permission denial before lookup and exact logical
 equality. On Android the isolated binding probe verifies an unregistered
 own handle isn't reported, without registering an account, binding the
 service, or starting audio or calls.
+
+
+### Observe mute for one admitted app call
+
+Opt in with `observe_mute_on_submit` before `submit_add_call`. The same
+exact `CallEventCallback` passed to Telecom is retained only on this path.
+After accepting the admission, take the observer once; forward
+`onMuteStateChanged(boolean)` from that callback on the app's serial adapter.
+Queue callbacks received before adoption. Until the first notification the
+state is `Unknown`; an equal value is coalesced, and a different callback,
+different call, completed call, or uncertain call cannot update the snapshot.
+This reports Telecom's notification, not microphone permission, mic hardware,
+or whether samples are being transmitted. No global mute write or audio access.
+
+Sources: [public API 34 CallEventCallback contract](https://developer.android.com/reference/android/telecom/CallEventCallback),
+[AOSP dispatch by call ID to the registered callback and executor](https://android.googlesource.com/platform/prebuilts/fullsdk/sources/+/refs/heads/androidx-main/android-37.0/com/android/internal/telecom/ClientTransactionalServiceWrapper.java).
+The host fixture uses private synthetic callbacks; the ART check verifies only
+the real Android interface signature and does not register or place a call.

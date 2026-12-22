@@ -43,6 +43,7 @@ public final class JniSmoke {
             java.util.concurrent.Executor executor,
             android.os.OutcomeReceiver<android.telecom.CallControl, android.telecom.CallException> receiver,
             android.telecom.CallControlCallback handshakes, android.telecom.CallEventCallback events,
+            android.telecom.CallEventCallback otherEvents, android.telecom.CallControl suppliedControl,
             boolean throwing);
     private static native int voipAdmission(android.telecom.CallControl control,
             android.os.OutcomeReceiver<android.telecom.CallControl, android.telecom.CallException> receiver,
@@ -508,7 +509,10 @@ public final class JniSmoke {
                 value -> { throw new AssertionError("admission recorder never completes automatically"); };
         android.telecom.CallControlCallback controlCallbacks = new android.telecom.CallControlCallback() {};
         android.telecom.CallEventCallback eventCallbacks = new android.telecom.CallEventCallback() {};
-        if (voipSubmitAdmission(callActivity, callExecutor, callResult, controlCallbacks, eventCallbacks, false) != 0)
+        var unrelatedEvents = new android.telecom.CallEventCallback() {};
+        var syntheticControl = new android.telecom.CallControl();
+        if (voipSubmitAdmission(callActivity, callExecutor, callResult, controlCallbacks,
+                eventCallbacks, unrelatedEvents, syntheticControl, false) != 0)
             throw new AssertionError("fake Telecom admission submission");
         var submitted = callActivity.ownTelecom;
         if (submitted.submissions != 1 || submitted.executor != callExecutor || submitted.receiver != callResult
@@ -518,7 +522,8 @@ public final class JniSmoke {
             throw new AssertionError("exact app-owned admission arguments");
         callActivity.ownTelecom.throwAfterSubmission = true;
         try {
-            voipSubmitAdmission(callActivity, callExecutor, callResult, controlCallbacks, eventCallbacks, true);
+            voipSubmitAdmission(callActivity, callExecutor, callResult, controlCallbacks,
+                    new android.telecom.CallEventCallback() {}, unrelatedEvents, syntheticControl, true);
             throw new AssertionError("submission exception disappeared");
         } catch (IllegalStateException expected) {
             if (!"synthetic admission dispatch".equals(expected.getMessage()) || submitted.submissions != 2)

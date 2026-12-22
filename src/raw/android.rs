@@ -87,6 +87,9 @@ pub use voip_control::{
 #[path = "voip_admission.rs"]
 mod voip_admission;
 pub use voip_admission::AppVoipAdmission;
+#[path = "voip_mute.rs"]
+mod voip_mute;
+pub use voip_mute::{AppVoipMuteObserver, VoipMuteObservation};
 #[path = "voip_binding.rs"]
 mod voip_binding;
 pub use voip_binding::{VoipBindingReadiness, VoipBindingCheckError};

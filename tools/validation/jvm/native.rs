@@ -1888,10 +1888,11 @@ extern "system" fn Java_JniSmoke_voipAccountReported(
 #[no_mangle]
 extern "system" fn Java_JniSmoke_voipSubmitAdmission(
     ptr: *mut c_void, _: *mut c_void, activity: *mut c_void, executor: *mut c_void,
-    receiver: *mut c_void, handshakes: *mut c_void, events: *mut c_void, throwing: u8,
+    receiver: *mut c_void, handshakes: *mut c_void, events: *mut c_void,
+    other_events: *mut c_void, supplied_control: *mut c_void, throwing: u8,
 ) -> i32 {
-    use raw::android::{VoipBindingReadiness, VoipControlError};
-    use telecom_state::{AppCallSession, CallDirection, CallPhase};
+    use raw::android::{VoipBindingReadiness, VoipControlError, VoipMuteObservation};
+    use telecom_state::{AppCallSession, CallDirection, CallOrigin, CallPhase, CallTransition};
     let env = unsafe { Env::from_raw(ptr) }.unwrap();
     let main = env.android_main_thread().unwrap().unwrap();
     let vm = env.java_vm().unwrap();
@@ -1915,6 +1916,7 @@ extern "system" fn Java_JniSmoke_voipSubmitAdmission(
         unsafe { pending.submit_add_call(&main, activity, &mut outgoing, &good, missing, executor, handshakes, events) },
         Err(VoipControlError::BindingNotReady(VoipBindingReadiness::ServiceNotAvailable))
     ));
+    pending.observe_mute_on_submit().unwrap();
     let sent = unsafe { pending.submit_add_call(&main, activity, &mut outgoing, &good, ready, executor, handshakes, events) };
     if throwing != 0 {
         if !matches!(sent, Err(VoipControlError::SubmissionUncertain(Error::PendingException)))
@@ -1930,6 +1932,32 @@ extern "system" fn Java_JniSmoke_voipSubmitAdmission(
         unsafe { pending.submit_add_call(&main, activity, &mut outgoing, &good, ready, executor, handshakes, events) },
         Err(VoipControlError::AdmissionAlreadySubmitted)
     ));
+    assert!(matches!(pending.take_mute_observer(&outgoing), Err(VoipControlError::WrongTransaction)));
+    assert_eq!(pending.observe_mute_on_submit(), Err(VoipControlError::AdmissionAlreadySubmitted));
+    let native_control = NonNull::new(supplied_control).unwrap();
+    let _control = unsafe { pending.accept(&env, &mut outgoing, receiver, native_control) }.unwrap();
+    let mut observer = pending.take_mute_observer(&outgoing).unwrap().unwrap();
+    assert!(pending.take_mute_observer(&outgoing).unwrap().is_none());
+    assert_eq!(observer.state(&outgoing), Ok(VoipMuteObservation::Unknown));
+    let mut other_session = AppCallSession::new(CallDirection::Outgoing).unwrap();
+    other_session.platform_ready(true).unwrap();
+    assert_eq!(unsafe { observer.observe(&env, &other_session, events, 1) },
+        Err(VoipControlError::WrongTransaction));
+    assert_eq!(unsafe { observer.observe(&env, &outgoing, NonNull::new(other_events).unwrap(), 1) },
+        Err(VoipControlError::WrongObject));
+    assert_eq!(unsafe { observer.observe(&env, &outgoing, events, 2) },
+        Err(VoipControlError::InvalidMuteValue));
+    assert_eq!(observer.state(&outgoing), Ok(VoipMuteObservation::Unknown));
+    assert_eq!(unsafe { observer.observe(&env, &outgoing, events, 1) }, Ok(true));
+    assert_eq!(observer.state(&outgoing), Ok(VoipMuteObservation::Muted));
+    assert_eq!(unsafe { observer.observe(&env, &outgoing, events, 1) }, Ok(false));
+    assert_eq!(unsafe { observer.observe(&env, &outgoing, events, 0) }, Ok(true));
+    assert_eq!(observer.state(&outgoing), Ok(VoipMuteObservation::Unmuted));
+    let end = outgoing.begin(CallOrigin::Platform, CallTransition::Disconnect).unwrap();
+    outgoing.complete(end.id(), true).unwrap();
+    assert_eq!(observer.state(&outgoing), Err(VoipControlError::WrongTransaction));
+    assert_eq!(unsafe { observer.observe(&env, &outgoing, events, 1) },
+        Err(VoipControlError::WrongTransaction));
     0
 }
 

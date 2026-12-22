@@ -27,6 +27,7 @@ pub enum VoipControlError {
     State(TransactionError),
     Route(VoipRouteError),
     UnsupportedRoute,
+    InvalidMuteValue,
 }
 impl From<Error> for VoipControlError {
     fn from(error: Error) -> Self {

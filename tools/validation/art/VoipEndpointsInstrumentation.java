@@ -286,6 +286,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
                     || new DisconnectCause(DisconnectCause.LOCAL).getCode() != DisconnectCause.LOCAL
                     || CallControl.class.getMethod("answer", int.class, Executor.class,
                             OutcomeReceiver.class).getReturnType() != void.class
+                    || CallEventCallback.class.getMethod("onMuteStateChanged", boolean.class)
+                            .getReturnType() != void.class
                     || CallAttributes.class.getField("AUDIO_CALL").getInt(null) != CallAttributes.AUDIO_CALL
                     || TelecomManager.class.getMethod("addCall", CallAttributes.class, Executor.class,
                             OutcomeReceiver.class, CallControlCallback.class, CallEventCallback.class)
