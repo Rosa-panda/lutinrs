@@ -72,3 +72,14 @@ NDK r27c, cargo-apk 0.10.0, and build tools 35.0.0 passed. The debug APK
 verified with signature schemes v2/v3; its minimum API was 26. The 424-byte
 callback DEX was found exactly once in the ARM64 library inside the APK and
 decoded as the expected Runnable implementation. This did not run on ART.
+
+## Free cloud runtime test
+
+The [Android emulator workflow](../.github/workflows/android-emulator.yml)
+uses a standard Linux GitHub-hosted runner, KVM, and an Android 35 x86-64
+system image. It builds a separate x86-64 APK, starts the demo in two fresh
+processes, and requires one Rust callback on each app's main thread. This is
+an ART runtime/restart check, not an ARM64-device or performance test.
+The ARM64 package verdict and real-device verdict stay separate; running
+on a cloud physical device additionally requires access to a provider
+such as [Firebase Test Lab](https://firebase.google.com/docs/test-lab).

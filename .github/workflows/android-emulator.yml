@@ -1,0 +1,52 @@
+name: Android emulator smoke
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'examples/runnable/**'
+      - 'tools/validation/check-emulator-callback.sh'
+      - '.github/workflows/android-emulator.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: android-emulator-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  callback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_DEV_STRIP: debuginfo
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install Android and Rust toolchains
+        run: |
+          test -c /dev/kvm
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          sdkmanager --install 'ndk;27.2.12479018' 'platforms;android-35' 'build-tools;35.0.0' \
+            platform-tools emulator 'system-images;android-35;google_apis;x86_64'
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target x86_64-linux-android
+          cargo install cargo-apk --version 0.10.0 --locked
+      - name: Build the x86-64 APK
+        working-directory: examples/runnable
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          cargo fetch --locked --target x86_64-linux-android
+          CARGO_NET_OFFLINE=true cargo apk build --target x86_64-linux-android
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify target/debug/apk/lutinrs-runnable-demo.apk
+      - name: Cold launch twice and verify the Rust callback
+        run: |
+          printf 'no\n' | avdmanager create avd -n lutinrs-smoke -k 'system-images;android-35;google_apis;x86_64' --force
+          "$ANDROID_HOME/emulator/emulator" -avd lutinrs-smoke -port 5554 \
+            -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on > emulator.log 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
+          if ! bash tools/validation/check-emulator-callback.sh examples/runnable/target/debug/apk/lutinrs-runnable-demo.apk; then
+            tail -60 emulator.log
+            exit 1
+          fi
