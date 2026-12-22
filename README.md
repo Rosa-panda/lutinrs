@@ -93,6 +93,7 @@ See [Rust native audio architecture](docs/native-audio.md) and [native media cod
 See [native default network callbacks](docs/native-connectivity.md) for the explicit Rust registration and cancellation contract.
 See [read-only native camera metadata](docs/native-camera-metadata.md) for the app-owned camera metadata ABI.
 See [borrowed native YUV planes](docs/native-yuv-planes.md) for CPU-readable app-owned images.
+See [direct hardware-buffer CPU reads](docs/native-hardware-buffer-read.md) for initialized app-owned packed buffers.
 
 `native::NativeFacility` provides a typed minimum-API inventory. Its
 host `capabilities` command emits the same inventory as TSV for an explicit

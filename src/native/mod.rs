@@ -51,7 +51,7 @@ mod frame_rate;
 pub use frame_rate::{FrameRateCompatibility, FrameRateHint, FrameRateSwitch};
 #[cfg(target_os = "android")]
 pub use hardware_buffer::{
-    HardwareBuffer, HardwareBufferError, HardwareBufferUsage, HardwareWrite,
+    HardwareAllocationSupport, HardwareBuffer, HardwareBufferError, HardwareBufferUsage, HardwareRead, HardwareWrite,
 };
 pub use surface_layout::{BufferLayout, LayoutError, PixelFormat, PixelRect};
 #[cfg(target_os = "android")]

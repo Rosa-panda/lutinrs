@@ -1,0 +1,44 @@
+# App-owned direct hardware-buffer CPU reads
+
+`HardwareBufferUsage::CpuReadWrite` requests the NDK's CPU read/write
+usage at allocation. A write-only allocation is refused before a read
+lock. The read guard exposes only initialized rows of a single-layer
+packed image, not native stride padding. Each lock is balanced with one
+native unlock; a native unlock failure prevents reusing the Rust owner.
+
+A caller can explicitly use `try_lock_read_after` to query an existing
+sync-file without waiting. Pending returns no lock, and failed or unknown
+status returns an error. After a successful fence status, the native
+lock may still incur platform work. The caller must ensure that all bytes
+are initialized, that every writer for this exact allocation is covered
+by the dependency, and that no native access overlaps the CPU read. The
+library does not infer such pairing, wait on arbitrary fences, import
+external buffers, or read another app's output.
+
+References: [Android public hardware buffer ABI](https://developer.android.com/ndk/reference/group/a-hardware-buffer)
+and [AOSP lock implementation](https://android.googlesource.com/platform/frameworks/native/+/5549004ed039df3f9efc5bc7d203fa68806266c8/libs/nativewindow/AHardwareBuffer.cpp).
+The native fixture writes a small deterministic image and checks exact
+visible rows across an unlocked/relocked app allocation. It also checks
+the ordinary ready-fence branch where a real completed test fence exists.
+It does not claim a GPU producer or an unsignaled/deadline test.
+
+
+An optional stricter lock uses `AHardwareBuffer_lockAndGetInfo` on systems
+that expose API 29's symbol. Rust compares the actual CPU mapping's
+reported byte stride and pixel size before exposing even one byte. A
+successful lock that reports inconsistent geometry is immediately
+unlocked. It does not silently fall back to interpreting unknown geometry.
+The fixture verifies the same exact generated rows if the mapper reports
+a matching byte layout. It reports the missing symbol or the documented
+unsupported mapper result separately, without claiming measured geometry
+on those systems.
+
+
+`allocation_support` queries Android's optional API 29 allocator capability
+using the same checked description as allocation, including exact dimensions,
+format and usage flags. Distinguish no API, rejected combination and supported
+combination. A supported result does not reserve memory or guarantee a later
+allocation or native texture import. CPU read/write plus GPU sampling/render
+combinations can be requested explicitly; their synchronization still belongs
+to the caller. The fixture only queries and then allocates its own common
+CPU-readable RGBA combination.

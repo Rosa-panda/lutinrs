@@ -87,7 +87,7 @@ unsafe extern "C" {
     fn dlclose(handle: *mut c_void) -> i32;
 }
 
-fn lookup_optional(lib: &CStr, name: &CStr) -> Option<NonNull<c_void>> {
+pub(super) fn lookup_optional(lib: &CStr, name: &CStr) -> Option<NonNull<c_void>> {
     let now = if cfg!(target_pointer_width = "64") {
         2
     } else {

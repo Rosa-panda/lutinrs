@@ -56,7 +56,7 @@ TYPE(ANativeWindow_setFrameRate,int32_t(*)(ANativeWindow*,float,int8_t));
 TYPE(ANativeWindow_setFrameRateWithChangeStrategy,int32_t(*)(ANativeWindow*,float,int8_t,int8_t));
 #endif
 TYPE(ANativeWindow_fromSurface,ANativeWindow*(*)(JNIEnv*,jobject));
-_Static_assert(AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN==(3UL<<4)&&AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE==(1UL<<8)&&AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT==(1UL<<9),"hardware usage bits");
+_Static_assert(AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN==3UL&&AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN==(3UL<<4)&&AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE==(1UL<<8)&&AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT==(1UL<<9),"hardware usage bits");
 _Static_assert(sizeof(AHardwareBuffer_Desc)==40&&offsetof(AHardwareBuffer_Desc,usage)==16&&offsetof(AHardwareBuffer_Desc,stride)==24&&offsetof(AHardwareBuffer_Desc,rfu1)==32,"hardware description layout");
 TYPE(AHardwareBuffer_allocate,int(*)(const AHardwareBuffer_Desc*,AHardwareBuffer**));
 TYPE(AHardwareBuffer_acquire,void(*)(AHardwareBuffer*));
@@ -64,6 +64,10 @@ TYPE(AHardwareBuffer_release,void(*)(AHardwareBuffer*));
 TYPE(AHardwareBuffer_describe,void(*)(const AHardwareBuffer*,AHardwareBuffer_Desc*));
 TYPE(AHardwareBuffer_lock,int(*)(AHardwareBuffer*,uint64_t,int32_t,const ARect*,void**));
 TYPE(AHardwareBuffer_unlock,int(*)(AHardwareBuffer*,int32_t*));
+#if __ANDROID_API__ >= 29
+TYPE(AHardwareBuffer_isSupported,int(*)(const AHardwareBuffer_Desc*));
+TYPE(AHardwareBuffer_lockAndGetInfo,int(*)(AHardwareBuffer*,uint64_t,int32_t,const ARect*,void**,int32_t*,int32_t*));
+#endif
 C
 for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26; do
  "$bin/$triple-clang" -x c -std=c11 -fsyntax-only "$src"

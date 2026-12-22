@@ -2381,7 +2381,84 @@ fn verify_hardware_buffer() -> Result<(), Box<dyn std::error::Error>> {
         write.write_row(y, &row)?;
     }
     write.unlock_sync()?;
+    // SAFETY: no accesses outside this function and rows were initialized.
+    if !matches!(unsafe { retained.lock_read() },
+        Err(lutin_android_bridge::native::HardwareBufferError::ReadUsageNotDeclared)) {
+        return Err("CPU read accepted on a write-only hardware buffer".into());
+    }
     log::info!("LutinRS verified direct NDK hardware buffer");
+    Ok(())
+}
+
+fn verify_owned_hardware_read(
+    completed: Option<&lutin_android_bridge::native::NativeSyncFence>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{
+        HardwareBuffer, HardwareBufferUsage, HardwareRead, PixelFormat,
+    };
+    use lutin_android_bridge::native::HardwareAllocationSupport;
+    let support = HardwareBuffer::allocation_support(
+        13, 5, PixelFormat::Rgba8888, HardwareBufferUsage::CpuReadWrite,
+    )?;
+    match support {
+        HardwareAllocationSupport::Supported => log::info!("LutinRS verified native exact hardware-buffer allocation support"),
+        HardwareAllocationSupport::ApiUnavailable => log::info!("LutinRS native hardware-buffer allocation support API unavailable"),
+        HardwareAllocationSupport::Unsupported => return Err("fixture CPU read/write allocation not supported".into()),
+    }
+    if HardwareBuffer::allocation_support(0, 5, PixelFormat::Rgba8888, HardwareBufferUsage::CpuReadWrite).is_ok() {
+        return Err("native buffer support accepted a zero-width request".into());
+    }
+    let mut buffer = HardwareBuffer::allocate(
+        13,
+        5,
+        PixelFormat::Rgba8888,
+        HardwareBufferUsage::CpuReadWrite,
+    )?;
+    let expected: Vec<u8> = (0..13 * 5 * 4)
+        .map(|index| (index * 17 + 23) as u8)
+        .collect();
+    // SAFETY: fresh app-owned buffer; no other access.
+    let mut write = unsafe { buffer.lock_write() }?;
+    write.write_packed(&expected)?;
+    write.unlock_sync()?;
+    let validate = |read: HardwareRead<'_>| -> Result<(), Box<dyn std::error::Error>> {
+        for (i, row) in expected.as_chunks::<52>().0.iter().enumerate() {
+            if read.row(i) != Some(row.as_slice()) {
+                return Err("native read changed visible bytes or exposed row padding".into());
+            }
+        }
+        if read.row(5).is_some() {
+            return Err("native read accepted row outside image".into());
+        }
+        read.unlock_sync()?;
+        Ok(())
+    };
+    // SAFETY: synchronous own write initialized every visible byte; the
+    // fixture never shares this allocation with a producer or GPU.
+    validate(unsafe { buffer.lock_read() }?)?;
+    log::info!("LutinRS verified native read lock returns only initialized hardware-buffer rows");
+    // SAFETY: same sole initialized allocation. Do not infer unknown mapper geometry.
+    match unsafe { buffer.lock_read_verified_layout() } {
+        Ok(Some(read)) => {
+            validate(read)?;
+            log::info!("LutinRS verified independent native hardware-buffer byte layout");
+        }
+        Ok(None)
+        | Err(lutin_android_bridge::native::HardwareBufferError::Native {
+            operation: "AHardwareBuffer_lockAndGetInfo",
+            code: -38, // NDK INVALID_OPERATION for a mapper without layout reporting.
+        }) => log::info!("LutinRS native hardware-buffer byte layout unavailable"),
+        Err(error) => return Err(error.into()),
+    }
+    if let Some(fence) = completed {
+        // SAFETY: no external writer ever touched this buffer; previous
+        // work is already complete. The real signaled fence exercises only
+        // readiness dispatch, not whether a particular GPU wrote this buffer.
+        let read = unsafe { buffer.try_lock_read_after(fence) }?
+            .ok_or("already completed fixture fence was unexpectedly pending")?;
+        validate(read)?;
+        log::info!("LutinRS verified hardware-buffer read after successful native fence status");
+    }
     Ok(())
 }
 
@@ -3455,6 +3532,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 verify_native_shared_memory()?;
                 verify_native_egl()?;
                 let completed_release_fence = verify_gpu_import()?;
+                verify_owned_hardware_read(completed_release_fence.as_ref())?;
                 verify_native_rgba_queue()?;
                 verify_native_latest_queue()?;
                 if env.android_api_level()? >= 34 {

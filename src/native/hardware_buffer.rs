@@ -1,6 +1,6 @@
 //! App-allocated AHardwareBuffer ownership and CPU-write/GPU interop seam.
 //! Does not import other apps' buffers, capture a screen or bypass policy.
-use super::{BufferLayout, LayoutError, PixelFormat};
+use super::{BufferLayout, LayoutError, NativeSyncFence, PixelFormat, SyncFenceStatus};
 use core::{
     ffi::c_void,
     marker::PhantomData,
@@ -10,6 +10,7 @@ use core::{
 use std::{
     os::fd::{FromRawFd, OwnedFd},
     rc::Rc,
+    sync::OnceLock,
 };
 #[repr(C)]
 struct Buffer {
@@ -54,25 +55,94 @@ unsafe extern "C" {
     ) -> i32;
     fn AHardwareBuffer_unlock(buffer: *mut Buffer, fence: *mut i32) -> i32;
 }
+type LockAndGetInfo = unsafe extern "C" fn(
+    *mut Buffer,
+    u64,
+    i32,
+    *const Rect,
+    *mut *mut c_void,
+    *mut i32,
+    *mut i32,
+) -> i32;
+
+fn lock_info_api() -> Option<LockAndGetInfo> {
+    static API: OnceLock<Option<LockAndGetInfo>> = OnceLock::new();
+    *API.get_or_init(|| {
+        super::image_reader::lookup_optional(c"libandroid.so", c"AHardwareBuffer_lockAndGetInfo")
+            // SAFETY: this fixed public API-29 symbol has the checked NDK ABI.
+            .map(|symbol| unsafe {
+                core::mem::transmute::<*mut c_void, LockAndGetInfo>(symbol.as_ptr())
+            })
+    })
+}
+
+type IsSupported = unsafe extern "C" fn(*const Description) -> i32;
+
+fn is_supported_api() -> Option<IsSupported> {
+    static API: OnceLock<Option<IsSupported>> = OnceLock::new();
+    *API.get_or_init(|| {
+        super::image_reader::lookup_optional(c"libandroid.so", c"AHardwareBuffer_isSupported")
+            // SAFETY: fixed public API-29 symbol and exact checked descriptor ABI.
+            .map(|symbol| unsafe {
+                core::mem::transmute::<*mut c_void, IsSupported>(symbol.as_ptr())
+            })
+    })
+}
+
 const CPU_WRITE_OFTEN: u64 = 3 << 4;
+const CPU_READ_OFTEN: u64 = 3;
 const GPU_SAMPLED: u64 = 1 << 8;
 const GPU_COLOR: u64 = 1 << 9;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HardwareBufferUsage {
     CpuWrite,
+    CpuReadWrite,
     GpuSampled,
     GpuRenderTarget,
+    CpuReadWriteGpuSampled,
+    CpuReadWriteGpuRenderTarget,
 }
 impl HardwareBufferUsage {
     fn raw(self) -> u64 {
         CPU_WRITE_OFTEN
             | match self {
                 Self::CpuWrite => 0,
+                Self::CpuReadWrite => CPU_READ_OFTEN,
                 Self::GpuSampled => GPU_SAMPLED,
                 Self::GpuRenderTarget => GPU_SAMPLED | GPU_COLOR,
+                Self::CpuReadWriteGpuSampled => CPU_READ_OFTEN | GPU_SAMPLED,
+                Self::CpuReadWriteGpuRenderTarget => CPU_READ_OFTEN | GPU_SAMPLED | GPU_COLOR,
             }
     }
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HardwareAllocationSupport {
+    ApiUnavailable,
+    Unsupported,
+    /// Supported by this implementation, without reserving or guaranteeing resources.
+    Supported,
+}
+
+fn allocation_description(
+    width: i32,
+    height: i32,
+    format: PixelFormat,
+    usage: HardwareBufferUsage,
+) -> Result<Description, HardwareBufferError> {
+    BufferLayout::new(width, height, width, format)?;
+    let format_raw = format.raw().ok_or(LayoutError::UnsupportedFormat)? as u32;
+    Ok(Description {
+        width: width as u32,
+        height: height as u32,
+        layers: 1,
+        format: format_raw,
+        usage: usage.raw(),
+        stride: 0,
+        rfu0: 0,
+        rfu1: 0,
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HardwareBufferError {
     InvalidGeometry,
@@ -80,6 +150,10 @@ pub enum HardwareBufferError {
     Layout(LayoutError),
     Poisoned,
     InvalidRow,
+    ReadUsageNotDeclared,
+    UnexpectedMappedLayout,
+    FenceQuery(Option<i32>),
+    FenceStatus(SyncFenceStatus),
     Native { operation: &'static str, code: i32 },
 }
 impl core::fmt::Display for HardwareBufferError {
@@ -111,26 +185,40 @@ pub struct HardwareBuffer {
     _owner: PhantomData<Rc<()>>,
 }
 impl HardwareBuffer {
+    /// Ask Android whether it can allocate this exact app-owned packed
+    /// buffer description (API 29+). The probe does not reserve resources
+    /// or claim GPU import, format performance, or later success.
+    pub fn allocation_support(
+        width: i32,
+        height: i32,
+        format: PixelFormat,
+        usage: HardwareBufferUsage,
+    ) -> Result<HardwareAllocationSupport, HardwareBufferError> {
+        // Share the exact checked request path with the real allocator.
+        let descriptor = allocation_description(width, height, format, usage)?;
+        let Some(check) = is_supported_api() else {
+            return Ok(HardwareAllocationSupport::ApiUnavailable);
+        };
+        // SAFETY: a live, fully initialized exact NDK descriptor.
+        match unsafe { check(&descriptor) } {
+            0 => Ok(HardwareAllocationSupport::Unsupported),
+            1 => Ok(HardwareAllocationSupport::Supported),
+            code => Err(HardwareBufferError::Native {
+                operation: "AHardwareBuffer_isSupported",
+                code,
+            }),
+        }
+    }
+
     pub fn allocate(
         width: i32,
         height: i32,
         format: PixelFormat,
         usage: HardwareBufferUsage,
     ) -> Result<Self, HardwareBufferError> {
-        // Validate minimum image size and known packed CPU format before allocator.
-        BufferLayout::new(width, height, width, format)?;
-        let format_raw = format.raw().ok_or(LayoutError::UnsupportedFormat)? as u32;
-        let usage = usage.raw();
-        let desc = Description {
-            width: width as u32,
-            height: height as u32,
-            layers: 1,
-            format: format_raw,
-            usage,
-            stride: 0,
-            rfu0: 0,
-            rfu1: 0,
-        };
+        let desc = allocation_description(width, height, format, usage)?;
+        let format_raw = desc.format;
+        let usage = desc.usage;
         let mut ptr = ptr::null_mut();
         // SAFETY: initialized exact ABI descriptor, writable out pointer.
         status("AHardwareBuffer_allocate", unsafe {
@@ -200,6 +288,110 @@ impl HardwareBuffer {
             _owner: PhantomData,
         }
     }
+    /// Lock this app allocation for CPU reads without passing a fence to
+    /// Android. This exposes only initialized visible bytes, never padding.
+    ///
+    /// # Safety
+    /// All visible bytes of the packed image must be initialized, including
+    /// unused X bytes when present. The caller must ensure all producer work
+    /// completed and that no other CPU or GPU user accesses this buffer while
+    /// locked.
+    pub unsafe fn lock_read(&mut self) -> Result<HardwareRead<'_>, HardwareBufferError> {
+        let bits = self.lock_cpu(CPU_READ_OFTEN)?;
+        Ok(HardwareRead {
+            owner: self,
+            bits,
+            locked: true,
+        })
+    }
+
+    /// Like lock_read, but require Android to independently report the
+    /// CPU mapping's byte stride and pixel size (API 29+). A missing symbol
+    /// returns None, mapper errors are reported, and an inconsistent layout
+    /// returns an error after unlocking. It never infers an unknown layout.
+    ///
+    /// # Safety
+    /// Same initialized-content, synchronization and exclusive access
+    /// requirements as lock_read.
+    pub unsafe fn lock_read_verified_layout(
+        &mut self,
+    ) -> Result<Option<HardwareRead<'_>>, HardwareBufferError> {
+        self.check_cpu_usage(CPU_READ_OFTEN)?;
+        let Some(lock) = lock_info_api() else {
+            return Ok(None);
+        };
+        let (mut bytes_per_pixel, mut bytes_per_stride) = (0, 0);
+        let mut address = ptr::null_mut();
+        // SAFETY: app-owned live buffer, validated usage and writable
+        // output pointers. Caller guarantees CPU access is safe.
+        status("AHardwareBuffer_lockAndGetInfo", unsafe {
+            lock(
+                self.ptr.as_ptr(),
+                CPU_READ_OFTEN,
+                -1,
+                ptr::null(),
+                &mut address,
+                &mut bytes_per_pixel,
+                &mut bytes_per_stride,
+            )
+        })?;
+        let bits = NonNull::new(address.cast::<u8>());
+        if bits.is_none()
+            || usize::try_from(bytes_per_pixel).ok() != self.layout.format().bytes_per_pixel()
+            || usize::try_from(bytes_per_stride).ok() != Some(self.layout.stride_bytes())
+        {
+            let mut acquired = true;
+            // A successful native lock must be balanced, even on validation failure.
+            unlock_cpu(self, &mut acquired, false)?;
+            return Err(HardwareBufferError::UnexpectedMappedLayout);
+        }
+        let bits = bits.ok_or(HardwareBufferError::NullBuffer)?;
+        Ok(Some(HardwareRead {
+            owner: self,
+            bits,
+            locked: true,
+        }))
+    }
+
+    /// Inspect the supplied sync-file without waiting. A pending fence
+    /// yields None before any Android mapping call; failed or unknown
+    /// status never reaches the lock. After a successful dependency check,
+    /// the native lock can still have its own platform synchronization cost.
+    ///
+    /// # Safety
+    /// The fence must cover every writer of this exact allocation and its
+    /// successful completion must make every visible byte valid to read.
+    /// No other CPU/GPU access may overlap the returned lock. This function
+    /// cannot pair an arbitrary sync fd with a physical buffer.
+    pub unsafe fn try_lock_read_after(
+        &mut self,
+        fence: &NativeSyncFence,
+    ) -> Result<Option<HardwareRead<'_>>, HardwareBufferError> {
+        self.check_cpu_usage(CPU_READ_OFTEN)?;
+        match fence
+            .status()
+            .map_err(|error| HardwareBufferError::FenceQuery(error.raw_os_error()))?
+        {
+            SyncFenceStatus::Pending => Ok(None),
+            SyncFenceStatus::Signaled => {
+                // SAFETY: fence was successful; caller establishes dependency
+                // coverage, valid bytes, and exclusive use.
+                unsafe { self.lock_read() }.map(Some)
+            }
+            status => Err(HardwareBufferError::FenceStatus(status)),
+        }
+    }
+
+    fn check_cpu_usage(&self, usage: u64) -> Result<(), HardwareBufferError> {
+        if self.poisoned {
+            return Err(HardwareBufferError::Poisoned);
+        }
+        if usage == CPU_READ_OFTEN && self.usage & CPU_READ_OFTEN != CPU_READ_OFTEN {
+            return Err(HardwareBufferError::ReadUsageNotDeclared);
+        }
+        Ok(())
+    }
+
     /// CPU lock without an input fence. Caller must ensure prior GPU work
     /// on this allocation completed before calling. Only writable visible
     /// row bytes are exposed, as MaybeUninit to prevent undefined reads.
@@ -207,18 +399,20 @@ impl HardwareBuffer {
     /// Caller guarantees no other CPU/GPU user accesses the buffer while
     /// locked and all prior GPU/fence synchronization has completed.
     pub unsafe fn lock_write(&mut self) -> Result<HardwareWrite<'_>, HardwareBufferError> {
-        if self.poisoned {
-            return Err(HardwareBufferError::Poisoned);
-        }
+        let bits = self.lock_cpu(CPU_WRITE_OFTEN)?;
+        Ok(HardwareWrite {
+            owner: self,
+            bits,
+            locked: true,
+        })
+    }
+
+    // Used only from checked public lock entry points with exclusive access.
+    fn lock_cpu(&mut self, usage: u64) -> Result<NonNull<u8>, HardwareBufferError> {
+        self.check_cpu_usage(usage)?;
         let mut address = ptr::null_mut();
         status("AHardwareBuffer_lock", unsafe {
-            AHardwareBuffer_lock(
-                self.ptr.as_ptr(),
-                CPU_WRITE_OFTEN,
-                -1,
-                ptr::null(),
-                &mut address,
-            )
+            AHardwareBuffer_lock(self.ptr.as_ptr(), usage, -1, ptr::null(), &mut address)
         })?;
         let Some(bits) = NonNull::new(address.cast::<u8>()) else {
             let code = unsafe { AHardwareBuffer_unlock(self.ptr.as_ptr(), ptr::null_mut()) };
@@ -231,11 +425,7 @@ impl HardwareBuffer {
             }
             return Err(HardwareBufferError::NullBuffer);
         };
-        Ok(HardwareWrite {
-            owner: self,
-            bits,
-            locked: true,
-        })
+        Ok(bits)
     }
 }
 impl Drop for HardwareBuffer {
@@ -243,6 +433,61 @@ impl Drop for HardwareBuffer {
         unsafe { AHardwareBuffer_release(self.ptr.as_ptr()) }
     }
 }
+/// Visible packed rows borrowed from a read-only native CPU lock.
+pub struct HardwareRead<'buffer> {
+    owner: &'buffer mut HardwareBuffer,
+    bits: NonNull<u8>,
+    locked: bool,
+}
+impl HardwareRead<'_> {
+    pub fn layout(&self) -> BufferLayout {
+        self.owner.layout
+    }
+    pub fn row(&self, row: usize) -> Option<&[u8]> {
+        let range = self.owner.layout.visible_row(row)?;
+        // SAFETY: first lock validated the native geometry. Borrow only the
+        // initialized visible bytes under this live read lock, not padding.
+        Some(unsafe {
+            core::slice::from_raw_parts(self.bits.as_ptr().add(range.start), range.len())
+        })
+    }
+    pub fn unlock_sync(mut self) -> Result<(), HardwareBufferError> {
+        unlock_cpu(self.owner, &mut self.locked, false).map(|_| ())
+    }
+}
+impl Drop for HardwareRead<'_> {
+    fn drop(&mut self) {
+        let _ = unlock_cpu(self.owner, &mut self.locked, false);
+    }
+}
+
+fn unlock_cpu(
+    owner: &mut HardwareBuffer,
+    locked: &mut bool,
+    with_fence: bool,
+) -> Result<Option<OwnedFd>, HardwareBufferError> {
+    if !core::mem::replace(locked, false) {
+        return Ok(None);
+    }
+    let mut fd = -1;
+    let out = if with_fence { &mut fd } else { ptr::null_mut() };
+    // SAFETY: exactly one balanced native lock; returned fd ownership is
+    // transferred by Android only on success.
+    let code = unsafe { AHardwareBuffer_unlock(owner.ptr.as_ptr(), out) };
+    if code != 0 {
+        owner.poisoned = true;
+        return Err(HardwareBufferError::Native {
+            operation: "AHardwareBuffer_unlock",
+            code,
+        });
+    }
+    if fd >= 0 {
+        Ok(Some(unsafe { OwnedFd::from_raw_fd(fd) }))
+    } else {
+        Ok(None)
+    }
+}
+
 pub struct HardwareWrite<'buffer> {
     owner: &'buffer mut HardwareBuffer,
     bits: NonNull<u8>,
@@ -299,27 +544,7 @@ impl HardwareWrite<'_> {
     }
 
     fn unlock(&mut self, with_fence: bool) -> Result<Option<OwnedFd>, HardwareBufferError> {
-        if !self.locked {
-            return Ok(None);
-        }
-        self.locked = false;
-        let mut fd = -1;
-        let out = if with_fence { &mut fd } else { ptr::null_mut() };
-        // SAFETY: exactly one balanced native lock. NDK transfers ownership
-        // of a returned fence descriptor to caller on success.
-        let code = unsafe { AHardwareBuffer_unlock(self.owner.ptr.as_ptr(), out) };
-        if code != 0 {
-            self.owner.poisoned = true;
-            return Err(HardwareBufferError::Native {
-                operation: "AHardwareBuffer_unlock",
-                code,
-            });
-        }
-        if fd >= 0 {
-            Ok(Some(unsafe { OwnedFd::from_raw_fd(fd) }))
-        } else {
-            Ok(None)
-        }
+        unlock_cpu(self.owner, &mut self.locked, with_fence)
     }
 }
 impl Drop for HardwareWrite<'_> {
