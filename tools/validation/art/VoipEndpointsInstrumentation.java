@@ -42,6 +42,7 @@ import android.view.Surface;
 import java.lang.reflect.Modifier;
 import android.os.OutcomeReceiver;
 import java.util.concurrent.Executor;
+import java.util.function.Consumer;
 import java.util.Arrays;
 import java.util.List;
 
@@ -50,6 +51,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
     private static native int verifyChoices(List<?> available, List<?> replacement, CallEndpoint first,
             CallEndpoint second, CallEndpoint third, CallEndpoint reported, CallEndpoint unmatched,
             List<?> duplicateIds);
+
+    private static native int verifyDisconnectRequest(DisconnectCause cause, Consumer<Boolean> result,
+            Object wrong);
 
     private static native int verifyFailureCodes(CallException notTracked, CallException timedOut);
 
@@ -310,6 +314,12 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
                     ParcelUuid.fromString("00000000-0000-0000-0000-000000000002"));
             CallEndpoint unmatched = new CallEndpoint("unknown speaker", CallEndpoint.TYPE_SPEAKER,
                     ParcelUuid.fromString("00000000-0000-0000-0000-000000000004"));
+            int[] acks = {0};
+            int disconnectVerification = verifyDisconnectRequest(
+                    new DisconnectCause(DisconnectCause.REMOTE),
+                    resultValue -> acks[0] += Boolean.TRUE.equals(resultValue) ? 1 : 100,
+                    new Object());
+            if (disconnectVerification == 0 && acks[0] != 1) disconnectVerification = 6;
             int verification = verifyChoices(Arrays.asList(first, second, third),
                     Arrays.asList(second, first, third), first, second, third, reported, unmatched,
                     Arrays.asList(second, reported));
@@ -372,7 +382,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
             } else {
                 result.putInt("camera_metadata_verification_status", camera);
             }
-            if (verification == 0 && failureVerification == 0 && network == 0 && producerFence == 0) {
+            if (verification == 0 && failureVerification == 0 && disconnectVerification == 0 && network == 0 && producerFence == 0) {
                 if (camera == 0 && memory == 0 && hardware == 0 && motion == 0 && surface == 0 && texture == 0) code = Activity.RESULT_OK;
                 result.putString("lutinrs_network_dex", "verified Rust-generated NetworkCallback construction and dispatch on ART");
                 result.putString("lutinrs_network_callback", "verified default-network ABI and permission refusal on ART");
@@ -381,6 +391,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
                 result.putString("lutinrs_voip_catalog", "verified fresh app VoIP route choices on ART");
                 result.putString("lutinrs_voip_current_endpoint", "matched opaque endpoint identity across wrappers and rejected ambiguous choices");
                 result.putString("lutinrs_voip_route_abi", "verified CallEndpoint request descriptor on ART");
+                result.putString("lutinrs_voip_disconnect_reason", "verified actual Android DisconnectCause and once-only synthetic acknowledgement");
                 result.putString("lutinrs_voip_disconnect_abi", "verified local VoIP disconnect descriptor on ART");
                 result.putString("lutinrs_voip_failure", "verified native CallException codes on ART");
                 result.putString("lutinrs_voip_answer_abi", "verified audio-only VoIP answer descriptor on ART");
@@ -390,6 +401,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
                 result.putInt("native_verification_status", verification);
                 result.putInt("network_verification_status", network);
                 result.putInt("failure_verification_status", failureVerification);
+                result.putInt("disconnect_verification_status", disconnectVerification);
             }
         } catch (ReflectiveOperationException | CameraAccessException | IOException | ErrnoException | RuntimeException | LinkageError exception) {
             result.putString("failure", exception.getClass().getSimpleName());

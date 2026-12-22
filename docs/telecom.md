@@ -382,3 +382,21 @@ Sources: [public CallEndpoint identifier](https://developer.android.com/referenc
 [AOSP parcel serialization](https://android.googlesource.com/platform/frameworks/base/+/main/telecomm/java/android/telecom/CallEndpoint.java).
 The ART fixture constructs different Java objects with equal opaque IDs and
 does not register a Telecom account, request a route or start a call.
+
+
+### Keep the reason on an app-owned disconnect request
+
+In the app's own `CallControlCallback.onDisconnect` adapter,
+`Env::retain_voip_disconnect_handshake` validates the pending platform
+disconnect and the classes of both live JNI arguments. It reads only
+`DisconnectCause.getCode()` and returns the typed cause plus the existing
+one-shot acknowledgement object. Unknown platform values are preserved.
+The cause describes the request; it neither completes cleanup nor
+acknowledges it. The adapter retains the existing requirement to report
+its actual result within Android's callback deadline. No labels,
+descriptions, carrier disconnect data, or system-wide calls are read.
+
+Sources: the [Android callback contract](https://developer.android.com/reference/android/telecom/CallControlCallback#onDisconnect(android.telecom.DisconnectCause,%20java.util.function.Consumer))
+and [AOSP DisconnectCause code values](https://android.googlesource.com/platform/frameworks/base/+/master/telecomm/java/android/telecom/DisconnectCause.java).
+The disposable emulator fixture uses a real Android value object, a
+private synthetic Consumer, and a local Rust session, never a live call.

@@ -3,7 +3,7 @@
 use super::super::{Env, Error, JValue, LocalInstance, OwnedRef, Vm, VmGlobalInstance};
 use super::calls::method_id;
 use crate::telecom_state::{
-    AppCallSession, CallOrigin, Completion, PendingTransition, TransactionError,
+    AppCallSession, CallOrigin, CallTransition, Completion, PendingTransition, TransactionError,
 };
 use core::{
     ffi::c_void,
@@ -14,6 +14,8 @@ use core::{
 pub enum VoipHandshakeError {
     WrongTransaction,
     AlreadyAttempted,
+    WrongDisconnectCauseObject,
+    WrongConsumerObject,
     Jni(Error),
     State(TransactionError),
 }
@@ -33,6 +35,47 @@ impl core::fmt::Display for VoipHandshakeError {
     }
 }
 impl std::error::Error for VoipHandshakeError {}
+
+/// Public Android Telecom code from one request delivered to the app's
+/// own call. This is not a carrier disconnect reason, and does not mean
+/// the requested local cleanup or acknowledgement has completed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VoipDisconnectCause {
+    Unknown,
+    Error,
+    Local,
+    Remote,
+    Canceled,
+    Missed,
+    Rejected,
+    Busy,
+    Restricted,
+    Other,
+    ConnectionManagerNotSupported,
+    AnsweredElsewhere,
+    CallPulled,
+    Unrecognized(i32),
+}
+impl From<i32> for VoipDisconnectCause {
+    fn from(code: i32) -> Self {
+        match code {
+            0 => Self::Unknown,
+            1 => Self::Error,
+            2 => Self::Local,
+            3 => Self::Remote,
+            4 => Self::Canceled,
+            5 => Self::Missed,
+            6 => Self::Rejected,
+            7 => Self::Busy,
+            8 => Self::Restricted,
+            9 => Self::Other,
+            10 => Self::ConnectionManagerNotSupported,
+            11 => Self::AnsweredElsewhere,
+            12 => Self::CallPulled,
+            other => Self::Unrecognized(other),
+        }
+    }
+}
 
 /// The exact Boolean Consumer tied to one pending platform-origin transition.
 /// It is retained before the callback frame exits. Never auto-acknowledges on
@@ -70,6 +113,56 @@ impl Env<'_> {
             return Err(Error::PendingException);
         }
         Ok(result != 0)
+    }
+    /// Read only `DisconnectCause.getCode()` when retaining an app-owned
+    /// Android `onDisconnect` handshake. No label, description, reason
+    /// string, or carrier data is obtained. This does not acknowledge or
+    /// change the pending transaction.
+    ///
+    /// # Safety
+    /// Both live references came from the same own-call `onDisconnect`
+    /// callback and are valid in this Env. The application serializes its
+    /// callback adapter and binds the actual Rust session for that callback.
+    pub unsafe fn retain_voip_disconnect_handshake<'owner, 'vm>(
+        &self,
+        vm: &'owner Vm<'vm>,
+        session: &AppCallSession,
+        pending: PendingTransition,
+        cause: NonNull<c_void>,
+        consumer: NonNull<c_void>,
+    ) -> Result<(VoipDisconnectCause, VoipHandshake<'owner, 'vm>), VoipHandshakeError> {
+        if pending.origin() != CallOrigin::Platform
+            || pending.operation() != CallTransition::Disconnect
+            || session.pending() != Some(pending)
+        {
+            return Err(VoipHandshakeError::WrongTransaction);
+        }
+        vm.check_env(self)?;
+        let class = self.find_class(c"android/telecom/DisconnectCause")?;
+        if !unsafe { class.is_instance(cause)? } {
+            return Err(VoipHandshakeError::WrongDisconnectCauseObject);
+        }
+        let consumer_class = self.find_class(c"java/util/function/Consumer")?;
+        if !unsafe { consumer_class.is_instance(consumer)? } {
+            return Err(VoipHandshakeError::WrongConsumerObject);
+        }
+        let id = method_id(self, &class, c"getCode", c"()I", "DisconnectCause.getCode")?;
+        let table = self.ready_table()?;
+        let call = unsafe { addr_of!((*table).call_int_method_a).read() }
+            .ok_or(Error::MissingFunction("CallIntMethodA"))?;
+        let code = unsafe {
+            call(
+                self.ptr.as_ptr(),
+                cause.as_ptr(),
+                id.as_ptr(),
+                core::ptr::null(),
+            )
+        };
+        if self.exception_pending()? {
+            return Err(Error::PendingException.into());
+        }
+        let handshake = unsafe { self.retain_voip_handshake(vm, consumer, session, pending)? };
+        Ok((code.into(), handshake))
     }
     /// Retain one app-owned CallControlCallback completion Consumer.
     /// # Safety
@@ -211,5 +304,29 @@ impl VoipHandshake<'_, '_> {
                 Err(error.into())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::VoipDisconnectCause;
+
+    #[test]
+    fn preserves_unknown_future_values_without_mapping_to_success_or_local() {
+        assert_eq!(VoipDisconnectCause::from(0), VoipDisconnectCause::Unknown);
+        assert_eq!(VoipDisconnectCause::from(2), VoipDisconnectCause::Local);
+        assert_eq!(VoipDisconnectCause::from(3), VoipDisconnectCause::Remote);
+        assert_eq!(
+            VoipDisconnectCause::from(12),
+            VoipDisconnectCause::CallPulled
+        );
+        assert_eq!(
+            VoipDisconnectCause::from(13),
+            VoipDisconnectCause::Unrecognized(13)
+        );
+        assert_eq!(
+            VoipDisconnectCause::from(i32::MIN),
+            VoipDisconnectCause::Unrecognized(i32::MIN)
+        );
     }
 }

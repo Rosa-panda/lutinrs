@@ -77,7 +77,7 @@ pub use metrics::ResourceMetrics;
 mod clipboard;
 #[path = "voip_handshake.rs"]
 mod voip_handshake;
-pub use voip_handshake::{VoipHandshake, VoipHandshakeError};
+pub use voip_handshake::{VoipDisconnectCause, VoipHandshake, VoipHandshakeError};
 #[path = "voip_control.rs"]
 mod voip_control;
 pub use voip_control::{

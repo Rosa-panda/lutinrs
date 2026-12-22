@@ -235,6 +235,63 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     0
 }
 
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyDisconnectRequest(
+    env: *mut c_void,
+    _: *mut c_void,
+    cause: *mut c_void,
+    consumer: *mut c_void,
+    wrong: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::{
+        raw::android::{VoipDisconnectCause, VoipHandshakeError},
+        telecom::{AppCallSession, CallDirection, CallOrigin, CallPhase, CallTransition, Completion},
+    };
+    let result = (|| -> Result<i32, Box<dyn std::error::Error>> {
+        let env = unsafe { Env::from_raw(env) }?;
+        let vm = env.java_vm()?;
+        let cause = NonNull::new(cause).ok_or("missing disconnect cause")?;
+        let consumer = NonNull::new(consumer).ok_or("missing disconnect Consumer")?;
+        let wrong = NonNull::new(wrong).ok_or("missing wrong-object fixture")?;
+        let mut session = AppCallSession::new(CallDirection::Incoming)?;
+        session.platform_ready(true)?;
+        let answer = session.begin(CallOrigin::Platform, CallTransition::Answer)?;
+        if !matches!(
+            unsafe { env.retain_voip_disconnect_handshake(&vm, &session, answer, cause, consumer) },
+            Err(VoipHandshakeError::WrongTransaction)
+        ) {
+            return Ok(1);
+        }
+        session.complete(answer.id(), true)?;
+        let pending = session.begin(CallOrigin::Platform, CallTransition::Disconnect)?;
+        if !matches!(
+            unsafe { env.retain_voip_disconnect_handshake(&vm, &session, pending, wrong, consumer) },
+            Err(VoipHandshakeError::WrongDisconnectCauseObject)
+        ) || !matches!(
+            unsafe { env.retain_voip_disconnect_handshake(&vm, &session, pending, cause, wrong) },
+            Err(VoipHandshakeError::WrongConsumerObject)
+        ) {
+            return Ok(2);
+        }
+        let (reason, mut handshake) =
+            unsafe { env.retain_voip_disconnect_handshake(&vm, &session, pending, cause, consumer) }?;
+        if reason != VoipDisconnectCause::Remote || session.pending() != Some(pending) {
+            return Ok(3);
+        }
+        if handshake.acknowledge(&env, &mut session, true)?
+            != Completion::Applied(CallPhase::Disconnected)
+            || !matches!(
+                handshake.acknowledge(&env, &mut session, true),
+                Err(VoipHandshakeError::AlreadyAttempted)
+            )
+        {
+            return Ok(4);
+        }
+        Ok(0)
+    })();
+    result.unwrap_or(5)
+}
+
 // Disposable same-process JNI test. Java unmaps and seals its own buffer
 // before passing it; no external writer, process launch or descriptor export.
 #[no_mangle]

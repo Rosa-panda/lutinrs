@@ -29,6 +29,7 @@ test "$(grep -Fxc "$catalog_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$current_endpoint_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$route_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$disconnect_marker" <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_voip_disconnect_reason=verified actual Android DisconnectCause and once-only synthetic acknowledgement' <<< "$result")" = 1
 test "$(grep -Fxc "$failure_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$answer_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$admission_marker" <<< "$result")" = 1
