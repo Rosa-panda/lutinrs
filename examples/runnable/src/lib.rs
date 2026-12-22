@@ -85,6 +85,25 @@ fn verify_app_storage(
     Ok(())
 }
 
+fn verify_app_metadata(
+    env: &Env<'_>,
+    activity: NonNull<c_void>,
+    cloud_launcher: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // SAFETY: current Activity is a live Context owned by the demo.
+    let info = unsafe { env.app_info(activity) }?;
+    if info.package_name != APP_PACKAGE
+        || info.target_sdk != 35
+        || info.version_code <= 0
+        || info.version_name.as_deref().is_none_or(str::is_empty)
+        || (cloud_launcher && (info.version_code != 1 || info.version_name.as_deref() != Some("1")))
+    {
+        return Err("own package metadata differs from demo manifest".into());
+    }
+    log::info!("LutinRS verified app version and target SDK");
+    Ok(())
+}
+
 fn verify_app_resources(
     env: &Env<'_>,
     activity: NonNull<c_void>,
@@ -214,6 +233,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
             // private-directory and package checks on every demo launch.
             verify_app_storage(env, app, activity)?;
             if verify_retention {
+                verify_app_metadata(env, activity, cloud_launcher)?;
                 verify_app_resources(env, activity)?;
                 verify_app_preferences(env, activity)?;
             }

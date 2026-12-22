@@ -11,6 +11,7 @@ public final class JniSmoke {
     private static native int parentIdentity(ClassLoader parent, ClassLoader different, ClassLoader platformParent);
     private static native int readInt(boolean wrongType);
     private static native int preferences(android.content.Context context, boolean wrongType);
+    private static native int appInfo(android.content.Context context, boolean legacy);
     static final int LEVEL = 42;
     static final long WRONG = 1;
     private static int constructions;
@@ -161,6 +162,11 @@ public final class JniSmoke {
         } catch (ClassCastException expected) {
             // Host stub exercise: the direct JNI bridge must preserve the exception.
         }
+
+        android.os.Build.VERSION.SDK_INT = 26;
+        if (appInfo(prefsContext, true) != 0) throw new AssertionError("legacy package version mismatch");
+        android.os.Build.VERSION.SDK_INT = 35;
+        if (appInfo(prefsContext, false) != 0) throw new AssertionError("modern package version mismatch");
 
         ClassLoader own = JniSmoke.class.getClassLoader();
         ClassLoader platform = java.sql.Driver.class.getClassLoader();

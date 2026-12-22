@@ -1,10 +1,13 @@
 //! Narrow Android framework operations. Calls that resolve Android platform
 //! classes require Android; building the API on a host does not execute them.
 
+#[path = "app_info.rs"]
+mod app_info;
 #[path = "android_calls.rs"]
 mod calls;
 #[path = "components.rs"]
 mod components;
+pub use app_info::AppInfo;
 #[path = "intent.rs"]
 pub(crate) mod intent;
 #[path = "preferences.rs"]

@@ -38,6 +38,9 @@ type GetStringLengthFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void) -> 
 type GetStringRegionFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *mut u16);
 type CallVoidMethodAFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void, *const JValue);
+type GetObjectFieldFn =
+    unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void) -> *mut c_void;
+type GetIntFieldFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void) -> i32;
 type GetStaticFieldIdFn = unsafe extern "system" fn(
     *mut RawEnv,
     *mut c_void,
@@ -114,7 +117,12 @@ struct NativeInterface {
     call_long_method_a: Option<CallLongMethodAFn>,
     _before_call_void: [Slot; 8],
     call_void_method_a: Option<CallVoidMethodAFn>,
-    _before_get_static_method_id: [Slot; 49],
+    _before_get_field_id: [Slot; 30],
+    get_field_id: Option<GetStaticFieldIdFn>,
+    get_object_field: Option<GetObjectFieldFn>,
+    _before_get_int_field: [Slot; 4],
+    get_int_field: Option<GetIntFieldFn>,
+    _before_get_static_method_id: [Slot; 12],
     get_static_method_id: Option<GetMethodIdFn>,
     _before_call_static_object: [Slot; 2],
     call_static_object_method_a: Option<CallObjectMethodAFn>,
@@ -1132,6 +1140,18 @@ mod tests {
             167 * size
         );
         assert_eq!(
+            core::mem::offset_of!(NativeInterface, get_field_id),
+            94 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, get_object_field),
+            95 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, get_int_field),
+            100 * size
+        );
+        assert_eq!(
             core::mem::offset_of!(NativeInterface, get_static_method_id),
             113 * size
         );
@@ -1254,7 +1274,12 @@ mod tests {
             call_long_method_a: None,
             _before_call_void: [None; 8],
             call_void_method_a: None,
-            _before_get_static_method_id: [None; 49],
+            _before_get_field_id: [None; 30],
+            get_field_id: None,
+            get_object_field: None,
+            _before_get_int_field: [None; 4],
+            get_int_field: None,
+            _before_get_static_method_id: [None; 12],
             get_static_method_id: None,
             _before_call_static_object: [None; 2],
             call_static_object_method_a: None,
@@ -1333,7 +1358,12 @@ mod tests {
             call_long_method_a: None,
             _before_call_void: [None; 8],
             call_void_method_a: None,
-            _before_get_static_method_id: [None; 49],
+            _before_get_field_id: [None; 30],
+            get_field_id: None,
+            get_object_field: None,
+            _before_get_int_field: [None; 4],
+            get_int_field: None,
+            _before_get_static_method_id: [None; 12],
             get_static_method_id: None,
             _before_call_static_object: [None; 2],
             call_static_object_method_a: None,

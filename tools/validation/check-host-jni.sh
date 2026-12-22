@@ -7,13 +7,16 @@ trap 'rm -rf "$out"' EXIT
 rustc --edition=2021 --crate-type=cdylib -C panic=abort \
     "$root/tools/validation/jvm/native.rs" -o "$out/libjni_smoke.so"
 # Compile only verification ABI stubs into the temporary host classpath.
+set -- "$root/tools/validation/jvm/android/content/SharedPreferences.java" \
+    "$root/tools/validation/jvm/android/content/Context.java" \
+    "$root/tools/validation/jvm/android/content/pm/ApplicationInfo.java" \
+    "$root/tools/validation/jvm/android/content/pm/PackageInfo.java" \
+    "$root/tools/validation/jvm/android/content/pm/PackageManager.java" \
+    "$root/tools/validation/jvm/android/os/Build.java"
 if command -v javac >/dev/null 2>&1; then
-    javac -d "$out" "$root/tools/validation/jvm/android/content/SharedPreferences.java" \
-        "$root/tools/validation/jvm/android/content/Context.java"
+    javac -d "$out" "$@"
 else
-    java "$root/tools/validation/jvm/CompileFixture.java" -d "$out" \
-        "$root/tools/validation/jvm/android/content/SharedPreferences.java" \
-        "$root/tools/validation/jvm/android/content/Context.java"
+    java "$root/tools/validation/jvm/CompileFixture.java" -d "$out" "$@"
 fi
 if ! java -Xcheck:jni -cp "$out" "$root/tools/validation/jvm/JniSmoke.java" \
     "$out/libjni_smoke.so" > "$out/jvm.log" 2>&1; then

@@ -448,6 +448,27 @@ extern "system" fn Java_JniSmoke_resourceValues(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_appInfo(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+    legacy: u8,
+) -> i32 {
+    // SAFETY: the fixture supplies its current JVM frame and a matching Context ABI stub.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let actual: raw::android::AppInfo =
+        unsafe { env.app_info(NonNull::new(context).unwrap()) }.unwrap();
+    let ok = actual.package_name == "dev.lutinrs.fixture"
+        && actual.target_sdk == 35
+        && if legacy != 0 {
+            actual.version_name.is_none() && actual.version_code == 7
+        } else {
+            actual.version_name.as_deref() == Some("版本🦀") && actual.version_code == 4_294_967_297
+        };
+    i32::from(!ok)
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_preferences(
     ptr: *mut c_void,
     _: *mut c_void,

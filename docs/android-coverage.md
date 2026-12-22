@@ -356,3 +356,21 @@ Android smoke uses only a named disposable file and known synthetic keys,
 tests defaults, abandoned edits, visibility, wrong type exception and
 synchronous cleanup on the native worker. No existing app preference file
 is opened.
+
+### Own-app version and target SDK
+
+`Env::app_info` retrieves only the supplied Context's package metadata
+with zero flags. It returns an owned package name, nullable version name,
+signed 64-bit version code and target SDK, distinct from the device SDK.
+The wrapper uses the legacy versionCode field on API 26/27 and
+getLongVersionCode (API 28+) otherwise. It does not enumerate packages,
+request package visibility permissions, or resolve signatures.
+The three exact instance-field ABI slots are checked on all four NDK ABIs.
+
+[PackageInfo](https://developer.android.com/reference/android/content/pm/PackageInfo)
+documents the nullable versionName and the API 28 long method.
+[AndroidX PackageInfoCompat](https://github.com/androidx/androidx/blob/ce4a69f26b7a715e92d02c4e8885f6d55a3e77fd/core/core/src/main/java/androidx/core/content/pm/PackageInfoCompat.java)
+makes the same API-gated long/legacy distinction. The host test uses
+versioned ABI stubs at API 26 and 35 (no Android runtime implication).
+The controlled cloud APK verifies exactly its own manifest version name,
+code, package, and target SDK; callers receive metadata, not policy.
