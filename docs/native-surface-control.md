@@ -98,12 +98,13 @@ buffer pixels, not EGL's bottom-left convention. Rectangles are borrowed only
 for the call; no heap allocation for the Rust region and no Java trampoline.
 The explicit path rejects first frames, format or dimension changes, and
 out-of-bounds rectangles before native dispatch or fence transfer. Ordinary
-submission defaults to full damage. The first ordinary submission after a
-partial one clears the stored hint using the NDK's single empty-rectangle
-convention. A dimensions-sized rectangle would itself be persisted and could
-under-report damage if later ordinary buffers grew. An empty array is not
-equivalent: it can represent no new damage. The Rust public rectangle
-constructor remains nonempty; the native reset sentinel is internal only.
+submission (before any partial update) leaves Android's default intact.
+After any partial submission, ordinary submissions explicitly mark the
+whole incoming buffer on every frame. AOSP can retain a layer's damage
+region; using the current dimensions avoids carrying a smaller region
+across an ordinary resize. The API 35 runtime test did not get completion
+on the reused-buffer fixture using an empty native reset region. We do not
+use that convention here or send zero-length rectangle arrays.
 
 Damage describes **all** differences from the last submitted image, not the
 last contents of a recycled allocation; the incoming buffer must be fully
