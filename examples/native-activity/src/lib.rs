@@ -8,7 +8,9 @@ use lutin_android_bridge::native::{
     InputError, InputQueueEvent, MotionAction, NativeActivityContext, NativeActivityError,
     NativeActivityHandler, NativeWindow, PixelFormat, SurfaceEvent,
 };
-use lutin_android_bridge::raw::android::NativeConfiguration;
+use lutin_android_bridge::raw::android::{
+    NativeConfiguration, ResourceNightMode, ResourceOrientation,
+};
 use lutin_android_bridge::rust_native_activity;
 use std::{
     ffi::CString,
@@ -34,6 +36,53 @@ fn log_instance(id: usize, event: &str) {
         log(&message);
     }
 }
+fn verify_resource_matching(configuration: &NativeConfiguration) -> std::io::Result<bool> {
+    use ResourceNightMode::{Day, Night};
+    use ResourceOrientation::{Landscape, Portrait};
+
+    let mut requested = configuration.try_clone()?;
+    requested.set_orientation(Landscape)?;
+    requested.set_night_mode(Night)?;
+    let default = NativeConfiguration::unqualified()?;
+    let mut portrait = NativeConfiguration::unqualified()?;
+    portrait.set_orientation(Portrait)?;
+    let mut landscape = NativeConfiguration::unqualified()?;
+    landscape.set_orientation(Landscape)?;
+    let mut landscape_day = landscape.try_clone()?;
+    landscape_day.set_night_mode(Day)?;
+    let mut landscape_night = landscape.try_clone()?;
+    landscape_night.set_night_mode(Night)?;
+    let duplicate_night = landscape_night.try_clone()?;
+    let invalid = landscape_night
+        .set_orientation(ResourceOrientation::Unrecognized(-1))
+        .is_err();
+    let selected = |value: Option<&NativeConfiguration>, expected: &NativeConfiguration| {
+        value.is_some_and(|value| core::ptr::eq(value, expected))
+    };
+    Ok(invalid
+        && requested
+            .best_resource_match([&portrait, &landscape_day])
+            .is_none()
+        && selected(
+            requested.best_resource_match([&default, &portrait]),
+            &default,
+        )
+        && selected(
+            requested.best_resource_match([
+                &landscape_day,
+                &default,
+                &landscape,
+                &landscape_night,
+                &duplicate_night,
+            ]),
+            &landscape_night,
+        )
+        && selected(
+            requested.best_resource_match([&duplicate_night, &landscape_night]),
+            &duplicate_night,
+        ))
+}
+
 struct Demo {
     id: usize,
     finish_on_resume: bool,
@@ -103,6 +152,12 @@ impl NativeActivityHandler for Demo {
         let id = NEXT_INSTANCE
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| NativeActivityError::AppRejected)?;
+        if !verify_resource_matching(&configuration)
+            .map_err(|_| NativeActivityError::AppRejected)?
+        {
+            return Err(NativeActivityError::AppRejected);
+        }
+        log_instance(id, "resource qualifier matching verified");
         log_instance(id, "create");
         Ok(Self {
             id,

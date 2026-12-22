@@ -14,6 +14,14 @@ unsafe extern "C" {
     fn AConfiguration_fromAssetManager(config: *mut Configuration, manager: *mut c_void);
     fn AConfiguration_copy(dest: *mut Configuration, src: *mut Configuration);
     fn AConfiguration_diff(old: *mut Configuration, new: *mut Configuration) -> i32;
+    fn AConfiguration_match(candidate: *mut Configuration, requested: *mut Configuration) -> i32;
+    fn AConfiguration_isBetterThan(
+        current: *mut Configuration,
+        candidate: *mut Configuration,
+        requested: *mut Configuration,
+    ) -> i32;
+    fn AConfiguration_setOrientation(config: *mut Configuration, orientation: i32);
+    fn AConfiguration_setUiModeNight(config: *mut Configuration, night: i32);
     fn AConfiguration_getDensity(config: *mut Configuration) -> i32;
     fn AConfiguration_getOrientation(config: *mut Configuration) -> i32;
     fn AConfiguration_getScreenWidthDp(config: *mut Configuration) -> i32;
@@ -105,6 +113,71 @@ impl NativeConfiguration {
             raw,
             _owner: PhantomData,
         })
+    }
+
+    /// An empty resource candidate: no qualifiers constrain the match.
+    pub fn unqualified() -> io::Result<Self> {
+        Self::allocate()
+    }
+
+    /// Set a resource candidate's orientation. Unknown observed values are
+    /// intentionally not accepted as explicit qualifiers.
+    pub fn set_orientation(&mut self, orientation: ResourceOrientation) -> io::Result<()> {
+        let value = match orientation {
+            ResourceOrientation::Unspecified => 0,
+            ResourceOrientation::Portrait => 1,
+            ResourceOrientation::Landscape => 2,
+            ResourceOrientation::Square => 3,
+            ResourceOrientation::Unrecognized(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "unknown orientation",
+                ));
+            }
+        };
+        unsafe { AConfiguration_setOrientation(self.raw.as_ptr(), value) };
+        Ok(())
+    }
+
+    /// Set only the night qualifier, preserving the other configuration fields.
+    pub fn set_night_mode(&mut self, night: ResourceNightMode) -> io::Result<()> {
+        let value = match night {
+            ResourceNightMode::Unspecified => 0,
+            ResourceNightMode::Day => 1,
+            ResourceNightMode::Night => 2,
+            ResourceNightMode::Unrecognized(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "unknown night mode",
+                ));
+            }
+        };
+        unsafe { AConfiguration_setUiModeNight(self.raw.as_ptr(), value) };
+        Ok(())
+    }
+
+    /// Select from configurations for one logical app-owned resource using
+    /// Android's native qualifier ordering. This compares configurations only:
+    /// it does not resolve resource IDs, overlays, or Android package precedence.
+    /// The first candidate is retained when a later candidate is not better.
+    pub fn best_resource_match<'a>(
+        &self,
+        candidates: impl IntoIterator<Item = &'a Self>,
+    ) -> Option<&'a Self> {
+        let requested = self.raw.as_ptr();
+        let mut best: Option<&'a Self> = None;
+        for candidate in candidates {
+            let next = candidate.raw.as_ptr();
+            if unsafe { AConfiguration_match(next, requested) } == 0 {
+                continue;
+            }
+            if best.is_none_or(|current| unsafe {
+                AConfiguration_isBetterThan(current.raw.as_ptr(), next, requested) != 0
+            }) {
+                best = Some(candidate);
+            }
+        }
+        best
     }
 
     /// SAFETY: this is the app's live manager, valid during the copy.

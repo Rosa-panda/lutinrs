@@ -39,6 +39,8 @@ if [[ ! "$pid" =~ ^[0-9]+$ || -z "$snapshot" ]]; then
     exit 1
 fi
 read -r instance creates resumes pauses <<< "$snapshot"
+grep -Eq "^[^ ]+[[:space:]]+[^ ]+[[:space:]]+$pid[[:space:]]+$pid[[:space:]]+I[[:space:]]+lutinrs-native:[[:space:]]+LutinRS direct NativeActivity resource qualifier matching verified instance=$instance$" <<< "$output" ||
+    { printf '%s\n' "$output" >&2; exit 1; }
 printf '%s\n' "$output"
 printf 'Direct Rust NativeActivity cold settled launch verified PID %s instance %s (%s balanced/settled creations).\n' "$pid" "$instance" "$creates"
 

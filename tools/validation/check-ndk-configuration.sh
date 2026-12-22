@@ -13,6 +13,10 @@ TYPE(AConfiguration_delete,void(*)(AConfiguration*));
 TYPE(AConfiguration_fromAssetManager,void(*)(AConfiguration*,AAssetManager*));
 TYPE(AConfiguration_copy,void(*)(AConfiguration*,AConfiguration*));
 TYPE(AConfiguration_diff,int32_t(*)(AConfiguration*,AConfiguration*));
+TYPE(AConfiguration_match,int32_t(*)(AConfiguration*,AConfiguration*));
+TYPE(AConfiguration_isBetterThan,int32_t(*)(AConfiguration*,AConfiguration*,AConfiguration*));
+TYPE(AConfiguration_setOrientation,void(*)(AConfiguration*,int32_t));
+TYPE(AConfiguration_setUiModeNight,void(*)(AConfiguration*,int32_t));
 #define GET(fn) TYPE(fn,int32_t(*)(AConfiguration*))
 GET(AConfiguration_getDensity);
 GET(AConfiguration_getOrientation);

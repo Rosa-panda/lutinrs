@@ -89,7 +89,16 @@ or resource caches can choose their own invalidation policies without a
 Java round trip per configuration comparison. Snapshots are thread-bound,
 independent of the borrowed manager, and have deterministic native teardown.
 This is the NDK resource configuration, not a window-size measurement or a
-substitute for a toolkit's layout engine.
+substitute for a toolkit's layout engine. Rust-owned resource catalogs can
+pass candidates for one logical resource to
+`NativeConfiguration::best_resource_match`. It filters using
+`AConfiguration_match` before comparing candidates with
+`AConfiguration_isBetterThan`. Equal candidates retain order; incompatible
+candidates never take part in ranking. An unqualified candidate supplies a
+fallback; orientation and night mode can be set explicitly. This does not
+resolve package resources or Android overlay priority. The NativeActivity
+probe checks an incompatible orientation/night pair, unqualified fallback,
+exact match, and stable ties without changing the real device configuration.
 
 References: [NDK configuration](https://developer.android.com/ndk/reference/group/configuration)
 and [AOSP Android configuration.cpp](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android14-mainline-mediaprovider-release/native/android/configuration.cpp).
