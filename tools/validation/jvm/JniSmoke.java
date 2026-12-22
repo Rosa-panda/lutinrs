@@ -10,6 +10,7 @@ public final class JniSmoke {
     private static native int vmGlobalClass(boolean throwing);
     private static native int parentIdentity(ClassLoader parent, ClassLoader different, ClassLoader platformParent);
     private static native int readInt(boolean wrongType);
+    private static native int preferences(android.content.Context context, boolean wrongType);
     static final int LEVEL = 42;
     static final long WRONG = 1;
     private static int constructions;
@@ -150,6 +151,15 @@ public final class JniSmoke {
                 if (!expected.getMessage().equals(mode == 1 ? "string resource" : "color resource"))
                     throw expected;
             }
+        }
+
+        android.content.Context prefsContext = new android.content.Context();
+        if (preferences(prefsContext, false) != 0) throw new AssertionError("preference signatures mismatch");
+        try {
+            preferences(prefsContext, true);
+            throw new AssertionError("preference wrong-type exception not preserved");
+        } catch (ClassCastException expected) {
+            // Host stub exercise: the direct JNI bridge must preserve the exception.
         }
 
         ClassLoader own = JniSmoke.class.getClassLoader();

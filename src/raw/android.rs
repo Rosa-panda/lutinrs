@@ -7,6 +7,9 @@ mod calls;
 mod components;
 #[path = "intent.rs"]
 pub(crate) mod intent;
+#[path = "preferences.rs"]
+mod preferences;
+pub use preferences::{AppPreferenceEditor, AppPreferences};
 #[path = "resources.rs"]
 pub(crate) mod resources;
 #[path = "storage.rs"]

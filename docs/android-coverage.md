@@ -270,9 +270,8 @@ This does not implement a process-global class-loader cache by itself.
 The explicit emulator smoke now retains the generated Runnable class after
 dropping its original local class reference, attaches a Rust worker,
 creates and drops a stateless instance there, and then uses a fresh local
-reference after the retained global has been closed. The diagnostic
-retention path is only enabled for controlled smoke extras, not the
-default demo launch. Its marker is required per verified Activity.
+reference after the retained global has been closed. The diagnostic retention path is enabled for controlled smoke extras and
+the disposable cloud launcher, not an ordinary NativeActivity launch. Its marker is required per verified Activity.
 
 ### Explicit retained binding reuse
 
@@ -330,3 +329,30 @@ fallbacks. The host fixture checks exact Unicode, empty string, ARGB bits,
 signed pixel sizes and exceptions. The Android smoke uses actual public
 android.R resource IDs and checks nonempty text, transparent color and
 positive icon size without logging localized data.
+
+### App-private SharedPreferences
+
+`Env::app_preferences` opens a named file in MODE_PRIVATE only. The
+frame-local reader has lazy, per-interface method IDs and typed string,
+int, long, boolean and presence queries. The editor stages writes/removals
+and consumes itself on explicit apply (asynchronous disk write) or commit
+(synchronous disk result). Dropping an editor never applies it. Java
+exceptions such as ClassCastException remain pending. This is app-private
+ordinary settings storage, not a credential vault or multi-process
+coordination mechanism. Avoid commit on the UI thread and avoid using
+apply for a per-frame write loop.
+
+[Android SharedPreferences](https://developer.android.com/reference/android/content/SharedPreferences)
+and [Editor](https://developer.android.com/reference/android/content/SharedPreferences.Editor)
+define the defaults, type mismatches, and commit/apply contracts.
+[AndroidX Core's preference edit helper](https://github.com/androidx/androidx/blob/ce4a69f26b7a715e92d02c4e8885f6d55a3e77fd/core/core/src/main/java/androidx/core/content/SharedPreferences.kt)
+also explicitly chooses between apply and commit; the Rust editor preserves
+the commit result rather than discarding it.
+
+The host CheckJNI test compiles small ABI-compatible Java stubs into a
+temporary classpath and tests every exact JNI declaration and ownership path.
+Those stubs do not emulate Android disk/lifecycle behavior. The controlled
+Android smoke uses only a named disposable file and known synthetic keys,
+tests defaults, abandoned edits, visibility, wrong type exception and
+synchronous cleanup on the native worker. No existing app preference file
+is opened.

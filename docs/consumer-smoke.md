@@ -138,6 +138,13 @@ never overwrites an output, and verifies the resulting signature,
 alignment, manifest launcher, native library and embedded callback DEX,
 and both exact generated DEX files (launcher and app-local non-exported receiver). It is for disposable test installs only
 and must not be used as a production build or update signature. Plain
-Robo launches are configured to exercise storage, the Runnable callback, and
-the app-local receiver, but do not automatically supply the explicit synthetic Intent extras used by the emulator. No
+Robo launches are configured to exercise storage, resources, isolated preferences,
+retained class bindings, the Runnable callback, and the app-local receiver,
+but do not automatically supply the explicit synthetic Intent extras used by the emulator. No
 cloud device is allocated by the packaging tool.
+
+The emulator also cold-launches the disposable cloud Activity with only the
+normal MAIN/LAUNCHER Intent. It requires preference/resource/retention/storage
+and both callback markers, with no explicit-Intent-extras success marker.
+Thus the plain Robo test shape can be checked for free before using
+physical-device quota, although it is still not a physical test.

@@ -448,6 +448,54 @@ extern "system" fn Java_JniSmoke_resourceValues(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_preferences(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+    wrong_type: u8,
+) -> i32 {
+    // SAFETY: current JVM fixture and its test-only Context ABI stub.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let receiver = NonNull::new(context).unwrap();
+    // SAFETY: the stub implements the identical Android Context declaration.
+    let prefs: raw::android::AppPreferences<'_, '_> =
+        unsafe { env.app_preferences(receiver, "fixture") }.unwrap();
+    if wrong_type != 0 {
+        return i32::from(prefs.int("text", 0) != Err(Error::PendingException));
+    }
+    // Proof of JNI signatures and guard behavior, not Android disk persistence.
+    assert_eq!(prefs.string("missing", None), Ok(None));
+    assert_eq!(
+        prefs.string("missing", Some("默认🦀")),
+        Ok(Some("默认🦀".into()))
+    );
+    assert_eq!(prefs.int("missing", -1), Ok(-1));
+    assert_eq!(prefs.long("missing", i64::MIN), Ok(i64::MIN));
+    assert_eq!(prefs.boolean("missing", true), Ok(true));
+    assert_eq!(prefs.contains("missing"), Ok(false));
+    let mut abandoned: raw::android::AppPreferenceEditor<'_, '_> = prefs.edit().unwrap();
+    abandoned.put_int("unused", 7).unwrap();
+    drop(abandoned);
+    assert_eq!(prefs.contains("unused"), Ok(false));
+    let mut edit = prefs.edit().unwrap();
+    edit.put_string("text", "姓名🦀").unwrap();
+    edit.put_int("count", -17).unwrap();
+    edit.put_long("wide", i64::MAX).unwrap();
+    edit.put_boolean("enabled", false).unwrap();
+    assert_eq!(edit.apply(), Ok(()));
+    assert_eq!(prefs.string("text", None), Ok(Some("姓名🦀".into())));
+    assert_eq!(prefs.int("count", 0), Ok(-17));
+    assert_eq!(prefs.long("wide", 0), Ok(i64::MAX));
+    assert_eq!(prefs.boolean("enabled", true), Ok(false));
+    assert_eq!(prefs.contains("enabled"), Ok(true));
+    let mut edit = prefs.edit().unwrap();
+    edit.remove("count").unwrap();
+    assert_eq!(edit.commit(), Ok(true));
+    assert_eq!(prefs.contains("count"), Ok(false));
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_storage(
     ptr: *mut c_void,
     _: *mut c_void,

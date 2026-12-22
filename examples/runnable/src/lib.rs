@@ -108,6 +108,68 @@ fn verify_app_resources(
     Ok(())
 }
 
+fn verify_app_preferences(
+    env: &Env<'_>,
+    activity: NonNull<c_void>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // This runs only in the controlled smoke, in a named disposable file,
+    // never an existing user's preference file.
+    // SAFETY: app owns this current Activity.
+    let prefs = unsafe { env.app_preferences(activity, "lutinrs-smoke-preferences") }?;
+    let keys = ["label", "count", "wide", "enabled", "abandoned"];
+    let mut reset = prefs.edit()?;
+    for key in keys {
+        reset.remove(key)?;
+    }
+    if !reset.commit()? {
+        return Err("could not reset isolated preference fixture".into());
+    }
+    if prefs.string("label", None)?.is_some()
+        || prefs.int("count", -17)? != -17
+        || !prefs.boolean("enabled", true)?
+        || prefs.contains("wide")?
+    {
+        return Err("preference default mismatch".into());
+    }
+    let mut abandoned = prefs.edit()?;
+    abandoned.put_int("abandoned", 7)?;
+    drop(abandoned);
+    if prefs.contains("abandoned")? {
+        return Err("unapplied preference edit became visible".into());
+    }
+    let mut edit = prefs.edit()?;
+    edit.put_string("label", "文字🦀")?;
+    edit.put_int("count", -17)?;
+    edit.put_long("wide", i64::MAX)?;
+    edit.put_boolean("enabled", false)?;
+    edit.apply()?;
+    // SAFETY: same app Context, same isolated fixture file.
+    let reader = unsafe { env.app_preferences(activity, "lutinrs-smoke-preferences") }?;
+    if reader.string("label", None)?.as_deref() != Some("文字🦀")
+        || reader.int("count", 0)? != -17
+        || reader.long("wide", 0)? != i64::MAX
+        || reader.boolean("enabled", true)?
+        || !reader.contains("enabled")?
+    {
+        return Err("applied preference values are not visible".into());
+    }
+    if reader.int("label", 0) != Err(lutin_android_bridge::raw::Error::PendingException)
+        || !env.discard_pending_exception()?
+    {
+        return Err("preference wrong-type exception not preserved".into());
+    }
+    let mut cleanup = reader.edit()?;
+    for key in keys {
+        cleanup.remove(key)?;
+    }
+    // android_main runs on the native Activity worker, not the UI thread.
+    if !cleanup.commit()? || reader.contains("label")? || reader.contains("enabled")? {
+        return Err("isolated preference cleanup failed".into());
+    }
+    log::info!("LutinRS verified app-private preferences");
+    Ok(())
+}
+
 fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std::error::Error>> {
     // SAFETY: NativeActivity owns the VM and the Activity; app remains live
     // throughout this call. with_attached_env supplies only this thread's env.
@@ -115,7 +177,12 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
     let activity = NonNull::new(app.activity_as_ptr()).ok_or("null NativeActivity reference")?;
     vm.with_attached_env(|env| {
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-            let mut verify_retention = false;
+            // SAFETY: the current Activity is a live app-owned Java object.
+            let cloud_launcher = unsafe { env.object_class_name(activity) }?
+                == format!("{APP_PACKAGE}.CloudActivity");
+            // A plain cloud Robo launch still exercises the resources,
+            // preferences and retained-class diagnostics without Intent extras.
+            let mut verify_retention = cloud_launcher;
             // SAFETY: NativeActivity owns this live Activity reference.
             if let Some(intent) = unsafe { env.activity_intent(activity) }? {
                 if intent.int_extra("lutinrs-smoke-count", 0)? == -17
@@ -148,6 +215,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
             verify_app_storage(env, app, activity)?;
             if verify_retention {
                 verify_app_resources(env, activity)?;
+                verify_app_preferences(env, activity)?;
             }
             let native = binding::NativeBinding {
                 method: RUN,
@@ -217,10 +285,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
             // Only the generated test launcher has this non-exported
             // receiver. The ordinary NativeActivity starter never sends it.
             // SAFETY: the same live Activity is a Context for this app.
-            if !*receiver_sent
-                && unsafe { env.object_class_name(activity) }?
-                    == format!("{APP_PACKAGE}.CloudActivity")
-            {
+            if !*receiver_sent && cloud_launcher {
                 // SAFETY: explicit fixed class in this app's package.
                 unsafe {
                     env.send_app_broadcast(activity, &format!("{APP_PACKAGE}.CloudReceiver"))

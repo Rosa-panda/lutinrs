@@ -157,6 +157,7 @@ pub enum Error {
     InvalidUtf16,
     InvalidDirectoryPath,
     InvalidComponentName,
+    InvalidPreferenceName,
     TooManyNativeMethods,
     WrongDefiningLoader,
     ByteBufferTooLarge,
@@ -178,6 +179,9 @@ impl core::fmt::Display for Error {
             Self::MissingFunction(name) => write!(f, "JNI table does not contain {name}"),
             Self::NullResult(name) => write!(f, "{name} returned null without a Java exception"),
             Self::StringTooLong => f.write_str("Java string length is outside the supported range"),
+            Self::InvalidPreferenceName => {
+                f.write_str("expected a non-empty app-private preference filename")
+            }
             Self::InvalidComponentName => {
                 f.write_str("expected a class name in the supplied app package")
             }

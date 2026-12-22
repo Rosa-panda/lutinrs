@@ -52,7 +52,8 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified parent-checked retained binding") { bound++ }
                 $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
             $3 == pid && index($0, "LutinRS verified Context resources") { resources++ }
-                END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && storage == 1 && context == 1 && resources == 1 && retained == 1 && bound == 1 && received == expected_receiver && receiver_main == expected_receiver) }
+            $3 == pid && index($0, "LutinRS verified app-private preferences") { prefs++ }
+                END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && storage == 1 && context == 1 && resources == 1 && prefs == 1 && retained == 1 && bound == 1 && received == expected_receiver && receiver_main == expected_receiver) }
             ' <<< "$output"; then
                 # Wait briefly for a duplicate callback from the same launch.
                 sleep 1
@@ -68,7 +69,8 @@ check_callback() {
                     $3 == pid && index($0, "LutinRS verified parent-checked retained binding") { bound++ }
                     $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
                     $3 == pid && index($0, "LutinRS verified Context resources") { resources++ }
-                    END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && storage == 1 && context == 1 && resources == 1 && retained == 1 && bound == 1 && received == expected_receiver && receiver_main == expected_receiver) }
+                    $3 == pid && index($0, "LutinRS verified app-private preferences") { prefs++ }
+                    END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && storage == 1 && context == 1 && resources == 1 && prefs == 1 && retained == 1 && bound == 1 && received == expected_receiver && receiver_main == expected_receiver) }
                 ' <<< "$output"; then
                     printf '%s\n' "$output" >&2
                     printf '%s\n' "$pid"
@@ -148,12 +150,13 @@ check_activity_replacement() {
             $3 == pid && index($0, "LutinRS verified Intent extras") { extras++ }
             $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
             $3 == pid && index($0, "LutinRS verified Context resources") { resources++ }
+            $3 == pid && index($0, "LutinRS verified app-private preferences") { prefs++ }
             $3 == pid && index($0, "LutinRS verified app storage directories") { storage++ }
             $3 == pid && index($0, "LutinRS verified retained class across attachments") { retained++ }
             $3 == pid && index($0, "LutinRS verified parent-checked retained binding") { bound++ }
             $3 == pid && index($0, marker) { callbacks++; if ($4 == pid) main++ }
             $3 == pid && index($0, receiver_marker) { received++; if ($4 == pid) receiver_main++ }
-            END { exit !(destroyed == 1 && new_instance == 1 && created == 2 && callbacks == 2 && main == 2 && primitives == 2 && metadata == 2 && extras == 2 && context == 2 && resources == 2 && storage == 2 && retained == 2 && bound == 2 && received == 2 * expected_receiver && receiver_main == 2 * expected_receiver) }
+            END { exit !(destroyed == 1 && new_instance == 1 && created == 2 && callbacks == 2 && main == 2 && primitives == 2 && metadata == 2 && extras == 2 && context == 2 && resources == 2 && prefs == 2 && storage == 2 && retained == 2 && bound == 2 && received == 2 * expected_receiver && receiver_main == 2 * expected_receiver) }
         ' <<< "$output"; then
             # Observe a second sample, to reject late double registration.
             if [[ $matched == 1 ]]; then
@@ -171,8 +174,45 @@ check_activity_replacement() {
     return 1
 }
 
+# Verify the default launcher shape that a plain Robo test will exercise,
+# without the controlled Intent extras. Still a disposable emulator only.
+check_plain_cloud_launch() {
+    local previous_pid=$1 pid='' output='' start=''
+    adb_cmd shell am force-stop "$package"
+    start=$(adb_cmd shell am start -W -a android.intent.action.MAIN \
+        -c android.intent.category.LAUNCHER -n "$launch" | tr -d '\r')
+    printf '%s\n' "$start" >&2
+    grep -q '^Status: ok$' <<< "$start"
+    for (( attempt=0; attempt<20; attempt++ )); do
+        pid=$(adb_cmd shell pidof -s "$package" | tr -d '\r' || true)
+        if [[ $pid =~ ^[0-9]+$ && $pid != "$previous_pid" ]]; then
+            output=$(adb_cmd logcat -d --pid="$pid" -v threadtime -s 'lutinrs-demo:I' '*:S')
+            if awk -v pid="$pid" -v marker="$marker" -v receiver_marker="$receiver_marker" '
+                $3 == pid && index($0, marker) { callbacks++; if ($4 == pid) main++ }
+                $3 == pid && index($0, receiver_marker) { received++; if ($4 == pid) receiver_main++ }
+                $3 == pid && index($0, "LutinRS verified app storage directories") { storage++ }
+                $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
+                $3 == pid && index($0, "LutinRS verified Context resources") { resources++ }
+                $3 == pid && index($0, "LutinRS verified app-private preferences") { prefs++ }
+                $3 == pid && index($0, "LutinRS verified parent-checked retained binding") { bound++ }
+                $3 == pid && index($0, "LutinRS verified retained class across attachments") { retained++ }
+                $3 == pid && index($0, "LutinRS verified Intent extras") { extras++ }
+                END { exit !(callbacks == 1 && main == 1 && received == 1 && receiver_main == 1 && storage == 1 && context == 1 && resources == 1 && prefs == 1 && bound == 1 && retained == 1 && extras == 0) }
+            ' <<< "$output"; then
+                printf '%s\n' "$output" >&2
+                printf 'Plain cloud launcher verified in fresh process %s.\n' "$pid"
+                return 0
+            fi
+        fi
+        sleep 1
+    done
+    printf 'Plain cloud launcher diagnostics missing (pid=%s).\n%s\n' "$pid" "$output" >&2
+    return 1
+}
+
 first=$(check_callback '')
 check_warm_resume "$first"
 second=$(check_callback "$first")
 check_activity_replacement "$second"
+if [[ $mode == cloud ]]; then check_plain_cloud_launch "$second"; fi
 printf 'App context, storage, Intent read and Rust main-thread callback verified after both cold launches (%s, %s).\n' "$first" "$second"
