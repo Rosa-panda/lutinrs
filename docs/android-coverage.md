@@ -9,7 +9,7 @@ System-provided JVM/Android and SDK/NDK tooling remain prerequisites.
 | --- | --- | --- |
 | Direct JNI ABI | Thread-bound environment, GetVersion, ExceptionCheck, FindClass, and scoped local/global class references | Process-lifetime references with VM-owned cleanup; typed calls and object references |
 | Native registration | Shared declaration and DEX generation; direct RegisterNatives and explicit class loading with defining-loader checks | Direct API 26+ scoped binding and instance allocation; next add lifetime-safe process reuse and migrate the sample app |
-| Threading and Activity | Direct GetJavaVM/GetEnv with attached-thread borrowing; runnable smoke example | Own native-thread attachment, safe detach, main-thread dispatch and Activity cleanup |
+| Threading and Activity | Direct GetJavaVM/GetEnv and owned attach/detach; runnable smoke example | Direct Activity and UI-thread dispatch, then sample migration |
 | Framework components | Interface callbacks; manifest subclass DEX output | Manifest receiver packaging and device acceptance; then services/components when an app needs them |
 | Framework and NDK calls | No broad convenience wrappers yet | Add small API-level-checked modules from actual app needs, e.g. system information, Intent extras and scoped file access |
 | Tooling | Scaffold a pinned standalone app, validate declarations, emit DEX | Add explicit packaging checks and a device/benchmark command only as they become repeatable |
@@ -103,5 +103,8 @@ a scoped reference; an attachment-aware cache is still to be implemented.
 the calling thread (JNI 1.6). Per the [JNI invocation API](https://docs.oracle.com/en/java/javase/25/docs/specs/jni/invocation.html),
 JavaVM can be shared but JNIEnv belongs to the creating thread. This API
 reports a detached thread without attaching it: host CheckJNI verifies both
-states, using an actual Rust thread. Owning a new attachment and its cleanup
-is intentionally separate from borrowing a Java-owned attachment.
+states, using an actual Rust thread. `Vm::with_attached_env` reuses Java-owned attachments and scopes new ones.
+The host test verifies detach after normal completion and Java exceptions,
+and verifies nested calls do not detach the outer scope. A Java exception
+from a newly attached worker with no Java caller is cleared and reported
+as an error at scope exit, unlike an exception on a borrowed caller.

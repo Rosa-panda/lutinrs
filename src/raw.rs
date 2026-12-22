@@ -42,6 +42,9 @@ type SetByteArrayRegionFn =
 
 type RawVm = *const InvokeInterface;
 type GetJavaVmFn = unsafe extern "system" fn(*mut RawEnv, *mut *mut RawVm) -> i32;
+type AttachFn = unsafe extern "system" fn(*mut RawVm, *mut *mut RawEnv, *mut c_void) -> i32;
+type DetachFn = unsafe extern "system" fn(*mut RawVm) -> i32;
+type ExceptionClearFn = unsafe extern "system" fn(*mut RawEnv);
 type GetEnvFn = unsafe extern "system" fn(*mut RawVm, *mut *mut c_void, i32) -> i32;
 const JNI_VERSION_1_6: i32 = 0x0001_0006;
 const JNI_EDETACHED: i32 = -2;
@@ -49,7 +52,9 @@ const JNI_EDETACHED: i32 = -2;
 #[repr(C)]
 struct InvokeInterface {
     reserved: [*mut c_void; 3],
-    _before_get_env: [Slot; 3],
+    _destroy_java_vm: Slot,
+    attach_current_thread: Option<AttachFn>,
+    detach_current_thread: Option<DetachFn>,
     get_env: Option<GetEnvFn>,
 }
 
@@ -62,7 +67,9 @@ struct NativeInterface {
     get_version: Option<VersionFn>,
     _define_class: Slot,
     find_class: Option<FindClassFn>,
-    _before_global_refs: [Slot; 14],
+    _before_exception_clear: [Slot; 10],
+    exception_clear: Option<ExceptionClearFn>,
+    _before_global_refs: [Slot; 3],
     new_global_ref: Option<NewGlobalRefFn>,
     delete_global_ref: Option<DeleteRefFn>,
     delete_local_ref: Option<DeleteRefFn>,
@@ -100,6 +107,7 @@ pub enum Error {
     VmStatus { function: &'static str, code: i32 },
     NullTable,
     PendingException,
+    AttachmentException,
     MissingFunction(&'static str),
     NullResult(&'static str),
     InvalidClassName,
@@ -116,6 +124,9 @@ impl core::fmt::Display for Error {
             Self::VmStatus { function, code } => write!(f, "{function} returned JNI status {code}"),
             Self::NullEnv => f.write_str("JNIEnv pointer is null"),
             Self::NullTable => f.write_str("JNI function table is null"),
+            Self::AttachmentException => {
+                f.write_str("a Java exception remained on the owned native attachment")
+            }
             Self::PendingException => f.write_str("JNI call requires no pending Java exception"),
             Self::MissingFunction(name) => write!(f, "JNI table does not contain {name}"),
             Self::NullResult(name) => write!(f, "{name} returned null without a Java exception"),
@@ -159,7 +170,54 @@ unsafe impl Send for Vm<'_> {}
 // SAFETY: no thread-affine state is stored in this wrapper.
 unsafe impl Sync for Vm<'_> {}
 
-impl Vm<'_> {
+// Only created for an attachment owned by this invocation, on this thread.
+struct Attachment {
+    vm: NonNull<RawVm>,
+    detach: Option<DetachFn>,
+}
+
+impl Attachment {
+    fn finish(&mut self) -> Result<(), Error> {
+        let Some(detach) = self.detach.take() else {
+            return Ok(());
+        };
+        // SAFETY: this guard still owns the current thread's attachment.
+        // Taking the function out prevents an automatic second detach.
+        let code = unsafe { detach(self.vm.as_ptr()) };
+        if code == 0 {
+            Ok(())
+        } else {
+            Err(Error::VmStatus {
+                function: "DetachCurrentThread",
+                code,
+            })
+        }
+    }
+}
+
+impl Drop for Attachment {
+    fn drop(&mut self) {
+        // Best effort if Rust unwinds. The normal path returns status errors.
+        let _ = self.finish();
+    }
+}
+
+impl<'vm> Vm<'vm> {
+    /// Borrow a VM supplied by the Android app or the JVM.
+    ///
+    /// # Safety
+    /// A non-null pointer must be a live, aligned JNI JavaVM* for the entire
+    /// chosen lifetime, with an invocation interface supporting JNI 1.6.
+    pub unsafe fn from_raw(ptr: *mut c_void) -> Result<Self, Error> {
+        let ptr = NonNull::new(ptr.cast::<RawVm>()).ok_or(Error::NullVm)?;
+        let vm = Self {
+            ptr,
+            _lifetime: PhantomData,
+        };
+        vm.table()?;
+        Ok(vm)
+    }
+
     fn table(&self) -> Result<*const InvokeInterface, Error> {
         // SAFETY: the supplied handle is a live JavaVM*.
         let table = unsafe { self.ptr.as_ptr().read() };
@@ -170,13 +228,7 @@ impl Vm<'_> {
         }
     }
 
-    /// Run with the current thread's already-attached JNI environment.
-    /// Returns None on a detached thread. Never attaches or detaches,
-    /// changes no exception state, and cannot return a borrowed Env.
-    pub fn with_current_env<T>(
-        &self,
-        run: impl for<'frame> FnOnce(&Env<'frame>) -> T,
-    ) -> Result<Option<T>, Error> {
+    fn current_ptr(&self) -> Result<Option<NonNull<c_void>>, Error> {
         let table = self.table()?;
         // SAFETY: JNI invocation interface slot 6 is GetEnv.
         let get_env = unsafe { core::ptr::addr_of!((*table).get_env).read() }
@@ -186,17 +238,85 @@ impl Vm<'_> {
         let status = unsafe { get_env(self.ptr.as_ptr(), &mut env, JNI_VERSION_1_6) };
         match status {
             JNI_EDETACHED => Ok(None),
-            0 => {
-                // SAFETY: GetEnv succeeded for this exact thread. The callback
-                // cannot retain the borrowed environment past this call.
-                let env = unsafe { Env::from_raw(env) }?;
-                Ok(Some(run(&env)))
-            }
+            0 => NonNull::new(env).map(Some).ok_or(Error::NullEnv),
             code => Err(Error::VmStatus {
                 function: "GetEnv",
                 code,
             }),
         }
+    }
+
+    /// Run with the current thread's already-attached JNI 1.6 environment.
+    /// Returns None on a detached thread. Never attaches or detaches,
+    /// changes no exception state, and cannot return a borrowed Env.
+    pub fn with_current_env<T>(
+        &self,
+        run: impl for<'frame> FnOnce(&Env<'frame>) -> T,
+    ) -> Result<Option<T>, Error> {
+        let Some(ptr) = self.current_ptr()? else {
+            return Ok(None);
+        };
+        // SAFETY: GetEnv succeeded on this thread and the callback cannot
+        // retain the borrowed environment, which this method does not own.
+        Ok(Some(run(&unsafe { Env::from_raw(ptr.as_ptr()) }?)))
+    }
+
+    /// Attach only if necessary, run on the current thread, and detach only
+    /// an attachment created here. An already-attached caller keeps its JNI
+    /// environment and pending Java exception state.
+    ///
+    /// On a newly attached thread, any exception left by the callback is
+    /// cleared before detaching and reported as AttachmentException. Handle
+    /// Java errors inside the callback if you need their details.
+    pub fn with_attached_env<T>(
+        &self,
+        run: impl for<'frame> FnOnce(&Env<'frame>) -> T,
+    ) -> Result<T, Error> {
+        if let Some(ptr) = self.current_ptr()? {
+            // SAFETY: live borrowed environment from GetEnv on this thread.
+            return Ok(run(&unsafe { Env::from_raw(ptr.as_ptr()) }?));
+        }
+        let table = self.table()?;
+        // SAFETY: invocation interface slots 4 and 5, checked together so
+        // an attachment is never acquired without a cleanup operation.
+        let (attach, detach) = unsafe {
+            (
+                core::ptr::addr_of!((*table).attach_current_thread).read(),
+                core::ptr::addr_of!((*table).detach_current_thread).read(),
+            )
+        };
+        let attach = attach.ok_or(Error::MissingFunction("AttachCurrentThread"))?;
+        let detach = detach.ok_or(Error::MissingFunction("DetachCurrentThread"))?;
+        let mut ptr = core::ptr::null_mut();
+        // SAFETY: current thread is detached and output pointer is writable.
+        let code = unsafe { attach(self.ptr.as_ptr(), &mut ptr, core::ptr::null_mut()) };
+        if code != 0 {
+            return Err(Error::VmStatus {
+                function: "AttachCurrentThread",
+                code,
+            });
+        }
+        let mut guard = Attachment {
+            vm: self.ptr,
+            detach: Some(detach),
+        };
+        let result = (|| {
+            // SAFETY: attach succeeded on this thread; guard outlives the Env.
+            let env = unsafe { Env::from_raw(ptr.cast()) }?;
+            let table = env.table()?;
+            // SAFETY: exception cleanup is valid even when one is pending.
+            let clear = unsafe { core::ptr::addr_of!((*table).exception_clear).read() }
+                .ok_or(Error::MissingFunction("ExceptionClear"))?;
+            let result = run(&env);
+            if env.exception_pending()? {
+                // Newly attached Rust threads have no Java caller to receive it.
+                unsafe { clear(env.ptr.as_ptr()) };
+                return Err(Error::AttachmentException);
+            }
+            Ok(result)
+        })();
+        guard.finish()?;
+        result
     }
 }
 
@@ -813,6 +933,18 @@ mod tests {
             219 * size
         );
         assert_eq!(core::mem::offset_of!(InvokeInterface, get_env), 6 * size);
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, exception_clear),
+            17 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(InvokeInterface, attach_current_thread),
+            4 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(InvokeInterface, detach_current_thread),
+            5 * size
+        );
         assert_eq!(core::mem::size_of::<JValue>(), 8);
         assert_eq!(
             core::mem::align_of::<JValue>(),
@@ -835,7 +967,9 @@ mod tests {
             get_version: Some(fake_version),
             _define_class: None,
             find_class: None,
-            _before_global_refs: [None; 14],
+            _before_exception_clear: [None; 10],
+            exception_clear: None,
+            _before_global_refs: [None; 3],
             new_global_ref: None,
             delete_global_ref: None,
             delete_local_ref: None,
@@ -895,7 +1029,9 @@ mod tests {
             get_version: None,
             _define_class: None,
             find_class: None,
-            _before_global_refs: [None; 14],
+            _before_exception_clear: [None; 10],
+            exception_clear: None,
+            _before_global_refs: [None; 3],
             new_global_ref: None,
             delete_global_ref: None,
             delete_local_ref: None,

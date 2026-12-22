@@ -163,6 +163,32 @@ extern "system" fn Java_JniSmoke_vmThreads(ptr: *mut c_void, _: *mut c_void) -> 
     if !matches!(native_thread, Ok(None)) {
         return 1;
     }
+    let owned_ok = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let check = vm.with_attached_env(|outer| {
+                    outer.version().unwrap();
+                    vm.with_attached_env(|inner| inner.find_class(c"java/lang/Object").is_ok())
+                });
+                matches!(check, Ok(Ok(true)))
+                    && matches!(vm.with_current_env(|_| ()), Ok(None))
+                    && matches!(
+                        vm.with_attached_env(|current| {
+                            assert!(matches!(
+                                current.find_class(c"lutinrs/IntentionallyAbsent"),
+                                Err(Error::PendingException)
+                            ));
+                        }),
+                        Err(Error::AttachmentException)
+                    )
+                    && matches!(vm.with_current_env(|_| ()), Ok(None))
+            })
+            .join()
+            .unwrap()
+    });
+    if !owned_ok || vm.with_attached_env(|current| current.version()).is_err() {
+        return 3;
+    }
     match vm.with_current_env(|current| current.version()) {
         Ok(Some(Ok(version))) if version >= 0x0001_0006 => 0,
         _ => 2,
