@@ -1,8 +1,12 @@
 //! Narrow Android framework operations. Calls that resolve Android platform
 //! classes require Android; building the API on a host does not execute them.
 
+#[path = "android_calls.rs"]
+mod calls;
 #[path = "intent.rs"]
 pub(crate) mod intent;
+#[path = "storage.rs"]
+pub(crate) mod storage;
 use super::{Env, Error, JValue, LocalInstance, OwnedRef};
 use core::{ffi::c_void, ptr::NonNull};
 /// An Android Activity’s frame-local launch Intent.

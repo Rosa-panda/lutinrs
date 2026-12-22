@@ -144,6 +144,7 @@ pub enum Error {
     InvalidFieldName,
     StringTooLong,
     InvalidUtf16,
+    InvalidDirectoryPath,
     TooManyNativeMethods,
     WrongDefiningLoader,
     ByteBufferTooLarge,
@@ -164,6 +165,9 @@ impl core::fmt::Display for Error {
             Self::MissingFunction(name) => write!(f, "JNI table does not contain {name}"),
             Self::NullResult(name) => write!(f, "{name} returned null without a Java exception"),
             Self::StringTooLong => f.write_str("Java string length is outside the supported range"),
+            Self::InvalidDirectoryPath => {
+                f.write_str("Android did not return a usable absolute directory path")
+            }
             Self::InvalidUtf16 => f.write_str("Java string contains an unpaired UTF-16 surrogate"),
             Self::InvalidFieldName => f.write_str("expected a non-empty ASCII JNI field name"),
             Self::InvalidClassName => f.write_str("expected a non-empty ASCII JNI class name"),

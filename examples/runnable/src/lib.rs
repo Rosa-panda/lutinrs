@@ -3,7 +3,10 @@
 
 use android_activity::{AndroidApp, MainEvent, PollEvent};
 use core::{ffi::c_void, ptr::NonNull};
-use lutin_android_bridge::{binding, raw::Vm};
+use lutin_android_bridge::{
+    binding,
+    raw::{Env, Vm},
+};
 
 #[path = "../callback.rs"]
 mod callback;
@@ -13,6 +16,33 @@ static DEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/callback.dex"));
 
 extern "system" fn run(_env: *mut c_void, _this: *mut c_void) {
     log::info!("Android delivered Runnable.run() to Rust");
+}
+
+fn verify_app_storage(
+    env: &Env<'_>,
+    app: &AndroidApp,
+    activity: NonNull<c_void>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // SAFETY: app owns this live NativeActivity through the smoke check.
+    let files = unsafe { env.app_files_dir(activity) }?;
+    if app.internal_data_path().as_deref() != Some(files.as_path()) {
+        return Err("app files directory differs from NativeActivity's own path".into());
+    }
+    // SAFETY: the same NativeActivity supplies the Context.
+    let cache = unsafe { env.app_cache_dir(activity) }?;
+    if cache == files {
+        return Err("app cache directory must differ from files".into());
+    }
+    // Only the test demo writes a disposable, exclusively created probe.
+    let probe = cache.join(format!(".lutinrs-smoke-{}", std::process::id()));
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)?;
+    drop(file);
+    std::fs::remove_file(probe)?;
+    log::info!("LutinRS verified app storage directories");
+    Ok(())
 }
 
 fn submit(app: &AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
@@ -29,6 +59,7 @@ fn submit(app: &AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
                         == Some("callback-fixture")
                 {
                     log::info!("LutinRS verified Intent extras");
+                    verify_app_storage(env, app, activity)?;
                 }
             }
             let native = binding::NativeBinding {

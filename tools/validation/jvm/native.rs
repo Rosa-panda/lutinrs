@@ -252,3 +252,39 @@ extern "system" fn Java_JniSmoke_extras(
         && reader.string_extra("bad") == Err(Error::InvalidUtf16);
     i32::from(!ok)
 }
+
+#[no_mangle]
+extern "system" fn Java_JniSmoke_storage(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    target: *mut c_void,
+    throwing: u8,
+) -> i32 {
+    // SAFETY: current Java frame supplies its environment and fixture receiver.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let class = env.find_class(c"JniSmoke$DirectoryFixture").unwrap();
+    let receiver = NonNull::new(target).unwrap();
+    let read = |name: &core::ffi::CStr| {
+        // SAFETY: every named fixture method is declared with the exact File signature.
+        unsafe {
+            raw::android::storage::read_directory(&env, receiver, &class, name, "fixture directory")
+        }
+    };
+    if throwing != 0 {
+        return match read(c"throwingDirectory") {
+            Err(Error::PendingException) => 0,
+            _ => std::process::abort(),
+        };
+    }
+    for _ in 0..64 {
+        let ok = read(c"getFilesDir").as_deref() == Ok(std::path::Path::new("/fixture/文件"))
+            && read(c"getCacheDir").as_deref() == Ok(std::path::Path::new("/fixture/cache"))
+            && read(c"noDirectory") == Err(Error::NullResult("fixture directory"))
+            && read(c"invalidDirectory") == Err(Error::InvalidDirectoryPath)
+            && read(c"relativeDirectory") == Err(Error::InvalidDirectoryPath);
+        if !ok {
+            return 1;
+        }
+    }
+    0
+}

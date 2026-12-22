@@ -11,7 +11,7 @@ System-provided JVM/Android and SDK/NDK tooling remain prerequisites.
 | Native registration | Shared declaration and DEX generation; direct RegisterNatives and explicit class loading with defining-loader checks | Direct API 26+ scoped binding and instance allocation; next add lifetime-safe process reuse and migrate the sample app |
 | Threading and Activity | Direct GetJavaVM/GetEnv and owned attach/detach; runnable smoke example | Direct Activity and UI-thread dispatch, then sample migration |
 | Framework components | Interface callbacks; manifest subclass DEX output | Manifest receiver packaging and device acceptance; then services/components when an app needs them |
-| Framework and NDK calls | Read device SDK level; scoped Activity Intent integer / text extras | Add small API-level-checked modules from actual app needs, e.g. Intent extras and scoped file access |
+| Framework and NDK calls | Read device SDK level; scoped Activity Intent integer / text extras; app-internal files/cache paths | Add small API-level-checked modules from actual app needs, e.g. Intent extras and scoped file access |
 | Tooling | Scaffold a pinned standalone app, validate declarations, emit DEX | Add explicit packaging checks and a device/benchmark command only as they become repeatable |
 
 The default bridge crate has no third-party runtime dependency. The Runnable
@@ -141,3 +141,22 @@ The first implementation uses the JNI UTF-16 path instead of JNI modified
 UTF-8 conversion (compare jni-rs 0.22.5's JString constructors and accessors
 in `src/objects/jstring.rs`). This keeps Java string units explicit without
 borrowing VM string storage across calls. No performance comparison is implied.
+
+### App-private directories
+
+`Env::app_files_dir` and `Env::app_cache_dir` query the Android Context
+directly and return owned Rust paths, without keeping JNI references or
+guessing a sibling cache directory. Call with the Context whose storage
+you intend to use. Treat returned paths as current, not persistent
+identifiers; Android may evict cache files. No storage permission or
+external path is involved.
+
+The implementation follows [Android Context directory contracts](https://developer.android.com/reference/android/content/Context#getFilesDir()).
+[AOSP Android 15 NativeActivity](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/app/NativeActivity.java#L165-L173)
+passes `getFilesDir()` to native code, and
+[android-activity 0.6.2](https://github.com/rust-mobile/android-activity/blob/v0.6.2/android-activity/src/native_activity/mod.rs#L517-L525)
+exposes that path independently. The emulator checks equality against that
+value and exclusively creates/removes a disposable cache probe, without
+logging the paths. [Tauri 2.12.0](https://github.com/tauri-apps/tauri/blob/tauri-v2.12.0/crates/tauri/mobile/android/src/main/java/app/tauri/PathPlugin.kt#L102-L105)
+also takes the app cache's absolute path from the Activity; LutinRS uses
+direct JNI instead of a plugin dispatch layer.

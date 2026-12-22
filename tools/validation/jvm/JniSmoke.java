@@ -43,8 +43,35 @@ public final class JniSmoke {
         }
     }
 
+    private static native int storage(DirectoryFixture target, boolean throwing);
+    static final class DirectoryFixture {
+        java.io.File getFilesDir() { return new java.io.File("/fixture/文件"); }
+        java.io.File getCacheDir() { return new java.io.File("/fixture/cache"); }
+        java.io.File noDirectory() { return null; }
+        java.io.File invalidDirectory() {
+            return new java.io.File("/fixture") {
+                @Override public String getAbsolutePath() { return "/fixture/" + (char) 0; }
+            };
+        }
+        java.io.File relativeDirectory() {
+            return new java.io.File("/fixture") {
+                @Override public String getAbsolutePath() { return "relative"; }
+            };
+        }
+        java.io.File throwingDirectory() { throw new IllegalStateException("storage fixture"); }
+    }
+
     public static void main(String[] args) throws ClassNotFoundException {
         System.load(args[0]);
+        DirectoryFixture directories = new DirectoryFixture();
+        if (storage(directories, false) != 0) throw new AssertionError("directory mismatch");
+        try {
+            storage(directories, true);
+            throw new AssertionError("directory exception not preserved");
+        } catch (IllegalStateException expected) {
+            if (!expected.getMessage().equals("storage fixture")) throw expected;
+        }
+
         ExtraFixture extras = new ExtraFixture();
         if (extras(extras, false) != 0) throw new AssertionError("intent value mismatch");
         try {
