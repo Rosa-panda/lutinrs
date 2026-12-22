@@ -352,6 +352,59 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspec
     0
 }
 
+thread_local! {
+    static SURFACE_READER: std::cell::RefCell<Option<lutin_android_bridge::native::AppYuvReader>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_exportOwnSurface(
+    raw: *mut c_void,
+    _: *mut c_void,
+) -> *mut c_void {
+    use lutin_android_bridge::native::AppYuvReader;
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return core::ptr::null_mut() };
+    let Ok(mut owner) = AppYuvReader::new(12, 8, 2) else { return core::ptr::null_mut() };
+    let (window, _) = owner.split();
+    // SAFETY: app-private reader producer, still retained below. The Java
+    // fixture checks ownership only; no producer writes or displays frames.
+    let Ok(surface) = (unsafe { env.java_surface_from_native_window(window) })
+    else { return core::ptr::null_mut() };
+    let _ = SURFACE_READER.with(|state| state.replace(Some(owner)));
+    surface.into_raw()
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_checkOwnSurfaceImport(
+    raw: *mut c_void,
+    _: *mut c_void,
+    surface: *mut c_void,
+    wrong: *mut c_void,
+) -> i32 {
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 1 };
+    let (Some(surface), Some(wrong)) = (NonNull::new(surface), NonNull::new(wrong)) else { return 2 };
+    if unsafe { env.native_window_from_surface(wrong) }.is_ok() {
+        return 3;
+    }
+    let Ok(window) = (unsafe { env.native_window_from_surface(surface) }) else { return 4 };
+    if !matches!(window.dimensions(), Ok((12, 8, _))) {
+        return 5;
+    }
+    0
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_closeOwnSurfaceFixture(
+    _: *mut c_void,
+    _: *mut c_void,
+) -> i32 {
+    let Some(mut owner) = SURFACE_READER.with(|state| state.take()) else { return 1 };
+    // The Java fixture released its Surface. The app-owned reader still
+    // owns the original producer; check geometry and release it locally.
+    let (window, _) = owner.split();
+    if matches!(window.dimensions(), Ok((12, 8, _))) { 0 } else { 2 }
+}
+
 // Isolated positive ART fixture: only resolve metadata in its own package.
 #[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkProtectedBinding(

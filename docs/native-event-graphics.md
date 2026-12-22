@@ -275,3 +275,18 @@ and [pinned AOSP copy implementation](https://android.googlesource.com/platform/
 The ART fixture locally constructs a synthetic movement and history,
 without dispatch, and checks positions and nanosecond timestamps after
 the Java original has been recycled.
+
+### App-owned Java Surface ownership handoff
+
+The API26 import checks that its own JNI reference is an Android Surface
+before asking the NDK for an independently acquired native window. The
+reverse call creates a local Java Surface which holds its own producer
+reference. The Java recipient still calls Surface.release(); a JNI local
+reference deletion is not a producer release. Keeping the consumer alive and
+coordinating producer access remain app responsibilities. The handoff
+does not submit a frame, display anything, or import another app's Surface.
+
+References: [public NDK native-window JNI header](https://android.googlesource.com/platform/frameworks/native/+/refs/heads/android13-mainline-media-swcodec-release/include/android/native_window_jni.h)
+and [pinned AOSP implementation](https://android.googlesource.com/platform/frameworks/base/+/76679ead10446fada83de455d976e1ea93b6c5a3/native/android/native_window_jni.cpp).
+The ART test round-trips an app-private reader's producer, rejects a wrong
+JNI type, and checks the original Rust owner after Java releases its Surface.

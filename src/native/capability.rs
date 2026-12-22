@@ -9,6 +9,7 @@ pub enum NativeFacility {
     ThreadWorkTiming,
     AppTrace,
     NativeWindow,
+    AppSurfaceJniHandoff,
     NativeInputQueue,
     JavaMotionEventCopy,
     SharedMemory,
@@ -76,6 +77,7 @@ impl NativeFacility {
         Self::ThreadWorkTiming,
         Self::AppTrace,
         Self::NativeWindow,
+        Self::AppSurfaceJniHandoff,
         Self::NativeInputQueue,
         Self::JavaMotionEventCopy,
         Self::SharedMemory,
@@ -128,6 +130,7 @@ impl NativeFacility {
             Self::ThreadWorkTiming => "thread-work-timing",
             Self::AppTrace => "app-trace",
             Self::NativeWindow => "native-window",
+            Self::AppSurfaceJniHandoff => "app-surface-jni-handoff",
             Self::NativeInputQueue => "native-input-queue",
             Self::JavaMotionEventCopy => "java-motion-event-copy",
             Self::SharedMemory => "shared-memory",
@@ -181,6 +184,7 @@ impl NativeFacility {
         let (min_api, runtime_probe) = match self {
             NativeActivity | NativeLooper | NativeWindow | NativeInputQueue => (9, false),
             SharedMemory | NativeTimer | ThreadWorkTiming | ReadOnlySharedSnapshot => (26, false),
+            AppSurfaceJniHandoff => (26, false),
             AppTrace => (23, true),
             JavaSharedMemoryDuplication => (27, true),
             MotionSensors

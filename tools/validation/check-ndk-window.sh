@@ -22,6 +22,7 @@ _Static_assert(sizeof(ANativeWindow_Buffer)==40+sizeof(void*),"buffer size");
 TYPE(ANativeWindow_acquire,void(*)(ANativeWindow*));
 TYPE(ANativeWindow_release,void(*)(ANativeWindow*));
 TYPE(ANativeWindow_getWidth,int32_t(*)(ANativeWindow*));
+TYPE(ANativeWindow_toSurface,jobject(*)(JNIEnv*,ANativeWindow*));
 TYPE(ANativeWindow_getHeight,int32_t(*)(ANativeWindow*));
 TYPE(ANativeWindow_getFormat,int32_t(*)(ANativeWindow*));
 TYPE(ANativeWindow_setBuffersGeometry,int32_t(*)(ANativeWindow*,int32_t,int32_t,int32_t));

@@ -33,4 +33,5 @@ test "$(grep -Fxc "$service_marker" <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_shared_memory=verified independent native duplicate of app-owned Java SharedMemory on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_hardware_buffer=verified independent app HardwareBuffer owners across JNI on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_motion=verified native app MotionEvent copy and history after recycle on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_surface=verified independent app Surface references across JNI on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1

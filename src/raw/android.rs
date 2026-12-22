@@ -156,10 +156,37 @@ impl<'thread> Env<'thread> {
     #[cfg(target_os = "android")]
     pub unsafe fn native_window_from_surface(&self, surface: NonNull<c_void>) -> Result<crate::native::NativeWindow, crate::native::WindowError> {
         self.ready_table()?;
+        let class = self.find_class(c"android/view/Surface")?;
+        // SAFETY: the caller supplies a live same-frame JNI reference.
+        if !unsafe { class.is_instance(surface)? } {
+            return Err(Error::UnexpectedJavaType("Surface").into());
+        }
         // SAFETY: caller guarantees live same-VM app Surface.
         let window = unsafe { crate::native::NativeWindow::from_surface_raw(self.ptr.as_ptr().cast(), surface) };
         if self.exception_pending()? { return Err(Error::PendingException.into()); }
         window.ok_or(crate::native::WindowError::NullWindow)
+    }
+
+    /// Create a local Java Surface with its own reference to this app's
+    /// native producer. The Java recipient must release the object when done;
+    /// deleting the local JNI reference is not Surface.release().
+    ///
+    /// # Safety
+    /// Supply a real Android Surface-backed producer of this app, keep its
+    /// consumer alive, and coordinate producer use and synchronization across
+    /// languages. This does not display, lock, capture or submit a frame.
+    #[cfg(target_os = "android")]
+    pub unsafe fn java_surface_from_native_window(
+        &self,
+        window: &crate::native::NativeWindow,
+    ) -> Result<LocalInstance<'_, 'thread>, Error> {
+        let table = self.ready_table()?;
+        let delete = unsafe { core::ptr::addr_of!((*table).delete_local_ref).read() }
+            .ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        // SAFETY: caller owns the Surface-backed producer and the borrow
+        // keeps it live until Android acquires the Java reference.
+        let owned = unsafe { window.to_surface_raw(self.ptr.as_ptr().cast()) };
+        Ok(LocalInstance(self.owned_ref(owned, delete, "ANativeWindow_toSurface")?))
     }
 
     /// Prepare this app's own motion-sensor manager token. No sensors

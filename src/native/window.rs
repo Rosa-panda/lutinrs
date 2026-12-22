@@ -49,6 +49,7 @@ unsafe extern "C" {
     ) -> i32;
     fn ANativeWindow_unlockAndPost(window: *mut Window) -> i32;
     fn ANativeWindow_fromSurface(env: *mut c_void, surface: *mut c_void) -> *mut Window;
+    fn ANativeWindow_toSurface(env: *mut c_void, window: *mut Window) -> *mut c_void;
 }
 #[link(name = "dl")]
 unsafe extern "C" {
@@ -167,6 +168,17 @@ impl NativeWindow {
             _owner: PhantomData,
         })
     }
+    /// # Safety
+    /// env is live in this frame. The window is a real app-owned Android
+    /// Surface-backed producer; simultaneous producer use is prohibited.
+    pub(crate) unsafe fn to_surface_raw(&self, env: *mut c_void) -> *mut c_void {
+        if self.poisoned {
+            return ptr::null_mut();
+        }
+        // SAFETY: this guard holds a strong reference through the conversion.
+        unsafe { ANativeWindow_toSurface(env, self.ptr.as_ptr()) }
+    }
+
     /// Adopt exactly one acquired app-owned native producer reference.
     /// SAFETY: caller explicitly transfers the live reference and ownership.
     pub(super) unsafe fn adopt_owned(raw: NonNull<c_void>) -> Self {

@@ -23,6 +23,7 @@ import android.telecom.CallException;
 import android.telecom.DisconnectCause;
 import android.telecom.ConnectionService;
 import android.view.MotionEvent;
+import android.view.Surface;
 import java.lang.reflect.Modifier;
 import android.os.OutcomeReceiver;
 import java.util.concurrent.Executor;
@@ -99,6 +100,27 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
             sample.recycle();
         }
         return inspectCopiedMotionEvent();
+    }
+
+    private static native Surface exportOwnSurface();
+    private static native int checkOwnSurfaceImport(Object surface, Object wrong);
+    private static native int closeOwnSurfaceFixture();
+
+    private static int verifySurfaceHandoff() {
+        Surface surface = exportOwnSurface();
+        if (surface == null) return 1;
+        int status;
+        int closed;
+        try {
+            status = surface.isValid() ? checkOwnSurfaceImport(surface, new Object()) : 2;
+        } finally {
+            try {
+                surface.release();
+            } finally {
+                closed = closeOwnSurfaceFixture();
+            }
+        }
+        return status != 0 ? status : closed;
     }
 
     private int verifyConfiguredCamera() throws CameraAccessException {
@@ -181,6 +203,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
             int memory = checkSharedMemoryHandoff();
             int hardware = checkHardwareBufferHandoff();
             int motion = checkMotionEventCopy();
+            int surface = verifySurfaceHandoff();
+            if (surface == 0) result.putString("lutinrs_java_surface", "verified independent app Surface references across JNI on ART");
+            else result.putInt("lutinrs_java_surface_failure", surface);
             if (motion == 0) result.putString("lutinrs_java_motion", "verified native app MotionEvent copy and history after recycle on ART");
             else result.putInt("lutinrs_java_motion_failure", motion);
             if (hardware == 0) result.putString("lutinrs_java_hardware_buffer", "verified independent app HardwareBuffer owners across JNI on ART");
@@ -194,7 +219,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
                 result.putInt("camera_metadata_verification_status", camera);
             }
             if (verification == 0 && failureVerification == 0 && network == 0) {
-                if (camera == 0 && memory == 0 && hardware == 0 && motion == 0) code = Activity.RESULT_OK;
+                if (camera == 0 && memory == 0 && hardware == 0 && motion == 0 && surface == 0) code = Activity.RESULT_OK;
                 result.putString("lutinrs_network_dex", "verified Rust-generated NetworkCallback construction and dispatch on ART");
                 result.putString("lutinrs_network_callback", "verified default-network ABI and permission refusal on ART");
                 result.putString("lutinrs_voip", "verified exact native VoIP endpoint choices on ART");
