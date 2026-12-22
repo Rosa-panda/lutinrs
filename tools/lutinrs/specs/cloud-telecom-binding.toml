@@ -1,0 +1,3 @@
+# Test-only: load the constructor-only class, never declare or bind a service.
+kind = "telecom-binding-class"
+class = "Ldev/lutinrs/runnable/InertTelecomBindingService;"

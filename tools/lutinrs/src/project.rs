@@ -21,6 +21,15 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .write_all(bytes)
 }
 
+pub fn valid_package_id(id: &str) -> bool {
+    id.len() <= 150
+        && id.contains('.')
+        && id.split('.').all(|s| {
+            s.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        })
+}
+
 pub fn create(
     path: &Path,
     name: &str,
@@ -40,13 +49,7 @@ pub fn create(
     }
     let default_id = format!("dev.lutinrs.{}", name.replace('-', "_"));
     let id = package_id.unwrap_or(&default_id);
-    let valid_id = id.len() <= 150
-        && id.contains('.')
-        && id.split('.').all(|s| {
-            s.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-                && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-        });
-    if !valid_id {
+    if !valid_package_id(id) {
         return Err(
             "package ID requires dot-separated ASCII identifiers starting with a letter".into(),
         );

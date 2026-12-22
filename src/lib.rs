@@ -76,6 +76,23 @@ pub fn manifest_class(
     Ok(dex::loading_class(class, superclass, library, methods))
 }
 
+/// Emit the foreground app's inert Telecom binding service class. It
+/// extends Android's public ConnectionService and only calls super().
+/// It contains no initializer, native loading, or call callbacks. This
+/// does not declare, start or bind the component, or grant permissions.
+pub fn telecom_binding_class(class: &str) -> Result<Vec<u8>, Error> {
+    const PARENT: &str = "Landroid/telecom/ConnectionService;";
+    validate_classes(class, PARENT)?;
+    if !class.contains('/')
+        || ["Landroid/", "Ljava/", "Ljavax/", "Ldalvik/", "Lcom/android/"]
+            .iter()
+            .any(|prefix| class.starts_with(prefix))
+    {
+        return Err(Error::InvalidClass);
+    }
+    Ok(dex::constructor_only_class(class, PARENT))
+}
+
 fn validate_classes(class: &str, parent: &str) -> Result<(), Error> {
     if !class_descriptor(class) || !class_descriptor(parent) || class == parent {
         return Err(Error::InvalidClass);
@@ -189,6 +206,14 @@ mod tests {
             interface(CLASS, RUNNABLE, &[m]),
             Err(Error::InvalidMethodName)
         );
+    }
+
+    #[test]
+    fn telecom_binding_class_requires_an_app_class() {
+        assert!(telecom_binding_class("Ldev/example/OwnBinding;").is_ok());
+        assert_eq!(telecom_binding_class("LBinding;"), Err(Error::InvalidClass));
+        assert_eq!(telecom_binding_class("Landroid/telecom/Fake;"), Err(Error::InvalidClass));
+        assert_eq!(telecom_binding_class("Ldev/example/Bad-Name;"), Err(Error::InvalidClass));
     }
 
     #[test]

@@ -1,11 +1,13 @@
 """Pure tests of the manifest acceptance check (no SDK or device needed)."""
 import io
+from pathlib import Path
+import tempfile
 import unittest
 import zipfile
 
 from build_cloud_smoke_apk import (
     DEFLATED_MP4, STORED_MP4, bundled_mp4, check_bundled_pair, check_receiver_manifest,
-    DEFLATED_PNG, STORED_PNG, bundled_png, check_voip_instrumentation,
+    DEFLATED_PNG, STORED_PNG, bundled_png, check_voip_instrumentation, check_inert_overlay,
 )
 
 VALID = '''      E: receiver (line=13)
@@ -46,6 +48,33 @@ class VoipInstrumentationManifestTests(unittest.TestCase):
                                   (entry.replace('runnable"','other"'), True)):
             with self.subTest(invalid=invalid, expected=expected), self.assertRaises(ValueError):
                 check_voip_instrumentation(invalid, expected)
+
+
+class InertOverlayTests(unittest.TestCase):
+    def test_only_protected_binding_service_is_allowed(self):
+        overlay = """
+        <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.test">
+          <application>
+            <service android:name="dev.test.Binding" android:exported="true"
+                     android:permission="android.permission.BIND_TELECOM_CONNECTION_SERVICE">
+              <intent-filter><action android:name="android.telecom.ConnectionService" /></intent-filter>
+            </service>
+          </application>
+        </manifest>
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "manifest.xml"
+            path.write_text(overlay)
+            check_inert_overlay(path, "dev.test", "dev.test.Binding")
+            for invalid in (
+                overlay.replace("dev.test.Binding", "dev.foreign.Binding"),
+                overlay.replace('android:exported="true"', 'android:exported="false"'),
+                overlay.replace("BIND_TELECOM_CONNECTION_SERVICE", "INTERNET"),
+                overlay.replace("<application>", '<uses-permission android:name="android.permission.MANAGE_OWN_CALLS"/><application>'),
+            ):
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    path.write_text(invalid)
+                    check_inert_overlay(path, "dev.test", "dev.test.Binding")
 
 
 class BundledAssetTests(unittest.TestCase):

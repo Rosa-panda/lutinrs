@@ -10,6 +10,7 @@ use std::{
 
 mod project;
 mod spec;
+mod telecom_binding;
 
 #[derive(Parser)]
 #[command(version, about = "Rust Android integration toolkit")]
@@ -51,6 +52,15 @@ enum Command {
         #[arg(short, long)]
         output: PathBuf,
     },
+    /// Create an inert Telecom service DEX and a protected manifest overlay.
+    TelecomBinding {
+        #[arg(long)]
+        package_id: String,
+        #[arg(long)]
+        service_class: Option<String>,
+        #[arg(short, long)]
+        output: PathBuf,
+    },
     /// Create a standalone Runnable app pinned to a public LutinRS Git commit.
     New {
         name: String,
@@ -86,6 +96,18 @@ fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             let bytes = spec::emit(&path)?;
             project::write_new(&output, &bytes)?;
             println!("Wrote {} DEX bytes to {}", bytes.len(), output.display());
+        }
+        Command::TelecomBinding {
+            package_id,
+            service_class,
+            output,
+        } => {
+            let service = telecom_binding::create(&output, &package_id, service_class.as_deref())?;
+            println!(
+                "Created protected service artifacts for {service} in {}",
+                output.display()
+            );
+            println!("No APK or permission was changed; integrate the DEX and manifest overlay explicitly.");
         }
         Command::New {
             name,

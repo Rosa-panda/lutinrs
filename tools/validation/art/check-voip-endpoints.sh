@@ -2,6 +2,7 @@
 # Runs only against the already-installed, disposable local CI APK.
 set -euo pipefail
 readonly component=dev.lutinrs.runnable/dev.lutinrs.runnable.VoipEndpointsInstrumentation
+readonly service_marker='INSTRUMENTATION_RESULT: lutinrs_voip_inert_service=verified inert Telecom binding class on ART'
 readonly admission_marker='INSTRUMENTATION_RESULT: lutinrs_voip_admission_abi=verified app-call admission descriptor on ART'
 readonly answer_marker='INSTRUMENTATION_RESULT: lutinrs_voip_answer_abi=verified audio-only VoIP answer descriptor on ART'
 readonly failure_marker='INSTRUMENTATION_RESULT: lutinrs_voip_failure=verified native CallException codes on ART'
@@ -20,4 +21,5 @@ test "$(grep -Fxc "$disconnect_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$failure_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$answer_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$admission_marker" <<< "$result")" = 1
+test "$(grep -Fxc "$service_marker" <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1

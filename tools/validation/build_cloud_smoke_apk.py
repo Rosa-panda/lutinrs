@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+import xml.etree.ElementTree as ET
 
 from check_callback_apk import check_manifest, check_packaging, LIMIT_APK, LIMIT_DEX
 
@@ -23,6 +24,7 @@ DEFLATED_PNG = "assets/lutinrs-rgba-deflated.png"
 CLASS = f"{PACKAGE}.CloudActivity"
 RECEIVER = f"{PACKAGE}.CloudReceiver"
 VOIP_INSTRUMENTATION = f"{PACKAGE}.VoipEndpointsInstrumentation"
+VOIP_INERT_SERVICE = f"{PACKAGE}.InertTelecomBindingService"
 MANIFEST = f'''<manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="{PACKAGE}" android:versionCode="1" android:versionName="1">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
@@ -92,6 +94,53 @@ def add_voip_fixture(root, sdk, platform):
 
 
 
+def check_inert_overlay(path, package, service):
+    android = "{http://schemas.android.com/apk/res/android}"
+    root = ET.parse(path).getroot()
+    expected = {
+        android + "name": service,
+        android + "exported": "true",
+        android + "permission": "android.permission.BIND_TELECOM_CONNECTION_SERVICE",
+    }
+    def child_names(node):
+        return [child.tag for child in node]
+    if root.tag != "manifest" or root.attrib != {"package": package} or child_names(root) != ["application"]:
+        raise ValueError("unexpected Telecom binding overlay scope")
+    app = root.find("application")
+    if app.attrib or child_names(app) != ["service"]:
+        raise ValueError("Telecom binding overlay must contain only one service")
+    node = app.find("service")
+    if node.attrib != expected or child_names(node) != ["intent-filter"]:
+        raise ValueError("Telecom binding overlay service must be protected")
+    filter_node = node.find("intent-filter")
+    if (filter_node.attrib or child_names(filter_node) != ["action"]
+            or filter_node.find("action").attrib != {android + "name": "android.telecom.ConnectionService"}):
+        raise ValueError("incorrect inert binding action")
+
+
+def verify_binding_bundle(root, cli, sdk, platform):
+    output = root / "binding-overlay"
+    run(cli, "telecom-binding", "--package-id", PACKAGE, "--service-class", VOIP_INERT_SERVICE,
+        "--output", output)
+    dex = output / "telecom-binding.dex"
+    overlay = output / "AndroidManifest.telecom.xml"
+    if dex.read_bytes() != (root / "classes4.dex").read_bytes():
+        raise ValueError("CLI binding class differs from the declarative DEX")
+    check_inert_overlay(overlay, PACKAGE, VOIP_INERT_SERVICE)
+    preview = root / "binding-manifest-preview.apk"
+    # Only verify compilation. This separate APK is never installed, signed,
+    # or merged into the permission-free emulator fixture.
+    preview_manifest = output / "AndroidManifest.xml"
+    shutil.copyfile(overlay, preview_manifest)
+    run(sdk / "aapt", "package", "-f", "-M", preview_manifest, "-I", platform, "-F", preview)
+    tree = run(sdk / "aapt", "dump", "xmltree", preview, "AndroidManifest.xml", capture=True)
+    if ("android.permission.BIND_TELECOM_CONNECTION_SERVICE" not in tree
+            or VOIP_INERT_SERVICE not in tree
+            or "android.telecom.ConnectionService" not in tree
+            or re.search(r"(?m)^ *E: uses-permission", tree)):
+        raise ValueError("compiled Telecom overlay differs from the protected declaration")
+    print("Verified protected Telecom binding overlay without installation")
+
 def bundled_mp4():
     fixture = Path(__file__).with_name("bundled-aac.mp4.b64").read_bytes()
     payload = base64.b64decode(b"".join(fixture.splitlines()), validate=True)
@@ -136,6 +185,9 @@ def build(source, callback, cli, sdk, platform, abi, output, voip_art=False):
             ("classes.dex", "cloud-activity.toml", CLASS, "Landroid/app/NativeActivity;"),
             ("classes2.dex", "cloud-receiver.toml", RECEIVER, "Landroid/content/BroadcastReceiver;"),
         ]
+        if voip_art:
+            classes.append(("classes4.dex", "cloud-telecom-binding.toml", VOIP_INERT_SERVICE,
+                            "Landroid/telecom/ConnectionService;"))
         for filename, spec, class_name, superclass in classes:
             dex = root / filename
             run(cli, "emit", spec_root / spec, "-o", dex)
@@ -144,11 +196,15 @@ def build(source, callback, cli, sdk, platform, abi, output, voip_art=False):
             description = run(sdk / "dexdump", dex, capture=True)
             if f"L{class_name.replace('.', '/')};" not in description or superclass not in description:
                 raise ValueError(f"{filename} does not describe the expected component")
+            if class_name == VOIP_INERT_SERVICE and ("<clinit>" in description or "loadLibrary" in description):
+                raise ValueError("inert Telecom fixture contains a class initializer")
         manifest = root / "AndroidManifest.xml"
         components = [filename for filename, *_ in classes]
         instruments = add_voip_fixture(root, sdk, platform) if voip_art else ""
         if voip_art:
+            verify_binding_bundle(root, cli, sdk, platform)
             components.append("classes3.dex")
+        components.sort()
         manifest.write_text(MANIFEST.replace("<!--instrumentation-fixtures-->", instruments),
                             encoding="utf-8")
         unsigned = root / "unsigned.apk"
@@ -198,6 +254,8 @@ def build(source, callback, cli, sdk, platform, abi, output, voip_art=False):
         tree = run(sdk / "aapt", "dump", "xmltree", signed, "AndroidManifest.xml", capture=True)
         check_receiver_manifest(tree, badging)
         check_voip_instrumentation(tree, voip_art)
+        if re.search(r"(?m)^ *E: service(?:\s|$)", tree):
+            raise ValueError("disposable inert Telecom fixture must never declare a service")
         check_packaging(signed, abi, LIBRARY, expected)
         with zipfile.ZipFile(signed) as final:
             check_bundled_pair(final, bundled, STORED_MP4, DEFLATED_MP4)

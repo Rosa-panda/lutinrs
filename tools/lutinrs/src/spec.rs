@@ -1,5 +1,5 @@
 //! TOML is a host input format only; the bridge owns descriptor validation.
-use lutin_android_bridge::{manifest_class, InterfaceSpec, Method};
+use lutin_android_bridge::{manifest_class, telecom_binding_class, InterfaceSpec, Method};
 use serde::Deserialize;
 use std::{fs::File, io::Read, path::Path};
 
@@ -12,6 +12,9 @@ enum Spec {
         class: String,
         interface: String,
         methods: Vec<MethodSpec>,
+    },
+    TelecomBindingClass {
+        class: String,
     },
     ManifestClass {
         class: String,
@@ -39,8 +42,9 @@ pub fn emit(path: &Path) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         return Err("declaration exceeds 256 KiB".into());
     }
     let spec: Spec = toml::from_str(&source)?;
-    let declarations = match &spec {
+    let declarations: &[MethodSpec] = match &spec {
         Spec::Interface { methods, .. } | Spec::ManifestClass { methods, .. } => methods,
+        Spec::TelecomBindingClass { .. } => &[],
     };
     let params: Vec<Vec<_>> = declarations
         .iter()
@@ -56,6 +60,7 @@ pub fn emit(path: &Path) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         })
         .collect();
     Ok(match &spec {
+        Spec::TelecomBindingClass { class } => telecom_binding_class(class)?,
         Spec::Interface {
             class, interface, ..
         } => InterfaceSpec::new(class, interface, &methods).emit_dex()?,

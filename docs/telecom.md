@@ -281,3 +281,42 @@ Host CheckJNI only records the exact fake-manager arguments, including
 missing-service denial, wrong direction, duplicate and thrown submission.
 The Android fixture continues to verify the public descriptor only: it has
 no MANAGE_OWN_CALLS permission and never submits or registers a real call.
+
+### An inert Rust-generated binding component
+
+For a new app, the CLI can generate that class and a matching protected
+manifest overlay in an empty, new output directory:
+
+```sh
+lutinrs telecom-binding --package-id dev.example.voip --output ./own-telecom-binding
+```
+
+Add `telecom-binding.dex` to your app's DEX set and merge
+`AndroidManifest.telecom.xml` using your Android packaging tool. The
+overlay declares only the protected service; it does not add uses-permission
+or edit an existing APK. The app must separately decide whether to declare
+MANAGE_OWN_CALLS and register its own transactional account.
+`--service-class` optionally chooses a fully qualified name in the same
+package; the default is that package plus `.LutinRsTelecomBindingService`.
+
+The opt-in `telecom-binding-class` declaration emits a concrete Android
+ConnectionService subclass with one public zero-argument constructor only:
+
+```toml
+kind = "telecom-binding-class"
+class = "Ldev/example/voip/OwnConnectionBinding;"
+```
+
+Run `lutinrs emit binding.toml -o binding.dex` and package that class in
+the app's ordinary DEX set. Follow the public
+[ConnectionService declaration](https://developer.android.com/reference/android/telecom/ConnectionService)
+and [transactional Telecom contract](https://developer.android.com/reference/android/telecom/TelecomManager):
+the own app declares a service distinct from the transactional account
+component, exported for the system, protected by
+`android.permission.BIND_TELECOM_CONNECTION_SERVICE`, with action
+`android.telecom.ConnectionService`. The generated class has no static
+initializer, JNI methods, library loading or call callbacks. Generation
+does not edit a manifest, obtain MANAGE_OWN_CALLS, authorize background
+launches or register a service. The disposable Android fixture packs the
+DEX without any service declaration and only loads and checks the class;
+it never instantiates or binds the service.

@@ -12,6 +12,8 @@ import android.telecom.CallEventCallback;
 import android.telecom.TelecomManager;
 import android.telecom.CallException;
 import android.telecom.DisconnectCause;
+import android.telecom.ConnectionService;
+import java.lang.reflect.Modifier;
 import android.os.OutcomeReceiver;
 import java.util.concurrent.Executor;
 import java.util.Arrays;
@@ -33,7 +35,6 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
         Bundle result = new Bundle();
         int code = Activity.RESULT_CANCELED;
         try {
-            System.loadLibrary("lutinrs_runnable_demo");
             CallEndpoint first = new CallEndpoint("test speaker 1", CallEndpoint.TYPE_SPEAKER,
                     ParcelUuid.fromString("00000000-0000-0000-0000-000000000001"));
             CallEndpoint second = new CallEndpoint("test speaker 2", CallEndpoint.TYPE_SPEAKER,
@@ -57,6 +58,15 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
                             .getReturnType() != void.class) {
                 throw new IllegalStateException("CallControl signatures");
             }
+            Class<?> service = Class.forName("dev.lutinrs.runnable.InertTelecomBindingService",
+                    true, getContext().getClassLoader());
+            if (service.getSuperclass() != ConnectionService.class || Modifier.isAbstract(service.getModifiers())
+                    || !Modifier.isPublic(service.getConstructor().getModifiers())
+                    || service.getDeclaredMethods().length != 0
+                    || service.getDeclaredConstructors().length != 1) {
+                throw new IllegalStateException("inert binding service class shape");
+            }
+            System.loadLibrary("lutinrs_runnable_demo");
             int verification = verifyChoices(Arrays.asList(first, second, third), Arrays.asList(second, first, third), first, second, third);
             int failureVerification = verifyFailureCodes(
                     new CallException(null, CallException.CODE_CALL_IS_NOT_BEING_TRACKED),
@@ -71,6 +81,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
                 result.putString("lutinrs_voip_failure", "verified native CallException codes on ART");
                 result.putString("lutinrs_voip_answer_abi", "verified audio-only VoIP answer descriptor on ART");
                 result.putString("lutinrs_voip_admission_abi", "verified app-call admission descriptor on ART");
+                result.putString("lutinrs_voip_inert_service", "verified inert Telecom binding class on ART");
             } else {
                 result.putInt("native_verification_status", verification);
                 result.putInt("failure_verification_status", failureVerification);
