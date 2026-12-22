@@ -90,7 +90,7 @@ if (( api >= 29 )); then
         if grep -Eq "LutinRS verified own SurfaceControl completion instance=$instance$" <<< "$output" \
             && grep -Eq "LutinRS verified own SurfaceControl replacement instance=$instance$" <<< "$output" \
             && grep -Eq "LutinRS verified own SurfaceControl full after partial completed instance=$instance$" <<< "$output" \
-            && { (( api < 31 )) || grep -Eq "LutinRS verified own SurfaceControl identity restoration completed instance=$instance$" <<< "$output"; }; then
+            && { (( api < 31 )) || grep -Eq "LutinRS verified own SurfaceControl default buffer style restored instance=$instance$" <<< "$output"; }; then
             if grep -Eq "LutinRS received own previous SurfaceControl release fence instance=$instance$" <<< "$output"; then
                 if grep -Eq "LutinRS verified own previous SurfaceControl fence signaled instance=$instance$" <<< "$output" \
                     && grep -Eq "LutinRS verified own SurfaceControl buffer reused instance=$instance$" <<< "$output"; then
@@ -112,7 +112,7 @@ if (( api >= 29 )); then
         { printf '%s\n' "$output" >&2; exit 1; }
     grep -E "LutinRS verified own SurfaceControl full after partial completed instance=$instance$" <<< "$output"
     if (( api >= 31 )); then
-        for entry in 'rotated buffer completed' 'partial damage after rotation rejected' 'identity restoration completed'; do
+        for entry in 'rotated buffer completed' 'partial damage after rotation rejected' 'color-space buffer completed' 'partial damage after color change rejected' 'default buffer style restored'; do
             grep -E "LutinRS verified own SurfaceControl $entry instance=$instance$" <<< "$output" ||
                 { printf '%s\n' "$output" >&2; exit 1; }
         done

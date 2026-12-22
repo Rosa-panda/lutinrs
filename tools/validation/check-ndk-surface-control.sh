@@ -24,6 +24,11 @@ TYPE(ASurfaceTransaction_setVisibility,void(*)(ASurfaceTransaction*,ASurfaceCont
 static_assert(sizeof(ARect)==16 && alignof(ARect)==alignof(int32_t));
 static_assert(offsetof(ARect,left)==0 && offsetof(ARect,top)==4);
 static_assert(offsetof(ARect,right)==8 && offsetof(ARect,bottom)==12);
+static_assert(sizeof(ADataSpace)==sizeof(uint32_t), "ADataSpace ABI");
+static_assert(ADATASPACE_SRGB==142671872 && ADATASPACE_SRGB_LINEAR==138477568
+    && ADATASPACE_DISPLAY_P3==143261696 && ADATASPACE_BT709==281083904
+    && ADATASPACE_BT2020_PQ==163971072);
+TYPE(ASurfaceTransaction_setBufferDataSpace,void(*)(ASurfaceTransaction*,ASurfaceControl*,ADataSpace));
 TYPE(ASurfaceTransaction_setDamageRegion,void(*)(ASurfaceTransaction*,ASurfaceControl*,const ARect*,uint32_t));
 TYPE(ASurfaceTransaction_setBuffer,void(*)(ASurfaceTransaction*,ASurfaceControl*,AHardwareBuffer*,int));
 TYPE(ASurfaceTransaction_setOnComplete,void(*)(ASurfaceTransaction*,void*,ASurfaceTransaction_OnComplete));

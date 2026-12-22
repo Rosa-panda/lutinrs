@@ -326,6 +326,59 @@ mod tests {
     }
 }
 
+/// Buffer color interpretation on an app-owned SurfaceControl child.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum LayerColorSpace {
+    #[default]
+    Srgb = 142_671_872,
+    LinearSrgb = 138_477_568,
+    DisplayP3 = 143_261_696,
+    Bt709Limited = 281_083_904,
+    Bt2020PqFull = 163_971_072,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SurfaceBufferStyle {
+    pub rotation: BufferRotation,
+    pub color_space: LayerColorSpace,
+}
+impl Default for SurfaceBufferStyle {
+    fn default() -> Self {
+        Self {
+            rotation: BufferRotation::Identity,
+            color_space: LayerColorSpace::Srgb,
+        }
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn layer_color_update(
+    previous: LayerColorSpace,
+    next: LayerColorSpace,
+    partial: bool,
+) -> Result<Option<LayerColorSpace>, ()> {
+    // Color reinterpretation invalidates comparisons even when pixels match.
+    if partial && (previous != LayerColorSpace::Srgb || next != LayerColorSpace::Srgb) {
+        return Err(());
+    }
+    Ok((previous != next).then_some(next))
+}
+
+#[cfg(test)]
+#[test]
+fn color_change_requires_full_baseline_and_ordinary_submission_can_restore_srgb() {
+    use LayerColorSpace::*;
+    assert_eq!(
+        layer_color_update(Srgb, DisplayP3, false),
+        Ok(Some(DisplayP3))
+    );
+    assert_eq!(layer_color_update(DisplayP3, Srgb, false), Ok(Some(Srgb)));
+    assert_eq!(layer_color_update(DisplayP3, DisplayP3, false), Ok(None));
+    assert_eq!(layer_color_update(DisplayP3, Srgb, true), Err(()));
+    assert_eq!(layer_color_update(Srgb, Bt2020PqFull, true), Err(()));
+    assert_eq!(layer_color_update(Srgb, Srgb, true), Ok(None));
+}
 /// Explicit clockwise rotation for a native producer buffer; mirroring is
 /// a separate application choice, not implied by a front-facing camera.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

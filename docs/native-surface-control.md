@@ -132,3 +132,21 @@ sensor, mirror an image, or change the physical display.
 
 Sources: [native transform declaration](https://developer.android.com/ndk/reference/group/native-activity#ASurfaceTransaction_setBufferTransform),
 [AOSP SurfaceControl transaction binding](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/native/android/surface_control.cpp).
+
+
+### Color interpretation travels with the hardware buffer
+
+`submit_styled` can tag an app-owned layer buffer with a declared color space
+alongside the rotation and frame timeline in one transaction. The ordinary
+path returns both to their NDK defaults (identity and sRGB); it does not
+leave a previous non-sRGB override behind. A partial-damage submission
+requires an ordinary full baseline again after such a change. The native
+setter is API 29, resolved independently of the API 31 transform. All symbol
+and style validation occurs before the acquire fence is transferred.
+
+Source: [public SurfaceControl color tagging](https://developer.android.com/ndk/reference/group/native-activity#ASurfaceTransaction_setBufferDataSpace).
+The private emulator fixture transitions from a rotated default-color frame
+to an unrotated Display P3-tagged frame, rejects partial updates until a full
+default-style frame, and waits for all transactions to complete.
+This describes the supplied pixels; it neither converts the buffer in Rust
+nor establishes physical display gamut or HDR performance.

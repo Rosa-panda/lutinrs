@@ -3,8 +3,8 @@
 //! no display capture, external layers, or access to system compositor state.
 use super::surface_commit_state::State;
 use super::{
-    BufferRotation, HardwareBuffer, NativePresentationTarget, NativeSyncFence, NativeWindow,
-    PixelRect, SurfaceCommitStatus, SurfaceReleaseStatus,
+    BufferRotation, HardwareBuffer, LayerColorSpace, NativePresentationTarget, NativeSyncFence,
+    NativeWindow, PixelRect, SurfaceBufferStyle, SurfaceCommitStatus, SurfaceReleaseStatus,
 };
 use core::{
     ffi::{c_char, c_void},
@@ -31,6 +31,7 @@ struct Stats {
 }
 type Complete = unsafe extern "C" fn(*mut c_void, *mut Stats);
 type FrameTimelineSetter = unsafe extern "C" fn(*mut Transaction, i64);
+type ColorSetter = unsafe extern "C" fn(*mut Transaction, *mut Control, u32);
 type TransformSetter = unsafe extern "C" fn(*mut Transaction, *mut Control, i32);
 type DamageSetter = unsafe extern "C" fn(*mut Transaction, *mut Control, *const PixelRect, u32);
 type LatchGetter = unsafe extern "C" fn(*mut Stats) -> i64;
@@ -44,6 +45,7 @@ struct Api {
     timeline: Option<FrameTimelineSetter>,
     damage: Option<DamageSetter>,
     transform: Option<TransformSetter>,
+    color: Option<ColorSetter>,
     presentation: Option<(LatchGetter, PresentFenceGetter)>,
     reparent: unsafe extern "C" fn(*mut Transaction, *mut Control, *mut Control),
     visibility: unsafe extern "C" fn(*mut Transaction, *mut Control, i8),
@@ -120,6 +122,13 @@ fn api() -> Result<&'static Api, SurfaceLayerError> {
             .map(|ptr| unsafe {
                 core::mem::transmute::<*mut c_void, FrameTimelineSetter>(ptr.as_ptr())
             }),
+            color: NonNull::new(unsafe {
+                dlsym(
+                    handle.as_ptr(),
+                    c"ASurfaceTransaction_setBufferDataSpace".as_ptr(),
+                )
+            })
+            .map(|ptr| unsafe { core::mem::transmute::<*mut c_void, ColorSetter>(ptr.as_ptr()) }),
             transform: NonNull::new(unsafe {
                 dlsym(
                     handle.as_ptr(),
@@ -190,6 +199,7 @@ pub enum SurfaceLayerError {
     InvalidDamage,
     DamageUnavailable,
     TransformUnavailable,
+    ColorSpaceUnavailable,
     FrameTimelineUnavailable,
     PresentationStatsUnavailable,
     AllocationFailed,
@@ -429,7 +439,7 @@ pub struct AppSurfaceLayer<'window> {
     pending: Option<Pending>,
     current: Option<HardwareBuffer>,
     requires_explicit_full_damage: bool,
-    current_rotation: BufferRotation,
+    current_style: SurfaceBufferStyle,
     _parent: PhantomData<&'window mut NativeWindow>,
     _owned_parent: Option<NativeWindow>,
 }
@@ -447,7 +457,7 @@ impl<'window> AppSurfaceLayer<'window> {
             pending: None,
             current: None,
             requires_explicit_full_damage: false,
-            current_rotation: BufferRotation::Identity,
+            current_style: SurfaceBufferStyle::default(),
             _parent: PhantomData,
             _owned_parent: None,
         })
@@ -473,7 +483,7 @@ impl<'window> AppSurfaceLayer<'window> {
                 None,
                 false,
                 None,
-                BufferRotation::Identity,
+                SurfaceBufferStyle::default(),
             )
         }
     }
@@ -499,7 +509,7 @@ impl<'window> AppSurfaceLayer<'window> {
                 Some(target),
                 false,
                 None,
-                BufferRotation::Identity,
+                SurfaceBufferStyle::default(),
             )
         }
     }
@@ -523,7 +533,7 @@ impl<'window> AppSurfaceLayer<'window> {
                 target,
                 true,
                 None,
-                BufferRotation::Identity,
+                SurfaceBufferStyle::default(),
             )
         }
     }
@@ -555,7 +565,7 @@ impl<'window> AppSurfaceLayer<'window> {
                 target,
                 observe,
                 Some(rectangles),
-                BufferRotation::Identity,
+                SurfaceBufferStyle::default(),
             )
         }
     }
@@ -582,7 +592,38 @@ impl<'window> AppSurfaceLayer<'window> {
         target: Option<NativePresentationTarget>,
         observe: bool,
     ) -> Result<SurfaceCommit, SurfaceSubmitError> {
-        unsafe { self.submit_inner(buffer, acquire_fence, target, observe, None, rotation) }
+        unsafe {
+            self.submit_styled(
+                buffer,
+                acquire_fence,
+                SurfaceBufferStyle {
+                    rotation,
+                    color_space: LayerColorSpace::Srgb,
+                },
+                target,
+                observe,
+            )
+        }
+    }
+
+    /// Submit complete initialized pixels, tagging their rotation and color
+    /// space in the same app-owned layer transaction. Android interprets the
+    /// tag; it is not a Rust pixel conversion or a wide-gamut display guarantee.
+    /// Ordinary full submissions restore identity and the NDK's sRGB default.
+    ///
+    /// # Safety
+    /// Buffer, and any acquire fence, must satisfy the ownership and producer
+    /// synchronization requirements of submit. Color selection must describe
+    /// the caller's actual pixel encoding.
+    pub unsafe fn submit_styled(
+        &mut self,
+        buffer: HardwareBuffer,
+        acquire_fence: Option<OwnedFd>,
+        style: SurfaceBufferStyle,
+        target: Option<NativePresentationTarget>,
+        observe: bool,
+    ) -> Result<SurfaceCommit, SurfaceSubmitError> {
+        unsafe { self.submit_inner(buffer, acquire_fence, target, observe, None, style) }
     }
 
     unsafe fn submit_inner(
@@ -592,7 +633,7 @@ impl<'window> AppSurfaceLayer<'window> {
         target: Option<NativePresentationTarget>,
         observe: bool,
         damage: Option<&[PixelRect]>,
-        rotation: BufferRotation,
+        style: SurfaceBufferStyle,
     ) -> Result<SurfaceCommit, SurfaceSubmitError> {
         let full_damage = if damage.is_none() && self.requires_explicit_full_damage {
             let layout = buffer.layout();
@@ -624,8 +665,8 @@ impl<'window> AppSurfaceLayer<'window> {
                 return Err(SurfaceLayerError::InvalidBuffer);
             }
             let transform = super::surface_layout::layer_rotation_update(
-                self.current_rotation,
-                rotation,
+                self.current_style.rotation,
+                style.rotation,
                 damage.is_some(),
             )
             .map_err(|()| SurfaceLayerError::InvalidDamage)?
@@ -634,6 +675,19 @@ impl<'window> AppSurfaceLayer<'window> {
                     .transform
                     .map(|set| (set, rotation.native_bits()))
                     .ok_or(SurfaceLayerError::TransformUnavailable)
+            })
+            .transpose()?;
+            let color = super::surface_layout::layer_color_update(
+                self.current_style.color_space,
+                style.color_space,
+                damage.is_some(),
+            )
+            .map_err(|()| SurfaceLayerError::InvalidDamage)?
+            .map(|space| {
+                self.api
+                    .color
+                    .map(|set| (set, space as u32))
+                    .ok_or(SurfaceLayerError::ColorSpaceUnavailable)
             })
             .transpose()?;
             let region = damage
@@ -714,9 +768,10 @@ impl<'window> AppSurfaceLayer<'window> {
                 presentation,
                 region,
                 transform,
+                color,
             ))
         })();
-        let (control, tx, token, state, release, timeline, presentation, region, transform) =
+        let (control, tx, token, state, release, timeline, presentation, region, transform, color) =
             match prepared {
                 Ok(value) => value,
                 Err(error) => {
@@ -743,6 +798,9 @@ impl<'window> AppSurfaceLayer<'window> {
             if let Some((set, transform)) = transform {
                 set(tx.raw.as_ptr(), control.as_ptr(), transform);
             }
+            if let Some((set, color)) = color {
+                set(tx.raw.as_ptr(), control.as_ptr(), color);
+            }
             if let Some((set, rectangles, count)) = region {
                 // The NDK copies the region synchronously into the transaction.
                 set(tx.raw.as_ptr(), control.as_ptr(), rectangles, count);
@@ -757,7 +815,7 @@ impl<'window> AppSurfaceLayer<'window> {
         }
         let previous = self.current.replace(buffer).zip(release);
         self.requires_explicit_full_damage |= damage.is_some();
-        self.current_rotation = rotation;
+        self.current_style = style;
         self.pending = Some(Pending {
             token,
             state: state.clone(),

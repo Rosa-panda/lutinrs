@@ -7,10 +7,11 @@ use core::{
     ptr::{self, NonNull},
 };
 use lutin_android_bridge::native::{
-    AppSurfaceLayer, BufferRotation, HardwareBuffer, HardwareBufferUsage, NativeFrameBudgetResult,
-    NativeFrameBudgetTicket, NativePresentationTarget, NativeSyncFence, NativeWindow, PixelFormat,
-    PixelRect, RetiredSurfaceBuffer, SurfaceCommit, SurfaceCommitStatus, SurfaceLayerError,
-    SurfaceReclaim, SurfaceReleaseStatus, SyncFenceStatus, TimerClock,
+    AppSurfaceLayer, BufferRotation, HardwareBuffer, HardwareBufferUsage, LayerColorSpace,
+    NativeFrameBudgetResult, NativeFrameBudgetTicket, NativePresentationTarget, NativeSyncFence,
+    NativeWindow, PixelFormat, PixelRect, RetiredSurfaceBuffer, SurfaceBufferStyle, SurfaceCommit,
+    SurfaceCommitStatus, SurfaceLayerError, SurfaceReclaim, SurfaceReleaseStatus, SyncFenceStatus,
+    TimerClock,
 };
 use std::{
     collections::HashMap,
@@ -57,6 +58,7 @@ enum Phase {
     Reused(SurfaceCommit),
     FreshFull(SurfaceCommit),
     Rotated(SurfaceCommit),
+    ColorOnly(SurfaceCommit),
     IdentityRestored(SurfaceCommit),
     Finished,
 }
@@ -190,7 +192,8 @@ impl Probe {
             Phase::Reused(ticket) => (ticket.status(), 3),
             Phase::FreshFull(ticket) => (ticket.status(), 4),
             Phase::Rotated(ticket) => (ticket.status(), 5),
-            Phase::IdentityRestored(ticket) => (ticket.status(), 6),
+            Phase::ColorOnly(ticket) => (ticket.status(), 6),
+            Phase::IdentityRestored(ticket) => (ticket.status(), 7),
             Phase::WaitingForNoBudget(_)
             | Phase::WaitingForBudget(_, _)
             | Phase::Release(_)
@@ -218,11 +221,21 @@ impl Probe {
                     "verified own SurfaceControl rotated buffer completed",
                     self.instance,
                 );
-                self.clear_rotation_fixture()
+                self.submit_after_style_rejection(Some(SurfaceBufferStyle {
+                    rotation: BufferRotation::Identity,
+                    color_space: LayerColorSpace::DisplayP3,
+                }))
             }
             SurfaceCommitStatus::Completed if submission == 6 => {
                 marker(
-                    "verified own SurfaceControl identity restoration completed",
+                    "verified own SurfaceControl color-space buffer completed",
+                    self.instance,
+                );
+                self.submit_after_style_rejection(None)
+            }
+            SurfaceCommitStatus::Completed if submission == 7 => {
+                marker(
+                    "verified own SurfaceControl default buffer style restored",
                     self.instance,
                 );
                 self.phase = Phase::Finished;
@@ -378,7 +391,7 @@ impl Probe {
         }
     }
 
-    fn clear_rotation_fixture(&mut self) -> bool {
+    fn submit_after_style_rejection(&mut self, style: Option<SurfaceBufferStyle>) -> bool {
         let cleared = fresh_buffer().and_then(|mut buffer| {
             let mut pixels = [0u8; 8 * 8 * 4];
             pixels.as_chunks_mut::<4>().0.fill([0x80, 0x30, 0x50, 0xff]);
@@ -394,14 +407,29 @@ impl Probe {
                 _ => return Err(()),
             };
             marker(
-                "verified own SurfaceControl partial damage after rotation rejected",
+                if style.is_some() {
+                    "verified own SurfaceControl partial damage after rotation rejected"
+                } else {
+                    "verified own SurfaceControl partial damage after color change rejected"
+                },
                 self.instance,
             );
-            unsafe { self.layer.submit(buffer, None) }.map_err(|_| ())
+            unsafe {
+                if let Some(style) = style {
+                    self.layer.submit_styled(buffer, None, style, None, false)
+                } else {
+                    self.layer.submit(buffer, None)
+                }
+            }
+            .map_err(|_| ())
         });
         match cleared {
             Ok(ticket) => {
-                self.phase = Phase::IdentityRestored(ticket);
+                self.phase = if style.is_some() {
+                    Phase::ColorOnly(ticket)
+                } else {
+                    Phase::IdentityRestored(ticket)
+                };
                 self.frames = 0;
                 true
             }
