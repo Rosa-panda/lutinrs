@@ -3804,11 +3804,23 @@ fn verify_bundled_aac(
     if api_level < 30 {
         return Ok(());
     }
-    let mut compressed = manager.open("lutinrs-silent-deflated.mp4")?;
-    let borrowed = compressed.borrow_buffer(128 * 1024)?;
-    let sealed = lutin_android_bridge::native::SealedAppMemory::from_bytes(
-        c"lutinrs-media", borrowed.as_bytes(), 128 * 1024,
-    )?;
+    let mut compressed = manager.open_with_mode("lutinrs-silent-deflated.mp4", lutin_android_bridge::raw::android::AssetMode::Random)?;
+    let length = compressed.len()?;
+    compressed.seek(SeekFrom::Start(3))?;
+    if compressed.seal_range(c"lutinrs-bad-media", length, 1, 128 * 1024).is_ok()
+        || compressed.stream_position()? != 3
+    {
+        return Err("APK sealing admitted an out-of-range extent or changed cursor".into());
+    }
+    let prefix = compressed.seal_range(c"lutinrs-media-header", 4, 4, 4)?;
+    if prefix.map()?.bytes() != b"ftyp" || compressed.stream_position()? != 3 {
+        return Err("direct APK seal did not preserve the requested subrange and cursor".into());
+    }
+    let sealed = compressed.seal_range(c"lutinrs-media", 0, length, 128 * 1024)?;
+    if compressed.stream_position()? != 3 {
+        return Err("direct APK sealing did not restore the asset cursor".into());
+    }
+    log::info!("LutinRS verified direct compressed APK stream into sealed memory");
     let length = sealed.len() as u64;
     if !matches!(
         AacMediaExtractor::from_sealed_memory(&sealed, length, 1),

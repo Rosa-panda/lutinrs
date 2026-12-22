@@ -340,3 +340,11 @@ descriptor. It also checks sync seek from between the packets and a bounded
 end of stream. The immutable stored length is used to reject empty,
 overflowing, or out-of-range extents before duplicating the descriptor. This does not validate recording, playback to a display or
 arbitrary externally provided media.
+
+For compressed APK assets, `AppAsset::seal_range` streams the bounded
+extent directly into the temporary writable mapping before sealing it.
+It avoids asking Android for a whole-asset view and restores the original
+asset cursor before publishing the descriptor. The fixture checks the cursor
+after both a rejected range and a successful stream. An uncompressed asset
+still benefits from the cheaper existing APK descriptor extent. See the
+[NDK asset seek and read contract](https://developer.android.com/ndk/reference/group/asset).

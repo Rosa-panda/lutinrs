@@ -19,13 +19,23 @@ fn buffer_length(length: u64, max_bytes: u64) -> Option<usize> {
         .filter(|&n| n <= isize::MAX as usize)
 }
 
+#[cfg(any(target_os = "android", test))]
+fn asset_extent_capacity(total: u64, offset: u64, length: u64, maximum: u64) -> Option<usize> {
+    let end = offset.checked_add(length)?;
+    if end > total || end > i64::MAX as u64 {
+        return None;
+    }
+    buffer_length(length, maximum)
+}
+
 #[cfg(target_os = "android")]
 mod platform {
     use super::super::super::{Env, Error, OwnedRef, RawEnv};
     use super::super::asset_region::AssetRegion;
     use super::super::calls::object_no_args;
     use super::super::native_configuration::NativeConfiguration;
-    use super::{buffer_length, valid_path};
+    use super::{asset_extent_capacity, buffer_length, valid_path};
+    use crate::native::{SealedAppMemory, SealedMemoryGenerationError};
     use core::{
         ffi::{c_char, c_void, CStr},
         marker::PhantomData,
@@ -273,6 +283,41 @@ mod platform {
                 .map_err(|_| io::Error::other("invalid APK asset length"))
         }
 
+        /// Stream only this APK asset range into newly sealed anonymous
+        /// memory, without requesting a whole-asset buffer. This also works
+        /// for a compressed asset without a file descriptor extent. Android
+        /// may still decompress internally; this avoids an intermediate
+        /// full-size app buffer, not the act of decompression or copying.
+        ///
+        /// The current cursor is restored before a result is exposed. If
+        /// Android cannot restore it, return the seek error and discard any
+        /// new descriptor. This requires runtime support for full seals.
+        pub fn seal_range(
+            &mut self, name: &CStr, offset: u64, length: u64, max_bytes: u64,
+        ) -> io::Result<SealedAppMemory> {
+            let capacity = asset_extent_capacity(self.len()?, offset, length, max_bytes)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "APK asset extent or byte limit"))?;
+            let saved = self.stream_position()?;
+            let mut touched_cursor = false;
+            let sealed = SealedAppMemory::try_generate(name, capacity, |target| {
+                touched_cursor = true;
+                if self.seek(SeekFrom::Start(offset))? != offset {
+                    return Err(io::Error::other("APK asset did not reach requested extent"));
+                }
+                self.read_exact(target)?;
+                Ok(target.len())
+            });
+            if touched_cursor && self.seek(SeekFrom::Start(saved))? != saved {
+                return Err(io::Error::other("APK asset cursor could not be restored"));
+            }
+            sealed.map_err(|failure| match failure {
+                SealedMemoryGenerationError::Generate(error)
+                | SealedMemoryGenerationError::Native(error) => error,
+                SealedMemoryGenerationError::LengthOutOfBounds =>
+                    io::Error::new(io::ErrorKind::InvalidInput, "APK asset sealed extent is too large"),
+            })
+        }
+
         /// Borrow Android's whole asset buffer without copying into Rust.
         ///
         /// Android can allocate and decompress into RAM on the first call.
@@ -453,4 +498,16 @@ mod tests {
             assert!(!valid_path(bad, false));
         }
     }
+}
+
+
+#[cfg(test)]
+#[test]
+fn sealed_asset_extent_checks_source_and_size_before_allocation() {
+    assert_eq!(asset_extent_capacity(30, 7, 14, 14), Some(14));
+    assert_eq!(asset_extent_capacity(30, 30, 0, 1), Some(0));
+    assert_eq!(asset_extent_capacity(30, 30, 1, 5), None);
+    assert_eq!(asset_extent_capacity(30, 7, 14, 13), None);
+    assert_eq!(asset_extent_capacity(u64::MAX, u64::MAX, 1, u64::MAX), None);
+    assert_eq!(asset_extent_capacity(u64::MAX, i64::MAX as u64, 1, u64::MAX), None);
 }
