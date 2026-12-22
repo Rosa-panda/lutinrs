@@ -2777,7 +2777,7 @@ fn verify_native_egl() -> Result<(), Box<dyn std::error::Error>> {
     // Own off-screen buffer: no display capture and no other app surface.
     std::thread::spawn(|| -> Result<(), String> {
         use lutin_android_bridge::native::{
-            EglDisplay, EglError, EglSurfaceKind, EglSwapDamage, PixelRect,
+            EglDisplay, EglError, EglRedrawPlan, EglSurfaceKind, EglSwapDamage, PixelRect,
         };
         use std::time::Duration;
         #[link(name = "GLESv2")]
@@ -2836,6 +2836,9 @@ fn verify_native_egl() -> Result<(), Box<dyn std::error::Error>> {
             let mut current = context.bind(&mut surface)?;
             let damage = PixelRect::new(2, 1, 6, 3).ok_or("fixture damage bounds")?;
             let invalid = PixelRect::new(2, 1, 17, 3).ok_or("fixture invalid damage bounds")?;
+            if current.plan_redraw(&[damage])? != EglRedrawPlan::Full {
+                return Err("EGL first redraw did not require full content".into());
+            }
             if !matches!(current.swap_with_damage(&[invalid]), Err(EglError::InvalidDamage)) {
                 return Err("EGL accepted damage outside the private surface".into());
             }
@@ -2863,6 +2866,18 @@ fn verify_native_egl() -> Result<(), Box<dyn std::error::Error>> {
                 return Err("EGL first damaged swap did not establish a full baseline".into());
             }
             wait_for_buffer()?;
+            let observed_age = current.back_buffer_age()?;
+            match (observed_age, current.plan_redraw(&[damage])?) {
+                (Some(1), EglRedrawPlan::Partial(region))
+                    if region.rectangles().eq([damage]) => {}
+                (age, EglRedrawPlan::Full) if age != Some(1) => {}
+                _ => return Err("EGL buffer age selected an inconsistent redraw plan".into()),
+            }
+            if observed_age.is_some() {
+                log::info!("LutinRS verified native EGL buffer-age redraw plan before rendering");
+            } else {
+                log::info!("LutinRS verified full redraw when EGL buffer age is unavailable");
+            }
             unsafe {
                 glClearColor(1.0, 0.0, 0.0, 1.0);
                 glClear(0x4000);

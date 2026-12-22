@@ -95,3 +95,21 @@ whether the driver extension or full fallback was used.
 
 Sources: [Khronos KHR extension](https://registry.khronos.org/EGL/extensions/KHR/EGL_KHR_swap_buffers_with_damage.txt),
 [AOSP EGL implementation](https://android.googlesource.com/platform/frameworks/native/+/510a81f514523c555174f40316887f22838d5e58/opengl/libs/EGL/egl_platform_entries.cpp).
+
+
+### Plan repairs from native back-buffer age
+
+Before drawing, query `plan_redraw` with the actual difference from the
+last submitted image. The planner uses the driver's reported age and a
+bounded history of the last four successfully submitted frame differences.
+It keeps up to eight rectangles, discards contained duplicates, and asks
+for a full redraw for age zero/unknown, resize, insufficient history, a full
+update in the relevant history, or rectangle overflow. The repair plan is
+for drawing; pass the original difference to `swap_with_damage`.
+Call `invalidate_redraw_history` after a native window or pixel-ownership
+change the library could not observe. A plain swap also retires history.
+
+Sources: [EXT buffer-age semantics](https://registry.khronos.org/EGL/extensions/EXT/EGL_EXT_buffer_age.txt),
+[KHR partial update and separate surface damage](https://registry.khronos.org/EGL/extensions/KHR/EGL_KHR_partial_update.txt).
+The planner does not automatically replay GL commands, set a pre-render
+driver damage region, or imply that driver work has been reduced.

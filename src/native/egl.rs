@@ -1,6 +1,7 @@
 //! Native EGL 1.4 rendering resources for the application's own surfaces.
 //! EGL displays are process-global and therefore are never auto-terminated
 //! by this module. Contexts and surfaces have independent Rust ownership.
+use super::{EglRedrawPlan, egl_redraw::RedrawHistory};
 use super::{NativeWindow, PixelRect, egl_damage::to_egl_rectangles};
 use core::{
     cell::OnceCell,
@@ -27,6 +28,7 @@ const BLUE_SIZE: i32 = 0x3022;
 const ALPHA_SIZE: i32 = 0x3021;
 const NATIVE_VISUAL_ID: i32 = 0x302e;
 const EXTENSIONS: i32 = 0x3055;
+const BUFFER_AGE: i32 = 0x313d;
 const RECORDABLE_ANDROID: i32 = 0x3142;
 type EglProc = unsafe extern "C" fn();
 type SwapDamageFn = unsafe extern "C" fn(Handle, Handle, *mut i32, i32) -> EglBoolean;
@@ -80,6 +82,7 @@ unsafe extern "C" {
 pub enum EglError {
     InvalidSize,
     InvalidDamage,
+    InvalidBufferAge,
     InvalidTimestamp,
     UnsupportedExtension,
     NoConfiguration,
@@ -139,6 +142,7 @@ pub struct EglDisplay {
     raw: Handle,
     version: (i32, i32),
     swap_damage: OnceCell<Option<SwapDamageFn>>,
+    buffer_age: OnceCell<bool>,
     _thread: PhantomData<Rc<()>>,
 }
 impl EglDisplay {
@@ -152,6 +156,7 @@ impl EglDisplay {
             raw,
             version: (major, minor),
             swap_damage: OnceCell::new(),
+            buffer_age: OnceCell::new(),
             _thread: PhantomData,
         })
     }
@@ -307,6 +312,7 @@ impl<'d> EglConfig<'d> {
             raw,
             kind: EglSurfaceKind::Pbuffer,
             damage_baseline: None,
+            redraw: RedrawHistory::default(),
             _window: PhantomData,
         })
     }
@@ -330,6 +336,7 @@ impl<'d> EglConfig<'d> {
             raw,
             kind: EglSurfaceKind::Window,
             damage_baseline: None,
+            redraw: RedrawHistory::default(),
             _window: PhantomData,
         })
     }
@@ -341,6 +348,7 @@ pub struct EglSurface<'d, 'w> {
     raw: Handle,
     kind: EglSurfaceKind,
     damage_baseline: Option<(i32, i32)>,
+    redraw: RedrawHistory,
     _window: PhantomData<&'w mut NativeWindow>,
 }
 impl EglSurface<'_, '_> {
@@ -433,11 +441,62 @@ pub struct CurrentEgl<'a, 'd, 'w> {
 }
 impl CurrentEgl<'_, '_, '_> {
     pub fn swap(&mut self) -> Result<(), EglError> {
-        self.surface.damage_baseline = None;
+        self.invalidate_redraw_history();
+        self.swap_native()
+    }
+
+    fn swap_native(&mut self) -> Result<(), EglError> {
         check("eglSwapBuffers", unsafe {
             eglSwapBuffers(self.context.display.raw, self.surface.raw)
         })
     }
+    /// Forget EGL repair history if the app sees a window/ownership change
+    /// that is not observed as a size change, or takes over the native surface.
+    pub fn invalidate_redraw_history(&mut self) {
+        self.surface.damage_baseline = None;
+        self.surface.redraw.reset();
+    }
+
+    /// Query the age of the current window back buffer before rendering.
+    /// None means neither buffer-age extension is advertised; zero means
+    /// the driver's current buffer content is undefined.
+    pub fn back_buffer_age(&self) -> Result<Option<u32>, EglError> {
+        if self.surface.kind != EglSurfaceKind::Window {
+            return Err(EglError::SurfaceMismatch);
+        }
+        let display = self.context.display;
+        if !*display.buffer_age.get_or_init(|| {
+            has_extension(display.raw, b"EGL_EXT_buffer_age")
+                || has_extension(display.raw, b"EGL_KHR_partial_update")
+        }) {
+            return Ok(None);
+        }
+        let mut age = 0;
+        check("eglQuerySurface buffer age", unsafe {
+            eglQuerySurface(display.raw, self.surface.raw, BUFFER_AGE, &mut age)
+        })?;
+        u32::try_from(age)
+            .map(Some)
+            .map_err(|_| EglError::InvalidBufferAge)
+    }
+
+    /// Plan back-buffer repairs before drawing. Current damage is in
+    /// top-left pixels relative to the last submitted frame, not merely
+    /// the current allocation's old content. Unknown storage or a history
+    /// gap yields Full. Pass the original changed region, not the repair
+    /// plan, to swap_with_damage once the whole image is valid.
+    pub fn plan_redraw(&self, damage: &[PixelRect]) -> Result<EglRedrawPlan, EglError> {
+        if self.surface.kind != EglSurfaceKind::Window {
+            return Err(EglError::SurfaceMismatch);
+        }
+        let size = self.surface.size()?;
+        to_egl_rectangles(size, damage).ok_or(EglError::InvalidDamage)?;
+        Ok(self
+            .surface
+            .redraw
+            .plan(size, self.back_buffer_age()?, damage))
+    }
+
     /// Submit fully initialized window pixels with an optional compositor
     /// damage hint. The rectangles use top-left surface coordinates. An empty
     /// list, initial frame, observed resize or missing extension uses
@@ -454,6 +513,7 @@ impl CurrentEgl<'_, '_, '_> {
             .display
             .damage_api()
             .filter(|_| !damage.is_empty() && self.surface.damage_baseline == Some(size));
+        let known_baseline = self.surface.damage_baseline == Some(size);
         self.surface.damage_baseline = None;
         let result = if let Some(call) = call {
             check("eglSwapBuffersWithDamage", unsafe {
@@ -463,14 +523,21 @@ impl CurrentEgl<'_, '_, '_> {
                     native.as_mut_ptr().cast(),
                     damage.len() as i32,
                 )
-            })?;
-            EglSwapDamage::DamageHint
+            })
+            .map(|_| EglSwapDamage::DamageHint)
         } else {
-            self.swap()?;
-            EglSwapDamage::Full
+            self.swap_native().map(|_| EglSwapDamage::Full)
         };
-        self.surface.damage_baseline = Some(size);
-        Ok(result)
+        if result.is_ok() {
+            self.surface.damage_baseline = Some(size);
+            self.surface.redraw.record(
+                size,
+                (known_baseline && !damage.is_empty()).then_some(damage),
+            );
+        } else {
+            self.surface.redraw.reset();
+        }
+        result
     }
 
     /// Tag and submit a window frame to EGL with an encoder media

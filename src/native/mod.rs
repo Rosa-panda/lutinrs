@@ -73,6 +73,10 @@ pub use looper::{NativeLooper, RearmError, RegisterError, WakeHandle};
 mod egl;
 #[cfg(any(target_os = "android", test))]
 mod egl_damage;
+#[cfg(any(target_os = "android", test))]
+mod egl_redraw;
+#[cfg(any(target_os = "android", test))]
+pub use egl_redraw::{EglRedrawPlan, EglRedrawRegion};
 #[cfg(target_os = "android")]
 pub use egl::{CurrentEgl, EglConfig, EglContext, EglDisplay, EglError, EglSurface, EglSurfaceKind, EglSwapDamage};
 #[cfg(target_os = "android")]
