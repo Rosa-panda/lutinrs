@@ -11,7 +11,7 @@ use core::{
 };
 use std::{
     collections::HashMap,
-    os::fd::{IntoRawFd, OwnedFd},
+    os::fd::{AsFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd},
     sync::{Arc, Mutex, OnceLock, Weak},
 };
 #[repr(C)]
@@ -37,6 +37,9 @@ struct Api {
     visibility: unsafe extern "C" fn(*mut Transaction, *mut Control, i8),
     buffer: unsafe extern "C" fn(*mut Transaction, *mut Control, *mut c_void, i32),
     complete: unsafe extern "C" fn(*mut Transaction, *mut c_void, Complete),
+    stats_layers: unsafe extern "C" fn(*mut Stats, *mut *mut *mut Control, *mut usize),
+    release_stats_layers: unsafe extern "C" fn(*mut *mut Control),
+    previous_fence: unsafe extern "C" fn(*mut Stats, *mut Control) -> i32,
 }
 #[link(name = "dl")]
 unsafe extern "C" {
@@ -100,6 +103,18 @@ fn api() -> Result<&'static Api, SurfaceLayerError> {
                 c"ASurfaceTransaction_setOnComplete",
                 unsafe extern "C" fn(*mut Transaction, *mut c_void, Complete)
             ),
+            stats_layers: get!(
+                c"ASurfaceTransactionStats_getASurfaceControls",
+                unsafe extern "C" fn(*mut Stats, *mut *mut *mut Control, *mut usize)
+            ),
+            release_stats_layers: get!(
+                c"ASurfaceTransactionStats_releaseASurfaceControls",
+                unsafe extern "C" fn(*mut *mut Control)
+            ),
+            previous_fence: get!(
+                c"ASurfaceTransactionStats_getPreviousReleaseFenceFd",
+                unsafe extern "C" fn(*mut Stats, *mut Control) -> i32
+            ),
         };
         core::mem::forget(guard);
         Some(result)
@@ -124,25 +139,73 @@ impl core::fmt::Display for SurfaceLayerError {
 }
 impl std::error::Error for SurfaceLayerError {}
 static NEXT: AtomicUsize = AtomicUsize::new(1);
-static CALLBACKS: OnceLock<Mutex<HashMap<usize, Weak<State>>>> = OnceLock::new();
-fn callbacks() -> &'static Mutex<HashMap<usize, Weak<State>>> {
+struct ReleaseSlot {
+    expected_layer: usize,
+    fence: Mutex<Option<OwnedFd>>,
+}
+struct Callback {
+    state: Weak<State>,
+    release: Option<Weak<ReleaseSlot>>,
+}
+static CALLBACKS: OnceLock<Mutex<HashMap<usize, Callback>>> = OnceLock::new();
+fn callbacks() -> &'static Mutex<HashMap<usize, Callback>> {
     CALLBACKS.get_or_init(|| Mutex::new(HashMap::new()))
 }
-unsafe extern "C" fn complete(data: *mut c_void, _stats: *mut Stats) {
+unsafe extern "C" fn complete(data: *mut c_void, stats: *mut Stats) {
     // Completion may run on any framework thread. The opaque token is
     // never dereferenced. The stats pointer never leaves the callback.
-    let state = callbacks()
+    let entry = callbacks()
         .lock()
         .ok()
-        .and_then(|mut map| map.remove(&data.addr()))
-        .and_then(|state| state.upgrade());
-    if let Some(state) = state {
-        state.transition(1);
+        .and_then(|mut map| map.remove(&data.addr()));
+    if let Some(entry) = entry {
+        if let Some(state) = entry.state.upgrade() {
+            if let Some(release) = entry.release.and_then(|slot| slot.upgrade()) {
+                record_release(stats, &release);
+            }
+            state.transition(1);
+        }
     }
 }
+
+fn record_release(stats: *mut Stats, release: &ReleaseSlot) {
+    let Ok(api) = api() else { return };
+    if stats.is_null() {
+        return;
+    }
+    let (mut layers, mut count) = (ptr::null_mut(), 0);
+    // SAFETY: completion scope owns valid stats and exact out pointer layout.
+    unsafe { (api.stats_layers)(stats, &mut layers, &mut count) };
+    if layers.is_null() {
+        return;
+    }
+    // This transaction touches exactly one private child. The list and its
+    // entries live within this callback; never use a cached control pointer
+    // or ask Android for stats of a control not present (it can fatally abort).
+    let fd = if count == 1 {
+        let child = unsafe { *layers };
+        if !child.is_null() && child.addr() == release.expected_layer {
+            unsafe { (api.previous_fence)(stats, child) }
+        } else {
+            -1
+        }
+    } else {
+        -1
+    };
+    unsafe { (api.release_stats_layers)(layers) };
+    // AOSP can also return -1 on a failed dup. No independently held
+    // descriptor means no return of a mutable buffer to the caller.
+    if fd >= 0 {
+        let fence = unsafe { OwnedFd::from_raw_fd(fd) };
+        if let Ok(mut slot) = release.fence.lock() {
+            *slot = Some(fence);
+        }
+    }
+}
+
 /// A read-only status handle, independent of the native layer lifetime.
 /// Completion is for the transaction, NOT permission to reuse the current
-/// displayed buffer; previous release-fence handling is a later API.
+/// displayed buffer. A separate release token is required for the previous buffer.
 #[derive(Clone)]
 pub struct SurfaceCommit(Arc<State>);
 impl SurfaceCommit {
@@ -190,13 +253,36 @@ impl core::fmt::Display for SurfaceSubmitError {
     }
 }
 impl std::error::Error for SurfaceSubmitError {}
+/// A previous app buffer paired with the compositor's separately owned
+/// release fence. It is not the buffer displayed by the current transaction.
+pub struct RetiredSurfaceBuffer {
+    buffer: HardwareBuffer,
+    release_fence: OwnedFd,
+}
+impl RetiredSurfaceBuffer {
+    /// The fence may still be unsignaled. Borrow it to establish completion.
+    pub fn release_fence(&self) -> BorrowedFd<'_> {
+        self.release_fence.as_fd()
+    }
+    /// # Safety
+    /// The caller must have verified successful release-fence completion
+    /// and ensured no other native consumer retains access to this buffer.
+    pub unsafe fn into_released_buffer(self) -> HardwareBuffer {
+        self.buffer
+    }
+}
+struct Pending {
+    token: usize,
+    state: Arc<State>,
+    previous: Option<(HardwareBuffer, Arc<ReleaseSlot>)>,
+}
 /// A child layer of this app's own live producer window. Holds the parent
 /// exclusively, and owns one pending transaction and its current immutable
-/// buffer. Replaced buffers are not returned for reuse without a release fence.
+/// buffer. An optional previous release token never exposes the current buffer.
 pub struct AppSurfaceLayer<'window> {
     api: &'static Api,
     control: Option<NonNull<Control>>,
-    pending: Option<(usize, Arc<State>)>,
+    pending: Option<Pending>,
     current: Option<HardwareBuffer>,
     _parent: PhantomData<&'window mut NativeWindow>,
     _owned_parent: Option<NativeWindow>,
@@ -224,7 +310,9 @@ impl<'window> AppSurfaceLayer<'window> {
     /// If an acquire fence is supplied it is an owned native sync fence
     /// for that exact buffer's pending writes; -1 otherwise means already
     /// synchronized. The caller cannot keep or reuse an alias for writing
-    /// until the compositor releases it. The fence is transferred once.
+    /// until the compositor releases it. The buffer must not be in use by
+    /// another presentation or native consumer when asking for reuse.
+    /// The fence is transferred once.
     pub unsafe fn submit(
         &mut self,
         buffer: HardwareBuffer,
@@ -235,11 +323,21 @@ impl<'window> AppSurfaceLayer<'window> {
             if self
                 .pending
                 .as_ref()
-                .is_some_and(|(_, state)| state.status() == SurfaceCommitStatus::Pending)
+                .is_some_and(|pending| pending.state.status() == SurfaceCommitStatus::Pending)
             {
                 return Err(SurfaceLayerError::Pending);
             }
-            if !buffer.gpu_importable() {
+            if !buffer.gpu_importable()
+                || self
+                    .current
+                    .as_ref()
+                    .is_some_and(|current| current.as_raw() == buffer.as_raw())
+                || self
+                    .pending
+                    .as_ref()
+                    .and_then(|pending| pending.previous.as_ref())
+                    .is_some_and(|(previous, _)| previous.as_raw() == buffer.as_raw())
+            {
                 return Err(SurfaceLayerError::InvalidBuffer);
             }
             let tx = Tx::new(self.api)?;
@@ -247,13 +345,25 @@ impl<'window> AppSurfaceLayer<'window> {
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
                 .map_err(|_| SurfaceLayerError::TokenExhausted)?;
             let state = Arc::new(State::new());
+            let release = self.current.as_ref().map(|_| {
+                Arc::new(ReleaseSlot {
+                    expected_layer: control.as_ptr().addr(),
+                    fence: Mutex::new(None),
+                })
+            });
             callbacks()
                 .lock()
                 .map_err(|_| SurfaceLayerError::RegistryUnavailable)?
-                .insert(token, Arc::downgrade(&state));
-            Ok((control, tx, token, state))
+                .insert(
+                    token,
+                    Callback {
+                        state: Arc::downgrade(&state),
+                        release: release.as_ref().map(Arc::downgrade),
+                    },
+                );
+            Ok((control, tx, token, state, release))
         })();
-        let (control, tx, token, state) = match prepared {
+        let (control, tx, token, state, release) = match prepared {
             Ok(value) => value,
             Err(error) => {
                 return Err(SurfaceSubmitError {
@@ -281,15 +391,36 @@ impl<'window> AppSurfaceLayer<'window> {
             );
             (self.api.apply)(tx.raw.as_ptr());
         }
-        self.pending = Some((token, state.clone()));
-        self.current = Some(buffer);
+        let previous = self.current.replace(buffer).zip(release);
+        self.pending = Some(Pending {
+            token,
+            state: state.clone(),
+            previous,
+        });
         Ok(SurfaceCommit(state))
     }
+    /// Take the prior buffer only when Android handed this transaction an
+    /// owned release fence for the same private child. The fence itself may
+    /// still be pending. Call before submitting a later replacement.
+    pub fn take_previous_release(&mut self) -> Option<RetiredSurfaceBuffer> {
+        let pending = self.pending.as_mut()?;
+        if pending.state.status() != SurfaceCommitStatus::Completed {
+            return None;
+        }
+        let (_, slot) = pending.previous.as_ref()?;
+        let release_fence = slot.fence.lock().ok()?.take()?;
+        let (buffer, _) = pending.previous.take()?;
+        Some(RetiredSurfaceBuffer {
+            buffer,
+            release_fence,
+        })
+    }
+
     fn cancel_pending(&mut self) {
-        if let Some((token, state)) = self.pending.take() {
-            state.transition(2);
+        if let Some(pending) = self.pending.take() {
+            pending.state.transition(2);
             if let Ok(mut map) = callbacks().lock() {
-                map.remove(&token);
+                map.remove(&pending.token);
             }
         }
     }

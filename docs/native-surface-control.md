@@ -13,9 +13,15 @@ borrow, and manages the child and transaction resources directly in Rust.
 - Explicit close hides and detaches only the owned child; Drop performs
   best-effort cleanup. Neither close nor transaction completion implies
   that the displayed buffer can be written again.
-- A future release-fence API must preserve the preceding buffer and
-  acquire the compositor's previous-release fence before permitting reuse.
-  Until then this API deliberately consumes submitted buffers.
+- After replacing a buffer, `take_previous_release` may return the old
+  app buffer and the independently owned compositor release fence. The
+  current buffer cannot be returned. When completion has no unambiguous
+  fence descriptor, the wrapper does not expose the old buffer for reuse.
+- The fence may still be pending. Verify successful completion before
+  calling `into_released_buffer`; transaction completion alone does not
+  prove that the compositor has released the buffer. If the app submitted
+  the same allocation through other native APIs, it also owns those
+  synchronization obligations.
 - This is not display capture or access to another application's layers.
   It does not expose compositor internals or private service interfaces.
 
@@ -35,3 +41,9 @@ into the layer. Close or drop it before returning from the matching window
 destruction callback; a retained reference does not extend Android's surface
 lifecycle. The standalone emulator fixture tests completion using a private
 synthetic image and never blocks the Activity main thread while waiting.
+
+The release callback reads only the private child entry from the documented
+NDK transaction stats. It does not persist the framework stats pointer or
+consume a fence belonging to a different layer. This is one-generation
+retirement, not a queue or buffer pool. Take a release token before submitting
+a later replacement, otherwise the retired reference is dropped.
