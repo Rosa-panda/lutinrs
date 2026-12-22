@@ -28,6 +28,7 @@ on:
       - 'tools/validation/check-ndk-asset-region.sh'
       - 'tools/validation/check-ndk-configuration.sh'
       - 'tools/validation/check-ndk-choreographer.sh'
+      - 'tools/validation/check-ndk-camera-metadata.sh'
       - 'tools/validation/build_cloud_smoke_apk.py'
       - 'tools/validation/test_build_cloud_smoke_apk.py'
       - 'tools/validation/art/**'
@@ -107,6 +108,7 @@ jobs:
           sh ../../tools/validation/check-ndk-asset-region.sh
           sh ../../tools/validation/check-ndk-configuration.sh
           sh ../../tools/validation/check-ndk-choreographer.sh
+          sh ../../tools/validation/check-ndk-camera-metadata.sh
           sh ../../tools/validation/check-ndk-activity.sh
           cargo fetch --locked --target x86_64-linux-android
           CARGO_NET_OFFLINE=true cargo apk build --target x86_64-linux-android

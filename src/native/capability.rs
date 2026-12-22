@@ -36,6 +36,8 @@ pub enum NativeFacility {
     ThermalHeadroom,
     PerformanceHint,
     AppOwnedVoipAccount,
+    DefaultNetworkCallback,
+    CameraMetadata,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NativeRequirement {
@@ -88,6 +90,8 @@ impl NativeFacility {
         Self::ThermalHeadroom,
         Self::PerformanceHint,
         Self::AppOwnedVoipAccount,
+        Self::DefaultNetworkCallback,
+        Self::CameraMetadata,
     ];
     /// Stable identifier used by the host capability matrix.
     pub const fn key(self) -> &'static str {
@@ -125,6 +129,8 @@ impl NativeFacility {
             Self::ThermalHeadroom => "thermal-headroom",
             Self::PerformanceHint => "performance-hint",
             Self::AppOwnedVoipAccount => "app-owned-voip-account",
+            Self::DefaultNetworkCallback => "default-network-callback",
+            Self::CameraMetadata => "camera-metadata",
         }
     }
 
@@ -156,6 +162,7 @@ impl NativeFacility {
             ThermalHeadroom => (31, true),
             PerformanceHint => (33, true),
             AppOwnedVoipAccount => (34, true),
+            DefaultNetworkCallback | CameraMetadata => (24, true),
         };
         NativeRequirement {
             min_api,

@@ -1,0 +1,26 @@
+# Read-only Android camera metadata ABI
+
+The Rust seam takes a valid `ACameraMetadata` from an app's public NDK
+camera characteristics or an app-owned capture callback. It does not
+enumerate devices, open a camera, request permission or access image data.
+Callback pointers stay in that callback unless the app explicitly requests
+a metadata snapshot with `ACameraMetadata_copy`.
+
+Entries are typed borrowed arrays. The NDK's unsigned 8-bit discriminator
+chooses bytes, int32, float32, int64, float64 or a pair of signed int32
+rational fields. Entry counts are elements, not bytes; the Rust boundary
+checks the exact tag, null/length/alignment and addressable slice limits.
+Unknown types are refused instead of guessed. The metadata-not-found status
+is a missing value, not an empty array. A zero denominator is left as the
+native pair; this layer never divides or infers a physical value. Tag
+arrays and entry arrays refer to Android storage and borrow the metadata
+mutably to prevent invalidation through another view operation. The
+metadata source is never freed by a borrow; the owned copy alone calls
+`ACameraMetadata_free`. No thread-safety is inferred for metadata objects.
+
+References: [public camera NDK header](https://android.googlesource.com/platform/frameworks/av/+/master/camera/ndk/include/camera/NdkCameraMetadata.h),
+[AOSP public implementation](https://android.googlesource.com/platform/frameworks/av/+/648703351fd78c1704fa413c0f375198e36039d1/camera/ndk/NdkCameraMetadata.cpp),
+and [AOSP metadata storage implementation](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/main/camera/ndk/impl/ACameraMetadata.cpp).
+The NDK r27c header check covers ABI sizes, field types and functions on
+ARM64, ARMv7, x86 and x86-64. Host tests check typed array decoding and
+refusal of invalid sizes/address layouts, not camera runtime behavior.

@@ -1,0 +1,41 @@
+#!/usr/bin/env sh
+set -eu
+: "${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME}"
+bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+src=$(mktemp)
+trap 'rm -f "$src"' EXIT
+cat > "$src" <<'C'
+#include <camera/NdkCameraMetadata.h>
+#include <stddef.h>
+#include <type_traits>
+
+static_assert(sizeof(camera_status_t) == sizeof(int32_t));
+static_assert(ACAMERA_OK == 0 && ACAMERA_ERROR_METADATA_NOT_FOUND == -10004);
+static_assert(ACAMERA_TYPE_BYTE == 0 && ACAMERA_TYPE_INT32 == 1 && ACAMERA_TYPE_FLOAT == 2);
+static_assert(ACAMERA_TYPE_INT64 == 3 && ACAMERA_TYPE_DOUBLE == 4 && ACAMERA_TYPE_RATIONAL == 5);
+using Entry = ACameraMetadata_const_entry;
+using Rational = ACameraMetadata_rational;
+static_assert(offsetof(Entry, tag) == 0 && offsetof(Entry, type) == 4 && offsetof(Entry, count) == 8);
+static_assert(offsetof(Entry, data) == (sizeof(void*) == 8 ? 16 : 12));
+static_assert(sizeof(Entry) == (sizeof(void*) == 8 ? 24 : 16));
+static_assert(std::is_same_v<decltype(Entry::tag),uint32_t>);
+static_assert(std::is_same_v<decltype(Entry::type),uint8_t>);
+static_assert(std::is_same_v<decltype(Entry::count),uint32_t>);
+static_assert(std::is_same_v<decltype(Entry::data.u8),const uint8_t*>);
+static_assert(std::is_same_v<decltype(Entry::data.i32),const int32_t*>);
+static_assert(std::is_same_v<decltype(Entry::data.f),const float*>);
+static_assert(std::is_same_v<decltype(Entry::data.i64),const int64_t*>);
+static_assert(std::is_same_v<decltype(Entry::data.d),const double*>);
+static_assert(std::is_same_v<decltype(Entry::data.r),const Rational*>);
+static_assert(sizeof(Rational) == 8 && alignof(Rational) == alignof(int32_t));
+static_assert(offsetof(Rational, denominator) == 4);
+#define EXPECT(fn,sig) static_assert(std::is_same_v<decltype(&fn),sig>,#fn " prototype")
+EXPECT(ACameraMetadata_getConstEntry,camera_status_t(*)(const ACameraMetadata*,uint32_t,Entry*));
+EXPECT(ACameraMetadata_getAllTags,camera_status_t(*)(const ACameraMetadata*,int32_t*,const uint32_t**));
+EXPECT(ACameraMetadata_copy,ACameraMetadata*(*)(const ACameraMetadata*));
+EXPECT(ACameraMetadata_free,void(*)(ACameraMetadata*));
+C
+for triple in aarch64-linux-android24 armv7a-linux-androideabi24 i686-linux-android24 x86_64-linux-android24; do
+ "$bin/$triple-clang++" -x c++ -std=c++17 -Wall -Werror -fsyntax-only "$src"
+ printf 'Read-only camera metadata ABI matched: %s\n' "$triple"
+done

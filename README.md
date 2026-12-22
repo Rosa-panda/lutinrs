@@ -91,6 +91,7 @@ See [direct NativeActivity lifecycle](docs/native-activity.md) for the Rust-only
 
 See [Rust native audio architecture](docs/native-audio.md) and [native media codec/container](docs/native-media-codec.md) for the data plane, [Telecom](docs/telecom.md) for the app-owned call-layer boundary, [EGL and native frame timing](docs/native-egl.md), [private RGBA image queue](docs/native-image-queue.md), [direct Vulkan](docs/native-vulkan.md), [app-owned SurfaceControl](docs/native-surface-control.md), [app-local Binder](docs/native-local-binder.md), and [native workload adaptation](docs/native-workload-adaptation.md).
 See [native default network callbacks](docs/native-connectivity.md) for the explicit Rust registration and cancellation contract.
+See [read-only native camera metadata](docs/native-camera-metadata.md) for the app-owned camera metadata ABI.
 
 `native::NativeFacility` provides a typed minimum-API inventory. Its
 host `capabilities` command emits the same inventory as TSV for an explicit
