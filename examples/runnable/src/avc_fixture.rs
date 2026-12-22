@@ -395,6 +395,7 @@ fn fixture(completed_release_fence: Option<NativeSyncFence>) -> Result<(), Strin
     if after.is_some() {
         log::info!("LutinRS verified native YUV dataspace before and after mapping");
     }
+    verify_synthetic_p010()?;
     log::info!("LutinRS verified borrowed native YUV planes and direct RGBA hardware conversion");
     let transferred = if let Some(fence) = completed_release_fence {
         if fence.status().map_err(|error| error.to_string())? != SyncFenceStatus::Signaled {
@@ -1042,3 +1043,34 @@ const FRAME_B: &[u8] = &[
     0x0, 0x0, 0x0, 0x1, 0x65, 0x88, 0x82, 0xe, 0x84, 0x62, 0x80, 0x0, 0xaf, 0xbc, 0x70, 0x0, 0x10,
     0x89, 0x8e, 0x0, 0x2, 0x25, 0x52, 0x75, 0xd7, 0x80,
 ];
+
+fn verify_synthetic_p010() -> Result<(), String> {
+    use lutin_android_bridge::native::{P010RgbaMatrix, P010Rows, P010View, PackedRgba10, YuvCrop};
+
+    let y = [64_u16, 940, 400, 800, 64, 940, 400, 800]
+        .into_iter()
+        .flat_map(|word| ((word << 6) | 0x3f).to_le_bytes())
+        .collect::<Vec<_>>();
+    let uv = [512_u16, 512, 624, 448]
+        .into_iter()
+        .flat_map(|word| (word << 6).to_le_bytes())
+        .collect::<Vec<_>>();
+    let crop = YuvCrop { left: 1, top: 1, right: 4, bottom: 2 };
+    let view = P010View::new(
+        4, 2, crop,
+        P010Rows { bytes: &y, stride_bytes: 8 },
+        P010Rows { bytes: &uv, stride_bytes: 8 },
+    ).map_err(|e| e.to_string())?;
+    let mut output = [0x123; 4];
+    let written = view.to_rgba10(P010RgbaMatrix::Bt709Limited, &mut output, 4)
+        .map_err(|e| e.to_string())?;
+    let colored = PackedRgba10::from_word(output[1]);
+    if written != 3 || output[0] != u32::MAX || output[3] != 0x123
+        || view.sample(1, 0) != Some([400, 624, 448])
+        || !(colored.red < colored.green && colored.green < colored.blue)
+    {
+        return Err("synthetic 10-bit P010 conversion mismatch".into());
+    }
+    log::info!("LutinRS verified synthetic P010 to packed RGBA10 without eight-bit intermediate");
+    Ok(())
+}

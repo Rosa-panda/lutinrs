@@ -95,3 +95,23 @@ together, but a second acquired frame, dropping a frame before its plane,
 or closing a reader with a live slot must fail for the expected Rust
 borrow-checker error. These tests never open a camera or allocate a device
 resource.
+
+## P010 ten-bit input
+
+`P010View` reads app-owned initialized bytes for a full even-sized P010
+allocation: luma and a separate, Cb-first interleaved chroma view with
+independent strides. It reads little-endian words, uses the upper ten bits,
+and preserves chroma phase on odd crop origins. Its fixed-point conversion
+writes R10G10B10A2 words directly, preserving an opaque ten-bit numerical
+path without an eight-bit intermediate. BT.601, BT.709, and BT.2020
+non-constant-luminance limited-range are explicit caller choices, not
+inferred from metadata. This API does not implement HDR transfer decoding,
+tonemapping, or color adaptation. It does not currently lock a native P010
+buffer or assert that Android decoded a P010 frame.
+
+The layout follows [Android ImageFormat P010](https://developer.android.com/reference/android/graphics/ImageFormat#YCBCR_P010)
+and [Android's native hardware-buffer formats](https://developer.android.com/ndk/reference/group/a-hardware-buffer).
+[libyuv's P010 implementation notes](https://chromium.googlesource.com/libyuv/libyuv/+/32ccd53bb36421bb1e47b1cfa362b9fa6825e82a%5E%21/)
+independently confirm the MSB alignment and plane order. The implementation
+uses an independently derived fixed-point matrix and tests it against a
+floating-point reference with chromatic odd-origin crops.
