@@ -3687,6 +3687,25 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
         stream.close()?;
         log::info!("LutinRS verified exact native AAudio stereo position mask");
     }
+    if api_level >= 29 {
+        use lutin_android_bridge::audio::{open_output_with_capture_restriction, OutputCaptureRestriction};
+        let (_pcm, restricted) = open_output_with_capture_restriction::<i16>(
+            OutputConfig {
+                sample_rate_hz: 48000,
+                channels: 1,
+                ring_frames: 16,
+                usage: AudioUsage::Media,
+            },
+            OutputCaptureRestriction::Disallow,
+        )?;
+        if restricted.capture_restriction() != Some(OutputCaptureRestriction::Disallow)
+            || restricted.state()? != PlaybackState::Open
+        {
+            return Err("AAudio did not report the requested playback capture opt-out".into());
+        }
+        restricted.close()?;
+        log::info!("LutinRS verified native AAudio playback capture opt-out");
+    }
     log::info!("LutinRS verified advancing native AAudio playback timestamp");
     log::info!("LutinRS verified native AAudio silence output");
     Ok(())

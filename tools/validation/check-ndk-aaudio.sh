@@ -70,6 +70,12 @@ CTRL(AAudioStream_getBufferSizeInFrames);
 CTRL(AAudioStream_getXRunCount);
 TYPE(AAudioStream_setBufferSizeInFrames, int32_t (*)(AAudioStream*, int32_t));
 TYPE(AAudioStream_waitForStateChange, int32_t (*)(AAudioStream*, int32_t, int32_t*, int64_t));
+#if __ANDROID_API__ >= 29
+TYPE(AAudioStreamBuilder_setAllowedCapturePolicy, void (*)(AAudioStreamBuilder*,int32_t));
+TYPE(AAudioStream_getAllowedCapturePolicy, int32_t (*)(AAudioStream*));
+_Static_assert(AAUDIO_ALLOW_CAPTURE_BY_SYSTEM == 2 && AAUDIO_ALLOW_CAPTURE_BY_NONE == 3,
+    "AAudio playback capture restriction values");
+#endif
 #if __ANDROID_API__ >= 32
 TYPE(AAudioStreamBuilder_setChannelMask, void (*)(AAudioStreamBuilder*,uint32_t));
 TYPE(AAudioStream_getChannelMask, uint32_t (*)(AAudioStream*));

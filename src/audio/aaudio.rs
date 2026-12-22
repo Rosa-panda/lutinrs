@@ -4,7 +4,8 @@
 use super::ring::{pcm_ring, PcmConsumer, PcmProducer, PcmRingError, PcmSample};
 use super::{
     stream_notices::{self, Publisher},
-    AudioCallbackFault, AudioOutputNotices, HardwareOutputFormat, OutputChannelLayout, PlaybackTimestamp,
+    AudioCallbackFault, AudioOutputNotices, HardwareOutputFormat, OutputCaptureRestriction,
+    OutputChannelLayout, PlaybackTimestamp,
 };
 use core::{
     cell::UnsafeCell,
@@ -208,11 +209,13 @@ pub enum AudioError {
     UnsupportedVoiceUsage,
     UnsupportedEffectSession,
     UnsupportedChannelLayout,
+    UnsupportedCaptureRestriction,
     InvalidEffectSession(i32),
     NullBuilder,
     NullStream,
     Closed,
     NegotiationMismatch,
+    CaptureRestrictionMismatch { requested: OutputCaptureRestriction, actual: i32 },
     DelayOverflow,
     InvalidCallbackBuffer,
     NoticeIo(Option<i32>),
@@ -328,6 +331,30 @@ impl ChannelLayoutApi {
                 _library: library,
                 set: core::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut Builder, u32)>(set),
                 get: core::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut Stream) -> u32>(get),
+            }
+        })
+    }
+}
+
+struct CaptureRestrictionApi {
+    _library: AudioLibrary,
+    set: unsafe extern "C" fn(*mut Builder, i32),
+    get: unsafe extern "C" fn(*mut Stream) -> i32,
+}
+impl CaptureRestrictionApi {
+    fn load() -> Result<Self, AudioError> {
+        let library = AudioLibrary::open().ok_or(AudioError::UnsupportedCaptureRestriction)?;
+        let set = library.symbol(c"AAudioStreamBuilder_setAllowedCapturePolicy");
+        let get = library.symbol(c"AAudioStream_getAllowedCapturePolicy");
+        if set.is_null() || get.is_null() {
+            return Err(AudioError::UnsupportedCaptureRestriction);
+        }
+        // SAFETY: exact public API-29 NDK signatures and a live library.
+        Ok(unsafe {
+            Self {
+                _library: library,
+                set: core::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut Builder, i32)>(set),
+                get: core::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut Stream) -> i32>(get),
             }
         })
     }
@@ -541,6 +568,7 @@ pub struct AudioOutputStream<T: PcmSample> {
     format: OutputFormat,
     effect_session: Option<NonZeroI32>,
     layout: Option<OutputChannelLayout>,
+    capture_restriction: Option<OutputCaptureRestriction>,
 }
 
 /// ID of a session newly allocated to this app-owned output stream.
@@ -596,6 +624,12 @@ impl<T: PcmSample> AudioOutputStream<T> {
     /// physical speaker arrangement or a guarantee of downstream spatialization.
     pub fn channel_layout(&self) -> Option<OutputChannelLayout> {
         self.layout
+    }
+
+    /// Restriction this stream reported at open, when explicitly requested.
+    /// Not an observation of app-global policy or any actual capture.
+    pub fn capture_restriction(&self) -> Option<OutputCaptureRestriction> {
+        self.capture_restriction
     }
 
     /// The app-local effects session, only if requested when opening.
@@ -906,17 +940,31 @@ pub fn open_output_with_channel_layout<T: PcmSample>(
     })
 }
 
+/// Open app-owned output with an explicit playback-capture opt-out.
+/// Requires both API 29 symbols; rejects a weaker or unrecognized policy.
+/// Does not start playback or recording and does not change global policy.
+pub fn open_output_with_capture_restriction<T: PcmSample>(
+    config: OutputConfig,
+    restriction: OutputCaptureRestriction,
+) -> Result<(PcmProducer<T>, AudioOutputStream<T>), AudioError> {
+    open_output_inner(config, OpenExtensions {
+        capture_restriction: Some((restriction, CaptureRestrictionApi::load()?)),
+        ..OpenExtensions::default()
+    })
+}
+
 #[derive(Default)]
 struct OpenExtensions {
     effects: Option<EffectSessionApi>,
     notices: Option<Publisher>,
     layout: Option<(OutputChannelLayout, ChannelLayoutApi)>,
+    capture_restriction: Option<(OutputCaptureRestriction, CaptureRestrictionApi)>,
 }
 fn open_output_inner<T: PcmSample>(
     config: OutputConfig,
     extensions: OpenExtensions,
 ) -> Result<(PcmProducer<T>, AudioOutputStream<T>), AudioError> {
-    let OpenExtensions { effects: effect_api, notices, layout } = extensions;
+    let OpenExtensions { effects: effect_api, notices, layout, capture_restriction } = extensions;
     if config.sample_rate_hz == 0 || config.sample_rate_hz > i32::MAX as u32 {
         return Err(AudioError::InvalidConfig);
     }
@@ -959,6 +1007,10 @@ fn open_output_inner<T: PcmSample>(
         // SAFETY: this builder is exclusively owned and not yet opened.
         unsafe { (api.set)(ptr, ALLOCATE_EFFECT_SESSION) };
     }
+    if let Some((restriction, api)) = &capture_restriction {
+        // SAFETY: matching setter on the exclusive unopened builder.
+        unsafe { (api.set)(ptr, restriction.raw()) };
+    }
     // SAFETY: stable heap callback state survives successful open until
     // native close; state remains live during builder destruction.
     let user = (&mut *callback as *mut CallbackState<T>).cast::<c_void>();
@@ -990,6 +1042,7 @@ fn open_output_inner<T: PcmSample>(
         format,
         effect_session: None,
         layout: None,
+        capture_restriction: None,
     };
     if owned.format.sample_rate_hz != config.sample_rate_hz as i32
         || owned.format.channels != config.channels as i32
@@ -1006,6 +1059,12 @@ fn open_output_inner<T: PcmSample>(
             return Err(AudioError::NegotiationMismatch);
         }
         owned.layout = Some(requested);
+    }
+    if let Some((requested, api)) = capture_restriction {
+        // SAFETY: query the actual unstarted stream while its owner is live.
+        let actual = unsafe { (api.get)(raw) };
+        owned.capture_restriction = Some(requested.confirmed(actual)
+            .ok_or(AudioError::CaptureRestrictionMismatch { requested, actual })?);
     }
     if let Some(api) = &effect_api {
         // SAFETY: only query the exact newly opened stream. A failed result

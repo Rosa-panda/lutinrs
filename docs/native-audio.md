@@ -262,3 +262,19 @@ verifies the exact returned positional mask plus ring geometry. It
 does not claim surround audio playback on physical speakers.
 
 References: [AAudio positional stream channel masks](https://developer.android.com/ndk/reference/group/audio#AAudioStreamBuilder_setChannelMask).
+
+### Opt an app-owned output stream out of playback capture
+
+On API 29+, `open_output_with_capture_restriction` requests a stream-local
+`SystemOnly` or `Disallow` policy before opening the native output.
+Both public native symbols must be available; the library rejects a
+weaker or unrecognized returned policy instead of opening unprotected
+playback. An app-global policy can be stricter and is not changed here.
+The default opener is unchanged. These checks do not enumerate other
+apps or open any input or recorder.
+
+The API 35 fixture asks for `Disallow` and requires the report to match
+on an inactive media-usage stream. It verifies native policy negotiation,
+not an attempted capture or a platform-wide privacy audit.
+
+References: [AAudio per-stream capture policy](https://developer.android.com/ndk/reference/group/audio#AAudioStreamBuilder_setAllowedCapturePolicy).
