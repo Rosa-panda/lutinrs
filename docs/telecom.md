@@ -422,3 +422,20 @@ an unexpected listener instance, a null notification, and loss of focus.
 The Android ART fixture checks the real platform signatures without
 registering a listener or touching audio. Neither fixture exercises a live
 route change.
+
+### Retain the focus listener and its session generation
+
+`focus_callback_token` captures an app session's focus generation.
+JNI adapters should pass that saved token and the actual retained
+listener receiver to `observe_focus_notification`. A closed session,
+unregistered request, different Java listener, or previous generation
+cannot change eligibility for app audio. The adapter must carry the
+generation assigned to that callback, not read the latest token on
+delivery. This does not claim app audio is audible, observe any
+other application's focus, or start/answer a call.
+
+See [Android's delayed-focus callback contract](https://developer.android.com/media/optimize/audio-focus)
+and [AOSP AudioManager's focus dispatcher](https://android.googlesource.com/platform/frameworks/base/+/master/media/java/android/media/AudioManager.java).
+The synthetic CheckJNI test covers an event before registration, wrong
+listener, valid loss and gain, post-close delivery, and reuse of the same
+fixture listener with an earlier token, without actual audio focus changes.

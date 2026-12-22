@@ -62,6 +62,11 @@ impl From<i32> for FocusChange {
         }
     }
 }
+/// Identifies an app-owned focus listener's lease, not a hardware device
+/// or platform call. The adapter records it when the session is prepared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FocusCallbackToken(usize);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AudioSessionState {
     pub open: bool,
@@ -158,6 +163,7 @@ pub struct CommunicationAudioSession<'owner, 'vm> {
     vm: &'owner Vm<'vm>,
     manager: VmGlobalInstance<'owner, 'vm>,
     request: VmGlobalInstance<'owner, 'vm>,
+    focus_listener: VmGlobalInstance<'owner, 'vm>,
     lease: Option<Lease>,
     focus_registered: bool,
     focus_granted: bool,
@@ -353,14 +359,16 @@ impl MainThread<'_, '_> {
         )?;
         let request = unsafe { object(env, request.ptr, build, &[], "AudioFocusRequest") }?;
 
-        // Both global refs acquired before any OS focus/mode change. On
+        // Global refs acquired before any OS focus/mode change. On
         // failure here there is no platform resource acquisition to roll back.
         let manager = vm.keep_instance(&LocalInstance(manager))?;
         let request = vm.keep_instance(&LocalInstance(request))?;
+        let focus_listener = vm.keep_instance(listener)?;
         Ok(CommunicationAudioSession {
             vm,
             manager,
             request,
+            focus_listener,
             lease: Some(lease),
             focus_registered: false,
             focus_granted: false,
@@ -498,9 +506,42 @@ impl CommunicationAudioSession<'_, '_> {
         }
         Ok(())
     }
+    /// Capture the listener lease token to accompany app-dispatched callbacks.
+    pub fn focus_callback_token(&self) -> Option<FocusCallbackToken> {
+        self.lease.as_ref().map(|lease| FocusCallbackToken(lease.generation))
+    }
+
+    /// Apply an Android focus event only for the active request, exact
+    /// retained listener object and correct app lease generation.
+    ///
+    /// # Safety
+    /// receiver is a live listener reference in this JNI frame. Forward
+    /// the actual framework code with the token the app captured for this
+    /// callback's lease, not a token looked up after a later session starts.
+    pub unsafe fn observe_focus_notification(
+        &mut self,
+        main: &MainThread<'_, '_>,
+        token: FocusCallbackToken,
+        receiver: NonNull<c_void>,
+        code: i32,
+    ) -> Result<(), Error> {
+        let env = main.env();
+        self.check(env)?;
+        if self.focus_callback_token() != Some(token) || !self.focus_registered {
+            return Err(Error::CommunicationFocusCallbackUnavailable);
+        }
+        let listener = self.focus_listener.local(env)?;
+        let expected = NonNull::new(listener.as_raw()).ok_or(Error::NullResult("focus listener"))?;
+        if !unsafe { env.is_same_object(expected, receiver) }? {
+            return Err(Error::CommunicationFocusCallbackUnavailable);
+        }
+        self.on_focus_change(main, code.into())
+    }
+
     /// Forward the app listener's focus callback for this exact session.
     /// Loss marks media ineligible, allowing the app to pause/stop its own
     /// AAudio data plane. Gain does not automatically initiate any call.
+    /// JNI adapters should use observe_focus_notification to verify ownership.
     pub fn on_focus_change(
         &mut self,
         main: &MainThread<'_, '_>,

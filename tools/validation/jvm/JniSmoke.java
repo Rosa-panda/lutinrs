@@ -429,7 +429,7 @@ public final class JniSmoke {
             throw new AssertionError("focus denial altered audio mode");
         audioContext.audio.focusResult = 1;
         if (communicationAudio(audioContext, 2) != 0 || audioContext.audio.active != null || audioContext.audio.mode != 0 || audioContext.audio.selected != -1 || audioContext.audio.routeListener != null
-                || !audioContext.audio.operations.equals(java.util.List.of("focus","focus","mode3","listen","route","unlisten","clear","mode0","abandon")))
+                || !audioContext.audio.operations.equals(java.util.List.of("focus","focus","mode3","listen","route","unlisten","clear","mode0","abandon","focus","mode3","mode0","abandon")))
             throw new AssertionError("communication lifecycle order mismatch: "+audioContext.audio.operations);
         android.content.Context retryContext = new android.content.Context();
         retryContext.allowAudioSettings = true;
