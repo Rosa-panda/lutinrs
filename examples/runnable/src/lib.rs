@@ -2108,6 +2108,11 @@ fn verify_native_png16_encode() -> Result<(), Box<dyn std::error::Error>> {
                     let binding = (|| -> Result<bool, VulkanError> {
                         let instance = NativeVulkanInstance::for_hardware_images()?;
                         let mut device = instance.hardware_image_device()?;
+                        if device.f16_transfer_source_eligible(&native)? {
+                            log::info!("LutinRS verified exact decoded F16 allocation is eligible for Vulkan transfer source");
+                        } else {
+                            log::info!("LutinRS exact decoded F16 Vulkan transfer source unavailable");
+                        }
                         // SAFETY: CPU read unlock completed; this is the
                         // same private allocation and no GPU work is pending.
                         let bound = unsafe { device.bind_f16_buffer(&mut native) }?;

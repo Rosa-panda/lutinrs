@@ -11,6 +11,8 @@ const RGBA: u32 = 37;
 const RGBA_PACKED_10: u32 = 64;
 const RGBA_FLOAT_16: u32 = 97;
 const SAMPLED: u32 = 4;
+const TRANSFER_SOURCE: u32 = 1;
+const SAMPLED_FEATURE: u32 = 1;
 const IMAGE_2D: u32 = 1;
 const FORMAT_NOT_SUPPORTED: i32 = -11;
 const EXT_AHB: &CStr = c"VK_ANDROID_external_memory_android_hardware_buffer";
@@ -422,15 +424,27 @@ impl NativeVulkanImageDevice {
         unsafe { self.bind_packed_color(buffer, PixelFormat::RgbaF16, RGBA_FLOAT_16) }
     }
 
-    unsafe fn bind_packed_color<'device, 'buffer>(
-        &'device mut self,
-        buffer: &'buffer mut HardwareBuffer,
+    /// Check whether this exact app-owned F16 allocation is eligible for a
+    /// concrete sampled Vulkan image with TRANSFER_SRC enabled.
+    ///
+    /// The driver checks the requested usage combination, extent and
+    /// dedicated-import parameters against the actual Android buffer.
+    /// No image is created, queue ownership changed, or pixels read.
+    pub fn f16_transfer_source_eligible(&self, buffer: &HardwareBuffer) -> Result<bool, VulkanError> {
+        match self.packed_binding_info(buffer, PixelFormat::RgbaF16, RGBA_FLOAT_16, SAMPLED | TRANSFER_SOURCE) {
+            Ok(_) => Ok(true),
+            Err(VulkanError::Unavailable) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn packed_binding_info(
+        &self,
+        buffer: &HardwareBuffer,
         pixel_format: PixelFormat,
         vk_format: u32,
-    ) -> Result<VulkanHardwareImage<'device, 'buffer>, VulkanError> {
-        if self.active_image != null_non_dispatch() || self.active_memory != null_non_dispatch() {
-            return Err(VulkanError::HardwareImageOutstanding);
-        }
+        image_usage: u32,
+    ) -> Result<(u64, u32), VulkanError> {
         let layout = buffer.layout();
         if !buffer.gpu_importable() || layout.format() != pixel_format {
             return Err(VulkanError::Unavailable);
@@ -446,7 +460,7 @@ impl NativeVulkanImageDevice {
             format: vk_format,
             kind: IMAGE_2D,
             tiling: 0,
-            usage: SAMPLED,
+            usage: image_usage,
             flags: 0,
         };
         let mut usage = AndroidUsage {
@@ -508,16 +522,32 @@ impl NativeVulkanImageDevice {
             (self.get_buffer)(raw, buffer.as_raw().as_ptr().cast_const(), &mut props)
         })?;
         if format.format != vk_format
-            || format.features & 1 == 0
+            || format.features & SAMPLED_FEATURE == 0
             || props.allocation_size == 0
             || props.allocation_size > out.properties.max_resource
             || props.memory_types == 0
         {
             return Err(VulkanError::Unavailable);
         }
+        Ok((props.allocation_size, props.memory_types))
+    }
+
+    unsafe fn bind_packed_color<'device, 'buffer>(
+        &'device mut self,
+        buffer: &'buffer mut HardwareBuffer,
+        pixel_format: PixelFormat,
+        vk_format: u32,
+    ) -> Result<VulkanHardwareImage<'device, 'buffer>, VulkanError> {
+        if self.active_image != null_non_dispatch() || self.active_memory != null_non_dispatch() {
+            return Err(VulkanError::HardwareImageOutstanding);
+        }
+        let layout = buffer.layout();
+        let (allocation_size, memory_types) =
+            self.packed_binding_info(buffer, pixel_format, vk_format, SAMPLED)?;
+        let raw = self.device.as_ptr();
         let guard = VulkanHardwareImage {
             device: self,
-            allocation_size: props.allocation_size,
+            allocation_size,
             dimensions: (layout.width(), layout.height()),
             pixel_format,
             _buffer: PhantomData,
@@ -573,8 +603,8 @@ impl NativeVulkanImageDevice {
         let allocate = MemoryAllocate {
             stype: 5,
             next: (&import as *const ImportBuffer).cast(),
-            size: props.allocation_size,
-            memory_type: props.memory_types.trailing_zeros(),
+            size: allocation_size,
+            memory_type: memory_types.trailing_zeros(),
         };
         let mut memory = null_non_dispatch();
         check("vkAllocateMemory dedicated AHB", unsafe {

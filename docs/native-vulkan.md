@@ -109,3 +109,12 @@ wait; the fixture uses a non-square 7×3 image and two distinct colors.
 This is not yet a copy from an Android hardware image and does not represent
 external queue ownership or an HDR path. See [Vulkan clear commands](https://docs.vulkan.org/spec/latest/chapters/clears.html)
 and [image-to-buffer transfer](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdCopyImageToBuffer.html).
+
+Before a prospective Android-to-Vulkan transfer, the application can ask
+whether the exact F16 hardware allocation is eligible as a sampled image
+with transfer-source usage. The query checks the concrete format, size,
+dedicated Android external-memory support and the driver's required Android
+usage flags against that allocation. This is not a queue acquisition,
+transfer operation, or evidence that previously written pixels survive a
+layout transition. See the
+[Android hardware buffer usage and import rules](https://docs.vulkan.org/spec/latest/chapters/memory.html#memory-external-android-hardware-buffer).
