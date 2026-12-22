@@ -159,3 +159,15 @@ sRGB request separately from Android's default, whose pixel data must not be
 assumed to be sRGB. The synthetic linear PNG fixture checks the conversion
 rather than only checking whether Android accepted the setting. See the
 [NDK dataspace contract](https://developer.android.com/ndk/reference/group/image-decoder#aimagedecoder_setdataspace).
+
+
+### Direct app-file decode
+
+`NativeImageDecoder::from_file` and `sampled_from_file` stream a readable,
+seekable regular file through the public `AImageDecoder_createFromFd` interface.
+They rewind the input, then borrow it until the decoder drops. The input
+offset after decoding is unspecified. Neither method closes the caller's
+descriptor or copies all encoded bytes into a Rust buffer. Cloned descriptors
+can share an offset, so keep other reads/seeks and writers out of that interval.
+This complements atomic local PNG publication: commit first, then open the
+published entry as a fresh reader. See the [NDK file-source contract](https://developer.android.com/ndk/reference/group/image-decoder#aimagedecoder_createfromfd).

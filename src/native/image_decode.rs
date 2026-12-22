@@ -4,6 +4,8 @@ pub enum ImageDecodeError {
     Unavailable,
     InvalidInput,
     AssetSeekFailed,
+    FileMetadataFailed(std::io::ErrorKind),
+    FileSeekFailed(std::io::ErrorKind),
     InvalidGeometry,
     InvalidStride,
     ExceedsOutputBudget,
@@ -137,12 +139,15 @@ mod android {
         ptr::NonNull,
     };
     use std::{
+        fs::File,
         io::{Seek, SeekFrom},
+        os::fd::AsRawFd,
         rc::Rc,
         sync::OnceLock,
     };
 
     type Open = unsafe extern "C" fn(*const c_void, usize, *mut *mut c_void) -> i32;
+    type OpenFd = unsafe extern "C" fn(i32, *mut *mut c_void) -> i32;
     type OpenAsset = unsafe extern "C" fn(*mut c_void, *mut *mut c_void) -> i32;
     type Delete = unsafe extern "C" fn(*mut c_void);
     type Header = unsafe extern "C" fn(*const c_void) -> *const c_void;
@@ -156,6 +161,7 @@ mod android {
     struct Api {
         open: Open,
         open_asset: Option<OpenAsset>,
+        open_fd: Option<OpenFd>,
         delete: Delete,
         header: Header,
         width: Dimension,
@@ -207,6 +213,7 @@ mod android {
                     dlsym(lib.as_ptr(), c"AImageDecoder_createFromAAsset".as_ptr())
                 })
                 .map(|p| unsafe { core::mem::transmute::<*mut c_void, OpenAsset>(p.as_ptr()) }),
+                open_fd: opt_sym!(c"AImageDecoder_createFromFd", OpenFd),
                 delete: sym!(c"AImageDecoder_delete", Delete),
                 header: sym!(c"AImageDecoder_getHeaderInfo", Header),
                 width: sym!(c"AImageDecoderHeaderInfo_getWidth", Dimension),
@@ -331,6 +338,54 @@ mod android {
             // our decoder is deleted. Android does not own the AAsset handle.
             check("AImageDecoder_createFromAAsset", unsafe {
                 open(asset.native_input_ptr().as_ptr(), &mut raw)
+            })?;
+            Self::finish_open(api, raw, max_output_bytes, sampled)
+        }
+
+        /// Decode from an open, readable, caller-owned regular file. The
+        /// file is rewound and remains borrowed until this decoder drops.
+        /// The final offset is unspecified. Do not seek/write concurrently
+        /// through cloned handles; the platform may share the file offset.
+        pub fn from_file(
+            file: &'encoded mut File,
+            max_output_bytes: usize,
+        ) -> Result<Self, ImageDecodeError> {
+            Self::open_file(file, max_output_bytes, None)
+        }
+
+        /// Stream a thumbnail from the file with the same source, ratio
+        /// and output budgets as `sampled_from_bytes`.
+        pub fn sampled_from_file(
+            file: &'encoded mut File,
+            options: SampledImageDecode,
+        ) -> Result<Self, ImageDecodeError> {
+            let sample = options.checked_sample()?;
+            Self::open_file(file, options.max_output_bytes, Some((options, sample)))
+        }
+
+        fn open_file(
+            file: &'encoded mut File,
+            max_output_bytes: usize,
+            sampled: Option<(SampledImageDecode, i32)>,
+        ) -> Result<Self, ImageDecodeError> {
+            if max_output_bytes == 0 {
+                return Err(ImageDecodeError::InvalidInput);
+            }
+            let metadata = file
+                .metadata()
+                .map_err(|error| ImageDecodeError::FileMetadataFailed(error.kind()))?;
+            if !metadata.is_file() || metadata.len() == 0 {
+                return Err(ImageDecodeError::InvalidInput);
+            }
+            let api = api()?;
+            let open = api.open_fd.ok_or(ImageDecodeError::Unavailable)?;
+            file.seek(SeekFrom::Start(0))
+                .map_err(|error| ImageDecodeError::FileSeekFailed(error.kind()))?;
+            let mut raw = core::ptr::null_mut();
+            // SAFETY: this regular file is borrowed while the decoder is live.
+            // No foreign descriptor or ownership transfer is used.
+            check("AImageDecoder_createFromFd", unsafe {
+                open(file.as_raw_fd(), &mut raw)
             })?;
             Self::finish_open(api, raw, max_output_bytes, sampled)
         }

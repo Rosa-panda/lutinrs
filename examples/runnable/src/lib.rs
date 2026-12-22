@@ -769,6 +769,81 @@ fn verify_native_srgb_decode() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn verify_native_png_file(cache: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{
+        encode_native_png, AtomicAppFile, ImageDecodeError, NativeImageDecoder, SampledImageDecode,
+    };
+    use std::{
+        ffi::OsStr,
+        fs,
+        io::{Read, Seek, SeekFrom},
+    };
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let index = NEXT.fetch_add(1, Ordering::Relaxed);
+    let folder = cache.join(format!("lutinrs-native-png-{}-{index}", std::process::id()));
+    fs::create_dir(&folder)?;
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(self.0.join("frame.png"));
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(folder.clone());
+    let mut directory = fs::File::open(&folder)?;
+    if !matches!(
+        NativeImageDecoder::from_file(&mut directory, 16),
+        Err(ImageDecodeError::InvalidInput)
+    ) {
+        return Err("native PNG accepted a non-regular file".into());
+    }
+    let name = OsStr::new("frame.png");
+    let file_path = folder.join(name);
+    let rgba = [
+        12, 37, 80, 255, 12, 37, 80, 255, 12, 37, 80, 255, 12, 37, 80, 255,
+    ];
+    let mut stage = AtomicAppFile::begin(&directory, name)?;
+    encode_native_png(&rgba, 2, 2, 8, 4096, &mut stage)?;
+    if file_path.try_exists()? {
+        return Err("native PNG exposed its destination before commit".into());
+    }
+    stage.commit()?;
+
+    let mut file = fs::File::open(&file_path)?;
+    file.seek(SeekFrom::Start(4))?;
+    {
+        let mut decoder = NativeImageDecoder::from_file(&mut file, 16)?;
+        let mut bytes = [0; 16];
+        decoder.decode_into(&mut bytes, 8)?;
+        if bytes != rgba {
+            return Err("native PNG file output did not match the committed image".into());
+        }
+    }
+    {
+        let mut decoder = NativeImageDecoder::sampled_from_file(
+            &mut file,
+            SampledImageDecode {
+                sample_size: 2,
+                max_source_pixels: 4,
+                max_output_bytes: 4,
+            },
+        )?;
+        let mut bytes = [0; 4];
+        decoder.decode_into(&mut bytes, 4)?;
+        if (decoder.layout().width(), decoder.layout().height()) != (1, 1) || bytes != rgba[..4] {
+            return Err("native PNG file thumbnail mismatch".into());
+        }
+    }
+    let mut header = [0; 8];
+    file.seek(SeekFrom::Start(0))?;
+    file.read_exact(&mut header)?;
+    if header != *b"\x89PNG\r\n\x1a\n" {
+        return Err("native PNG decoder closed its borrowed file".into());
+    }
+    log::info!("LutinRS verified direct PNG file decode after atomic publication");
+    Ok(())
+}
+
 fn verify_native_rgba_queue() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
         AppRgbaImage, AppRgbaQueue, FdInterest, FdToken, ImageQueueError, ImageReadiness,
@@ -2889,6 +2964,9 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                     verify_local_binder()?;
                 }
                 let own_cache = unsafe { env.app_cache_dir(activity) }?;
+                if env.android_api_level()? >= 30 {
+                    verify_native_png_file(&own_cache)?;
+                }
                 verify_native_directory_watch(&own_cache)?;
                 let codec_cache = if env.android_api_level()? >= 28 {
                     Some(own_cache)

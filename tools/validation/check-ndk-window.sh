@@ -41,6 +41,7 @@ TYPE(AndroidBitmap_compress,int(*)(const AndroidBitmapInfo*,int32_t,const void*,
 _Static_assert(__builtin_types_compatible_p(AndroidBitmap_CompressWriteFunc,bool(*)(void*,const void*,size_t)),"PNG write callback ABI");
 TYPE(AImageDecoder_createFromBuffer,int(*)(const void*,size_t,AImageDecoder**));
 TYPE(AImageDecoder_createFromAAsset,int(*)(struct AAsset*,AImageDecoder**));
+TYPE(AImageDecoder_createFromFd,int(*)(int,AImageDecoder**));
 TYPE(AImageDecoder_delete,void(*)(AImageDecoder*));
 TYPE(AImageDecoder_getHeaderInfo,const AImageDecoderHeaderInfo*(*)(const AImageDecoder*));
 TYPE(AImageDecoderHeaderInfo_getWidth,int32_t(*)(const AImageDecoderHeaderInfo*));
