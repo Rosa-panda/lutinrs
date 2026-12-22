@@ -135,6 +135,8 @@ pub use yuv_reader::{
     AppYuvFrame, AppYuvReader, BorrowedYuvHardwareBuffer, PendingYuvFrame, YuvConsumer,
     YuvFrameWaitError, YuvReaderError,
 };
+#[cfg(any(target_os = "android", test))]
+mod acquire_fence_status;
 #[cfg(target_os = "android")]
 mod positive_fd;
 

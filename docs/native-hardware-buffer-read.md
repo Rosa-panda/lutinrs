@@ -112,8 +112,11 @@ dependency; it does not mark that producer successful. The native
 implementation treats descriptor zero as no release fence. On the rare
 fd-zero path, Rust atomically moves the dependency to a reserved positive
 descriptor before exposing the guard. If the platform cannot provide a
-usable dependency, the reader fails closed instead of recycling the
-unprotected slot. Its outstanding slot remains with the reader until
+usable dependency because of a descriptor-capacity or resource failure,
+the reader fails closed instead of recycling the unprotected slot.
+AOSP can legitimately call `dup(-1)` for a no-fence producer. On successful
+image acquisition this sends `-1` with `EBADF` and must be treated as the
+documented no-fence result, not as a failure of a live descriptor. Its outstanding slot remains with the reader until
 teardown. The existing synchronous API remains available, and async FIFO
 acquisition does not silently discard earlier images.
 
@@ -123,4 +126,5 @@ eviction. It separately logs whether the simulator actually supplied a
 producer fence; the no-fence case is not evidence of a real fence wait.
 
 References: [NDK image-reader ABI](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/main/media/ndk/include/media/NdkImageReader.h)
-and [AOSP reader acquire/release implementation](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/main/media/ndk/NdkImageReader.cpp).
+[AOSP reader acquire/release implementation](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/main/media/ndk/NdkImageReader.cpp),
+and [AOSP Fence::dup](https://android.googlesource.com/platform/frameworks/native/+/65a1504/libs/ui/Fence.cpp).

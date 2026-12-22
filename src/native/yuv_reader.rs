@@ -1,6 +1,7 @@
 //! Own a CPU-readable YUV ImageReader and its separate producer endpoint.
 //! Does not create a camera, capture session, or route from another app.
 use super::{
+    acquire_fence_status::failed_fence_duplicate,
     image_reader::{
         get_data_space_api, AImageReader_acquireLatestImage, AImageReader_acquireNextImage,
         AImageReader_acquireNextImageAsync,
@@ -27,11 +28,6 @@ const PUBLIC_SLOT_LIMIT: i32 = 4;
 #[link(name = "c")]
 unsafe extern "C" {
     fn __errno() -> *mut core::ffi::c_int;
-}
-
-fn failed_fence_duplicate(errno: i32) -> bool {
-    // EINTR, EBADF, ENOMEM, ENFILE, EMFILE (bionic errno.h).
-    matches!(errno, 4 | 9 | 12 | 23 | 24)
 }
 
 
