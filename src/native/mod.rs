@@ -169,7 +169,7 @@ pub use camera_metadata::{CameraCharacteristicsSource, CameraMetadataRef, Camera
 #[cfg(any(target_os = "android", test))]
 mod image_decode;
 #[cfg(any(target_os = "android", test))]
-pub use image_decode::{AnimatedImageRepeat, DecodedAlphaMode, DecodedColorSpace, ImageCrop, ImageDecodeError, ImageDecodeTargetSpace, PackedRgba10, RgbaDecodeLayout, SampledImageDecode};
+pub use image_decode::{AnimatedImageRepeat, DecodedAlphaMode, DecodedColorSpace, DecodedHardwareRgba, ImageCrop, ImageDecodeError, ImageDecodeTargetSpace, PackedRgba10, RgbaDecodeLayout, SampledImageDecode};
 #[cfg(target_os = "android")]
 pub use image_decode::{DecodedPackedRgba, DecodedRgba, DecodedRgbaF16, NativeAnimatedImageFrame, NativeF16ImageDecoder, NativeImageAnimation, NativeImageDecoder, NativePackedImageDecoder};
 #[cfg(any(target_os = "android", test))]

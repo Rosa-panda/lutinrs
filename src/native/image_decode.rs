@@ -8,6 +8,7 @@ pub enum ImageDecodeError {
     FileSeekFailed(std::io::ErrorKind),
     InvalidGeometry,
     InvalidCrop,
+    IncompatibleHardwareDestination,
     NotAnimated,
     FrameInfoAllocationFailed,
     InvalidFrameDuration(i64),
@@ -224,6 +225,13 @@ pub enum DecodedAlphaMode {
     Straight,
 }
 
+/// Interpretation of successfully written native hardware-buffer pixels.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DecodedHardwareRgba {
+    pub color_space: DecodedColorSpace,
+    pub alpha_mode: DecodedAlphaMode,
+}
+
 /// Number of repeats *after* the first play-through. Does not auto-loop.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AnimatedImageRepeat {
@@ -234,9 +242,11 @@ pub enum AnimatedImageRepeat {
 #[cfg(target_os = "android")]
 mod android {
     use super::{
-        AnimatedImageRepeat, DecodedAlphaMode, DecodedColorSpace, ImageCrop, ImageDecodeError,
-        ImageDecodeTargetSpace, PackedRgba10, RgbaDecodeLayout, SampledImageDecode,
+        AnimatedImageRepeat, DecodedAlphaMode, DecodedColorSpace, DecodedHardwareRgba, ImageCrop,
+        ImageDecodeError, ImageDecodeTargetSpace, PackedRgba10, RgbaDecodeLayout,
+        SampledImageDecode,
     };
+    use crate::native::{HardwareWrite, PixelFormat};
     use crate::raw::android::AppAsset;
     use core::{
         ffi::{c_char, c_void},
@@ -868,6 +878,43 @@ mod android {
                 stride,
                 repeat,
                 state: AnimationState::First,
+            })
+        }
+
+        /// Decode straight into matching RGBA8888 app hardware-buffer rows
+        /// while its exclusive CPU write lock is held. No Rust pixel buffer
+        /// is allocated. This does not publish the buffer or unlock/fence it.
+        /// A native error may leave partial pixels; discard or fully rewrite
+        /// them before making the allocation visible to consumers.
+        pub fn decode_into_hardware(
+            &mut self,
+            destination: &mut HardwareWrite<'_>,
+        ) -> Result<DecodedHardwareRgba, ImageDecodeError> {
+            let layout = destination.layout();
+            if layout.format() != PixelFormat::Rgba8888
+                || layout.width() != self.layout.width()
+                || layout.height() != self.layout.height()
+            {
+                return Err(ImageDecodeError::IncompatibleHardwareDestination);
+            }
+            let stride = layout.stride_bytes();
+            let required = self.layout.required_bytes(stride)?;
+            let output = destination
+                .native_write_bytes(required)
+                .ok_or(ImageDecodeError::IncompatibleHardwareDestination)?;
+            // SAFETY: the lock guarantees exclusive packed CPU access. The NDK
+            // writes to a checked span and need not read preexisting pixels.
+            check("AImageDecoder_decodeImage AHardwareBuffer", unsafe {
+                (self.handle.api.decode)(
+                    self.handle.raw.as_ptr(),
+                    output.as_mut_ptr().cast(),
+                    stride,
+                    required,
+                )
+            })?;
+            Ok(DecodedHardwareRgba {
+                color_space: self.color_space,
+                alpha_mode: self.alpha_mode,
             })
         }
 

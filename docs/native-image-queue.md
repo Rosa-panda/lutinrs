@@ -351,3 +351,29 @@ and [Skia's native PNG encoder](https://skia.googlesource.com/skia/+/786d3a4bb79
 The synthetic fixture compares a low-intensity half-float sample after
 native PNG16 encoding and decoding. The API does not preserve arbitrary
 HDR values, which normalized PNG16 cannot store.
+
+
+The runnable fixture also composes the native PNG16 stream with
+`SealedAppMemory::try_generate` and the private Binder descriptor path.
+A bounded slice writer fills unpublished anonymous pages, the publisher
+seals and retains only the encoded prefix, and only a duplicate
+descriptor travels through Binder. The receiver verifies the seals,
+maps the same bytes and borrows that view for native decoding, without
+an intermediate Rust encoded buffer or a Binder byte payload. This
+describes ownership, not zero-copy behavior inside the platform codec.
+
+
+### Decode directly into an app-owned CPU-locked hardware buffer
+
+`decode_into_hardware` accepts the existing exclusive `HardwareWrite`
+guard for a matching RGBA8888 allocation. The decoder checks width,
+height, format and the actual native packed stride against the caller's
+output budget. It writes straight to the locked pixels; there is no Rust
+upload buffer. A native failure may leave partial output: do not publish
+it. The app still owns unlocking, optional release-fence handling, and
+GPU synchronization. No camera, display capture or GPU speed is inferred.
+
+See [the public NDK CPU lock ABI](https://developer.android.com/ndk/reference/group/a-hardware-buffer)
+and [the NDK image decoder's stride and buffer contract](https://developer.android.com/ndk/reference/group/image-decoder#aimagedecoder_decodeimage).
+The emulator fixture tests incompatible destination rejection and exact
+CPU-visible native pixels after unlocking a fresh, app-private allocation.

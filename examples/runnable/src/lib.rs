@@ -23,6 +23,7 @@ use frames::{
 
 mod avc_encode_fixture;
 mod avc_fixture;
+mod encoded_shared_fixture;
 mod camera_metadata_fixture;
 mod network_fixture;
 mod network_delivery_fixture;
@@ -1627,7 +1628,44 @@ fn verify_native_image_decode(api_level: i32) -> Result<(), Box<dyn std::error::
             Err(error) => return Err(error.into()),
         }
     }
-    log::info!("LutinRS verified native premultiplied straight and half-float RGBA decoding");
+    verify_hardware_rgba_decode(PNG)?;
+    log::info!("LutinRS verified native RGBA decoding including F16 and direct hardware-buffer output");
+    Ok(())
+}
+
+fn verify_hardware_rgba_decode(encoded: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{
+        DecodedAlphaMode, DecodedColorSpace, HardwareBuffer, HardwareBufferUsage,
+        ImageDecodeError, NativeImageDecoder, PixelFormat,
+    };
+    let mut decoder = NativeImageDecoder::from_bytes(encoded, 8192)?.into_srgb()?;
+    let mut wrong = HardwareBuffer::allocate(4, 2, PixelFormat::Rgba8888, HardwareBufferUsage::CpuReadWrite)?;
+    // SAFETY: this fixture owns both fresh allocations; no GPU or alias.
+    let mut wrong_lock = unsafe { wrong.lock_write() }?;
+    if !matches!(
+        decoder.decode_into_hardware(&mut wrong_lock),
+        Err(ImageDecodeError::IncompatibleHardwareDestination),
+    ) {
+        return Err("native decoder accepted a differently sized hardware buffer".into());
+    }
+    wrong_lock.unlock_sync()?;
+    let mut buffer = HardwareBuffer::allocate(3, 2, PixelFormat::Rgba8888, HardwareBufferUsage::CpuReadWrite)?;
+    let mut locked = unsafe { buffer.lock_write() }?;
+    let info = decoder.decode_into_hardware(&mut locked)?;
+    locked.unlock_sync()?;
+    if info.color_space != DecodedColorSpace::Srgb || info.alpha_mode != DecodedAlphaMode::Premultiplied {
+        return Err("native hardware decode lost its pixel interpretation".into());
+    }
+    // SAFETY: successful full native decode and synchronous CPU unlock;
+    // no sample will access the address range outside visible rows.
+    let read = unsafe { buffer.lock_read() }?;
+    if read.row(0) != Some(&[255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255])
+        || !read.row(1).is_some_and(|row| row[..4] == [128, 0, 0, 128])
+        || read.row(2).is_some()
+    {
+        return Err("native hardware-buffer CPU-visible decoded rows changed".into());
+    }
+    read.unlock_sync()?;
     Ok(())
 }
 
@@ -1675,7 +1713,8 @@ fn verify_native_png_encode() -> Result<(), Box<dyn std::error::Error>> {
     }
     verify_native_jpeg_webp_encode()?;
     verify_native_png16_encode()?;
-    log::info!("LutinRS verified native PNG PNG16 JPEG and both WebP modes via bounded stream");
+    encoded_shared_fixture::verify()?;
+    log::info!("LutinRS verified native PNG PNG16 JPEG WebP and sealed codec handoff");
     Ok(())
 }
 

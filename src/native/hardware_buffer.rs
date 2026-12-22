@@ -601,6 +601,17 @@ impl HardwareWrite<'_> {
             core::slice::from_raw_parts_mut(self.bits.as_ptr().add(range.start).cast(), range.len())
         })
     }
+    // Internal users receive only a checked addressable span for a synchronous
+    // native CPU writer. It need not have been initialized and is never promoted
+    // to a read view here.
+    pub(super) fn native_write_bytes(&mut self, length: usize) -> Option<&mut [MaybeUninit<u8>]> {
+        if !self.locked || length > self.owner.layout.total_bytes() {
+            return None;
+        }
+        // SAFETY: exclusive live CPU lock on single-layer packed storage.
+        Some(unsafe { core::slice::from_raw_parts_mut(self.bits.as_ptr().cast(), length) })
+    }
+
     pub fn write_row(&mut self, row: usize, source: &[u8]) -> Result<(), HardwareBufferError> {
         let output = self.row_mut(row).ok_or(HardwareBufferError::InvalidRow)?;
         if output.len() != source.len() {
