@@ -1,13 +1,19 @@
 //! Direct app-local native RGBA image queue, from our own initialized CPU
 //! producer to an AImageReader consumer. Never obtains external surfaces,
 //! display content, camera frames or other apps' images.
-use super::{BufferLayout, NativeWindow, PixelFormat, RgbaRows, WindowError};
+use super::image_readiness::{self, ImageReadyPublisher};
+use super::{BufferLayout, ImageReadiness, NativeWindow, PixelFormat, RgbaRows, WindowError};
 use core::{
     ffi::c_void,
     marker::PhantomData,
     ptr::{self, NonNull},
+    sync::atomic::{AtomicUsize, Ordering},
 };
-use std::rc::Rc;
+use std::{
+    collections::HashMap,
+    rc::Rc,
+    sync::{Arc, Mutex, OnceLock, Weak},
+};
 
 #[repr(C)]
 struct Reader {
@@ -16,6 +22,12 @@ struct Reader {
 #[repr(C)]
 struct Image {
     _opaque: [u8; 0],
+}
+type ImageCallback = unsafe extern "C" fn(*mut c_void, *mut Reader);
+#[repr(C)]
+struct ImageListener {
+    context: *mut c_void,
+    available: Option<ImageCallback>,
 }
 #[repr(C)]
 struct Crop {
@@ -39,6 +51,7 @@ unsafe extern "C" {
         out: *mut *mut Reader,
     ) -> i32;
     fn AImageReader_delete(reader: *mut Reader);
+    fn AImageReader_setImageListener(reader: *mut Reader, listener: *mut ImageListener) -> i32;
     fn AImageReader_getWindow(reader: *mut Reader, out: *mut *mut c_void) -> i32;
     fn AImageReader_acquireNextImage(reader: *mut Reader, out: *mut *mut Image) -> i32;
     fn AImage_delete(image: *mut Image);
@@ -63,6 +76,9 @@ pub enum ImageQueueError {
     InvalidFrame,
     QueueFull,
     OutstandingImage,
+    ReadinessAlreadyAttached,
+    ReadinessUnavailable,
+    ReadinessIo(Option<i32>),
     Poisoned,
     Native { operation: &'static str, code: i32 },
     Window(WindowError),
@@ -86,6 +102,34 @@ fn status(operation: &'static str, code: i32) -> Result<(), ImageQueueError> {
     }
 }
 
+static NEXT_READY: AtomicUsize = AtomicUsize::new(1);
+static READY: OnceLock<Mutex<HashMap<usize, Weak<ImageReadyPublisher>>>> = OnceLock::new();
+fn readiness_publishers() -> &'static Mutex<HashMap<usize, Weak<ImageReadyPublisher>>> {
+    READY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+unsafe extern "C" fn image_available(context: *mut c_void, _reader: *mut Reader) {
+    // Native advisory callback may arrive late. The opaque ID never
+    // dereferences a queue or image; a local Arc protects the sender only.
+    let sender = readiness_publishers()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&context.addr()).and_then(Weak::upgrade));
+    if let Some(sender) = sender {
+        sender.notify();
+    }
+}
+struct ReadinessBinding {
+    token: usize,
+    sender: Arc<ImageReadyPublisher>,
+}
+impl Drop for ReadinessBinding {
+    fn drop(&mut self) {
+        if let Ok(mut map) = readiness_publishers().lock() {
+            map.remove(&self.token);
+        }
+        self.sender.close();
+    }
+}
 /// Private Android producer/consumer queue with one in-flight frame.
 /// App-controlled Android BufferQueue may drop earlier posted buffers when
 /// multiple frames are pending, so lossless mode reserves exactly one slot. No external Surface or producer injection. The safe producer path
@@ -93,6 +137,7 @@ fn status(operation: &'static str, code: i32) -> Result<(), ImageQueueError> {
 pub struct AppRgbaQueue {
     reader: NonNull<Reader>,
     producer: Option<NativeWindow>,
+    readiness: Option<ReadinessBinding>,
     layout: BufferLayout,
     queued: usize,
     outstanding: bool,
@@ -114,6 +159,7 @@ impl AppRgbaQueue {
         let mut queue = Self {
             reader,
             producer: None,
+            readiness: None,
             layout,
             queued: 0,
             outstanding: false,
@@ -129,6 +175,53 @@ impl AppRgbaQueue {
         // own extra reference, release it before dropping the reader.
         queue.producer = Some(unsafe { NativeWindow::retain_raw(window) });
         Ok(queue)
+    }
+    /// Attach one nonblocking readiness channel before posting frames.
+    /// The native callback does not read pixels or invoke application code.
+    pub fn attach_readiness(&mut self) -> Result<ImageReadiness, ImageQueueError> {
+        self.ready()?;
+        if self.readiness.is_some() {
+            return Err(ImageQueueError::ReadinessAlreadyAttached);
+        }
+        if self.queued != 0 {
+            return Err(ImageQueueError::QueueFull);
+        }
+        let token = NEXT_READY
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .map_err(|_| ImageQueueError::ReadinessUnavailable)?;
+        let (publisher, readiness) = image_readiness::channel()
+            .map_err(|error| ImageQueueError::ReadinessIo(error.raw_os_error()))?;
+        let binding = ReadinessBinding {
+            token,
+            sender: Arc::new(publisher),
+        };
+        readiness_publishers()
+            .lock()
+            .map_err(|_| ImageQueueError::ReadinessUnavailable)?
+            .insert(token, Arc::downgrade(&binding.sender));
+        let mut listener = ImageListener {
+            context: ptr::without_provenance_mut(token),
+            available: Some(image_available),
+        };
+        // SAFETY: the public ABI copies listener fields from this live
+        // structure. The callback only sees a never-reused Rust token.
+        status("AImageReader_setImageListener", unsafe {
+            AImageReader_setImageListener(self.reader.as_ptr(), &mut listener)
+        })?;
+        self.readiness = Some(binding);
+        Ok(readiness)
+    }
+
+    /// Disarm the local channel before clearing Android's native listener.
+    /// Previously queued wake bytes may still be observed before EOF.
+    pub fn stop_readiness(&mut self) -> Result<(), ImageQueueError> {
+        let Some(binding) = self.readiness.take() else {
+            return Ok(());
+        };
+        drop(binding);
+        status("AImageReader_setImageListener", unsafe {
+            AImageReader_setImageListener(self.reader.as_ptr(), ptr::null_mut())
+        })
     }
     pub fn dimensions(&self) -> (usize, usize) {
         (self.layout.width(), self.layout.height())
@@ -219,6 +312,7 @@ impl AppRgbaQueue {
 }
 impl Drop for AppRgbaQueue {
     fn drop(&mut self) {
+        let _ = self.stop_readiness();
         drop(self.producer.take());
         // Reader also releases any image deliberately leaked by the caller.
         unsafe {

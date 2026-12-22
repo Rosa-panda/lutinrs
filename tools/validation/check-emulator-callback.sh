@@ -110,7 +110,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS native EGLImage extensions unavailable") { gpu_unavailable++ }
             $3 == pid && index($0, "LutinRS verified own GPU completion fence fd and sync status") { gpu_sync++ }
             $3 == pid && index($0, "LutinRS native GPU fence extension unavailable") { gpu_sync_unavailable++ }
-            $3 == pid && index($0, "LutinRS verified direct NDK app RGBA image queue") { image_queue++ }
+            $3 == pid && index($0, "LutinRS verified direct NDK app RGBA image queue with native readiness") { image_queue++ }
             $3 == pid && index($0, "LutinRS verified native thermal listener lifecycle") { thermal_native++ }
             $3 == pid && index($0, "LutinRS native thermal listener unavailable") { thermal_native++ }
             $3 == pid && index($0, "LutinRS verified own thread native performance hint session") { performance_hint++ }
@@ -175,7 +175,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS native EGLImage extensions unavailable") { gpu_unavailable++ }
             $3 == pid && index($0, "LutinRS verified own GPU completion fence fd and sync status") { gpu_sync++ }
             $3 == pid && index($0, "LutinRS native GPU fence extension unavailable") { gpu_sync_unavailable++ }
-            $3 == pid && index($0, "LutinRS verified direct NDK app RGBA image queue") { image_queue++ }
+            $3 == pid && index($0, "LutinRS verified direct NDK app RGBA image queue with native readiness") { image_queue++ }
             $3 == pid && index($0, "LutinRS verified native thermal listener lifecycle") { thermal_native++ }
             $3 == pid && index($0, "LutinRS native thermal listener unavailable") { thermal_native++ }
             $3 == pid && index($0, "LutinRS verified own thread native performance hint session") { performance_hint++ }
@@ -306,7 +306,7 @@ check_activity_replacement() {
             $3 == pid && index($0, "LutinRS native EGLImage extensions unavailable") { gpu_unavailable++ }
             $3 == pid && index($0, "LutinRS verified own GPU completion fence fd and sync status") { gpu_sync++ }
             $3 == pid && index($0, "LutinRS native GPU fence extension unavailable") { gpu_sync_unavailable++ }
-            $3 == pid && index($0, "LutinRS verified direct NDK app RGBA image queue") { image_queue++ }
+            $3 == pid && index($0, "LutinRS verified direct NDK app RGBA image queue with native readiness") { image_queue++ }
             $3 == pid && index($0, "LutinRS verified native thermal listener lifecycle") { thermal_native++ }
             $3 == pid && index($0, "LutinRS native thermal listener unavailable") { thermal_native++ }
             $3 == pid && index($0, "LutinRS verified own thread native performance hint session") { performance_hint++ }
@@ -398,7 +398,7 @@ check_plain_cloud_launch() {
             $3 == pid && index($0, "LutinRS native EGLImage extensions unavailable") { gpu_unavailable++ }
             $3 == pid && index($0, "LutinRS verified own GPU completion fence fd and sync status") { gpu_sync++ }
             $3 == pid && index($0, "LutinRS native GPU fence extension unavailable") { gpu_sync_unavailable++ }
-            $3 == pid && index($0, "LutinRS verified direct NDK app RGBA image queue") { image_queue++ }
+            $3 == pid && index($0, "LutinRS verified direct NDK app RGBA image queue with native readiness") { image_queue++ }
             $3 == pid && index($0, "LutinRS verified native thermal listener lifecycle") { thermal_native++ }
             $3 == pid && index($0, "LutinRS native thermal listener unavailable") { thermal_native++ }
             $3 == pid && index($0, "LutinRS verified own thread native performance hint session") { performance_hint++ }

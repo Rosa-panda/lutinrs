@@ -13,6 +13,9 @@ _Static_assert(AIMAGE_FORMAT_RGBA_8888==1 && AHARDWAREBUFFER_USAGE_CPU_READ_OFTE
 _Static_assert(sizeof(AImageCropRect)==16 && offsetof(AImageCropRect,left)==0 && offsetof(AImageCropRect,top)==4 && offsetof(AImageCropRect,right)==8 && offsetof(AImageCropRect,bottom)==12,"image crop layout");
 TYPE(AImageReader_newWithUsage,media_status_t(*)(int32_t,int32_t,int32_t,uint64_t,int32_t,AImageReader**));
 TYPE(AImageReader_delete,void(*)(AImageReader*));
+TYPE(AImageReader_setImageListener,media_status_t(*)(AImageReader*,AImageReader_ImageListener*));
+_Static_assert(__builtin_types_compatible_p(AImageReader_ImageCallback,void(*)(void*,AImageReader*)),"image listener callback");
+_Static_assert(sizeof(AImageReader_ImageListener)==2*sizeof(void*) && offsetof(AImageReader_ImageListener,context)==0 && offsetof(AImageReader_ImageListener,onImageAvailable)==sizeof(void*),"image listener layout");
 TYPE(AImageReader_getWindow,media_status_t(*)(AImageReader*,ANativeWindow**));
 TYPE(AImageReader_acquireNextImage,media_status_t(*)(AImageReader*,AImage**));
 TYPE(AImage_delete,void(*)(AImage*));

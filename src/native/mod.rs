@@ -68,6 +68,10 @@ pub use egl_image::{EglHardwareTexture, EglImageError};
 mod image_rows;
 #[cfg(any(target_os = "android", test))]
 pub use image_rows::RgbaRows;
+#[cfg(any(target_os = "android", all(test, unix)))]
+mod image_readiness;
+#[cfg(any(target_os = "android", all(test, unix)))]
+pub use image_readiness::{ImageReadiness, ImageReadinessEvent};
 #[cfg(target_os = "android")]
 mod image_reader;
 #[cfg(target_os = "android")]

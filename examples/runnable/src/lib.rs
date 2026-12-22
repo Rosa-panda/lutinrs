@@ -564,7 +564,38 @@ fn verify_local_binder() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn verify_native_rgba_queue() -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::native::{AppRgbaQueue, ImageQueueError};
+    use lutin_android_bridge::native::{
+        AppRgbaQueue, FdInterest, FdToken, ImageQueueError, ImageReadiness, ImageReadinessEvent,
+        NativeLooper, PollEvent,
+    };
+    fn wait_ready(
+        looper: &mut NativeLooper,
+        token: FdToken,
+        readiness: &mut ImageReadiness,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for _ in 0..20 {
+            let result = looper.poll_once(std::time::Duration::from_millis(100))?;
+            if matches!(result.event, PollEvent::Ready { token: found, events }
+                if found == token && events.readable() && !events.error())
+                && readiness.drain()? == ImageReadinessEvent::Ready
+            {
+                return Ok(());
+            }
+        }
+        Err("app RGBA queue did not deliver a native readiness event".into())
+    }
+    fn require_readiness_closed(
+        readiness: &mut ImageReadiness,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for _ in 0..8 {
+            match readiness.drain()? {
+                ImageReadinessEvent::Closed => return Ok(()),
+                ImageReadinessEvent::Idle => break,
+                ImageReadinessEvent::Ready => continue,
+            }
+        }
+        Err("RGBA readiness channel did not close".into())
+    }
     fn receive(
         queue: &mut AppRgbaQueue,
         expected: &[u8],
@@ -595,6 +626,17 @@ fn verify_native_rgba_queue() -> Result<(), Box<dyn std::error::Error>> {
     std::thread::spawn(|| -> Result<(), String> {
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             let mut queue = AppRgbaQueue::new(7, 5, 2)?;
+            let mut looper = NativeLooper::prepare()?;
+            let mut readiness = queue.attach_readiness()?;
+            let mut token = looper.register(readiness.try_clone_poll_fd()?, FdInterest::Read)?;
+            if readiness.drain()? != ImageReadinessEvent::Idle
+                || !matches!(
+                    queue.attach_readiness(),
+                    Err(ImageQueueError::ReadinessAlreadyAttached)
+                )
+            {
+                return Err("initial RGBA readiness state".into());
+            }
             let first: Vec<u8> = (0..140).map(|n| n as u8).collect();
             let second: Vec<u8> = first.iter().map(|n| 255 - n).collect();
             if queue.try_acquire()?.is_some()
@@ -611,24 +653,35 @@ fn verify_native_rgba_queue() -> Result<(), Box<dyn std::error::Error>> {
             {
                 return Err("RGBA native queue backpressure".into());
             }
+            wait_ready(&mut looper, token, &mut readiness)?;
             receive(&mut queue, &first)?;
             queue.post_rgba(&second)?;
             if !matches!(queue.post_rgba(&first), Err(ImageQueueError::QueueFull)) {
                 return Err("RGBA native queue single-flight guarantee".into());
             }
+            wait_ready(&mut looper, token, &mut readiness)?;
             receive(&mut queue, &second)?;
+            looper.remove(token)?;
+            queue.stop_readiness()?;
+            require_readiness_closed(&mut readiness)?;
+            readiness = queue.attach_readiness()?;
+            token = looper.register(readiness.try_clone_poll_fd()?, FdInterest::Read)?;
             queue.post_rgba(&first)?;
+            wait_ready(&mut looper, token, &mut readiness)?;
             receive(&mut queue, &first)?;
+            looper.remove(token)?;
             if queue.try_acquire()?.is_some() || queue.queued() != 0 {
                 return Err("RGBA queue drain".into());
             }
+            drop(queue);
+            require_readiness_closed(&mut readiness)?;
             Ok(())
         })();
         result.map_err(|e| e.to_string())
     })
     .join()
     .map_err(|_| "RGBA worker panicked")??;
-    log::info!("LutinRS verified direct NDK app RGBA image queue");
+    log::info!("LutinRS verified direct NDK app RGBA image queue with native readiness");
     Ok(())
 }
 

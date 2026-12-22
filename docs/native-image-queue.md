@@ -31,3 +31,16 @@ unpadded final rows and exact bounds; the disposable emulator fixture uses
 7×5 synthetic byte patterns, verifies single-in-flight backpressure and three distinct frame contents in order,
 and reads only this private allocated frame queue. No camera or screen data
 or real device performance is involved.
+
+## Native readiness without producer polling
+
+Before posting, attach the optional image readiness channel. The public
+[AImageReader listener](https://developer.android.com/ndk/reference/struct/a-image-reader-image-listener)
+writes only bounded nonblocking app-owned wake bytes. It never acquires an
+image, reads pixels, calls an app closure, or changes the single-flight
+producer contract. Register a duplicate of the receive descriptor with
+your Looper, drain readiness, and try acquiring on the owner thread.
+A wake is advisory rather than a frame count. Stopping or dropping the
+queue disarms the Rust token and closes the notification channel.
+The smoke test requires real wake delivery for private synthetic frames
+and verifies explicit close, reattachment, and drop.
