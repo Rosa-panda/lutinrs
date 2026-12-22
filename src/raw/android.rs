@@ -8,7 +8,7 @@ mod asset_region;
 #[path = "assets.rs"]
 mod assets;
 #[cfg(target_os = "android")]
-pub use assets::{AppAsset, AppAssetDir, AppAssets, AssetMode, NativeAssets};
+pub use assets::{AppAsset, AppAssetBuffer, AppAssetDir, AppAssets, AssetMode, NativeAssets};
 #[cfg(target_os = "android")]
 pub use asset_region::AssetRegion;
 #[cfg(target_os = "android")]

@@ -1557,11 +1557,39 @@ fn verify_app_assets(
         if asset.try_region()?.is_some() {
             return Err("compressed APK asset unexpectedly offered a descriptor".into());
         }
+        let limit = FIXTURE.len() as u64;
+        if asset.borrow_buffer(limit - 1).err().map(|e| e.kind())
+            != Some(std::io::ErrorKind::InvalidInput)
+        {
+            return Err("APK asset buffer ignored byte limit".into());
+        }
+        let compressed = asset.borrow_buffer(limit)?;
+        if compressed.as_bytes() != FIXTURE || !compressed.is_allocated() {
+            return Err("compressed APK asset did not expose allocated native bytes".into());
+        }
+        let mut stored = manager.open("lutinrs-smoke-stored.bin")?;
+        let before = stored.seek(SeekFrom::Start(3))?;
+        let view = stored.borrow_buffer(limit)?;
+        if view.as_bytes() != FIXTURE {
+            return Err("stored APK asset failed to expose whole native buffer".into());
+        }
+        let backing = if view.is_allocated() {
+            "allocated"
+        } else {
+            "mapped"
+        };
+        if stored.stream_position()? != before {
+            return Err("APK asset buffer did not preserve the stream position".into());
+        }
+        log::info!(
+            "LutinRS verified bounded native APK buffer: compressed allocated, stored {backing}"
+        );
         let mut region = {
-            let stored = manager.open("lutinrs-smoke-stored.bin")?;
-            stored
+            let region = stored
                 .try_region()?
-                .ok_or("stored APK asset has no descriptor")?
+                .ok_or("stored APK asset has no descriptor")?;
+            drop(stored);
+            region
         };
         let mut tail = [0x55u8; 8];
         if region.len() != FIXTURE.len() as u64

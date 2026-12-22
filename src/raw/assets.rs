@@ -9,13 +9,23 @@ fn valid_path(path: &str, directory: bool) -> bool {
             .all(|part| !part.is_empty() && !matches!(part, "." | ".."))
 }
 
+#[cfg(any(target_os = "android", test))]
+fn buffer_length(length: u64, max_bytes: u64) -> Option<usize> {
+    if length > max_bytes {
+        return None;
+    }
+    usize::try_from(length)
+        .ok()
+        .filter(|&n| n <= isize::MAX as usize)
+}
+
 #[cfg(target_os = "android")]
 mod platform {
     use super::super::super::{Env, Error, OwnedRef, RawEnv};
     use super::super::asset_region::AssetRegion;
     use super::super::calls::object_no_args;
     use super::super::native_configuration::NativeConfiguration;
-    use super::valid_path;
+    use super::{buffer_length, valid_path};
     use core::{
         ffi::{c_char, c_void, CStr},
         marker::PhantomData,
@@ -43,6 +53,8 @@ mod platform {
         fn AAssetDir_close(dir: *mut c_void);
         fn AAsset_read(asset: *mut c_void, buffer: *mut c_void, count: usize) -> i32;
         fn AAsset_seek64(asset: *mut c_void, offset: i64, whence: i32) -> i64;
+        fn AAsset_getBuffer(asset: *mut c_void) -> *const c_void;
+        fn AAsset_isAllocated(asset: *mut c_void) -> i32;
         fn AAsset_getLength64(asset: *mut c_void) -> i64;
         fn AAsset_openFileDescriptor64(
             asset: *mut c_void,
@@ -97,6 +109,25 @@ mod platform {
         native: NonNull<c_void>,
         _manager: PhantomData<&'manager ()>,
         _thread: PhantomData<Rc<()>>,
+    }
+
+    /// A read-only view of Android's asset backing, tied to the open asset.
+    pub struct AppAssetBuffer<'asset> {
+        bytes: &'asset [u8],
+        allocated: bool,
+    }
+
+    impl<'asset> AppAssetBuffer<'asset> {
+        /// All bytes of the asset, including any preceding stream position.
+        pub fn as_bytes(&self) -> &'asset [u8] {
+            self.bytes
+        }
+
+        /// Whether Android reports a buffer allocated in RAM rather than a
+        /// file mapping. False also represents an empty asset.
+        pub fn is_allocated(&self) -> bool {
+            self.allocated
+        }
     }
 
     /// Iterator over names in an APK asset directory. Names are copied
@@ -236,6 +267,41 @@ mod platform {
                 .map_err(|_| io::Error::other("invalid APK asset length"))
         }
 
+        /// Borrow Android's whole asset buffer without copying into Rust.
+        ///
+        /// Android can allocate and decompress into RAM on the first call.
+        /// A size beyond `max_bytes` or Rust's slice limit is rejected before
+        /// requesting the buffer. For larger assets prefer streaming or
+        /// [the independent descriptor reader](Self::try_region).
+        /// The exclusive borrow prevents Read, Seek or close while any view
+        /// or slice is live. No pointer escapes the asset's lifetime.
+        pub fn borrow_buffer(&mut self, max_bytes: u64) -> io::Result<AppAssetBuffer<'_>> {
+            let length = buffer_length(self.len()?, max_bytes).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "APK asset exceeds buffer limit",
+                )
+            })?;
+            if length == 0 {
+                return Ok(AppAssetBuffer {
+                    bytes: &[],
+                    allocated: false,
+                });
+            }
+            // SAFETY: exclusive live AAsset. The NDK returns a read-only
+            // buffer of its total length, or null on failure.
+            let ptr = unsafe { AAsset_getBuffer(self.native.as_ptr()) }.cast::<u8>();
+            if ptr.is_null() {
+                return Err(io::Error::other("APK asset buffer unavailable"));
+            }
+            // SAFETY: non-null initialized NDK buffer, len <= isize::MAX,
+            // alignment 1; Android retains backing until this asset closes.
+            // The status query does not modify or release the backing.
+            let allocated = unsafe { AAsset_isAllocated(self.native.as_ptr()) != 0 };
+            let bytes = unsafe { core::slice::from_raw_parts(ptr, length) };
+            Ok(AppAssetBuffer { bytes, allocated })
+        }
+
         /// Obtain an independent bounded positional reader for an uncompressed
         /// asset. Compressed assets have no direct descriptor; keep using Read.
         pub fn try_region(&self) -> io::Result<Option<AssetRegion>> {
@@ -337,11 +403,24 @@ mod platform {
 }
 
 #[cfg(target_os = "android")]
-pub use platform::{AppAsset, AppAssetDir, AppAssets, AssetMode, NativeAssets};
+pub use platform::{AppAsset, AppAssetBuffer, AppAssetDir, AppAssets, AssetMode, NativeAssets};
 
 #[cfg(test)]
 mod tests {
-    use super::valid_path;
+    use super::{buffer_length, valid_path};
+    #[test]
+    fn buffer_cap_is_inclusive_and_checks_rust_slice_limit() {
+        assert_eq!(buffer_length(0, 0), Some(0));
+        assert_eq!(buffer_length(7, 7), Some(7));
+        assert_eq!(buffer_length(8, 7), None);
+        let slice_max = isize::MAX as u64;
+        assert_eq!(
+            buffer_length(slice_max, u64::MAX),
+            Some(isize::MAX as usize)
+        );
+        assert_eq!(buffer_length(slice_max + 1, u64::MAX), None);
+    }
+
     #[test]
     fn asset_names_stay_relative() {
         assert!(valid_path("", true));

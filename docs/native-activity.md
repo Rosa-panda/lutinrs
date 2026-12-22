@@ -68,6 +68,17 @@ guards are identical to the JNI-based adapter, but this path performs no JVM
 lookup. Children cannot outlive the live Activity callback. The independent
 fixture reads its APK's fixed asset before the first JNI query.
 
+`AppAsset::borrow_buffer(max_bytes)` asks the public NDK for a read-only
+whole-asset slice. The length limit is checked before Android materializes
+the buffer. Rust adds no payload copy; Android may still allocate or inflate
+data, as reported by `is_allocated()`. The slice cannot outlive the asset
+or overlap a stream mutation. Use streaming or a bounded descriptor for
+large assets. The packaged smoke validates identical contents for both
+deflated and stored fixtures, including a rejected size limit.
+
+References: [NDK asset buffer](https://developer.android.com/ndk/reference/group/asset#AAsset_getBuffer)
+and [AOSP asset backing](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/libs/androidfw/Asset.cpp).
+
 ### Native resource configuration snapshots
 
 Both the direct Activity manager and JNI-backed manager can produce a

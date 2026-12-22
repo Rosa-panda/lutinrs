@@ -68,11 +68,20 @@ impl NativeActivityHandler for Demo {
         let mut asset = assets
             .open("native-fixture.txt")
             .map_err(|_| NativeActivityError::AppRejected)?;
+        const ASSET: &[u8] = b"LutinRS native Activity asset fixture\n";
+        if asset
+            .borrow_buffer(ASSET.len() as u64)
+            .map_err(|_| NativeActivityError::AppRejected)?
+            .as_bytes()
+            != ASSET
+        {
+            return Err(NativeActivityError::AppRejected);
+        }
         let mut bytes = Vec::new();
         asset
             .read_to_end(&mut bytes)
             .map_err(|_| NativeActivityError::AppRejected)?;
-        if bytes != b"LutinRS native Activity asset fixture\n" {
+        if bytes != ASSET {
             return Err(NativeActivityError::AppRejected);
         }
         let env = context.env()?;

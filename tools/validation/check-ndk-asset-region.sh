@@ -8,6 +8,8 @@ cat > "$src" <<'C'
 #include <android/asset_manager.h>
 #include <type_traits>
 static_assert(sizeof(off64_t)==8);
+static_assert(std::is_same_v<decltype(&AAsset_getBuffer),const void*(*)(AAsset*)>);
+static_assert(std::is_same_v<decltype(&AAsset_isAllocated),int(*)(AAsset*)>);
 static_assert(std::is_same_v<decltype(&AAsset_openFileDescriptor64),int(*)(AAsset*,off64_t*,off64_t*)>);
 C
 for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26; do
