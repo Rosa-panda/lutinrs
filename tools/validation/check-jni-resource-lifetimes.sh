@@ -20,6 +20,8 @@ must_reject() {
     if ! grep -Fq "error[$expected]" stderr; then cat stderr >&2; exit 1; fi
 }
 cat > allowed.rs <<'RS'
+use lutin_android_bridge::audio::{AppOutputPermit, AudioRenderControl};
+use lutin_android_bridge::raw::android::{CommunicationAudioSession, MainThread};
 use core::mem::MaybeUninit;
 use lutin_android_bridge::native::{AppLocalBinder, AppMotionSnapshot, JavaSharedMemory, NativeVulkanF16Transfer};
 use lutin_android_bridge::raw::android::AppSurfaceTextureProducer;
@@ -46,6 +48,15 @@ pub fn binder_reply<'a>(owner: AppLocalBinder, storage: &'a mut [MaybeUninit<u8>
 }
 pub fn f16_row(transfer: &NativeVulkanF16Transfer) -> Option<&[[u8; 8]]> {
     transfer.pixel_row(0)
+}
+
+pub fn owned_output(
+    session: &mut CommunicationAudioSession<'_, '_>,
+    owner: &MainThread<'_, '_>,
+    render: AudioRenderControl,
+) -> AppOutputPermit {
+    session.attach_owned_output(owner, render).unwrap();
+    session.arm_owned_output(owner).unwrap()
 }
 
 RS
@@ -107,6 +118,18 @@ pub fn invalid(owner: &mut NativeVulkanF16Transfer) {
     let _ = row.map(|v| v.len());
 }
 RS
+cat > duplicated_render_control.rs <<'RS'
+use lutin_android_bridge::audio::AudioRenderControl;
+use lutin_android_bridge::raw::android::{CommunicationAudioSession, MainThread};
+pub fn invalid(
+    session: &mut CommunicationAudioSession<'_, '_>,
+    owner: &MainThread<'_, '_>,
+    mut control: AudioRenderControl,
+) {
+    session.attach_owned_output(owner, control).unwrap();
+    let _ = control.resume();
+}
+RS
 compile allowed.rs
 must_reject motion.rs
 must_reject texture.rs
@@ -115,4 +138,5 @@ must_reject binder_stack.rs E0515
 must_reject binder_reuse.rs E0499
 must_reject f16_drop.rs
 must_reject f16_reuse.rs E0502
+must_reject duplicated_render_control.rs E0382
 printf 'Rust JNI, Binder and Vulkan app resource lifetimes verified: %s\n' "$target"
