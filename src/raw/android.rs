@@ -13,6 +13,14 @@ impl ActivityLoader<'_, '_> {
 }
 
 impl<'thread> Env<'thread> {
+    /// Read Android's running framework API level (Build.VERSION.SDK_INT).
+    /// This is the device SDK level, not the app target SDK or a feature
+    /// probe for optional vendor APIs.
+    pub fn android_api_level(&self) -> Result<i32, Error> {
+        self.find_class(c"android/os/Build$VERSION")?
+            .static_int(c"SDK_INT")
+    }
+
     /// Obtain the application's visible loader from the specified Activity.
     ///
     /// # Safety

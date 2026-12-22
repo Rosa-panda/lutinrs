@@ -64,3 +64,11 @@ cargo-apk 0.10.0, and Android build tools 35.0.0. Git source resolution,
 locked ARM64 lint, build, APK signature and DEX inspection all passed.
 Device acceptance has not been run. This draft pin is a test artifact, not
 a stable version recommendation.
+
+The direct-bridge starter was separately generated in a clean directory and
+pinned to `7ae6d8c78d66f25aba1215bb6f445cf4bef0205c`. Both dependency roles resolved
+to the same public commit. Locked ARM64 Clippy and APK packaging with
+NDK r27c, cargo-apk 0.10.0, and build tools 35.0.0 passed. The debug APK
+verified with signature schemes v2/v3; its minimum API was 26. The 424-byte
+callback DEX was found exactly once in the ARM64 library inside the APK and
+decoded as the expected Runnable implementation. This did not run on ART.

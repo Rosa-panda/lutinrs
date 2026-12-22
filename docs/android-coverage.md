@@ -11,7 +11,7 @@ System-provided JVM/Android and SDK/NDK tooling remain prerequisites.
 | Native registration | Shared declaration and DEX generation; direct RegisterNatives and explicit class loading with defining-loader checks | Direct API 26+ scoped binding and instance allocation; next add lifetime-safe process reuse and migrate the sample app |
 | Threading and Activity | Direct GetJavaVM/GetEnv and owned attach/detach; runnable smoke example | Direct Activity and UI-thread dispatch, then sample migration |
 | Framework components | Interface callbacks; manifest subclass DEX output | Manifest receiver packaging and device acceptance; then services/components when an app needs them |
-| Framework and NDK calls | No broad convenience wrappers yet | Add small API-level-checked modules from actual app needs, e.g. system information, Intent extras and scoped file access |
+| Framework and NDK calls | Read device SDK level through Build.VERSION.SDK_INT | Add small API-level-checked modules from actual app needs, e.g. Intent extras and scoped file access |
 | Tooling | Scaffold a pinned standalone app, validate declarations, emit DEX | Add explicit packaging checks and a device/benchmark command only as they become repeatable |
 
 The default bridge crate has no third-party runtime dependency. The Runnable
@@ -107,3 +107,17 @@ The host test verifies detach after normal completion and Java exceptions,
 and verifies nested calls do not detach the outer scope. A Java exception
 from a newly attached worker with no Java caller is cleared and reported
 as an error at scope exit, unlike an exception on a borrowed caller.
+
+### Device API-level query
+
+`Env::android_api_level` reads the device’s
+[Build.VERSION.SDK_INT](https://developer.android.com/reference/android/os/Build.VERSION#SDK_INT)
+via an exact JNI static int lookup. It does not report the app's target SDK
+or guarantee optional device features. The desktop fixture exercises the
+underlying static int lookup, including an exact-type failure; Android
+wrapper use on ART is separate.
+
+For comparison, [jni-rs 0.22.5 Env::get_static_field](https://docs.rs/jni/0.22.5/jni/struct.Env.html#method.get_static_field)
+dispatches according to a general Java field signature and returns a general
+value. LutinRS's initial wrapper uses the constant descriptor I and returns
+an i32 directly. No device latency comparison is claimed.

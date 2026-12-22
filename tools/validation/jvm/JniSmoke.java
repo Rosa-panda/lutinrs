@@ -7,6 +7,9 @@ public final class JniSmoke {
     private static native java.nio.ByteBuffer buffer(boolean empty);
     private static native Stateless allocStateless();
     private static native int vmThreads();
+    private static native int readInt(boolean wrongType);
+    static final int LEVEL = 42;
+    static final long WRONG = 1;
     private static int constructions;
     static final class Stateless {
         Stateless() { constructions++; }
@@ -46,6 +49,13 @@ public final class JniSmoke {
             throw new AssertionError("expected constructor exception");
         } catch (IllegalStateException expected) {
             if (!expected.getMessage().equals("fixture rejection")) throw expected;
+        }
+        if (readInt(false) != 42) throw new AssertionError("incorrect Java static field");
+        try {
+            readInt(true);
+            throw new AssertionError("wrong Java field type accepted");
+        } catch (NoSuchFieldError expected) {
+            // JNI lookup uses the exact int signature, not a conversion.
         }
         if (vmThreads() != 0) throw new AssertionError("incorrect VM thread state");
         if (allocStateless() == null || constructions != 0)

@@ -30,6 +30,13 @@ type CallObjectMethodAFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void, *const JValue) -> *mut c_void;
 type CallVoidMethodAFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void, *const JValue);
+type GetStaticFieldIdFn = unsafe extern "system" fn(
+    *mut RawEnv,
+    *mut c_void,
+    *const c_char,
+    *const c_char,
+) -> *mut c_void;
+type GetStaticIntFieldFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void) -> i32;
 type NewStringUtfFn = unsafe extern "system" fn(*mut RawEnv, *const c_char) -> *mut c_void;
 
 #[repr(C)]
@@ -94,7 +101,11 @@ struct NativeInterface {
     get_static_method_id: Option<GetMethodIdFn>,
     _before_call_static_object: [Slot; 2],
     call_static_object_method_a: Option<CallObjectMethodAFn>,
-    _before_new_string_utf: [Slot; 50],
+    _before_get_static_field_id: [Slot; 27],
+    get_static_field_id: Option<GetStaticFieldIdFn>,
+    _before_get_static_int_field: [Slot; 5],
+    get_static_int_field: Option<GetStaticIntFieldFn>,
+    _before_new_string_utf: [Slot; 16],
     new_string_utf: Option<NewStringUtfFn>,
     _before_new_byte_array: [Slot; 8],
     new_byte_array: Option<NewByteArrayFn>,
@@ -119,6 +130,7 @@ pub enum Error {
     MissingFunction(&'static str),
     NullResult(&'static str),
     InvalidClassName,
+    InvalidFieldName,
     TooManyNativeMethods,
     WrongDefiningLoader,
     ByteBufferTooLarge,
@@ -138,6 +150,7 @@ impl core::fmt::Display for Error {
             Self::PendingException => f.write_str("JNI call requires no pending Java exception"),
             Self::MissingFunction(name) => write!(f, "JNI table does not contain {name}"),
             Self::NullResult(name) => write!(f, "{name} returned null without a Java exception"),
+            Self::InvalidFieldName => f.write_str("expected a non-empty ASCII JNI field name"),
             Self::InvalidClassName => f.write_str("expected a non-empty ASCII JNI class name"),
             Self::ByteBufferTooLarge => f.write_str("byte buffer length exceeds JNI jsize"),
             Self::TooManyNativeMethods => f.write_str("too many native methods for JNI jint count"),
@@ -427,6 +440,43 @@ impl<'decl> NativeMethod<'decl> {
 }
 
 impl LocalClass<'_, '_> {
+    /// Read a Java static int field by ASCII name and exact JNI descriptor
+    /// `I`. The JVM may initialize the class as part of field lookup.
+    /// Exceptions, including missing/wrong-type fields, are preserved.
+    pub fn static_int(&self, name: &CStr) -> Result<i32, Error> {
+        if name.to_bytes().is_empty() || !name.to_bytes().is_ascii() {
+            return Err(Error::InvalidFieldName);
+        }
+        let env = self.0.env;
+        let table = env.ready_table()?;
+        // SAFETY: fixed JNI slots 144/150.
+        let (field, value) = unsafe {
+            (
+                core::ptr::addr_of!((*table).get_static_field_id).read(),
+                core::ptr::addr_of!((*table).get_static_int_field).read(),
+            )
+        };
+        let field = field.ok_or(Error::MissingFunction("GetStaticFieldID"))?;
+        let value = value.ok_or(Error::MissingFunction("GetStaticIntField"))?;
+        // SAFETY: class and strings are live; descriptor requires static int.
+        let id = unsafe {
+            field(
+                env.ptr.as_ptr(),
+                self.0.ptr.as_ptr(),
+                name.as_ptr(),
+                c"I".as_ptr(),
+            )
+        };
+        let id = env.checked_pointer(id, "GetStaticFieldID")?;
+        // SAFETY: this exact class supplied the valid int field ID.
+        let value = unsafe { value(env.ptr.as_ptr(), self.0.ptr.as_ptr(), id.as_ptr()) };
+        if env.exception_pending()? {
+            Err(Error::PendingException)
+        } else {
+            Ok(value)
+        }
+    }
+
     /// Allocate an instance without executing any Java constructor.
     ///
     /// # Safety
@@ -972,6 +1022,14 @@ mod tests {
             core::mem::offset_of!(NativeInterface, call_void_method_a),
             63 * size
         );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, get_static_field_id),
+            144 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, get_static_int_field),
+            150 * size
+        );
         assert_eq!(core::mem::size_of::<JValue>(), 8);
         assert_eq!(
             core::mem::align_of::<JValue>(),
@@ -1015,7 +1073,11 @@ mod tests {
             get_static_method_id: None,
             _before_call_static_object: [None; 2],
             call_static_object_method_a: None,
-            _before_new_string_utf: [None; 50],
+            _before_get_static_field_id: [None; 27],
+            get_static_field_id: None,
+            _before_get_static_int_field: [None; 5],
+            get_static_int_field: None,
+            _before_new_string_utf: [None; 16],
             new_string_utf: None,
             _before_new_byte_array: [None; 8],
             new_byte_array: None,
@@ -1079,7 +1141,11 @@ mod tests {
             get_static_method_id: None,
             _before_call_static_object: [None; 2],
             call_static_object_method_a: None,
-            _before_new_string_utf: [None; 50],
+            _before_get_static_field_id: [None; 27],
+            get_static_field_id: None,
+            _before_get_static_int_field: [None; 5],
+            get_static_int_field: None,
+            _before_new_string_utf: [None; 16],
             new_string_utf: None,
             _before_new_byte_array: [None; 8],
             new_byte_array: None,

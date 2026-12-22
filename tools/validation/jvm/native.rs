@@ -205,3 +205,16 @@ extern "system" fn Java_JniSmoke_vmThreads(ptr: *mut c_void, _: *mut c_void) -> 
         _ => 2,
     }
 }
+
+#[no_mangle]
+extern "system" fn Java_JniSmoke_readInt(ptr: *mut c_void, _: *mut c_void, wrong_type: u8) -> i32 {
+    // SAFETY: current Java call supplied the JNI environment.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let class = env.find_class(c"JniSmoke").unwrap();
+    let name = if wrong_type == 0 { c"LEVEL" } else { c"WRONG" };
+    match (wrong_type, class.static_int(name)) {
+        (0, Ok(value)) => value,
+        (1, Err(Error::PendingException)) => 0,
+        _ => std::process::abort(),
+    }
+}
