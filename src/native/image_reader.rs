@@ -3,7 +3,8 @@
 //! display content, camera frames or other apps' images.
 use super::image_readiness::{self, ImageReadyPublisher};
 use super::{
-    BufferLayout, ImageReadiness, NativeWindow, PixelFormat, RgbaRows, WindowBuffer, WindowError,
+    BufferLayout, ImageReadiness, NativeWindow, PixelFormat, PixelRect, RgbaRows, WindowBuffer,
+    WindowError,
 };
 use core::{
     ffi::c_void,
@@ -78,6 +79,7 @@ unsafe extern "C" {
 pub enum ImageQueueError {
     InvalidConfig,
     InvalidFrame,
+    MissingInitialFrame,
     QueueFull,
     OutstandingImage,
     ReadinessAlreadyAttached,
@@ -144,6 +146,7 @@ pub struct AppRgbaQueue {
     readiness: Option<ReadinessBinding>,
     layout: BufferLayout,
     queued: usize,
+    has_baseline: bool,
     outstanding: bool,
     poisoned: bool,
     _thread: PhantomData<Rc<()>>,
@@ -166,6 +169,7 @@ impl AppRgbaQueue {
             readiness: None,
             layout,
             queued: 0,
+            has_baseline: false,
             outstanding: false,
             poisoned: false,
             _thread: PhantomData,
@@ -255,7 +259,8 @@ impl AppRgbaQueue {
         if self.queued != 0 {
             return Err(ImageQueueError::QueueFull);
         }
-        self.post_visible(|frame| frame.write_packed(bytes))
+        self.post_visible(None, |frame| frame.write_packed(bytes))
+            .map(|_| ())
     }
 
     /// Generate visible RGBA pixels directly in Android's locked native
@@ -265,52 +270,56 @@ impl AppRgbaQueue {
     /// queue does not make it available to the caller.
     pub fn post_rgba_generated(
         &mut self,
-        mut pixel_at: impl FnMut(usize, usize) -> [u8; 4],
+        pixel_at: impl FnMut(usize, usize) -> [u8; 4],
     ) -> Result<(), ImageQueueError> {
         self.ready()?;
         if self.queued != 0 {
             return Err(ImageQueueError::QueueFull);
         }
-        self.post_visible(|frame| {
-            let height = frame.layout().height();
-            let generated = catch_unwind(AssertUnwindSafe(|| {
-                for y in 0..height {
-                    let row = frame.row_mut(y).ok_or(WindowError::InvalidRow)?;
-                    let (pixels, remainder) = row.as_chunks_mut::<4>();
-                    if !remainder.is_empty() {
-                        return Err(WindowError::InvalidRow);
-                    }
-                    for (x, output) in pixels.iter_mut().enumerate() {
-                        *output = pixel_at(x, y).map(MaybeUninit::new);
-                    }
-                }
-                Ok(())
-            }));
-            match generated {
-                Ok(status) => status,
-                Err(panic) => {
-                    // NativeWindow has an unlock-and-post operation, not
-                    // an NDK cancel-lock equivalent. Clear every visible byte
-                    // first; post_visible remains poisoned during unwind.
-                    for y in 0..height {
-                        let _ = frame.fill_row(y, 0);
-                    }
-                    resume_unwind(panic);
-                }
-            }
-        })
+        self.post_visible(None, |frame| generate_frame_pixels(frame, pixel_at))
+            .map(|_| ())
     }
 
-    /// Both callers validate queue ownership and input before reaching here.
+    /// Request a partial update over a fully initialized prior frame.
+    /// The generator supplies the whole area Android actually returns,
+    /// which can be larger than the request. Outside the returned area,
+    /// Android preserves the prior image without a Rust-side frame copy.
+    /// Returns the actual rectangle so callers can measure redraw counts.
+    pub fn post_rgba_damage(
+        &mut self,
+        requested: PixelRect,
+        pixel_at: impl FnMut(usize, usize) -> [u8; 4],
+    ) -> Result<PixelRect, ImageQueueError> {
+        self.ready()?;
+        if self.queued != 0 {
+            return Err(ImageQueueError::QueueFull);
+        }
+        if !self.has_baseline {
+            return Err(ImageQueueError::MissingInitialFrame);
+        }
+        if !requested.fits_in(self.layout.width(), self.layout.height()) {
+            return Err(WindowError::InvalidDamage.into());
+        }
+        self.post_visible(Some(requested), |frame| {
+            generate_frame_pixels(frame, pixel_at)
+        })?
+        .ok_or_else(|| WindowError::InvalidDamage.into())
+    }
+
+    /// Callers validate queue ownership and input before reaching here.
     fn post_visible(
         &mut self,
+        requested: Option<PixelRect>,
         write: impl FnOnce(&mut WindowBuffer<'_>) -> Result<(), WindowError>,
-    ) -> Result<(), ImageQueueError> {
+    ) -> Result<Option<PixelRect>, ImageQueueError> {
         // A failed write or unwind can still unlock/post on guard drop.
         // Only a successful complete frame returns the queue to ready.
         self.poisoned = true;
         let producer = self.producer.as_mut().ok_or(ImageQueueError::Poisoned)?;
-        let mut frame = producer.lock()?;
+        let mut frame = match requested {
+            Some(rect) => producer.lock_dirty(rect)?,
+            None => producer.lock()?,
+        };
         let actual = frame.layout();
         if actual.width() != self.layout.width()
             || actual.height() != self.layout.height()
@@ -319,11 +328,13 @@ impl AppRgbaQueue {
         {
             return Err(ImageQueueError::InvalidFrame);
         }
+        let redraw = frame.redraw_rect();
         write(&mut frame)?;
         frame.post()?;
         self.queued = 1;
+        self.has_baseline = true;
         self.poisoned = false;
-        Ok(())
+        Ok(redraw)
     }
     /// Acquire the next fully posted app frame; no implicit retry loop.
     /// Android may wait on its producer fence before CPU data access.
@@ -360,6 +371,42 @@ impl AppRgbaQueue {
         Ok(Some(guard))
     }
 }
+fn generate_frame_pixels(
+    frame: &mut WindowBuffer<'_>,
+    mut pixel_at: impl FnMut(usize, usize) -> [u8; 4],
+) -> Result<(), WindowError> {
+    let layout = frame.layout();
+    let (x, y) = match frame.redraw_rect() {
+        Some(rect) => (rect.x(), rect.y()),
+        None => (0..layout.width(), 0..layout.height()),
+    };
+    let generated = catch_unwind(AssertUnwindSafe(|| {
+        for y in y {
+            let row = frame.row_mut(y).ok_or(WindowError::InvalidRow)?;
+            let (pixels, remainder) = row.as_chunks_mut::<4>();
+            if !remainder.is_empty() {
+                return Err(WindowError::InvalidRow);
+            }
+            let active = pixels.get_mut(x.clone()).ok_or(WindowError::InvalidRow)?;
+            for (output, ix) in active.iter_mut().zip(x.clone()) {
+                *output = pixel_at(ix, y).map(MaybeUninit::new);
+            }
+        }
+        Ok(())
+    }));
+    match generated {
+        Ok(status) => status,
+        Err(panic) => {
+            // The NDK exposes unlock-and-post but not cancel-lock. Clear
+            // the visible frame; the owning queue remains poisoned.
+            for y in 0..layout.height() {
+                let _ = frame.fill_row(y, 0);
+            }
+            resume_unwind(panic);
+        }
+    }
+}
+
 impl Drop for AppRgbaQueue {
     fn drop(&mut self) {
         let _ = self.stop_readiness();

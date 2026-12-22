@@ -52,3 +52,21 @@ A wake is advisory rather than a frame count. Stopping or dropping the
 queue disarms the Rust token and closes the notification channel.
 The smoke test requires real wake delivery for private synthetic frames
 and verifies explicit close, reattachment, and drop.
+
+### Partial redraw
+
+After a complete baseline frame is acquired and released, use
+`post_rgba_damage` to generate only Android's actual redraw rectangle. It
+passes an in/out `ARect` through `ANativeWindow_lock`, checks that the
+returned rectangle is nonempty, inside the frame and covers the requested
+area, and draws every pixel inside the returned rectangle. Android may
+expand the request to the whole frame. Pixels outside the returned
+rectangle remain from the baseline. A missing baseline or out-of-bounds
+request is rejected without invoking the generator.
+
+The fixture compares the complete output after changing a 2×2 area on
+a 7×5 private image, verifies that the callback touches exactly the
+returned area, and logs how many pixels were redrawn. This measures the
+fixture contract, not real-device performance or guaranteed partial work.
+See the [NDK native window lock contract](https://developer.android.com/ndk/reference/group/a-native-window#ANativeWindow_lock)
+and [AOSP Surface::lock](https://android.googlesource.com/platform/frameworks/native/+/refs/heads/main/libs/gui/Surface.cpp).

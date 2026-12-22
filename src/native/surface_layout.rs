@@ -35,6 +35,50 @@ impl PixelFormat {
         }
     }
 }
+/// Nonempty rectangle in buffer pixels. Right and bottom edges are exclusive.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PixelRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+impl PixelRect {
+    pub fn new(left: i32, top: i32, right: i32, bottom: i32) -> Option<Self> {
+        (left >= 0 && top >= 0 && right > left && bottom > top).then_some(Self {
+            left,
+            top,
+            right,
+            bottom,
+        })
+    }
+    pub fn x(self) -> core::ops::Range<usize> {
+        self.left as usize..self.right as usize
+    }
+    pub fn y(self) -> core::ops::Range<usize> {
+        self.top as usize..self.bottom as usize
+    }
+    pub fn covers(self, other: Self) -> bool {
+        self.left <= other.left
+            && self.top <= other.top
+            && self.right >= other.right
+            && self.bottom >= other.bottom
+    }
+    pub fn fits_in(self, width: usize, height: usize) -> bool {
+        Self::new(self.left, self.top, self.right, self.bottom).is_some()
+            && self.right as usize <= width
+            && self.bottom as usize <= height
+    }
+}
+const _: () = {
+    assert!(core::mem::size_of::<PixelRect>() == 16);
+    assert!(core::mem::offset_of!(PixelRect, left) == 0);
+    assert!(core::mem::offset_of!(PixelRect, top) == 4);
+    assert!(core::mem::offset_of!(PixelRect, right) == 8);
+    assert!(core::mem::offset_of!(PixelRect, bottom) == 12);
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BufferLayout {
     width: usize,
@@ -165,6 +209,28 @@ pub(super) unsafe fn copy_packed_visible(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pixel_damage_checks_bounds_and_expansion() {
+        let requested = PixelRect::new(2, 1, 4, 4).unwrap();
+        let actual = PixelRect::new(1, 0, 7, 5).unwrap();
+        assert!(actual.covers(requested));
+        assert!(!requested.covers(actual));
+        assert!(actual.fits_in(7, 5));
+        assert!(!actual.fits_in(7, 4));
+        assert_eq!(requested.x(), 2..4);
+        assert_eq!(requested.y(), 1..4);
+        assert!(PixelRect::new(-1, 0, 5, 5).is_none());
+        assert!(PixelRect::new(1, 2, 1, 3).is_none());
+        assert!(PixelRect::new(1, 2, 2, 2).is_none());
+        let bad_native = PixelRect {
+            left: -1,
+            top: 0,
+            right: 1,
+            bottom: 1,
+        };
+        assert!(!bad_native.fits_in(7, 5));
+    }
+
     #[test]
     fn checked_rgba_stride() {
         let layout = BufferLayout::new(3, 2, 4, PixelFormat::Rgba8888).unwrap();

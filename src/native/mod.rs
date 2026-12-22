@@ -33,7 +33,7 @@ mod surface_layout;
 pub use hardware_buffer::{
     HardwareBuffer, HardwareBufferError, HardwareBufferUsage, HardwareWrite,
 };
-pub use surface_layout::{BufferLayout, LayoutError, PixelFormat};
+pub use surface_layout::{BufferLayout, LayoutError, PixelFormat, PixelRect};
 #[cfg(target_os = "android")]
 mod window;
 pub use event::{FdInterest, FdToken, LoopError, PollEvent, PollOutcome, ReadyFlags};

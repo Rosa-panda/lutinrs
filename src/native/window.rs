@@ -1,7 +1,7 @@
 //! Thread-confined ownership of an app's native producer window.
 //! CPU lock guard and raw surface seam for native renderers, not UI design
 //! or screen capture.
-use super::{BufferLayout, LayoutError, PixelFormat};
+use super::{BufferLayout, LayoutError, PixelFormat, PixelRect};
 use core::{
     ffi::c_void,
     marker::PhantomData,
@@ -12,13 +12,6 @@ use std::rc::Rc;
 #[repr(C)]
 struct Window {
     _opaque: [u8; 0],
-}
-#[repr(C)]
-struct Rect {
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
 }
 #[repr(C)]
 struct NativeBuffer {
@@ -49,7 +42,11 @@ unsafe extern "C" {
         height: i32,
         format: i32,
     ) -> i32;
-    fn ANativeWindow_lock(window: *mut Window, buffer: *mut NativeBuffer, dirty: *mut Rect) -> i32;
+    fn ANativeWindow_lock(
+        window: *mut Window,
+        buffer: *mut NativeBuffer,
+        dirty: *mut PixelRect,
+    ) -> i32;
     fn ANativeWindow_unlockAndPost(window: *mut Window) -> i32;
     fn ANativeWindow_fromSurface(env: *mut c_void, surface: *mut c_void) -> *mut Window;
 }
@@ -59,6 +56,7 @@ pub enum WindowError {
     Poisoned,
     InvalidGeometry,
     InvalidRow,
+    InvalidDamage,
     NullBuffer,
     Layout(LayoutError),
     Native { operation: &'static str, code: i32 },
@@ -168,12 +166,31 @@ impl NativeWindow {
     /// has exclusive access and may expose only checked visible rows.
     /// Android may block until a producer buffer is available.
     pub fn lock(&mut self) -> Result<WindowBuffer<'_>, WindowError> {
+        self.lock_inner(None)
+    }
+
+    /// Ask Android to preserve pixels outside a requested damage rectangle.
+    /// Draw the full returned `WindowBuffer::redraw_rect`: Android may
+    /// expand the area, including to the whole buffer. The app must have
+    /// initialized a prior frame before relying on preservation.
+    pub fn lock_dirty(&mut self, requested: PixelRect) -> Result<WindowBuffer<'_>, WindowError> {
+        self.lock_inner(Some(requested))
+    }
+
+    fn lock_inner(
+        &mut self,
+        requested: Option<PixelRect>,
+    ) -> Result<WindowBuffer<'_>, WindowError> {
         if self.poisoned {
             return Err(WindowError::Poisoned);
         }
         let mut buffer = MaybeUninit::<NativeBuffer>::uninit();
+        let mut redraw = requested;
+        let dirty = redraw
+            .as_mut()
+            .map_or(ptr::null_mut(), |rect| rect as *mut PixelRect);
         status("ANativeWindow_lock", unsafe {
-            ANativeWindow_lock(self.ptr.as_ptr(), buffer.as_mut_ptr(), ptr::null_mut())
+            ANativeWindow_lock(self.ptr.as_ptr(), buffer.as_mut_ptr(), dirty)
         })?;
         // SAFETY: successful NDK lock initialized its buffer descriptor.
         let buffer = unsafe { buffer.assume_init() };
@@ -185,12 +202,25 @@ impl NativeWindow {
         );
         let bits = NonNull::new(buffer.bits.cast::<u8>());
         match (layout, bits) {
-            (Ok(layout), Some(bits)) => Ok(WindowBuffer {
-                window: self,
-                bits,
-                layout,
-                locked: true,
-            }),
+            (Ok(layout), Some(bits)) => {
+                let buffer = WindowBuffer {
+                    window: self,
+                    bits,
+                    layout,
+                    redraw,
+                    locked: true,
+                };
+                if let (Some(requested), Some(redraw)) = (requested, redraw) {
+                    if !redraw.fits_in(layout.width(), layout.height()) || !redraw.covers(requested)
+                    {
+                        // Guard balances the native lock but can never expose
+                        // an invalid platform rectangle to the producer.
+                        buffer.window.poisoned = true;
+                        return Err(WindowError::InvalidDamage);
+                    }
+                }
+                Ok(buffer)
+            }
             (layout, bits) => {
                 // Native lock must be balanced even when unsupported format
                 // or bad returned geometry prevents exposing the buffer.
@@ -222,11 +252,16 @@ pub struct WindowBuffer<'window> {
     window: &'window mut NativeWindow,
     bits: NonNull<u8>,
     layout: BufferLayout,
+    redraw: Option<PixelRect>,
     locked: bool,
 }
 impl WindowBuffer<'_> {
     pub fn layout(&self) -> BufferLayout {
         self.layout
+    }
+    /// Required redraw area for lock_dirty, or None for a full lock.
+    pub fn redraw_rect(&self) -> Option<PixelRect> {
+        self.redraw
     }
     /// Writable visible-row memory without exposing stride padding or making
     /// any claim that native buffer contents are initialized Rust values.

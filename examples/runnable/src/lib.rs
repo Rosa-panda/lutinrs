@@ -585,7 +585,7 @@ fn verify_local_binder() -> Result<(), Box<dyn std::error::Error>> {
 fn verify_native_rgba_queue() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
         AppRgbaQueue, FdInterest, FdToken, ImageQueueError, ImageReadiness, ImageReadinessEvent,
-        NativeLooper, PollEvent,
+        NativeLooper, PixelRect, PollEvent, WindowError,
     };
     fn wait_ready(
         looper: &mut NativeLooper,
@@ -656,6 +656,13 @@ fn verify_native_rgba_queue() -> Result<(), Box<dyn std::error::Error>> {
             {
                 return Err("initial RGBA readiness state".into());
             }
+            let request = PixelRect::new(2, 1, 4, 3).ok_or("RGBA damage fixture bounds")?;
+            if !matches!(
+                queue.post_rgba_damage(request, |_, _| panic!("generator ran before baseline")),
+                Err(ImageQueueError::MissingInitialFrame)
+            ) {
+                return Err("RGBA damage allowed before baseline".into());
+            }
             let first: Vec<u8> = (0..140).map(|n| n as u8).collect();
             let second: Vec<u8> = first.iter().map(|n| 255 - n).collect();
             if queue.try_acquire()?.is_some()
@@ -699,6 +706,50 @@ fn verify_native_rgba_queue() -> Result<(), Box<dyn std::error::Error>> {
             queue.post_rgba(&first)?;
             wait_ready(&mut looper, token, &mut readiness)?;
             receive(&mut queue, &first)?;
+            let invalid = PixelRect::new(2, 1, 8, 3).ok_or("valid rect outside fixture")?;
+            if !matches!(
+                queue.post_rgba_damage(invalid, |_, _| panic!("out-of-bounds generator called")),
+                Err(ImageQueueError::Window(WindowError::InvalidDamage))
+            ) {
+                return Err("RGBA invalid damage bounds accepted".into());
+            }
+            let mut rendered = [false; 35];
+            let mark = [212, 58, 102, 255];
+            let actual = queue.post_rgba_damage(request, |x, y| {
+                assert!(!rendered[y * 7 + x]);
+                rendered[y * 7 + x] = true;
+                if request.x().contains(&x) && request.y().contains(&y) {
+                    mark
+                } else {
+                    let offset = (y * 7 + x) * 4;
+                    [
+                        first[offset],
+                        first[offset + 1],
+                        first[offset + 2],
+                        first[offset + 3],
+                    ]
+                }
+            })?;
+            if !actual.covers(request)
+                || !actual.fits_in(7, 5)
+                || rendered.iter().enumerate().any(|(index, visited)| {
+                    *visited
+                        != (actual.x().contains(&(index % 7)) && actual.y().contains(&(index / 7)))
+                })
+            {
+                return Err("RGBA native damage returned an invalid redraw area".into());
+            }
+            let mut expected = first.clone();
+            for y in request.y() {
+                for x in request.x() {
+                    let offset = (y * 7 + x) * 4;
+                    expected[offset..offset + 4].copy_from_slice(&mark);
+                }
+            }
+            wait_ready(&mut looper, token, &mut readiness)?;
+            receive(&mut queue, &expected)?;
+            let count = rendered.into_iter().filter(|visited| *visited).count();
+            log::info!("LutinRS verified native RGBA damage redraw covering {count}/35 pixels");
             looper.remove(token)?;
             if queue.try_acquire()?.is_some() || queue.queued() != 0 {
                 return Err("RGBA queue drain".into());
