@@ -15,6 +15,8 @@ TYPE(ASensorManager_getDefaultSensor,ASensor const*(*)(ASensorManager*,int));
 TYPE(ASensorManager_createEventQueue,ASensorEventQueue*(*)(ASensorManager*,ALooper*,int,ALooper_callbackFunc,void*));
 TYPE(ASensorManager_destroyEventQueue,int(*)(ASensorManager*,ASensorEventQueue*));
 TYPE(ASensor_getMinDelay,int(*)(ASensor const*));
+TYPE(ASensor_getFifoMaxEventCount,int(*)(ASensor const*));
+TYPE(ASensor_getFifoReservedEventCount,int(*)(ASensor const*));
 TYPE(ASensorEventQueue_registerSensor,int(*)(ASensorEventQueue*,ASensor const*,int32_t,int64_t));
 TYPE(ASensorEventQueue_disableSensor,int(*)(ASensorEventQueue*,ASensor const*));
 TYPE(ASensorEventQueue_getEvents,ssize_t(*)(ASensorEventQueue*,ASensorEvent*,size_t));

@@ -1,8 +1,8 @@
 //! Direct NDK app motion sensor event queue with explicit foreground
 //! lifecycle and bounded native batch reads. No ambient tracking.
 use super::{
-    FdToken, LoopError, MotionSample, MotionSensor, NativeLooper, PollOutcome, SensorBatch,
-    SensorError,
+    FdToken, LoopError, MotionSample, MotionSampling, MotionSensor, MotionSensorCapabilities,
+    NativeLooper, PollOutcome, SensorBatch, SensorError,
 };
 use core::{
     ffi::{c_char, c_void},
@@ -57,6 +57,8 @@ unsafe extern "C" {
     ) -> *mut Queue;
     fn ASensorManager_destroyEventQueue(manager: *mut Manager, queue: *mut Queue) -> i32;
     fn ASensor_getMinDelay(sensor: *const Sensor) -> i32;
+    fn ASensor_getFifoMaxEventCount(sensor: *const Sensor) -> i32;
+    fn ASensor_getFifoReservedEventCount(sensor: *const Sensor) -> i32;
     fn ASensorEventQueue_registerSensor(
         queue: *mut Queue,
         sensor: *const Sensor,
@@ -149,39 +151,76 @@ impl MotionSensorQueue<'_> {
     pub fn poll_once(&mut self, timeout: Duration) -> Result<PollOutcome, LoopError> {
         self.owner.poll_once(timeout)
     }
-    /// Enable a single chosen app-motion sensor, with an explicit bounded
-    /// rate no faster than 200Hz or the hardware's minimum period.
-    /// No batching delay, background loop or privileged sensor access.
-    /// Returns the requested/clamped period; actual delivery may differ.
+    fn default_sensor(&self, kind: MotionSensor) -> Result<NonNull<Sensor>, SensorError> {
+        self.pointer()?;
+        // SAFETY: live app manager, explicitly selected public motion type.
+        NonNull::new(
+            unsafe { ASensorManager_getDefaultSensor(self.manager.as_ptr(), kind.raw()) }
+                .cast_mut(),
+        )
+        .ok_or(SensorError::Unavailable)
+    }
+
+    /// Query the selected sensor's public FIFO metadata without enabling it.
+    pub fn capabilities(
+        &self,
+        kind: MotionSensor,
+    ) -> Result<MotionSensorCapabilities, SensorError> {
+        let sensor = self.default_sensor(kind)?;
+        let minimum = unsafe { ASensor_getMinDelay(sensor.as_ptr()) };
+        let capacity = unsafe { ASensor_getFifoMaxEventCount(sensor.as_ptr()) };
+        let reserved = unsafe { ASensor_getFifoReservedEventCount(sensor.as_ptr()) };
+        if capacity < 0 || reserved < 0 || reserved > capacity {
+            return Err(SensorError::InvalidFifo);
+        }
+        Ok(MotionSensorCapabilities {
+            minimum_period: (minimum > 0).then(|| Duration::from_micros(minimum as u64)),
+            fifo_capacity: capacity as u32,
+            fifo_reserved: reserved as u32,
+        })
+    }
+
+    /// Enable streaming at no more than 200Hz, respecting minimum period.
     pub fn enable(
         &mut self,
         kind: MotionSensor,
         period: Duration,
     ) -> Result<Duration, SensorError> {
+        self.enable_with_timing(
+            kind,
+            MotionSampling {
+                period,
+                max_report_latency: Duration::ZERO,
+            },
+        )
+        .map(|timing| timing.period)
+    }
+
+    /// Explicitly enable app-owned sensor sampling with a requested batching
+    /// deadline. Returns the timing sent to Android, never a claim about
+    /// hardware FIFO behavior or delivered rate.
+    pub fn enable_with_timing(
+        &mut self,
+        kind: MotionSensor,
+        requested: MotionSampling,
+    ) -> Result<MotionSampling, SensorError> {
         let queue = self.pointer()?;
         let index = Self::index(kind);
         if self.enabled[index].is_some() {
             return Err(SensorError::AlreadyEnabled);
         }
-        let requested =
-            i32::try_from(period.as_micros()).map_err(|_| SensorError::InvalidPeriod)?;
-        if requested < 5000 {
-            return Err(SensorError::InvalidPeriod);
-        }
-        // SAFETY: live app manager; only public accelerometer/gyro type.
-        let sensor = NonNull::new(
-            unsafe { ASensorManager_getDefaultSensor(self.manager.as_ptr(), kind.raw()) }
-                .cast_mut(),
-        )
-        .ok_or(SensorError::Unavailable)?;
+        let (period, latency) = requested.native()?;
+        let sensor = self.default_sensor(kind)?;
         let minimum = unsafe { ASensor_getMinDelay(sensor.as_ptr()) }.max(0);
-        let period = requested.max(minimum);
-        // SAFETY: queue belongs to manager; explicit selected sensor, normal rate.
+        let period = period.max(minimum);
         status("ASensorEventQueue_registerSensor", unsafe {
-            ASensorEventQueue_registerSensor(queue.as_ptr(), sensor.as_ptr(), period, 0)
+            ASensorEventQueue_registerSensor(queue.as_ptr(), sensor.as_ptr(), period, latency)
         })?;
         self.enabled[index] = Some(sensor);
-        Ok(Duration::from_micros(period as u64))
+        Ok(MotionSampling {
+            period: Duration::from_micros(period as u64),
+            max_report_latency: Duration::from_micros(latency as u64),
+        })
     }
     pub fn disable(&mut self, kind: MotionSensor) -> Result<bool, SensorError> {
         let queue = self.pointer()?;

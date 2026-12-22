@@ -281,7 +281,9 @@ fn verify_virtual_motion_sensor(
     env: &Env<'_>,
     activity: NonNull<c_void>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::native::{MotionSample, MotionSensor, NativeLooper, PollEvent};
+    use lutin_android_bridge::native::{
+        MotionSample, MotionSampling, MotionSensor, NativeLooper, PollEvent,
+    };
     use std::time::{Duration, Instant};
     // SAFETY: own app Context. No sensor sampling on a real device by
     // default: CI alone supplies a synthetic virtual-sensor test flag.
@@ -289,9 +291,26 @@ fn verify_virtual_motion_sensor(
     std::thread::spawn(move || -> Result<(), String> {
         let mut owner = NativeLooper::prepare().map_err(|e| e.to_string())?;
         let mut queue = sensors.open(&mut owner).map_err(|e| e.to_string())?;
-        queue
-            .enable(MotionSensor::Accelerometer, Duration::from_millis(20))
+        let capability = queue
+            .capabilities(MotionSensor::Accelerometer)
             .map_err(|e| e.to_string())?;
+        let timing = queue
+            .enable_with_timing(
+                MotionSensor::Accelerometer,
+                MotionSampling {
+                    period: Duration::from_millis(20),
+                    max_report_latency: Duration::from_millis(10),
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        if timing.period < Duration::from_millis(20)
+            || capability
+                .minimum_period
+                .is_some_and(|min| timing.period < min)
+            || timing.max_report_latency != Duration::from_millis(10)
+        {
+            return Err("native motion timing normalization".into());
+        }
         let deadline = Instant::now() + Duration::from_millis(1500);
         let mut samples = [MotionSample::default(); 16];
         let mut received = false;
@@ -319,7 +338,7 @@ fn verify_virtual_motion_sensor(
     })
     .join()
     .map_err(|_| "sensor fixture worker panicked")??;
-    log::info!("LutinRS verified virtual NDK sensor event batches");
+    log::info!("LutinRS verified virtual NDK sensor event batches with timing request");
     Ok(())
 }
 

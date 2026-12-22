@@ -46,3 +46,15 @@ Only an explicitly flagged disposable **virtual emulator** runs the
 native acceleration queue test, with an emulator check in the sample.
 No real physical motion samples are taken or logged by the ordinary
 smoke launcher.
+
+## Explicit motion batching timing
+
+The app can query public minimum-period and FIFO capacity metadata for the
+selected motion sensor without enabling it. `enable_with_timing` sends the
+checked period and maximum delivery delay directly to
+[ASensorEventQueue_registerSensor](https://developer.android.com/ndk/reference/group/sensor).
+The [AOSP registration implementation](https://android.googlesource.com/platform/frameworks/base/+/oreo-release/native/android/sensor.cpp)
+passes both parameters to the sensor event queue. The normal 200 Hz cap remains, and 0 delay is the streaming default. FIFO
+capacity is advisory; Android or an emulator may deliver without batching.
+The fixture checks the request path and ordinary virtual samples, not actual
+hardware FIFO timing or power savings. No automatic sampling is scheduled.

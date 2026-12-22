@@ -102,7 +102,7 @@ check_callback() {
                 $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
             $3 == pid && index($0, "LutinRS verified APK asset read, seek and directory") { assets++ }
             $3 == pid && index($0, "LutinRS verified bounded APK asset descriptor") { asset_region++ }
-            $3 == pid && index($0, "LutinRS verified virtual NDK sensor event batches") { sensor++ }
+            $3 == pid && index($0, "LutinRS verified virtual NDK sensor event batches with timing request") { sensor++ }
             $3 == pid && index($0, "LutinRS verified direct NDK native window producer") { native_window++ }
             $3 == pid && index($0, "LutinRS verified direct NDK SharedMemory mapping") { shared_memory++ }
             $3 == pid && index($0, "LutinRS verified native EGL own pbuffer rendering") { egl++ }
@@ -169,7 +169,7 @@ check_callback() {
                     $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
                     $3 == pid && index($0, "LutinRS verified APK asset read, seek and directory") { assets++ }
             $3 == pid && index($0, "LutinRS verified bounded APK asset descriptor") { asset_region++ }
-                    $3 == pid && index($0, "LutinRS verified virtual NDK sensor event batches") { sensor++ }
+                    $3 == pid && index($0, "LutinRS verified virtual NDK sensor event batches with timing request") { sensor++ }
             $3 == pid && index($0, "LutinRS verified direct NDK native window producer") { native_window++ }
             $3 == pid && index($0, "LutinRS verified direct NDK SharedMemory mapping") { shared_memory++ }
             $3 == pid && index($0, "LutinRS verified native EGL own pbuffer rendering") { egl++ }
@@ -302,7 +302,7 @@ check_activity_replacement() {
             $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
             $3 == pid && index($0, "LutinRS verified APK asset read, seek and directory") { assets++ }
             $3 == pid && index($0, "LutinRS verified bounded APK asset descriptor") { asset_region++ }
-            $3 == pid && index($0, "LutinRS verified virtual NDK sensor event batches") { sensor++ }
+            $3 == pid && index($0, "LutinRS verified virtual NDK sensor event batches with timing request") { sensor++ }
             $3 == pid && index($0, "LutinRS verified direct NDK native window producer") { native_window++ }
             $3 == pid && index($0, "LutinRS verified direct NDK SharedMemory mapping") { shared_memory++ }
             $3 == pid && index($0, "LutinRS verified native EGL own pbuffer rendering") { egl++ }
@@ -396,7 +396,7 @@ check_plain_cloud_launch() {
                 $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
             $3 == pid && index($0, "LutinRS verified APK asset read, seek and directory") { assets++ }
             $3 == pid && index($0, "LutinRS verified bounded APK asset descriptor") { asset_region++ }
-            $3 == pid && index($0, "LutinRS verified virtual NDK sensor event batches") { sensor++ }
+            $3 == pid && index($0, "LutinRS verified virtual NDK sensor event batches with timing request") { sensor++ }
             $3 == pid && index($0, "LutinRS verified direct NDK native window producer") { native_window++ }
             $3 == pid && index($0, "LutinRS verified direct NDK SharedMemory mapping") { shared_memory++ }
             $3 == pid && index($0, "LutinRS verified native EGL own pbuffer rendering") { egl++ }
