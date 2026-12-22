@@ -90,6 +90,12 @@ TYPE(AMediaExtractor_setDataSourceCustom,media_status_t(*)(AMediaExtractor*,AMed
 TYPE(AMediaExtractor_getSampleSize,ssize_t(*)(AMediaExtractor*));
 #endif
 
+#if __ANDROID_API__ >= 29
+_Static_assert(__builtin_types_compatible_p(AMediaDataSourceGetAvailableSize,
+ ssize_t(*)(void*,off64_t)), "custom media available callback ABI");
+TYPE(AMediaDataSource_setGetAvailableSize,void(*)(AMediaDataSource*,AMediaDataSourceGetAvailableSize));
+#endif
+
 C
 for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26 aarch64-linux-android28 armv7a-linux-androideabi28 i686-linux-android28 x86_64-linux-android28 aarch64-linux-android33 armv7a-linux-androideabi33 i686-linux-android33 x86_64-linux-android33; do
  "$bin/$triple-clang" -x c -std=c11 -fsyntax-only "$src"

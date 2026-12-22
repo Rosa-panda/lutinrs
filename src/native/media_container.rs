@@ -128,6 +128,16 @@ pub enum MediaContainerError {
         operation: &'static str,
         code: isize,
     },
+    /// Native parser refused attachment; only counts from this source's
+    /// callbacks are retained, never offsets or content.
+    CustomSourceRejected {
+        code: i32,
+        reads: usize,
+        copied: usize,
+        size_queries: usize,
+        available_queries: usize,
+        closed: bool,
+    },
     Io(std::io::Error),
     Codec(MediaCodecError),
 }

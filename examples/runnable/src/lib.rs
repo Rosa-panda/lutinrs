@@ -3579,6 +3579,12 @@ fn verify_bundled_aac(
     let mut compressed = manager.open("lutinrs-silent-deflated.mp4")?;
     let borrowed = compressed.borrow_buffer(128 * 1024)?;
     let bytes: std::sync::Arc<[u8]> = std::sync::Arc::from(borrowed.as_bytes());
+    let compressed_extent = manager.open("lutinrs-silent-stored.mp4")?
+        .try_region()?.ok_or("stored AAC byte comparison descriptor")?;
+    let mut exact = vec![0; bytes.len()];
+    if compressed_extent.read_at(0, &mut exact)? != exact.len() || exact.as_slice() != bytes.as_ref() {
+        return Err("compressed and stored MP4 do not contain the same media bytes".into());
+    }
     let mut memory = AacMediaExtractor::from_bytes(bytes)?;
     if memory.track_count() != 1 {
         return Err("memory AAC track count".into());
