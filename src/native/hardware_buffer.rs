@@ -174,6 +174,59 @@ fn status(operation: &'static str, code: i32) -> Result<(), HardwareBufferError>
         Err(HardwareBufferError::Native { operation, code })
     }
 }
+/// Public descriptor reported for a Java-owned app allocation. A stride
+/// value here describes pixels, not a promise of a CPU-mapped byte layout.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct JavaHardwareBufferDescription {
+    pub width: u32,
+    pub height: u32,
+    pub layers: u32,
+    pub raw_format: u32,
+    pub usage: u64,
+    pub stride_pixels: u32,
+}
+
+/// Independent native reference to an app-provided Java hardware buffer.
+/// This owner exposes only metadata: it does not acquire pixel access,
+/// assume initialization, or remap/import a potentially aliased buffer.
+pub struct JavaHardwareBuffer {
+    ptr: NonNull<Buffer>,
+    _thread: PhantomData<Rc<()>>,
+}
+impl JavaHardwareBuffer {
+    /// # Safety
+    /// The borrowed source remains alive through AHardwareBuffer_acquire.
+    pub(crate) unsafe fn from_borrowed(raw: NonNull<c_void>) -> Self {
+        let ptr = raw.cast();
+        // SAFETY: the caller keeps the original strong owner live here.
+        unsafe { AHardwareBuffer_acquire(ptr.as_ptr()) };
+        Self { ptr, _thread: PhantomData }
+    }
+
+    pub fn describe(&self) -> JavaHardwareBufferDescription {
+        let mut out = MaybeUninit::<Description>::zeroed();
+        // SAFETY: this independent owner keeps the referenced allocation
+        // live, and Android fills the public descriptor without pixel access.
+        unsafe { AHardwareBuffer_describe(self.ptr.as_ptr(), out.as_mut_ptr()) };
+        let out = unsafe { out.assume_init() };
+        JavaHardwareBufferDescription {
+            width: out.width,
+            height: out.height,
+            layers: out.layers,
+            raw_format: out.format,
+            usage: out.usage,
+            stride_pixels: out.stride,
+        }
+    }
+}
+
+impl Drop for JavaHardwareBuffer {
+    fn drop(&mut self) {
+        // SAFETY: exactly one independently acquired native reference.
+        unsafe { AHardwareBuffer_release(self.ptr.as_ptr()) };
+    }
+}
+
 /// Owned app allocation, single-layer CPU writable format. The raw handle
 /// is the GPU interop seam; cross-API consumers must acquire their own
 /// reference and synchronize externally. Non-Send controller.
@@ -267,6 +320,10 @@ impl HardwareBuffer {
     pub fn usage_flags(&self) -> u64 {
         self.usage
     }
+    pub(crate) fn java_export_handle(&self) -> Option<NonNull<c_void>> {
+        (!self.poisoned).then(|| self.ptr.cast())
+    }
+
     /// Borrow the native allocation for explicit EGL/Vulkan interop.
     /// This does not transfer the owning reference or synchronize GPU access.
     pub fn as_raw(&self) -> NonNull<c_void> {

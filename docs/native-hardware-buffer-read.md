@@ -42,3 +42,20 @@ allocation or native texture import. CPU read/write plus GPU sampling/render
 combinations can be requested explicitly; their synchronization still belongs
 to the caller. The fixture only queries and then allocates its own common
 CPU-readable RGBA combination.
+
+### Own Java hardware-buffer descriptor handoff (API 26+)
+
+`Env::retain_app_hardware_buffer` accepts only the app-supplied JNI
+HardwareBuffer type. The public NDK conversion returns a **borrowed**
+native pointer. Rust acquires a reference while Java keeps the original
+open, and releases only its own reference on Drop. The returned owner
+exposes descriptor metadata but not the pointer, a CPU lock, pixels,
+or GPU import. A descriptor stride is not a mapped byte layout.
+Callers must serialize the handoff against Java close.
+
+References: [NDK hardware buffer JNI ownership](https://developer.android.com/ndk/reference/group/a-hardware-buffer#ahardwarebuffer_fromhardwarebuffer)
+and [AOSP hardware-buffer JNI implementation](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android14-mainline-mediaprovider-release/native/android/hardware_buffer_jni.cpp).
+The isolated ART fixture rejects a wrong JNI type, retains its own
+synthetic buffer from Java, closes the Java owner, then reads the
+original descriptor from Rust and releases the native ref. It does
+not map the buffer or capture anything.

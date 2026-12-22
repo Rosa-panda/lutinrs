@@ -8,6 +8,7 @@ import android.system.ErrnoException;
 import android.system.OsConstants;
 import java.nio.ByteBuffer;
 import android.content.Context;
+import android.hardware.HardwareBuffer;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraManager;
 import android.net.ConnectivityManager;
@@ -61,6 +62,27 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
             }
             return 0;
         }
+    }
+
+    private static native int holdOwnHardwareBuffer(Object buffer, Object wrong);
+    private static native int inspectRetainedHardwareBuffer();
+    private static native HardwareBuffer exportOwnHardwareBuffer();
+
+    private static int checkHardwareBufferHandoff() {
+        try (HardwareBuffer original = HardwareBuffer.create(7, 3, HardwareBuffer.RGBA_8888, 1,
+                HardwareBuffer.USAGE_CPU_READ_RARELY | HardwareBuffer.USAGE_CPU_WRITE_RARELY)) {
+            int hold = holdOwnHardwareBuffer(original, new Object());
+            if (hold != 0) return hold;
+        }
+        int retained = inspectRetainedHardwareBuffer();
+        if (retained != 0) return retained;
+        try (HardwareBuffer exported = exportOwnHardwareBuffer()) {
+            if (exported == null || exported.getWidth() != 9 || exported.getHeight() != 5
+                    || exported.getLayers() != 1 || exported.getFormat() != HardwareBuffer.RGBA_8888) {
+                return 9;
+            }
+        }
+        return 0;
     }
 
     private int verifyConfiguredCamera() throws CameraAccessException {
@@ -141,6 +163,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
             int network = verifyNetworkRefusal(getTargetContext(), callback);
             int camera = verifyConfiguredCamera();
             int memory = checkSharedMemoryHandoff();
+            int hardware = checkHardwareBufferHandoff();
+            if (hardware == 0) result.putString("lutinrs_java_hardware_buffer", "verified independent app HardwareBuffer owners across JNI on ART");
+            else result.putInt("lutinrs_java_hardware_buffer_failure", hardware);
             if (memory == 0) result.putString("lutinrs_java_shared_memory", "verified independent native duplicate of app-owned Java SharedMemory on ART");
             else result.putInt("lutinrs_java_shared_memory_failure", memory);
             if (camera == 0) {
@@ -150,7 +175,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
                 result.putInt("camera_metadata_verification_status", camera);
             }
             if (verification == 0 && failureVerification == 0 && network == 0) {
-                if (camera == 0 && memory == 0) code = Activity.RESULT_OK;
+                if (camera == 0 && memory == 0 && hardware == 0) code = Activity.RESULT_OK;
                 result.putString("lutinrs_network_dex", "verified Rust-generated NetworkCallback construction and dispatch on ART");
                 result.putString("lutinrs_network_callback", "verified default-network ABI and permission refusal on ART");
                 result.putString("lutinrs_voip", "verified exact native VoIP endpoint choices on ART");

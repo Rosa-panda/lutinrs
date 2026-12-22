@@ -368,3 +368,6 @@ impl LocalClass<'_, '_> {
 mod java_shared_memory;
 #[cfg(target_os = "android")]
 pub use java_shared_memory::JavaSharedMemoryError;
+
+#[cfg(target_os = "android")]
+mod java_hardware_buffer;

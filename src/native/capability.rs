@@ -16,6 +16,7 @@ pub enum NativeFacility {
     MotionSensors,
     MotionInactiveDirectChannel,
     HardwareBuffer,
+    JavaHardwareBufferMetadata,
     EglContext,
     VulkanQueue,
     VulkanHardwareImage,
@@ -81,6 +82,7 @@ impl NativeFacility {
         Self::MotionSensors,
         Self::MotionInactiveDirectChannel,
         Self::HardwareBuffer,
+        Self::JavaHardwareBufferMetadata,
         Self::EglContext,
         Self::VulkanQueue,
         Self::VulkanHardwareImage,
@@ -131,6 +133,7 @@ impl NativeFacility {
             Self::MotionSensors => "motion-sensors",
             Self::MotionInactiveDirectChannel => "motion-inactive-direct-channel",
             Self::HardwareBuffer => "hardware-buffer",
+            Self::JavaHardwareBufferMetadata => "java-hardware-buffer-metadata",
             Self::EglContext => "egl-context",
             Self::VulkanQueue => "vulkan-queue",
             Self::VulkanHardwareImage => "vulkan-hardware-image",
@@ -177,7 +180,10 @@ impl NativeFacility {
             SharedMemory | NativeTimer | ThreadWorkTiming | ReadOnlySharedSnapshot => (26, false),
             AppTrace => (23, true),
             JavaSharedMemoryDuplication => (27, true),
-            MotionSensors | MotionInactiveDirectChannel | HardwareBuffer => (26, true),
+            MotionSensors
+            | MotionInactiveDirectChannel
+            | HardwareBuffer
+            | JavaHardwareBufferMetadata => (26, true),
             EglContext => (9, true),
             VulkanQueue => (24, true),
             VulkanHardwareImage => (26, true),

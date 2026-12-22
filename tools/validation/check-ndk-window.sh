@@ -7,6 +7,7 @@ trap 'rm -f "$src"' EXIT
 cat > "$src" <<'C'
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
+#include <android/hardware_buffer_jni.h>
 #include <stddef.h>
 #include <android/trace.h>
 #define TYPE(fn, sig) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn), sig), #fn " prototype")
@@ -61,6 +62,8 @@ _Static_assert(sizeof(AHardwareBuffer_Desc)==40&&offsetof(AHardwareBuffer_Desc,u
 TYPE(AHardwareBuffer_allocate,int(*)(const AHardwareBuffer_Desc*,AHardwareBuffer**));
 TYPE(AHardwareBuffer_acquire,void(*)(AHardwareBuffer*));
 TYPE(AHardwareBuffer_release,void(*)(AHardwareBuffer*));
+TYPE(AHardwareBuffer_fromHardwareBuffer,AHardwareBuffer*(*)(JNIEnv*,jobject));
+TYPE(AHardwareBuffer_toHardwareBuffer,jobject(*)(JNIEnv*,AHardwareBuffer*));
 TYPE(AHardwareBuffer_describe,void(*)(const AHardwareBuffer*,AHardwareBuffer_Desc*));
 TYPE(AHardwareBuffer_lock,int(*)(AHardwareBuffer*,uint64_t,int32_t,const ARect*,void**));
 TYPE(AHardwareBuffer_unlock,int(*)(AHardwareBuffer*,int32_t*));

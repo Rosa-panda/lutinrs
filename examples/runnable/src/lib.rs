@@ -252,6 +252,61 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     0
 }
 
+thread_local! {
+    static RETAINED_JAVA_HARDWARE: std::cell::RefCell<Option<lutin_android_bridge::native::JavaHardwareBuffer>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_holdOwnHardwareBuffer(
+    raw: *mut c_void,
+    _: *mut c_void,
+    buffer: *mut c_void,
+    wrong: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::Error;
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 1 };
+    let (Some(buffer), Some(wrong)) = (NonNull::new(buffer), NonNull::new(wrong)) else { return 2 };
+    if !matches!(
+        unsafe { env.retain_app_hardware_buffer(wrong) },
+        Err(Error::UnexpectedJavaType("HardwareBuffer"))
+    ) {
+        return 3;
+    }
+    let Ok(owned) = (unsafe { env.retain_app_hardware_buffer(buffer) }) else { return 4 };
+    let _ = RETAINED_JAVA_HARDWARE.with(|state| state.replace(Some(owned)));
+    0
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspectRetainedHardwareBuffer(
+    _: *mut c_void,
+    _: *mut c_void,
+) -> i32 {
+    // The Java fixture already closed its reference, and calls back on the
+    // same instrumentation thread. Taking the Rust slot also releases it.
+    let Some(owner) = RETAINED_JAVA_HARDWARE.with(|state| state.take()) else { return 1 };
+    let got = owner.describe();
+    if (got.width, got.height, got.layers, got.raw_format) != (7, 3, 1, 1) || got.stride_pixels < got.width {
+        return 2;
+    }
+    0
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_exportOwnHardwareBuffer(
+    raw: *mut c_void,
+    _: *mut c_void,
+) -> *mut c_void {
+    use lutin_android_bridge::native::{HardwareBuffer, HardwareBufferUsage, PixelFormat};
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return core::ptr::null_mut() };
+    let Ok(buffer) = HardwareBuffer::allocate(9, 5, PixelFormat::Rgba8888, HardwareBufferUsage::CpuReadWrite)
+    else { return core::ptr::null_mut() };
+    // SAFETY: just allocated by this fixture, no CPU/GPU access was started.
+    unsafe { env.export_app_hardware_buffer(buffer) }
+        .map_or(core::ptr::null_mut(), |object| object.into_raw())
+}
+
 // Isolated positive ART fixture: only resolve metadata in its own package.
 #[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkProtectedBinding(
