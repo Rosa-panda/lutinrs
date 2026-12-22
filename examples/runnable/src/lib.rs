@@ -373,6 +373,12 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                     return Err("invalid Android memory sizing hints".into());
                 }
                 log::info!("LutinRS verified Android memory sizing");
+                // SAFETY: live app-owned Context; read-only workload hints.
+                let power = unsafe { env.app_power_info(activity) }?;
+                if env.android_api_level()? >= 29 && power.thermal_status.is_none() {
+                    return Err("missing modern Android thermal status".into());
+                }
+                log::info!("LutinRS verified Android power sizing");
                 verify_app_assets(env, activity)?;
                 verify_app_metadata(env, activity, cloud_launcher)?;
                 verify_app_resources(env, activity)?;

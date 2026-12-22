@@ -699,6 +699,29 @@ extern "system" fn Java_JniSmoke_externalPaths(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_powerInfo(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+    modern: u8,
+) -> i32 {
+    // SAFETY: actual JVM frame and matching verification-only Context stub.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let actual: raw::android::AppPowerInfo =
+        unsafe { env.app_power_info(NonNull::new(context).unwrap()) }.unwrap();
+    assert!(actual.power_save_mode);
+    assert_eq!(
+        actual.thermal_status,
+        (modern != 0).then_some(raw::android::ThermalStatus::Severe)
+    );
+    assert_eq!(
+        raw::android::ThermalStatus::from(9),
+        raw::android::ThermalStatus::Unknown(9)
+    );
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_memoryInfo(
     ptr: *mut c_void,
     _: *mut c_void,

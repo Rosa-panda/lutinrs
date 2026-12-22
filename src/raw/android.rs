@@ -31,6 +31,9 @@ pub use main_thread::{MainThread, RequestedOrientation};
 #[path = "memory.rs"]
 mod memory;
 pub use memory::AppMemoryInfo;
+#[path = "power.rs"]
+mod power;
+pub use power::{AppPowerInfo, ThermalStatus};
 #[path = "metrics.rs"]
 mod metrics;
 pub use metrics::ResourceMetrics;

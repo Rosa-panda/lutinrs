@@ -590,3 +590,18 @@ Host CheckJNI checks exact field widths, including an 8 GiB synthetic total;
 the four NDK ABI layout checks include boolean and long field getters.
 The emulator fixture checks that the platform provides sizing hints
 without logging actual memory values.
+
+### Power and thermal workload hints
+
+`Env::app_power_info` reads normal Android battery saver mode and the
+coarse thermal throttling status (API 29 and up). Unknown future status
+values remain explicit; absence on an older API is distinct from no
+throttling. It never requests an exemption, wakelock, device control or
+background monitoring. An application can reduce its workload using these
+hints rather than overriding Android's policies.
+
+[PowerManager](https://developer.android.com/reference/android/os/PowerManager)
+and the [Android 15 implementation](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/os/PowerManager.java)
+specify the exact boolean and integer getters. CheckJNI uses a synthetic
+PowerManager stub, and the emulator checks presence of the documented
+modern status without logging real device values.
