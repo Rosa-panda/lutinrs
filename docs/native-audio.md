@@ -341,3 +341,18 @@ the Rust PCM ring or acoustic playback latency. No queries run on the
 audio callback thread.
 
 Source: [AAudio frame counters](https://developer.android.com/ndk/reference/group/audio#AAudioStream_getFramesWritten).
+
+
+### Require an app-selected AAudio output device
+
+The app supplies its current Android audio device ID through
+`with_required_output_device`. The Rust stream asks AAudio directly and
+verifies the exact reported positive ID after open and immediately before
+requesting start. If the hardware or policy does not honor it, playback
+does not start through this wrapper. A current readback remains available
+after open because Android can disconnect or reroute later: confirmation
+is not a lasting route lock. The default leaves device selection to
+Android. This neither enumerates devices nor changes system routing.
+Only the caller's app-owned output stream is affected.
+
+Source: [AAudio device selection and readback](https://developer.android.com/ndk/reference/group/audio#AAudioStreamBuilder_setDeviceId).

@@ -3,6 +3,8 @@
 #[cfg(any(target_os = "android", test))]
 mod buffer_growth;
 mod media_clock;
+mod output_device;
+pub use output_device::{OutputDeviceId, OutputDeviceStatus};
 #[cfg(any(target_os = "android", test))]
 mod output_options;
 #[cfg(any(target_os = "android", test))]

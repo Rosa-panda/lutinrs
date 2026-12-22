@@ -1,4 +1,4 @@
-use super::{OutputCaptureRestriction, OutputChannelLayout};
+use super::{OutputCaptureRestriction, OutputChannelLayout, OutputDeviceId};
 use core::num::NonZeroU32;
 
 /// Independent opt-ins for one app-owned AAudio output. Unspecified options
@@ -9,6 +9,7 @@ pub struct AudioOutputOptions {
     pub(super) capture_restriction: Option<OutputCaptureRestriction>,
     pub(super) allocate_effect_session: bool,
     pub(super) notices: bool,
+    pub(super) required_output_device: Option<OutputDeviceId>,
     pub(super) fixed_callback_frames: Option<NonZeroU32>,
     pub(super) native_buffer_capacity: Option<NonZeroU32>,
 }
@@ -21,6 +22,7 @@ impl AudioOutputOptions {
             notices: false,
             native_buffer_capacity: None,
             fixed_callback_frames: None,
+            required_output_device: None,
         }
     }
 
@@ -54,6 +56,14 @@ impl AudioOutputOptions {
         self
     }
 
+    /// Request and verify one app-selected Android output. If Android does
+    /// not report the exact device, don't open a stream that might start on
+    /// the wrong output. This does not modify process- or device-wide policy.
+    pub const fn with_required_output_device(mut self, device: OutputDeviceId) -> Self {
+        self.required_output_device = Some(device);
+        self
+    }
+
     pub const fn with_control_notices(mut self) -> Self {
         self.notices = true;
         self
@@ -70,6 +80,7 @@ fn options_are_independent_and_only_explicitly_enabled() {
     assert_eq!(default.capture_restriction, None);
     assert_eq!(default.native_buffer_capacity, None);
     assert_eq!(default.fixed_callback_frames, None);
+    assert_eq!(default.required_output_device, None);
     let options = default
         .with_channel_layout(OutputChannelLayout::Stereo)
         .with_capture_restriction(OutputCaptureRestriction::Disallow)

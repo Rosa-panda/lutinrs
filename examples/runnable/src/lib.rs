@@ -3991,9 +3991,38 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
             return Err("native output queue reported inconsistent bounded counters".into());
         }
         log::info!("LutinRS verified bracketed native AAudio queue counters");
+        use lutin_android_bridge::audio::OutputDeviceStatus;
+        let device = match stream.output_device_status()? {
+            OutputDeviceStatus::SystemSelected(current) => current,
+            _ => return Err("unrequested AAudio device selection was marked confirmed".into()),
+        };
         stream.request_stop()?;
         stream.close()?;
         log::info!("LutinRS verified exact native fixed-size AAudio output callbacks");
+
+        if let Some(current) = device {
+            let selected = open_output_with_options::<i16>(
+                stereo,
+                AudioOutputOptions::new().with_required_output_device(current),
+            );
+            match selected {
+                Ok(selected) => {
+                    if selected.stream.output_device_status()? != OutputDeviceStatus::Confirmed(current)
+                        || selected.stream.state()? != PlaybackState::Open
+                    {
+                        return Err("AAudio exact device check accepted an inconsistent output".into());
+                    }
+                    selected.stream.close()?;
+                    log::info!("LutinRS verified exact AAudio output device while inactive");
+                }
+                Err(AudioError::OutputDeviceNotConfirmed) => {
+                    log::info!("LutinRS AAudio refused an unconfirmed device before playback");
+                }
+                Err(error) => return Err(error.into()),
+            }
+        } else {
+            log::info!("LutinRS AAudio default stream reported no concrete device ID");
+        }
     }
     log::info!("LutinRS verified advancing native AAudio playback timestamp");
     log::info!("LutinRS verified native AAudio silence output");

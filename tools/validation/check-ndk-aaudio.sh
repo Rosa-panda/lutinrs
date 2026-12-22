@@ -28,6 +28,7 @@ TYPE(AAudioStreamBuilder_delete, int32_t (*)(AAudioStreamBuilder*));
 TYPE(AAudioStreamBuilder_openStream, int32_t (*)(AAudioStreamBuilder*, AAudioStream**));
 #define SET(fn) TYPE(fn, void (*)(AAudioStreamBuilder*, int32_t))
 SET(AAudioStreamBuilder_setDirection);
+SET(AAudioStreamBuilder_setDeviceId);
 SET(AAudioStreamBuilder_setFormat);
 SET(AAudioStreamBuilder_setChannelCount);
 SET(AAudioStreamBuilder_setBufferCapacityInFrames);
@@ -64,6 +65,7 @@ CTRL(AAudioStream_getHardwareFormat);
 _Static_assert(AAUDIO_FORMAT_INVALID == -1 && AAUDIO_FORMAT_UNSPECIFIED == 0 && AAUDIO_FORMAT_PCM_I24_PACKED == 3 && AAUDIO_FORMAT_PCM_I32 == 4 && AAUDIO_FORMAT_IEC61937 == 5, "hardware format codes");
 #endif
 CTRL(AAudioStream_getDirection);
+CTRL(AAudioStream_getDeviceId);
 CTRL(AAudioStream_getSharingMode);
 CTRL(AAudioStream_getPerformanceMode);
 CTRL(AAudioStream_getFramesPerBurst);

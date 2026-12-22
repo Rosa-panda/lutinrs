@@ -1,7 +1,7 @@
 //! Rust-owned low-latency AAudio output stream.
 //! The native callback copies preallocated interleaved PCM, pads underruns,
 //! and publishes errors without blocking, allocation, JNI or network I/O.
-use super::PlaybackQueueSample;
+use super::{output_device::classify_device, OutputDeviceId, OutputDeviceStatus, PlaybackQueueSample};
 use super::ring::{pcm_ring, PcmConsumer, PcmProducer, PcmRingError, PcmSample};
 use super::{
     stream_notices::{self, Publisher},
@@ -32,6 +32,7 @@ type ErrorCallback = unsafe extern "C" fn(*mut Stream, *mut c_void, i32);
 unsafe extern "C" {
     fn AAudio_createStreamBuilder(out: *mut *mut Builder) -> i32;
     fn AAudioStreamBuilder_delete(builder: *mut Builder) -> i32;
+    fn AAudioStreamBuilder_setDeviceId(builder: *mut Builder, id: i32);
     fn AAudioStreamBuilder_setDirection(builder: *mut Builder, value: i32);
     fn AAudioStreamBuilder_setFormat(builder: *mut Builder, value: i32);
     fn AAudioStreamBuilder_setChannelCount(builder: *mut Builder, value: i32);
@@ -66,6 +67,7 @@ unsafe extern "C" {
     fn AAudioStream_getFormat(stream: *mut Stream) -> i32;
     fn AAudioStream_getChannelCount(stream: *mut Stream) -> i32;
     fn AAudioStream_getSampleRate(stream: *mut Stream) -> i32;
+    fn AAudioStream_getDeviceId(stream: *mut Stream) -> i32;
     fn AAudioStream_getDirection(stream: *mut Stream) -> i32;
     fn AAudioStream_getSharingMode(stream: *mut Stream) -> i32;
     fn AAudioStream_getPerformanceMode(stream: *mut Stream) -> i32;
@@ -225,6 +227,8 @@ pub enum AudioError {
     NoticeIo(Option<i32>),
     InvalidPlaybackTimestamp,
     InvalidQueueCounters,
+    InvalidOutputDevice,
+    OutputDeviceNotConfirmed,
     InvalidHardwareGeometry { sample_rate_hz: i32, channels: i32 },
     Native { operation: &'static str, code: i32 },
 }
@@ -580,6 +584,7 @@ pub struct AudioOutputStream<T: PcmSample> {
     layout: Option<OutputChannelLayout>,
     capture_restriction: Option<OutputCaptureRestriction>,
     native_buffer_capacity_request: Option<core::num::NonZeroU32>,
+    required_output_device: Option<OutputDeviceId>,
 }
 
 /// ID of a session newly allocated to this app-owned output stream.
@@ -645,6 +650,23 @@ impl<T: PcmSample> AudioOutputStream<T> {
 
     /// Native capacity requested at open, in frames. This is not the actual
     /// device capacity or a latency measurement. Use format() for the result.
+    /// Read this stream's current reported output. Android can reroute or
+    /// disconnect an existing stream later; do not cache the result as policy.
+    pub fn output_device_status(&self) -> Result<OutputDeviceStatus, AudioError> {
+        let stream = self.pointer()?;
+        let id = unsafe { AAudioStream_getDeviceId(stream.as_ptr()) };
+        classify_device(self.required_output_device, id).map_err(|()| AudioError::InvalidOutputDevice)
+    }
+
+    fn check_required_output_device(&self) -> Result<(), AudioError> {
+        if self.required_output_device.is_some()
+            && !matches!(self.output_device_status()?, OutputDeviceStatus::Confirmed(_))
+        {
+            return Err(AudioError::OutputDeviceNotConfirmed);
+        }
+        Ok(())
+    }
+
     /// AAudio's negotiated fixed callback size, or None if sizes can vary.
     /// This is not the device's native burst size.
     pub fn callback_frames(&self) -> Result<Option<core::num::NonZeroU32>, AudioError> {
@@ -726,6 +748,7 @@ impl<T: PcmSample> AudioOutputStream<T> {
         status(operation, unsafe { call(stream.as_ptr()) })
     }
     pub fn request_start(&mut self) -> Result<(), AudioError> {
+        self.check_required_output_device()?;
         if let Some(error) = self.callback_error() {
             return Err(error);
         }
@@ -1033,6 +1056,7 @@ pub fn open_output_with_options<T: PcmSample>(
         capture_restriction,
         native_buffer_capacity: options.native_buffer_capacity,
         fixed_callback_frames: options.fixed_callback_frames,
+        required_output_device: options.required_output_device,
     })?;
     Ok(OpenedAudioOutput { producer, stream, notices })
 }
@@ -1045,13 +1069,14 @@ struct OpenExtensions {
     capture_restriction: Option<(OutputCaptureRestriction, CaptureRestrictionApi)>,
     native_buffer_capacity: Option<core::num::NonZeroU32>,
     fixed_callback_frames: Option<core::num::NonZeroU32>,
+    required_output_device: Option<OutputDeviceId>,
 }
 fn open_output_inner<T: PcmSample>(
     config: OutputConfig,
     extensions: OpenExtensions,
 ) -> Result<(PcmProducer<T>, AudioOutputStream<T>), AudioError> {
     let OpenExtensions {
-        effects: effect_api, notices, layout, capture_restriction, native_buffer_capacity, fixed_callback_frames,
+        effects: effect_api, notices, layout, capture_restriction, native_buffer_capacity, fixed_callback_frames, required_output_device,
     } = extensions;
     let fixed_frames = fixed_callback_frames
         .map(|frames| {
@@ -1089,6 +1114,9 @@ fn open_output_inner<T: PcmSample>(
     // SAFETY: exact public NDK builder declarations with validated config.
     unsafe {
         AAudioStreamBuilder_setDirection(ptr, OUTPUT);
+        if let Some(device) = required_output_device {
+            AAudioStreamBuilder_setDeviceId(ptr, device.android_id());
+        }
         AAudioStreamBuilder_setFormat(ptr, T::FORMAT);
         if let Some((layout, api)) = &layout {
             // Do not set both int channels and a mask: the last setter wins.
@@ -1155,6 +1183,7 @@ fn open_output_inner<T: PcmSample>(
         layout: None,
         capture_restriction: None,
         native_buffer_capacity_request: native_buffer_capacity,
+        required_output_device,
     };
     if owned.format.sample_rate_hz != config.sample_rate_hz as i32
         || owned.format.channels != config.channels as i32
@@ -1166,6 +1195,7 @@ fn open_output_inner<T: PcmSample>(
     {
         return Err(AudioError::NegotiationMismatch);
     }
+    owned.check_required_output_device()?;
     if let Some((requested, api)) = layout {
         // SAFETY: exact public getter and live stream. An error closes the
         // constructed owner before any PCM callback can start.
