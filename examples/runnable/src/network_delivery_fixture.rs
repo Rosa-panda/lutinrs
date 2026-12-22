@@ -1,4 +1,4 @@
-//! Read-only positive acceptance in the permission-limited CI probe APK.
+//! Traffic-free network acceptance in isolated CI probe APKs.
 use core::{
     ffi::c_void,
     ptr::NonNull,
@@ -229,4 +229,52 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_observe(
         })
     };
     run().unwrap_or(1)
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifySocketBinding(
+    raw: *mut c_void,
+    _: *mut c_void,
+    network: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::android::AppSocketNetwork;
+    use std::{
+        fs::File,
+        net::{Ipv4Addr, UdpSocket},
+        os::fd::AsFd,
+    };
+    let Some(network) = NonNull::new(network) else {
+        return 1;
+    };
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else {
+        return 2;
+    };
+    // The instrumentation supplies its own active Network on a live frame.
+    let Ok(binding) = (unsafe { env.app_socket_network(network) }) else {
+        return 3;
+    };
+    // Bind only to a local unspecified address and ephemeral port. No peer,
+    // DNS, packet transmission, listening server, or process route change.
+    let Ok(socket) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) else {
+        return 4;
+    };
+    let Ok(address) = socket.local_addr() else {
+        return 5;
+    };
+    if socket.peer_addr().is_ok() || binding.bind_unconnected(socket.as_fd()).is_err() {
+        return 6;
+    }
+    if AppSocketNetwork::clear_unconnected_binding(socket.as_fd()).is_err()
+        || socket.local_addr().ok() != Some(address)
+        || socket.peer_addr().is_ok()
+    {
+        return 7;
+    }
+    let Ok(file) = File::open("/dev/null") else {
+        return 8;
+    };
+    if binding.bind_unconnected(file.as_fd()).is_ok() || file.metadata().is_err() {
+        return 9;
+    }
+    0
 }

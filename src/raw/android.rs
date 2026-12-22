@@ -55,6 +55,10 @@ pub use memory::AppMemoryInfo;
 #[path = "connectivity.rs"]
 mod connectivity;
 mod connectivity_events;
+#[cfg(target_os = "android")]
+mod network_socket;
+#[cfg(target_os = "android")]
+pub use network_socket::AppSocketNetwork;
 pub use connectivity_events::{DefaultNetworkAccess, DefaultNetworkSnapshot, DefaultNetworkTracker};
 pub use connectivity::{
     ConnectivityState, DefaultNetworkClose, DefaultNetworkRegistration, DefaultNetworkSubscription,

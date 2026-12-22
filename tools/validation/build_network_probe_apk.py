@@ -14,6 +14,8 @@ from check_callback_apk import LIMIT_APK, check_manifest
 PACKAGE = "dev.lutinrs.networkprobe"
 PROBE = "dev.lutinrs.runnable.NetworkDeliveryProbe"
 PERMISSION = "android.permission.ACCESS_NETWORK_STATE"
+SOCKET_PACKAGE = "dev.lutinrs.socketprobe"
+SOCKET_PERMISSION = "android.permission.INTERNET"
 MIN_API = 35
 MANIFEST = f"""<manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="{PACKAGE}">
@@ -25,19 +27,20 @@ MANIFEST = f"""<manifest xmlns:android="http://schemas.android.com/apk/res/andro
 """
 
 
-def verify_manifest(tree, badging, abi):
-    check_manifest(badging, PACKAGE, MIN_API, abi)
-    if re.findall(r"(?m)^uses-permission[^\n]*name='([^']+)'", badging) != [PERMISSION]:
-        raise ValueError("expected exactly ACCESS_NETWORK_STATE only")
+def verify_manifest(tree, badging, abi, socket_routing=False):
+    package = SOCKET_PACKAGE if socket_routing else PACKAGE
+    permissions = [PERMISSION, SOCKET_PERMISSION] if socket_routing else [PERMISSION]
+    check_manifest(badging, package, MIN_API, abi)
+    if re.findall(r"(?m)^uses-permission[^\n]*name='([^']+)'", badging) != permissions:
+        raise ValueError("network probe does not have the exact expected permission list")
     elements = re.findall(r"(?m)^ *E: ([^\s(]+)", tree)
-    if elements != ["manifest", "uses-sdk", "uses-permission", "application", "instrumentation"]:
+    if elements != ["manifest", "uses-sdk"] + ["uses-permission"] * len(permissions) + ["application", "instrumentation"]:
         raise ValueError("network probe has unexpected manifest components")
-    for attr, allowed in (("name", PROBE), ("targetPackage", PACKAGE)):
+    for attr, allowed in (("name", PROBE), ("targetPackage", package)):
         if not re.search(r'android:' + attr + r'[^=]*="' + re.escape(allowed) + r'"(?:\s|$)', tree):
             raise ValueError("expected exact self-target instrumentation")
 
-
-def build(source, out, sdk, platform, abi):
+def build(source, out, sdk, platform, abi, socket_routing=False):
     if out.exists():
         raise ValueError("refusing to overwrite a network probe APK")
     if source.stat().st_size > LIMIT_APK:
@@ -46,7 +49,12 @@ def build(source, out, sdk, platform, abi):
     with tempfile.TemporaryDirectory(prefix="lutinrs-network-probe-") as scratch:
         root = Path(scratch)
         manifest = root / "AndroidManifest.xml"
-        manifest.write_text(MANIFEST, encoding="utf-8")
+        manifest_text = MANIFEST
+        if socket_routing:
+            manifest_text = manifest_text.replace(PACKAGE, SOCKET_PACKAGE).replace(
+                "    <application", f'    <uses-permission android:name="{SOCKET_PERMISSION}"/>\n    <application',
+            )
+        manifest.write_text(manifest_text, encoding="utf-8")
         fixture = root / "fixture"
         fixture.mkdir()
         java_source = Path(__file__).with_name("art") / "NetworkDeliveryProbe.java"
@@ -76,7 +84,7 @@ def build(source, out, sdk, platform, abi):
         run(sdk / "zipalign", "-c", "-P", "16", "4", signed)
         tree = run(sdk / "aapt", "dump", "xmltree", signed, "AndroidManifest.xml", capture=True)
         badging = run(sdk / "aapt", "dump", "badging", signed, capture=True)
-        verify_manifest(tree, badging, abi)
+        verify_manifest(tree, badging, abi, socket_routing)
         if signed.stat().st_size > LIMIT_APK:
             raise ValueError("network probe APK exceeds the input limit")
         with signed.open("rb") as src, out.open("xb") as dest:
@@ -93,13 +101,14 @@ def main():
     for name in ("source-apk", "output", "build-tools", "android-jar"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--abi", required=True, choices=("arm64-v8a", "x86_64"))
+    parser.add_argument("--socket-routing", action="store_true")
     options = parser.parse_args()
     try:
         build(options.source_apk.resolve(), options.output.absolute(), options.build_tools.resolve(),
-              options.android_jar.resolve(), options.abi)
+              options.android_jar.resolve(), options.abi, options.socket_routing)
     except (OSError, ValueError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
         parser.exit(1, f"Network probe packaging failed: {error}\n")
-    print("Verified isolated network probe APK with only ACCESS_NETWORK_STATE (not installed)")
+    print("Verified exact isolated network probe manifest and APK signature (not installed)")
     return 0
 
 

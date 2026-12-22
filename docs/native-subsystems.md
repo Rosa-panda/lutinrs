@@ -98,3 +98,23 @@ References: [Android NDK assets](https://developer.android.com/ndk/reference/gro
 and [AOSP native filename slot and rewind](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android14-mainline-mediaprovider-release/native/android/asset_manager.cpp).
 The Android smoke checks a borrowed lookup and a real rewind in its APK,
 and an Android-target compiler check rejects rewinding across a live borrow.
+
+### Scope a route to one native socket
+
+Use `Env::app_socket_network` with a live app-owned Android `Network` to
+obtain an opaque routing token. The Rust binding preserves every bit of the
+public JNI `long` as the NDK `net_handle_t`; zero is reserved for clearing
+the route. `AppSocketNetwork` binds or clears an app-owned unconnected
+descriptor through `android_setsocknetwork`, and returns the OS error
+without taking descriptor ownership. The application must serialize this
+before connecting or using the socket. A token confers no network permissions
+and the route may fail if the network was lost. No process, DNS, or other-app
+routing is changed.
+
+The regular observer fixture still has only `ACCESS_NETWORK_STATE`. A
+separate disposable socket fixture also declares `INTERNET` to create one
+idle UDP socket, set and clear its route, and verify a non-socket fails
+without being consumed. It sends no packets and makes no DNS requests.
+
+References: [NDK networking](https://developer.android.com/ndk/reference/group/networking)
+and [AOSP libandroid socket binding](https://android.googlesource.com/platform/frameworks/base/+/1c42e7caeb0f/native/android/net.c).
