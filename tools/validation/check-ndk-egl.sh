@@ -34,6 +34,9 @@ _Static_assert(__builtin_types_compatible_p(PFNEGLSWAPBUFFERSWITHDAMAGEEXTPROC,
     EGLBoolean(*)(EGLDisplay,EGLSurface,EGLint*,EGLint)),"EXT swap-with-damage ABI");
 _Static_assert(EGL_RECORDABLE_ANDROID==0x3142,"recordable EGL config");
 _Static_assert(__builtin_types_compatible_p(PFNEGLPRESENTATIONTIMEANDROIDPROC,EGLBoolean(*)(EGLDisplay,EGLSurface,EGLnsecsANDROID)) && sizeof(EGLnsecsANDROID)==8,"presentation time ABI");
+_Static_assert(__builtin_types_compatible_p(PFNEGLSETDAMAGEREGIONKHRPROC,
+    EGLBoolean(*)(EGLDisplay,EGLSurface,EGLint*,EGLint)),"KHR pre-render damage ABI");
+_Static_assert(EGL_SWAP_BEHAVIOR==0x3093 && EGL_BUFFER_DESTROYED==0x3095,"partial update prerequisites");
 _Static_assert(EGL_BUFFER_AGE_EXT==0x313D && EGL_BUFFER_AGE_KHR==0x313D,"age query ABI");
 TYPE(eglQuerySurface,EGLBoolean(*)(EGLDisplay,EGLSurface,EGLint,EGLint*));
 _Static_assert(EGL_NATIVE_BUFFER_ANDROID==0x3140 && EGL_IMAGE_PRESERVED_KHR==0x30d2 && EGL_EXTENSIONS==0x3055,"EGLImage constants");

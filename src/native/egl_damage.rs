@@ -13,19 +13,24 @@ pub(crate) fn to_egl_rectangles(
     }
     let mut rectangles = [[0; 4]; MAX_RECTS];
     for (target, source) in rectangles.iter_mut().zip(damage.iter().copied()) {
-        if !source.fits_in(width as usize, height as usize) {
-            return None;
-        }
-        let x = source.x();
-        let y = source.y();
-        *target = [
-            x.start as i32,
-            height - y.end as i32,
-            x.len() as i32,
-            y.len() as i32,
-        ];
+        *target = to_egl_rectangle(size, source)?;
     }
     Some(rectangles)
+}
+
+pub(crate) fn to_egl_rectangle(size: (i32, i32), source: PixelRect) -> Option<[i32; 4]> {
+    let (width, height) = size;
+    if width <= 0 || height <= 0 || !source.fits_in(width as usize, height as usize) {
+        return None;
+    }
+    let x = source.x();
+    let y = source.y();
+    Some([
+        x.start as i32,
+        height - y.end as i32,
+        x.len() as i32,
+        y.len() as i32,
+    ])
 }
 
 #[cfg(test)]

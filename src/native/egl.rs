@@ -1,7 +1,7 @@
 //! Native EGL 1.4 rendering resources for the application's own surfaces.
 //! EGL displays are process-global and therefore are never auto-terminated
 //! by this module. Contexts and surfaces have independent Rust ownership.
-use super::{EglRedrawPlan, egl_redraw::RedrawHistory};
+use super::{EglPartialRedraw, EglRedrawPlan, egl_redraw::RedrawHistory};
 use super::{NativeWindow, PixelRect, egl_damage::to_egl_rectangles};
 use core::{
     cell::OnceCell,
@@ -29,6 +29,8 @@ const ALPHA_SIZE: i32 = 0x3021;
 const NATIVE_VISUAL_ID: i32 = 0x302e;
 const EXTENSIONS: i32 = 0x3055;
 const BUFFER_AGE: i32 = 0x313d;
+const SWAP_BEHAVIOR: i32 = 0x3093;
+const BUFFER_DESTROYED: i32 = 0x3095;
 const RECORDABLE_ANDROID: i32 = 0x3142;
 type EglProc = unsafe extern "C" fn();
 type SwapDamageFn = unsafe extern "C" fn(Handle, Handle, *mut i32, i32) -> EglBoolean;
@@ -83,6 +85,7 @@ pub enum EglError {
     InvalidSize,
     InvalidDamage,
     InvalidBufferAge,
+    RedrawHintAlreadyDeclared,
     InvalidTimestamp,
     UnsupportedExtension,
     NoConfiguration,
@@ -143,6 +146,7 @@ pub struct EglDisplay {
     version: (i32, i32),
     swap_damage: OnceCell<Option<SwapDamageFn>>,
     buffer_age: OnceCell<bool>,
+    partial_update: OnceCell<Option<SwapDamageFn>>,
     _thread: PhantomData<Rc<()>>,
 }
 impl EglDisplay {
@@ -157,6 +161,7 @@ impl EglDisplay {
             version: (major, minor),
             swap_damage: OnceCell::new(),
             buffer_age: OnceCell::new(),
+            partial_update: OnceCell::new(),
             _thread: PhantomData,
         })
     }
@@ -183,6 +188,17 @@ impl EglDisplay {
                 }
             }
             None
+        })
+    }
+
+    fn partial_update_api(&self) -> Option<SwapDamageFn> {
+        *self.partial_update.get_or_init(|| {
+            if !has_extension(self.raw, b"EGL_KHR_partial_update") {
+                return None;
+            }
+            let p = unsafe { eglGetProcAddress(c"eglSetDamageRegionKHR".as_ptr()) }?;
+            // SAFETY: public EGL damage-region function uses this exact ABI.
+            Some(unsafe { core::mem::transmute::<EglProc, SwapDamageFn>(p) })
         })
     }
 
@@ -313,6 +329,7 @@ impl<'d> EglConfig<'d> {
             kind: EglSurfaceKind::Pbuffer,
             damage_baseline: None,
             redraw: RedrawHistory::default(),
+            redraw_hint_attempted: false,
             _window: PhantomData,
         })
     }
@@ -337,6 +354,7 @@ impl<'d> EglConfig<'d> {
             kind: EglSurfaceKind::Window,
             damage_baseline: None,
             redraw: RedrawHistory::default(),
+            redraw_hint_attempted: false,
             _window: PhantomData,
         })
     }
@@ -349,6 +367,7 @@ pub struct EglSurface<'d, 'w> {
     kind: EglSurfaceKind,
     damage_baseline: Option<(i32, i32)>,
     redraw: RedrawHistory,
+    redraw_hint_attempted: bool,
     _window: PhantomData<&'w mut NativeWindow>,
 }
 impl EglSurface<'_, '_> {
@@ -448,7 +467,9 @@ impl CurrentEgl<'_, '_, '_> {
     fn swap_native(&mut self) -> Result<(), EglError> {
         check("eglSwapBuffers", unsafe {
             eglSwapBuffers(self.context.display.raw, self.surface.raw)
-        })
+        })?;
+        self.surface.redraw_hint_attempted = false;
+        Ok(())
     }
     /// Forget EGL repair history if the app sees a window/ownership change
     /// that is not observed as a size change, or takes over the native surface.
@@ -497,6 +518,64 @@ impl CurrentEgl<'_, '_, '_> {
             .plan(size, self.back_buffer_age()?, damage))
     }
 
+    /// Plan and optionally declare the exact repaint region to the KHR
+    /// partial-update driver before drawing to this window. On success with
+    /// `driver_hint_applied`, all rendering until the swap must stay inside
+    /// the returned region. Base the eventual swap damage on content changes
+    /// since the previous frame, not the region required to repair this buffer.
+    ///
+    /// Call before drawing any pixels for this frame, including clears.
+    /// Do not call external eglSetDamageRegionKHR for this Rust-owned surface.
+    /// If EGL rejects a hint, don't draw for that frame as if it succeeded.
+    pub fn begin_partial_redraw(
+        &mut self,
+        damage: &[PixelRect],
+    ) -> Result<EglPartialRedraw, EglError> {
+        if self.surface.redraw_hint_attempted {
+            return Err(EglError::RedrawHintAlreadyDeclared);
+        }
+        let plan = self.plan_redraw(damage)?;
+        let mut result = EglPartialRedraw {
+            plan,
+            driver_hint_applied: false,
+        };
+        let EglRedrawPlan::Partial(region) = result.plan else {
+            return Ok(result);
+        };
+        let display = self.context.display;
+        let Some(apply) = display.partial_update_api() else {
+            return Ok(result);
+        };
+        let mut behavior = 0;
+        check("eglQuerySurface swap behavior", unsafe {
+            eglQuerySurface(display.raw, self.surface.raw, SWAP_BEHAVIOR, &mut behavior)
+        })?;
+        if behavior != BUFFER_DESTROYED {
+            return Ok(result);
+        }
+        let size = self.surface.size()?;
+        let mut rects = [[0_i32; 4]; super::egl_damage::MAX_RECTS];
+        let mut count = 0;
+        for rect in region.rectangles() {
+            rects[count] =
+                super::egl_damage::to_egl_rectangle(size, rect).ok_or(EglError::InvalidDamage)?;
+            count += 1;
+        }
+        self.surface.redraw_hint_attempted = true;
+        // SAFETY: initialized 4*n ints, matching window bound on this thread,
+        // EGL_BUFFER_AGE queried above, and app called before any rendering.
+        check("eglSetDamageRegionKHR", unsafe {
+            apply(
+                display.raw,
+                self.surface.raw,
+                rects.as_mut_ptr().cast(),
+                count as i32,
+            )
+        })?;
+        result.driver_hint_applied = true;
+        Ok(result)
+    }
+
     /// Submit fully initialized window pixels with an optional compositor
     /// damage hint. The rectangles use top-left surface coordinates. An empty
     /// list, initial frame, observed resize or missing extension uses
@@ -529,6 +608,7 @@ impl CurrentEgl<'_, '_, '_> {
             self.swap_native().map(|_| EglSwapDamage::Full)
         };
         if result.is_ok() {
+            self.surface.redraw_hint_attempted = false;
             self.surface.damage_baseline = Some(size);
             self.surface.redraw.record(
                 size,

@@ -2866,40 +2866,70 @@ fn verify_native_egl() -> Result<(), Box<dyn std::error::Error>> {
                 return Err("EGL first damaged swap did not establish a full baseline".into());
             }
             wait_for_buffer()?;
-            let observed_age = current.back_buffer_age()?;
-            match (observed_age, current.plan_redraw(&[damage])?) {
-                (Some(1), EglRedrawPlan::Partial(region))
-                    if region.rectangles().eq([damage]) => {}
-                (age, EglRedrawPlan::Full) if age != Some(1) => {}
-                _ => return Err("EGL buffer age selected an inconsistent redraw plan".into()),
+            let mut used_driver_redraw_hint = false;
+            let mut observed_age_query = false;
+            let mut swap_result = EglSwapDamage::Full;
+            for frame in 0..4 {
+                let observed_age = current.back_buffer_age()?;
+                observed_age_query |= observed_age.is_some();
+                let redraw = current.begin_partial_redraw(&[damage])?;
+                if frame == 0 {
+                    match (observed_age, redraw.plan) {
+                        (Some(1), EglRedrawPlan::Partial(region))
+                            if region.rectangles().eq([damage]) => {}
+                        (age, EglRedrawPlan::Full) if age != Some(1) => {}
+                        _ => return Err("EGL buffer age selected an inconsistent initial repair plan".into()),
+                    }
+                }
+                if let EglRedrawPlan::Partial(region) = redraw.plan {
+                    if !region.rectangles().eq([damage]) {
+                        return Err("EGL repair plan did not preserve the app's single patch".into());
+                    }
+                }
+                if redraw.driver_hint_applied {
+                    used_driver_redraw_hint = true;
+                    if !matches!(current.begin_partial_redraw(&[damage]), Err(EglError::RedrawHintAlreadyDeclared)) {
+                        return Err("EGL accepted a second pre-render hint in one frame".into());
+                    }
+                }
+                let (rgb, expected) = if frame % 2 == 0 {
+                    ([0.0, 0.0, 1.0], [0, 0, 255, 255])
+                } else {
+                    ([0.0, 1.0, 0.0], [0, 255, 0, 255])
+                };
+                let mut changed = [0u8; 4];
+                let mut unchanged = [0u8; 4];
+                unsafe {
+                    if redraw.plan == EglRedrawPlan::Full {
+                        glClearColor(1.0, 0.0, 0.0, 1.0);
+                        glClear(0x4000);
+                    }
+                    glEnable(0x0C11);
+                    glScissor(2, 5, 4, 2);
+                    glClearColor(rgb[0], rgb[1], rgb[2], 1.0);
+                    glClear(0x4000);
+                    glDisable(0x0C11);
+                    glReadPixels(3, 6, 1, 1, 0x1908, 0x1401, changed.as_mut_ptr().cast());
+                    glReadPixels(3, 2, 1, 1, 0x1908, 0x1401, unchanged.as_mut_ptr().cast());
+                    if glGetError() != 0 || changed != expected || unchanged != [255, 0, 0, 255] {
+                        return Err("EGL repair did not preserve the unchanged app pixels".into());
+                    }
+                }
+                swap_result = current.swap_with_damage(&[damage])?;
+                wait_for_buffer()?;
             }
-            if observed_age.is_some() {
+            if observed_age_query {
                 log::info!("LutinRS verified native EGL buffer-age redraw plan before rendering");
             } else {
                 log::info!("LutinRS verified full redraw when EGL buffer age is unavailable");
             }
-            unsafe {
-                glClearColor(1.0, 0.0, 0.0, 1.0);
-                glClear(0x4000);
-                glEnable(0x0C11);
-                glScissor(2, 5, 4, 2);
-                glClearColor(0.0, 0.0, 1.0, 1.0);
-                glClear(0x4000);
-                glDisable(0x0C11);
+            if used_driver_redraw_hint {
+                log::info!("LutinRS verified native KHR pre-render damage hint and repair");
+            } else {
+                log::info!("LutinRS completed EGL redraw without a native pre-render damage hint");
             }
-            let mut changed = [0u8; 4];
-            let mut unchanged = [0u8; 4];
-            unsafe {
-                glReadPixels(3, 6, 1, 1, 0x1908, 0x1401, changed.as_mut_ptr().cast());
-                glReadPixels(3, 2, 1, 1, 0x1908, 0x1401, unchanged.as_mut_ptr().cast());
-                if glGetError() != 0 || changed != [0, 0, 255, 255] || unchanged != [255, 0, 0, 255] {
-                    return Err("EGL synthetic damage did not match initialized pixels".into());
-                }
-            }
-            let result = current.swap_with_damage(&[damage])?;
-            wait_for_buffer()?;
             current.unbind()?;
-            match result {
+            match swap_result {
                 EglSwapDamage::DamageHint => log::info!("LutinRS submitted native EGL window damage via a driver extension"),
                 EglSwapDamage::Full => log::info!("LutinRS verified full-swap fallback for native EGL window damage"),
             }

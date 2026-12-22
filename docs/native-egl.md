@@ -111,5 +111,17 @@ change the library could not observe. A plain swap also retires history.
 
 Sources: [EXT buffer-age semantics](https://registry.khronos.org/EGL/extensions/EXT/EGL_EXT_buffer_age.txt),
 [KHR partial update and separate surface damage](https://registry.khronos.org/EGL/extensions/KHR/EGL_KHR_partial_update.txt).
-The planner does not automatically replay GL commands, set a pre-render
-driver damage region, or imply that driver work has been reduced.
+The planner does not replay GL commands or imply that driver work was reduced.
+
+### Declare the repair region before rendering
+
+Call `begin_partial_redraw` before any clear, draw or other write to the
+current window. With a fresh partial plan and a compatible KHR driver, it
+declares the repair region once using `eglSetDamageRegionKHR`. A successful
+hint requires subsequent drawing to stay inside the returned rectangles;
+it is distinct from the original scene delta later passed to the compositor.
+Unsupported or preserved-buffer implementations still return the available
+repair plan without issuing the hint. Failed swaps do not reopen the
+pre-render declaration slot: the app must finish or replace that surface.
+
+Source: [Khronos partial-update preconditions](https://registry.khronos.org/EGL/extensions/KHR/EGL_KHR_partial_update.txt).

@@ -47,6 +47,14 @@ pub enum EglRedrawPlan {
     Partial(EglRedrawRegion),
 }
 
+/// Whether the driver accepted a pre-render hint, separate from the
+/// back-buffer repair plan and any later compositor swap hint.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EglPartialRedraw {
+    pub plan: EglRedrawPlan,
+    pub driver_hint_applied: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct RedrawHistory {
     size: Option<(i32, i32)>,
