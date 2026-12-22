@@ -348,3 +348,9 @@ asset cursor before publishing the descriptor. The fixture checks the cursor
 after both a rejected range and a successful stream. An uncompressed asset
 still benefits from the cheaper existing APK descriptor extent. See the
 [NDK asset seek and read contract](https://developer.android.com/ndk/reference/group/asset).
+
+The end-to-end fixture also relays that sealed APK descriptor through a
+private same-process Binder endpoint before creating the AAC extractor.
+The test checks that the relayed descriptor names the same anonymous
+inode, drops the earlier owners, then compares access units to the stored
+APK control. The parcel carries a descriptor, not the media payload.

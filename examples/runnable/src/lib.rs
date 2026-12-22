@@ -3902,8 +3902,9 @@ fn verify_bundled_aac(
     ) {
         return Err("out-of-range sealed source passed descriptor-open check".into());
     }
-    let mut memory = AacMediaExtractor::from_sealed_memory(&sealed, 0, length)?;
-    drop(sealed);
+    let relayed = relay_sealed_aac_asset(sealed)?;
+    let mut memory = AacMediaExtractor::from_sealed_memory(&relayed, 0, length)?;
+    drop(relayed);
     if memory.track_count() != 1 {
         return Err("memory AAC track count".into());
     }
@@ -3928,7 +3929,34 @@ fn verify_bundled_aac(
         return Err("native AAC source did not end on the exact same sample".into());
     }
     log::info!("LutinRS verified native media reads from an app-sealed anonymous extent");
+    log::info!("LutinRS verified same APK sealed descriptor through private Binder into native AAC extraction");
     Ok(())
+}
+
+fn relay_sealed_aac_asset(
+    source: lutin_android_bridge::native::SealedAppMemory,
+) -> Result<lutin_android_bridge::native::SealedAppMemory, Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{AppLocalBinder, SealedAppMemory};
+    use std::{fs::File, os::unix::fs::MetadataExt};
+
+    // The app-local endpoint returns the very descriptor it received.
+    // It never maps media bytes or transfers them inline in a parcel.
+    let endpoint = AppLocalBinder::builder(|_, value| Ok(value))
+        .with_sealed_reply_handler(128 * 1024, |_, memory| Ok(memory))?
+        .build()?;
+    let identity = |memory: &SealedAppMemory| {
+        let file = File::from(memory.as_fd().try_clone_to_owned()?);
+        let meta = file.metadata()?;
+        Ok::<_, std::io::Error>((meta.dev(), meta.ino(), meta.len()))
+    };
+    let original = identity(&source)?;
+    let reply = endpoint.exchange_sealed_memory(0, &source)?;
+    if identity(&reply)? != original || reply.len() != source.len() {
+        return Err("same-process Binder relay substituted the sealed APK allocation".into());
+    }
+    drop(endpoint);
+    drop(source);
+    Ok(reply)
 }
 
 fn verify_native_codec(
