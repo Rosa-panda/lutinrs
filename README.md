@@ -4,22 +4,27 @@ LutinRS connects Rust applications to the Android framework without copying
 JNI bridges between projects. It combines a host CLI, a typed declaration
 layer, DEX generation, direct JNI registration, and an independent Android
 application template. It does not replace the SDK, NDK, or your UI toolkit.
-The bridge and Runnable path use LutinRS’s Rust-owned JNI implementation.
-The example still uses android-activity for application bootstrap, which has
-its own transitive dependencies.
+LutinRS owns Rust-side public JNI and NDK ABI calls and their lifetimes,
+including the independent Rust-only NativeActivity bootstrap. The original
+Runnable/receiver demo separately uses android-activity for its bootstrap;
+the independent NativeActivity example does not. This is a developing
+foundation, not a claim of complete Android API or device coverage.
 
-## Toolchain skeleton
+## Toolchain and native foundations
 
 | Piece | Current capability |
 | --- | --- |
 | Host CLI | Generate a standalone app; validate callback TOML and emit DEX |
 | Descriptor/core library | Interface declarations, JNI signatures and deterministic DEX |
 | Rust system-ABI layer | Direct JNI references, class loading, registration, VM attachment and Activity dispatch |
-| Native event/graphics | Direct ALooper fd/wake ownership, ANativeWindow producer lock/post, AHardwareBuffer allocation and CPU/GPU synchronization seam |
-| Native audio data plane | Direct NDK AAudio output, bounded lock-free PCM ring, async stream control and error publication |
+| Native events / graphics | Direct ALooper, app input queue, ANativeWindow, AHardwareBuffer, EGL contexts, app-owned EGLImage and completion fence, private RGBA queue, native frame timing |
+| Native resource / workload | Shared memory, motion sensor queues, optional thermal event and performance-hint ownership |
+| Native audio / media | Direct AAudio output and SPSC PCM, AAC MediaCodec, app-owned MP4 mux/extract |
+| App-owned call core | Public Telecom account preparation, Rust transaction state, exact DEX callback declarations, one-shot Consumer acknowledgement; no carrier call access |
+| Private app IPC | Direct NDK local Binder ownership and fixed-schema scalar parcels; no global service discovery |
 | Transitional runtime adapter | Optional jni-rs comparison path; not used by the current starter |
-| Packaging | Installable ARM64 Runnable smoke app through cargo-apk |
-| Verification | Host tests, ARM64 compilation/lint, and separate device acceptance |
+| Packaging | Installable Runnable/receiver smoke app and independent Rust-only NativeActivity example |
+| Verification | Host CheckJNI, Rust tests/lint, four-ABI NDK header comparisons, disposable Android emulator; physical-device acceptance separate |
 
 The CLI parses TOML and builds starters; neither Clap nor TOML is linked
 into Android apps. The native DEX writer is the only emitter.
@@ -83,7 +88,13 @@ not include that receiver.
 
 See [direct NativeActivity lifecycle](docs/native-activity.md) for the Rust-only bootstrap (separate example, no android-activity dependency). See [native shared memory and motion sensors](docs/native-memory-sensors.md). See [native event loop and graphics ownership](docs/native-event-graphics.md) and the [native subsystem roadmap](docs/native-subsystems.md) for deep extension boundaries.
 
-See [Rust native audio architecture](docs/native-audio.md) for the data plane and call-layer boundaries.
+See [Rust native audio architecture](docs/native-audio.md) and [native media codec/container](docs/native-media-codec.md) for the data plane, [Telecom](docs/telecom.md) for the app-owned call-layer boundary, [EGL and native frame timing](docs/native-egl.md), [private RGBA image queue](docs/native-image-queue.md), [app-local Binder](docs/native-local-binder.md), and [native workload adaptation](docs/native-workload-adaptation.md).
+
+`native::NativeFacility` provides a typed minimum-API inventory. Its
+eligibility result is not a guarantee of device support: optional resource
+allocations, permissions, codec/driver capabilities and OS services must
+still be checked. No platform-private APIs or permission bypass are part of
+this library.
 
 See [architecture and acceptance criteria](docs/architecture.md) for module boundaries,
 upstream comparisons, and the conditions for verifying a new feature. See the

@@ -323,6 +323,90 @@ fn verify_virtual_motion_sensor(
     Ok(())
 }
 
+fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> {
+    std::thread::spawn(move || -> Result<(), String> {
+        use lutin_android_bridge::native::{
+            AppPerformanceHintSession, NativeThermalError, NativeThermalMonitor,
+            PerformanceHintError,
+        };
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            if api_level >= 30 {
+                match NativeThermalMonitor::open() {
+                    Ok(mut monitor) => {
+                        let observer = monitor.observer();
+                        let _ = monitor.current_status()?;
+                        // Query headroom once per process; no artificial
+                        // load, device temperature changes or recurring polls.
+                        static HEADROOM_CHECKED: std::sync::atomic::AtomicBool =
+                            std::sync::atomic::AtomicBool::new(false);
+                        if api_level >= 31 && !HEADROOM_CHECKED.swap(true, Ordering::AcqRel) {
+                            match monitor.headroom(0) {
+                                Ok(_) | Err(NativeThermalError::Unavailable) => {}
+                                Err(error) => return Err(error.into()),
+                            }
+                            if !matches!(monitor.headroom(0), Err(NativeThermalError::RateLimited))
+                            {
+                                return Err("native thermal headroom rate limit".into());
+                            }
+                        }
+                        monitor.stop()?;
+                        if !observer.snapshot().closed {
+                            return Err("thermal observer not closed".into());
+                        }
+                        log::info!("LutinRS verified native thermal listener lifecycle");
+                    }
+                    Err(
+                        NativeThermalError::Unavailable
+                        | NativeThermalError::Native { code: 1 | 32, .. },
+                    ) => {
+                        log::info!("LutinRS native thermal listener unavailable");
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            if api_level >= 33 {
+                if !matches!(
+                    AppPerformanceHintSession::for_current_thread(std::time::Duration::ZERO),
+                    Err(PerformanceHintError::InvalidDuration)
+                ) {
+                    return Err("invalid performance duration accepted".into());
+                }
+                match AppPerformanceHintSession::for_current_thread(
+                    std::time::Duration::from_millis(16),
+                ) {
+                    Ok(mut session) => {
+                        session.update_target(std::time::Duration::from_millis(20))?;
+                        session.update_target(std::time::Duration::from_millis(20))?;
+                        let start = std::time::Instant::now();
+                        let mut value = 0u64;
+                        for i in 1..64 {
+                            value = std::hint::black_box(value.wrapping_add(i));
+                        }
+                        std::hint::black_box(value);
+                        // Completion of the measured fixture work; no fake
+                        // duration and no claim about a frequency/boost.
+                        session.report_actual(start.elapsed())?;
+                        if session.target_duration() != std::time::Duration::from_millis(20) {
+                            return Err("performance hint target mismatch".into());
+                        }
+                        drop(session);
+                        log::info!("LutinRS verified own thread native performance hint session");
+                    }
+                    Err(PerformanceHintError::Unavailable) => {
+                        log::info!("LutinRS native performance hint session unavailable");
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            Ok(())
+        })();
+        result.map_err(|e| e.to_string())
+    })
+    .join()
+    .map_err(|_| "ADPF fixture worker panicked")??;
+    Ok(())
+}
+
 fn verify_local_binder() -> Result<(), Box<dyn std::error::Error>> {
     use core::num::NonZeroI32;
     use lutin_android_bridge::native::{AppLocalBinder, LocalBinderError};
@@ -1494,6 +1578,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 verify_native_egl()?;
                 verify_gpu_import()?;
                 verify_native_rgba_queue()?;
+                verify_native_adpf(env.android_api_level()?)?;
                 if env.android_api_level()? >= 29 {
                     verify_local_binder()?;
                 }

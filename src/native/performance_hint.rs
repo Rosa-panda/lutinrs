@@ -1,0 +1,182 @@
+//! Public Android Dynamic Performance Framework for an app's own current
+//! thread. Hints are advisory, not CPU-frequency changes, boosts or overrides.
+use core::{
+    ffi::{c_char, c_void},
+    marker::PhantomData,
+    ptr::NonNull,
+};
+use std::{rc::Rc, sync::OnceLock, time::Duration};
+
+#[repr(C)]
+struct Manager {
+    _opaque: [u8; 0],
+}
+#[repr(C)]
+struct Session {
+    _opaque: [u8; 0],
+}
+struct Api {
+    manager: unsafe extern "C" fn() -> *mut Manager,
+    create: unsafe extern "C" fn(*mut Manager, *const i32, usize, i64) -> *mut Session,
+    preferred: unsafe extern "C" fn(*mut Manager) -> i64,
+    target: unsafe extern "C" fn(*mut Session, i64) -> i32,
+    report: unsafe extern "C" fn(*mut Session, i64) -> i32,
+    close: unsafe extern "C" fn(*mut Session),
+}
+#[link(name = "dl")]
+unsafe extern "C" {
+    fn dlopen(name: *const c_char, flags: i32) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    fn dlclose(handle: *mut c_void) -> i32;
+}
+unsafe extern "C" {
+    fn gettid() -> i32;
+}
+static API: OnceLock<Option<Api>> = OnceLock::new();
+fn api() -> Result<&'static Api, PerformanceHintError> {
+    API.get_or_init(|| {
+        let handle = NonNull::new(unsafe { dlopen(c"libandroid.so".as_ptr(), 2) })?;
+        struct Guard(NonNull<c_void>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                unsafe {
+                    dlclose(self.0.as_ptr());
+                }
+            }
+        }
+        let guard = Guard(handle);
+        macro_rules! get {
+            ($name:expr, $kind:ty) => {{
+                let symbol = NonNull::new(unsafe { dlsym(handle.as_ptr(), $name.as_ptr()) })?;
+                unsafe { core::mem::transmute::<*mut c_void, $kind>(symbol.as_ptr()) }
+            }};
+        }
+        let result = Api {
+            manager: get!(
+                c"APerformanceHint_getManager",
+                unsafe extern "C" fn() -> *mut Manager
+            ),
+            create: get!(
+                c"APerformanceHint_createSession",
+                unsafe extern "C" fn(*mut Manager, *const i32, usize, i64) -> *mut Session
+            ),
+            preferred: get!(
+                c"APerformanceHint_getPreferredUpdateRateNanos",
+                unsafe extern "C" fn(*mut Manager) -> i64
+            ),
+            target: get!(
+                c"APerformanceHint_updateTargetWorkDuration",
+                unsafe extern "C" fn(*mut Session, i64) -> i32
+            ),
+            report: get!(
+                c"APerformanceHint_reportActualWorkDuration",
+                unsafe extern "C" fn(*mut Session, i64) -> i32
+            ),
+            close: get!(
+                c"APerformanceHint_closeSession",
+                unsafe extern "C" fn(*mut Session)
+            ),
+        };
+        core::mem::forget(guard);
+        Some(result)
+    })
+    .as_ref()
+    .ok_or(PerformanceHintError::Unavailable)
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PerformanceHintError {
+    Unavailable,
+    InvalidDuration,
+    Native { operation: &'static str, code: i32 },
+}
+impl core::fmt::Display for PerformanceHintError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for PerformanceHintError {}
+fn nanos(duration: Duration) -> Result<i64, PerformanceHintError> {
+    let value =
+        i64::try_from(duration.as_nanos()).map_err(|_| PerformanceHintError::InvalidDuration)?;
+    if value <= 0 {
+        Err(PerformanceHintError::InvalidDuration)
+    } else {
+        Ok(value)
+    }
+}
+fn check(operation: &'static str, code: i32) -> Result<(), PerformanceHintError> {
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(PerformanceHintError::Native { operation, code })
+    }
+}
+/// Explicit scoped hints for the current application rendering/work thread.
+/// No foreign thread IDs are accepted. No automatic update loop or claim
+/// of actual CPU/GPU performance. The caller supplies measured durations.
+pub struct AppPerformanceHintSession {
+    api: &'static Api,
+    raw: NonNull<Session>,
+    target_ns: i64,
+    preferred: Option<Duration>,
+    _thread: PhantomData<Rc<()>>,
+}
+impl AppPerformanceHintSession {
+    pub fn for_current_thread(target: Duration) -> Result<Self, PerformanceHintError> {
+        let target_ns = nanos(target)?;
+        let api = api()?;
+        let manager =
+            NonNull::new(unsafe { (api.manager)() }).ok_or(PerformanceHintError::Unavailable)?;
+        let thread = unsafe { gettid() };
+        if thread <= 0 {
+            return Err(PerformanceHintError::Unavailable);
+        }
+        let raw = NonNull::new(unsafe { (api.create)(manager.as_ptr(), &thread, 1, target_ns) })
+            .ok_or(PerformanceHintError::Unavailable)?;
+        let preferred = unsafe { (api.preferred)(manager.as_ptr()) };
+        let preferred = u64::try_from(preferred)
+            .ok()
+            .filter(|value| *value > 0)
+            .map(Duration::from_nanos);
+        Ok(Self {
+            api,
+            raw,
+            target_ns,
+            preferred,
+            _thread: PhantomData,
+        })
+    }
+    pub fn preferred_update_interval(&self) -> Option<Duration> {
+        self.preferred
+    }
+    /// Skip unchanged targets; commit the new local target only after the
+    /// platform succeeds. Does not force a CPU operating point.
+    pub fn update_target(&mut self, target: Duration) -> Result<(), PerformanceHintError> {
+        let value = nanos(target)?;
+        if value != self.target_ns {
+            check("APerformanceHint_updateTargetWorkDuration", unsafe {
+                (self.api.target)(self.raw.as_ptr(), value)
+            })?;
+            self.target_ns = value;
+        }
+        Ok(())
+    }
+    /// Report an actual previously completed cycle. The platform retains
+    /// control of scheduling; no synthetic feedback or artificial load.
+    pub fn report_actual(&mut self, actual: Duration) -> Result<(), PerformanceHintError> {
+        let value = nanos(actual)?;
+        check("APerformanceHint_reportActualWorkDuration", unsafe {
+            (self.api.report)(self.raw.as_ptr(), value)
+        })
+    }
+    pub fn target_duration(&self) -> Duration {
+        Duration::from_nanos(self.target_ns as u64)
+    }
+}
+impl Drop for AppPerformanceHintSession {
+    fn drop(&mut self) {
+        unsafe {
+            (self.api.close)(self.raw.as_ptr());
+        }
+    }
+}

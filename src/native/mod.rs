@@ -80,3 +80,17 @@ pub use media_container::{AacMediaExtractor, AacMp4Muxer, ExtractedSample, Media
 mod local_binder;
 #[cfg(target_os = "android")]
 pub use local_binder::{AppLocalBinder, LocalBinderError};
+#[cfg(any(target_os = "android", test))]
+mod thermal_state;
+#[cfg(any(target_os = "android", test))]
+pub use thermal_state::{NativeThermalSnapshot, NativeThermalStatus};
+#[cfg(target_os = "android")]
+mod thermal;
+#[cfg(target_os = "android")]
+pub use thermal::{NativeThermalError, NativeThermalMonitor, ThermalObserver};
+#[cfg(target_os = "android")]
+mod performance_hint;
+#[cfg(target_os = "android")]
+pub use performance_hint::{AppPerformanceHintSession, PerformanceHintError};
+mod capability;
+pub use capability::{ApiEligibility, NativeFacility, NativeRequirement};

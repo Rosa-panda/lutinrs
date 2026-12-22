@@ -19,6 +19,7 @@ subject to normal Android permissions and policy.
 | Storage and memory | App-owned dirs/assets, user-selected grant-scoped descriptors, direct ASharedMemory allocation/mmap/protection ownership, app-synchronized zero-copy seam | Native shared-memory layer in use; additional explicit IPC integration |
 | Network | Rust sockets/event integration and platform capabilities, app-owned connection lifecycle; not network discovery, device identifiers or third-party probing | Later |
 | Sensors | Direct NDK app-selected acceleration/gyro queue, owner Looper token, bounded typed batches, explicit foreground enable/disable; no continuous tracking | Core implemented; actual disposable virtual sensor test |
+| Native workload adaptation | Direct public thermal event observation, atomic change snapshots, explicit headroom rate limit, current-thread performance hints | Implemented; optional device support, no frequency control |
 | Packaging / lifecycle | Direct Rust ANativeActivity entry & lifecycle callback table, no third-party bootstrap in standalone example; existing app-owned DEX callbacks and CLI | Direct native entry implemented, actual lifecycle test added |
 
 Each subsystem should distinguish:
