@@ -123,6 +123,17 @@ impl NativeActivityHandler for Demo {
                     std::mem::swap(&mut self.configuration, &mut self.next_configuration);
                 }
             }
+            ActivityEvent::WindowFocus(focused) => {
+                // Fixture-only signal from our own Activity callback, not a
+                // parsed shell dump whose format differs across Android builds.
+                let status = if focused { "gained" } else { "lost" };
+                if let Ok(message) = CString::new(format!(
+                    "LutinRS own native window focus {status} instance={}",
+                    self.id
+                )) {
+                    log(&message);
+                }
+            }
             ActivityEvent::Pause => log_instance(self.id, "pause"),
             ActivityEvent::Stop => log_instance(self.id, "stop"),
             ActivityEvent::Destroy => {

@@ -106,19 +106,39 @@ if ! grep -Eq '(mResumedActivity|topResumedActivity).*dev[.]lutinrs[.]nativecore
     exit 1
 fi
 focused=0
-for ((attempt=0;attempt<8;attempt++)); do
-    focus=$(adb_cmd shell dumpsys window windows)
-    if grep -Eq 'mCurrentFocus=.*dev[.]lutinrs[.]nativecore/android[.]app[.]NativeActivity' <<< "$focus"; then
+for ((attempt=0;attempt<12;attempt++)); do
+    observed=$(adb_cmd shell pidof -s "$package" | tr -d '\r' || true)
+    [[ "$observed" == "$pid" ]] || break
+    focus_log=$(adb_cmd logcat -d -v threadtime --pid="$pid" -s 'lutinrs-native:I' '*:S')
+    # Latest focus transition of the exact native lifecycle instance.
+    last_focus=$(awk -v id="$instance" '
+        $0 ~ ("LutinRS own native window focus gained instance=" id "$") { state="gained" }
+        $0 ~ ("LutinRS own native window focus lost instance=" id "$") { state="lost" }
+        END { print state }
+    ' <<< "$focus_log")
+    if [[ "$last_focus" == gained ]]; then
         focused=1
         break
     fi
     sleep 0.25
 done
 if (( ! focused )); then
-    printf 'Refusing synthetic input: disposable native window is not focused.\n' >&2
+    printf 'Refusing synthetic input: no current focus callback from the disposable native window.\n' >&2
     exit 1
 fi
-adb_cmd shell input touchscreen tap 120 300
+# This private test Activity fills the display; use its center rather than
+# hard-coding a coordinate that could fall in a system bar on a small AVD.
+size=$(adb_cmd shell wm size | tr -d '\r' | awk '/^(Physical|Override) size: [0-9]+x[0-9]+$/ {last=$3} END {print last}')
+if [[ ! "$size" =~ ^([1-9][0-9]{1,3})x([1-9][0-9]{1,3})$ ]]; then
+    printf 'Refusing synthetic input: cannot verify disposable emulator display size.\n' >&2
+    exit 1
+fi
+x=$((BASH_REMATCH[1] / 2))
+y=$((BASH_REMATCH[2] / 2))
+# Recheck own foreground after the focus/display queries.
+foreground=$(adb_cmd shell dumpsys activity activities)
+grep -Eq '(mResumedActivity|topResumedActivity).*dev[.]lutinrs[.]nativecore/android[.]app[.]NativeActivity' <<< "$foreground"
+adb_cmd shell input touchscreen tap "$x" "$y"
 input_verified=0
 for ((attempt=0;attempt<8;attempt++)); do
     observed=$(adb_cmd shell pidof -s "$package" | tr -d '\r' || true)
