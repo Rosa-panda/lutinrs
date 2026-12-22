@@ -189,3 +189,23 @@ requires both lanes to contain samples. Native finalization precedes
 publication, so an incomplete lane cannot replace an existing complete file.
 The fixture uses only generated audio/video, then opens both tracks and
 compares exact payloads and times.
+
+### Decoder PCM directly into the app audio ring
+
+An AAC decoder remembers only PCM16 rate and channel count from its own current
+output format. Per the [MediaFormat PCM contract](https://developer.android.com/reference/android/media/MediaFormat#KEY_PCM_ENCODING),
+an omitted encoding means signed PCM16; an explicit different encoding or
+non-raw audio does not qualify. The [MediaCodec raw audio contract](https://developer.android.com/reference/android/media/MediaCodec#rawAudioBuffers)
+uses native byte order. Each new format event invalidates old metadata.
+`CodecPacket::feed_pcm16` requires the destination's real sample rate and the
+same interleaved channel count; it does not resample or reinterpret compressed
+packets.
+
+The borrowed output bytes go straight into the preallocated PCM ring. Byte
+copies tolerate a source buffer without i16 alignment, preserve native byte
+order, and publish only whole frames. On backpressure retain the codec packet,
+advance by the number of frames accepted, and retry after draining the ring.
+Host tests check unaligned stereo, wrap and full-ring behavior. The disposable
+Android AAC fixture compares exact bytes against the drained PCM, with no
+microphone, playback, or external media. The path avoids an intermediate
+conversion allocation; it is not end-to-end zero-copy.

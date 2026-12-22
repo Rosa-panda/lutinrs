@@ -101,6 +101,7 @@ pub enum MediaCodecError {
     OutputEnded,
     Poisoned,
     InvalidBuffer,
+    PcmFormatMismatch,
     InputTooLarge {
         capacity: usize,
     },
@@ -283,6 +284,8 @@ pub struct NativeAudioCodec {
     started: bool,
     poisoned: bool,
     decoder: bool,
+    aac_decoder: bool,
+    pcm16: Option<(u32, usize)>,
     input_eos: bool,
     output_eos: bool,
     pending_input: Option<usize>,
@@ -328,6 +331,8 @@ impl NativeAudioCodec {
             started: false,
             poisoned: false,
             decoder: !encoder,
+            aac_decoder: !encoder && mime == c"audio/mp4a-latm",
+            pcm16: None,
             input_eos: false,
             output_eos: false,
             pending_input: None,
@@ -512,10 +517,28 @@ impl NativeAudioCodec {
         match result {
             AGAIN => return Ok(CodecOutput::WouldBlock),
             FORMAT_CHANGED => {
-                return CodecFormat::from_raw(unsafe {
+                // Discard old negotiated state before reading a new format.
+                self.pcm16 = None;
+                let format = CodecFormat::from_raw(unsafe {
                     AMediaCodec_getOutputFormat(self.raw.as_ptr())
-                })
-                .map(CodecOutput::FormatChanged)
+                })?;
+                if self.aac_decoder && format.has_mime(c"audio/raw")
+                    // MediaFormat documents an omitted encoding as PCM16.
+                    && format.int(c"pcm-encoding").unwrap_or(2) == 2
+                {
+                    let rate = format
+                        .int(c"sample-rate")
+                        .and_then(|n| u32::try_from(n).ok());
+                    let channels = format
+                        .int(c"channel-count")
+                        .and_then(|n| usize::try_from(n).ok());
+                    if let (Some(rate), Some(channels)) = (rate, channels) {
+                        if rate != 0 && (1..=8).contains(&channels) {
+                            self.pcm16 = Some((rate, channels));
+                        }
+                    }
+                }
+                return Ok(CodecOutput::FormatChanged(format));
             }
             BUFFERS_CHANGED => return Ok(CodecOutput::BuffersChanged),
             r if r < 0 => {
@@ -609,6 +632,34 @@ impl CodecPacket<'_> {
         // SAFETY: NDK owns stable initialized bytes in the dequeued slot;
         // exclusive owner borrow prevents dequeue/stop while this view lives.
         unsafe { core::slice::from_raw_parts(self.data.as_ptr(), self.size) }
+    }
+    /// Copy a prefix of verified native PCM16 frames from this decoder
+    /// slot directly into a preallocated producer ring, without staging.
+    /// The caller must use the destination's actual sample rate. No resampling.
+    ///
+    /// Keep this packet until all frames are accepted. Pass the total frames
+    /// previously accepted as the next `start_frame` after backpressure.
+    pub fn feed_pcm16(
+        &self,
+        producer: &mut crate::audio::PcmProducer<i16>,
+        sample_rate_hz: u32,
+        start_frame: usize,
+    ) -> Result<usize, MediaCodecError> {
+        if self.info.is_config() || self.owner.pcm16 != Some((sample_rate_hz, producer.channels()))
+        {
+            return Err(MediaCodecError::PcmFormatMismatch);
+        }
+        let frame_bytes = producer.channels() * core::mem::size_of::<i16>();
+        let offset = start_frame
+            .checked_mul(frame_bytes)
+            .ok_or(MediaCodecError::InvalidBuffer)?;
+        let bytes = self
+            .bytes()
+            .get(offset..)
+            .ok_or(MediaCodecError::InvalidBuffer)?;
+        producer
+            .push_native_pcm16_bytes(bytes)
+            .map_err(|_| MediaCodecError::InvalidBuffer)
     }
     pub fn release(mut self) -> Result<(), MediaCodecError> {
         self.finish()

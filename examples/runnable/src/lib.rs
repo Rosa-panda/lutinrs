@@ -1924,9 +1924,14 @@ fn verify_native_codec(
                         submitted * 1024 * 1_000_000 / 48_000,
                         false,
                         wait,
-                        |_| {
+                        |offset| {
                             produced_bytes += 1;
-                            0
+                            let sample: i16 = if (offset / 2) % 108 < 54 {
+                                12_000
+                            } else {
+                                -12_000
+                            };
+                            sample.to_ne_bytes()[offset % 2]
                         },
                     )?;
                     if result == InputResult::Queued {
@@ -1989,6 +1994,10 @@ fn verify_native_codec(
             let mut submitted_eos = false;
             let mut decoded_eos = false;
             let mut decoded_bytes = 0usize;
+            let (mut pcm, mut reader) = lutin_android_bridge::audio::pcm_ring::<i16>(64, 1)?;
+            let mut output = [0_i16; 64];
+            let mut saw_backpressure = false;
+            let mut saw_nonzero_pcm = false;
             for _ in 0..150 {
                 if let Some((bytes, timestamp)) = packets.get(index) {
                     if decoder.queue(bytes, *timestamp, false, wait)? == InputResult::Queued {
@@ -2001,6 +2010,51 @@ fn verify_native_codec(
                 }
                 if let CodecOutput::Packet(packet) = decoder.output(wait)? {
                     if !packet.info().is_config() {
+                        let bytes = packet.bytes();
+                        if !bytes.is_empty() {
+                            if !bytes.len().is_multiple_of(2) || bytes.len() > 65_536 {
+                                return Err("unexpected decoded PCM frame length".into());
+                            }
+                            if !matches!(
+                                packet.feed_pcm16(&mut pcm, 44_100, 0),
+                                Err(MediaCodecError::PcmFormatMismatch)
+                            ) {
+                                return Err(
+                                    "codec accepted the incorrect output sample rate".into()
+                                );
+                            }
+                            let mut offset = 0;
+                            while offset < bytes.len() / 2 {
+                                let pushed = packet.feed_pcm16(&mut pcm, 48_000, offset)?;
+                                if pushed == 0 || pushed > output.len() {
+                                    return Err(
+                                        "native PCM feed stalled or exceeded ring capacity".into(),
+                                    );
+                                }
+                                if offset + pushed < bytes.len() / 2 {
+                                    if packet.feed_pcm16(&mut pcm, 48_000, offset + pushed)? != 0 {
+                                        return Err(
+                                            "full PCM ring accepted additional frames".into()
+                                        );
+                                    }
+                                    saw_backpressure = true;
+                                }
+                                if reader.render(&mut output[..pushed])? != pushed {
+                                    return Err("native PCM feed lost frames".into());
+                                }
+                                for (sample, pair) in output[..pushed].iter().zip(
+                                    bytes[2 * offset..2 * (offset + pushed)].as_chunks::<2>().0,
+                                ) {
+                                    saw_nonzero_pcm |= *sample != 0;
+                                    if *sample != i16::from_ne_bytes(*pair) {
+                                        return Err(
+                                            "native PCM feed did not preserve codec bytes".into()
+                                        );
+                                    }
+                                }
+                                offset += pushed;
+                            }
+                        }
                         decoded_bytes = decoded_bytes
                             .checked_add(packet.bytes().len())
                             .ok_or("decoded count overflow")?;
@@ -2013,7 +2067,12 @@ fn verify_native_codec(
                 }
             }
             decoder.close()?;
-            if !decoded_eos || !submitted_eos || !(PCM_BYTES..=65536).contains(&decoded_bytes) {
+            if !decoded_eos
+                || !submitted_eos
+                || !saw_backpressure
+                || !saw_nonzero_pcm
+                || !(PCM_BYTES..=65536).contains(&decoded_bytes)
+            {
                 return Err("AAC decoder did not drain synthetic PCM".into());
             }
             Ok(())
@@ -2023,6 +2082,7 @@ fn verify_native_codec(
     .join()
     .map_err(|_| "AAC fixture worker panicked")??;
     log::info!("LutinRS verified direct NDK synthetic AAC roundtrip");
+    log::info!("LutinRS verified direct native AAC PCM ring feed and backpressure");
     Ok(())
 }
 

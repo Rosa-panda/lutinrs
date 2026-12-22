@@ -3,6 +3,7 @@
 //! push/render. One endpoint on each thread, not a multi-producer queue.
 use core::{
     cell::UnsafeCell,
+    mem::size_of,
     ptr,
     sync::atomic::{AtomicUsize, Ordering},
 };
@@ -111,36 +112,69 @@ impl<T: PcmSample> PcmProducer<T> {
         if !data.len().is_multiple_of(ring.channels) {
             return Err(PcmRingError::PartialFrame);
         }
+        let frames = data.len() / ring.channels;
+        Ok(self.push_frames(frames, |dest, start, samples| {
+            // SAFETY: source length and destination slots were checked;
+            // private ring storage cannot alias the input slice.
+            unsafe { ptr::copy_nonoverlapping(data.as_ptr().add(start), dest, samples) };
+        }))
+    }
+
+    fn push_frames(
+        &mut self,
+        frames: usize,
+        mut write_samples: impl FnMut(*mut T, usize, usize),
+    ) -> usize {
+        let ring = &self.0;
         let head = ring.head.0.load(Ordering::Relaxed);
         let tail = ring.tail.0.load(Ordering::Acquire);
-        let count =
-            (data.len() / ring.channels).min(ring.frames.saturating_sub(head.wrapping_sub(tail)));
-        let index = head & (ring.frames - 1);
-        let first = count.min(ring.frames - index);
-        let second = count - first;
-        // SAFETY: each contiguous range is in the initialized UnsafeCell
-        // allocation. Acquiring tail ensures these slots are no longer read
-        // by the consumer. Source slice cannot alias the private allocation.
-        unsafe {
-            let base = ring.data.as_ptr().cast::<T>().cast_mut();
-            ptr::copy_nonoverlapping(
-                data.as_ptr(),
-                base.add(index * ring.channels),
-                first * ring.channels,
-            );
-            ptr::copy_nonoverlapping(
-                data.as_ptr().add(first * ring.channels),
-                base,
-                second * ring.channels,
-            );
+        let count = frames.min(ring.frames.saturating_sub(head.wrapping_sub(tail)));
+        if count == 0 {
+            return 0;
         }
-        // Publish completed whole frames after data writes.
+        let index = head & (ring.frames - 1);
+        let first = count.min(ring.frames - index) * ring.channels;
+        let second = count * ring.channels - first;
+        let base = ring.data.as_ptr().cast::<T>().cast_mut();
+        // SAFETY: both slot ranges lie in the allocation, and tail Acquire
+        // establishes that the consumer no longer reads them.
+        write_samples(unsafe { base.add(index * ring.channels) }, 0, first);
+        if second != 0 {
+            write_samples(base, first, second);
+        }
         ring.head
             .0
             .store(head.wrapping_add(count), Ordering::Release);
-        Ok(count)
+        count
     }
 }
+
+impl PcmProducer<i16> {
+    /// Push native-endian signed 16-bit interleaved PCM directly from a
+    /// byte buffer, including an unaligned codec buffer. Only a prefix
+    /// of whole frames can be accepted; the input remains borrowed.
+    pub fn push_native_pcm16_bytes(&mut self, bytes: &[u8]) -> Result<usize, PcmRingError> {
+        let size = size_of::<i16>();
+        let frame_bytes = self.0.channels * size;
+        if !bytes.len().is_multiple_of(frame_bytes) {
+            return Err(PcmRingError::PartialFrame);
+        }
+        Ok(
+            self.push_frames(bytes.len() / frame_bytes, |dest, start, samples| {
+                // SAFETY: byte copies need no source alignment, all bit
+                // patterns represent initialized i16, and both ranges fit.
+                unsafe {
+                    ptr::copy_nonoverlapping(
+                        bytes.as_ptr().add(start * size),
+                        dest.cast::<u8>(),
+                        samples * size,
+                    );
+                }
+            }),
+        )
+    }
+}
+
 impl<T: PcmSample> PcmConsumer<T> {
     pub fn channels(&self) -> usize {
         self.0.channels
@@ -183,6 +217,35 @@ impl<T: PcmSample> PcmConsumer<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pcm16_byte_push_handles_unaligned_stereo_wrap_and_backpressure() {
+        let (mut producer, mut consumer) = pcm_ring::<i16>(4, 2).unwrap();
+        assert_eq!(producer.push(&[1, -1, 2, -2, 3, -3]), Ok(3));
+        let mut first = [0; 4];
+        assert_eq!(consumer.render(&mut first), Ok(2));
+        assert_eq!(first, [1, -1, 2, -2]);
+        // Use an explicitly odd address, independent of stack layout.
+        let samples = [4_i16, -4, 5, -5, 6, -6, 7, -7];
+        let mut backing = [0_u8; 17];
+        let offset = usize::from(backing.as_ptr().addr().is_multiple_of(2));
+        for (i, sample) in samples.into_iter().enumerate() {
+            backing[offset + 2 * i..offset + 2 * i + 2].copy_from_slice(&sample.to_ne_bytes());
+        }
+        let bytes = &backing[offset..offset + 16];
+        assert_eq!(
+            producer.push_native_pcm16_bytes(&bytes[..3]),
+            Err(PcmRingError::PartialFrame)
+        );
+        assert_eq!(producer.push_native_pcm16_bytes(bytes), Ok(3));
+        assert_eq!(producer.push_native_pcm16_bytes(&bytes[12..]), Ok(0));
+        let mut landed = [0; 8];
+        assert_eq!(consumer.render(&mut landed), Ok(4));
+        assert_eq!(landed, [3, -3, 4, -4, 5, -5, 6, -6]);
+        assert_eq!(producer.push_native_pcm16_bytes(&bytes[12..]), Ok(1));
+        assert_eq!(consumer.render(&mut landed[..2]), Ok(1));
+        assert_eq!(landed[..2], [7, -7]);
+    }
+
     #[test]
     fn stereo_wrap_partial_and_silence() {
         let (mut p, mut c) = pcm_ring::<i16>(4, 2).unwrap();
