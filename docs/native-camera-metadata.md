@@ -163,3 +163,22 @@ and does not infer that a setting took effect from queue depth or wall time.
 Source: [AOSP NDK request and synchronization tags](https://android.googlesource.com/platform/frameworks/av/+/master/camera/ndk/include/camera/NdkCameraMetadataTags.h).
 The Android fixture checks only static virtual-camera metadata; result-only
 values are exercised by host tests, not live camera capture.
+
+
+### Standard-resolution sensor coordinate bounds
+
+`sensor_arrays()` separates full pixel dimensions, corrected active
+bounds, and pre-correction active bounds. Missing tags remain absent.
+The native rectangle is `(left, top, width, height)`, not an Android
+Java Rect's edge list. Rust validates positive extents, checked edge
+arithmetic, full-array containment and nesting when the related tags are
+present, then exposes half-open membership and translation into the
+same region's zero-based coordinates. Translation is not optical
+distortion correction and does not map a raw pixel to a corrected one.
+
+The tag IDs and C types are checked against NDK r27c. See the
+[NDK camera metadata reference](https://developer.android.com/ndk/reference/group/camera)
+and [AOSP camera characteristic geometry](https://android.googlesource.com/platform/frameworks/base/+/HEAD/core/java/android/hardware/camera2/CameraCharacteristics.java).
+The disposable virtual-camera probe copies static native metadata and
+verifies advertised geometry and the boundary conversion without
+opening the camera or starting a capture session.

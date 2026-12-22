@@ -156,7 +156,7 @@ mod camera_metadata;
 #[cfg(any(target_os = "android", test))]
 pub use camera_metadata::{
     CameraAeRateRange, CameraAeRateRanges, CameraAeTargetAssessment, CameraCaptureProgress, CameraCaptureSync, CameraControlSyncLatency, CameraHardwareLevel, CameraLensFacing, CameraMetadataError, CameraMetadataValues,
-    CameraOutputCapacityCheck, CameraOutputCounts, CameraOutputTiming, CameraPlacement, CameraRational, CameraRequestPipeline, CameraSensorOrientation, CameraStreamCatalog,
+    CameraOutputCapacityCheck, CameraOutputCounts, CameraOutputTiming, CameraPlacement, CameraRational, CameraRequestPipeline, CameraSensorArrays, CameraSensorOrientation, CameraSensorRegion, CameraStreamCatalog,
     CameraTimestampSource,
     CameraStreamDirection, CameraStreamMode,
 };

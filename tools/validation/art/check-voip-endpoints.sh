@@ -39,6 +39,7 @@ test "$(grep -Fxc "$camera_output_capacity_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$camera_ae_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$camera_placement_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$camera_timestamp_domain_marker" <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_sensor_arrays=verified native sensor array bounds survived metadata copy without capture' <<< "$result")" = 1
 test "$(grep -Fxc "$camera_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$network_dex_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$network_marker" <<< "$result")" = 1

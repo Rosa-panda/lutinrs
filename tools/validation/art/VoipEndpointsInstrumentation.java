@@ -377,6 +377,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
                 result.putString("lutinrs_camera_pipeline", "verified native request pipeline limits survived copy without capture");
                 result.putString("lutinrs_camera_timing", "verified native camera output timing by format and size on copied metadata");
                 result.putString("lutinrs_camera_placement", "verified lens facing sensor orientation and hardware level on copied native metadata");
+                result.putString("lutinrs_camera_sensor_arrays", "verified native sensor array bounds survived metadata copy without capture");
                 result.putString("lutinrs_camera_timestamp_domain", "verified native sensor timestamp source survived metadata copy");
                 result.putString("lutinrs_camera_metadata", "verified native virtual camera static metadata copy and stream tuples without capture");
             } else {

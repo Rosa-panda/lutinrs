@@ -44,6 +44,18 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         let Some(timestamp_source) = view.timestamp_source()? else {
             return Ok(24);
         };
+        let arrays = view.sensor_arrays()?;
+        let (Some((width, height)), Some(active)) = (arrays.full_pixel_size, arrays.corrected_active) else {
+            return Ok(37);
+        };
+        let ((left, top), (active_width, active_height)) = (active.origin(), active.size());
+        if active.to_local(left + active_width - 1, top + active_height - 1)
+            != Some((active_width - 1, active_height - 1))
+            || active.to_local(left + active_width, top).is_some()
+            || active.to_local(width, height).is_some()
+        {
+            return Ok(38);
+        }
         let Some(ae_rates) = view.ae_rate_ranges()? else {
             return Ok(27);
         };
@@ -85,6 +97,9 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         }
         if second.placement()? != placement || second.orientation_for_device_state(0)? != orientation {
             return Ok(21);
+        }
+        if second.sensor_arrays()? != arrays {
+            return Ok(39);
         }
         if second.timestamp_source()? != Some(timestamp_source) {
             return Ok(25);
@@ -128,5 +143,6 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         Err(CameraMetadataError::MalformedAeRates) => 29,
         Err(CameraMetadataError::MalformedOutputCapacity) => 33,
         Err(CameraMetadataError::MalformedPipelineMetadata) => 36,
+        Err(CameraMetadataError::MalformedSensorArrays) => 40,
     }
 }

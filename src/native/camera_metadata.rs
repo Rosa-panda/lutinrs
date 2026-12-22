@@ -55,6 +55,7 @@ pub enum CameraMetadataError {
     MalformedOutputCapacity,
     MalformedPipelineMetadata,
     MalformedPlacement,
+    MalformedSensorArrays,
     MalformedOrientationMap,
     MalformedTimestampSource,
     InconsistentTag,
@@ -70,6 +71,103 @@ pub enum CameraMetadataValues<'a> {
     Int64(&'a [i64]),
     Double(&'a [f64]),
     Rational(&'a [CameraRational]),
+}
+
+/// Half-open sensor rectangle in full-array pixel coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CameraSensorRegion {
+    left: u32,
+    top: u32,
+    right: u32,
+    bottom: u32,
+}
+
+impl CameraSensorRegion {
+    fn from_tag(values: &[i32]) -> Result<Self, CameraMetadataError> {
+        let &[left, top, width, height] = values else {
+            return Err(CameraMetadataError::MalformedSensorArrays);
+        };
+        if left < 0 || top < 0 || width <= 0 || height <= 0 {
+            return Err(CameraMetadataError::MalformedSensorArrays);
+        }
+        let right = left.checked_add(width).ok_or(CameraMetadataError::MalformedSensorArrays)?;
+        let bottom = top.checked_add(height).ok_or(CameraMetadataError::MalformedSensorArrays)?;
+        Ok(Self { left: left as u32, top: top as u32, right: right as u32, bottom: bottom as u32 })
+    }
+
+    pub fn origin(self) -> (u32, u32) {
+        (self.left, self.top)
+    }
+
+    pub fn size(self) -> (u32, u32) {
+        (self.right - self.left, self.bottom - self.top)
+    }
+
+    /// Translate a point already expressed in this region's coordinate
+    /// domain. This is not the optical/raw-to-corrected transform.
+    pub fn to_local(self, x: u32, y: u32) -> Option<(u32, u32)> {
+        if x < self.right && y < self.bottom {
+            Some((x.checked_sub(self.left)?, y.checked_sub(self.top)?))
+        } else {
+            None
+        }
+    }
+
+    fn encloses(self, inner: Self) -> bool {
+        self.left <= inner.left && self.top <= inner.top
+            && self.right >= inner.right && self.bottom >= inner.bottom
+    }
+}
+
+/// Standard-resolution sensor arrays. Missing tags are not fabricated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CameraSensorArrays {
+    pub full_pixel_size: Option<(u32, u32)>,
+    pub corrected_active: Option<CameraSensorRegion>,
+    pub pre_correction_active: Option<CameraSensorRegion>,
+}
+
+fn sensor_arrays(
+    pixels: Option<CameraMetadataValues<'_>>,
+    corrected: Option<CameraMetadataValues<'_>>,
+    pre_correction: Option<CameraMetadataValues<'_>>,
+) -> Result<CameraSensorArrays, CameraMetadataError> {
+    fn optional_region(
+        values: Option<CameraMetadataValues<'_>>,
+    ) -> Result<Option<CameraSensorRegion>, CameraMetadataError> {
+        match values {
+            Some(CameraMetadataValues::Int32(values)) => CameraSensorRegion::from_tag(values).map(Some),
+            Some(_) => Err(CameraMetadataError::MalformedSensorArrays),
+            None => Ok(None),
+        }
+    }
+    let full_pixel_size = match pixels {
+        Some(CameraMetadataValues::Int32([w, h])) if *w > 0 && *h > 0 => Some((*w as u32, *h as u32)),
+        Some(_) => return Err(CameraMetadataError::MalformedSensorArrays),
+        None => None,
+    };
+    sensor_array_geometry(full_pixel_size, optional_region(corrected)?, optional_region(pre_correction)?)
+}
+
+fn sensor_array_geometry(
+    full_pixel_size: Option<(u32, u32)>,
+    corrected_active: Option<CameraSensorRegion>,
+    pre_correction_active: Option<CameraSensorRegion>,
+) -> Result<CameraSensorArrays, CameraMetadataError> {
+    if let Some((width, height)) = full_pixel_size {
+        let full = CameraSensorRegion { left: 0, top: 0, right: width, bottom: height };
+        if [corrected_active, pre_correction_active]
+            .into_iter().flatten().any(|active| !full.encloses(active))
+        {
+            return Err(CameraMetadataError::MalformedSensorArrays);
+        }
+    }
+    if let (Some(pre), Some(post)) = (pre_correction_active, corrected_active) {
+        if !pre.encloses(post) {
+            return Err(CameraMetadataError::MalformedSensorArrays);
+        }
+    }
+    Ok(CameraSensorArrays { full_pixel_size, corrected_active, pre_correction_active })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -874,6 +972,32 @@ mod android {
             }
         }
 
+        /// Read the raw and corrected sensor coordinate bounds without
+        /// opening a camera. NDK int32 extents are not right/bottom values.
+        pub fn sensor_arrays(&mut self) -> Result<CameraSensorArrays, CameraMetadataError> {
+            const ACTIVE_ARRAY: u32 = 0x000f_0000;
+            const PIXEL_ARRAY: u32 = 0x000f_0006;
+            const PRE_CORRECTION_ARRAY: u32 = 0x000f_000a;
+            fn copy<const N: usize>(
+                values: Option<CameraMetadataValues<'_>>,
+            ) -> Result<Option<[i32; N]>, CameraMetadataError> {
+                match values {
+                    Some(CameraMetadataValues::Int32(values)) => values.try_into().map(Some)
+                        .map_err(|_| CameraMetadataError::MalformedSensorArrays),
+                    Some(_) => Err(CameraMetadataError::MalformedSensorArrays),
+                    None => Ok(None),
+                }
+            }
+            let pixels = copy::<2>(self.entry(PIXEL_ARRAY)?)?;
+            let corrected = copy::<4>(self.entry(ACTIVE_ARRAY)?)?;
+            let pre = copy::<4>(self.entry(PRE_CORRECTION_ARRAY)?)?;
+            sensor_arrays(
+                pixels.as_ref().map(|v| CameraMetadataValues::Int32(v)),
+                corrected.as_ref().map(|v| CameraMetadataValues::Int32(v)),
+                pre.as_ref().map(|v| CameraMetadataValues::Int32(v)),
+            )
+        }
+
         /// Expose the static domain of future sensor timestamps. A missing
         /// field is not a camera-local value, and unrecognized values do not
         /// become boot time. No comparison to an audio/media clock is implied.
@@ -1033,6 +1157,29 @@ pub use android::{CameraCharacteristicsSource, CameraMetadataRef, CameraMetadata
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sensor_array_tags_keep_extent_rules_and_half_open_coordinates() {
+        use CameraMetadataValues::Int32;
+        let arrays = sensor_arrays(
+            Some(Int32(&[100, 80])),
+            Some(Int32(&[8, 9, 80, 60])),
+            Some(Int32(&[4, 5, 90, 70])),
+        ).unwrap();
+        let corrected = arrays.corrected_active.unwrap();
+        assert_eq!(corrected.origin(), (8, 9));
+        assert_eq!(corrected.size(), (80, 60));
+        assert_eq!(corrected.to_local(87, 68), Some((79, 59)));
+        assert_eq!(corrected.to_local(88, 68), None);
+        assert_eq!(corrected.to_local(87, 69), None);
+        assert_eq!(corrected.to_local(7, 9), None);
+        assert_eq!(sensor_arrays(None, None, None).unwrap().full_pixel_size, None);
+        assert!(sensor_arrays(None, Some(Int32(&[i32::MAX, 0, 1, 1])), None).is_err());
+        assert!(sensor_arrays(Some(Int32(&[5, 6])), Some(Int32(&[4, 5, 2, 1])), None).is_err());
+        assert!(sensor_arrays(None, Some(Int32(&[0, 0, 4, 4])), Some(Int32(&[1, 1, 4, 4]))).is_err());
+        assert!(sensor_arrays(None, Some(CameraMetadataValues::Bytes(&[0, 0, 1, 1])), None).is_err());
+    }
+
 
     #[test]
     fn output_timing_preserves_nanoseconds_and_matches_exact_mode() {
