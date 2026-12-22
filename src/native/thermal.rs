@@ -376,11 +376,11 @@ impl NativeThermalMonitor {
             // SAFETY: API 35 owns the published immutable threshold array,
             // count is bounded and alive under the manager. Copy the values.
             let rows = unsafe { core::slice::from_raw_parts(values, count) };
-            let table = super::NativeThermalThresholds::from_values(
+            let table = super::NativeThermalThresholds::from_android_15_rows(
                 rows.iter().map(|row| (row.status.into(), row.headroom)),
             )
             .map_err(NativeThermalError::InvalidThresholds)?;
-            Ok(Report::Available(table))
+            Ok(table.map_or(Report::DeviceUnavailable, Report::Available))
         })?
     }
 

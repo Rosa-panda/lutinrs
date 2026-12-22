@@ -8,7 +8,13 @@ Android 16 and later may return caller-owned arrays, so this manager-
 borrowed implementation does not call the function there.
 
 The result distinguishes unavailable API, changed ownership contract,
-unsupported device and a validated sparse snapshot. No threshold is
+unsupported device and a validated sparse snapshot. The Android 15
+[framework service](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android15-release/services/core/java/com/android/server/power/ThermalManagerService.java)
+uses NaN for absent entries; the Android 15
+[native implementation](https://android.googlesource.com/platform/frameworks/base/+/a1ac2cc6dc324413c6201f74b3ed345a21494fb9/native/android/thermal.cpp)
+copies each slot. The native parser skips these NaNs, reports unavailable
+if all levels are absent, and does not relax validation of present values
+or of the public Rust constructor. No threshold is
 guessed for an omitted condition. Present values must be finite,
 nonnegative, nondecreasing with status, and respect Android's severe
 anchor at 1.0. The highest known threshold reached is an interpretation

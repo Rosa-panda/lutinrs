@@ -19,9 +19,35 @@ impl NativeThermalThresholds {
     pub fn from_values(
         rows: impl IntoIterator<Item = (NativeThermalStatus, f32)>,
     ) -> Result<Self, ThermalThresholdError> {
+        Self::decode(rows, false)
+    }
+
+    /// Android 15's framework stores absent levels as NaN; its NDK
+    /// implementation copies those slots as-is into the borrowed table.
+    #[cfg(any(target_os = "android", test))]
+    pub(super) fn from_android_15_rows(
+        rows: impl IntoIterator<Item = (NativeThermalStatus, f32)>,
+    ) -> Result<Option<Self>, ThermalThresholdError> {
+        let table = Self::decode(rows, true)?;
+        Ok(table.values.iter().any(Option::is_some).then_some(table))
+    }
+
+    fn decode(
+        rows: impl IntoIterator<Item = (NativeThermalStatus, f32)>,
+        nan_is_absent: bool,
+    ) -> Result<Self, ThermalThresholdError> {
         let mut values = [None; 7];
+        let mut seen = 0_u8;
         for (status, value) in rows {
             let index = status_index(status).ok_or(ThermalThresholdError::InvalidStatus)?;
+            let bit = 1 << index;
+            if seen & bit != 0 {
+                return Err(ThermalThresholdError::DuplicateStatus);
+            }
+            seen |= bit;
+            if nan_is_absent && value.is_nan() {
+                continue;
+            }
             if !value.is_finite()
                 || value < 0.0
                 || (index < 3 && value > 1.0)
@@ -30,9 +56,7 @@ impl NativeThermalThresholds {
             {
                 return Err(ThermalThresholdError::InvalidHeadroom);
             }
-            if values[index].replace(value).is_some() {
-                return Err(ThermalThresholdError::DuplicateStatus);
-            }
+            values[index] = Some(value);
         }
         let mut previous = 0.0;
         for value in values.iter().copied().flatten() {
@@ -92,6 +116,36 @@ mod tests {
         assert_eq!(got.highest_reached(1.2), Some(S::Severe));
         assert_eq!(got.highest_reached(10.), Some(S::Critical));
         assert_eq!(got.highest_reached(f32::NAN), None);
+    }
+
+    #[test]
+    fn android_15_marks_nan_slots_as_absent_without_accepting_corruption() {
+        let rows = [(S::None, f32::NAN), (S::Light, 0.7), (S::Severe, 1.0)];
+        assert_eq!(
+            NativeThermalThresholds::from_values(rows),
+            Err(ThermalThresholdError::InvalidHeadroom)
+        );
+        let report = NativeThermalThresholds::from_android_15_rows(rows)
+            .unwrap()
+            .unwrap();
+        assert_eq!(report.value(S::None), None);
+        assert_eq!(report.value(S::Light), Some(0.7));
+        assert_eq!(
+            NativeThermalThresholds::from_android_15_rows([(S::None, f32::NAN)]),
+            Ok(None)
+        );
+        assert_eq!(
+            NativeThermalThresholds::from_android_15_rows([(S::Light, f32::NAN), (S::Light, 0.7)]),
+            Err(ThermalThresholdError::DuplicateStatus)
+        );
+        assert_eq!(
+            NativeThermalThresholds::from_android_15_rows([(S::Light, f32::INFINITY)]),
+            Err(ThermalThresholdError::InvalidHeadroom)
+        );
+        assert_eq!(
+            NativeThermalThresholds::from_android_15_rows([(S::Unknown(7), f32::NAN)]),
+            Err(ThermalThresholdError::InvalidStatus)
+        );
     }
 
     #[test]
