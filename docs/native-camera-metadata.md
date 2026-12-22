@@ -37,7 +37,8 @@ ABIs; tuple parsing is covered by host tests.
 
 
 The API 35 disposable emulator starts with one software-emulated back
-camera and no front camera. Its instrumentation reads static configuration,
+camera and no front camera. Its test controller selects the only public
+fixture ID without assuming an ordinal. Rust reads static configuration,
 drops the camera manager, copies the metadata, drops the original metadata
 and compares the validated stream tuples. It does not grant `CAMERA`, open
 a device, connect a webcam or retrieve individual frames. This checks actual

@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.app.Instrumentation;
 import android.os.Bundle;
 import android.content.Context;
+import android.hardware.camera2.CameraAccessException;
+import android.hardware.camera2.CameraManager;
 import android.net.ConnectivityManager;
 import android.os.ParcelUuid;
 import android.telecom.CallEndpoint;
@@ -33,7 +35,18 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
 
     private static native ConnectivityManager.NetworkCallback newNetworkFixture(ClassLoader loader);
     private static native int networkFixtureCount();
-    private static native int verifyStaticCameraMetadata();
+    private static native int verifyStaticCameraMetadata(int fixtureId);
+    private int verifyConfiguredCamera() throws CameraAccessException {
+        CameraManager manager = getTargetContext().getSystemService(CameraManager.class);
+        if (manager == null) return 21;
+        String[] fixtures = manager.getCameraIdList();
+        if (fixtures.length != 1) return fixtures.length == 0 ? 22 : 23;
+        // A single, non-removable emulated camera has a canonical numeric ID.
+        // Test-only selection; the library never enumerates devices.
+        String fixture = fixtures[0];
+        if (!fixture.matches("0|[1-9][0-9]{0,4}")) return 24;
+        return verifyStaticCameraMetadata(Integer.parseInt(fixture));
+    }
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
@@ -99,10 +112,14 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
                 throw new IllegalStateException("generated network dispatch");
             }
             int network = verifyNetworkRefusal(getTargetContext(), callback);
-            int camera = verifyStaticCameraMetadata();
-            if (verification == 0 && failureVerification == 0 && network == 0 && camera == 0) {
-                code = Activity.RESULT_OK;
+            int camera = verifyConfiguredCamera();
+            if (camera == 0) {
                 result.putString("lutinrs_camera_metadata", "verified native virtual camera static metadata copy and stream tuples without capture");
+            } else {
+                result.putInt("camera_metadata_verification_status", camera);
+            }
+            if (verification == 0 && failureVerification == 0 && network == 0) {
+                if (camera == 0) code = Activity.RESULT_OK;
                 result.putString("lutinrs_network_dex", "verified Rust-generated NetworkCallback construction and dispatch on ART");
                 result.putString("lutinrs_network_callback", "verified default-network ABI and permission refusal on ART");
                 result.putString("lutinrs_voip", "verified exact native VoIP endpoint choices on ART");
@@ -117,10 +134,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
             } else {
                 result.putInt("native_verification_status", verification);
                 result.putInt("network_verification_status", network);
-                result.putInt("camera_metadata_verification_status", camera);
                 result.putInt("failure_verification_status", failureVerification);
             }
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError exception) {
+        } catch (ReflectiveOperationException | CameraAccessException | RuntimeException | LinkageError exception) {
             result.putString("failure", exception.getClass().getSimpleName());
         }
         finish(code, result);

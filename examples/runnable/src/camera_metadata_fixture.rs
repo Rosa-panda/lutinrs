@@ -8,12 +8,18 @@ use lutin_android_bridge::native::{
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyStaticCameraMetadata(
     _: *mut c_void,
     _: *mut c_void,
+    fixture_id: i32,
 ) -> i32 {
     let checked = || -> Result<i32, CameraMetadataError> {
         let mut source = CameraCharacteristicsSource::new()?;
-        // CI provides exactly one software-emulated, non-removable camera.
-        // No enumeration or capture operation is performed.
-        let mut catalog = source.characteristics(c"0")?;
+        // The test controller selected its sole emulated camera through public
+        // enumeration. Do not assume an ordinal or log a camera identifier.
+        if !(0..=65_535).contains(&fixture_id) {
+            return Ok(10);
+        }
+        let selected = std::ffi::CString::new(fixture_id.to_string())
+            .map_err(|_| CameraMetadataError::InvalidCameraId)?;
+        let mut catalog = source.characteristics(&selected)?;
         drop(source);
         let mut view = catalog.view();
         let tags = view.tags()?;
@@ -38,5 +44,16 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         };
         Ok(if modes.eq(expected) { 0 } else { 6 })
     };
-    checked().unwrap_or(1)
+    match checked() {
+        Ok(status) => status,
+        Err(CameraMetadataError::Platform(code)) => code,
+        Err(CameraMetadataError::ManagerUnavailable) => 11,
+        Err(CameraMetadataError::MissingOutput) => 12,
+        Err(CameraMetadataError::CopyFailed) => 13,
+        Err(CameraMetadataError::InconsistentTag) => 14,
+        Err(CameraMetadataError::UnknownType(_)) => 15,
+        Err(CameraMetadataError::InvalidStorage) => 16,
+        Err(CameraMetadataError::MalformedStreamCatalog) => 17,
+        Err(CameraMetadataError::InvalidCameraId) => 18,
+    }
 }
