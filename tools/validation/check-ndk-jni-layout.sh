@@ -14,6 +14,22 @@ _Static_assert(offsetof(struct JNINativeInterface, GetVersion) == 4 * sizeof(voi
 _Static_assert(offsetof(struct JNINativeInterface, ExceptionCheck) == 228 * sizeof(void *), "ExceptionCheck slot");
 _Static_assert(__builtin_types_compatible_p(__typeof__(((struct JNINativeInterface*)0)->GetVersion), jint (*)(JNIEnv*)), "GetVersion type");
 _Static_assert(__builtin_types_compatible_p(__typeof__(((struct JNINativeInterface*)0)->ExceptionCheck), jboolean (*)(JNIEnv*)), "ExceptionCheck type");
+#define JNI_SLOT(name, index) _Static_assert(offsetof(struct JNINativeInterface, name) == index * sizeof(void *), #name " slot")
+#define JNI_TYPE(name, type) _Static_assert(__builtin_types_compatible_p(__typeof__(((struct JNINativeInterface*)0)->name), type), #name " type")
+JNI_SLOT(FindClass, 6);
+JNI_SLOT(NewGlobalRef, 21);
+JNI_SLOT(DeleteGlobalRef, 22);
+JNI_SLOT(DeleteLocalRef, 23);
+JNI_SLOT(RegisterNatives, 215);
+JNI_TYPE(FindClass, jclass (*)(JNIEnv*, const char*));
+JNI_TYPE(NewGlobalRef, jobject (*)(JNIEnv*, jobject));
+JNI_TYPE(DeleteGlobalRef, void (*)(JNIEnv*, jobject));
+JNI_TYPE(DeleteLocalRef, void (*)(JNIEnv*, jobject));
+JNI_TYPE(RegisterNatives, jint (*)(JNIEnv*, jclass, const JNINativeMethod*, jint));
+_Static_assert(sizeof(JNINativeMethod) == 3 * sizeof(void *), "native table row width");
+_Static_assert(offsetof(JNINativeMethod, name) == 0, "native method name");
+_Static_assert(offsetof(JNINativeMethod, signature) == sizeof(void *), "native method signature");
+_Static_assert(offsetof(JNINativeMethod, fnPtr) == 2 * sizeof(void *), "native method pointer");
 C
 for target in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26; do
     "$bin/$target-clang" -x c -std=c11 -fsyntax-only "$src"

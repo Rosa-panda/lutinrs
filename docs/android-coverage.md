@@ -7,8 +7,8 @@ System-provided JVM/Android and SDK/NDK tooling remain prerequisites.
 
 | Area | Works in this draft | Fill next, in this order |
 | --- | --- | --- |
-| Direct JNI ABI | Thread-bound environment, GetVersion, ExceptionCheck | Verified raw object/class lookups, scoped references, exception policy; then typed call arguments and return values |
-| Native registration | Shared declaration and DEX generation; transitional adapter | Direct RegisterNatives plus class-loader identity and binding lifecycle, then remove the adapter from examples |
+| Direct JNI ABI | Thread-bound environment, GetVersion, ExceptionCheck, FindClass, and scoped local/global class references | Process-lifetime references with VM-owned cleanup; typed calls and object references |
+| Native registration | Shared declaration and DEX generation; direct RegisterNatives for a known class | Direct class loading with loader identity and binding lifecycle; remove the adapter from examples |
 | Threading and Activity | Runnable smoke example; no separate task runtime | Direct VM attach ownership, main-thread dispatch, Activity recreation and cleanup |
 | Framework components | Interface callbacks; manifest subclass DEX output | Manifest receiver packaging and device acceptance; then services/components when an app needs them |
 | Framework and NDK calls | No broad convenience wrappers yet | Add small API-level-checked modules from actual app needs, e.g. system information, Intent extras and scoped file access |
@@ -43,3 +43,20 @@ A separate Linux OpenJDK 21 `-Xcheck:jni` probe reached both Rust calls and
 returned a JNI version and a clear exception flag. This is host JVM
 interoperability evidence, not an Android run. The script is verification
 only; no C code is compiled into the bridge or sample APK.
+
+### Scoped references and registration
+
+Run `sh tools/validation/check-host-jni.sh` with Rust and a Linux JDK. The
+test uses CheckJNI and verifies class lookup, 1,024 scoped local/global
+reference pairs, direct native registration and actual JVM-to-Rust calls,
+and exception propagation across a native call. It does not exercise
+Android ART or DEX loading. The Java fixture is validation-only.
+
+The [JNI specification](https://docs.oracle.com/en/java/javase/25/docs/specs/jni/functions.html)
+defines table indices and which cleanup calls are valid during an exception.
+[Android's JNI notes](https://developer.android.com/ndk/guides/jni-tips)
+explain why FindClass cannot substitute for the explicit app loader on an
+attached native thread. Compared with [jni-rs](https://github.com/jni-rs/jni-rs)
+and its VM-aware global references, these first guards borrow the current
+environment to keep teardown explicit without implicit thread attachment.
+They are not yet suitable as a process-wide cache.

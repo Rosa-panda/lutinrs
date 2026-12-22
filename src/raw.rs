@@ -1,20 +1,36 @@
 //! Minimal direct JNI ABI boundary owned by LutinRS.
 //!
-//! This module has no jni-rs dependency. It only reads two stable JNI
-//! function-table entries. Reference ownership and general calls are not
-//! exposed until their lifecycle rules have independent tests.
-use core::{ffi::c_void, marker::PhantomData, ptr::NonNull};
+//! This module has no jni-rs dependency. It exposes selected stable JNI
+//! entries, with thread-bound ownership for class references.
+use core::{
+    ffi::{c_char, c_void, CStr},
+    marker::PhantomData,
+    ptr::NonNull,
+};
 
 type RawEnv = *const NativeInterface;
 type VersionFn = unsafe extern "system" fn(*mut RawEnv) -> i32;
+type FindClassFn = unsafe extern "system" fn(*mut RawEnv, *const c_char) -> *mut c_void;
+type NewGlobalRefFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void) -> *mut c_void;
+type DeleteRefFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void);
+type RegisterNativesFn =
+    unsafe extern "system" fn(*mut RawEnv, *mut c_void, *const NativeMethod, i32) -> i32;
+type Slot = Option<unsafe extern "system" fn()>;
 type ExceptionCheckFn = unsafe extern "system" fn(*mut RawEnv) -> u8;
 
 #[repr(C)]
 struct NativeInterface {
     reserved: [*mut c_void; 4],
     get_version: Option<VersionFn>,
-    // The JNI spec assigns GetVersion index 4 and ExceptionCheck index 228.
-    between: [Option<unsafe extern "system" fn()>; 223],
+    _define_class: Slot,
+    find_class: Option<FindClassFn>,
+    _before_global_refs: [Slot; 14],
+    new_global_ref: Option<NewGlobalRefFn>,
+    delete_global_ref: Option<DeleteRefFn>,
+    delete_local_ref: Option<DeleteRefFn>,
+    _before_register_natives: [Slot; 191],
+    register_natives: Option<RegisterNativesFn>,
+    _before_exception_check: [Slot; 12],
     exception_check: Option<ExceptionCheckFn>,
 }
 
@@ -24,6 +40,10 @@ pub enum Error {
     NullTable,
     PendingException,
     MissingFunction(&'static str),
+    NullResult(&'static str),
+    InvalidClassName,
+    TooManyNativeMethods,
+    RegisterNativesFailed(i32),
 }
 
 impl core::fmt::Display for Error {
@@ -33,6 +53,12 @@ impl core::fmt::Display for Error {
             Self::NullTable => f.write_str("JNI function table is null"),
             Self::PendingException => f.write_str("JNI call requires no pending Java exception"),
             Self::MissingFunction(name) => write!(f, "JNI table does not contain {name}"),
+            Self::NullResult(name) => write!(f, "{name} returned null without a Java exception"),
+            Self::InvalidClassName => f.write_str("expected a non-empty ASCII JNI class name"),
+            Self::TooManyNativeMethods => f.write_str("too many native methods for JNI jint count"),
+            Self::RegisterNativesFailed(code) => {
+                write!(f, "RegisterNatives failed with status {code}")
+            }
         }
     }
 }
@@ -51,6 +77,125 @@ pub struct Env<'thread> {
     _thread: PhantomData<&'thread mut RawEnv>,
 }
 
+/// A class reference local to the current JNI call and local reference frame.
+/// Dropping it releases the reference, even during a pending Java exception.
+pub struct LocalClass<'env, 'thread>(OwnedClass<'env, 'thread>);
+
+/// A global class reference that keeps the class reachable until dropped.
+/// This initial API ties cleanup to the creating environment. It is not
+/// a cross-thread or cross-attachment cache.
+pub struct GlobalClass<'env, 'thread>(OwnedClass<'env, 'thread>);
+
+struct OwnedClass<'env, 'thread> {
+    env: &'env Env<'thread>,
+    ptr: NonNull<c_void>,
+    delete: DeleteRefFn,
+}
+
+impl Drop for OwnedClass<'_, '_> {
+    fn drop(&mut self) {
+        // SAFETY: this is the matching deletion operation for the owned
+        // reference. Both deletion operations are allowed during exceptions.
+        unsafe { (self.delete)(self.env.ptr.as_ptr(), self.ptr.as_ptr()) };
+    }
+}
+
+impl<'env, 'thread> LocalClass<'env, 'thread> {
+    /// Create a distinct, owned global reference to this class.
+    pub fn to_global(&self) -> Result<GlobalClass<'env, 'thread>, Error> {
+        let env = self.0.env;
+        let table = env.ready_table()?;
+        // SAFETY: fixed slots 21/22 in the live JNI table.
+        let new = unsafe { core::ptr::addr_of!((*table).new_global_ref).read() }
+            .ok_or(Error::MissingFunction("NewGlobalRef"))?;
+        let delete = unsafe { core::ptr::addr_of!((*table).delete_global_ref).read() }
+            .ok_or(Error::MissingFunction("DeleteGlobalRef"))?;
+        // SAFETY: self owns a valid local reference in this environment.
+        let ptr = unsafe { new(env.ptr.as_ptr(), self.0.ptr.as_ptr()) };
+        env.owned_class(ptr, delete, "NewGlobalRef")
+            .map(GlobalClass)
+    }
+}
+
+/// A JNI native method table entry. Metadata is borrowed until registration
+/// returns; the function itself must remain valid while the JVM can call it.
+#[repr(C)]
+pub struct NativeMethod<'decl> {
+    name: *const c_char,
+    descriptor: *const c_char,
+    function: NonNull<c_void>,
+    _decl: PhantomData<&'decl CStr>,
+}
+
+impl<'decl> NativeMethod<'decl> {
+    /// Construct an entry with valid ASCII metadata and a non-null pointer.
+    /// The ABI and the correspondence to the Java declaration are checked by
+    /// the caller of `LocalClass::register_natives`, not here.
+    pub fn new(
+        name: &'decl CStr,
+        descriptor: &'decl CStr,
+        function: NonNull<c_void>,
+    ) -> Option<Self> {
+        let valid = |s: &CStr| !s.to_bytes().is_empty() && s.to_bytes().is_ascii();
+        (valid(name) && valid(descriptor)).then_some(Self {
+            name: name.as_ptr(),
+            descriptor: descriptor.as_ptr(),
+            function,
+            _decl: PhantomData,
+        })
+    }
+}
+
+impl LocalClass<'_, '_> {
+    /// Register methods on an app-owned class. Zero entries are a no-op.
+    /// A failed batch may have registered earlier entries; no rollback is
+    /// attempted, and any pending Java exception is preserved.
+    ///
+    /// # Safety
+    /// Each pointer must use the platform JNI ABI, including the correct
+    /// static/instance receiver, argument and return types for the declared
+    /// method. Callbacks must not unwind and remain valid while callable,
+    /// even if a later entry fails. The class must be intended for this
+    /// registration; the caller must ensure loader identity and serialize
+    /// registration or replacement.
+    pub unsafe fn register_natives(&self, methods: &[NativeMethod<'_>]) -> Result<(), Error> {
+        if methods.is_empty() {
+            return Ok(());
+        }
+        let count = i32::try_from(methods.len()).map_err(|_| Error::TooManyNativeMethods)?;
+        let env = self.0.env;
+        let table = env.ready_table()?;
+        // SAFETY: JNI owns this fixed function table and slot 215.
+        let register = unsafe { core::ptr::addr_of!((*table).register_natives).read() }
+            .ok_or(Error::MissingFunction("RegisterNatives"))?;
+        // SAFETY: this is a live class in env; methods and borrowed strings
+        // live through the call; the caller guarantees the callback ABI.
+        let code = unsafe {
+            register(
+                env.ptr.as_ptr(),
+                self.0.ptr.as_ptr(),
+                methods.as_ptr(),
+                count,
+            )
+        };
+        if env.exception_pending()? {
+            Err(Error::PendingException)
+        } else if code != 0 {
+            Err(Error::RegisterNativesFailed(code))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl GlobalClass<'_, '_> {
+    /// Borrow the raw JNI reference. It becomes invalid when this guard drops.
+    /// The caller must not delete it or transfer ownership.
+    pub fn as_raw(&self) -> *mut c_void {
+        self.0.ptr.as_ptr()
+    }
+}
+
 impl<'thread> Env<'thread> {
     /// Borrow the environment supplied by Android/the JVM to this native call.
     ///
@@ -59,7 +204,10 @@ impl<'thread> Env<'thread> {
     /// current attached thread, using the platform JNI ABI with support for
     /// JNI 1.2 or later. It must remain valid for the requested lifetime.
     /// Do not give this wrapper a lifetime longer than the attachment or use
-    /// it after detachment. Java references have their own lifetimes.
+    /// it after detachment. Do not pop the current JNI local frame or return
+    /// from the native call while a local reference created here is live.
+    /// On a thread attached without a Java caller, FindClass has different
+    /// loader semantics; it does not automatically see Android app classes.
     pub unsafe fn from_raw(ptr: *mut c_void) -> Result<Self, Error> {
         let ptr = NonNull::new(ptr.cast::<RawEnv>()).ok_or(Error::NullEnv)?;
         let env = Self {
@@ -81,12 +229,52 @@ impl<'thread> Env<'thread> {
         }
     }
 
-    /// Query the VM's JNI version, refusing to call through a pending exception.
-    pub fn version(&self) -> Result<i32, Error> {
+    fn ready_table(&self) -> Result<*const NativeInterface, Error> {
         if self.exception_pending()? {
             return Err(Error::PendingException);
         }
-        let table = self.table()?;
+        self.table()
+    }
+
+    /// Find a class from the current native call using an ASCII JNI name,
+    /// for example `c"java/lang/String"`. This uses the JVM's current
+    /// class-loader context, not an explicitly supplied app class loader.
+    /// A Java exception is reported without clearing it.
+    pub fn find_class(&self, name: &CStr) -> Result<LocalClass<'_, 'thread>, Error> {
+        if name.to_bytes().is_empty() || !name.to_bytes().is_ascii() {
+            return Err(Error::InvalidClassName);
+        }
+        let table = self.ready_table()?;
+        // SAFETY: fixed slots 6/23 in the live JNI table.
+        let find = unsafe { core::ptr::addr_of!((*table).find_class).read() }
+            .ok_or(Error::MissingFunction("FindClass"))?;
+        let delete = unsafe { core::ptr::addr_of!((*table).delete_local_ref).read() }
+            .ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        // SAFETY: the C string is live and ASCII is valid modified UTF-8.
+        let ptr = unsafe { find(self.ptr.as_ptr(), name.as_ptr()) };
+        self.owned_class(ptr, delete, "FindClass").map(LocalClass)
+    }
+
+    fn owned_class(
+        &self,
+        ptr: *mut c_void,
+        delete: DeleteRefFn,
+        name: &'static str,
+    ) -> Result<OwnedClass<'_, 'thread>, Error> {
+        let owned = NonNull::new(ptr).map(|ptr| OwnedClass {
+            env: self,
+            ptr,
+            delete,
+        });
+        if self.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        owned.ok_or(Error::NullResult(name))
+    }
+
+    /// Query the VM's JNI version, refusing to call through a pending exception.
+    pub fn version(&self) -> Result<i32, Error> {
+        let table = self.ready_table()?;
         // SAFETY: this slot and its ABI are fixed by JNI; we verify offsets
         // against Android NDK headers. The returned pointer lives in the VM.
         let function = unsafe { core::ptr::addr_of!((*table).get_version).read() }
@@ -125,6 +313,27 @@ mod tests {
             core::mem::offset_of!(NativeInterface, get_version),
             4 * size
         );
+        assert_eq!(core::mem::offset_of!(NativeInterface, find_class), 6 * size);
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, new_global_ref),
+            21 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, delete_global_ref),
+            22 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, delete_local_ref),
+            23 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, register_natives),
+            215 * size
+        );
+        assert_eq!(core::mem::size_of::<NativeMethod<'_>>(), 3 * size);
+        assert_eq!(core::mem::offset_of!(NativeMethod<'_>, name), 0);
+        assert_eq!(core::mem::offset_of!(NativeMethod<'_>, descriptor), size);
+        assert_eq!(core::mem::offset_of!(NativeMethod<'_>, function), 2 * size);
         assert_eq!(
             core::mem::offset_of!(NativeInterface, exception_check),
             228 * size
@@ -136,7 +345,15 @@ mod tests {
         let table = NativeInterface {
             reserved: [core::ptr::null_mut(); 4],
             get_version: Some(fake_version),
-            between: [None; 223],
+            _define_class: None,
+            find_class: None,
+            _before_global_refs: [None; 14],
+            new_global_ref: None,
+            delete_global_ref: None,
+            delete_local_ref: None,
+            _before_register_natives: [None; 191],
+            register_natives: None,
+            _before_exception_check: [None; 12],
             exception_check: Some(fake_exception),
         };
         let mut ptr: RawEnv = &table;
@@ -167,7 +384,15 @@ mod tests {
         let table = NativeInterface {
             reserved: [core::ptr::null_mut(); 4],
             get_version: None,
-            between: [None; 223],
+            _define_class: None,
+            find_class: None,
+            _before_global_refs: [None; 14],
+            new_global_ref: None,
+            delete_global_ref: None,
+            delete_local_ref: None,
+            _before_register_natives: [None; 191],
+            register_natives: None,
+            _before_exception_check: [None; 12],
             exception_check: None,
         };
         ptr = &table;
