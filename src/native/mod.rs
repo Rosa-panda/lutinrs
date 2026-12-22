@@ -145,7 +145,7 @@ pub use media_container::{
 #[cfg(target_os = "android")]
 mod local_binder;
 #[cfg(target_os = "android")]
-pub use local_binder::{AppLocalBinder, LocalBinderError};
+pub use local_binder::{AppLocalBinder, LocalBinderError, WeakAppLocalBinder};
 #[cfg(any(target_os = "android", test))]
 mod thermal_state;
 #[cfg(any(target_os = "android", test))]

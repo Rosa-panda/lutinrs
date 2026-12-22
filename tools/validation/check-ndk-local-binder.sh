@@ -5,6 +5,7 @@ bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
 src=$(mktemp)
 trap 'rm -f "$src"' EXIT
 cat > "$src" <<'C'
+#include <dlfcn.h>
 #include <android/binder_ibinder.h>
 #include <android/binder_parcel.h>
 #include <android/binder_status.h>
@@ -17,6 +18,14 @@ _Static_assert(__builtin_types_compatible_p(AIBinder_Class_onTransact,binder_sta
 TYPE(AIBinder_Class_define,AIBinder_Class*(*)(const char*,AIBinder_Class_onCreate,AIBinder_Class_onDestroy,AIBinder_Class_onTransact));
 TYPE(AIBinder_new,AIBinder*(*)(const AIBinder_Class*,void*));
 TYPE(AIBinder_decStrong,void(*)(AIBinder*));
+TYPE(AIBinder_Weak_new,AIBinder_Weak*(*)(AIBinder*));
+TYPE(AIBinder_Weak_delete,void(*)(AIBinder_Weak*));
+TYPE(AIBinder_Weak_promote,AIBinder*(*)(AIBinder_Weak*));
+#if defined(__LP64__)
+_Static_assert(RTLD_NOW == 2, "LP64 dlopen flag");
+#else
+_Static_assert(RTLD_NOW == 0, "LP32 dlopen flag");
+#endif
 TYPE(AIBinder_getUserData,void*(*)(AIBinder*));
 TYPE(AIBinder_prepareTransaction,binder_status_t(*)(AIBinder*,AParcel**));
 TYPE(AIBinder_transact,binder_status_t(*)(AIBinder*,transaction_code_t,AParcel**,AParcel**,binder_flags_t));

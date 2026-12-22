@@ -879,10 +879,21 @@ fn verify_local_binder() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("local Binder scalar protocol mismatch".into());
     }
+    let weak = endpoint.downgrade()?;
+    let promoted = weak.upgrade()?.ok_or("live local Binder could not be promoted")?;
     drop(endpoint);
-    if identity.upgrade().is_some() {
-        return Err("Binder handler outlived its local endpoint".into());
+    if promoted.call_serialized(2, 11)? != 16 || identity.upgrade().is_none() {
+        return Err("promoted Binder did not independently own the original endpoint".into());
     }
+    drop(promoted);
+    if identity.upgrade().is_some() || weak.upgrade()?.is_some() {
+        return Err("a weak owner kept the Binder or handler alive".into());
+    }
+    let successor = AppLocalBinder::new(|_, value| Ok(value))?;
+    if weak.upgrade()?.is_some() || successor.call_serialized(1, 2)? != 2 {
+        return Err("expired Binder weak handle matched a new endpoint".into());
+    }
+    log::info!("LutinRS verified native local Binder weak promotion and expiry");
     log::info!("LutinRS verified direct NDK private local Binder endpoint");
     Ok(())
 }

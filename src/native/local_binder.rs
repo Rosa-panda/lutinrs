@@ -10,11 +10,15 @@ use core::{
 use std::{
     panic::{catch_unwind, AssertUnwindSafe},
     rc::Rc,
-    sync::{Arc, OnceLock},
+    sync::{Arc, OnceLock, Weak},
 };
 
 #[repr(C)]
 struct Binder {
+    _opaque: [u8; 0],
+}
+#[repr(C)]
+struct WeakBinder {
     _opaque: [u8; 0],
 }
 #[repr(C)]
@@ -28,6 +32,10 @@ struct Parcel {
 type Create = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
 type Destroy = unsafe extern "C" fn(*mut c_void);
 type Transaction = unsafe extern "C" fn(*mut Binder, u32, *const Parcel, *mut Parcel) -> i32;
+#[cfg(target_pointer_width = "64")]
+const RTLD_NOW: i32 = 2;
+#[cfg(target_pointer_width = "32")]
+const RTLD_NOW: i32 = 0;
 const CALL: u32 = 1; // own private protocol; fixed public FIRST_CALL_TRANSACTION
 const BAD_VALUE: i32 = -22;
 const UNKNOWN_TRANSACTION: i32 = -74;
@@ -48,6 +56,9 @@ struct Api {
     define: unsafe extern "C" fn(*const c_char, Create, Destroy, Transaction) -> *mut Class,
     new: unsafe extern "C" fn(*const Class, *mut c_void) -> *mut Binder,
     dec: unsafe extern "C" fn(*mut Binder),
+    weak_new: unsafe extern "C" fn(*mut Binder) -> *mut WeakBinder,
+    weak_drop: unsafe extern "C" fn(*mut WeakBinder),
+    weak_promote: unsafe extern "C" fn(*mut WeakBinder) -> *mut Binder,
     userdata: unsafe extern "C" fn(*mut Binder) -> *mut c_void,
     prepare: unsafe extern "C" fn(*mut Binder, *mut *mut Parcel) -> i32,
     transact:
@@ -67,7 +78,7 @@ unsafe impl Sync for ClassRef {}
 static CLASS: OnceLock<Option<ClassRef>> = OnceLock::new();
 fn api() -> Result<&'static Api, LocalBinderError> {
     API.get_or_init(|| {
-        let handle = NonNull::new(unsafe { dlopen(c"libbinder_ndk.so".as_ptr(), 2) })?;
+        let handle = NonNull::new(unsafe { dlopen(c"libbinder_ndk.so".as_ptr(), RTLD_NOW) })?;
         struct DlGuard(NonNull<c_void>);
         impl Drop for DlGuard {
             fn drop(&mut self) {
@@ -95,6 +106,18 @@ fn api() -> Result<&'static Api, LocalBinderError> {
                 unsafe extern "C" fn(*const Class, *mut c_void) -> *mut Binder
             ),
             dec: symbol!(c"AIBinder_decStrong", unsafe extern "C" fn(*mut Binder)),
+            weak_new: symbol!(
+                c"AIBinder_Weak_new",
+                unsafe extern "C" fn(*mut Binder) -> *mut WeakBinder
+            ),
+            weak_drop: symbol!(
+                c"AIBinder_Weak_delete",
+                unsafe extern "C" fn(*mut WeakBinder)
+            ),
+            weak_promote: symbol!(
+                c"AIBinder_Weak_promote",
+                unsafe extern "C" fn(*mut WeakBinder) -> *mut Binder
+            ),
             userdata: symbol!(
                 c"AIBinder_getUserData",
                 unsafe extern "C" fn(*mut Binder) -> *mut c_void
@@ -280,6 +303,53 @@ pub struct AppLocalBinder {
     state: Arc<State>,
     _thread: PhantomData<Rc<()>>,
 }
+/// A native weak reference created only from our own, fixed-schema endpoint.
+/// It does not keep either the Binder or its Rust handler alive.
+pub struct WeakAppLocalBinder {
+    api: &'static Api,
+    binder: NonNull<WeakBinder>,
+    state: Weak<State>,
+    _thread: PhantomData<Rc<()>>,
+}
+
+impl WeakAppLocalBinder {
+    /// Promote the original native endpoint while a strong owner still
+    /// exists. Android supplies one strong reference on success. The result
+    /// never accepts or discovers another Binder.
+    pub fn upgrade(&self) -> Result<Option<AppLocalBinder>, LocalBinderError> {
+        // SAFETY: this guard owns a live weak reference; the NDK promotes
+        // it atomically and issues one strong ref on success.
+        let Some(binder) = NonNull::new(unsafe { (self.api.weak_promote)(self.binder.as_ptr()) })
+        else {
+            return Ok(None);
+        };
+        let Some(state) = self.state.upgrade() else {
+            // A live Binder from this class owns a clone of its callback
+            // state. If that invariant is broken, give back exactly the
+            // strong ref just acquired rather than constructing an owner.
+            unsafe {
+                (self.api.dec)(binder.as_ptr());
+            }
+            return Err(LocalBinderError::NullResult);
+        };
+        Ok(Some(AppLocalBinder {
+            api: self.api,
+            binder,
+            state,
+            _thread: PhantomData,
+        }))
+    }
+}
+
+impl Drop for WeakAppLocalBinder {
+    fn drop(&mut self) {
+        // SAFETY: this is the unique owner of that weak allocation.
+        unsafe {
+            (self.api.weak_drop)(self.binder.as_ptr());
+        }
+    }
+}
+
 impl AppLocalBinder {
     pub fn new(
         handler: impl Fn(u16, i64) -> Result<i64, NonZeroI32> + Send + Sync + 'static,
@@ -299,6 +369,20 @@ impl AppLocalBinder {
             _thread: PhantomData,
         })
     }
+    /// Create a native weak owner without extending the endpoint's lifetime.
+    pub fn downgrade(&self) -> Result<WeakAppLocalBinder, LocalBinderError> {
+        // SAFETY: the borrow keeps the original native Binder strongly
+        // held until the NDK creates its independent weak reference.
+        let binder = NonNull::new(unsafe { (self.api.weak_new)(self.binder.as_ptr()) })
+            .ok_or(LocalBinderError::NullResult)?;
+        Ok(WeakAppLocalBinder {
+            api: self.api,
+            binder,
+            state: Arc::downgrade(&self.state),
+            _thread: PhantomData,
+        })
+    }
+
     pub fn call_direct(&self, operation: u16, value: i64) -> Result<i64, LocalBinderError> {
         invoke(&self.state, operation, value)?.map_err(LocalBinderError::Rejected)
     }

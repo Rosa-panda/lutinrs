@@ -51,3 +51,20 @@ closes rights that do not fit; LutinRS closes the installed descriptors before
 returning an error. The local kernel regression sends test-only packets
 with a wrong marker and oversized rights data. EOF on the synthetic peer
 confirms the copies did not survive rejection.
+
+### Weak lifecycle for owned endpoints
+
+`AppLocalBinder::downgrade` uses the native API29 weak contract. A weak
+owner may be retained without keeping the endpoint or Rust handler alive.
+`upgrade` promotes only that native object and holds the one strong
+reference issued by Android until Drop. After all strong owners go
+away, a new endpoint cannot satisfy the old weak reference. Both stay
+on the existing control-thread ownership model; no raw pointer, peer
+lookup, remote Binder, death notification or service is exposed.
+
+The [public NDK weak-reference contract](https://developer.android.com/ndk/reference/group/ndk-binder#aibinder_weak_promote)
+and [pinned AOSP implementation](https://android.googlesource.com/platform/frameworks/native/+/738336992ab96296034c1e72a2df404f72550c40/libs/binder/ndk/ibinder.cpp)
+describe the separate weak allocation and strong reference from promotion.
+The Android smoke test dispatches through a promoted endpoint after
+dropping the original, then checks handler destruction and weak expiry
+before and after creating a different endpoint.
