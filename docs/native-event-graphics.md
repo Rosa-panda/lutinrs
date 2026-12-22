@@ -1,0 +1,74 @@
+# Direct NDK event loop and graphics buffers
+
+These modules expose low-level Rust ownership boundaries, not a UI
+framework. They use only public Android NDK ABI and app-owned resources.
+
+## Native event loop
+
+Create a dedicated native worker before enclosing an ALooper. The
+constructor refuses an existing thread Looper; it cannot steal events
+from NativeActivity or the Java main Looper. The owner is thread-confined.
+The registration takes an OwnedFd, installs no C callback or arbitrary
+data pointer, and returns a loop-qualified monotonically increasing token.
+An event is accepted only when both the token and native fd match the
+still-registered descriptor. No token reuse, including when the OS
+reuses descriptor numbers. Removal gives ownership back to the caller;
+on native removal failure the descriptor is kept alive instead of
+closing underneath a registration.
+
+The poll-once timeout is explicit, with a structured readiness bitmask.
+A cross-thread wake handle owns a shared native reference and separately
+publishes a wake generation because ALooper's native result may be a
+ready descriptor or timeout even when woken. Dropping the owner stops
+accepting wakes and removes owned registrations; the NDK's thread
+association still ends at thread exit.
+
+[Public ALooper contract](https://developer.android.com/ndk/reference/group/looper),
+[ndk-rs looper implementation](https://github.com/rust-mobile/ndk/blob/ndk-0.9.0/ndk/src/looper.rs)
+and [AOSP Looper](https://github.com/aosp-mirror/platform_system_core/blob/android-15.0.0_r1/libutils/Looper.cpp)
+inform the design. Compile-only header comparison across four ABIs
+checks poll and event constants, signatures and callback type. The
+disposable Android fixture uses a local Unix socketpair and an isolated
+worker, observes readiness, returns the owned descriptor, verifies a
+stale token and actual cross-thread wake. No network probe or real service.
+
+## Native window producer
+
+ANativeWindow is the producer end of the app's own Surface image queue.
+The library can retain a supplied live native window or acquire one
+from the app's Java Surface through JNI. These are independent owned
+native references; callers must serialize GPU/CPU producers and follow
+app Surface lifecycle. The native handle is intentionally available
+as a borrowed pointer for EGL/Vulkan interop, not arbitrary ownership
+transfer. CPU lock has a unique mutable guard. A checked BufferLayout
+distinguishes width, stride in pixels, bytes per row and supported
+packed pixel formats. Row memory is MaybeUninit, because the platform
+does not promise initialized previous contents. The safe row-copy helper
+writes initialized application data without reading or exposing padding.
+Posting is explicit and fallible; Drop balances the lock, poison prevents
+reusing an uncertain producer after failure. No screen capture or reads
+from other windows.
+
+## Hardware buffer
+
+AHardwareBuffer allocates an independent app-owned single-layer packed
+image with the public CPU/GPU usage flags. Rust verifies the negotiated
+format, dimensions, stride and requested flags. Native acquire/release
+is the lifetime mechanism. Its borrowed pointer is an explicit future
+EGL/Vulkan import seam; other GPU/CPU access must be externally
+synchronized before locking. CPU writable rows share the checked layout
+contract. Unlock can complete synchronously or return an OwnedFd sync
+fence; caller must wait or hand it to a native GPU synchronization
+mechanism before reuse. No protected-content, cross-process import,
+screen capture or other-app access API.
+
+[ANativeWindow reference](https://developer.android.com/ndk/reference/group/a-native-window),
+[AHardwareBuffer reference](https://developer.android.com/ndk/reference/group/a-hardware-buffer)
+and mature [ndk-rs window](https://github.com/rust-mobile/ndk/blob/ndk-0.9.0/ndk/src/native_window.rs) /
+[hardware-buffer code](https://github.com/rust-mobile/ndk/blob/ndk-0.9.0/ndk/src/hardware_buffer.rs)
+are the API comparisons. Header layout assertions cover native buffer
+and descriptor field offsets, size, usage bits and function signatures
+for the four Android ABIs. Host tests check visible-row bounds and
+overflow; Android fixture renders a synthetic app-owned producer
+buffer and allocates/writes/unlocks its own small graphics allocation.
+No GPU performance claim or actual GPU import is asserted yet.

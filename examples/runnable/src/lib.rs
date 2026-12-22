@@ -158,6 +158,133 @@ extern "system" fn Java_dev_lutinrs_runnable_CloudReceiver_onReceive(
     log::info!("Android delivered app-local manifest receiver to Rust");
 }
 
+fn verify_hardware_buffer() -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{HardwareBuffer, HardwareBufferUsage, PixelFormat};
+    let buffer = HardwareBuffer::allocate(
+        16,
+        8,
+        PixelFormat::Rgba8888,
+        HardwareBufferUsage::GpuSampled,
+    )?;
+    // SAFETY: this private test allocation has not been imported by a GPU
+    // or other producer. Verify independent acquired ownership first.
+    let mut retained = unsafe { buffer.retain() };
+    drop(buffer);
+    // SAFETY: no prior hardware access or concurrent owner.
+    let mut write = unsafe { retained.lock_write() }?;
+    let layout = write.layout();
+    if layout.width() != 16 || layout.height() != 8 {
+        return Err("hardware buffer geometry mismatch".into());
+    }
+    let row = vec![0x5au8; layout.row_bytes()];
+    for y in 0..layout.height() {
+        write.write_row(y, &row)?;
+    }
+    write.unlock_sync()?;
+    log::info!("LutinRS verified direct NDK hardware buffer");
+    Ok(())
+}
+
+fn verify_native_window(app: &AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{NativeWindow, PixelFormat};
+    let source = app.native_window().ok_or("no app native window")?;
+    // SAFETY: NativeActivity supplies this app's producer window, and this
+    // disposable demo has no other renderer. Keep its reference live.
+    let mut window = unsafe { NativeWindow::retain_raw(source.ptr().cast()) };
+    let (width, height, _) = window.dimensions()?;
+    if width <= 0 || height <= 0 {
+        return Err("invalid native window dimensions".into());
+    }
+    window.set_buffers_geometry(0, 0, Some(PixelFormat::Rgba8888))?;
+    let mut locked = window.lock()?;
+    let layout = locked.layout();
+    if layout.format() != PixelFormat::Rgba8888 {
+        return Err("unexpected test native window format".into());
+    }
+    // Only write synthetic opaque black into the app's own producer buffer.
+    // No reads, screenshots, other windows, UI elements or user images.
+    let mut row = vec![0u8; layout.row_bytes()];
+    for pixel in row.as_chunks_mut::<4>().0 {
+        pixel[3] = 255;
+    }
+    for y in 0..layout.height() {
+        locked.write_row(y, &row)?;
+    }
+    locked.post()?;
+    log::info!("LutinRS verified direct NDK native window producer");
+    Ok(())
+}
+fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
+    // Dedicated Rust native thread: never poll NativeActivity/main Looper.
+    let result = std::thread::spawn(|| -> Result<(), String> {
+        use lutin_android_bridge::native::{FdInterest, NativeLooper, PollEvent};
+        use std::{
+            io::{Read, Write},
+            os::fd::OwnedFd,
+            os::unix::net::UnixStream,
+            time::Duration,
+        };
+        let mut owner = NativeLooper::prepare().map_err(|e| e.to_string())?;
+        let (read, mut write) = UnixStream::pair().map_err(|e| e.to_string())?;
+        read.set_nonblocking(true).map_err(|e| e.to_string())?;
+        write.write_all(b"x").map_err(|e| e.to_string())?;
+        let token = owner
+            .register(OwnedFd::from(read), FdInterest::Read)
+            .map_err(|e| e.to_string())?;
+        let mut ready = false;
+        for _ in 0..5 {
+            let event = owner
+                .poll_once(Duration::from_millis(100))
+                .map_err(|e| e.to_string())?;
+            if let PollEvent::Ready {
+                token: actual,
+                events,
+            } = event.event
+            {
+                if actual == token && events.readable() {
+                    ready = true;
+                    break;
+                }
+            }
+        }
+        if !ready {
+            return Err("native looper socketpair readiness missing".into());
+        }
+        let fd = owner
+            .remove(token)
+            .map_err(|e| e.to_string())?
+            .ok_or("missing registered descriptor")?;
+        let mut read = UnixStream::from(fd);
+        let mut byte = [0u8; 1];
+        read.read_exact(&mut byte).map_err(|e| e.to_string())?;
+        if byte != *b"x" || owner.descriptor(token).is_some() {
+            return Err("stale descriptor token or wrong byte".into());
+        }
+        let wake = owner.wake_handle();
+        let sender = wake.clone();
+        let sender = std::thread::spawn(move || sender.wake());
+        if !sender.join().map_err(|_| "wake thread failed")? {
+            return Err("wake not accepted".into());
+        }
+        let outcome = owner
+            .poll_once(Duration::from_millis(100))
+            .map_err(|e| e.to_string())?;
+        if !outcome.wake_observed {
+            return Err("cross-thread wake not observed".into());
+        }
+        drop(owner);
+        if wake.wake() {
+            return Err("closed looper accepted wake".into());
+        }
+        Ok(())
+    })
+    .join()
+    .map_err(|_| "native looper test thread panicked")?;
+    result?;
+    log::info!("LutinRS verified direct NDK Looper fd and wake");
+    Ok(())
+}
+
 fn verify_native_audio_output() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::audio::{open_output, AudioUsage, OutputConfig, PlaybackState};
     use std::time::{Duration, Instant};
@@ -595,6 +722,8 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 if env.android_api_level()? >= 28 {
                     verify_native_audio_output()?;
                 }
+                verify_native_looper()?;
+                verify_hardware_buffer()?;
                 verify_app_assets(env, activity)?;
                 verify_app_metadata(env, activity, cloud_launcher)?;
                 verify_app_resources(env, activity)?;
@@ -716,8 +845,15 @@ fn android_main(app: AndroidApp) {
     let mut done = false;
     let mut submitted = false;
     let mut receiver_sent = false;
+    let mut window_verified = false;
     while !done {
         app.poll_events(None, |event| match event {
+            PollEvent::Main(MainEvent::InitWindow { .. }) if !window_verified => {
+                match verify_native_window(&app) {
+                    Ok(()) => window_verified = true,
+                    Err(error) => log::error!("Native window fixture failed: {error:?}"),
+                }
+            }
             PollEvent::Main(MainEvent::Resume { .. }) => {
                 if submitted {
                     log::info!("LutinRS activity instance {instance} resumed without resubmission");

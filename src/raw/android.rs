@@ -104,6 +104,19 @@ impl ActivityLoader<'_, '_> {
 }
 
 impl<'thread> Env<'thread> {
+    /// Acquire the native producer of an app-owned Java Surface.
+    /// # Safety
+    /// surface is a live android.view.Surface in this VM/frame, belonging
+    /// to the app; caller serializes producer operations and Surface lifetime.
+    #[cfg(target_os = "android")]
+    pub unsafe fn native_window_from_surface(&self, surface: NonNull<c_void>) -> Result<crate::native::NativeWindow, crate::native::WindowError> {
+        self.ready_table()?;
+        // SAFETY: caller guarantees live same-VM app Surface.
+        let window = unsafe { crate::native::NativeWindow::from_surface_raw(self.ptr.as_ptr().cast(), surface) };
+        if self.exception_pending()? { return Err(Error::PendingException.into()); }
+        window.ok_or(crate::native::WindowError::NullWindow)
+    }
+
     /// Read Android's running framework API level (Build.VERSION.SDK_INT).
     /// This is the device SDK level, not the app target SDK or a feature
     /// probe for optional vendor APIs.

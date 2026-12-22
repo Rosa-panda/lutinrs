@@ -1,0 +1,38 @@
+#!/usr/bin/env sh
+set -eu
+: "${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME}"
+bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+src=$(mktemp)
+trap 'rm -f "$src"' EXIT
+cat > "$src" <<'C'
+#include <android/native_window.h>
+#include <android/native_window_jni.h>
+#include <stddef.h>
+#define TYPE(fn, sig) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn), sig), #fn " prototype")
+_Static_assert(WINDOW_FORMAT_RGBA_8888==1&&WINDOW_FORMAT_RGBX_8888==2&&WINDOW_FORMAT_RGB_565==4,"pixel formats");
+_Static_assert(offsetof(ANativeWindow_Buffer,width)==0&&offsetof(ANativeWindow_Buffer,height)==4&&offsetof(ANativeWindow_Buffer,stride)==8&&offsetof(ANativeWindow_Buffer,format)==12,"buffer int fields");
+_Static_assert(offsetof(ANativeWindow_Buffer,bits)==16,"buffer bits");
+_Static_assert(offsetof(ANativeWindow_Buffer,reserved)==16+sizeof(void*),"buffer reserved");
+_Static_assert(sizeof(ANativeWindow_Buffer)==40+sizeof(void*),"buffer size");
+TYPE(ANativeWindow_acquire,void(*)(ANativeWindow*));
+TYPE(ANativeWindow_release,void(*)(ANativeWindow*));
+TYPE(ANativeWindow_getWidth,int32_t(*)(ANativeWindow*));
+TYPE(ANativeWindow_getHeight,int32_t(*)(ANativeWindow*));
+TYPE(ANativeWindow_getFormat,int32_t(*)(ANativeWindow*));
+TYPE(ANativeWindow_setBuffersGeometry,int32_t(*)(ANativeWindow*,int32_t,int32_t,int32_t));
+TYPE(ANativeWindow_lock,int32_t(*)(ANativeWindow*,ANativeWindow_Buffer*,ARect*));
+TYPE(ANativeWindow_unlockAndPost,int32_t(*)(ANativeWindow*));
+TYPE(ANativeWindow_fromSurface,ANativeWindow*(*)(JNIEnv*,jobject));
+_Static_assert(AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN==(3UL<<4)&&AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE==(1UL<<8)&&AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT==(1UL<<9),"hardware usage bits");
+_Static_assert(sizeof(AHardwareBuffer_Desc)==40&&offsetof(AHardwareBuffer_Desc,usage)==16&&offsetof(AHardwareBuffer_Desc,stride)==24&&offsetof(AHardwareBuffer_Desc,rfu1)==32,"hardware description layout");
+TYPE(AHardwareBuffer_allocate,int(*)(const AHardwareBuffer_Desc*,AHardwareBuffer**));
+TYPE(AHardwareBuffer_acquire,void(*)(AHardwareBuffer*));
+TYPE(AHardwareBuffer_release,void(*)(AHardwareBuffer*));
+TYPE(AHardwareBuffer_describe,void(*)(const AHardwareBuffer*,AHardwareBuffer_Desc*));
+TYPE(AHardwareBuffer_lock,int(*)(AHardwareBuffer*,uint64_t,int32_t,const ARect*,void**));
+TYPE(AHardwareBuffer_unlock,int(*)(AHardwareBuffer*,int32_t*));
+C
+for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26; do
+ "$bin/$triple-clang" -x c -std=c11 -fsyntax-only "$src"
+ printf 'ANativeWindow/AHardwareBuffer ABI matched: %s\n' "$triple"
+done

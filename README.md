@@ -15,6 +15,7 @@ its own transitive dependencies.
 | Host CLI | Generate a standalone app; validate callback TOML and emit DEX |
 | Descriptor/core library | Interface declarations, JNI signatures and deterministic DEX |
 | Rust system-ABI layer | Direct JNI references, class loading, registration, VM attachment and Activity dispatch |
+| Native event/graphics | Direct ALooper fd/wake ownership, ANativeWindow producer lock/post, AHardwareBuffer allocation and CPU/GPU synchronization seam |
 | Native audio data plane | Direct NDK AAudio output, bounded lock-free PCM ring, async stream control and error publication |
 | Transitional runtime adapter | Optional jni-rs comparison path; not used by the current starter |
 | Packaging | Installable ARM64 Runnable smoke app through cargo-apk |
@@ -80,7 +81,7 @@ and matching JNI exports. The disposable cloud smoke package exercises
 a generated non-exported app-local receiver; the minimal starter does
 not include that receiver.
 
-See the [native subsystem roadmap](docs/native-subsystems.md) for deep extension boundaries.
+See [native event loop and graphics ownership](docs/native-event-graphics.md) and the [native subsystem roadmap](docs/native-subsystems.md) for deep extension boundaries.
 
 See [Rust native audio architecture](docs/native-audio.md) for the data plane and call-layer boundaries.
 

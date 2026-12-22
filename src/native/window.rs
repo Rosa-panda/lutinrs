@@ -1,0 +1,291 @@
+//! Thread-confined ownership of an app's native producer window.
+//! CPU lock guard and raw surface seam for native renderers, not UI design
+//! or screen capture.
+use super::{BufferLayout, LayoutError, PixelFormat};
+use core::{
+    ffi::c_void,
+    marker::PhantomData,
+    mem::MaybeUninit,
+    ptr::{self, NonNull},
+};
+use std::rc::Rc;
+#[repr(C)]
+struct Window {
+    _opaque: [u8; 0],
+}
+#[repr(C)]
+struct Rect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+#[repr(C)]
+struct NativeBuffer {
+    width: i32,
+    height: i32,
+    stride: i32,
+    format: i32,
+    bits: *mut c_void,
+    reserved: [u32; 6],
+}
+const _: () = {
+    assert!(core::mem::offset_of!(NativeBuffer, bits) == 16);
+    assert!(
+        core::mem::offset_of!(NativeBuffer, reserved) == 16 + core::mem::size_of::<*mut c_void>()
+    );
+    assert!(core::mem::size_of::<NativeBuffer>() == 40 + core::mem::size_of::<*mut c_void>());
+};
+#[link(name = "android")]
+unsafe extern "C" {
+    fn ANativeWindow_acquire(window: *mut Window);
+    fn ANativeWindow_release(window: *mut Window);
+    fn ANativeWindow_getWidth(window: *mut Window) -> i32;
+    fn ANativeWindow_getHeight(window: *mut Window) -> i32;
+    fn ANativeWindow_getFormat(window: *mut Window) -> i32;
+    fn ANativeWindow_setBuffersGeometry(
+        window: *mut Window,
+        width: i32,
+        height: i32,
+        format: i32,
+    ) -> i32;
+    fn ANativeWindow_lock(window: *mut Window, buffer: *mut NativeBuffer, dirty: *mut Rect) -> i32;
+    fn ANativeWindow_unlockAndPost(window: *mut Window) -> i32;
+    fn ANativeWindow_fromSurface(env: *mut c_void, surface: *mut c_void) -> *mut Window;
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowError {
+    NullWindow,
+    Poisoned,
+    InvalidGeometry,
+    InvalidRow,
+    NullBuffer,
+    Layout(LayoutError),
+    Native { operation: &'static str, code: i32 },
+    Jni(crate::raw::Error),
+}
+impl core::fmt::Display for WindowError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for WindowError {}
+impl From<LayoutError> for WindowError {
+    fn from(e: LayoutError) -> Self {
+        Self::Layout(e)
+    }
+}
+impl From<crate::raw::Error> for WindowError {
+    fn from(e: crate::raw::Error) -> Self {
+        Self::Jni(e)
+    }
+}
+fn status(op: &'static str, code: i32) -> Result<(), WindowError> {
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(WindowError::Native {
+            operation: op,
+            code,
+        })
+    }
+}
+/// Owned reference to the **producer** endpoint of the app's own Surface.
+/// Keep at most one CPU/rendering producer, serialize GPU/CPU access, and
+/// discard on app Surface destruction. This does not capture a display.
+pub struct NativeWindow {
+    ptr: NonNull<Window>,
+    poisoned: bool,
+    _owner: PhantomData<Rc<()>>,
+}
+impl NativeWindow {
+    /// Acquire an extra reference from a live app-owned ANativeWindow.
+    /// # Safety
+    /// raw must denote a valid native window producer of this app, caller
+    /// owns an existing live reference and guarantees exclusive layout/
+    /// rendering control while this guard is used (no competing producers).
+    pub unsafe fn retain_raw(raw: NonNull<c_void>) -> Self {
+        let ptr = raw.cast::<Window>();
+        unsafe { ANativeWindow_acquire(ptr.as_ptr()) };
+        Self {
+            ptr,
+            poisoned: false,
+            _owner: PhantomData,
+        }
+    }
+    /// Convert the app's own live Java Surface to a native reference.
+    /// Internal helper: the JNI wrapper checks pending exception before/after.
+    pub(crate) unsafe fn from_surface_raw(
+        env: *mut c_void,
+        surface: NonNull<c_void>,
+    ) -> Option<Self> {
+        let ptr = NonNull::new(unsafe { ANativeWindow_fromSurface(env, surface.as_ptr()) })?;
+        Some(Self {
+            ptr,
+            poisoned: false,
+            _owner: PhantomData,
+        })
+    }
+    /// Borrow raw ANativeWindow for a native renderer (EGL/Vulkan, etc.).
+    /// The reference remains owned here; caller must not release or retain
+    /// without performing the platform's corresponding acquire operation.
+    pub fn as_raw(&self) -> NonNull<c_void> {
+        self.ptr.cast()
+    }
+    pub fn dimensions(&self) -> Result<(i32, i32, PixelFormat), WindowError> {
+        let w = unsafe { ANativeWindow_getWidth(self.ptr.as_ptr()) };
+        let h = unsafe { ANativeWindow_getHeight(self.ptr.as_ptr()) };
+        let format = unsafe { ANativeWindow_getFormat(self.ptr.as_ptr()) };
+        if w <= 0 || h <= 0 || format < 0 {
+            return Err(WindowError::InvalidGeometry);
+        }
+        Ok((w, h, format.into()))
+    }
+    /// Set buffer geometry for own window only, serialized against locked
+    /// buffers. Zero size restores default native geometry; supplied concrete
+    /// format is independently checked rather than an arbitrary integer.
+    pub fn set_buffers_geometry(
+        &mut self,
+        width: i32,
+        height: i32,
+        format: Option<PixelFormat>,
+    ) -> Result<(), WindowError> {
+        if self.poisoned {
+            return Err(WindowError::Poisoned);
+        }
+        if width < 0 || height < 0 || (width == 0) != (height == 0) {
+            return Err(WindowError::InvalidGeometry);
+        }
+        let format = match format {
+            Some(format) => format.raw().ok_or(LayoutError::UnsupportedFormat)?,
+            None => 0,
+        };
+        status("ANativeWindow_setBuffersGeometry", unsafe {
+            ANativeWindow_setBuffersGeometry(self.ptr.as_ptr(), width, height, format)
+        })
+    }
+    /// Lock the full producer buffer for application rendering. The guard
+    /// has exclusive access and may expose only checked visible rows.
+    /// Android may block until a producer buffer is available.
+    pub fn lock(&mut self) -> Result<WindowBuffer<'_>, WindowError> {
+        if self.poisoned {
+            return Err(WindowError::Poisoned);
+        }
+        let mut buffer = MaybeUninit::<NativeBuffer>::uninit();
+        status("ANativeWindow_lock", unsafe {
+            ANativeWindow_lock(self.ptr.as_ptr(), buffer.as_mut_ptr(), ptr::null_mut())
+        })?;
+        // SAFETY: successful NDK lock initialized its buffer descriptor.
+        let buffer = unsafe { buffer.assume_init() };
+        let layout = BufferLayout::new(
+            buffer.width,
+            buffer.height,
+            buffer.stride,
+            buffer.format.into(),
+        );
+        let bits = NonNull::new(buffer.bits.cast::<u8>());
+        match (layout, bits) {
+            (Ok(layout), Some(bits)) => Ok(WindowBuffer {
+                window: self,
+                bits,
+                layout,
+                locked: true,
+            }),
+            (layout, bits) => {
+                // Native lock must be balanced even when unsupported format
+                // or bad returned geometry prevents exposing the buffer.
+                let code = unsafe { ANativeWindow_unlockAndPost(self.ptr.as_ptr()) };
+                if code != 0 {
+                    self.poisoned = true;
+                    return Err(WindowError::Native {
+                        operation: "ANativeWindow_unlockAndPost",
+                        code,
+                    });
+                }
+                Err(if bits.is_none() {
+                    WindowError::NullBuffer
+                } else {
+                    WindowError::Layout(layout.unwrap_err())
+                })
+            }
+        }
+    }
+}
+impl Drop for NativeWindow {
+    fn drop(&mut self) {
+        unsafe { ANativeWindow_release(self.ptr.as_ptr()) }
+    }
+}
+/// Exclusive CPU lock. Valid only while Android owns this locked buffer.
+/// Explicit post reports failure; on Drop best-effort post balances lock.
+pub struct WindowBuffer<'window> {
+    window: &'window mut NativeWindow,
+    bits: NonNull<u8>,
+    layout: BufferLayout,
+    locked: bool,
+}
+impl WindowBuffer<'_> {
+    pub fn layout(&self) -> BufferLayout {
+        self.layout
+    }
+    /// Writable visible-row memory without exposing stride padding or making
+    /// any claim that native buffer contents are initialized Rust values.
+    /// A renderer should populate all required visible pixels before post.
+    pub fn row_mut(&mut self, row: usize) -> Option<&mut [MaybeUninit<u8>]> {
+        let range = self.layout.visible_row(row)?;
+        // SAFETY: validated visible-row geometry in a successful native
+        // lock. MaybeUninit prevents safe reads of unspecified prior bytes.
+        // &mut self prevents overlapping borrows and post during access.
+        Some(unsafe {
+            core::slice::from_raw_parts_mut(
+                self.bits
+                    .as_ptr()
+                    .add(range.start)
+                    .cast::<MaybeUninit<u8>>(),
+                range.len(),
+            )
+        })
+    }
+    /// Copy a complete visible row from application-owned initialized bytes.
+    pub fn write_row(&mut self, row: usize, data: &[u8]) -> Result<(), WindowError> {
+        let range = self
+            .layout
+            .visible_row(row)
+            .ok_or(WindowError::InvalidRow)?;
+        if data.len() != range.len() {
+            return Err(WindowError::InvalidRow);
+        }
+        let output = self.row_mut(row).ok_or(WindowError::InvalidRow)?;
+        // SAFETY: checked exact row length, source cannot alias mutable
+        // buffer through safe borrowing, writes initialize visible bytes.
+        unsafe {
+            ptr::copy_nonoverlapping(data.as_ptr(), output.as_mut_ptr().cast::<u8>(), data.len())
+        };
+        Ok(())
+    }
+    /// Fill visible row bytes. Does not access stride padding.
+    pub fn fill_row(&mut self, row: usize, value: u8) -> Result<(), WindowError> {
+        let output = self.row_mut(row).ok_or(WindowError::InvalidRow)?;
+        output.fill(MaybeUninit::new(value));
+        Ok(())
+    }
+    pub fn post(mut self) -> Result<(), WindowError> {
+        self.post_inner()
+    }
+    fn post_inner(&mut self) -> Result<(), WindowError> {
+        if !self.locked {
+            return Ok(());
+        }
+        self.locked = false;
+        let code = unsafe { ANativeWindow_unlockAndPost(self.window.ptr.as_ptr()) };
+        if code != 0 {
+            self.window.poisoned = true;
+        }
+        status("ANativeWindow_unlockAndPost", code)
+    }
+}
+impl Drop for WindowBuffer<'_> {
+    fn drop(&mut self) {
+        let _ = self.post_inner();
+    }
+}

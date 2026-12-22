@@ -6,6 +6,7 @@
 
 pub mod audio;
 pub mod binding;
+pub mod native;
 mod dex;
 pub mod raw;
 #[cfg(feature = "runtime")]

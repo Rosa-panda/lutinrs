@@ -11,8 +11,8 @@ subject to normal Android permissions and policy.
 |---|---|---|
 | JNI and ART | Thread/VM-bound local and global references, owned attachment, exact typed function table, exception discipline, trusted bundled callback DEX, distinct app object and class owners | In use; expand exact typed ABI and callback lifecycle where demanded |
 | Native audio and app calling | AAudio stream/native callback lifetime, preallocated SPSC PCM, async control/disconnect, app-owned focus and communication route ownership, explicit app-call consent; later native input and latency/underrun policy | **Active first** |
-| Native event loop | ALooper owner and fd registration, poll / wake, tokenized stale event handling, explicit unregister/teardown; no indefinite autonomous loop | **Next foundational group** |
-| Native graphics / surfaces | ANativeWindow ownership and dimensions/format, reference validity, frame scheduling, explicit lock/unlock/post, EGL/Vulkan surface interoperability, AHardwareBuffer layout/ownership | Deep native API after audio/event loop |
+| Native event loop | ALooper owner and fd registration, poll / wake, tokenized stale event handling, explicit unregister/teardown; no indefinite autonomous loop | Implemented; actual isolated native worker validation pending |
+| Native graphics / surfaces | ANativeWindow ownership and checked producer lock/post; AHardwareBuffer allocation/write/sync-fence ownership; EGL/Vulkan interop seam | Native resource layer implemented; next explicit GPU import and frame timing |
 | Input | Native Activity input queue/event lifetime, app-window key/touch events, pointer geometry and timestamps, scoped dispatch; no global input access | After native surfaces/event loop |
 | Core Android service calls | Typed public framework contracts and explicit callback/resource ownership; ordinary app-only phone/VoIP integration, OS dialer and Telecom app-call lifecycle | In progress |
 | Storage and memory | App-owned dirs and assets, user-selected grant-scoped descriptors, mapped/buffered I/O and shared memory ownership; no other-process traversal | Existing primitives; deepen native ownership |
