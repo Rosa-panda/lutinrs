@@ -66,6 +66,10 @@ union JValue {
 type AllocObjectFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void) -> *mut c_void;
 type NewObjectAFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void, *const JValue) -> *mut c_void;
+type NewObjectArrayFn =
+    unsafe extern "system" fn(*mut RawEnv, i32, *mut c_void, *mut c_void) -> *mut c_void;
+type SetObjectArrayElementFn =
+    unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, *mut c_void);
 type NewByteArrayFn = unsafe extern "system" fn(*mut RawEnv, i32) -> *mut c_void;
 type SetByteArrayRegionFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *const i8);
@@ -143,7 +147,11 @@ struct NativeInterface {
     get_string_length: Option<GetStringLengthFn>,
     _before_new_string_utf: [Slot; 2],
     new_string_utf: Option<NewStringUtfFn>,
-    _before_new_byte_array: [Slot; 8],
+    _before_new_object_array: [Slot; 4],
+    new_object_array: Option<NewObjectArrayFn>,
+    _get_object_array_element: Slot,
+    set_object_array_element: Option<SetObjectArrayElementFn>,
+    _new_boolean_array: Slot,
     new_byte_array: Option<NewByteArrayFn>,
     _before_set_byte_array_region: [Slot; 31],
     set_byte_array_region: Option<SetByteArrayRegionFn>,
@@ -174,6 +182,7 @@ pub enum Error {
     InvalidDirectoryPath,
     InvalidComponentName,
     InvalidPreferenceName,
+    InvalidPermissionRequest,
     TooManyNativeMethods,
     WrongDefiningLoader,
     ByteBufferTooLarge,
@@ -195,6 +204,9 @@ impl core::fmt::Display for Error {
             Self::MissingFunction(name) => write!(f, "JNI table does not contain {name}"),
             Self::NullResult(name) => write!(f, "{name} returned null without a Java exception"),
             Self::StringTooLong => f.write_str("Java string length is outside the supported range"),
+            Self::InvalidPermissionRequest => f.write_str(
+                "expected non-empty, distinct permission names and a nonnegative request code",
+            ),
             Self::InvalidPreferenceName => {
                 f.write_str("expected a non-empty app-private preference filename")
             }
@@ -1176,6 +1188,14 @@ mod tests {
             116 * size
         );
         assert_eq!(
+            core::mem::offset_of!(NativeInterface, new_object_array),
+            172 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, set_object_array_element),
+            174 * size
+        );
+        assert_eq!(
             core::mem::offset_of!(NativeInterface, new_byte_array),
             176 * size
         );
@@ -1312,7 +1332,11 @@ mod tests {
             get_string_length: None,
             _before_new_string_utf: [None; 2],
             new_string_utf: None,
-            _before_new_byte_array: [None; 8],
+            _before_new_object_array: [None; 4],
+            new_object_array: None,
+            _get_object_array_element: None,
+            set_object_array_element: None,
+            _new_boolean_array: None,
             new_byte_array: None,
             _before_set_byte_array_region: [None; 31],
             set_byte_array_region: None,
@@ -1400,7 +1424,11 @@ mod tests {
             get_string_length: None,
             _before_new_string_utf: [None; 2],
             new_string_utf: None,
-            _before_new_byte_array: [None; 8],
+            _before_new_object_array: [None; 4],
+            new_object_array: None,
+            _get_object_array_element: None,
+            set_object_array_element: None,
+            _new_boolean_array: None,
             new_byte_array: None,
             _before_set_byte_array_region: [None; 31],
             set_byte_array_region: None,

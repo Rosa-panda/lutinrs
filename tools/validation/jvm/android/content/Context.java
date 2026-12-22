@@ -3,6 +3,9 @@ package android.content;
 import java.util.HashMap;
 import java.util.Map;
 public class Context {
+    public int checkSelfPermission(String permission) {
+        return permission.equals("dev.fixture.GRANTED") ? 0 : -1;
+    }
     public android.content.res.Resources getResources() { return new android.content.res.Resources(); }
     public String getPackageName() { return "dev.lutinrs.fixture"; }
     public android.content.pm.ApplicationInfo getApplicationInfo() {

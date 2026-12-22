@@ -482,6 +482,36 @@ extern "system" fn Java_JniSmoke_activityThread(
         );
         main.show_toast(receiver, "提示🦀", raw::android::ToastLength::Long)
             .unwrap();
+        assert_eq!(
+            env.self_permission(receiver, "dev.fixture.GRANTED"),
+            Ok(raw::android::PermissionState::Granted)
+        );
+        assert_eq!(
+            env.self_permission(receiver, "dev.fixture.DENIED"),
+            Ok(raw::android::PermissionState::Denied)
+        );
+        assert_eq!(
+            main.should_show_permission_rationale(receiver, "dev.fixture.RATIONALE"),
+            Ok(true)
+        );
+        assert_eq!(
+            main.should_show_permission_rationale(receiver, "dev.fixture.DENIED"),
+            Ok(false)
+        );
+        assert_eq!(
+            main.request_permissions(receiver, &["dev.fixture.ONE", "dev.fixture.ONE"], 17),
+            Err(Error::InvalidPermissionRequest)
+        );
+        assert_eq!(
+            main.request_permissions(receiver, &["dev.fixture.ONE"], -1),
+            Err(Error::InvalidPermissionRequest)
+        );
+        assert_eq!(
+            main.request_permissions(receiver, &["not-a-permission"], 17),
+            Err(Error::InvalidPermissionRequest)
+        );
+        main.request_permissions(receiver, &["dev.fixture.ONE", "dev.fixture.TWO"], 17)
+            .unwrap();
         main.finish_activity(receiver).unwrap();
         assert_eq!(main.activity_is_finishing(receiver), Ok(true));
     }

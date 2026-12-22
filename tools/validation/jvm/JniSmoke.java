@@ -183,7 +183,10 @@ public final class JniSmoke {
                 || fixtureActivity.getWindow().getDecorView().calls != 2
                 || fixtureActivity.getWindow().getDecorView().last != 0
                 || !"提示🦀".equals(android.widget.Toast.shownText)
-                || android.widget.Toast.shownLength != 1)
+                || android.widget.Toast.shownLength != 1
+                || fixtureActivity.requestedCode != 17
+                || !java.util.Arrays.equals(fixtureActivity.requested,
+                    new String[]{"dev.fixture.ONE", "dev.fixture.TWO"}))
             throw new AssertionError("UI interaction ABI mismatch");
 
         ClassLoader own = JniSmoke.class.getClassLoader();

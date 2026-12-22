@@ -309,6 +309,14 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                     );
                 }
                 log::info!("LutinRS verified non-main worker");
+                // SAFETY: the disposable demo has no INTERNET permission.
+                // Passive self-check only, no OS consent dialog is requested.
+                if unsafe { env.self_permission(activity, "android.permission.INTERNET") }?
+                    != lutin_android_bridge::raw::android::PermissionState::Denied
+                {
+                    return Err("unexpected permission in the smoke APK".into());
+                }
+                log::info!("LutinRS verified passive self-permission query");
                 verify_app_assets(env, activity)?;
                 verify_app_metadata(env, activity, cloud_launcher)?;
                 verify_app_resources(env, activity)?;

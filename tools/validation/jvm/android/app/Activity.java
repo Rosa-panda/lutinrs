@@ -3,6 +3,15 @@ package android.app;
 public class Activity extends android.content.Context {
     private final android.view.Window window = new android.view.Window();
     public android.view.Window getWindow() { return window; }
+    public String[] requested;
+    public int requestedCode = -1;
+    public boolean shouldShowRequestPermissionRationale(String name) {
+        return name.equals("dev.fixture.RATIONALE");
+    }
+    public void requestPermissions(String[] permissions, int requestCode) {
+        requested = permissions.clone();
+        requestedCode = requestCode;
+    }
     private CharSequence title;
     private int orientation = -1;
     private boolean finishing;

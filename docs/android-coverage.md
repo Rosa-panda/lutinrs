@@ -471,3 +471,23 @@ instead of exposing a free-standing native pointer. The demo and standalone
 starter contain one public fixture asset, and the generated cloud packaging
 retains it exactly. The Android smoke checks partial read, seek, full
 contents, and root-directory enumeration.
+
+### App permission state and standard consent requests
+
+The direct API checks only the app Context's own permission state and exposes
+Activity's rationale recommendation. For explicit app actions, a verified
+main-thread guard can pass a validated array of distinct permission names
+to Android's standard requestPermissions. Android decides based on manifest
+declarations, runtime policy and the user's decision. A return from the
+request does not grant or prove permission; callers handle their Activity
+result or recheck the permission before accessing protected APIs. No
+silent grants, setting overrides, cross-app permission checks or permission
+bypasses. See [Android permission workflow](https://developer.android.com/training/permissions/requesting)
+and [AndroidX ActivityCompat](https://github.com/androidx/androidx/blob/ce4a69f26b7a715e92d02c4e8885f6d55a3e77fd/core/core/src/main/java/androidx/core/app/ActivityCompat.java)
+for the normal framework request and input validation contract.
+
+The host CheckJNI fixture checks exact String-array JNI calls, validation,
+permissions results and request delivery to a verification-only Activity
+stub, without real prompts. The disposable Android demo checks only the
+absence of its own undeclared INTERNET permission. It does not request any
+permission or read protected user data.

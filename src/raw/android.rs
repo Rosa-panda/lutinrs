@@ -15,6 +15,9 @@ mod components;
 pub use app_info::AppInfo;
 #[path = "intent.rs"]
 pub(crate) mod intent;
+#[path = "permissions.rs"]
+mod permissions;
+pub use permissions::PermissionState;
 #[path = "preferences.rs"]
 mod preferences;
 pub use preferences::{AppPreferenceEditor, AppPreferences};
