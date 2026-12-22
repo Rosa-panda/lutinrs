@@ -115,3 +115,15 @@ The corresponding Android socket fixture uses a bounded 4 KiB of
 generated payload sent only within its own loopback pair. It does not
 saturate any external interface or observe a different application's
 queue.
+
+The bounded `try_receive_batch` drains at most eight ready datagrams
+with one nonblocking Bionic/Linux `recvmmsg` call. Payload writes
+directly into disjoint caller buffers; fixed stack storage supplies a
+different control area for each datagram. No timeout layout or internal
+heap allocation is needed. Only the returned prefix contains valid
+reports and zero received packets is distinct from one empty packet.
+A packet's payload or control truncation does not transfer to another
+packet. See [Bionic's recvmmsg ABI](https://android.googlesource.com/platform/bionic/+/refs/heads/android13-frc-conscrypt-release/libc/bionic/recvmsg.cpp)
+and [the kernel nonblocking receive loop](https://android.googlesource.com/kernel/common/+/refs/heads/android12-5.10/net/socket.c).
+This reduces native calls for queued bursts; no latency or throughput
+benchmark is claimed.

@@ -226,7 +226,7 @@ pub use performance_hint::{with_current_hint_worker, AppHintWorker, AppHintWorke
 #[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
 mod datagram_timestamp;
 #[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
-pub use datagram_timestamp::{DatagramQueueDrops, DatagramRealtime, DatagramStamp, ReceivedDatagram, TimestampedUdp};
+pub use datagram_timestamp::{DatagramQueueDrops, DatagramRealtime, DatagramStamp, ReceivedDatagram, TimestampedUdp, MAX_TIMESTAMPED_DATAGRAM_BATCH};
 mod capability;
 pub use capability::{ApiEligibility, NativeFacility, NativeRequirement};
 #[cfg(target_os = "android")]

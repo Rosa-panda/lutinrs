@@ -69,6 +69,7 @@ public final class NetworkDeliveryProbe extends Instrumentation {
                     }
                     output.putString("lutinrs_udp_ingress_clock", "verified time64 ingress on private loopback only");
                     output.putString("lutinrs_udp_queue_overflow", "verified cumulative overflow on private loopback only");
+                    output.putString("lutinrs_udp_receive_batch", "verified bounded recvmmsg on private loopback only");
 
                 }
                 result = Activity.RESULT_OK;

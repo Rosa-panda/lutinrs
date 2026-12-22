@@ -19,6 +19,8 @@ static_assert(sizeof(msghdr)==7*sizeof(void*) && offsetof(msghdr,msg_iov)==2*siz
 static_assert(sizeof(cmsghdr)==sizeof(void*)+8 && offsetof(cmsghdr,cmsg_level)==sizeof(void*) && CMSG_LEN(16)==sizeof(void*)+24);
 static_assert(sizeof(__kernel_timespec)==16 && offsetof(__kernel_timespec,tv_nsec)==8);
 static_assert(std::is_same_v<decltype(&recvmsg),ssize_t(*)(int,msghdr*,int)>);
+static_assert(sizeof(mmsghdr)==8*sizeof(void*) && offsetof(mmsghdr,msg_len)==7*sizeof(void*));
+static_assert(std::is_same_v<decltype(&recvmmsg),int(*)(int,mmsghdr*,unsigned int,int,const timespec*)>);
 static_assert(std::is_same_v<decltype(&setsockopt),int(*)(int,int,int,const void*,socklen_t)>);
 
 C

@@ -337,6 +337,21 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateD
         {
             return Err(24);
         }
+        for sample in [b"wide".as_slice(), b"".as_slice(), b"ok".as_slice()] {
+            sender.send(sample).map_err(|_| 25)?;
+        }
+        let (mut a, mut b, mut c, mut d) = ([0_u8; 2], [0_u8; 2], [0_u8; 2], [0x77_u8; 2]);
+        let mut reports = [None; 4];
+        let batch = receiver.try_receive_batch(&mut [&mut a, &mut b, &mut c, &mut d], &mut reports).map_err(|_| 26)?;
+        if batch != 3 || a != *b"wi" || c != *b"ok" || d != [0x77; 2]
+            || !matches!(reports[0], Some(p) if p.payload_truncated && p.copied == 2 && matches!(p.stamp, DatagramStamp::Realtime(_)))
+            || !matches!(reports[1], Some(p) if !p.payload_truncated && p.copied == 0)
+            || !matches!(reports[2], Some(p) if !p.payload_truncated && p.copied == 2)
+            || reports[3].is_some()
+        {
+            return Err(27);
+        }
+
         Ok(())
     })();
     result.err().map_or(0, i32::from)
