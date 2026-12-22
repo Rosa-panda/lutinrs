@@ -238,3 +238,24 @@ the platform's separately declared protected ConnectionService where
 required for the documented temporary background-activity-launch grant.
 The same PhoneAccountHandle identity is not that service. No manifest
 permissions, registration or background launch are added by this guard.
+
+### Protected connection-service preflight
+
+`Env::inspect_voip_binding_service` checks the separately declared, fully
+qualified service in the caller's own package. It first checks
+MANAGE_OWN_CALLS, then uses Android's public package-restricted
+[queryIntentServices](https://developer.android.com/reference/android/content/pm/PackageManager)
+over the ConnectionService action. The exact resolved name must be enabled,
+exported, and protected by BIND_TELECOM_CONNECTION_SERVICE. The app loader
+must define a concrete public subclass of ConnectionService; the class
+is checked without creating a Service instance. The framework's
+[ServiceInfo declaration](https://android.googlesource.com/platform/frameworks/base/+/a35f3f45f67cc158fbe87b43bf445b8dc5c1c/core/java/android/content/pm/ServiceInfo.java)
+provides this metadata. Ambiguous, cross-package, or malformed results
+fail closed; the app queries only its own package.
+
+This is a read-only best-effort preflight, not a service bind, caller check,
+privilege grant, account registration, or proof that Telecom will accept a
+call. Do not add synthetic services or permissions to production to pass the
+check. Host CheckJNI verifies positive and negative result shapes and exact
+intent scoping. The permission-free Android APK tests denial before the
+package query; it never opens a dialer or submits a call.

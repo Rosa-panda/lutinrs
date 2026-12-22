@@ -3450,6 +3450,16 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                         return Err("local VoIP call attributes mismatch".into());
                     }
                     log::info!("LutinRS verified local app VoIP attributes");
+                    // This permission-free fixture must not attempt even
+                    // the package lookup or report a service ready.
+                    use lutin_android_bridge::raw::android::VoipBindingReadiness;
+                    let binding_class = format!("{APP_PACKAGE}.MissingVoipBinding");
+                    if unsafe { env.inspect_voip_binding_service(activity, &binding_class)? }
+                        != VoipBindingReadiness::MissingOwnCallsPermission
+                    {
+                        return Err("unprivileged VoIP binding check did not fail closed".into());
+                    }
+                    log::info!("LutinRS verified unprivileged VoIP binding preflight denial");
                     verify_voip_handshake(&vm, env, activity)?;
                 }
                 {

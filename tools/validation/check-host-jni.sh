@@ -12,6 +12,9 @@ set -- "$root/tools/validation/jvm/android/content/SharedPreferences.java" \
     "$root/tools/validation/jvm/android/content/ContentResolver.java" \
     "$root/tools/validation/jvm/android/content/pm/ApplicationInfo.java" \
     "$root/tools/validation/jvm/android/content/pm/PackageInfo.java" \
+    "$root/tools/validation/jvm/android/content/pm/ComponentInfo.java" \
+    "$root/tools/validation/jvm/android/content/pm/ServiceInfo.java" \
+    "$root/tools/validation/jvm/android/content/pm/ResolveInfo.java" \
     "$root/tools/validation/jvm/android/content/pm/PackageManager.java" \
     "$root/tools/validation/jvm/android/os/Build.java" \
     "$root/tools/validation/jvm/android/os/SystemClock.java" \
@@ -35,6 +38,9 @@ set -- "$root/tools/validation/jvm/android/content/SharedPreferences.java" \
     "$root/tools/validation/jvm/android/media/AudioDeviceInfo.java" \
     "$root/tools/validation/jvm/android/os/OutcomeReceiver.java" \
     "$root/tools/validation/jvm/android/telecom/CallException.java" \
+    "$root/tools/validation/jvm/android/telecom/ConnectionService.java" \
+    "$root/tools/validation/jvm/dev/lutinrs/fixture/OwnConnection.java" \
+    "$root/tools/validation/jvm/dev/lutinrs/fixture/NotConnection.java" \
     "$root/tools/validation/jvm/android/telecom/DisconnectCause.java" \
     "$root/tools/validation/jvm/android/telecom/CallAttributes.java" \
     "$root/tools/validation/jvm/android/telecom/CallControl.java" \

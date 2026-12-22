@@ -33,6 +33,7 @@ public final class JniSmoke {
             android.os.OutcomeReceiver<Void, android.telecom.CallException> activation,
             android.os.OutcomeReceiver<Void, android.telecom.CallException> hold, boolean throwing);
     private static native int voipEndpointList(Object list, int mode);
+    private static native int voipBinding(android.content.Context context, int mode);
     private static native int voipAdmission(android.telecom.CallControl control,
             android.os.OutcomeReceiver<android.telecom.CallControl, android.telecom.CallException> receiver,
             android.os.OutcomeReceiver<android.telecom.CallControl, android.telecom.CallException> other,
@@ -412,6 +413,35 @@ public final class JniSmoke {
         var speaker = new android.telecom.CallEndpoint(4);
         var speakerAgain = new android.telecom.CallEndpoint(4);
         var future = new android.telecom.CallEndpoint(99);
+        var bindingContext = new android.content.Context();
+        var manager = bindingContext.ownPackageManager;
+        final String ownedPackage = "dev.lutinrs.fixture", bindingClass = ownedPackage + ".OwnConnection";
+        final String signaturePermission = "android.permission.BIND_TELECOM_CONNECTION_SERVICE";
+        if (voipBinding(bindingContext, 0) != 0 || manager.serviceQueries != 0)
+            throw new AssertionError("permission denial queried services");
+        bindingContext.allowOwnCalls = true;
+        if (voipBinding(bindingContext, 1) != 0 || manager.serviceQueries != 0)
+            throw new AssertionError("foreign class queried services");
+        if (voipBinding(bindingContext, 2) != 0) throw new AssertionError("missing binding service");
+        var protectedEntry = new android.content.pm.ResolveInfo(new android.content.pm.ServiceInfo(
+                ownedPackage, bindingClass, signaturePermission, true, true));
+        manager.telecomServices = java.util.List.of(protectedEntry);
+        if (voipBinding(bindingContext, 3) != 0) throw new AssertionError("protected binding service");
+        manager.telecomServices = java.util.List.of(new android.content.pm.ResolveInfo(
+                new android.content.pm.ServiceInfo(ownedPackage, bindingClass, null, true, true)));
+        if (voipBinding(bindingContext, 4) != 0) throw new AssertionError("unprotected binding service");
+        manager.telecomServices = java.util.List.of(new android.content.pm.ResolveInfo(
+                new android.content.pm.ServiceInfo(ownedPackage, bindingClass, signaturePermission, true, false)));
+        if (voipBinding(bindingContext, 5) != 0) throw new AssertionError("unexported binding service");
+        manager.telecomServices = java.util.List.of(protectedEntry, protectedEntry);
+        if (voipBinding(bindingContext, 6) != 0) throw new AssertionError("duplicated binding result");
+        manager.telecomServices = java.util.List.of(new android.content.pm.ResolveInfo(
+                new android.content.pm.ServiceInfo("dev.other", bindingClass, signaturePermission, true, true)));
+        if (voipBinding(bindingContext, 6) != 0) throw new AssertionError("foreign binding result");
+        manager.telecomServices = java.util.List.of(new android.content.pm.ResolveInfo(
+                new android.content.pm.ServiceInfo(ownedPackage, ownedPackage + ".NotConnection", signaturePermission, true, true)));
+        if (voipBinding(bindingContext, 7) != 0) throw new AssertionError("class not an Android ConnectionService");
+
         android.os.OutcomeReceiver<android.telecom.CallControl, android.telecom.CallException> admission =
                 value -> { throw new AssertionError("admission fixture never dispatches"); };
         android.os.OutcomeReceiver<android.telecom.CallControl, android.telecom.CallException> alternative =

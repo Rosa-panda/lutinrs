@@ -78,6 +78,9 @@ pub use voip_control::{
 #[path = "voip_admission.rs"]
 mod voip_admission;
 pub use voip_admission::AppVoipAdmission;
+#[path = "voip_binding.rs"]
+mod voip_binding;
+pub use voip_binding::{VoipBindingReadiness, VoipBindingCheckError};
 #[path = "voip_routes.rs"]
 mod voip_routes;
 pub use voip_routes::{RetainedVoipEndpoint, VoipRouteCatalog, VoipRouteChoice, VoipRouteError};

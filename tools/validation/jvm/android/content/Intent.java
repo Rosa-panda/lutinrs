@@ -31,6 +31,7 @@ public final class Intent {
         return this;
     }
     public Intent setAction(String value) { action = value; return this; }
+    public Intent setPackage(String value) { targetPackage = value; return this; }
     public String getAction() { return action; }
     public String getDataString() { return syntheticData; }
     public String getType() { return mime; }

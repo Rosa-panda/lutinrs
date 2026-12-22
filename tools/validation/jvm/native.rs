@@ -1662,6 +1662,33 @@ extern "system" fn Java_JniSmoke_voipControl(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_voipBinding(
+    ptr: *mut c_void, _: *mut c_void, context: *mut c_void, mode: i32,
+) -> i32 {
+    use raw::android::{VoipBindingCheckError, VoipBindingReadiness};
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let context = NonNull::new(context).unwrap();
+    let name = match mode {
+        1 => "dev.other.NotOurs",
+        7 => "dev.lutinrs.fixture.NotConnection",
+        _ => "dev.lutinrs.fixture.OwnConnection",
+    };
+    let result = unsafe { env.inspect_voip_binding_service(context, name) };
+    let expected = match mode {
+        0 => Ok(VoipBindingReadiness::MissingOwnCallsPermission),
+        1 => Err(VoipBindingCheckError::InvalidOwnServiceName),
+        2 => Ok(VoipBindingReadiness::ServiceNotAvailable),
+        3 => Ok(VoipBindingReadiness::Ready),
+        4 => Ok(VoipBindingReadiness::UnprotectedService),
+        5 => Ok(VoipBindingReadiness::DisabledOrNotExported),
+        6 => Err(VoipBindingCheckError::UnexpectedResolution),
+        7 => Ok(VoipBindingReadiness::InvalidServiceClass),
+        _ => return -1,
+    };
+    if result == expected && matches!(env.exception_pending(), Ok(false)) { 0 } else { -2 }
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_voipAdmission(
     ptr: *mut c_void, _: *mut c_void, control: *mut c_void, receiver: *mut c_void,
     other: *mut c_void, error: *mut c_void, accepted: u8,

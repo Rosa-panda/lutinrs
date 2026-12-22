@@ -10,7 +10,7 @@ use core::{
     ptr::{addr_of, NonNull},
 };
 
-fn app_class_name(package: &str, class: &str) -> bool {
+pub(super) fn app_class_name(package: &str, class: &str) -> bool {
     class
         .strip_prefix(package)
         .and_then(|rest| rest.strip_prefix('.'))

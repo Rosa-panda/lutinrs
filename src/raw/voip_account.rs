@@ -52,7 +52,7 @@ fn arg(value: &OwnedRef<'_, '_>) -> JValue {
     }
 }
 
-unsafe fn construct<'env, 'thread>(
+pub(super) unsafe fn construct<'env, 'thread>(
     env: &'env Env<'thread>,
     class: &LocalClass<'_, 'thread>,
     signature: &CStr,
@@ -81,7 +81,7 @@ unsafe fn construct<'env, 'thread>(
         "VoIP constructor",
     )
 }
-unsafe fn object<'env, 'thread>(
+pub(super) unsafe fn object<'env, 'thread>(
     env: &'env Env<'thread>,
     receiver: NonNull<c_void>,
     id: NonNull<c_void>,

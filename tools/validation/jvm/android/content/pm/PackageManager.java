@@ -6,4 +6,13 @@ public final class PackageManager {
             throw new IllegalArgumentException("must query the app itself with zero flags");
         return new PackageInfo();
     }
+    public java.util.List<ResolveInfo> telecomServices = java.util.List.of();
+    public int serviceQueries;
+    public java.util.List<ResolveInfo> queryIntentServices(android.content.Intent intent, int flags) {
+        if (!"android.telecom.ConnectionService".equals(intent.getAction())
+                || !"dev.lutinrs.fixture".equals(intent.targetPackage) || flags != 0)
+            throw new IllegalArgumentException("service query must stay within the app");
+        serviceQueries++;
+        return telecomServices;
+    }
 }

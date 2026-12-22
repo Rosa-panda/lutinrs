@@ -11,6 +11,7 @@ public class Context {
     public void sendBroadcast(Intent intent) { lastBroadcast = intent; }
     private final ClipboardManager clipboard = new ClipboardManager();
     public boolean allowNetworkState;
+    public boolean allowOwnCalls;
     public boolean allowAudioSettings;
     public java.util.concurrent.Executor getMainExecutor() { return Runnable::run; }
     public final android.media.AudioManager audio = new android.media.AudioManager();
@@ -36,16 +37,17 @@ public class Context {
         return new java.io.File[]{null, new java.io.File("/fixture/secondary/cache")};
     }
     public int checkSelfPermission(String permission) {
-        return (allowAudioSettings && permission.equals("android.permission.MODIFY_AUDIO_SETTINGS")) || permission.equals("dev.fixture.GRANTED") || (allowNetworkState && permission.equals("android.permission.ACCESS_NETWORK_STATE")) || (allowNotifications && permission.equals("android.permission.POST_NOTIFICATIONS")) ? 0 : -1;
+        return (allowOwnCalls && permission.equals("android.permission.MANAGE_OWN_CALLS")) || (allowAudioSettings && permission.equals("android.permission.MODIFY_AUDIO_SETTINGS")) || permission.equals("dev.fixture.GRANTED") || (allowNetworkState && permission.equals("android.permission.ACCESS_NETWORK_STATE")) || (allowNotifications && permission.equals("android.permission.POST_NOTIFICATIONS")) ? 0 : -1;
     }
     public android.content.res.Resources getResources() { return new android.content.res.Resources(); }
+    public ClassLoader getClassLoader() { return getClass().getClassLoader(); }
     public String getPackageName() { return "dev.lutinrs.fixture"; }
     public android.content.pm.ApplicationInfo getApplicationInfo() {
         return new android.content.pm.ApplicationInfo();
     }
-    public android.content.pm.PackageManager getPackageManager() {
-        return new android.content.pm.PackageManager();
-    }
+    public final android.content.pm.PackageManager ownPackageManager =
+            new android.content.pm.PackageManager();
+    public android.content.pm.PackageManager getPackageManager() { return ownPackageManager; }
     private final Map<String, SharedPreferences> files = new HashMap<>();
     public SharedPreferences getSharedPreferences(String name, int mode) {
         if (mode != 0) throw new IllegalArgumentException("must be MODE_PRIVATE");
