@@ -1,0 +1,302 @@
+//! Bounded first-frame RGBA decoding into application-owned storage.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum ImageDecodeError {
+    Unavailable,
+    InvalidInput,
+    InvalidGeometry,
+    InvalidStride,
+    ExceedsOutputBudget,
+    DestinationTooSmall {
+        required: usize,
+    },
+    Native {
+        operation: &'static str,
+        status: i32,
+    },
+}
+impl core::fmt::Display for ImageDecodeError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for ImageDecodeError {}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RgbaDecodeLayout {
+    width: usize,
+    height: usize,
+    row_bytes: usize,
+    byte_limit: usize,
+}
+impl RgbaDecodeLayout {
+    fn new(width: i32, height: i32, byte_limit: usize) -> Result<Self, ImageDecodeError> {
+        if width <= 0 || height <= 0 {
+            return Err(ImageDecodeError::InvalidGeometry);
+        }
+        let (width, height) = (width as usize, height as usize);
+        let row_bytes = width
+            .checked_mul(4)
+            .ok_or(ImageDecodeError::InvalidGeometry)?;
+        let shape = Self {
+            width,
+            height,
+            row_bytes,
+            byte_limit,
+        };
+        shape.required_bytes(row_bytes)?;
+        Ok(shape)
+    }
+
+    pub fn width(self) -> usize {
+        self.width
+    }
+    pub fn height(self) -> usize {
+        self.height
+    }
+    pub fn row_bytes(self) -> usize {
+        self.row_bytes
+    }
+
+    /// Minimum addressable span at this stride. Padding after the final
+    /// visible row is optional and does not count against the output budget.
+    pub fn required_bytes(self, stride: usize) -> Result<usize, ImageDecodeError> {
+        if stride < self.row_bytes || !stride.is_multiple_of(4) {
+            return Err(ImageDecodeError::InvalidStride);
+        }
+        if stride > isize::MAX as usize {
+            return Err(ImageDecodeError::ExceedsOutputBudget);
+        }
+        (self.height - 1)
+            .checked_mul(stride)
+            .and_then(|start| start.checked_add(self.row_bytes))
+            .filter(|len| *len <= self.byte_limit && *len <= isize::MAX as usize)
+            .ok_or(ImageDecodeError::ExceedsOutputBudget)
+    }
+}
+
+#[cfg(target_os = "android")]
+mod android {
+    use super::{ImageDecodeError, RgbaDecodeLayout};
+    use core::{
+        ffi::{c_char, c_void},
+        marker::PhantomData,
+        ptr::NonNull,
+    };
+    use std::{rc::Rc, sync::OnceLock};
+
+    type Open = unsafe extern "C" fn(*const c_void, usize, *mut *mut c_void) -> i32;
+    type Delete = unsafe extern "C" fn(*mut c_void);
+    type Header = unsafe extern "C" fn(*const c_void) -> *const c_void;
+    type Dimension = unsafe extern "C" fn(*const c_void) -> i32;
+    type SetFormat = unsafe extern "C" fn(*mut c_void, i32) -> i32;
+    type MinStride = unsafe extern "C" fn(*mut c_void) -> usize;
+    type Decode = unsafe extern "C" fn(*mut c_void, *mut c_void, usize, usize) -> i32;
+
+    struct Api {
+        open: Open,
+        delete: Delete,
+        header: Header,
+        width: Dimension,
+        height: Dimension,
+        set_format: SetFormat,
+        min_stride: MinStride,
+        decode: Decode,
+    }
+
+    #[link(name = "dl")]
+    unsafe extern "C" {
+        fn dlopen(name: *const c_char, flags: i32) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+        fn dlclose(handle: *mut c_void) -> i32;
+    }
+
+    fn api() -> Result<&'static Api, ImageDecodeError> {
+        static API: OnceLock<Option<Api>> = OnceLock::new();
+        API.get_or_init(|| {
+            let lib = NonNull::new(unsafe { dlopen(c"libjnigraphics.so".as_ptr(), 2) })?;
+            struct Loaded(NonNull<c_void>);
+            impl Drop for Loaded {
+                fn drop(&mut self) {
+                    unsafe { dlclose(self.0.as_ptr()) };
+                }
+            }
+            let guard = Loaded(lib);
+            macro_rules! sym {
+                ($name:expr, $kind:ty) => {{
+                    let symbol = NonNull::new(unsafe { dlsym(lib.as_ptr(), $name.as_ptr()) })?;
+                    unsafe { core::mem::transmute::<*mut c_void, $kind>(symbol.as_ptr()) }
+                }};
+            }
+            let result = Api {
+                open: sym!(c"AImageDecoder_createFromBuffer", Open),
+                delete: sym!(c"AImageDecoder_delete", Delete),
+                header: sym!(c"AImageDecoder_getHeaderInfo", Header),
+                width: sym!(c"AImageDecoderHeaderInfo_getWidth", Dimension),
+                height: sym!(c"AImageDecoderHeaderInfo_getHeight", Dimension),
+                set_format: sym!(c"AImageDecoder_setAndroidBitmapFormat", SetFormat),
+                min_stride: sym!(c"AImageDecoder_getMinimumStride", MinStride),
+                decode: sym!(c"AImageDecoder_decodeImage", Decode),
+            };
+            // Function pointers are process-lifetime once resolved.
+            core::mem::forget(guard);
+            Some(result)
+        })
+        .as_ref()
+        .ok_or(ImageDecodeError::Unavailable)
+    }
+
+    fn check(operation: &'static str, status: i32) -> Result<(), ImageDecodeError> {
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(ImageDecodeError::Native { operation, status })
+        }
+    }
+
+    struct DecoderHandle {
+        api: &'static Api,
+        raw: NonNull<c_void>,
+    }
+    impl Drop for DecoderHandle {
+        fn drop(&mut self) {
+            unsafe { (self.api.delete)(self.raw.as_ptr()) };
+        }
+    }
+
+    /// First-frame Android NDK image decoder on API30+. The input bytes stay
+    /// borrowed for its full lifetime. No Java or Rust payload buffer.
+    pub struct NativeImageDecoder<'encoded> {
+        handle: DecoderHandle,
+        layout: RgbaDecodeLayout,
+        _input: PhantomData<&'encoded [u8]>,
+        _thread: PhantomData<Rc<()>>,
+    }
+    impl<'encoded> NativeImageDecoder<'encoded> {
+        /// Select premultiplied RGBA8888, preserving the native decoder's
+        /// color-space behavior. max_output_bytes bounds caller output,
+        /// not memory the Android codec may allocate internally.
+        pub fn from_bytes(
+            encoded: &'encoded [u8],
+            max_output_bytes: usize,
+        ) -> Result<Self, ImageDecodeError> {
+            if encoded.is_empty() || max_output_bytes == 0 {
+                return Err(ImageDecodeError::InvalidInput);
+            }
+            let api = api()?;
+            let mut raw = core::ptr::null_mut();
+            // SAFETY: immutable input storage is tied to the decoder lifetime.
+            check("AImageDecoder_createFromBuffer", unsafe {
+                (api.open)(encoded.as_ptr().cast(), encoded.len(), &mut raw)
+            })?;
+            let handle = DecoderHandle {
+                api,
+                raw: NonNull::new(raw).ok_or(ImageDecodeError::InvalidInput)?,
+            };
+            let decoder = handle.raw.as_ptr();
+            let header = unsafe { (api.header)(decoder) };
+            if header.is_null() {
+                return Err(ImageDecodeError::InvalidGeometry);
+            }
+            let width = unsafe { (api.width)(header) };
+            let height = unsafe { (api.height)(header) };
+            let layout = RgbaDecodeLayout::new(width, height, max_output_bytes)?;
+            const RGBA_8888: i32 = 1;
+            check("AImageDecoder_setAndroidBitmapFormat", unsafe {
+                (api.set_format)(decoder, RGBA_8888)
+            })?;
+            if unsafe { (api.min_stride)(decoder) } != layout.row_bytes() {
+                return Err(ImageDecodeError::InvalidGeometry);
+            }
+            Ok(Self {
+                handle,
+                layout,
+                _input: PhantomData,
+                _thread: PhantomData,
+            })
+        }
+
+        pub fn layout(&self) -> RgbaDecodeLayout {
+            self.layout
+        }
+
+        /// Decode directly into the declared visible output span. Invalid
+        /// destination geometry is rejected before the native decode. A
+        /// native decode error can leave partial bytes but returns no view.
+        pub fn decode_into<'output>(
+            &mut self,
+            destination: &'output mut [u8],
+            stride: usize,
+        ) -> Result<DecodedRgba<'output>, ImageDecodeError> {
+            let required = self.layout.required_bytes(stride)?;
+            let output = destination
+                .get_mut(..required)
+                .ok_or(ImageDecodeError::DestinationTooSmall { required })?;
+            // SAFETY: output is uniquely borrowed, initialized and checked;
+            // decoding is synchronous and cannot overlap borrowed source bytes.
+            check("AImageDecoder_decodeImage", unsafe {
+                (self.handle.api.decode)(
+                    self.handle.raw.as_ptr(),
+                    output.as_mut_ptr().cast(),
+                    stride,
+                    required,
+                )
+            })?;
+            Ok(DecodedRgba {
+                output,
+                stride,
+                layout: self.layout,
+            })
+        }
+    }
+
+    /// Borrowed decoded visible rows; never includes row padding.
+    pub struct DecodedRgba<'output> {
+        output: &'output [u8],
+        stride: usize,
+        layout: RgbaDecodeLayout,
+    }
+    impl DecodedRgba<'_> {
+        pub fn row(&self, index: usize) -> Option<&[u8]> {
+            if index >= self.layout.height() {
+                return None;
+            }
+            let start = index * self.stride;
+            self.output.get(start..start + self.layout.row_bytes())
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+pub use android::{DecodedRgba, NativeImageDecoder};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn checks_layout_stride_and_budget() {
+        let shape = RgbaDecodeLayout::new(3, 2, 28).unwrap();
+        assert_eq!(shape.required_bytes(12), Ok(24));
+        assert_eq!(shape.required_bytes(16), Ok(28));
+        assert_eq!(
+            shape.required_bytes(11),
+            Err(ImageDecodeError::InvalidStride)
+        );
+        assert_eq!(
+            shape.required_bytes(13),
+            Err(ImageDecodeError::InvalidStride)
+        );
+        assert_eq!(
+            shape.required_bytes(20),
+            Err(ImageDecodeError::ExceedsOutputBudget)
+        );
+        assert_eq!(
+            RgbaDecodeLayout::new(3, 2, 23),
+            Err(ImageDecodeError::ExceedsOutputBudget)
+        );
+        assert!(RgbaDecodeLayout::new(0, 4, 100).is_err());
+        assert_eq!(
+            shape.required_bytes(usize::MAX & !3),
+            Err(ImageDecodeError::ExceedsOutputBudget)
+        );
+    }
+}

@@ -88,6 +88,12 @@ mod egl_image;
 #[cfg(target_os = "android")]
 pub use egl_image::{EglHardwareTexture, EglImageError};
 #[cfg(any(target_os = "android", test))]
+mod image_decode;
+#[cfg(any(target_os = "android", test))]
+pub use image_decode::{ImageDecodeError, RgbaDecodeLayout};
+#[cfg(target_os = "android")]
+pub use image_decode::{DecodedRgba, NativeImageDecoder};
+#[cfg(any(target_os = "android", test))]
 mod image_rows;
 #[cfg(any(target_os = "android", test))]
 pub use image_rows::RgbaRows;

@@ -26,6 +26,17 @@ TYPE(ANativeWindow_unlockAndPost,int32_t(*)(ANativeWindow*));
 #if __ANDROID_API__ >= 31
 _Static_assert(ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT==0&&ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE==1,"frame rate compatibility");
 _Static_assert(ANATIVEWINDOW_CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS==0&&ANATIVEWINDOW_CHANGE_FRAME_RATE_ALWAYS==1,"frame rate strategy");
+#include <android/imagedecoder.h>
+#include <android/bitmap.h>
+_Static_assert(ANDROID_BITMAP_FORMAT_RGBA_8888==1,"bitmap RGBA format");
+TYPE(AImageDecoder_createFromBuffer,int(*)(const void*,size_t,AImageDecoder**));
+TYPE(AImageDecoder_delete,void(*)(AImageDecoder*));
+TYPE(AImageDecoder_getHeaderInfo,const AImageDecoderHeaderInfo*(*)(const AImageDecoder*));
+TYPE(AImageDecoderHeaderInfo_getWidth,int32_t(*)(const AImageDecoderHeaderInfo*));
+TYPE(AImageDecoderHeaderInfo_getHeight,int32_t(*)(const AImageDecoderHeaderInfo*));
+TYPE(AImageDecoder_setAndroidBitmapFormat,int(*)(AImageDecoder*,int32_t));
+TYPE(AImageDecoder_getMinimumStride,size_t(*)(AImageDecoder*));
+TYPE(AImageDecoder_decodeImage,int(*)(AImageDecoder*,void*,size_t,size_t));
 TYPE(ANativeWindow_setFrameRate,int32_t(*)(ANativeWindow*,float,int8_t));
 TYPE(ANativeWindow_setFrameRateWithChangeStrategy,int32_t(*)(ANativeWindow*,float,int8_t,int8_t));
 #endif

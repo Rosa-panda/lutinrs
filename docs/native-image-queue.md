@@ -85,3 +85,20 @@ and [Android 15 AImage implementation](https://android.googlesource.com/platform
 separate metadata from plane access. Emulator coverage verifies that
 metadata-only release and discard free the slot and the next frame still
 maps with matching metadata and exact pixels.
+
+### Decode the first image directly into app-owned rows
+
+`NativeImageDecoder` borrows encoded data and uses API30 Android's public
+`AImageDecoder`, without a Java Bitmap or Rust staging image. It
+selects premultiplied RGBA8888 and retains Android's color-space behavior.
+The caller sets an output byte budget, supplies the row stride and storage,
+and can borrow only the visible decoded rows. Padding after the last row
+is not required. The budget applies to the destination, not to internal
+decoder allocations. A native error may leave partial bytes; the API
+does not return a decoded view on error. Animation is not advanced.
+
+The emulator fixture decodes a tiny synthetic PNG, checks both rows and
+premultiplied alpha, verifies a too-small destination does not get written,
+and checks that bytes beyond the permitted span remain unchanged.
+See [Android NDK image decoding](https://developer.android.com/ndk/reference/group/image-decoder)
+and the [AOSP native library exports](https://android.googlesource.com/platform/frameworks/base/+/adb9ce4ffe87c91cd0cc35ac1d30bc17ce316661/native/graphics/jni/libjnigraphics.map.txt).

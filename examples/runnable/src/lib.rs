@@ -582,6 +582,50 @@ fn verify_local_binder() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+// Tiny synthetic 3x2 RGBA PNG. No storage, network, or user pixels.
+fn verify_native_image_decode() -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{ImageDecodeError, NativeImageDecoder};
+    const PNG: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 3, 0, 0, 0, 2, 8, 6,
+        0, 0, 0, 157, 116, 102, 26, 0, 0, 0, 26, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 240,
+        31, 12, 25, 254, 131, 201, 6, 118, 65, 89, 32, 197, 192, 0, 0, 136, 116, 8, 174, 129, 114,
+        170, 62, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    if !matches!(
+        NativeImageDecoder::from_bytes(PNG, 23),
+        Err(ImageDecodeError::ExceedsOutputBudget)
+    ) {
+        return Err("native image decode did not check output budget".into());
+    }
+    let mut decoder = NativeImageDecoder::from_bytes(PNG, 28)?;
+    let layout = decoder.layout();
+    if (layout.width(), layout.height(), layout.row_bytes()) != (3, 2, 12)
+        || layout.required_bytes(16)? != 28
+    {
+        return Err("native RGBA decode geometry".into());
+    }
+    let mut output = [0x55; 32];
+    if !matches!(
+        decoder.decode_into(&mut output[..27], 16),
+        Err(ImageDecodeError::DestinationTooSmall { required: 28 })
+    ) {
+        return Err("native image decode accepted a truncated output".into());
+    }
+    if output != [0x55; 32] {
+        return Err("native image decode wrote after rejecting output dimensions".into());
+    }
+    let image = decoder.decode_into(&mut output, 16)?;
+    if image.row(0) != Some(&[255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255])
+        || image.row(1) != Some(&[128, 0, 0, 128, 7, 17, 29, 255, 0, 0, 0, 0])
+        || image.row(2).is_some()
+        || output[28..] != [0x55; 4]
+    {
+        return Err("native PNG visible rows or premultiplied alpha mismatch".into());
+    }
+    log::info!("LutinRS verified bounded native RGBA decode into caller rows");
+    Ok(())
+}
+
 fn verify_native_rgba_queue() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
         AppRgbaImage, AppRgbaQueue, FdInterest, FdToken, ImageQueueError, ImageReadiness,
@@ -2564,6 +2608,9 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 verify_native_egl()?;
                 verify_gpu_import()?;
                 verify_native_rgba_queue()?;
+                if env.android_api_level()? >= 30 {
+                    verify_native_image_decode()?;
+                }
                 verify_native_adpf(env.android_api_level()?)?;
                 verify_native_vulkan_queue()?;
                 verify_native_vulkan_hardware_image()?;
