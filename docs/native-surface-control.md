@@ -150,3 +150,18 @@ to an unrotated Display P3-tagged frame, rejects partial updates until a full
 default-style frame, and waits for all transactions to complete.
 This describes the supplied pixels; it neither converts the buffer in Rust
 nor establishes physical display gamut or HDR performance.
+
+
+### Atomic child placement
+
+`submit_placed` adds app child position and scale (API 31) to the same
+transaction as the hardware buffer, rotation, color interpretation and
+optional frame timeline. Parent-local position uses exact NDK integer
+coordinates and scale uses positive finite floats. Unchanged components
+are omitted. A normal full submission restores origin and unit scale;
+partial updates require an ordinary baseline after a non-default placement.
+These operations do not resample source pixels in Rust or alter another
+window or the physical display mode.
+
+Source: [NDK position and scale](https://developer.android.com/ndk/reference/group/native-activity#ASurfaceTransaction_setPosition)
+and [AOSP transaction implementation](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/native/android/surface_control.cpp).

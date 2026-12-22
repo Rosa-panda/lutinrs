@@ -8,10 +8,10 @@ use core::{
 };
 use lutin_android_bridge::native::{
     AppSurfaceLayer, BufferRotation, HardwareBuffer, HardwareBufferUsage, LayerColorSpace,
-    NativeFrameBudgetResult, NativeFrameBudgetTicket, NativePresentationTarget, NativeSyncFence,
-    NativeWindow, PixelFormat, PixelRect, RetiredSurfaceBuffer, SurfaceBufferStyle, SurfaceCommit,
-    SurfaceCommitStatus, SurfaceLayerError, SurfaceReclaim, SurfaceReleaseStatus, SyncFenceStatus,
-    TimerClock,
+    LayerPlacement, NativeFrameBudgetResult, NativeFrameBudgetTicket, NativePresentationTarget,
+    NativeSyncFence, NativeWindow, PixelFormat, PixelRect, RetiredSurfaceBuffer,
+    SurfaceBufferStyle, SurfaceCommit, SurfaceCommitStatus, SurfaceLayerError, SurfaceReclaim,
+    SurfaceReleaseStatus, SyncFenceStatus, TimerClock,
 };
 use std::{
     collections::HashMap,
@@ -60,6 +60,8 @@ enum Phase {
     Rotated(SurfaceCommit),
     ColorOnly(SurfaceCommit),
     IdentityRestored(SurfaceCommit),
+    Placed(SurfaceCommit),
+    PlacementRestored(SurfaceCommit),
     Finished,
 }
 pub(crate) struct Fixture(usize);
@@ -194,6 +196,8 @@ impl Probe {
             Phase::Rotated(ticket) => (ticket.status(), 5),
             Phase::ColorOnly(ticket) => (ticket.status(), 6),
             Phase::IdentityRestored(ticket) => (ticket.status(), 7),
+            Phase::Placed(ticket) => (ticket.status(), 8),
+            Phase::PlacementRestored(ticket) => (ticket.status(), 9),
             Phase::WaitingForNoBudget(_)
             | Phase::WaitingForBudget(_, _)
             | Phase::Release(_)
@@ -236,6 +240,24 @@ impl Probe {
             SurfaceCommitStatus::Completed if submission == 7 => {
                 marker(
                     "verified own SurfaceControl default buffer style restored",
+                    self.instance,
+                );
+                if !self.layer.supports_placement() {
+                    self.phase = Phase::Finished;
+                    return false;
+                }
+                self.placement_fixture(false)
+            }
+            SurfaceCommitStatus::Completed if submission == 8 => {
+                marker(
+                    "verified own SurfaceControl placed buffer completed",
+                    self.instance,
+                );
+                self.placement_fixture(true)
+            }
+            SurfaceCommitStatus::Completed if submission == 9 => {
+                marker(
+                    "verified own SurfaceControl default placement restored",
                     self.instance,
                 );
                 self.phase = Phase::Finished;
@@ -435,6 +457,60 @@ impl Probe {
             }
             Err(()) => {
                 log(c"LutinRS own SurfaceControl identity restoration failed");
+                self.phase = Phase::Finished;
+                false
+            }
+        }
+    }
+
+    fn placement_fixture(&mut self, restoring: bool) -> bool {
+        let result = fresh_buffer().and_then(|mut buffer| {
+            let mut pixels = [0u8; 8 * 8 * 4];
+            pixels.as_chunks_mut::<4>().0.fill([0x60, 0x20, 0x70, 0xff]);
+            write_pixels(&mut buffer, &pixels)?;
+            if restoring {
+                let changed = PixelRect::new(0, 0, 1, 1).ok_or(())?;
+                let buffer = match unsafe {
+                    self.layer
+                        .submit_damaged(buffer, None, None, false, &[changed])
+                } {
+                    Err(rejected) if rejected.error == SurfaceLayerError::InvalidDamage => {
+                        rejected.buffer
+                    }
+                    _ => return Err(()),
+                };
+                marker(
+                    "verified own SurfaceControl partial damage after placement rejected",
+                    self.instance,
+                );
+                unsafe { self.layer.submit(buffer, None) }.map_err(|_| ())
+            } else {
+                let placement = LayerPlacement::new(3, -2, 1.25, 0.75).ok_or(())?;
+                unsafe {
+                    self.layer.submit_placed(
+                        buffer,
+                        None,
+                        SurfaceBufferStyle::default(),
+                        placement,
+                        None,
+                        false,
+                    )
+                }
+                .map_err(|_| ())
+            }
+        });
+        match result {
+            Ok(ticket) => {
+                self.phase = if restoring {
+                    Phase::PlacementRestored(ticket)
+                } else {
+                    Phase::Placed(ticket)
+                };
+                self.frames = 0;
+                true
+            }
+            Err(()) => {
+                log(c"LutinRS own SurfaceControl placement submission failed");
                 self.phase = Phase::Finished;
                 false
             }

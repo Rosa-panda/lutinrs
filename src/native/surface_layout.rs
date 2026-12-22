@@ -326,6 +326,101 @@ mod tests {
     }
 }
 
+/// App child placement in the parent layer's coordinate space.
+/// No allocation, pixel resampling in Rust, mirroring, or display mutation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayerPlacement {
+    position: [i32; 2],
+    scale: [f32; 2],
+}
+
+impl LayerPlacement {
+    pub const IDENTITY: Self = Self {
+        position: [0, 0],
+        scale: [1.0, 1.0],
+    };
+
+    /// Build a finite, positive-scale placement. The library bounds position
+    /// to +/- 1,048,576 pixels and scale to 1/1024 through 64 per axis.
+    pub fn new(x: i32, y: i32, x_scale: f32, y_scale: f32) -> Option<Self> {
+        let position = [x, y];
+        let scale = [x_scale, y_scale];
+        (position
+            .iter()
+            .all(|n| (-1_048_576..=1_048_576).contains(n))
+            && scale.iter().all(|n| (1.0 / 1024.0..=64.0).contains(n)))
+        .then_some(Self { position, scale })
+    }
+
+    pub const fn position(self) -> [i32; 2] {
+        self.position
+    }
+    pub const fn scale(self) -> [f32; 2] {
+        self.scale
+    }
+}
+impl Default for LayerPlacement {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+#[derive(Debug, PartialEq)]
+pub(crate) struct LayerPlacementUpdate {
+    pub position: Option<[i32; 2]>,
+    pub scale: Option<[f32; 2]>,
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn layer_placement_update(
+    previous: LayerPlacement,
+    next: LayerPlacement,
+    partial: bool,
+) -> Result<LayerPlacementUpdate, ()> {
+    if partial && (previous != LayerPlacement::IDENTITY || next != LayerPlacement::IDENTITY) {
+        return Err(());
+    }
+    Ok(LayerPlacementUpdate {
+        position: (previous.position != next.position).then_some(next.position),
+        scale: (previous.scale != next.scale).then_some(next.scale),
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn layer_placement_validates_and_restores_only_changed_axes() {
+    assert!(LayerPlacement::new(i32::MAX, 0, 1.0, 1.0).is_none());
+    assert!(LayerPlacement::new(0, 0, 0.0, 1.0).is_none());
+    assert!(LayerPlacement::new(0, 0, 1.0, f32::INFINITY).is_none());
+    assert!(LayerPlacement::new(0, 0, 65.0, 1.0).is_none());
+    let identity = LayerPlacement::IDENTITY;
+    let position_only = LayerPlacement::new(3, -2, 1.0, 1.0).unwrap();
+    let both = LayerPlacement::new(3, -2, 0.5, 2.0).unwrap();
+    assert_eq!(
+        layer_placement_update(identity, position_only, false),
+        Ok(LayerPlacementUpdate {
+            position: Some([3, -2]),
+            scale: None
+        })
+    );
+    assert_eq!(
+        layer_placement_update(position_only, both, false),
+        Ok(LayerPlacementUpdate {
+            position: None,
+            scale: Some([0.5, 2.0])
+        })
+    );
+    assert_eq!(
+        layer_placement_update(both, identity, false),
+        Ok(LayerPlacementUpdate {
+            position: Some([0, 0]),
+            scale: Some([1.0, 1.0])
+        })
+    );
+    assert_eq!(layer_placement_update(both, identity, true), Err(()));
+}
+
 /// Buffer color interpretation on an app-owned SurfaceControl child.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

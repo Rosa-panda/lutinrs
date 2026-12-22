@@ -1,6 +1,7 @@
 //! Direct public NDK app-owned child SurfaceControl transactions.
 //! Only this application's NativeWindow and HardwareBuffer are accepted;
 //! no display capture, external layers, or access to system compositor state.
+use super::LayerPlacement;
 use super::surface_commit_state::State;
 use super::{
     BufferRotation, HardwareBuffer, LayerColorSpace, NativePresentationTarget, NativeSyncFence,
@@ -31,6 +32,8 @@ struct Stats {
 }
 type Complete = unsafe extern "C" fn(*mut c_void, *mut Stats);
 type FrameTimelineSetter = unsafe extern "C" fn(*mut Transaction, i64);
+type PositionSetter = unsafe extern "C" fn(*mut Transaction, *mut Control, i32, i32);
+type ScaleSetter = unsafe extern "C" fn(*mut Transaction, *mut Control, f32, f32);
 type ColorSetter = unsafe extern "C" fn(*mut Transaction, *mut Control, u32);
 type TransformSetter = unsafe extern "C" fn(*mut Transaction, *mut Control, i32);
 type DamageSetter = unsafe extern "C" fn(*mut Transaction, *mut Control, *const PixelRect, u32);
@@ -46,6 +49,8 @@ struct Api {
     damage: Option<DamageSetter>,
     transform: Option<TransformSetter>,
     color: Option<ColorSetter>,
+    position: Option<PositionSetter>,
+    scale: Option<ScaleSetter>,
     presentation: Option<(LatchGetter, PresentFenceGetter)>,
     reparent: unsafe extern "C" fn(*mut Transaction, *mut Control, *mut Control),
     visibility: unsafe extern "C" fn(*mut Transaction, *mut Control, i8),
@@ -122,6 +127,16 @@ fn api() -> Result<&'static Api, SurfaceLayerError> {
             .map(|ptr| unsafe {
                 core::mem::transmute::<*mut c_void, FrameTimelineSetter>(ptr.as_ptr())
             }),
+            position: NonNull::new(unsafe {
+                dlsym(handle.as_ptr(), c"ASurfaceTransaction_setPosition".as_ptr())
+            })
+            .map(|ptr| unsafe {
+                core::mem::transmute::<*mut c_void, PositionSetter>(ptr.as_ptr())
+            }),
+            scale: NonNull::new(unsafe {
+                dlsym(handle.as_ptr(), c"ASurfaceTransaction_setScale".as_ptr())
+            })
+            .map(|ptr| unsafe { core::mem::transmute::<*mut c_void, ScaleSetter>(ptr.as_ptr()) }),
             color: NonNull::new(unsafe {
                 dlsym(
                     handle.as_ptr(),
@@ -200,6 +215,7 @@ pub enum SurfaceLayerError {
     DamageUnavailable,
     TransformUnavailable,
     ColorSpaceUnavailable,
+    PlacementUnavailable,
     FrameTimelineUnavailable,
     PresentationStatsUnavailable,
     AllocationFailed,
@@ -440,6 +456,7 @@ pub struct AppSurfaceLayer<'window> {
     current: Option<HardwareBuffer>,
     requires_explicit_full_damage: bool,
     current_style: SurfaceBufferStyle,
+    current_placement: LayerPlacement,
     _parent: PhantomData<&'window mut NativeWindow>,
     _owned_parent: Option<NativeWindow>,
 }
@@ -458,6 +475,7 @@ impl<'window> AppSurfaceLayer<'window> {
             current: None,
             requires_explicit_full_damage: false,
             current_style: SurfaceBufferStyle::default(),
+            current_placement: LayerPlacement::IDENTITY,
             _parent: PhantomData,
             _owned_parent: None,
         })
@@ -483,7 +501,7 @@ impl<'window> AppSurfaceLayer<'window> {
                 None,
                 false,
                 None,
-                SurfaceBufferStyle::default(),
+                (SurfaceBufferStyle::default(), LayerPlacement::IDENTITY),
             )
         }
     }
@@ -509,7 +527,7 @@ impl<'window> AppSurfaceLayer<'window> {
                 Some(target),
                 false,
                 None,
-                SurfaceBufferStyle::default(),
+                (SurfaceBufferStyle::default(), LayerPlacement::IDENTITY),
             )
         }
     }
@@ -533,7 +551,7 @@ impl<'window> AppSurfaceLayer<'window> {
                 target,
                 true,
                 None,
-                SurfaceBufferStyle::default(),
+                (SurfaceBufferStyle::default(), LayerPlacement::IDENTITY),
             )
         }
     }
@@ -565,7 +583,7 @@ impl<'window> AppSurfaceLayer<'window> {
                 target,
                 observe,
                 Some(rectangles),
-                SurfaceBufferStyle::default(),
+                (SurfaceBufferStyle::default(), LayerPlacement::IDENTITY),
             )
         }
     }
@@ -623,7 +641,49 @@ impl<'window> AppSurfaceLayer<'window> {
         target: Option<NativePresentationTarget>,
         observe: bool,
     ) -> Result<SurfaceCommit, SurfaceSubmitError> {
-        unsafe { self.submit_inner(buffer, acquire_fence, target, observe, None, style) }
+        unsafe {
+            self.submit_inner(
+                buffer,
+                acquire_fence,
+                target,
+                observe,
+                None,
+                (style, LayerPlacement::IDENTITY),
+            )
+        }
+    }
+
+    /// Apply a finite position and scale in the same transaction as the
+    /// app buffer, color and rotation. A normal full submit restores the
+    /// identity placement; no CPU resize or physical display change occurs.
+    ///
+    /// # Safety
+    /// The same ownership and producer fence requirements as submit apply.
+    /// The complete buffer must contain pixels in the stated color space.
+    pub unsafe fn submit_placed(
+        &mut self,
+        buffer: HardwareBuffer,
+        acquire_fence: Option<OwnedFd>,
+        style: SurfaceBufferStyle,
+        placement: LayerPlacement,
+        target: Option<NativePresentationTarget>,
+        observe: bool,
+    ) -> Result<SurfaceCommit, SurfaceSubmitError> {
+        unsafe {
+            self.submit_inner(
+                buffer,
+                acquire_fence,
+                target,
+                observe,
+                None,
+                (style, placement),
+            )
+        }
+    }
+
+    /// Whether both optional API-31 placement operations resolve.
+    pub fn supports_placement(&self) -> bool {
+        self.api.position.is_some() && self.api.scale.is_some()
     }
 
     unsafe fn submit_inner(
@@ -633,7 +693,7 @@ impl<'window> AppSurfaceLayer<'window> {
         target: Option<NativePresentationTarget>,
         observe: bool,
         damage: Option<&[PixelRect]>,
-        style: SurfaceBufferStyle,
+        (style, placement): (SurfaceBufferStyle, LayerPlacement),
     ) -> Result<SurfaceCommit, SurfaceSubmitError> {
         let full_damage = if damage.is_none() && self.requires_explicit_full_damage {
             let layout = buffer.layout();
@@ -664,6 +724,30 @@ impl<'window> AppSurfaceLayer<'window> {
             {
                 return Err(SurfaceLayerError::InvalidBuffer);
             }
+            let placement_update = super::surface_layout::layer_placement_update(
+                self.current_placement,
+                placement,
+                damage.is_some(),
+            )
+            .map_err(|()| SurfaceLayerError::InvalidDamage)?;
+            let position = placement_update
+                .position
+                .map(|xy| {
+                    self.api
+                        .position
+                        .map(|set| (set, xy))
+                        .ok_or(SurfaceLayerError::PlacementUnavailable)
+                })
+                .transpose()?;
+            let scale = placement_update
+                .scale
+                .map(|xy| {
+                    self.api
+                        .scale
+                        .map(|set| (set, xy))
+                        .ok_or(SurfaceLayerError::PlacementUnavailable)
+                })
+                .transpose()?;
             let transform = super::surface_layout::layer_rotation_update(
                 self.current_style.rotation,
                 style.rotation,
@@ -769,19 +853,33 @@ impl<'window> AppSurfaceLayer<'window> {
                 region,
                 transform,
                 color,
+                position,
+                scale,
             ))
         })();
-        let (control, tx, token, state, release, timeline, presentation, region, transform, color) =
-            match prepared {
-                Ok(value) => value,
-                Err(error) => {
-                    return Err(SurfaceSubmitError {
-                        error,
-                        buffer,
-                        acquire_fence,
-                    });
-                }
-            };
+        let (
+            control,
+            tx,
+            token,
+            state,
+            release,
+            timeline,
+            presentation,
+            region,
+            transform,
+            color,
+            position,
+            scale,
+        ) = match prepared {
+            Ok(value) => value,
+            Err(error) => {
+                return Err(SurfaceSubmitError {
+                    error,
+                    buffer,
+                    acquire_fence,
+                });
+            }
+        };
         let fence = acquire_fence.map(IntoRawFd::into_raw_fd).unwrap_or(-1);
         // Public setBuffer transfers fence ownership and apply takes its
         // own hardware-buffer reference; we retain only our app reference.
@@ -797,6 +895,12 @@ impl<'window> AppSurfaceLayer<'window> {
             );
             if let Some((set, transform)) = transform {
                 set(tx.raw.as_ptr(), control.as_ptr(), transform);
+            }
+            if let Some((set, [x, y])) = position {
+                set(tx.raw.as_ptr(), control.as_ptr(), x, y);
+            }
+            if let Some((set, [x, y])) = scale {
+                set(tx.raw.as_ptr(), control.as_ptr(), x, y);
             }
             if let Some((set, color)) = color {
                 set(tx.raw.as_ptr(), control.as_ptr(), color);
@@ -816,6 +920,7 @@ impl<'window> AppSurfaceLayer<'window> {
         let previous = self.current.replace(buffer).zip(release);
         self.requires_explicit_full_damage |= damage.is_some();
         self.current_style = style;
+        self.current_placement = placement;
         self.pending = Some(Pending {
             token,
             state: state.clone(),

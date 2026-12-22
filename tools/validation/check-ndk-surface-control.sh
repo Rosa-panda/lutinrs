@@ -33,6 +33,8 @@ TYPE(ASurfaceTransaction_setDamageRegion,void(*)(ASurfaceTransaction*,ASurfaceCo
 TYPE(ASurfaceTransaction_setBuffer,void(*)(ASurfaceTransaction*,ASurfaceControl*,AHardwareBuffer*,int));
 TYPE(ASurfaceTransaction_setOnComplete,void(*)(ASurfaceTransaction*,void*,ASurfaceTransaction_OnComplete));
 #if __ANDROID_API__ >= 31
+TYPE(ASurfaceTransaction_setPosition,void(*)(ASurfaceTransaction*,ASurfaceControl*,int32_t,int32_t));
+TYPE(ASurfaceTransaction_setScale,void(*)(ASurfaceTransaction*,ASurfaceControl*,float,float));
 TYPE(ASurfaceTransaction_setBufferTransform,void(*)(ASurfaceTransaction*,ASurfaceControl*,int32_t));
 #endif
 #if __ANDROID_API__ >= 33
