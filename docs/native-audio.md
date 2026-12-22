@@ -74,3 +74,36 @@ alignment, and f32 data. The ARM64 APK links the system libaaudio.so.
 The Android demo opens a short **silent output-only** voice stream and
 requires actual native callback delivery before stopping and closing;
 device acceptance is separate from these host/packaging checks.
+
+## App-owned communication policy lease
+
+The Rust CommunicationAudioSession owns the exact Java AudioManager and
+AudioFocusRequest identities across JNI frames. Preparation acquires a
+single process-scoped lease but has no OS audio side effects. Start requests
+transient voice focus with speech attributes and a generated app listener
+on an explicit main Looper Handler. Denial does not set communication mode.
+The state distinguishes a registered focus request, actual focus grant,
+a submitted communication mode request, and uncertain effects requiring
+cleanup. Focus losses prevent additional route requests; the app controls
+pausing its own PCM. No background retries or automatic call actions.
+
+On API31+ an active focused session can enumerate ephemeral communication
+route choices by category and select only a fresh token from the same
+session. A private generation and local device ID prevent stale selections;
+no device name, hardware address, other app usage or call monitoring.
+The optional app listener is registered on Android's main executor and
+retained by exact object identity. Disconnect/routing events are forwarded
+to the app; no automatic selection. Cleanup removes that listener, clears
+only the session's own route request, releases its own mode request, and
+abandons the same focus request. Cleanup failures remain retryable and
+hold the sole lease rather than overwrite unresolved resources.
+
+[Android audio focus guidance](https://developer.android.com/media/optimize/audio-focus),
+[AudioManager](https://developer.android.com/reference/android/media/AudioManager)
+and [Android 15 AudioManager implementation](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/media/java/android/media/AudioManager.java)
+describe focus request identity, communication routing and policy. This
+layer uses exact scoped JNI bindings, not a Java wrapper implementation.
+Host CheckJNI covers no permission, denied focus, duplicate owner, focus
+loss/gain, route token selection, listener identity, ordered cleanup and
+retry after failed focus abandon. No real call, microphone capture or
+user audio route modification occurs in verification.

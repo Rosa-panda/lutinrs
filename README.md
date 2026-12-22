@@ -80,6 +80,8 @@ and matching JNI exports. The disposable cloud smoke package exercises
 a generated non-exported app-local receiver; the minimal starter does
 not include that receiver.
 
+See the [native subsystem roadmap](docs/native-subsystems.md) for deep extension boundaries.
+
 See [Rust native audio architecture](docs/native-audio.md) for the data plane and call-layer boundaries.
 
 See [architecture and acceptance criteria](docs/architecture.md) for module boundaries,

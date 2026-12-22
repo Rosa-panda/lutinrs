@@ -1,0 +1,44 @@
+# Native Android subsystem coverage roadmap
+
+LutinRS aims to own the Rust side of Android's public system ABI. It
+does not attempt to replace the kernel, ART, Android framework, HAL,
+device firmware, or privileged/private service policy. The library
+should expose useful low-level extension points, not require an app to
+copy JNI/NDK glue or adopt a particular UI. Platform features remain
+subject to normal Android permissions and policy.
+
+| Subsystem | Core Rust ownership / ABI to build | Delivery priority |
+|---|---|---|
+| JNI and ART | Thread/VM-bound local and global references, owned attachment, exact typed function table, exception discipline, trusted bundled callback DEX, distinct app object and class owners | In use; expand exact typed ABI and callback lifecycle where demanded |
+| Native audio and app calling | AAudio stream/native callback lifetime, preallocated SPSC PCM, async control/disconnect, app-owned focus and communication route ownership, explicit app-call consent; later native input and latency/underrun policy | **Active first** |
+| Native event loop | ALooper owner and fd registration, poll / wake, tokenized stale event handling, explicit unregister/teardown; no indefinite autonomous loop | **Next foundational group** |
+| Native graphics / surfaces | ANativeWindow ownership and dimensions/format, reference validity, frame scheduling, explicit lock/unlock/post, EGL/Vulkan surface interoperability, AHardwareBuffer layout/ownership | Deep native API after audio/event loop |
+| Input | Native Activity input queue/event lifetime, app-window key/touch events, pointer geometry and timestamps, scoped dispatch; no global input access | After native surfaces/event loop |
+| Core Android service calls | Typed public framework contracts and explicit callback/resource ownership; ordinary app-only phone/VoIP integration, OS dialer and Telecom app-call lifecycle | In progress |
+| Storage and memory | App-owned dirs and assets, user-selected grant-scoped descriptors, mapped/buffered I/O and shared memory ownership; no other-process traversal | Existing primitives; deepen native ownership |
+| Network | Rust sockets/event integration and platform capabilities, app-owned connection lifecycle; not network discovery, device identifiers or third-party probing | Later |
+| Sensors | NDK sensor manager/queue with explicit app lifecycle and normal permission/foreground checks, typed event batches; no continuous tracking by default | Later |
+| Packaging / lifecycle | NativeActivity or app-owned callbacks/manifest components with exact bindings, ABI/header tests, pure Rust consumer generator, native runtime/device acceptance | Existing pipeline; continue with deep subsystems |
+
+Each subsystem should distinguish:
+
+1. **ABI** — the exact native or JNI signatures, constants and API
+   availability come from Android headers/source.
+2. **Ownership** — resources are typed, scoped, have explicit shutdown,
+   and cannot outlive native callbacks or the VM. Rust APIs may add
+   reusable no-allocation data paths, but must state the safety contract
+   of the native boundary rather than erase it.
+3. **Control plane** — callbacks/events, cancellation or failure recovery,
+   not hard-wired app business policy. The app owns user decisions,
+   routing choices and lifecycle.
+4. **Data plane** — authoritative bytes/samples/frames and explicit
+   backpressure, limits and checked arithmetic. Avoid Java round trips
+   in steady-state native processing where the public NDK allows it.
+5. **Acceptance** — host state models, ABI header comparisons, target
+   build and real platform callbacks are separately reported. No claim
+   of measured performance without the relevant device workload.
+
+Native audio work is documented in [native-audio.md](native-audio.md);
+current implemented API groups and evidence are tracked in
+[android-coverage.md](android-coverage.md). This is an open extension
+map, not a claim that every Android API has already been wrapped.

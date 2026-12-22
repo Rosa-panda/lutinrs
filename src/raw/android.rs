@@ -53,8 +53,14 @@ mod metrics;
 pub use metrics::ResourceMetrics;
 #[path = "clipboard.rs"]
 mod clipboard;
+#[path = "communication_audio.rs"]
+mod communication_audio;
 #[path = "documents.rs"]
 mod documents;
+pub use communication_audio::{
+    AudioSessionState, CommunicationAudioSession, CommunicationRoute, CommunicationRouteKind,
+    FocusChange, FocusDecision,
+};
 #[path = "handler.rs"]
 mod handler;
 pub use handler::{AppMainHandler, RetainedMainHandler};

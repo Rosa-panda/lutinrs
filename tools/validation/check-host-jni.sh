@@ -29,6 +29,10 @@ set -- "$root/tools/validation/jvm/android/content/SharedPreferences.java" \
     "$root/tools/validation/jvm/android/os/LocaleList.java" \
     "$root/tools/validation/jvm/android/os/Looper.java" \
     "$root/tools/validation/jvm/android/os/Handler.java" \
+    "$root/tools/validation/jvm/android/media/AudioManager.java" \
+    "$root/tools/validation/jvm/android/media/AudioAttributes.java" \
+    "$root/tools/validation/jvm/android/media/AudioFocusRequest.java" \
+    "$root/tools/validation/jvm/android/media/AudioDeviceInfo.java" \
     "$root/tools/validation/jvm/android/app/Activity.java" \
     "$root/tools/validation/jvm/android/app/ActivityManager.java" \
     "$root/tools/validation/jvm/android/app/LocaleManager.java" \

@@ -236,6 +236,12 @@ pub enum Error {
     InvalidMemoryInfo,
     InvalidClockValue,
     InvalidCallbackDelay,
+    CommunicationAudioBusy,
+    CommunicationAudioClosed,
+    CommunicationCleanupRequired,
+    CommunicationRouteUnavailable,
+    CommunicationPermissionUnavailable,
+    CommunicationCleanupFailed(i32),
     RegisterNativesFailed(i32),
 }
 
@@ -286,6 +292,12 @@ impl core::fmt::Display for Error {
             Self::ArrayTooLarge => {
                 f.write_str("array exceeds the caller-provided size limit or JNI jsize")
             }
+            Self::CommunicationAudioBusy => f.write_str("app communication audio already has an owner or cleanup is unresolved"),
+            Self::CommunicationCleanupRequired => f.write_str("uncertain app audio resource acquisition requires cleanup before reuse"),
+            Self::CommunicationRouteUnavailable => f.write_str("communication route requires the same active authorized app session"),
+            Self::CommunicationAudioClosed => f.write_str("communication audio session is closed"),
+            Self::CommunicationPermissionUnavailable => f.write_str("app lacks its normal MODIFY_AUDIO_SETTINGS permission"),
+            Self::CommunicationCleanupFailed(code) => write!(f, "Android communication focus cleanup returned {code}"),
             Self::InvalidCallbackDelay => f.write_str("callback delay exceeds Android long milliseconds"),
             Self::InvalidClockValue => f.write_str("Android returned a negative monotonic clock reading"),
             Self::InvalidMemoryInfo => {

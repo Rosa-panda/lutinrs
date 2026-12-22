@@ -78,6 +78,9 @@ impl<'thread> Env<'thread> {
     }
 }
 impl AppMainHandler<'_, '_> {
+    pub(super) fn as_raw(&self) -> *mut core::ffi::c_void {
+        self.0.as_raw()
+    }
     /// Keep the same Handler across separate attached JNI frames.
     pub fn retain<'owner, 'vm>(
         &self,

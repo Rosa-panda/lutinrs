@@ -810,6 +810,113 @@ extern "system" fn Java_JniSmoke_notifications(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_communicationAudio(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+    mode: i32,
+) -> i32 {
+    // SAFETY: actual JVM fixture with synthetic app AudioManager and callback.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let vm = env.java_vm().unwrap();
+    let main = env.android_main_thread().unwrap().unwrap();
+    let context = NonNull::new(context).unwrap();
+    let listener_class = env.find_class(c"JniSmoke$FocusFixture").unwrap();
+    let listener = unsafe { listener_class.alloc_instance() }.unwrap();
+    use raw::android::{
+        CommunicationAudioSession, CommunicationRoute, CommunicationRouteKind, FocusChange,
+        FocusDecision,
+    };
+    let result = unsafe { main.prepare_communication_audio(&vm, context, &listener) };
+    if mode == 0 {
+        assert!(matches!(
+            result,
+            Err(Error::CommunicationPermissionUnavailable)
+        ));
+        return 0;
+    }
+    let mut session: CommunicationAudioSession<'_, '_> = result.unwrap();
+    let prepared: raw::android::AudioSessionState = session.state();
+    assert!(!prepared.focus_registered);
+    assert!(matches!(
+        unsafe { main.prepare_communication_audio(&vm, context, &listener) },
+        Err(Error::CommunicationAudioBusy)
+    ));
+    if mode == 1 {
+        assert_eq!(session.start(&main), Ok(FocusDecision::Denied));
+        assert!(!session.state().mode_requested);
+        session.close(&main).unwrap();
+        return 0;
+    }
+    assert_eq!(session.start(&main), Ok(FocusDecision::Granted));
+    assert_eq!(session.start(&main), Ok(FocusDecision::Granted));
+    assert!(session.state().mode_request_accepted);
+    if mode == 2 {
+        let route_class = env.find_class(c"JniSmoke$RouteFixture").unwrap();
+        let route_callback = unsafe { route_class.alloc_instance() }.unwrap();
+        assert_eq!(
+            unsafe { session.register_route_listener(&main, context, &route_callback) },
+            Ok(true)
+        );
+        assert!(session.state().route_listener_registered);
+        assert_eq!(
+            unsafe { session.register_route_listener(&main, context, &route_callback) },
+            Err(Error::CommunicationAudioBusy)
+        );
+        assert_eq!(unsafe { session.route_change_kind(&main, None) }, Ok(None));
+        drop(route_callback);
+        let routes: Vec<CommunicationRoute> = session.available_routes(&main).unwrap().unwrap();
+        assert_eq!(routes.len(), 2);
+        let speaker = routes
+            .into_iter()
+            .find(|x| x.kind() == CommunicationRouteKind::Speaker)
+            .unwrap();
+        assert_eq!(session.select_route(&main, speaker), Ok(true));
+        session
+            .on_focus_change(&main, FocusChange::LossTransient)
+            .unwrap();
+        assert!(!session.state().focus_granted);
+        assert_eq!(
+            session.select_route(&main, speaker),
+            Err(Error::CommunicationRouteUnavailable)
+        );
+        session.on_focus_change(&main, FocusChange::Gain).unwrap();
+        assert!(session.state().focus_granted);
+        session.close(&main).unwrap();
+        session.close(&main).unwrap();
+        let mut later =
+            unsafe { main.prepare_communication_audio(&vm, context, &listener) }.unwrap();
+        // Stale route rejected without another platform audio operation.
+        assert_eq!(
+            later.select_route(&main, speaker),
+            Err(Error::CommunicationRouteUnavailable)
+        );
+        later.close(&main).unwrap();
+    } else {
+        assert_eq!(
+            session.close(&main),
+            Err(Error::CommunicationCleanupFailed(0))
+        );
+        assert!(
+            session.state().needs_cleanup
+                && session.state().focus_registered
+                && !session.state().mode_requested
+        );
+        assert!(matches!(
+            unsafe { main.prepare_communication_audio(&vm, context, &listener) },
+            Err(Error::CommunicationAudioBusy)
+        ));
+        assert_eq!(
+            session.start(&main),
+            Err(Error::CommunicationCleanupRequired)
+        );
+        session.close(&main).unwrap();
+        assert!(!session.state().open);
+    }
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_handlerRequests(ptr: *mut c_void, _: *mut c_void) -> i32 {
     use std::time::Duration;
     // SAFETY: actual JVM frame and synthetic app Handler/Runnable.

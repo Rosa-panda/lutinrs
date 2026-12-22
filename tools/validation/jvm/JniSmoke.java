@@ -26,6 +26,11 @@ public final class JniSmoke {
     private static native int windowInsetsMissing(android.app.Activity activity);
     private static native int sharesheet(android.app.Activity activity);
     private static native int notifications(android.app.Activity activity, boolean available);
+    private static native int communicationAudio(android.content.Context context, int mode);
+    public static final class RouteFixture implements android.media.AudioManager.OnCommunicationDeviceChangedListener { public void onCommunicationDeviceChanged(android.media.AudioDeviceInfo device) {} }
+    public static final class FocusFixture implements android.media.AudioManager.OnAudioFocusChangeListener {
+        public void onAudioFocusChange(int focus) {}
+    }
     private static native int handlerRequests();
     private static native int frameRequests();
     public static final class HandlerFixture implements Runnable { static int calls; public void run(){ calls++; } }
@@ -323,6 +328,22 @@ public final class JniSmoke {
                 || !sharing.lastStarted.chooserPayload.getType().equals("text/plain")
                 || !sharing.lastStarted.chooserPayload.getStringExtra("android.intent.extra.TEXT").equals("分享🦀"))
             throw new AssertionError("user chooser ABI mismatch");
+        android.content.Context audioContext = new android.content.Context();
+        if (communicationAudio(audioContext, 0) != 0 || audioContext.audio.requests != 0)
+            throw new AssertionError("audio permission guard mismatch");
+        audioContext.allowAudioSettings = true;
+        audioContext.audio.focusResult = 0;
+        if (communicationAudio(audioContext, 1) != 0 || audioContext.audio.mode != 0 || audioContext.audio.abandons != 0)
+            throw new AssertionError("focus denial altered audio mode");
+        audioContext.audio.focusResult = 1;
+        if (communicationAudio(audioContext, 2) != 0 || audioContext.audio.active != null || audioContext.audio.mode != 0 || audioContext.audio.selected != -1 || audioContext.audio.routeListener != null
+                || !audioContext.audio.operations.equals(java.util.List.of("focus","focus","mode3","listen","route","unlisten","clear","mode0","abandon")))
+            throw new AssertionError("communication lifecycle order mismatch: "+audioContext.audio.operations);
+        android.content.Context retryContext = new android.content.Context();
+        retryContext.allowAudioSettings = true;
+        retryContext.audio.failFirstAbandon = true;
+        if (communicationAudio(retryContext, 3) != 0 || retryContext.audio.abandons != 2 || retryContext.audio.active != null)
+            throw new AssertionError("focus cleanup retry mismatch");
         if (handlerRequests() != 0 || android.os.Handler.dispatch() != 9876543210L || HandlerFixture.calls != 1)
             throw new AssertionError("main Handler identity and delay mismatch");
         if (frameRequests() != 0) throw new AssertionError("frame requests mismatch");

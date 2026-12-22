@@ -1,0 +1,41 @@
+// Verification-only app audio ownership. No platform audio or telephony.
+package android.media;
+public final class AudioManager {
+    public interface OnCommunicationDeviceChangedListener { void onCommunicationDeviceChanged(AudioDeviceInfo info); }
+    public OnCommunicationDeviceChangedListener routeListener;
+    public void addOnCommunicationDeviceChangedListener(java.util.concurrent.Executor executor, OnCommunicationDeviceChangedListener listener) { if (executor==null || routeListener!=null) throw new AssertionError("bad listener"); routeListener=listener; operations.add("listen"); }
+    public void removeOnCommunicationDeviceChangedListener(OnCommunicationDeviceChangedListener listener) { if (routeListener!=listener) throw new AssertionError("wrong route listener"); routeListener=null; operations.add("unlisten"); }
+    public interface OnAudioFocusChangeListener { void onAudioFocusChange(int focus); }
+    public int focusResult=1, requests, abandons, mode, selected=-1;
+    public boolean failFirstAbandon;
+    public AudioFocusRequest active;
+    public final java.util.List<String> operations = new java.util.ArrayList<>();
+    public int requestAudioFocus(AudioFocusRequest request) {
+        if (request.gain != 2 || request.attributes.usage != 2 || request.attributes.content != 1
+                || !request.pauseOnDuck || request.listener == null || request.handler == null)
+            throw new AssertionError("wrong communication audio attributes");
+        requests++;
+        operations.add("focus");
+        if (focusResult == 1 || focusResult == 2) active=request;
+        return focusResult;
+    }
+    public int abandonAudioFocusRequest(AudioFocusRequest request) {
+        if (request != active) throw new AssertionError("wrong focus identity");
+        abandons++;
+        operations.add("abandon");
+        if (failFirstAbandon && abandons==1) return 0;
+        active=null; return 1;
+    }
+    public void setMode(int mode) {
+        if (mode != 0 && (mode != 3 || active == null)) throw new AssertionError("mode without focus");
+        this.mode=mode; operations.add("mode"+mode);
+    }
+    public java.util.List<AudioDeviceInfo> getAvailableCommunicationDevices() {
+        return java.util.List.of(new AudioDeviceInfo(11, 1), new AudioDeviceInfo(12, 2));
+    }
+    public boolean setCommunicationDevice(AudioDeviceInfo route) {
+        if (mode != 3 || route.getId() != 12) return false;
+        selected=route.getId(); operations.add("route"); return true;
+    }
+    public void clearCommunicationDevice() { selected=-1; operations.add("clear"); }
+}

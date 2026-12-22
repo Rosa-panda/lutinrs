@@ -11,13 +11,16 @@ public class Context {
     public void sendBroadcast(Intent intent) { lastBroadcast = intent; }
     private final ClipboardManager clipboard = new ClipboardManager();
     public boolean allowNetworkState;
+    public boolean allowAudioSettings;
+    public java.util.concurrent.Executor getMainExecutor() { return Runnable::run; }
+    public final android.media.AudioManager audio = new android.media.AudioManager();
     public boolean allowNotifications;
     public final android.app.UiModeManager uiMode = new android.app.UiModeManager();
     public final android.app.LocaleManager locale = new android.app.LocaleManager();
     public final android.app.NotificationManager notifications = new android.app.NotificationManager();
     public final android.net.ConnectivityManager connectivity = new android.net.ConnectivityManager();
     public Object getSystemService(String name) {
-        return name.equals("clipboard") ? clipboard : name.equals("activity") ? new android.app.ActivityManager() : name.equals("power") ? new android.os.PowerManager() : name.equals("connectivity") ? connectivity : name.equals("notification") ? notifications : name.equals("locale") ? locale : name.equals("uimode") ? uiMode : null;
+        return name.equals("clipboard") ? clipboard : name.equals("activity") ? new android.app.ActivityManager() : name.equals("power") ? new android.os.PowerManager() : name.equals("connectivity") ? connectivity : name.equals("notification") ? notifications : name.equals("locale") ? locale : name.equals("uimode") ? uiMode : name.equals("audio") ? audio : null;
     }
     public java.io.File getFilesDir() { return new java.io.File("/fixture/files"); }
     public java.io.File getCacheDir() { return new java.io.File("/fixture/cache"); }
@@ -33,7 +36,7 @@ public class Context {
         return new java.io.File[]{null, new java.io.File("/fixture/secondary/cache")};
     }
     public int checkSelfPermission(String permission) {
-        return permission.equals("dev.fixture.GRANTED") || (allowNetworkState && permission.equals("android.permission.ACCESS_NETWORK_STATE")) || (allowNotifications && permission.equals("android.permission.POST_NOTIFICATIONS")) ? 0 : -1;
+        return (allowAudioSettings && permission.equals("android.permission.MODIFY_AUDIO_SETTINGS")) || permission.equals("dev.fixture.GRANTED") || (allowNetworkState && permission.equals("android.permission.ACCESS_NETWORK_STATE")) || (allowNotifications && permission.equals("android.permission.POST_NOTIFICATIONS")) ? 0 : -1;
     }
     public android.content.res.Resources getResources() { return new android.content.res.Resources(); }
     public String getPackageName() { return "dev.lutinrs.fixture"; }
