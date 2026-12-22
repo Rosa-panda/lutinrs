@@ -417,3 +417,37 @@ uses the Android LocaleList API at API 24+, already below our API 26
 minimum; see also [Configuration](https://developer.android.com/reference/android/content/res/Configuration).
 Host ABI checks verify tag ordering and masked modes; the Android smoke
 checks a valid actual resource configuration without logging locale values.
+
+### Main-thread proof and ordinary Activity controls
+
+`Env::android_main_thread` returns a guard only when Android's main
+Looper reports the current thread. The guard borrows the thread-affine Env;
+it is not transferable to another thread. A worker cannot fabricate it.
+On a live app-owned Activity the guard supports title read/write, finishing
+and destroyed state, explicit finish and move-task-to-back requests, and
+requested orientation read/write. These are app-local Android operations,
+not a promise that asynchronous lifecycle changes have completed. No
+implicit dispatch, external Activity control or global Activity cache.
+
+[AOSP Android 8 Looper](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-8.0.0_r1/core/java/android/os/Looper.java)
+implements isCurrentThread with native Java thread identity, like
+[AndroidX DefaultTaskExecutor](https://github.com/androidx/androidx/blob/ce4a69f26b7a715e92d02c4e8885f6d55a3e77fd/arch/core/core-runtime/src/main/java/androidx/arch/core/executor/DefaultTaskExecutor.java).
+The host ABI stub tests the exact UI methods, including the worker rejection;
+only the guard itself is exercised in the Android callback/worker smoke.
+Lifecycle mutation tests on the host stub do not establish real Android
+Activity behavior.
+
+### App-local UI conveniences
+
+The verified main-thread guard can request a standard text Toast, modify
+only this Activity window's KEEP_SCREEN_ON flag, and request a common
+decor-View haptic effect. Toast delivery/timing and haptic success remain
+Android decisions; no background notification, wake-lock, privileged
+flag, global user setting override, or external app interaction.
+[Android Toast](https://developer.android.com/reference/android/widget/Toast),
+[WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON](https://developer.android.com/reference/android/view/WindowManager.LayoutParams#FLAG_KEEP_SCREEN_ON)
+and [View.performHapticFeedback](https://developer.android.com/reference/android/view/View#performHapticFeedback(int))
+define those contracts. Verification-only host stubs confirm exact JNI
+signatures, Unicode text, preserving unrelated window flags, and returning
+the platform boolean. The current Android smoke validates the main-thread
+guard, not real user-visible Toast/haptic output.

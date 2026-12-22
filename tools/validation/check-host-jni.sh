@@ -17,7 +17,12 @@ set -- "$root/tools/validation/jvm/android/content/SharedPreferences.java" \
     "$root/tools/validation/jvm/android/util/TypedValue.java" \
     "$root/tools/validation/jvm/android/content/res/Resources.java" \
     "$root/tools/validation/jvm/android/content/res/Configuration.java" \
-    "$root/tools/validation/jvm/android/os/LocaleList.java"
+    "$root/tools/validation/jvm/android/os/LocaleList.java" \
+    "$root/tools/validation/jvm/android/os/Looper.java" \
+    "$root/tools/validation/jvm/android/app/Activity.java" \
+    "$root/tools/validation/jvm/android/view/Window.java" \
+    "$root/tools/validation/jvm/android/view/View.java" \
+    "$root/tools/validation/jvm/android/widget/Toast.java"
 if command -v javac >/dev/null 2>&1; then
     javac -d "$out" "$@"
 else

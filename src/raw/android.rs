@@ -16,11 +16,17 @@ pub use preferences::{AppPreferenceEditor, AppPreferences};
 #[path = "configuration.rs"]
 mod configuration;
 pub use configuration::{LayoutDirection, NightMode, Orientation, ResourceConfiguration};
+#[path = "main_thread.rs"]
+mod main_thread;
+pub use main_thread::{MainThread, RequestedOrientation};
 #[path = "metrics.rs"]
 mod metrics;
 pub use metrics::ResourceMetrics;
 #[path = "resources.rs"]
 pub(crate) mod resources;
+#[path = "ui.rs"]
+mod ui;
+pub use ui::{HapticFeedback, ToastLength};
 #[path = "storage.rs"]
 pub(crate) mod storage;
 use super::{Env, Error, JValue, LocalClass, LocalInstance, OwnedRef};

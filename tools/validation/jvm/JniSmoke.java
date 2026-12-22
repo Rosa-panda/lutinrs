@@ -14,6 +14,7 @@ public final class JniSmoke {
     private static native int appInfo(android.content.Context context, boolean legacy);
     private static native int metrics(android.content.Context context);
     private static native int configuration(android.content.Context context);
+    private static native int activityThread(android.app.Activity activity);
     static final int LEVEL = 42;
     static final long WRONG = 1;
     private static int constructions;
@@ -173,6 +174,17 @@ public final class JniSmoke {
         if (metrics(prefsContext) != 0) throw new AssertionError("resource metric signatures mismatch");
 
         if (configuration(prefsContext) != 0) throw new AssertionError("resource configuration mismatch");
+
+        android.os.Looper.getMainLooper(); // Initialize stub on the Java main thread.
+        android.app.Activity fixtureActivity = new android.app.Activity();
+        if (activityThread(fixtureActivity) != 0)
+            throw new AssertionError("main-thread guard or Activity ABI mismatch");
+        if (fixtureActivity.getWindow().flags != 0x4000
+                || fixtureActivity.getWindow().getDecorView().calls != 2
+                || fixtureActivity.getWindow().getDecorView().last != 0
+                || !"提示🦀".equals(android.widget.Toast.shownText)
+                || android.widget.Toast.shownLength != 1)
+            throw new AssertionError("UI interaction ABI mismatch");
 
         ClassLoader own = JniSmoke.class.getClassLoader();
         ClassLoader platform = java.sql.Driver.class.getClassLoader();

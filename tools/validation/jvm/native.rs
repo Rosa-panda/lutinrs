@@ -448,6 +448,56 @@ extern "system" fn Java_JniSmoke_resourceValues(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_activityThread(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    activity: *mut c_void,
+) -> i32 {
+    // SAFETY: actual JVM frame and verification-only matching Activity ABI stub.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let main: raw::android::MainThread<'_, '_> = env.android_main_thread().unwrap().unwrap();
+    let receiver = NonNull::new(activity).unwrap();
+    // SAFETY: the Java fixture owns the live Activity ABI stub.
+    unsafe {
+        assert_eq!(main.activity_title(receiver), Ok(None));
+        main.set_activity_title(receiver, "标题🦀").unwrap();
+        assert_eq!(main.activity_title(receiver), Ok(Some("标题🦀".into())));
+        assert_eq!(main.requested_orientation(receiver), Ok(-1));
+        main.set_requested_orientation(receiver, raw::android::RequestedOrientation::Landscape)
+            .unwrap();
+        assert_eq!(main.requested_orientation(receiver), Ok(0));
+        assert_eq!(main.activity_is_finishing(receiver), Ok(false));
+        assert_eq!(main.activity_is_destroyed(receiver), Ok(false));
+        assert_eq!(main.move_activity_task_to_back(receiver, true), Ok(true));
+        assert_eq!(main.move_activity_task_to_back(receiver, false), Ok(false));
+        main.set_keep_screen_on(receiver, true).unwrap();
+        main.set_keep_screen_on(receiver, false).unwrap();
+        assert_eq!(
+            main.activity_haptic_feedback(receiver, raw::android::HapticFeedback::ClockTick),
+            Ok(true)
+        );
+        assert_eq!(
+            main.activity_haptic_feedback(receiver, raw::android::HapticFeedback::LongPress),
+            Ok(false)
+        );
+        main.show_toast(receiver, "提示🦀", raw::android::ToastLength::Long)
+            .unwrap();
+        main.finish_activity(receiver).unwrap();
+        assert_eq!(main.activity_is_finishing(receiver), Ok(true));
+    }
+    let vm = env.java_vm().unwrap();
+    let worker = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                vm.with_attached_env(|worker| worker.android_main_thread().unwrap().is_none())
+            })
+            .join()
+            .unwrap()
+    });
+    i32::from(!matches!(worker, Ok(true)))
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_configuration(
     ptr: *mut c_void,
     _: *mut c_void,

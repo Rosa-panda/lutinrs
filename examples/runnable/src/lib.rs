@@ -19,7 +19,15 @@ use callback::{CALLBACK_SPEC, RUN};
 const APP_PACKAGE: &str = "dev.lutinrs.runnable";
 static DEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/callback.dex"));
 
-extern "system" fn run(_env: *mut c_void, _this: *mut c_void) {
+extern "system" fn run(ptr: *mut c_void, _this: *mut c_void) {
+    // SAFETY: Android supplies the callback's current JNIEnv.
+    let main = unsafe { Env::from_raw(ptr) }
+        .and_then(|env| env.android_main_thread().map(|guard| guard.is_some()));
+    if main != Ok(true) {
+        log::error!("Runnable callback did not run on the Android main Looper");
+        return;
+    }
+    log::info!("LutinRS verified Android main Looper");
     log::info!("Android delivered Runnable.run() to Rust");
 }
 
@@ -263,6 +271,12 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
             // private-directory and package checks on every demo launch.
             verify_app_storage(env, app, activity)?;
             if verify_retention {
+                if env.android_main_thread()?.is_some() {
+                    return Err(
+                        "native Activity worker unexpectedly has the Android main Looper".into(),
+                    );
+                }
+                log::info!("LutinRS verified non-main worker");
                 verify_app_metadata(env, activity, cloud_launcher)?;
                 verify_app_resources(env, activity)?;
                 verify_app_preferences(env, activity)?;
