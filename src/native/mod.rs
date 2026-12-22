@@ -155,7 +155,7 @@ pub use yuv_planes::{Yuv420View, YuvCrop, YuvPlane, YuvPlaneBytes, YuvPlaneError
 mod camera_metadata;
 #[cfg(any(target_os = "android", test))]
 pub use camera_metadata::{
-    CameraAeRateRange, CameraAeRateRanges, CameraAeTargetAssessment, CameraCaptureProgress, CameraCaptureSync, CameraControlSyncLatency, CameraHardwareLevel, CameraLensFacing, CameraManualSensorAssessment, CameraManualSensorLimits, CameraManualSensorTarget, CameraMetadataError, CameraMetadataValues,
+    CameraAeRateRange, CameraAeRateRanges, CameraAeTargetAssessment, CameraCaptureProgress, CameraCaptureSync, CameraControlSyncLatency, CameraHardwareLevel, CameraLensFacing, CameraManualPreflight, CameraManualSensorAssessment, CameraManualSensorLimits, CameraManualSensorTarget, CameraMetadataError, CameraMetadataValues,
     CameraOutputCapacityCheck, CameraOutputCounts, CameraOutputTiming, CameraPlacement, CameraRational, CameraRequestPipeline, CameraSensorArrays, CameraSensorOrientation, CameraSensorRegion, CameraStreamCatalog,
     CameraTimestampSource,
     CameraStreamDirection, CameraStreamMode,

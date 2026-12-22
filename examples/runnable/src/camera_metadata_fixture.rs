@@ -1,7 +1,7 @@
 //! CI fixture for static metadata from an explicitly configured virtual camera.
 use core::ffi::c_void;
 use lutin_android_bridge::native::{
-    CameraCharacteristicsSource, CameraMetadataError, CameraStreamDirection, CameraStreamMode,
+    CameraCharacteristicsSource, CameraManualPreflight, CameraManualSensorAssessment, CameraManualSensorTarget, CameraMetadataError, CameraStreamDirection, CameraStreamMode,
 };
 
 #[no_mangle]
@@ -62,6 +62,9 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         {
             return Ok(41);
         }
+        let Some(manual) = view.has_manual_sensor_control()? else {
+            return Ok(44);
+        };
         let Some(ae_rates) = view.ae_rate_ranges()? else {
             return Ok(27);
         };
@@ -92,6 +95,22 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         let Some((mode, timing)) = known_timing else {
             return Ok(7);
         };
+        let target = CameraManualSensorTarget {
+            exposure: core::time::Duration::ZERO,
+            sensitivity_iso: 100,
+            frame_duration: timing.minimum_frame.unwrap_or(core::time::Duration::from_millis(33)),
+        };
+        let expected_preflight = if manual {
+            CameraManualPreflight::Assessed {
+                limits: CameraManualSensorAssessment::ExposureOutsideRange,
+                has_stream_minimum: timing.minimum_frame.is_some(),
+            }
+        } else {
+            CameraManualPreflight::ManualControlNotAdvertised
+        };
+        if view.preflight_manual_sensor(mode, target)? != expected_preflight {
+            return Ok(45);
+        }
         let mut copied = view.try_snapshot()?;
         drop(catalog);
         let mut second = copied.view();
@@ -103,6 +122,11 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         }
         if second.placement()? != placement || second.orientation_for_device_state(0)? != orientation {
             return Ok(21);
+        }
+        if second.has_manual_sensor_control()? != Some(manual)
+            || second.preflight_manual_sensor(mode, target)? != expected_preflight
+        {
+            return Ok(46);
         }
         if second.manual_sensor_limits()? != limits {
             return Ok(42);
@@ -154,5 +178,6 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         Err(CameraMetadataError::MalformedPipelineMetadata) => 36,
         Err(CameraMetadataError::MalformedSensorArrays) => 40,
         Err(CameraMetadataError::MalformedManualSensorLimits) => 43,
+        Err(CameraMetadataError::MalformedRequestCapabilities) => 47,
     }
 }

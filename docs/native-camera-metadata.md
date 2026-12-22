@@ -200,3 +200,13 @@ and [AOSP's sensor metadata definitions](https://android.googlesource.com/platfo
 Unit tests cover independently missing limits and boundary cases; the
 virtual-camera fixture checks static values survive metadata ownership
 handoff without opening a capture session.
+
+
+`preflight_manual_sensor` additionally distinguishes a missing or
+negative public MANUAL_SENSOR capability, verifies the exact advertised
+output stream, and applies any known minimum duration before assessing
+the target. Capability values are from the
+[Android public request metadata contract](https://developer.android.com/ndk/reference/group/camera#acamera_metadata_enum_acamera_request_available_capabilities).
+A positive preflight does not mean a real configured session including
+other streams will accept the request. The emulator fixture checks
+static reads and a deliberately invalid target without attempting capture.

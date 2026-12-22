@@ -57,6 +57,7 @@ pub enum CameraMetadataError {
     MalformedPlacement,
     MalformedSensorArrays,
     MalformedManualSensorLimits,
+    MalformedRequestCapabilities,
     MalformedOrientationMap,
     MalformedTimestampSource,
     InconsistentTag,
@@ -197,6 +198,41 @@ pub enum CameraManualSensorAssessment {
     FrameDurationOutsideRange,
     ExposureLongerThanFrame,
     BelowSelectedStreamMinimum,
+}
+
+/// Distinguish static manual-control support and stream membership from
+/// a numerical assessment. None of these values opens a camera.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CameraManualPreflight {
+    CapabilityNotReported,
+    ManualControlNotAdvertised,
+    OutputNotAdvertised,
+    Assessed {
+        limits: CameraManualSensorAssessment,
+        has_stream_minimum: bool,
+    },
+}
+
+fn manual_sensor_advertised(
+    values: Option<CameraMetadataValues<'_>>,
+) -> Result<Option<bool>, CameraMetadataError> {
+    const MANUAL_SENSOR: u8 = 1;
+    match values {
+        Some(CameraMetadataValues::Bytes(codes)) if !codes.is_empty() && codes.len() <= 256 => {
+            let mut seen = [0u64; 4];
+            for &code in codes {
+                let slot = &mut seen[(code / 64) as usize];
+                let bit = 1u64 << (code % 64);
+                if *slot & bit != 0 {
+                    return Err(CameraMetadataError::MalformedRequestCapabilities);
+                }
+                *slot |= bit;
+            }
+            Ok(Some(seen[0] & (1 << MANUAL_SENSOR) != 0))
+        }
+        None => Ok(None),
+        _ => Err(CameraMetadataError::MalformedRequestCapabilities),
+    }
 }
 
 impl CameraManualSensorLimits {
@@ -1110,6 +1146,35 @@ mod android {
             Ok(CameraManualSensorLimits { exposure, sensitivity_iso, maximum_frame_duration, maximum_analog_iso })
         }
 
+        /// Read whether this metadata explicitly advertises MANUAL_SENSOR.
+        /// Other capability values are not treated as evidence of support.
+        pub fn has_manual_sensor_control(&mut self) -> Result<Option<bool>, CameraMetadataError> {
+            const AVAILABLE_CAPABILITIES: u32 = 0x000c_000c;
+            manual_sensor_advertised(self.entry(AVAILABLE_CAPABILITIES)?)
+        }
+
+        /// Combine the static manual capability, exact output catalog entry,
+        /// and known numerical bounds. This makes no session support query,
+        /// camera call, request submission, or claim about realized settings.
+        pub fn preflight_manual_sensor(
+            &mut self,
+            output: CameraStreamMode,
+            target: CameraManualSensorTarget,
+        ) -> Result<CameraManualPreflight, CameraMetadataError> {
+            match self.has_manual_sensor_control()? {
+                None => return Ok(CameraManualPreflight::CapabilityNotReported),
+                Some(false) => return Ok(CameraManualPreflight::ManualControlNotAdvertised),
+                Some(true) => {}
+            }
+            let Some(timing) = self.output_timing(output)? else {
+                return Ok(CameraManualPreflight::OutputNotAdvertised);
+            };
+            Ok(CameraManualPreflight::Assessed {
+                limits: self.manual_sensor_limits()?.assess(target, timing.minimum_frame),
+                has_stream_minimum: timing.minimum_frame.is_some(),
+            })
+        }
+
         /// Expose the static domain of future sensor timestamps. A missing
         /// field is not a camera-local value, and unrecognized values do not
         /// become boot time. No comparison to an audio/media clock is implied.
@@ -1269,6 +1334,17 @@ pub use android::{CameraCharacteristicsSource, CameraMetadataRef, CameraMetadata
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_sensor_support_requires_the_explicit_capability() {
+        use CameraMetadataValues::Bytes;
+        assert_eq!(manual_sensor_advertised(None), Ok(None));
+        assert_eq!(manual_sensor_advertised(Some(Bytes(&[0, 3, 197]))), Ok(Some(false)));
+        assert_eq!(manual_sensor_advertised(Some(Bytes(&[197, 1, 0]))), Ok(Some(true)));
+        assert!(manual_sensor_advertised(Some(Bytes(&[]))).is_err());
+        assert!(manual_sensor_advertised(Some(Bytes(&[197, 1, 197]))).is_err());
+        assert!(manual_sensor_advertised(Some(Bytes(&[0; 257]))).is_err());
+    }
 
     #[test]
     fn manual_sensor_limits_distinguish_unknown_from_out_of_range_target() {
