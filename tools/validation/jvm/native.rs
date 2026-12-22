@@ -275,6 +275,30 @@ extern "system" fn Java_JniSmoke_vmGlobalClass(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_parentIdentity(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    parent: *mut c_void,
+    different: *mut c_void,
+    platform_parent: *mut c_void,
+) -> i32 {
+    // SAFETY: Java fixture supplied its current frame and ClassLoader arguments.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let app = env.find_class(c"JniSmoke").unwrap();
+    let platform = env.find_class(c"java/sql/Driver").unwrap();
+    let bootstrap = env.find_class(c"java/lang/String").unwrap();
+    // SAFETY: both nullable or non-null parent references have the declared
+    // ClassLoader type and are valid in this frame.
+    let ok = unsafe {
+        app.defining_parent_matches(NonNull::new(parent)) == Ok(true)
+            && app.defining_parent_matches(NonNull::new(different)) == Ok(false)
+            && platform.defining_parent_matches(NonNull::new(platform_parent)) == Ok(true)
+            && bootstrap.defining_parent_matches(None) == Ok(false)
+    };
+    i32::from(!ok)
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_readInt(ptr: *mut c_void, _: *mut c_void, wrong_type: u8) -> i32 {
     // SAFETY: current Java call supplied the JNI environment.
     let env = unsafe { Env::from_raw(ptr) }.unwrap();

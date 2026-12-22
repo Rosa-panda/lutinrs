@@ -113,6 +113,68 @@ pub unsafe fn bind_embedded<'env, 'thread>(
     Ok(class)
 }
 
+/// One retained registration, scoped to an explicit VM owner. It is not an
+/// implicit process singleton: callers choose how long to keep it alive.
+///
+/// Reuse is permitted only with the original parent loader identity. A
+/// mismatched loader is a cache miss; the caller can explicitly bind another
+/// class against the new parent. Dropping this guard releases the global
+/// reference but does not unregister still-reachable Java callbacks.
+pub struct RetainedBinding<'owner, 'vm> {
+    class: raw::VmGlobalClass<'owner, 'vm>,
+}
+
+impl RetainedBinding<'_, '_> {
+    /// Obtain a fresh local class reference for this parent, without copying
+    /// the DEX or registering native methods again.
+    ///
+    /// # Safety
+    /// parent must be None or a live java.lang.ClassLoader reference in env,
+    /// usable on the current thread. The cached callback declaration and
+    /// function pointers must still be valid for the application.
+    pub unsafe fn local_for_parent<'env, 'thread>(
+        &self,
+        env: &'env raw::Env<'thread>,
+        parent: Option<NonNull<c_void>>,
+    ) -> Result<Option<raw::LocalClass<'env, 'thread>>, Error> {
+        let local = self.class.local(env).map_err(Error::Jni)?;
+        // SAFETY: caller supplies a live parent; local belongs to env.
+        if unsafe { local.defining_parent_matches(parent) }.map_err(Error::Jni)? {
+            Ok(Some(local))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Explicitly release the retained class reference, reporting VM errors.
+    pub fn close(self) -> Result<(), Error> {
+        self.class.close().map_err(Error::Jni)
+    }
+}
+
+/// Bind one trusted app-owned callback and retain it independently of the
+/// creating JNI frame. Use local_for_parent for subsequent Activity instances.
+///
+/// # Safety
+/// The contracts of bind_embedded apply, including exact build-time DEX and
+/// callback ABIs. All native functions must remain valid wherever the Java
+/// callbacks may still be reachable, even after the retained guard drops.
+pub unsafe fn bind_retained<'owner, 'vm>(
+    vm: &'owner raw::Vm<'vm>,
+    env: &raw::Env<'_>,
+    parent: Option<NonNull<c_void>>,
+    spec: &InterfaceSpec<'_>,
+    dex: &[u8],
+    bindings: &[NativeBinding<'_>],
+) -> Result<RetainedBinding<'owner, 'vm>, Error> {
+    // Reject a mismatched VM before loading or registering any class.
+    vm.check_env(env).map_err(Error::Jni)?;
+    // SAFETY: caller guarantees all contracts of bind_embedded.
+    let class = unsafe { bind_embedded(env, parent, spec, dex, bindings) }?;
+    let class = vm.keep_class(&class).map_err(Error::Jni)?;
+    Ok(RetainedBinding { class })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

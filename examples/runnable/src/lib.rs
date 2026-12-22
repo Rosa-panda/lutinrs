@@ -118,9 +118,37 @@ fn submit(app: &AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
             let loader = unsafe { env.activity_class_loader(activity) }?;
             // SAFETY: build.rs uses the same spec, and run implements ()V and
             // no callbacks can outlive this app library.
-            let class = unsafe {
-                binding::bind_embedded(env, Some(loader.as_raw()), &CALLBACK_SPEC, DEX, &[native])
-            }?;
+            let class = if verify_retention {
+                let parent = Some(loader.as_raw());
+                // SAFETY: same trusted build output and live Activity loader.
+                let retained = unsafe {
+                    binding::bind_retained(&vm, env, parent, &CALLBACK_SPEC, DEX, &[native])
+                }?;
+                // SAFETY: parent is a live loader from this frame, and None
+                // is a valid null parent that must not match the app loader.
+                let first = unsafe { retained.local_for_parent(env, parent) }?
+                    .ok_or("retained class rejected its actual parent")?;
+                drop(first);
+                if unsafe { retained.local_for_parent(env, None) }?.is_some() {
+                    return Err("retained class accepted a different parent".into());
+                }
+                let local = unsafe { retained.local_for_parent(env, parent) }?
+                    .ok_or("retained class could not be reused")?;
+                retained.close()?;
+                log::info!("LutinRS verified parent-checked retained binding");
+                local
+            } else {
+                // SAFETY: same trusted declaration and live Activity loader.
+                unsafe {
+                    binding::bind_embedded(
+                        env,
+                        Some(loader.as_raw()),
+                        &CALLBACK_SPEC,
+                        DEX,
+                        &[native],
+                    )
+                }?
+            };
             let class = if verify_retention {
                 let retained = vm.keep_class(&class)?;
                 drop(class);

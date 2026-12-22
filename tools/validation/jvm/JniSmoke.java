@@ -8,6 +8,7 @@ public final class JniSmoke {
     private static native Stateless allocStateless();
     private static native int vmThreads();
     private static native int vmGlobalClass(boolean throwing);
+    private static native int parentIdentity(ClassLoader parent, ClassLoader different, ClassLoader platformParent);
     private static native int readInt(boolean wrongType);
     static final int LEVEL = 42;
     static final long WRONG = 1;
@@ -127,6 +128,9 @@ public final class JniSmoke {
         }
 
         ClassLoader own = JniSmoke.class.getClassLoader();
+        ClassLoader platform = java.sql.Driver.class.getClassLoader();
+        if (parentIdentity(own.getParent(), own, platform.getParent()) != 0)
+            throw new AssertionError("ClassLoader parent identity mismatch");
         if (loadClass(own, 0) != 0) throw new AssertionError("explicit loading failed");
         if (loadClass(new ClassLoader(own) {}, 1) != 0)
             throw new AssertionError("parent-provided class accepted");

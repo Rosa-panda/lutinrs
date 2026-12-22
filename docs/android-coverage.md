@@ -273,3 +273,22 @@ creates and drops a stateless instance there, and then uses a fresh local
 reference after the retained global has been closed. The diagnostic
 retention path is only enabled for controlled smoke extras, not the
 default demo launch. Its marker is required per verified Activity.
+
+### Explicit retained binding reuse
+
+`binding::bind_retained` creates one callback registration owned by a
+caller-supplied VM owner. `local_for_parent` returns a fresh local class
+without a second DEX copy, loader construction or RegisterNatives.
+It checks the actual parent of the class's defining loader with JNI object
+identity, not raw handle equality. Other parents are cache misses; a
+bootstrap-defined class is not a match. The caller chooses a bounded owner
+and may close it; reachable callback instances still require valid code.
+No application-wide static loader or implicit cross-Activity reference is
+introduced. The demo's controlled smoke checks same-parent reuse, null
+parent rejection, and successful subsequent submission.
+
+[Android InMemoryDexClassLoader](https://developer.android.com/reference/dalvik/system/InMemoryDexClassLoader)
+accepts a parent in its public constructor. [ClassLoader.getParent](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/ClassLoader.html#getParent())
+may return null and may throw. The host JVM confirms actual app-loader
+parent identity, a different loader, and platform/bootstrap distinctions.
+No throughput or latency estimate is asserted.

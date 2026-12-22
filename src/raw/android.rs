@@ -7,8 +7,11 @@ mod calls;
 pub(crate) mod intent;
 #[path = "storage.rs"]
 pub(crate) mod storage;
-use super::{Env, Error, JValue, LocalInstance, OwnedRef};
-use core::{ffi::c_void, ptr::NonNull};
+use super::{Env, Error, JValue, LocalClass, LocalInstance, OwnedRef};
+use core::{
+    ffi::c_void,
+    ptr::{addr_of, NonNull},
+};
 /// An Android Activity’s frame-local launch Intent.
 pub type ActivityIntent<'env, 'thread> = intent::ActivityIntent<'env, 'thread>;
 
@@ -113,6 +116,65 @@ impl<'thread> Env<'thread> {
             Err(Error::PendingException)
         } else {
             Ok(())
+        }
+    }
+}
+
+impl LocalClass<'_, '_> {
+    /// Compare the defining loader's parent with the supplied live loader.
+    /// A bootstrap-defined class is not a match, even for a null parent.
+    ///
+    /// # Safety
+    /// expected must be None or a live java.lang.ClassLoader in this VM
+    /// usable on the same thread throughout this call.
+    pub(crate) unsafe fn defining_parent_matches(
+        &self,
+        expected: Option<NonNull<c_void>>,
+    ) -> Result<bool, Error> {
+        let env = self.0.env;
+        let class_class = env.find_class(c"java/lang/Class")?;
+        // SAFETY: self is a live Java Class; exact no-argument signature.
+        let loader = match unsafe {
+            calls::object_no_args(
+                env,
+                self.0.ptr,
+                &class_class,
+                c"getClassLoader",
+                c"()Ljava/lang/ClassLoader;",
+                "Class.getClassLoader",
+            )
+        } {
+            Ok(loader) => loader,
+            Err(Error::NullResult(_)) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let loader_class = env.find_class(c"java/lang/ClassLoader")?;
+        // SAFETY: getter returned a live ClassLoader.
+        let parent = match unsafe {
+            calls::object_no_args(
+                env,
+                loader.ptr,
+                &loader_class,
+                c"getParent",
+                c"()Ljava/lang/ClassLoader;",
+                "ClassLoader.getParent",
+            )
+        } {
+            Ok(parent) => Some(parent),
+            Err(Error::NullResult(_)) => None,
+            Err(error) => return Err(error),
+        };
+        match (parent.as_ref(), expected) {
+            (None, None) => Ok(true),
+            (Some(actual), Some(expected)) => {
+                let table = env.ready_table()?;
+                // SAFETY: JNI slot 24 compares references by object identity.
+                let same = unsafe { addr_of!((*table).is_same_object).read() }
+                    .ok_or(Error::MissingFunction("IsSameObject"))?;
+                // SAFETY: both references are live in this VM.
+                Ok(unsafe { same(env.ptr.as_ptr(), actual.ptr.as_ptr(), expected.as_ptr()) } != 0)
+            }
+            _ => Ok(false),
         }
     }
 }

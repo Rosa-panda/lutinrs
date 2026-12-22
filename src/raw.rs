@@ -298,6 +298,14 @@ impl<'vm> Vm<'vm> {
         }
     }
 
+    pub(crate) fn check_env(&self, env: &Env<'_>) -> Result<(), Error> {
+        if env.java_vm()?.ptr == self.ptr {
+            Ok(())
+        } else {
+            Err(Error::WrongVm)
+        }
+    }
+
     /// Keep a class reachable independently of the creating JNI frame.
     /// The owner VM must outlive this guard. Unlike the scoped GlobalClass,
     /// this reference is usable across attached Rust threads of that VM.
@@ -305,9 +313,7 @@ impl<'vm> Vm<'vm> {
         &'owner self,
         class: &LocalClass<'_, '_>,
     ) -> Result<VmGlobalClass<'owner, 'vm>, Error> {
-        if class.0.env.java_vm()?.ptr != self.ptr {
-            return Err(Error::WrongVm);
-        }
+        self.check_env(class.0.env)?;
         let global = class.to_global()?;
         let ptr = global.0.ptr;
         // Transfer sole deletion responsibility from the scoped guard.
@@ -432,9 +438,7 @@ impl VmGlobalClass<'_, '_> {
         &self,
         env: &'env Env<'thread>,
     ) -> Result<LocalClass<'env, 'thread>, Error> {
-        if env.java_vm()?.ptr != self.vm.ptr {
-            return Err(Error::WrongVm);
-        }
+        self.vm.check_env(env)?;
         let table = env.ready_table()?;
         // SAFETY: slots 25 (NewLocalRef) and 23 (DeleteLocalRef).
         let (new, delete) = unsafe {
