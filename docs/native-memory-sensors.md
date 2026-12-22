@@ -138,3 +138,11 @@ retries with executable-capable flags nor changes platform policy. Older
 kernels without the required flags return an error. See
 [AOSP Android 15's memfd allocation](https://android.googlesource.com/platform/system/core/+/refs/tags/android-15.0.0_r36/libcutils/ashmem-dev.cpp)
 and [Android kernel memfd policy](https://android.googlesource.com/kernel/common/+/refs/tags/android15-6.6-2025-04_r2/mm/memfd.c).
+
+
+Reader mappings are private and use PROT_READ, while writable staging
+uses MAP_SHARED only before the descriptor is sealed or exposed.
+This avoids requesting shared-write eligibility on kernels that
+reject even a read-only shared map from a write-capable descriptor
+after sealing. It never changes the file seals or Android policy.
+See the [Android kernel memfd mapping checks](https://android.googlesource.com/kernel/common/+/refs/heads/android-mainline/mm/memfd.c).

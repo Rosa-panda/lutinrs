@@ -14,7 +14,7 @@ cat > "$src" <<'C'
 #include <stddef.h>
 #include <stdint.h>
 #define TYPE(fn,sig) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn),sig),#fn " prototype")
-_Static_assert(PROT_READ==1&&PROT_WRITE==2&&MAP_SHARED==1,"mapping flags");
+_Static_assert(PROT_READ==1&&PROT_WRITE==2&&MAP_SHARED==1&&MAP_PRIVATE==2,"mapping flags");
 _Static_assert(sizeof(off_t)==sizeof(void*),"native mmap offset width");
 TYPE(ASharedMemory_create,int(*)(const char*,size_t));
 #if __ANDROID_API__ >= 27

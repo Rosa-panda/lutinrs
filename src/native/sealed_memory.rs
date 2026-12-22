@@ -23,6 +23,7 @@ const CLOSE_ON_EXEC: i32 = 1;
 const PROT_READ: i32 = 1;
 const PROT_WRITE: i32 = 2;
 const MAP_SHARED: i32 = 1;
+const MAP_PRIVATE: i32 = 2;
 const NOEXEC_SEAL: i32 = 0x20;
 const IMMUTABLE_SEALS: i32 = 0x0f; // SEAL, SHRINK, GROW, WRITE; not just FUTURE_WRITE.
 const REQUIRED_SEALS: i32 = IMMUTABLE_SEALS | NOEXEC_SEAL;
@@ -312,12 +313,14 @@ impl SealedAppMemory {
                 pointer: None,
             });
         }
+        // A private PROT_READ view does not request shared writable
+        // eligibility from kernels that deny such maps of sealed files.
         let raw = unsafe {
             mmap(
                 ptr::null_mut(),
                 self.size,
                 PROT_READ,
-                MAP_SHARED,
+                MAP_PRIVATE,
                 self.fd.as_raw_fd(),
                 0,
             )
