@@ -6,10 +6,12 @@ pub enum NativeFacility {
     NativeActivity,
     NativeLooper,
     NativeTimer,
+    ThreadWorkTiming,
     AppTrace,
     NativeWindow,
     NativeInputQueue,
     SharedMemory,
+    ReadOnlySharedSnapshot,
     MotionSensors,
     HardwareBuffer,
     EglContext,
@@ -21,7 +23,10 @@ pub enum NativeFacility {
     FrameTimestamp,
     PreferredFrameTimeline,
     RgbaImageQueue,
+    NativeImageDecode,
+    NativePngEncode,
     AAudioOutput,
+    AAudioPlaybackTimestamp,
     AAudioCommunicationAttributes,
     AacCodec,
     AacMp4Muxer,
@@ -53,10 +58,12 @@ impl NativeFacility {
         Self::NativeActivity,
         Self::NativeLooper,
         Self::NativeTimer,
+        Self::ThreadWorkTiming,
         Self::AppTrace,
         Self::NativeWindow,
         Self::NativeInputQueue,
         Self::SharedMemory,
+        Self::ReadOnlySharedSnapshot,
         Self::MotionSensors,
         Self::HardwareBuffer,
         Self::EglContext,
@@ -68,7 +75,10 @@ impl NativeFacility {
         Self::FrameTimestamp,
         Self::PreferredFrameTimeline,
         Self::RgbaImageQueue,
+        Self::NativeImageDecode,
+        Self::NativePngEncode,
         Self::AAudioOutput,
+        Self::AAudioPlaybackTimestamp,
         Self::AAudioCommunicationAttributes,
         Self::AacCodec,
         Self::AacMp4Muxer,
@@ -79,13 +89,53 @@ impl NativeFacility {
         Self::PerformanceHint,
         Self::AppOwnedVoipAccount,
     ];
+    /// Stable identifier used by the host capability matrix.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::NativeActivity => "native-activity",
+            Self::NativeLooper => "native-looper",
+            Self::NativeTimer => "native-timer",
+            Self::ThreadWorkTiming => "thread-work-timing",
+            Self::AppTrace => "app-trace",
+            Self::NativeWindow => "native-window",
+            Self::NativeInputQueue => "native-input-queue",
+            Self::SharedMemory => "shared-memory",
+            Self::ReadOnlySharedSnapshot => "read-only-shared-snapshot",
+            Self::MotionSensors => "motion-sensors",
+            Self::HardwareBuffer => "hardware-buffer",
+            Self::EglContext => "egl-context",
+            Self::VulkanQueue => "vulkan-queue",
+            Self::VulkanHardwareImage => "vulkan-hardware-image",
+            Self::OwnSurfaceLayer => "own-surface-layer",
+            Self::HardwareTexture => "hardware-texture",
+            Self::GpuCompletionFence => "gpu-completion-fence",
+            Self::FrameTimestamp => "frame-timestamp",
+            Self::PreferredFrameTimeline => "preferred-frame-timeline",
+            Self::RgbaImageQueue => "rgba-image-queue",
+            Self::NativeImageDecode => "native-image-decode",
+            Self::NativePngEncode => "native-png-encode",
+            Self::AAudioOutput => "aaudio-output",
+            Self::AAudioPlaybackTimestamp => "aaudio-playback-timestamp",
+            Self::AAudioCommunicationAttributes => "aaudio-communication-attributes",
+            Self::AacCodec => "aac-codec",
+            Self::AacMp4Muxer => "aac-mp4-muxer",
+            Self::AacMediaExtractor => "aac-media-extractor",
+            Self::LocalBinder => "local-binder",
+            Self::ThermalMonitor => "thermal-monitor",
+            Self::ThermalHeadroom => "thermal-headroom",
+            Self::PerformanceHint => "performance-hint",
+            Self::AppOwnedVoipAccount => "app-owned-voip-account",
+        }
+    }
+
     /// `lp64` describes the Android target ABI, not the build host. Frame
     /// timestamps before API29 are reliable only via the LP64 legacy entry.
+    /// ThreadWorkTiming reports the toolkit floor, not the introduction of clock_gettime.
     pub const fn requirement(self, lp64: bool) -> NativeRequirement {
         use NativeFacility::*;
         let (min_api, runtime_probe) = match self {
             NativeActivity | NativeLooper | NativeWindow | NativeInputQueue => (9, false),
-            SharedMemory | NativeTimer => (26, false),
+            SharedMemory | NativeTimer | ThreadWorkTiming | ReadOnlySharedSnapshot => (26, false),
             AppTrace => (23, true),
             MotionSensors | HardwareBuffer => (26, true),
             EglContext => (9, true),
@@ -96,7 +146,8 @@ impl NativeFacility {
             FrameTimestamp => (if lp64 { 24 } else { 29 }, true),
             PreferredFrameTimeline => (33, true),
             RgbaImageQueue => (26, true),
-            AAudioOutput => (26, true),
+            AAudioOutput | AAudioPlaybackTimestamp => (26, true),
+            NativeImageDecode | NativePngEncode => (30, true),
             AAudioCommunicationAttributes => (28, true),
             AacCodec | AacMp4Muxer => (21, true),
             AacMediaExtractor => (28, true),
@@ -131,6 +182,13 @@ mod tests {
     fn declaration_inventory_has_no_false_device_guarantee() {
         for (index, facility) in NativeFacility::ALL.iter().enumerate() {
             assert!(!NativeFacility::ALL[..index].contains(facility));
+            assert!(!NativeFacility::ALL[..index]
+                .iter()
+                .any(|other| other.key() == facility.key()));
+            assert!(facility
+                .key()
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'));
             let minimum = facility.requirement(false).min_api;
             assert_eq!(
                 facility.eligibility(minimum - 1, false),

@@ -31,6 +31,7 @@ into Android apps. The native DEX writer is the only emitter.
 
 ```sh
 cargo run --locked -p lutinrs -- --help
+cargo run --locked -p lutinrs -- capabilities --api 35 --abi arm64-v8a
 cargo run --locked -p lutinrs -- validate tools/lutinrs/specs/runnable.toml
 cargo run --locked -p lutinrs -- emit tools/lutinrs/specs/runnable.toml --output callback.dex
 REV="$(git rev-parse HEAD)" # use an already pushed public revision
@@ -91,7 +92,9 @@ See [direct NativeActivity lifecycle](docs/native-activity.md) for the Rust-only
 See [Rust native audio architecture](docs/native-audio.md) and [native media codec/container](docs/native-media-codec.md) for the data plane, [Telecom](docs/telecom.md) for the app-owned call-layer boundary, [EGL and native frame timing](docs/native-egl.md), [private RGBA image queue](docs/native-image-queue.md), [direct Vulkan](docs/native-vulkan.md), [app-owned SurfaceControl](docs/native-surface-control.md), [app-local Binder](docs/native-local-binder.md), and [native workload adaptation](docs/native-workload-adaptation.md).
 
 `native::NativeFacility` provides a typed minimum-API inventory. Its
-eligibility result is not a guarantee of device support: optional resource
+host `capabilities` command emits the same inventory as TSV for an explicit
+Android API and ABI. It does not query a device. API eligibility is not a
+guarantee of device support: optional resource
 allocations, permissions, codec/driver capabilities and OS services must
 still be checked. No platform-private APIs or permission bypass are part of
 this library.

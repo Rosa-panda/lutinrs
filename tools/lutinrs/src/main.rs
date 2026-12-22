@@ -1,7 +1,12 @@
 //! Host-only CLI for creating and validating Rust Android bridge projects.
 #![forbid(unsafe_code)]
-use clap::{Parser, Subcommand};
-use std::{path::PathBuf, process::ExitCode};
+use clap::{Parser, Subcommand, ValueEnum};
+use lutin_android_bridge::native::{ApiEligibility, NativeFacility};
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+    process::ExitCode,
+};
 
 mod project;
 mod spec;
@@ -13,8 +18,31 @@ struct Cli {
     command: Command,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum AndroidAbi {
+    #[value(name = "arm64-v8a")]
+    Arm64,
+    #[value(name = "armeabi-v7a")]
+    Armv7,
+    X86,
+    #[value(name = "x86_64")]
+    X86_64,
+}
+impl AndroidAbi {
+    fn lp64(self) -> bool {
+        matches!(self, Self::Arm64 | Self::X86_64)
+    }
+}
+
 #[derive(Subcommand)]
 enum Command {
+    /// Emit tab-separated minimum API eligibility, without querying a device.
+    Capabilities {
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        api: u32,
+        #[arg(long, value_enum)]
+        abi: AndroidAbi,
+    },
     /// Check a callback declaration without writing files.
     Validate { spec: PathBuf },
     /// Generate DEX from a declaration; refuse to overwrite an existing file.
@@ -37,6 +65,19 @@ enum Command {
 
 fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
     match command {
+        Command::Capabilities { api, abi } => {
+            let mut stdout = io::stdout().lock();
+            writeln!(stdout, "capability\tminimum_api\teligibility")?;
+            for &facility in NativeFacility::ALL {
+                let minimum = facility.requirement(abi.lp64()).min_api;
+                let eligibility = match facility.eligibility(api, abi.lp64()) {
+                    ApiEligibility::TooOld { .. } => "too-old",
+                    ApiEligibility::ApiEligible => "api-eligible",
+                    ApiEligibility::NeedsRuntimeProbe => "needs-runtime-probe",
+                };
+                writeln!(stdout, "{}\t{}\t{}", facility.key(), minimum, eligibility)?;
+            }
+        }
         Command::Validate { spec: path } => {
             let bytes = spec::emit(&path)?;
             println!("Valid callback declaration ({} DEX bytes)", bytes.len());

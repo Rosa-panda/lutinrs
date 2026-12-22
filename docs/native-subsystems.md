@@ -11,17 +11,25 @@ subject to normal Android permissions and policy.
 |---|---|---|
 | JNI and ART | Thread/VM-bound local and global references, owned attachment, exact typed function table, exception discipline, trusted bundled callback DEX, distinct app object and class owners | In use; expand exact typed ABI and callback lifecycle where demanded |
 | Native audio and app calling | AAudio stream/native callback lifetime, direct MediaCodec byte-buffer AAC and app-owned MP4 container, preallocated SPSC PCM, async control/disconnect, app-owned focus and communication route ownership, explicit app-call consent; later native input and latency/underrun policy | **Active first** |
-| Native event loop | ALooper owner and fd registration, poll / wake, tokenized stale event handling, explicit unregister/teardown; no indefinite autonomous loop | Implemented; actual isolated native worker validation pending |
+| Native event loop | ALooper owner and fd registration, poll / wake, tokenized stale event handling, explicit unregister/teardown; no indefinite autonomous loop | Implemented; API 35 disposable emulator confirmed owned worker, timer/fd polling and wake |
 | Native graphics / surfaces | ANativeWindow ownership and checked producer lock/post; AHardwareBuffer allocation/write/sync-fence ownership; EGL/Vulkan interop seam | Native resources plus direct EGL context/surface ownership and one-shot NDK frame timing and API33 preferred deadlines plus app-owned EGLImage GPU import and private RGBA producer/consumer queue and direct Vulkan device/queue/fence ownership and optional dedicated AHB image binding; own child SurfaceControl transactions (API29+) |
 | Input | App-owned NDK input queue/event lifetime, typed key/touch queries and historical pointer batches, checked pre-dispatch/finish and dedicated-looper registration | Implemented direct layer; native Activity integration in progress |
 | Core Android service calls | Typed public framework contracts and explicit callback/resource ownership; app-only VoIP account/audio attributes, transaction state, Consumer acknowledgement and event categories | Local description and callback core implemented; live app call-control adapter remains |
 | App-local IPC | Direct NDK Binder private fixed-schema scalar endpoint, same-process fast path, exact parcel ownership | Implemented; no global service discovery or foreign transactions |
 | Storage and memory | App-owned dirs/assets, public NDK AssetManager and 64-bit bounded asset regions, user-selected grant-scoped descriptors, direct ASharedMemory allocation/mmap/protection ownership | Native resource/data plane and bounded read regions; additional explicit IPC integration |
 | Resource configuration | Native app-owned AConfiguration snapshots, full native diff mask, typed display resource metrics and double-buffered refresh | Direct native resource invalidation seam; runtime acceptance pending |
-| Network | Rust sockets/event integration and platform capabilities, app-owned connection lifecycle; not network discovery, device identifiers or third-party probing | Later |
+| Network | App-owned connection lifecycle over public socket/event contracts; not network discovery, device identifiers or third-party probing | Later |
 | Sensors | Direct NDK app-selected acceleration/gyro queue, owner Looper token, bounded typed batches, explicit foreground enable/disable; no continuous tracking | Core implemented; actual disposable virtual sensor test |
 | Native workload adaptation | Direct public thermal event observation, atomic change snapshots, explicit headroom rate limit, current-thread performance hints | Implemented; optional device support, no frequency control |
 | Packaging / lifecycle | Direct Rust ANativeActivity entry & lifecycle callback table, no third-party bootstrap in standalone example; existing app-owned DEX callbacks and CLI | Direct native entry implemented, actual lifecycle test added |
+
+The host capability command uses the same typed minimum-API inventory as
+consumer Rust code. For example, `lutinrs capabilities --api 26 --abi
+armeabi-v7a` produces tab-separated rows suitable for checking proposed
+platform targets. `too-old` rejects the platform minimum;
+`needs-runtime-probe` means code must check device resources, OS policy or
+expected platform availability; `api-eligible` only clears the declared API
+floor. The command does not query ADB, drivers, hardware, or device policy.
 
 Each subsystem should distinguish:
 

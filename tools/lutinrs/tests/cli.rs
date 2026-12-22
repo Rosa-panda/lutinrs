@@ -111,3 +111,57 @@ fn invalid_scaffold_inputs_do_not_create_directories() {
     failing(invoke(tmp.path(), &["new", "../outside", "--rev", PIN]));
     assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn capabilities_reports_explicit_android_api_and_abi_without_acting_on_a_device() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (api, abi, frame, image) in [
+        (
+            "26",
+            "arm64-v8a",
+            "frame-timestamp\t24\tneeds-runtime-probe",
+            "native-image-decode\t30\ttoo-old",
+        ),
+        (
+            "26",
+            "armeabi-v7a",
+            "frame-timestamp\t29\ttoo-old",
+            "native-image-decode\t30\ttoo-old",
+        ),
+        (
+            "35",
+            "x86_64",
+            "frame-timestamp\t24\tneeds-runtime-probe",
+            "native-image-decode\t30\tneeds-runtime-probe",
+        ),
+    ] {
+        let result = invoke(tmp.path(), &["capabilities", "--api", api, "--abi", abi]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let output = String::from_utf8(result.stdout).unwrap();
+        assert_eq!(
+            output.lines().next(),
+            Some("capability\tminimum_api\teligibility")
+        );
+        assert!(output.lines().any(|line| line == frame));
+        assert!(output.lines().any(|line| line == image));
+        assert!(output
+            .lines()
+            .any(|line| line == "read-only-shared-snapshot\t26\tapi-eligible"));
+        assert!(output
+            .lines()
+            .any(|line| line == "aaudio-playback-timestamp\t26\tneeds-runtime-probe"));
+    }
+    failing(invoke(
+        tmp.path(),
+        &["capabilities", "--api", "0", "--abi", "arm64-v8a"],
+    ));
+    failing(invoke(
+        tmp.path(),
+        &["capabilities", "--api", "35", "--abi", "host"],
+    ));
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+}
