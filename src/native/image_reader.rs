@@ -60,6 +60,9 @@ unsafe extern "C" {
     fn AImageReader_setImageListener(reader: *mut Reader, listener: *mut ImageListener) -> i32;
     pub(super) fn AImageReader_getWindow(reader: *mut Reader, out: *mut *mut c_void) -> i32;
     pub(super) fn AImageReader_acquireNextImage(reader: *mut Reader, out: *mut *mut Image) -> i32;
+    pub(super) fn AImageReader_acquireNextImageAsync(
+        reader: *mut Reader, out: *mut *mut Image, acquire_fence: *mut i32
+    ) -> i32;
     pub(super) fn AImageReader_acquireLatestImage(reader: *mut Reader, out: *mut *mut Image) -> i32;
     pub(super) fn AImage_delete(image: *mut Image);
     pub(super) fn AImage_deleteAsync(image: *mut Image, release_fence_fd: i32);

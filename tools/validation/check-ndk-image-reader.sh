@@ -10,6 +10,9 @@ cat > "$src" <<'C'
 #include <android/native_window.h>
 #include <android/data_space.h>
 #include <stddef.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
 #define TYPE(fn,sig) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn),sig),#fn " prototype")
 _Static_assert(AIMAGE_FORMAT_RGBA_8888==1 && AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN==3 && AMEDIA_IMGREADER_NO_BUFFER_AVAILABLE==-30001,"image queue constants");
 _Static_assert(sizeof(AImageCropRect)==16 && offsetof(AImageCropRect,left)==0 && offsetof(AImageCropRect,top)==4 && offsetof(AImageCropRect,right)==8 && offsetof(AImageCropRect,bottom)==12,"image crop layout");
@@ -23,6 +26,10 @@ _Static_assert(__builtin_types_compatible_p(AImageReader_BufferRemovedCallback,v
 _Static_assert(sizeof(AImageReader_BufferRemovedListener)==2*sizeof(void*) && offsetof(AImageReader_BufferRemovedListener,context)==0 && offsetof(AImageReader_BufferRemovedListener,onBufferRemoved)==sizeof(void*),"buffer-removal listener layout");
 TYPE(AImageReader_getWindow,media_status_t(*)(AImageReader*,ANativeWindow**));
 TYPE(AImageReader_acquireNextImage,media_status_t(*)(AImageReader*,AImage**));
+TYPE(AImageReader_acquireNextImageAsync,media_status_t(*)(AImageReader*,AImage**,int*));
+TYPE(dup3,int(*)(int,int,int));
+TYPE(__errno,int*(*)(void));
+_Static_assert(O_CLOEXEC==0x80000 && EINTR==4 && EBADF==9 && ENOMEM==12 && ENFILE==23 && EMFILE==24,"acquire fence descriptor ABI");
 TYPE(AImageReader_acquireLatestImage,media_status_t(*)(AImageReader*,AImage**));
 TYPE(AImage_delete,void(*)(AImage*));
 TYPE(AImage_deleteAsync,void(*)(AImage*,int));

@@ -194,6 +194,9 @@ fn fixture(completed_release_fence: Option<NativeSyncFence>) -> Result<(), Strin
         return Err("YUV removal listener started with a stale event".into());
     }
 
+    if consumer.try_next_async().map_err(|e| format!("empty async YUV acquire: {e:?}"))?.is_some() {
+        return Err("empty native YUV reader delivered an asynchronous frame".into());
+    }
     let config = AvcSurfaceConfig {
         width: 32,
         height: 32,
@@ -276,15 +279,33 @@ fn fixture(completed_release_fence: Option<NativeSyncFence>) -> Result<(), Strin
         return Err("AVC decoder did not discard the selected frame or complete EOS".into());
     }
     let expected_time = submitted.ok_or("AVC processed no surface submission")?;
-    let mut image = loop {
+    let mut pending = loop {
         if Instant::now() >= deadline {
             return Err("AVC submitted frame did not reach its own native reader".into());
         }
-        if let Some(frame) = consumer.try_next().map_err(|e| format!("owned YUV acquire: {e:?}"))? {
+        if let Some(frame) = consumer.try_next_async().map_err(|e| format!("async YUV acquire: {e:?}"))? {
             break frame;
         }
         std::thread::sleep(Duration::from_millis(5));
     };
+    let real_acquire_fence = pending.acquire_fence_fd().is_some();
+    let mut image = loop {
+        match pending.try_into_ready() {
+            Ok(image) => break image,
+            Err((frame, lutin_android_bridge::native::YuvFrameWaitError::Pending)) => {
+                if Instant::now() >= deadline {
+                    return Err("native YUV producer acquire fence did not finish".into());
+                }
+                pending = frame;
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err((_, error)) => return Err(format!("native YUV producer fence failed: {error:?}")),
+        }
+    };
+    if real_acquire_fence {
+        log::info!("LutinRS observed a real producer fence on asynchronous YUV acquisition");
+    }
+    log::info!("LutinRS verified guarded asynchronous acquisition of own YUV frame");
     // The app's own image exposes a borrowed native handle, but this
     // fixture does not import it or exercise GPU release-fence submission.
     let buffer = image.hardware_buffer().map_err(|e| format!("borrowed YUV hardware handle: {e:?}"))?;

@@ -131,7 +131,12 @@ mod buffer_removals;
 #[cfg(target_os = "android")]
 pub use buffer_removals::{BufferRemovalBatch, ImageBufferRemovals};
 #[cfg(target_os = "android")]
-pub use yuv_reader::{AppYuvFrame, AppYuvReader, BorrowedYuvHardwareBuffer, YuvConsumer, YuvReaderError};
+pub use yuv_reader::{
+    AppYuvFrame, AppYuvReader, BorrowedYuvHardwareBuffer, PendingYuvFrame, YuvConsumer,
+    YuvFrameWaitError, YuvReaderError,
+};
+#[cfg(target_os = "android")]
+mod positive_fd;
 
 pub use yuv_planes::{Yuv420View, YuvCrop, YuvPlane, YuvPlaneBytes, YuvPlaneError};
 #[cfg(any(target_os = "android", test))]

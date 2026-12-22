@@ -3,15 +3,17 @@
 use super::{
     image_reader::{
         get_data_space_api, AImageReader_acquireLatestImage, AImageReader_acquireNextImage,
+        AImageReader_acquireNextImageAsync,
         AImageReader_delete, AImageReader_getWindow, AImageReader_newWithUsage, AImage_delete,
         AImage_deleteAsync, AImage_getHardwareBuffer, AImage_getTimestamp, Image, Reader,
     },
-    AndroidDataSpace, NativeSyncFence, NativeWindow, Yuv420View, YuvPlaneError,
+    positive_fd, AndroidDataSpace, NativeSyncFence, NativeWindow, SyncFenceStatus, Yuv420View, YuvPlaneError,
 };
 use core::{ffi::c_void, marker::PhantomData, mem::ManuallyDrop, ptr::NonNull};
 use std::{
-    os::fd::{AsFd, AsRawFd, IntoRawFd},
+    os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd},
     rc::Rc,
+    time::Duration,
 };
 
 const CPU_READ_OFTEN: u64 = 3;
@@ -19,12 +21,29 @@ const YUV_420_888: i32 = 0x23;
 const NO_BUFFER_AVAILABLE: i32 = -30001;
 const PUBLIC_SLOT_LIMIT: i32 = 4;
 
+// Public bionic <errno.h> TLS accessor. On AOSP the optional acquire fence
+// is duplicated into the output; a failed native dup also produces -1.
+// Detect descriptor/resource errors before trusting the public -1 sentinel.
+#[link(name = "c")]
+unsafe extern "C" {
+    fn __errno() -> *mut core::ffi::c_int;
+}
+
+fn failed_fence_duplicate(errno: i32) -> bool {
+    // EINTR, EBADF, ENOMEM, ENFILE, EMFILE (bionic errno.h).
+    matches!(errno, 4 | 9 | 12 | 23 | 24)
+}
+
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum YuvReaderError {
     InvalidConfiguration,
     NotificationUnavailable,
     NotificationIo(Option<i32>),
     RemovalListenerAlreadyAttached,
+    AcquireFenceIo(Option<i32>),
+    AcquireFenceContract,
+    Poisoned,
     MissingOutput,
     Platform { function: &'static str, status: i32 },
     Planes(YuvPlaneError),
@@ -37,14 +56,19 @@ fn check(function: &'static str, status: i32) -> Result<(), YuvReaderError> {
     }
 }
 
-struct ReaderOwner(NonNull<Reader>, Option<super::buffer_removals::RemovalBinding>);
+struct ReaderOwner {
+    raw: NonNull<Reader>,
+    removals: Option<super::buffer_removals::RemovalBinding>,
+    reserve: Option<OwnedFd>,
+    poisoned: bool,
+}
 impl Drop for ReaderOwner {
     fn drop(&mut self) {
-        if let Some(binding) = self.1.take() {
-            let _ = binding.stop(self.0);
+        if let Some(binding) = self.removals.take() {
+            let _ = binding.stop(self.raw);
         }
         // SAFETY: matching destruction of our original ImageReader.
-        unsafe { AImageReader_delete(self.0.as_ptr()) };
+        unsafe { AImageReader_delete(self.raw.as_ptr()) };
     }
 }
 
@@ -82,11 +106,16 @@ impl AppYuvReader {
                 &mut reader,
             )
         })?;
-        let owner = ReaderOwner(NonNull::new(reader).ok_or(YuvReaderError::MissingOutput)?, None);
+        let owner = ReaderOwner {
+            raw: NonNull::new(reader).ok_or(YuvReaderError::MissingOutput)?,
+            removals: None,
+            reserve: None,
+            poisoned: false,
+        };
         let mut window = core::ptr::null_mut();
         // SAFETY: use the owned live reader; returned window remains reader-owned.
         check("AImageReader_getWindow", unsafe {
-            AImageReader_getWindow(owner.0.as_ptr(), &mut window)
+            AImageReader_getWindow(owner.raw.as_ptr(), &mut window)
         })?;
         let window = NonNull::new(window).ok_or(YuvReaderError::MissingOutput)?;
         // SAFETY: retain only our own separate window reference; do not
@@ -122,20 +151,84 @@ impl YuvConsumer<'_> {
     /// Receive eviction notices for this reader's app-owned buffer pool.
     /// Install before starting the producer to observe the full generation.
     pub fn attach_buffer_removals(&mut self) -> Result<super::ImageBufferRemovals, YuvReaderError> {
-        if self.owner.1.is_some() {
+        if self.owner.removals.is_some() {
             return Err(YuvReaderError::RemovalListenerAlreadyAttached);
         }
-        let (binding, receive) = super::buffer_removals::RemovalBinding::attach(self.owner.0)?;
-        self.owner.1 = Some(binding);
+        let (binding, receive) = super::buffer_removals::RemovalBinding::attach(self.owner.raw)?;
+        self.owner.removals = Some(binding);
         Ok(receive)
     }
 
     pub fn stop_buffer_removals(&mut self) -> Result<(), YuvReaderError> {
-        if let Some(binding) = self.owner.1.take() {
-            binding.stop(self.owner.0)
+        if let Some(binding) = self.owner.removals.take() {
+            binding.stop(self.owner.raw)
         } else {
             Ok(())
         }
+    }
+
+    /// Obtain the next slot without waiting for the producer fence (API 26+).
+    /// A pending slot exposes synchronization only, not raw image access.
+    /// This method does not drain older frames or implicitly access pixels.
+    pub fn try_next_async(&mut self) -> Result<Option<PendingYuvFrame<'_>>, YuvReaderError> {
+        if self.owner.poisoned {
+            return Err(YuvReaderError::Poisoned);
+        }
+        if self.owner.reserve.is_none() {
+            self.owner.reserve = Some(positive_fd::reserve_positive()
+                .map_err(|error| YuvReaderError::AcquireFenceIo(error.raw_os_error()))?);
+        }
+        let mut image = core::ptr::null_mut();
+        let mut raw_fence = -1;
+        // SAFETY: only this consumer uses acquisition and both outputs are writable.
+        let (status, errno) = unsafe {
+            let errno = __errno();
+            let saved = errno.read();
+            errno.write(0);
+            let status = AImageReader_acquireNextImageAsync(
+                self.owner.raw.as_ptr(), &mut image, &mut raw_fence,
+            );
+            let reported = errno.read();
+            errno.write(saved);
+            (status, reported)
+        };
+        // The public NDK transfers a fence only when publishing an image.
+        if status == NO_BUFFER_AVAILABLE {
+            return Ok(None);
+        }
+        check("AImageReader_acquireNextImageAsync", status)?;
+        // Wrap the transferred fd before validating the image, so an unexpected
+        // NULL output cannot leak the platform descriptor.
+        let fd = match raw_fence {
+            -1 if failed_fence_duplicate(errno) => {
+                self.owner.poisoned = true;
+                return Err(YuvReaderError::AcquireFenceIo(Some(errno)));
+            }
+            -1 => None,
+            fd if fd >= 0 => Some(unsafe { OwnedFd::from_raw_fd(fd) }),
+            _ => {
+                self.owner.poisoned = true;
+                return Err(YuvReaderError::AcquireFenceContract);
+            }
+        };
+        let image = NonNull::new(image).ok_or(YuvReaderError::MissingOutput)?;
+        let fence = match fd {
+            Some(fd) => match positive_fd::normalize(fd, &mut self.owner.reserve) {
+                Ok(fd) => Some(NativeSyncFence::from_native_owned(fd)),
+                Err(error) => {
+                    // Fail closed: do not return a slot whose acquire fence
+                    // cannot be attached. Android tracks the outstanding slot
+                    // and reclaims it when the now-poisoned reader is destroyed.
+                    self.owner.poisoned = true;
+                    return Err(YuvReaderError::AcquireFenceIo(error.raw_os_error()));
+                }
+            },
+            None => None,
+        };
+        Ok(Some(PendingYuvFrame {
+            frame: Some(AppYuvFrame { image, _reader: PhantomData, _thread: PhantomData }),
+            fence,
+        }))
     }
 
     pub fn try_next(&mut self) -> Result<Option<AppYuvFrame<'_>>, YuvReaderError> {
@@ -147,6 +240,10 @@ impl YuvConsumer<'_> {
         self.acquire(true)
     }
     fn acquire(&mut self, latest: bool) -> Result<Option<AppYuvFrame<'_>>, YuvReaderError> {
+        if self.owner.poisoned {
+            return Err(YuvReaderError::Poisoned);
+        }
+
         let mut image = core::ptr::null_mut();
         let (name, function): (_, unsafe extern "C" fn(*mut Reader, *mut *mut Image) -> i32) =
             if latest {
@@ -163,7 +260,7 @@ impl YuvConsumer<'_> {
         // SAFETY: this is the only consumer reference and the borrow
         // disallows a second live app-held frame. Synchronous NDK acquire
         // resolves the producer fence before returning the decoded image.
-        let status = unsafe { function(self.owner.0.as_ptr(), &mut image) };
+        let status = unsafe { function(self.owner.raw.as_ptr(), &mut image) };
         if status == NO_BUFFER_AVAILABLE {
             return Ok(None);
         }
@@ -174,6 +271,55 @@ impl YuvConsumer<'_> {
             _reader: PhantomData,
             _thread: PhantomData,
         }))
+    }
+}
+
+/// An asynchronous YUV slot awaiting its producer, not a readable image.
+/// Dropping it gives back the untouched slot with its own acquire fence.
+pub struct PendingYuvFrame<'reader> {
+    frame: Option<AppYuvFrame<'reader>>,
+    fence: Option<NativeSyncFence>,
+}
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum YuvFrameWaitError {
+    Pending,
+    Fence(SyncFenceStatus),
+    Io(Option<i32>),
+}
+impl<'reader> PendingYuvFrame<'reader> {
+    /// Borrow the real sync-file for an app Looper. None means no fence was
+    /// required; it does not create a descriptor or consume the frame.
+    pub fn acquire_fence_fd(&self) -> Option<BorrowedFd<'_>> {
+        self.fence.as_ref().map(AsFd::as_fd)
+    }
+
+    /// Promote only after the exact producer fence reports success. Pending
+    /// or failed synchronization returns the original owner for retry/drop.
+    pub fn try_into_ready(mut self) -> Result<AppYuvFrame<'reader>, (Self, YuvFrameWaitError)> {
+        if let Some(fence) = &self.fence {
+            match fence.wait_for_signal(Duration::ZERO) {
+                Ok(SyncFenceStatus::Signaled) => {}
+                Ok(SyncFenceStatus::Pending) => return Err((self, YuvFrameWaitError::Pending)),
+                Ok(status) => return Err((self, YuvFrameWaitError::Fence(status))),
+                Err(error) => return Err((self, YuvFrameWaitError::Io(error.raw_os_error()))),
+            }
+        }
+        // Private construction keeps an owned frame until this first promotion.
+        Ok(self.frame.take().expect("pending frame owns its image"))
+    }
+}
+
+impl Drop for PendingYuvFrame<'_> {
+    fn drop(&mut self) {
+        if let (Some(frame), Some(fence)) = (self.frame.take(), self.fence.take()) {
+            // SAFETY: the exact producer fence is still owned, its fd was
+            // normalized if needed, and this unpromoted guard allowed no use.
+            if let Err((frame, _fence)) = unsafe { frame.release_after(fence) } {
+                // Cannot occur with an owned positive fd; don't permit a
+                // synchronous fallback to return the slot without its fence.
+                core::mem::forget(frame);
+            }
+        }
     }
 }
 

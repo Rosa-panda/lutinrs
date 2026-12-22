@@ -97,3 +97,30 @@ does not capture anything.
 
 References: [NDK BufferRemovedListener](https://developer.android.com/ndk/reference/struct/a-image-reader-buffer-removed-listener)
 and [AOSP NDK ImageReader](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/main/media/ndk/NdkImageReader.cpp).
+
+### Acquire a YUV slot without waiting inside ImageReader
+
+On API 26+, `YuvConsumer::try_next_async` returns an optional
+`PendingYuvFrame`. It exposes the producer sync-file as a borrow for
+polling, not the image, hardware-buffer handle, or pixel planes. Only
+`try_into_ready` can return an `AppYuvFrame`, and then only if no fence
+was needed or the actual native fence reports success. A pending fence,
+producer error, or query failure returns the original pending owner.
+
+Dropping an unpromoted slot forwards its own producer fence as the release
+dependency; it does not mark that producer successful. The native
+implementation treats descriptor zero as no release fence. On the rare
+fd-zero path, Rust atomically moves the dependency to a reserved positive
+descriptor before exposing the guard. If the platform cannot provide a
+usable dependency, the reader fails closed instead of recycling the
+unprotected slot. Its outstanding slot remains with the reader until
+teardown. The existing synchronous API remains available, and async FIFO
+acquisition does not silently discard earlier images.
+
+The app-owned synthetic AVC check verifies empty-queue acquisition,
+promotion of the decoded image, pixel contents, and normal reader
+eviction. It separately logs whether the simulator actually supplied a
+producer fence; the no-fence case is not evidence of a real fence wait.
+
+References: [NDK image-reader ABI](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/main/media/ndk/include/media/NdkImageReader.h)
+and [AOSP reader acquire/release implementation](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/main/media/ndk/NdkImageReader.cpp).
