@@ -1,0 +1,56 @@
+# NativeActivity without a third-party Rust bootstrap
+
+The library implements the Android NDK ANativeActivity entry and lifecycle
+callback table directly. An independent example links only the default
+LutinRS crate and Android system libraries; it does not use
+`android-activity`, `jni-rs`, Java/Kotlin, Gradle callbacks, or our
+previous example's bootstrap. The Rust app provides a NativeActivityHandler
+state type and exports the normal ANativeActivity_onCreate using the
+`rust_native_activity!` macro.
+
+## Owned lifecycle
+
+- Exact NDK structs and sixteen callbacks; Android owns the callback table
+  pointer, Rust installs only functions. The original framework instance
+  is unclaimed before installation. App state is kept in the NativeActivity
+  instance slot by one Rc owner; a callback takes a temporary strong
+  reference before accessing state. Destruction clears the instance slot
+  before notifying/dropping app state. Reentrant dispatch cannot create
+  a second mutable app borrow; caught application panic poisons further
+  dispatch, and Rust never unwinds through the C callback.
+- Native callbacks run on Android's main thread. A context lends only the
+  current JNIEnv, VM handle and app Activity pointer while alive, without
+  making an unsafe local reference process-global. Existing direct JNI
+  APIs remain usable inside that callback. App-specific worker resources
+  must be stopped or handed back before their window/input lifecycle ends.
+- Native windows, redraw, resize, focus, content rectangles, configuration
+  changes, input queue creation/destruction, low memory and normal
+  start/resume/pause/stop/destroy are exposed without a UI design layer.
+  The app explicitly retains producer buffers and detaches input queues
+  under the documented Android lifetime; our NativeWindow/ALooper modules
+  provide that lower-level seam.
+- Saved state is a bounded byte snapshot, never native pointers or file
+  descriptors. The app returns Rust-owned bytes; the bridge copies into
+  a C malloc allocation for Android to free, with outSize set explicitly.
+  The initial saved-state view remains valid only during creation.
+
+See [ANativeActivity](https://developer.android.com/ndk/reference/struct/a-native-activity)
+and [ANativeActivityCallbacks](https://developer.android.com/ndk/reference/struct/a-native-activity-callbacks),
+and the [android-activity native glue](https://github.com/rust-mobile/android-activity)
+as a mature comparison. Unlike that separate framework, this path does
+not impose a Rust native worker or a UI event pipeline: the application
+owns that choice. The direct NDK declarations live in Rust, with
+compile-time comparisons of every slot/signature/size on four NDK ABIs.
+
+## Standalone verification
+
+`examples/native-activity` is an independent Cargo project and its lockfile
+resolves only itself plus LutinRS. It uses an ordinary Android
+NativeActivity manifest, with the compiled Rust cdylib exporting the
+native entry. No Java source or alternative native bootstrap. ARM64
+compilation, lint, packaging and exported symbol inspection are separate
+from actual lifecycle execution. The dedicated free emulator test
+launches this APK, checks main-thread create/start/resume/window/input
+queue callbacks, verifies a warm resume without another create, and
+requests normal app-only finish to observe Destroy. No global input,
+capture or other-window interactions.

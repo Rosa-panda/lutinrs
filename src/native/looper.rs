@@ -9,7 +9,7 @@ use core::{
     time::Duration,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
     rc::Rc,
     sync::Arc,
@@ -89,6 +89,7 @@ impl std::error::Error for RegisterError {}
 pub struct NativeLooper {
     wake: Arc<WakeState>,
     registrations: BTreeMap<FdToken, OwnedFd>,
+    input_tokens: BTreeSet<FdToken>,
     next_token: Option<i32>,
     owner_id: usize,
     observed_wake: usize,
@@ -117,11 +118,28 @@ impl NativeLooper {
                 active: AtomicBool::new(true),
             }),
             registrations: BTreeMap::new(),
+            input_tokens: BTreeSet::new(),
             next_token: Some(1),
             owner_id,
             observed_wake: 0,
             _owner: PhantomData,
         })
+    }
+    pub(super) fn add_input_token(&mut self) -> Result<FdToken, LoopError> {
+        let id = self.next_token.ok_or(LoopError::TokenExhausted)?;
+        self.next_token = id.checked_add(1);
+        let token = FdToken {
+            owner: self.owner_id,
+            ident: id,
+        };
+        self.input_tokens.insert(token);
+        Ok(token)
+    }
+    pub(super) fn remove_input_token(&mut self, token: FdToken) {
+        self.input_tokens.remove(&token);
+    }
+    pub(super) fn raw_for_input(&self) -> *mut c_void {
+        self.wake.looper.as_ptr().cast()
     }
     pub fn wake_handle(&self) -> WakeHandle {
         WakeHandle(self.wake.clone())
@@ -225,7 +243,9 @@ impl NativeLooper {
                     owner: self.owner_id,
                     ident: id,
                 };
-                if self
+                if self.input_tokens.contains(&token) {
+                    PollEvent::InputQueue { token }
+                } else if self
                     .registrations
                     .get(&token)
                     .is_some_and(|registered| registered.as_raw_fd() == fd)

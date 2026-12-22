@@ -45,6 +45,7 @@ impl ReadyFlags {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PollEvent {
     Ready { token: FdToken, events: ReadyFlags },
+    InputQueue { token: FdToken },
     Woken,
     Timeout,
     NativeCallback,

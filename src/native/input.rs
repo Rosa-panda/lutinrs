@@ -1,0 +1,307 @@
+//! Own-app native input queue/event lifetimes. No system input interception,
+//! event injection, key logging or other-window access.
+use super::{
+    FdToken, InputError, KeyDetails, LoopError, MotionAction, NativeLooper, PointerSample,
+    PollOutcome,
+};
+use core::{
+    ffi::c_void,
+    marker::PhantomData,
+    ptr::{self, NonNull},
+    time::Duration,
+};
+use std::rc::Rc;
+#[repr(C)]
+struct Event {
+    _opaque: [u8; 0],
+}
+#[repr(C)]
+struct Queue {
+    _opaque: [u8; 0],
+}
+#[link(name = "android")]
+unsafe extern "C" {
+    fn AInputEvent_getType(event: *const Event) -> i32;
+    fn AInputEvent_getSource(event: *const Event) -> i32;
+    fn AKeyEvent_getAction(event: *const Event) -> i32;
+    fn AKeyEvent_getKeyCode(event: *const Event) -> i32;
+    fn AKeyEvent_getMetaState(event: *const Event) -> i32;
+    fn AKeyEvent_getRepeatCount(event: *const Event) -> i32;
+    fn AKeyEvent_getDownTime(event: *const Event) -> i64;
+    fn AKeyEvent_getEventTime(event: *const Event) -> i64;
+    fn AMotionEvent_getAction(event: *const Event) -> i32;
+    fn AMotionEvent_getPointerCount(event: *const Event) -> usize;
+    fn AMotionEvent_getPointerId(event: *const Event, index: usize) -> i32;
+    fn AMotionEvent_getX(event: *const Event, index: usize) -> f32;
+    fn AMotionEvent_getY(event: *const Event, index: usize) -> f32;
+    fn AMotionEvent_getPressure(event: *const Event, index: usize) -> f32;
+    fn AMotionEvent_getEventTime(event: *const Event) -> i64;
+    fn AMotionEvent_getHistorySize(event: *const Event) -> usize;
+    fn AMotionEvent_getHistoricalEventTime(event: *const Event, history: usize) -> i64;
+    fn AMotionEvent_getHistoricalX(event: *const Event, index: usize, history: usize) -> f32;
+    fn AMotionEvent_getHistoricalY(event: *const Event, index: usize, history: usize) -> f32;
+    fn AMotionEvent_getHistoricalPressure(event: *const Event, index: usize, history: usize)
+        -> f32;
+    fn AInputQueue_hasEvents(queue: *mut Queue) -> i32;
+    fn AInputQueue_getEvent(queue: *mut Queue, out: *mut *mut Event) -> i32;
+    fn AInputQueue_preDispatchEvent(queue: *mut Queue, event: *mut Event) -> i32;
+    fn AInputQueue_finishEvent(queue: *mut Queue, event: *mut Event, handled: i32);
+    fn AInputQueue_attachLooper(
+        queue: *mut Queue,
+        looper: *mut c_void,
+        ident: i32,
+        callback: Option<unsafe extern "C" fn(i32, i32, *mut c_void) -> i32>,
+        data: *mut c_void,
+    );
+    fn AInputQueue_detachLooper(queue: *mut Queue);
+}
+/// View of a borrowed input event already delivered to this app. Cannot
+/// outlive the native event or its owning callback/queue guard.
+pub struct BorrowedInputEvent<'frame> {
+    ptr: NonNull<Event>,
+    _scope: PhantomData<&'frame ()>,
+    _thread: PhantomData<Rc<()>>,
+}
+impl<'frame> BorrowedInputEvent<'frame> {
+    /// Wrap a live app-owned event from the application's native callback.
+    /// # Safety
+    /// caller guarantees the exact AInputEvent pointer and its lifetime
+    /// throughout scope, and that the event belongs to this app. Existing
+    /// owner retains responsibility for finishing/releasing the event.
+    pub unsafe fn from_raw<T: ?Sized>(event: NonNull<c_void>, _scope: &'frame T) -> Self {
+        Self {
+            ptr: event.cast(),
+            _scope: PhantomData,
+            _thread: PhantomData,
+        }
+    }
+    pub fn event_type(&self) -> i32 {
+        unsafe { AInputEvent_getType(self.ptr.as_ptr()) }
+    }
+    pub fn source(&self) -> i32 {
+        unsafe { AInputEvent_getSource(self.ptr.as_ptr()) }
+    }
+    pub fn key(&self) -> Option<KeyDetails> {
+        if self.event_type() != 1 {
+            return None;
+        }
+        let p = self.ptr.as_ptr();
+        // SAFETY: type checked, event lifetime tied to this guard.
+        Some(unsafe {
+            KeyDetails {
+                action: AKeyEvent_getAction(p),
+                key_code: AKeyEvent_getKeyCode(p),
+                meta_state: AKeyEvent_getMetaState(p),
+                repeat_count: AKeyEvent_getRepeatCount(p),
+                down_time_nanos: AKeyEvent_getDownTime(p),
+                event_time_nanos: AKeyEvent_getEventTime(p),
+            }
+        })
+    }
+    pub fn motion(&self) -> Option<MotionEvent<'_>> {
+        (self.event_type() == 2).then_some(MotionEvent {
+            ptr: self.ptr,
+            _scope: PhantomData,
+            _thread: PhantomData,
+        })
+    }
+}
+/// Typed borrowed multi-pointer motion event; coordinate and historical
+/// access is bounds checked and allocation-free.
+pub struct MotionEvent<'event> {
+    ptr: NonNull<Event>,
+    _scope: PhantomData<&'event ()>,
+    _thread: PhantomData<Rc<()>>,
+}
+impl MotionEvent<'_> {
+    pub fn action(&self) -> MotionAction {
+        MotionAction::from_raw(unsafe { AMotionEvent_getAction(self.ptr.as_ptr()) })
+    }
+    pub fn time_nanos(&self) -> i64 {
+        unsafe { AMotionEvent_getEventTime(self.ptr.as_ptr()) }
+    }
+    pub fn pointer_count(&self) -> usize {
+        unsafe { AMotionEvent_getPointerCount(self.ptr.as_ptr()) }
+    }
+    pub fn history_count(&self) -> usize {
+        unsafe { AMotionEvent_getHistorySize(self.ptr.as_ptr()) }
+    }
+    pub fn pointer(&self, index: usize) -> Option<PointerSample> {
+        if index >= self.pointer_count() {
+            return None;
+        }
+        let p = self.ptr.as_ptr();
+        Some(unsafe {
+            PointerSample {
+                id: AMotionEvent_getPointerId(p, index),
+                x: AMotionEvent_getX(p, index),
+                y: AMotionEvent_getY(p, index),
+                pressure: AMotionEvent_getPressure(p, index),
+            }
+        })
+    }
+    pub fn historical_time_nanos(&self, history: usize) -> Option<i64> {
+        (history < self.history_count())
+            .then(|| unsafe { AMotionEvent_getHistoricalEventTime(self.ptr.as_ptr(), history) })
+    }
+    pub fn historical_pointer(&self, index: usize, history: usize) -> Option<PointerSample> {
+        if index >= self.pointer_count() || history >= self.history_count() {
+            return None;
+        }
+        let p = self.ptr.as_ptr();
+        Some(unsafe {
+            PointerSample {
+                id: AMotionEvent_getPointerId(p, index),
+                x: AMotionEvent_getHistoricalX(p, index, history),
+                y: AMotionEvent_getHistoricalY(p, index, history),
+                pressure: AMotionEvent_getHistoricalPressure(p, index, history),
+            }
+        })
+    }
+}
+/// Borrow the app's own NativeActivity input queue. No queue ownership is
+/// transferred by Android; its lifecycle owner must keep it alive.
+pub struct AppInputQueue<'lifecycle> {
+    ptr: NonNull<Queue>,
+    _scope: PhantomData<&'lifecycle mut ()>,
+    _thread: PhantomData<Rc<()>>,
+}
+pub enum NextInput<'queue> {
+    Empty,
+    PreDispatched,
+    Ready(InputEventGuard<'queue>),
+}
+pub struct InputEventGuard<'queue> {
+    queue: NonNull<Queue>,
+    event: NonNull<Event>,
+    finished: bool,
+    _scope: PhantomData<&'queue mut ()>,
+    _thread: PhantomData<Rc<()>>,
+}
+impl<'lifecycle> AppInputQueue<'lifecycle> {
+    /// Construct only from the app's own NativeActivity input-queue lifecycle.
+    /// # Safety
+    /// pointer must be live and app-owned for the complete scope; no other
+    /// app framework/thread may consume this same queue. Caller detaches
+    /// before queue destruction. Not for global or other-app input.
+    pub unsafe fn from_raw<T: ?Sized>(queue: NonNull<c_void>, _scope: &'lifecycle mut T) -> Self {
+        Self {
+            ptr: queue.cast(),
+            _scope: PhantomData,
+            _thread: PhantomData,
+        }
+    }
+    /// One event with exact finish responsibility. IME/system pre-dispatch
+    /// returns separately; Android owns it again and we must not finish it.
+    pub fn next_event(&mut self) -> Result<NextInput<'_>, InputError> {
+        let ready = unsafe { AInputQueue_hasEvents(self.ptr.as_ptr()) };
+        if ready == 0 {
+            return Ok(NextInput::Empty);
+        }
+        if ready < 0 {
+            return Err(InputError::Native {
+                operation: "AInputQueue_hasEvents",
+                code: ready,
+            });
+        }
+        let mut event = ptr::null_mut();
+        let code = unsafe { AInputQueue_getEvent(self.ptr.as_ptr(), &mut event) };
+        if code < 0 {
+            return Err(InputError::Native {
+                operation: "AInputQueue_getEvent",
+                code,
+            });
+        }
+        let event = NonNull::new(event).ok_or(InputError::NullEvent)?;
+        // SAFETY: native queue returned event; pre-dispatch can transfer it
+        // back to the OS; do not use it or finish it on nonzero result.
+        if unsafe { AInputQueue_preDispatchEvent(self.ptr.as_ptr(), event.as_ptr()) } != 0 {
+            return Ok(NextInput::PreDispatched);
+        }
+        Ok(NextInput::Ready(InputEventGuard {
+            queue: self.ptr,
+            event,
+            finished: false,
+            _scope: PhantomData,
+            _thread: PhantomData,
+        }))
+    }
+
+    /// Attach the app's exclusive queue to a dedicated NativeLooper with
+    /// a lifetime-bound token. Poll via the registration and drop it before
+    /// queue destruction. No native callback pointer or injection.
+    pub fn attach<'a>(
+        &'a mut self,
+        owner: &'a mut NativeLooper,
+    ) -> Result<InputRegistration<'a, 'lifecycle>, InputError> {
+        let token = owner
+            .add_input_token()
+            .map_err(|_| InputError::TokenExhausted)?;
+        // SAFETY: live owner Looper and exclusive app input queue; no callback.
+        unsafe {
+            AInputQueue_attachLooper(
+                self.ptr.as_ptr(),
+                owner.raw_for_input(),
+                token.ident,
+                None,
+                ptr::null_mut(),
+            )
+        };
+        Ok(InputRegistration {
+            queue: self,
+            owner,
+            token,
+        })
+    }
+}
+impl InputEventGuard<'_> {
+    pub fn event(&self) -> BorrowedInputEvent<'_> {
+        BorrowedInputEvent {
+            ptr: self.event,
+            _scope: PhantomData,
+            _thread: PhantomData,
+        }
+    }
+    pub fn finish(mut self, handled: bool) {
+        self.complete(handled);
+    }
+    fn complete(&mut self, handled: bool) {
+        if !self.finished {
+            self.finished = true;
+            unsafe {
+                AInputQueue_finishEvent(
+                    self.queue.as_ptr(),
+                    self.event.as_ptr(),
+                    i32::from(handled),
+                )
+            }
+        }
+    }
+}
+impl Drop for InputEventGuard<'_> {
+    fn drop(&mut self) {
+        self.complete(false)
+    }
+}
+pub struct InputRegistration<'owner, 'lifecycle> {
+    queue: &'owner mut AppInputQueue<'lifecycle>,
+    owner: &'owner mut NativeLooper,
+    token: FdToken,
+}
+impl InputRegistration<'_, '_> {
+    pub fn token(&self) -> FdToken {
+        self.token
+    }
+    pub fn poll_once(&mut self, timeout: Duration) -> Result<PollOutcome, LoopError> {
+        self.owner.poll_once(timeout)
+    }
+    pub fn next_event(&mut self) -> Result<NextInput<'_>, InputError> {
+        self.queue.next_event()
+    }
+}
+impl Drop for InputRegistration<'_, '_> {
+    fn drop(&mut self) {
+        unsafe { AInputQueue_detachLooper(self.queue.ptr.as_ptr()) };
+        self.owner.remove_input_token(self.token);
+    }
+}

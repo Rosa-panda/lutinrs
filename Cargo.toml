@@ -15,5 +15,5 @@ jni = { version = "0.22", optional = true, default-features = false }
 
 [workspace]
 members = ["tools/lutinrs"]
-exclude = ["examples/runnable"]
+exclude = ["examples/runnable", "examples/native-activity"]
 resolver = "2"

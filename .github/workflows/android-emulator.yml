@@ -4,11 +4,15 @@ on:
     paths:
       - 'src/**'
       - 'examples/runnable/**'
+      - 'examples/native-activity/**'
+      - 'tools/validation/check-native-core-emulator.sh'
+      - 'tools/validation/check-ndk-activity.sh'
       - 'tools/validation/check-emulator-callback.sh'
       - 'tools/validation/check_callback_apk.py'
       - 'tools/validation/check-ndk-aaudio.sh'
       - 'tools/validation/check-ndk-looper.sh'
       - 'tools/validation/check-ndk-window.sh'
+      - 'tools/validation/check-ndk-input.sh'
       - 'tools/validation/build_cloud_smoke_apk.py'
       - 'tools/validation/test_build_cloud_smoke_apk.py'
       - 'tools/lutinrs/specs/cloud-*.toml'
@@ -70,6 +74,8 @@ jobs:
           sh ../../tools/validation/check-ndk-aaudio.sh
           sh ../../tools/validation/check-ndk-looper.sh
           sh ../../tools/validation/check-ndk-window.sh
+          sh ../../tools/validation/check-ndk-input.sh
+          sh ../../tools/validation/check-ndk-activity.sh
           cargo fetch --locked --target x86_64-linux-android
           CARGO_NET_OFFLINE=true cargo apk build --target x86_64-linux-android
           mapfile -t dex_files < <(find target/x86_64-linux-android/debug/build -type f -path '*/out/callback.dex')
@@ -122,6 +128,12 @@ jobs:
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --apk target/debug/apk/consumer-smoke.apk --package dev.example.consumer \
             --min-api 26 --abi x86_64 --library libconsumer_smoke.so --dex "${dex_files[0]}"
+      - name: Build independent Rust-only NativeActivity
+        working-directory: examples/native-activity
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          cargo fetch --locked --target x86_64-linux-android
+          CARGO_NET_OFFLINE=true cargo apk build --target x86_64-linux-android
       - name: Verify Activity and app-local receiver callbacks
         run: |
           # Make avdmanager and the emulator resolve the same SDK user and
@@ -147,3 +159,5 @@ jobs:
           fi
           bash tools/validation/check-consumer-emulator.sh \
             "$RUNNER_TEMP/consumer-smoke/target/debug/apk/consumer-smoke.apk"
+          bash tools/validation/check-native-core-emulator.sh \
+            "$GITHUB_WORKSPACE/examples/native-activity/target/debug/apk/lutinrs-native-core.apk"

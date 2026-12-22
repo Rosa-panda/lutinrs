@@ -72,3 +72,24 @@ for the four Android ABIs. Host tests check visible-row bounds and
 overflow; Android fixture renders a synthetic app-owned producer
 buffer and allocates/writes/unlocks its own small graphics allocation.
 No GPU performance claim or actual GPU import is asserted yet.
+
+## Native app input queue
+
+A borrowed app-owned AInputEvent view checks type before accessing key
+or motion properties. Motion action/index decoding, multiple pointers,
+coordinates, pressure and historical event batches use the NDK accessors
+without allocation. The view is lifetime-bound and does not log input,
+inject events, or inspect other apps. Native Activity queue registration
+can attach to a dedicated NativeLooper using a fresh token; the guard
+detaches on drop. Queue ownership stays with the app lifecycle. For every
+successfully acquired event, Android gets exactly one finish result,
+unless the OS pre-dispatches it and takes responsibility back. The
+application must not consume a queue already managed by another framework.
+
+[NDK input contract](https://developer.android.com/ndk/reference/group/input),
+[ndk-rs event](https://github.com/rust-mobile/ndk/blob/ndk-0.9.0/ndk/src/event.rs)
+and [input queue reference implementation](https://github.com/rust-mobile/ndk/blob/ndk-0.9.0/ndk/src/input_queue.rs)
+inform exact event lifetime and pre-dispatch semantics. NDK header
+checks cover the complete used event/queue signatures; host tests check
+action/index decoding. Actual input queue integration remains a separate
+native lifecycle acceptance exercise, not system-wide input monitoring.

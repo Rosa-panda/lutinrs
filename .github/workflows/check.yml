@@ -23,3 +23,6 @@ jobs:
       - name: Android ARM64 compile and lint
         working-directory: examples/runnable
         run: cargo +1.100.1 clippy --locked --target aarch64-linux-android -- -D warnings
+      - name: Rust-only native Activity compile and lint
+        working-directory: examples/native-activity
+        run: cargo +1.100.1 clippy --locked --target aarch64-linux-android -- -D warnings

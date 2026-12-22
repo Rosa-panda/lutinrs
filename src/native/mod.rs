@@ -1,5 +1,21 @@
 //! Direct public Android NDK resource ownership. No Java UI or private service.
+#[cfg(target_os = "android")]
+mod activity;
 mod event;
+#[cfg(target_os = "android")]
+pub use activity::{
+    install_native_activity, ActivityEvent, ActivityInputQueue, ActivityWindow, ContentRect,
+    InputQueueEvent, NativeActivityContext, NativeActivityError, NativeActivityHandler,
+    SurfaceEvent,
+};
+mod input_types;
+pub use input_types::{InputError, KeyDetails, MotionAction, PointerSample};
+#[cfg(target_os = "android")]
+mod input;
+#[cfg(target_os = "android")]
+pub use input::{
+    AppInputQueue, BorrowedInputEvent, InputEventGuard, InputRegistration, MotionEvent, NextInput,
+};
 #[cfg(target_os = "android")]
 mod hardware_buffer;
 mod surface_layout;
