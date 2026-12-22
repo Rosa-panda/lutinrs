@@ -14,6 +14,7 @@ readonly answer_marker='INSTRUMENTATION_RESULT: lutinrs_voip_answer_abi=verified
 readonly failure_marker='INSTRUMENTATION_RESULT: lutinrs_voip_failure=verified native CallException codes on ART'
 readonly disconnect_marker='INSTRUMENTATION_RESULT: lutinrs_voip_disconnect_abi=verified local VoIP disconnect descriptor on ART'
 readonly route_marker='INSTRUMENTATION_RESULT: lutinrs_voip_route_abi=verified CallEndpoint request descriptor on ART'
+readonly current_endpoint_marker='INSTRUMENTATION_RESULT: lutinrs_voip_current_endpoint=matched opaque endpoint identity across wrappers and rejected ambiguous choices'
 readonly catalog_marker='INSTRUMENTATION_RESULT: lutinrs_voip_catalog=verified fresh app VoIP route choices on ART'
 readonly control_marker='INSTRUMENTATION_RESULT: lutinrs_voip_control_abi=verified CallControl descriptors on ART'
 readonly marker='INSTRUMENTATION_RESULT: lutinrs_voip=verified exact native VoIP endpoint choices on ART'
@@ -22,6 +23,7 @@ printf '%s\n' "$result"
 test "$(grep -Fxc "$marker" <<< "$result")" = 1
 test "$(grep -Fxc "$control_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$catalog_marker" <<< "$result")" = 1
+test "$(grep -Fxc "$current_endpoint_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$route_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$disconnect_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$failure_marker" <<< "$result")" = 1

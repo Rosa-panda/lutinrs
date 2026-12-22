@@ -1,13 +1,18 @@
 //! Retain only the latest generation of choices for one app-owned VoIP call.
 //! No device enumeration, endpoint metadata disclosure or route change.
-use super::super::{Env, Error, LocalInstance, Vm, VmGlobalInstance};
-use super::{voip_control::retain_object, VoipAccountError, VoipEndpointKind};
+use super::super::{Env, Error, JValue, LocalInstance, Vm, VmGlobalInstance};
+use super::{
+    VoipAccountError, VoipEndpointKind,
+    calls::method_id,
+    voip_account::{object, read_int},
+    voip_control::retain_object,
+};
 use crate::telecom_state::{AppCallSession, CallPhase};
 use core::{
     ffi::c_void,
     marker::PhantomData,
     num::NonZeroU64,
-    ptr::NonNull,
+    ptr::{NonNull, addr_of},
     sync::atomic::{AtomicU64, Ordering},
 };
 use std::rc::Rc;
@@ -29,6 +34,8 @@ pub enum VoipRouteError {
     Exhausted,
     AllocationFailed,
     InvalidList,
+    InvalidEndpointIdentity,
+    AmbiguousEndpointIdentity,
     Platform(VoipAccountError),
     Jni(Error),
 }
@@ -189,6 +196,119 @@ impl<'owner, 'vm> VoipRouteCatalog<'owner, 'vm> {
                     kind: *kind,
                 })
             }))
+    }
+
+    /// Correlate one `onCallEndpointChanged` value to an exact member of
+    /// the current availability catalog. Android may deliver a different
+    /// Java wrapper for the same endpoint after a Binder parcel. The private
+    /// ParcelUuid is compared in Java and never exposed, copied or persisted.
+    /// Missing or unmatched IDs never fall back to matching by category.
+    /// This observes the reported route; it does not resolve a pending
+    /// route request or prove where media samples actually flowed.
+    ///
+    /// # Safety
+    /// reported is a live JNI reference from this exact app-owned call's
+    /// current CallEventCallback, delivered in order by the serial adapter.
+    /// Do not pass an event from another call, an earlier catalog epoch,
+    /// a synthesized value outside tests, or a reference from another frame.
+    pub unsafe fn resolve_reported_endpoint(
+        &self,
+        env: &Env<'_>,
+        session: &AppCallSession,
+        reported: NonNull<c_void>,
+    ) -> Result<Option<VoipRouteChoice>, VoipRouteError> {
+        self.check(session)?;
+        self.vm.check_env(env)?;
+        let Some(generation) = self.generation else {
+            return Ok(None);
+        };
+        if self.entries.is_empty() {
+            return Ok(None);
+        }
+        let endpoint_class = env.find_class(c"android/telecom/CallEndpoint")?;
+        if !unsafe { endpoint_class.is_instance(reported)? } {
+            return Err(VoipRouteError::InvalidEndpointIdentity);
+        }
+        let uuid_class = env.find_class(c"android/os/ParcelUuid")?;
+        let identifier = method_id(
+            env,
+            &endpoint_class,
+            c"getIdentifier",
+            c"()Landroid/os/ParcelUuid;",
+            "CallEndpoint identifier",
+        )?;
+        let equals = method_id(
+            env,
+            &uuid_class,
+            c"equals",
+            c"(Ljava/lang/Object;)Z",
+            "ParcelUuid equality",
+        )?;
+        let table = env.ready_table()?;
+        let compare = unsafe { addr_of!((*table).call_boolean_method_a).read() }
+            .ok_or(Error::MissingFunction("CallBooleanMethodA"))?;
+        let actual_kind = VoipEndpointKind::from(unsafe {
+            read_int(env, reported, &endpoint_class, c"getEndpointType")?
+        });
+        let reported_uuid = unsafe {
+            object(
+                env,
+                reported,
+                identifier,
+                &[],
+                "reported call endpoint identifier",
+            )?
+        };
+        if !unsafe { uuid_class.is_instance(reported_uuid.ptr)? } {
+            return Err(VoipRouteError::InvalidEndpointIdentity);
+        }
+        let mut observed = None;
+        for (index, (kind, endpoint)) in self.entries.iter().enumerate() {
+            let endpoint = endpoint.local(env)?;
+            let candidate = unsafe {
+                object(
+                    env,
+                    endpoint.0.ptr,
+                    identifier,
+                    &[],
+                    "selectable call endpoint identifier",
+                )?
+            };
+            if !unsafe { uuid_class.is_instance(candidate.ptr)? } {
+                return Err(VoipRouteError::InvalidEndpointIdentity);
+            }
+            let args = [JValue {
+                object: candidate.ptr.as_ptr(),
+            }];
+            let equal = unsafe {
+                compare(
+                    env.ptr.as_ptr(),
+                    reported_uuid.ptr.as_ptr(),
+                    equals.as_ptr(),
+                    args.as_ptr(),
+                )
+            };
+            if env.exception_pending()? {
+                return Err(Error::PendingException.into());
+            }
+            match equal {
+                0 => continue,
+                1 => {}
+                _ => return Err(VoipRouteError::InvalidEndpointIdentity),
+            }
+            if actual_kind != *kind {
+                return Err(VoipRouteError::InvalidEndpointIdentity);
+            }
+            if observed.is_some() {
+                return Err(VoipRouteError::AmbiguousEndpointIdentity);
+            }
+            observed = Some(VoipRouteChoice {
+                generation,
+                index,
+                kind: *kind,
+            });
+        }
+        Ok(observed)
     }
 
     /// Acquire a nonescaping JNI view of one exact, still-current member.

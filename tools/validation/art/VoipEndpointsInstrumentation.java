@@ -48,7 +48,8 @@ import java.util.List;
 /** Disposable API 34+ fixture: no Telecom service, permissions or call. */
 public final class VoipEndpointsInstrumentation extends Instrumentation {
     private static native int verifyChoices(List<?> available, List<?> replacement, CallEndpoint first,
-            CallEndpoint second, CallEndpoint third);
+            CallEndpoint second, CallEndpoint third, CallEndpoint reported, CallEndpoint unmatched,
+            List<?> duplicateIds);
 
     private static native int verifyFailureCodes(CallException notTracked, CallException timedOut);
 
@@ -303,7 +304,15 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
                 throw new IllegalStateException("inert binding service class shape");
             }
             System.loadLibrary("lutinrs_runnable_demo");
-            int verification = verifyChoices(Arrays.asList(first, second, third), Arrays.asList(second, first, third), first, second, third);
+            // A different object, label and ParcelUuid object with the same
+            // value models independently parceled callback metadata.
+            CallEndpoint reported = new CallEndpoint("reported speaker", CallEndpoint.TYPE_SPEAKER,
+                    ParcelUuid.fromString("00000000-0000-0000-0000-000000000002"));
+            CallEndpoint unmatched = new CallEndpoint("unknown speaker", CallEndpoint.TYPE_SPEAKER,
+                    ParcelUuid.fromString("00000000-0000-0000-0000-000000000004"));
+            int verification = verifyChoices(Arrays.asList(first, second, third),
+                    Arrays.asList(second, first, third), first, second, third, reported, unmatched,
+                    Arrays.asList(second, reported));
             int failureVerification = verifyFailureCodes(
                     new CallException(null, CallException.CODE_CALL_IS_NOT_BEING_TRACKED),
                     new CallException(null, CallException.CODE_OPERATION_TIMED_OUT));
@@ -367,6 +376,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
                 result.putString("lutinrs_voip", "verified exact native VoIP endpoint choices on ART");
                 result.putString("lutinrs_voip_control_abi", "verified CallControl descriptors on ART");
                 result.putString("lutinrs_voip_catalog", "verified fresh app VoIP route choices on ART");
+                result.putString("lutinrs_voip_current_endpoint", "matched opaque endpoint identity across wrappers and rejected ambiguous choices");
                 result.putString("lutinrs_voip_route_abi", "verified CallEndpoint request descriptor on ART");
                 result.putString("lutinrs_voip_disconnect_abi", "verified local VoIP disconnect descriptor on ART");
                 result.putString("lutinrs_voip_failure", "verified native CallException codes on ART");

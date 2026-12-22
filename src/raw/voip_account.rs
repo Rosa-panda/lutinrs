@@ -542,7 +542,7 @@ pub struct VoipAttributeSummary {
     pub audio_only: bool,
     pub can_hold: bool,
 }
-unsafe fn read_int(
+pub(super) unsafe fn read_int(
     env: &Env<'_>,
     receiver: NonNull<c_void>,
     class: &LocalClass<'_, '_>,

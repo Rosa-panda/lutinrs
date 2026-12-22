@@ -67,7 +67,8 @@ public final class JniSmoke {
             android.os.OutcomeReceiver<Void, android.telecom.CallException> second,
             android.os.OutcomeReceiver<Void, android.telecom.CallException> third);
     private static native int voipRouteCatalog(Object initial, Object replacement, Object invalid, Object empty,
-            android.telecom.CallEndpoint second);
+            android.telecom.CallEndpoint second, android.telecom.CallEndpoint report,
+            android.telecom.CallEndpoint unknown, Object duplicate, android.telecom.CallEndpoint mismatched);
     private static native int voipAck(java.util.function.Consumer<Boolean> callback, int mode);
     public static final class RouteFixture implements android.media.AudioManager.OnCommunicationDeviceChangedListener { public void onCommunicationDeviceChanged(android.media.AudioDeviceInfo device) {} }
     public static final class FocusFixture implements android.media.AudioManager.OnAudioFocusChangeListener {
@@ -586,9 +587,13 @@ public final class JniSmoke {
                 || routeSpy.routeRequests != 2 || routeSpy.lastRoute != speakerAgain
                 || routeCount.get() != 2)
             throw new AssertionError("VoIP route request did not preserve fresh exact choice");
+        var report = new android.telecom.CallEndpoint(4,
+                new android.os.ParcelUuid(speakerAgain.getIdentifier().value()));
+        var wrongEndpointKind = new android.telecom.CallEndpoint(1, speakerAgain.getIdentifier());
         if (voipRouteCatalog(java.util.List.of(speaker, speakerAgain),
                 java.util.List.of(speakerAgain, speaker), java.util.List.of(speaker, "wrong endpoint"),
-                java.util.List.of(), speakerAgain) != 0)
+                java.util.List.of(), speakerAgain, report, new android.telecom.CallEndpoint(4),
+                java.util.List.of(speakerAgain, report), wrongEndpointKind) != 0)
             throw new AssertionError("VoIP route catalog generation/ownership");
         if (voipEndpointList(java.util.List.of(speaker, speakerAgain, future), 0) != 0
                 || voipEndpointList(java.util.List.of(), 1) != 0

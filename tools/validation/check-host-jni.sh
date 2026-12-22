@@ -17,6 +17,7 @@ set -- "$root/tools/validation/jvm/android/content/SharedPreferences.java" \
     "$root/tools/validation/jvm/android/content/pm/ResolveInfo.java" \
     "$root/tools/validation/jvm/android/content/pm/PackageManager.java" \
     "$root/tools/validation/jvm/android/os/Build.java" \
+    "$root/tools/validation/jvm/android/os/ParcelUuid.java" \
     "$root/tools/validation/jvm/android/os/SystemClock.java" \
     "$root/tools/validation/jvm/android/os/StatFs.java" \
     "$root/tools/validation/jvm/android/os/PowerManager.java" \

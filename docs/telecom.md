@@ -364,3 +364,21 @@ Sources: [public API 34 CallEventCallback contract](https://developer.android.co
 [AOSP dispatch by call ID to the registered callback and executor](https://android.googlesource.com/platform/prebuilts/fullsdk/sources/+/refs/heads/androidx-main/android-37.0/com/android/internal/telecom/ClientTransactionalServiceWrapper.java).
 The host fixture uses private synthetic callbacks; the ART check verifies only
 the real Android interface signature and does not register or place a call.
+
+
+### Correlate reported and selectable endpoints
+
+`VoipRouteCatalog::resolve_reported_endpoint` joins the app-owned
+`onCallEndpointChanged` value to the latest availability generation.
+`CallEndpoint.getIdentifier()` supplies an opaque `ParcelUuid`; its value,
+not the Java wrapper, endpoint category, or label, determines the match.
+The UUID stays in local JVM references and is never logged or exposed by
+Rust. Missing members return no match, duplicate identifiers are rejected,
+and a matching identifier with an inconsistent category is invalid.
+The method is bounded by the existing per-call catalog limit. It neither
+changes the route nor reports a request as successful.
+
+Sources: [public CallEndpoint identifier](https://developer.android.com/reference/android/telecom/CallEndpoint#getIdentifier()),
+[AOSP parcel serialization](https://android.googlesource.com/platform/frameworks/base/+/main/telecomm/java/android/telecom/CallEndpoint.java).
+The ART fixture constructs different Java objects with equal opaque IDs and
+does not register a Telecom account, request a route or start a call.

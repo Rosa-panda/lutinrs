@@ -2202,6 +2202,7 @@ extern "system" fn Java_JniSmoke_voipRouteRequest(
 extern "system" fn Java_JniSmoke_voipRouteCatalog(
     ptr: *mut c_void, _: *mut c_void, initial: *mut c_void, replacement: *mut c_void,
     invalid: *mut c_void, empty: *mut c_void, second: *mut c_void,
+    report: *mut c_void, unknown: *mut c_void, duplicate: *mut c_void, mismatched: *mut c_void,
 ) -> i32 {
     use raw::android::{VoipEndpointKind, VoipRouteCatalog, VoipRouteError};
     use telecom_state::{AppCallSession, CallDirection};
@@ -2223,6 +2224,17 @@ extern "system" fn Java_JniSmoke_voipRouteCatalog(
     assert_eq!(options[0].kind(), options[1].kind());
     assert_ne!(options[0], options[1]);
     assert!(matches!(catalog.endpoint(&env, &foreign, options[0]), Err(VoipRouteError::WrongSession)));
+    let report = NonNull::new(report).unwrap();
+    let unknown = NonNull::new(unknown).unwrap();
+    let duplicate = NonNull::new(duplicate).unwrap();
+    let mismatched = NonNull::new(mismatched).unwrap();
+    assert!(!unsafe { env.is_same_object(report, second) }.unwrap());
+    assert_eq!(unsafe { catalog.resolve_reported_endpoint(&env, &session, report) }, Ok(Some(options[1])));
+    assert_eq!(unsafe { catalog.resolve_reported_endpoint(&env, &session, unknown) }, Ok(None));
+    assert_eq!(unsafe { catalog.resolve_reported_endpoint(&env, &session, mismatched) }, Err(VoipRouteError::InvalidEndpointIdentity));
+    assert_eq!(unsafe { catalog.resolve_reported_endpoint(&env, &foreign, report) }, Err(VoipRouteError::WrongSession));
+    unsafe { catalog.refresh(&env, &session, duplicate) }.unwrap();
+    assert_eq!(unsafe { catalog.resolve_reported_endpoint(&env, &session, report) }, Err(VoipRouteError::AmbiguousEndpointIdentity));
     unsafe { catalog.refresh(&env, &session, replacement) }.unwrap();
     assert!(matches!(catalog.endpoint(&env, &session, options[0]), Err(VoipRouteError::StaleChoice)));
     let choice = catalog.choices(&session).unwrap().next().unwrap();
@@ -2240,7 +2252,9 @@ extern "system" fn Java_JniSmoke_voipRouteCatalog(
     unsafe { catalog.refresh(&env, &session, empty) }.unwrap();
     assert_eq!(catalog.choices(&session).unwrap().count(), 0);
     assert!(matches!(catalog.endpoint(&env, &session, choice), Err(VoipRouteError::StaleChoice)));
+    assert_eq!(unsafe { catalog.resolve_reported_endpoint(&env, &session, report) }, Ok(None));
     session.platform_closed();
+    assert_eq!(unsafe { catalog.resolve_reported_endpoint(&env, &session, report) }, Err(VoipRouteError::InactiveSession));
     assert!(matches!(catalog.endpoint(&env, &session, choice), Err(VoipRouteError::InactiveSession)));
     0
 }

@@ -70,6 +70,9 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     first: *mut c_void,
     second: *mut c_void,
     third: *mut c_void,
+    reported: *mut c_void,
+    unmatched: *mut c_void,
+    duplicate_ids: *mut c_void,
 ) -> i32 {
     use lutin_android_bridge::{
         raw::android::{VoipEndpointKind, VoipRouteCatalog, VoipRouteError},
@@ -127,6 +130,23 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         ) {
             return Ok(6);
         }
+        let reported = NonNull::new(reported).ok_or("missing reported test endpoint")?;
+        let other_id = NonNull::new(unmatched).ok_or("missing unmatched test endpoint")?;
+        let second_wrapper = NonNull::new(second).ok_or("missing selectable test endpoint")?;
+        if unsafe { env.is_same_object(reported, second_wrapper)? }
+            || unsafe { catalog.resolve_reported_endpoint(&env, &session, reported)? } != Some(second_token)
+            || unsafe { catalog.resolve_reported_endpoint(&env, &session, other_id)? }.is_some()
+        {
+            return Ok(10);
+        }
+        let duplicates = NonNull::new(duplicate_ids).ok_or("missing duplicate test list")?;
+        unsafe { second_catalog.refresh(&env, &session, duplicates)? };
+        if !matches!(
+            unsafe { second_catalog.resolve_reported_endpoint(&env, &session, reported) },
+            Err(VoipRouteError::AmbiguousEndpointIdentity)
+        ) {
+            return Ok(11);
+        }
         unsafe { catalog.refresh(&env, &session, replacement)? };
         if !matches!(
             catalog.endpoint(&env, &session, removed),
@@ -144,6 +164,9 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
             if !unsafe { env.is_same_object(chosen.as_raw(), expected) }? {
                 return Ok(8);
             }
+        }
+        if unsafe { catalog.resolve_reported_endpoint(&env, &session, reported)? } != Some(choice) {
+            return Ok(12);
         }
         session.platform_closed();
         if !matches!(
