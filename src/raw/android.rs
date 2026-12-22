@@ -3,6 +3,8 @@
 
 #[path = "android_calls.rs"]
 mod calls;
+#[path = "components.rs"]
+mod components;
 #[path = "intent.rs"]
 pub(crate) mod intent;
 #[path = "storage.rs"]

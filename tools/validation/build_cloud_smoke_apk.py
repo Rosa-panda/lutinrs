@@ -2,6 +2,7 @@
 """Build a disposable cloud-test launcher for the in-tree LutinRS demo only."""
 import argparse
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -13,6 +14,7 @@ from check_callback_apk import check_manifest, check_packaging, LIMIT_APK, LIMIT
 PACKAGE = "dev.lutinrs.runnable"
 LIBRARY = "liblutinrs_runnable_demo.so"
 CLASS = f"{PACKAGE}.CloudActivity"
+RECEIVER = f"{PACKAGE}.CloudReceiver"
 MANIFEST = f'''<manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="{PACKAGE}" android:versionCode="1" android:versionName="1">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
@@ -25,6 +27,7 @@ MANIFEST = f'''<manifest xmlns:android="http://schemas.android.com/apk/res/andro
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <receiver android:name="{RECEIVER}" android:exported="false" />
     </application>
 </manifest>
 '''
@@ -33,6 +36,17 @@ MANIFEST = f'''<manifest xmlns:android="http://schemas.android.com/apk/res/andro
 def run(*args, capture=False):
     return subprocess.run(args, check=True, text=True, timeout=120,
                           stdout=subprocess.PIPE if capture else None).stdout
+
+
+def check_receiver_manifest(tree, badging):
+    receivers = re.findall(r"(?m)^ *E: receiver[^\n]*\n((?: +A:[^\n]*\n)*)", tree)
+    expected_name = re.compile(r'android:name[^=]*="' + re.escape(RECEIVER) + r'"(?:\s|$)')
+    if (len(receivers) != 1
+            or not expected_name.search(receivers[0])
+            or not re.search(r"android:exported[^=]*=\(type 0x12\)0x0(?:\s|$)", receivers[0])):
+        raise ValueError("signed APK does not declare exactly one non-exported test receiver")
+    if re.search(r"(?m)^uses-permission", badging):
+        raise ValueError("unexpected permission in disposable smoke APK")
 
 
 def build(source, callback, cli, sdk, platform, abi, output):
@@ -47,15 +61,19 @@ def build(source, callback, cli, sdk, platform, abi, output):
     native_path = f"lib/{abi}/{LIBRARY}"
     with tempfile.TemporaryDirectory(prefix="lutinrs-cloud-smoke-") as scratch:
         root = Path(scratch)
-        dex = root / "classes.dex"
-        spec = Path(__file__).resolve().parents[1] / "lutinrs/specs/cloud-activity.toml"
-        run(cli, "emit", spec, "-o", dex)
-        if not 0x70 <= dex.stat().st_size <= LIMIT_DEX:
-            raise ValueError("generated launcher DEX has an invalid size")
-        description = run(sdk / "dexdump", dex, capture=True)
-        if (f"L{CLASS.replace('.', '/')};" not in description
-                or "Landroid/app/NativeActivity;" not in description):
-            raise ValueError("generated DEX does not describe the smoke launcher")
+        spec_root = Path(__file__).resolve().parents[1] / "lutinrs/specs"
+        classes = [
+            ("classes.dex", "cloud-activity.toml", CLASS, "Landroid/app/NativeActivity;"),
+            ("classes2.dex", "cloud-receiver.toml", RECEIVER, "Landroid/content/BroadcastReceiver;"),
+        ]
+        for filename, spec, class_name, superclass in classes:
+            dex = root / filename
+            run(cli, "emit", spec_root / spec, "-o", dex)
+            if not 0x70 <= dex.stat().st_size <= LIMIT_DEX:
+                raise ValueError(f"{filename} has an invalid size")
+            description = run(sdk / "dexdump", dex, capture=True)
+            if f"L{class_name.replace('.', '/')};" not in description or superclass not in description:
+                raise ValueError(f"{filename} does not describe the expected component")
         manifest = root / "AndroidManifest.xml"
         manifest.write_text(MANIFEST, encoding="utf-8")
         unsigned = root / "unsigned.apk"
@@ -69,7 +87,8 @@ def build(source, callback, cli, sdk, platform, abi, output):
                 raise ValueError("expected one native library for the selected ABI")
             result.writestr(native_path, original.read(native[0]),
                             compress_type=zipfile.ZIP_STORED)
-            result.write(dex, "classes.dex", compress_type=zipfile.ZIP_STORED)
+            for filename, *_ in classes:
+                result.write(root / filename, filename, compress_type=zipfile.ZIP_STORED)
         aligned = root / "aligned.apk"
         run(sdk / "zipalign", "-P", "16", "-f", "4", unsigned, aligned)
         # Disposable debug key only. Never use a user's release key or existing keystore.
@@ -88,11 +107,14 @@ def build(source, callback, cli, sdk, platform, abi, output):
         check_manifest(badging, PACKAGE, 26, abi)
         if f"launchable-activity: name='{CLASS}'" not in badging:
             raise ValueError("signed APK lacks the generated launcher")
+        tree = run(sdk / "aapt", "dump", "xmltree", signed, "AndroidManifest.xml", capture=True)
+        check_receiver_manifest(tree, badging)
         check_packaging(signed, abi, LIBRARY, expected)
         with zipfile.ZipFile(signed) as final:
-            entries = [i for i in final.infolist() if i.filename == "classes.dex"]
-            if len(entries) != 1 or final.read(entries[0]) != dex.read_bytes():
-                raise ValueError("signed APK DEX differs from generated launcher")
+            for filename, *_ in classes:
+                entries = [i for i in final.infolist() if i.filename == filename]
+                if len(entries) != 1 or final.read(entries[0]) != (root / filename).read_bytes():
+                    raise ValueError(f"signed APK {filename} differs from generated component")
         if signed.stat().st_size > LIMIT_APK:
             raise ValueError("signed APK exceeds smoke size limit")
         # The final path is created only after all verification. No overwrite.

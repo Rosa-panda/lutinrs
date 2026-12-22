@@ -16,10 +16,23 @@ use lutin_android_bridge::{
 mod callback;
 use callback::{CALLBACK_SPEC, RUN};
 
+const APP_PACKAGE: &str = "dev.lutinrs.runnable";
 static DEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/callback.dex"));
 
 extern "system" fn run(_env: *mut c_void, _this: *mut c_void) {
     log::info!("Android delivered Runnable.run() to Rust");
+}
+
+// This symbol is used only by the disposable cloud-test APK's generated
+// non-exported manifest receiver. No untrusted Intent contents are read.
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_CloudReceiver_onReceive(
+    _env: *mut c_void,
+    _this: *mut c_void,
+    _context: *mut c_void,
+    _intent: *mut c_void,
+) {
+    log::info!("Android delivered app-local manifest receiver to Rust");
 }
 
 fn verify_app_storage(
@@ -46,7 +59,7 @@ fn verify_app_storage(
             env.app_package_name(activity)?,
         )
     };
-    if package != "dev.lutinrs.runnable" {
+    if package != APP_PACKAGE {
         return Err("Context package differs from demo manifest".into());
     }
     // Verify the real default Context layout, not a restriction in the library.
@@ -72,7 +85,7 @@ fn verify_app_storage(
     Ok(())
 }
 
-fn submit(app: &AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
+fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std::error::Error>> {
     // SAFETY: NativeActivity owns the VM and the Activity; app remains live
     // throughout this call. with_attached_env supplies only this thread's env.
     let vm = unsafe { Vm::from_raw(app.vm_as_ptr()) }?;
@@ -175,6 +188,19 @@ fn submit(app: &AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
             };
             // SAFETY: our generated Runnable has no fields or constructor invariants.
             let runnable = unsafe { class.alloc_instance() }?;
+            // Only the generated test launcher has this non-exported
+            // receiver. The ordinary NativeActivity starter never sends it.
+            // SAFETY: the same live Activity is a Context for this app.
+            if !*receiver_sent
+                && unsafe { env.object_class_name(activity) }?
+                    == format!("{APP_PACKAGE}.CloudActivity")
+            {
+                // SAFETY: explicit fixed class in this app's package.
+                unsafe {
+                    env.send_app_broadcast(activity, &format!("{APP_PACKAGE}.CloudReceiver"))
+                }?;
+                *receiver_sent = true;
+            }
             // SAFETY: receiver is a live NativeActivity; the instance implements Runnable.
             unsafe { env.activity_run_on_ui_thread(activity, &runnable) }?;
             Ok(())
@@ -201,13 +227,14 @@ fn android_main(app: AndroidApp) {
     log::info!("LutinRS activity instance {instance} created");
     let mut done = false;
     let mut submitted = false;
+    let mut receiver_sent = false;
     while !done {
         app.poll_events(None, |event| match event {
             PollEvent::Main(MainEvent::Resume { .. }) => {
                 if submitted {
                     log::info!("LutinRS activity instance {instance} resumed without resubmission");
                 } else {
-                    match submit(&app) {
+                    match submit(&app, &mut receiver_sent) {
                         Ok(()) => submitted = true,
                         Err(error) => log::error!("Could not submit bridge callback: {error:?}"),
                     }

@@ -343,7 +343,7 @@ impl<'env, 'thread> NamedExtras<'env, 'thread> {
     }
 }
 
-fn new_key<'env, 'thread>(
+pub(super) fn new_key<'env, 'thread>(
     env: &'env Env<'thread>,
     name: &str,
 ) -> Result<OwnedRef<'env, 'thread>, Error> {

@@ -28,6 +28,10 @@ fn validates_and_emits_both_shapes_without_overwriting() {
             "cloud-activity",
             include_str!("../specs/cloud-activity.toml"),
         ),
+        (
+            "cloud-receiver",
+            include_str!("../specs/cloud-receiver.toml"),
+        ),
     ] {
         let spec = format!("{file}.toml");
         let output = format!("{file}.dex");

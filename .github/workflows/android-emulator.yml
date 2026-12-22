@@ -6,6 +6,9 @@ on:
       - 'examples/runnable/**'
       - 'tools/validation/check-emulator-callback.sh'
       - 'tools/validation/check_callback_apk.py'
+      - 'tools/validation/build_cloud_smoke_apk.py'
+      - 'tools/validation/test_build_cloud_smoke_apk.py'
+      - 'tools/lutinrs/specs/cloud-*.toml'
       - 'tools/validation/test_check_callback_apk.py'
       - '.github/workflows/android-emulator.yml'
   workflow_dispatch:
@@ -58,12 +61,23 @@ jobs:
             echo 'Expected exactly one fresh callback.dex in the emulator build.' >&2
             exit 1
           fi
-          python3 -m unittest discover -s ../../tools/validation -p 'test_check_callback_apk.py'
+          python3 -m unittest discover -s ../../tools/validation -p 'test_*apk.py'
           python3 ../../tools/validation/check_callback_apk.py \
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --apk target/debug/apk/lutinrs-runnable-demo.apk --package dev.lutinrs.runnable \
             --min-api 26 --abi x86_64 --library liblutinrs_runnable_demo.so --dex "${dex_files[0]}"
-      - name: Cold launch twice and verify the Rust callback
+      - name: Package the generated app-local manifest receiver
+        run: |
+          cargo build --locked -p lutinrs
+          mapfile -t dex_files < <(find examples/runnable/target/x86_64-linux-android/debug/build -type f -path '*/out/callback.dex')
+          test "${#dex_files[@]}" = 1
+          python3 tools/validation/build_cloud_smoke_apk.py \
+            --source-apk examples/runnable/target/debug/apk/lutinrs-runnable-demo.apk \
+            --callback-dex "${dex_files[0]}" --lutinrs target/debug/lutinrs \
+            --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
+            --abi x86_64 --output "$RUNNER_TEMP/cloud-smoke.apk"
+      - name: Verify Activity and app-local receiver callbacks
         run: |
           # Make avdmanager and the emulator resolve the same SDK user and
           # AVD paths, independent of the runner's preexisting environment.
@@ -82,7 +96,7 @@ jobs:
             -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on > emulator.log 2>&1 &
           emulator_pid=$!
           trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
-          if ! bash tools/validation/check-emulator-callback.sh examples/runnable/target/debug/apk/lutinrs-runnable-demo.apk; then
+          if ! bash tools/validation/check-emulator-callback.sh "$RUNNER_TEMP/cloud-smoke.apk" cloud; then
             tail -60 emulator.log
             exit 1
           fi

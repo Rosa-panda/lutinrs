@@ -366,7 +366,9 @@ extern "system" fn Java_JniSmoke_metadata(
             _ => std::process::abort(),
         };
     }
-    let ok = read(c"getAction") == Ok(Some("fixture.action".into()))
+    // SAFETY: the fixture receiver is a live Java object in this frame.
+    let ok = unsafe { env.object_class_name(receiver) } == Ok("JniSmoke$ExtraFixture".into())
+        && read(c"getAction") == Ok(Some("fixture.action".into()))
         && read(c"getDataString") == Ok(Some("fixture:雪🦀\0".into()))
         && read(c"getType") == Ok(None)
         && read(c"emptyText") == Ok(Some(String::new()))

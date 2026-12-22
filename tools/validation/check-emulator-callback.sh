@@ -4,7 +4,13 @@ set -euo pipefail
 apk=${1:?Pass the Runnable demo APK}
 serial=emulator-5554
 package=dev.lutinrs.runnable
-launch="$package/android.app.NativeActivity"
+mode=${2:-native}
+case "$mode" in
+    native) launch="$package/android.app.NativeActivity"; receiver_expected=0 ;;
+    cloud) launch="$package/$package.CloudActivity"; receiver_expected=1 ;;
+    *) echo "Unknown smoke mode: $mode" >&2; exit 2 ;;
+esac
+receiver_marker='Android delivered app-local manifest receiver to Rust'
 marker='Android delivered Runnable.run() to Rust'
 test -f "$apk"
 adb_cmd() { timeout 25 adb -s "$serial" "$@"; }
@@ -35,8 +41,9 @@ check_callback() {
         pid=$(adb_cmd shell pidof -s "$package" | tr -d '\r' || true)
         if [[ $pid =~ ^[0-9]+$ && $pid != "$previous_pid" ]]; then
             output=$(adb_cmd logcat -d --pid="$pid" -v threadtime -s 'lutinrs-demo:I' '*:S')
-            if awk -v pid="$pid" -v marker="$marker" '
+            if awk -v pid="$pid" -v marker="$marker" -v receiver_marker="$receiver_marker" -v expected_receiver="$receiver_expected" '
                 index($0, marker) && $3 == pid { count++; if ($4 == pid) main++ }
+                $3 == pid && index($0, receiver_marker) { received++; if ($4 == pid) receiver_main++ }
                 $3 == pid && index($0, "LutinRS verified Intent extras") { extras++ }
                 $3 == pid && index($0, "LutinRS verified Intent metadata") { metadata++ }
                 $3 == pid && index($0, "LutinRS verified Intent primitives") { primitives++ }
@@ -44,13 +51,14 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified retained class across attachments") { retained++ }
             $3 == pid && index($0, "LutinRS verified parent-checked retained binding") { bound++ }
                 $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
-                END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && storage == 1 && context == 1 && retained == 1 && bound == 1) }
+                END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && storage == 1 && context == 1 && retained == 1 && bound == 1 && received == expected_receiver && receiver_main == expected_receiver) }
             ' <<< "$output"; then
                 # Wait briefly for a duplicate callback from the same launch.
                 sleep 1
                 output=$(adb_cmd logcat -d --pid="$pid" -v threadtime -s 'lutinrs-demo:I' '*:S')
-                if awk -v pid="$pid" -v marker="$marker" '
+                if awk -v pid="$pid" -v marker="$marker" -v receiver_marker="$receiver_marker" -v expected_receiver="$receiver_expected" '
                     index($0, marker) && $3 == pid { count++; if ($4 == pid) main++ }
+                    $3 == pid && index($0, receiver_marker) { received++; if ($4 == pid) receiver_main++ }
                     $3 == pid && index($0, "LutinRS verified Intent extras") { extras++ }
                     $3 == pid && index($0, "LutinRS verified Intent metadata") { metadata++ }
                     $3 == pid && index($0, "LutinRS verified Intent primitives") { primitives++ }
@@ -58,7 +66,7 @@ check_callback() {
                     $3 == pid && index($0, "LutinRS verified retained class across attachments") { retained++ }
                     $3 == pid && index($0, "LutinRS verified parent-checked retained binding") { bound++ }
                     $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
-                    END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && storage == 1 && context == 1 && retained == 1 && bound == 1) }
+                    END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && storage == 1 && context == 1 && retained == 1 && bound == 1 && received == expected_receiver && receiver_main == expected_receiver) }
                 ' <<< "$output"; then
                     printf '%s\n' "$output" >&2
                     printf '%s\n' "$pid"
@@ -94,11 +102,12 @@ check_warm_resume() {
     for (( attempt=0; attempt<20; attempt++ )); do
         [[ $(adb_cmd shell pidof -s "$package" | tr -d '\r') == "$pid" ]] || return 1
         output=$(adb_cmd logcat -d --pid="$pid" -v threadtime -s 'lutinrs-demo:I' '*:S')
-        if awk -v pid="$pid" -v marker="$marker" -v before="$before" '
+        if awk -v pid="$pid" -v marker="$marker" -v receiver_marker="$receiver_marker" -v expected_receiver="$receiver_expected" -v before="$before" '
             $3 == pid && index($0, "LutinRS activity instance 1 resumed without resubmission") { resumes++ }
             $3 == pid && index($0, "LutinRS activity instance") && index($0, "created") { created++ }
             $3 == pid && index($0, marker) { callbacks++; if ($4 == pid) main++ }
-            END { exit !(resumes > before && created == 1 && callbacks == 1 && main == 1) }
+            $3 == pid && index($0, receiver_marker) { received++; if ($4 == pid) receiver_main++ }
+            END { exit !(resumes > before && created == 1 && callbacks == 1 && main == 1 && received == expected_receiver && receiver_main == expected_receiver) }
         ' <<< "$output"; then
             printf '%s\n' "$output" >&2
             printf 'Warm resume verified in process %s; no second callback.\n' "$pid"
@@ -113,9 +122,11 @@ check_warm_resume() {
 # Replace only this disposable demo task, not the process. The Android flags
 # finish the old Activity and create a new root; never treat a restarted PID
 # as recreation. This is a replacement test, not configuration-change coverage.
+# am does not accept the long-form new-task option on API 35. Use the documented
+# FLAG_ACTIVITY_NEW_TASK (0x10000000) | FLAG_ACTIVITY_CLEAR_TASK (0x00008000).
 check_activity_replacement() {
     local pid=$1 output='' start=''
-    start=$(adb_cmd shell am start -W --activity-new-task --activity-clear-task -n "$launch" \
+    start=$(adb_cmd shell am start -W -f 0x10008000 -n "$launch" \
         -a dev.lutinrs.SMOKE -d lutinrs-smoke://fixture -t text/plain \
         --ez lutinrs-smoke-bool true --ez lutinrs-smoke-false false \
         --el lutinrs-smoke-long -9876543210123 \
@@ -126,7 +137,7 @@ check_activity_replacement() {
     for (( attempt=0; attempt<20; attempt++ )); do
         [[ $(adb_cmd shell pidof -s "$package" | tr -d '\r') == "$pid" ]] || return 1
         output=$(adb_cmd logcat -d --pid="$pid" -v threadtime -s 'lutinrs-demo:I' '*:S')
-        if awk -v pid="$pid" -v marker="$marker" '
+        if awk -v pid="$pid" -v marker="$marker" -v receiver_marker="$receiver_marker" -v expected_receiver="$receiver_expected" '
             $3 == pid && index($0, "LutinRS activity instance 1 destroyed") { destroyed++ }
             $3 == pid && index($0, "LutinRS activity instance 2 created") { new_instance++ }
             $3 == pid && index($0, "LutinRS activity instance") && index($0, "created") { created++ }
@@ -138,7 +149,8 @@ check_activity_replacement() {
             $3 == pid && index($0, "LutinRS verified retained class across attachments") { retained++ }
             $3 == pid && index($0, "LutinRS verified parent-checked retained binding") { bound++ }
             $3 == pid && index($0, marker) { callbacks++; if ($4 == pid) main++ }
-            END { exit !(destroyed == 1 && new_instance == 1 && created == 2 && callbacks == 2 && main == 2 && primitives == 2 && metadata == 2 && extras == 2 && context == 2 && storage == 2 && retained == 2 && bound == 2) }
+            $3 == pid && index($0, receiver_marker) { received++; if ($4 == pid) receiver_main++ }
+            END { exit !(destroyed == 1 && new_instance == 1 && created == 2 && callbacks == 2 && main == 2 && primitives == 2 && metadata == 2 && extras == 2 && context == 2 && storage == 2 && retained == 2 && bound == 2 && received == 2 * expected_receiver && receiver_main == 2 * expected_receiver) }
         ' <<< "$output"; then
             # Observe a second sample, to reject late double registration.
             if [[ $matched == 1 ]]; then

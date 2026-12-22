@@ -1,0 +1,10 @@
+# A disposable test-only app-local manifest receiver.
+kind = "manifest-class"
+class = "Ldev/lutinrs/runnable/CloudReceiver;"
+superclass = "Landroid/content/BroadcastReceiver;"
+library = "lutinrs_runnable_demo"
+
+[[methods]]
+name = "onReceive"
+params = ["Landroid/content/Context;", "Landroid/content/Intent;"]
+ret = "V"

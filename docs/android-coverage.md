@@ -292,3 +292,25 @@ accepts a parent in its public constructor. [ClassLoader.getParent](https://docs
 may return null and may throw. The host JVM confirms actual app-loader
 parent identity, a different loader, and platform/bootstrap distinctions.
 No throughput or latency estimate is asserted.
+
+### App-local manifest receiver
+
+The disposable cloud APK now includes a generated NativeActivity subclass
+and a second DEX with an ordinary BroadcastReceiver subclass. Its manifest
+has a single receiver with exported=false, no declared permissions. The demo
+recognizes its own cloud launcher via Object.getClass / Class.getName and
+requests an explicit broadcast to its own fixed receiver class using
+Context.sendBroadcast. The library helper checks that the class name is
+inside the supplied app's package and constructs the explicit component;
+it neither routes to arbitrary external apps nor changes permissions.
+The result is enqueue success, not delivery. The Rust receiver callback
+does not inspect incoming data.
+
+Android's [receiver manifest contract](https://developer.android.com/guide/topics/manifest/receiver-element)
+limits a non-exported receiver to eligible same-app/system/same-UID
+senders. [AOSP Android 15 Intent.setClassName](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/content/Intent.java)
+constructs ComponentName from the supplied Context and name. The packaging
+test checks both DEX files, the launcher, exported=false, no permissions,
+signature, alignment, and native ARM64 callback symbol. The emulator must
+separately observe exactly one Rust main-thread receiver callback per
+Activity instance; a repeated warm resume must not send another.

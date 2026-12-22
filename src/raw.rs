@@ -156,6 +156,7 @@ pub enum Error {
     StringTooLong,
     InvalidUtf16,
     InvalidDirectoryPath,
+    InvalidComponentName,
     TooManyNativeMethods,
     WrongDefiningLoader,
     ByteBufferTooLarge,
@@ -177,6 +178,9 @@ impl core::fmt::Display for Error {
             Self::MissingFunction(name) => write!(f, "JNI table does not contain {name}"),
             Self::NullResult(name) => write!(f, "{name} returned null without a Java exception"),
             Self::StringTooLong => f.write_str("Java string length is outside the supported range"),
+            Self::InvalidComponentName => {
+                f.write_str("expected a class name in the supplied app package")
+            }
             Self::InvalidDirectoryPath => {
                 f.write_str("Android did not return a usable absolute directory path")
             }
