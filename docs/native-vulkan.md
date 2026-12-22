@@ -77,3 +77,10 @@ drop destroys the image before freeing its memory and destroying the
 device. This applies only to this binding-only API: no queue command can
 refer to these unexposed handles. See the
 [Khronos device-child teardown rule](https://registry.khronos.org/VulkanSC/specs/1.0-extensions/man/html/vkDestroyDevice.html).
+
+The emulator fixture also decodes a deterministic PNG directly into a
+CPU-writable, GPU-sampleable F16 hardware allocation and passes that same
+allocation to Vulkan after synchronous CPU readback and unlock. This checks
+the resource handoff up to binding, not GPU sampling or the preservation of
+pixels across an external queue ownership/layout transition. Unsupported
+shared allocation or import is reported separately.

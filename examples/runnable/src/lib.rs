@@ -2022,13 +2022,16 @@ fn verify_native_png16_encode() -> Result<(), Box<dyn std::error::Error>> {
     {
         use lutin_android_bridge::native::{HardwareAllocationSupport, HardwareBuffer, HardwareBufferUsage, PixelFormat};
         let format = PixelFormat::RgbaF16;
-        let usage = HardwareBufferUsage::CpuReadWrite;
+        let shared = HardwareBufferUsage::CpuReadWriteGpuSampled;
+        let gpu_sampled = HardwareBuffer::allocation_support(2, 1, format, shared)?
+            == HardwareAllocationSupport::Supported;
+        let usage = if gpu_sampled { shared } else { HardwareBufferUsage::CpuReadWrite };
         match HardwareBuffer::allocation_support(2, 1, format, usage)? {
             HardwareAllocationSupport::Supported => {
                 let mut decoder = NativeImageDecoder::from_bytes(&output, 16)?
                     .into_f16()?.into_target_space(ImageDecodeTargetSpace::ExtendedLinearSrgb)?;
                 let mut native = HardwareBuffer::allocate(2, 1, format, usage)?;
-                // SAFETY: private new CPU-only allocation, no other access.
+                // SAFETY: private new allocation; no active GPU or other access.
                 let mut lock = unsafe { native.lock_write() }?;
                 let metadata = decoder.decode_hardware(&mut lock)?;
                 if metadata.color_space != view.color_space() || metadata.alpha_mode != view.alpha_mode() {
@@ -2047,6 +2050,29 @@ fn verify_native_png16_encode() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 read.unlock_sync()?;
                 log::info!("LutinRS verified direct Android RGBA F16 decode into native hardware buffer");
+                if gpu_sampled {
+                    use lutin_android_bridge::native::{NativeVulkanInstance, VulkanError};
+                    // Keep the same allocation: no upload, pixel copy, or
+                    // reinterpretation between the decoder and Vulkan.
+                    let binding = (|| -> Result<bool, VulkanError> {
+                        let instance = NativeVulkanInstance::for_hardware_images()?;
+                        let mut device = instance.hardware_image_device()?;
+                        // SAFETY: CPU read unlock completed; this is the
+                        // same private allocation and no GPU work is pending.
+                        let bound = unsafe { device.bind_f16_buffer(&mut native) }?;
+                        Ok(bound.dimensions() == (2, 1)
+                            && bound.pixel_format() == format
+                            && bound.allocation_size() != 0)
+                    })();
+                    match binding {
+                        Ok(true) => log::info!("LutinRS verified Vulkan binds the same Android-decoded F16 buffer"),
+                        Ok(false) => return Err("decoder-to-Vulkan F16 binding metadata mismatch".into()),
+                        Err(VulkanError::Unavailable) => log::info!("LutinRS Android-decoded F16 Vulkan binding unavailable"),
+                        Err(error) => return Err(error.into()),
+                    }
+                } else {
+                    log::info!("LutinRS Android-decoded F16 Vulkan binding unavailable");
+                }
             }
             _ => log::info!("LutinRS Android F16 CPU buffer allocation unavailable"),
         }
