@@ -95,6 +95,10 @@ pub enum MediaCodecError {
     InvalidConfig,
     InvalidTimeout,
     FlushNotReady,
+    RenderObservationUnsupported,
+    RenderObservationUnavailable,
+    RenderObservationActive,
+    RenderObservationAlreadyStarted,
     InvalidTimestamp,
     Unavailable,
     InputEnded,
@@ -677,6 +681,10 @@ impl Drop for CodecPacket<'_> {
         let _ = self.finish();
     }
 }
+
+#[path = "codec_render_observer.rs"]
+mod codec_render_observer;
+pub use codec_render_observer::CodecRenderReports;
 
 #[path = "video_surface.rs"]
 mod video_surface;

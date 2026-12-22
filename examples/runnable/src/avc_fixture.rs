@@ -190,6 +190,11 @@ fn fixture(completed_release_fence: Option<NativeSyncFence>) -> Result<(), Strin
     };
     let mut decoder =
         NativeAvcSurfaceDecoder::new(window, config).map_err(|e| e.to_string())?;
+    let mut render_reports = match decoder.observe_rendered_frames() {
+        Ok(reports) => Some(reports),
+        Err(lutin_android_bridge::native::MediaCodecError::RenderObservationUnsupported) => None,
+        Err(error) => return Err(error.to_string()),
+    };
     let input = [(FRAME_A, 100_000), (FRAME_B, 300_000)];
     let mut sent = 0;
     let mut input_ended = false;
@@ -322,6 +327,35 @@ fn fixture(completed_release_fence: Option<NativeSyncFence>) -> Result<(), Strin
     };
     if consumer.try_latest().map_err(|e| format!("owned YUV latest: {e:?}"))?.is_some() {
         return Err("AVC frame that was discarded reached the surface".into());
+    }
+    if let Some(reports) = &mut render_reports {
+        let report_deadline = Instant::now() + Duration::from_millis(600);
+        let observed = loop {
+            let snapshot = reports.take_snapshot().map_err(|e| e.to_string())?;
+            if let Some(sample) = snapshot.latest {
+                break (sample, snapshot.samples);
+            }
+            if Instant::now() >= report_deadline {
+                return Err("codec did not report the synthetic surface render event".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        if observed.0.presentation_time_us != 100_000 || observed.0.system_time_ns == 0 {
+            return Err("codec render time report did not refer to the submitted frame".into());
+        }
+        use lutin_android_bridge::native::MediaCodecError;
+        if !matches!(decoder.flush_for_seek(), Err(MediaCodecError::RenderObservationActive)) {
+            return Err("codec seek was not blocked while its observer was active".into());
+        }
+        decoder.stop_render_observation().map_err(|e| e.to_string())?;
+        if !matches!(decoder.observe_rendered_frames(), Err(MediaCodecError::RenderObservationAlreadyStarted)) {
+            return Err("retired render observation was reattached to the same codec".into());
+        }
+        let closed = reports.take_snapshot().map_err(|e| e.to_string())?;
+        if !closed.closed || closed.latest != Some(observed.0) || closed.samples != observed.1 {
+            return Err("decoder render observation did not close and preserve its report".into());
+        }
+        log::info!("LutinRS verified native codec render-time report and observer retirement");
     }
     decoder.close().map_err(|e| e.to_string())?;
     if transferred {

@@ -60,12 +60,18 @@ TYPE(AMediaExtractor_getSampleTime,int64_t(*)(AMediaExtractor*));
 TYPE(AMediaExtractor_getSampleFlags,uint32_t(*)(AMediaExtractor*));
 TYPE(AMediaExtractor_readSampleData,ssize_t(*)(AMediaExtractor*,uint8_t*,size_t));
 TYPE(AMediaExtractor_advance,bool(*)(AMediaExtractor*));
+#if __ANDROID_API__ >= 33
+_Static_assert(__builtin_types_compatible_p(AMediaCodecOnFrameRendered,
+ void(*)(AMediaCodec*,void*,int64_t,int64_t)), "codec render notification ABI");
+TYPE(AMediaCodec_setOnFrameRenderedCallback,
+ media_status_t(*)(AMediaCodec*,AMediaCodecOnFrameRendered,void*));
+#endif
 #if __ANDROID_API__ >= 28
 TYPE(AMediaExtractor_getSampleSize,ssize_t(*)(AMediaExtractor*));
 #endif
 
 C
-for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26 aarch64-linux-android28 armv7a-linux-androideabi28 i686-linux-android28 x86_64-linux-android28; do
+for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26 aarch64-linux-android28 armv7a-linux-androideabi28 i686-linux-android28 x86_64-linux-android28 aarch64-linux-android33 armv7a-linux-androideabi33 i686-linux-android33 x86_64-linux-android33; do
  "$bin/$triple-clang" -x c -std=c11 -fsyntax-only "$src"
  printf 'AMediaCodec ABI matched: %s\n' "$triple"
 done

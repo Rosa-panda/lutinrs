@@ -1,7 +1,8 @@
 //! App-owned, unencrypted AVC streamed directly into a native producer surface.
+use super::codec_render_observer::Subscription;
 use super::{
     check, timeout, AMediaCodec_dequeueOutputBuffer, AMediaCodec_getOutputFormat,
-    AMediaCodec_releaseOutputBuffer, BufferInfo, Codec, CodecFormat, CodecPacketInfo, InputResult,
+    AMediaCodec_releaseOutputBuffer, BufferInfo, Codec, CodecFormat, CodecPacketInfo, CodecRenderReports, InputResult,
     MediaCodecError, NativeAudioCodec, AGAIN, BUFFERS_CHANGED, FORMAT_CHANGED,
 };
 use crate::native::{NativeWindow, TimerClock, TimerDeadline};
@@ -51,6 +52,9 @@ impl AvcSurfaceConfig<'_> {
 /// to that surface instead of ever retrieving or mapping decoded bytes in
 /// Rust. The window is borrowed until the codec is stopped and released.
 pub struct NativeAvcSurfaceDecoder<'window> {
+    // Retire this token before the codec is stopped/deleted on Drop.
+    render_subscription: Option<Subscription>,
+    render_registered: bool,
     // Reuse the private native owner/input-slot machinery. Its audio output
     // methods are not exposed for a surface codec.
     core: NativeAudioCodec,
@@ -80,6 +84,8 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
             return Err(MediaCodecError::Poisoned);
         }
         Ok(Self {
+            render_subscription: None,
+            render_registered: false,
             core: NativeAudioCodec::open_configured(
                 config.format()?,
                 c"video/avc",
@@ -157,6 +163,30 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
         self.core.queue(&[], 0, true, wait)
     }
 
+    /// Observe render timestamps before output polling (API 33+). The
+    /// platform may delay or omit samples. This does not change synchronous
+    /// buffer ownership or imply presentation on a display.
+    pub fn observe_rendered_frames(&mut self) -> Result<CodecRenderReports, MediaCodecError> {
+        self.core.ready()?;
+        if self.render_registered || self.saw_output {
+            return Err(MediaCodecError::RenderObservationAlreadyStarted);
+        }
+        let (subscription, reports) = Subscription::start(self.core.raw)?;
+        self.render_registered = true;
+        self.render_subscription = Some(subscription);
+        Ok(reports)
+    }
+
+    /// Close the observation and freeze its snapshot. A new subscription
+    /// requires a new codec so late native events cannot be retagged.
+    pub fn stop_render_observation(&mut self) -> Result<(), MediaCodecError> {
+        if let Some(subscription) = self.render_subscription.take() {
+            drop(subscription);
+            Subscription::clear(self.core.raw)?;
+        }
+        Ok(())
+    }
+
     /// Abandon codec buffers before seeking in the same stream format.
     /// A fresh codec or a post-flush decoder without observed output must
     /// not be flushed: Android can lose early codec-specific data. Start
@@ -164,6 +194,9 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
     /// can remain at the Surface consumer and must be handled by the app.
     pub fn flush_for_seek(&mut self) -> Result<(), MediaCodecError> {
         self.core.ready()?;
+        if self.render_subscription.is_some() {
+            return Err(MediaCodecError::RenderObservationActive);
+        }
         if !self.saw_output {
             return Err(MediaCodecError::FlushNotReady);
         }
@@ -243,8 +276,10 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
         }))
     }
 
-    pub fn close(self) -> Result<(), MediaCodecError> {
-        self.core.close()
+    pub fn close(mut self) -> Result<(), MediaCodecError> {
+        let observation = self.stop_render_observation();
+        let codec = self.core.close();
+        observation.and(codec)
     }
 }
 

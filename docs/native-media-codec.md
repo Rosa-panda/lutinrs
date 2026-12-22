@@ -209,3 +209,24 @@ Host tests check unaligned stereo, wrap and full-ring behavior. The disposable
 Android AAC fixture compares exact bytes against the drained PCM, with no
 microphone, playback, or external media. The path avoids an intermediate
 conversion allocation; it is not end-to-end zero-copy.
+
+### Informational surface-decoder render observations (API 33+)
+
+The app-owned AVC surface decoder can register the public
+[NDK render notification](https://developer.android.com/ndk/reference/group/media#a-mediacodec_set-on-frame-rendered-callback)
+before output polling. It is not asynchronous input/output buffer mode.
+The native callback copies only timestamps into a coalescing Rust snapshot
+and uses a nonblocking FD to wake the app. No user code runs on the codec
+thread, and the callback carries an opaque token rather than a Rust pointer.
+An unpublished or missing callback does not change which output buffers were
+submitted, visible at the app consumer, or actually presented on a display.
+
+Stopping removes the token and closes the observer before the explicit
+native unregister. Late notifications cannot access freed memory or update
+the final snapshot. Do not flush while observing; stop observation first,
+and use a new decoder if another independent observation is needed.
+The bounded snapshot may coalesce or discard samples during contention.
+The fixture verifies the event's media time for a submitted synthetic frame
+and verifies retirement; it does not read physical display timing.
+
+Reference: [AOSP NDK render callback registration and dispatch](https://android.googlesource.com/platform/frameworks/av/+/e8898de104/media/ndk/NdkMediaCodec.cpp).
