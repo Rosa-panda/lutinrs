@@ -47,6 +47,10 @@ public final class JniSmoke {
     static final class DirectoryFixture {
         java.io.File getFilesDir() { return new java.io.File("/fixture/文件"); }
         java.io.File getCacheDir() { return new java.io.File("/fixture/cache"); }
+        java.io.File getNoBackupFilesDir() { return new java.io.File("/fixture/no_backup"); }
+        java.io.File getCodeCacheDir() { return new java.io.File("/fixture/code_cache"); }
+        java.io.File getDataDir() { return new java.io.File("/fixture"); }
+        String getPackageName() { return "dev.lutinrs.fixture"; }
         java.io.File noDirectory() { return null; }
         java.io.File invalidDirectory() {
             return new java.io.File("/fixture") {

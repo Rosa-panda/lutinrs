@@ -279,6 +279,14 @@ extern "system" fn Java_JniSmoke_storage(
     for _ in 0..64 {
         let ok = read(c"getFilesDir").as_deref() == Ok(std::path::Path::new("/fixture/文件"))
             && read(c"getCacheDir").as_deref() == Ok(std::path::Path::new("/fixture/cache"))
+            && read(c"getNoBackupFilesDir").as_deref()
+                == Ok(std::path::Path::new("/fixture/no_backup"))
+            && read(c"getCodeCacheDir").as_deref()
+                == Ok(std::path::Path::new("/fixture/code_cache"))
+            && read(c"getDataDir").as_deref() == Ok(std::path::Path::new("/fixture"))
+            // SAFETY: live fixture receiver and exact declaration of getPackageName.
+            && unsafe { raw::android::storage::read_package_name(&env, receiver, &class) }.as_deref()
+                == Ok("dev.lutinrs.fixture")
             && read(c"noDirectory") == Err(Error::NullResult("fixture directory"))
             && read(c"invalidDirectory") == Err(Error::InvalidDirectoryPath)
             && read(c"relativeDirectory") == Err(Error::InvalidDirectoryPath);

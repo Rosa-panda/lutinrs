@@ -33,6 +33,29 @@ fn verify_app_storage(
     if cache == files {
         return Err("app cache directory must differ from files".into());
     }
+    // SAFETY: the same live Context supplies all of these values.
+    let (data, no_backup, code_cache, package) = unsafe {
+        (
+            env.app_data_dir(activity)?,
+            env.app_no_backup_dir(activity)?,
+            env.app_code_cache_dir(activity)?,
+            env.app_package_name(activity)?,
+        )
+    };
+    if package != "dev.lutinrs.runnable" {
+        return Err("Context package differs from demo manifest".into());
+    }
+    // Verify the real default Context layout, not a restriction in the library.
+    let directories = [&files, &cache, &no_backup, &code_cache];
+    for (i, &directory) in directories.iter().enumerate() {
+        if !directory.starts_with(&data) || directory == &data || !directory.is_dir() {
+            return Err("app-private directory is missing or outside data root".into());
+        }
+        if directories[..i].contains(&directory) {
+            return Err("unexpected duplicate app-private directory".into());
+        }
+    }
+    log::info!("LutinRS verified app context metadata");
     // Only the test demo writes a disposable, exclusively created probe.
     let probe = cache.join(format!(".lutinrs-smoke-{}", std::process::id()));
     let file = std::fs::OpenOptions::new()

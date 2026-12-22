@@ -36,7 +36,8 @@ check_callback() {
                 index($0, marker) && $3 == pid { count++; if ($4 == pid) main++ }
                 $3 == pid && index($0, "LutinRS verified Intent extras") { extras++ }
                 $3 == pid && index($0, "LutinRS verified app storage directories") { storage++ }
-                END { exit !(count == 1 && main == 1 && extras == 1 && storage == 1) }
+                $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
+                END { exit !(count == 1 && main == 1 && extras == 1 && storage == 1 && context == 1) }
             ' <<< "$output"; then
                 # Wait briefly for a duplicate callback from the same launch.
                 sleep 1
@@ -45,7 +46,8 @@ check_callback() {
                     index($0, marker) && $3 == pid { count++; if ($4 == pid) main++ }
                     $3 == pid && index($0, "LutinRS verified Intent extras") { extras++ }
                 $3 == pid && index($0, "LutinRS verified app storage directories") { storage++ }
-                END { exit !(count == 1 && main == 1 && extras == 1 && storage == 1) }
+                    $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
+                    END { exit !(count == 1 && main == 1 && extras == 1 && storage == 1 && context == 1) }
                 ' <<< "$output"; then
                     printf '%s\n' "$output" >&2
                     printf '%s\n' "$pid"
@@ -56,11 +58,11 @@ check_callback() {
         fi
         sleep 1
     done
-    printf 'Storage, Intent read or unique Rust main-thread callback missing (pid=%s).\n%s\n' "$pid" "$output" >&2
+    printf 'Context, storage, Intent read or unique Rust main-thread callback missing (pid=%s).\n%s\n' "$pid" "$output" >&2
     adb_cmd logcat -d -t 40 -s 'AndroidRuntime:E' 'lutinrs-demo:E' '*:S' >&2 || true
     return 1
 }
 
 first=$(check_callback '')
 second=$(check_callback "$first")
-printf 'App storage, Intent read and Rust main-thread callback verified after both cold launches (%s, %s).\n' "$first" "$second"
+printf 'App context, storage, Intent read and Rust main-thread callback verified after both cold launches (%s, %s).\n' "$first" "$second"

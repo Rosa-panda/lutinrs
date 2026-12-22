@@ -8,17 +8,18 @@ System-provided JVM/Android and SDK/NDK tooling remain prerequisites.
 | Area | Works in this draft | Fill next, in this order |
 | --- | --- | --- |
 | Direct JNI ABI | Thread-bound environment, GetVersion, ExceptionCheck, FindClass, and scoped local/global class references | Process-lifetime references with VM-owned cleanup; typed calls and object references |
-| Native registration | Shared declaration and DEX generation; direct RegisterNatives and explicit class loading with defining-loader checks | Direct API 26+ scoped binding and instance allocation; next add lifetime-safe process reuse and migrate the sample app |
-| Threading and Activity | Direct GetJavaVM/GetEnv and owned attach/detach; runnable smoke example | Direct Activity and UI-thread dispatch, then sample migration |
+| Native registration | Shared declaration and DEX generation; direct RegisterNatives, explicit class loading with defining-loader checks and API 26+ scoped binding / instance allocation | Lifetime-safe VM/class-loader scoped reuse and explicit teardown |
+| Threading and Activity | Direct GetJavaVM/GetEnv, owned attach/detach, Activity loader and main-thread dispatch; direct Runnable sample | Same-process warm-resume and Activity-recreation tests; lifecycle-safe dispatch ownership |
 | Framework components | Interface callbacks; manifest subclass DEX output | Manifest receiver packaging and device acceptance; then services/components when an app needs them |
-| Framework and NDK calls | Read device SDK level; scoped Activity Intent integer / text extras; app-internal files/cache paths | Add small API-level-checked modules from actual app needs, e.g. Intent extras and scoped file access |
-| Tooling | Scaffold a pinned standalone app, validate declarations, emit DEX | Add explicit packaging checks and a device/benchmark command only as they become repeatable |
+| Framework and NDK calls | Read device SDK level; scoped Activity Intent integer / text extras; app-internal files/cache/no-backup/code-cache/data paths and package name | Add small API-level-checked modules from actual app needs, e.g. Intent extras and scoped file access |
+| Tooling | Scaffold a pinned standalone app, validate declarations, emit DEX | Reproducible physical smoke packaging and benchmark command; APK signature, ABI and DEX verification already available |
 
 The default bridge crate has no third-party runtime dependency. The Runnable
 example and CLI starter call the direct path for scoped DEX binding and
 Activity dispatch. android-activity remains the app bootstrap and has its
 own JNI dependencies; the optional bridge runtime remains a comparison
-path. Android device execution is not yet recorded.
+path. Android 35 emulator and the initial physical main-thread callback
+have been recorded; newer APIs still require physical-device acceptance.
 
 ## Verification checkpoints
 
@@ -160,3 +161,27 @@ value and exclusively creates/removes a disposable cache probe, without
 logging the paths. [Tauri 2.12.0](https://github.com/tauri-apps/tauri/blob/tauri-v2.12.0/crates/tauri/mobile/android/src/main/java/app/tauri/PathPlugin.kt#L102-L105)
 also takes the app cache's absolute path from the Activity; LutinRS uses
 direct JNI instead of a plugin dispatch layer.
+
+### Context metadata and storage scope
+
+The additional directory getters call `Context.getNoBackupFilesDir` (API
+21), `getCodeCacheDir` (API 21) and `getDataDir` (API 24). All are within
+our API 26 minimum. `app_package_name` returns the supplied Context's
+package rather than inferring it from a process or path. No external
+storage permission is necessary. Use no-backup storage for app data that
+must not participate in Android's automatic backup; generated code cache
+may be evicted on upgrades. Data roots can depend on storage protection.
+The library does not assume directory names, parent paths or a particular
+storage mode; only the demo checks its default Context layout.
+
+Source review: [Context](https://developer.android.com/reference/android/content/Context)
+and [AOSP Android 15 ContextImpl](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/app/ContextImpl.java)
+use distinct private-directory initialization and credential/device-protected
+roots. The same existing JNI call signatures and scoped references are
+reused without a new runtime dependency. Host fixtures cover the direct
+getter path; the Android smoke checks the package against the manifest and
+all four distinct subdirectories against the actual data root.
+
+[AndroidX ContextCompat, ce4a69f](https://github.com/androidx/androidx/blob/ce4a69f26b7a715e92d02c4e8885f6d55a3e77fd/core/core/src/main/java/androidx/core/content/ContextCompat.java)
+also delegates no-backup/code-cache paths to Context and gates getDataDir
+at API 24; the LutinRS API 26 floor makes a legacy fallback unnecessary.
