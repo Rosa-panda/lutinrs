@@ -131,3 +131,14 @@ length limit after reading each duplicated descriptor. The reply can
 outlive its parcel, endpoint and request. The fixture also verifies a
 handler rejection and an over-budget reply. This is app-owned same-process
 Binder, not an endpoint discovery or cross-application protocol.
+
+These private handlers execute synchronously on the caller thread, even
+on the serialized path. A byte or descriptor budget does not cap handler
+run time. Do not hold a lock the handler may re-enter or run unbounded
+work on the UI thread. Caller-storage replies avoid a Rust vector only
+at the receiver; allocations in the handler and Android Parcel encoding
+still apply. If the job only needs to move to a worker in this process,
+use the app's normal Rust scheduling rather than a local Binder call.
+The fixture compares exact caller and handler thread identity and checks
+the handler completed before the call returned.
+See [Android's local Binder threading rules](https://developer.android.com/develop/background-work/services/aidl#Defining).

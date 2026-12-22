@@ -3937,12 +3937,23 @@ fn relay_sealed_aac_asset(
     source: lutin_android_bridge::native::SealedAppMemory,
 ) -> Result<lutin_android_bridge::native::SealedAppMemory, Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{AppLocalBinder, SealedAppMemory};
-    use std::{fs::File, os::unix::fs::MetadataExt};
+    use core::num::NonZeroI32;
+    use std::{fs::File, os::unix::fs::MetadataExt, sync::Arc};
 
     // The app-local endpoint returns the very descriptor it received.
     // It never maps media bytes or transfers them inline in a parcel.
+    let caller = std::thread::current().id();
+    let done = Arc::new(AtomicUsize::new(0));
+    let called = done.clone();
+    let reject = NonZeroI32::new(-23).ok_or("nonzero fixture rejection")?;
     let endpoint = AppLocalBinder::builder(|_, value| Ok(value))
-        .with_sealed_reply_handler(128 * 1024, |_, memory| Ok(memory))?
+        .with_sealed_reply_handler(128 * 1024, move |_, memory| {
+            if std::thread::current().id() != caller {
+                return Err(reject);
+            }
+            called.fetch_add(1, Ordering::Relaxed);
+            Ok(memory)
+        })?
         .build()?;
     let identity = |memory: &SealedAppMemory| {
         let file = File::from(memory.as_fd().try_clone_to_owned()?);
@@ -3951,11 +3962,15 @@ fn relay_sealed_aac_asset(
     };
     let original = identity(&source)?;
     let reply = endpoint.exchange_sealed_memory(0, &source)?;
+    if done.load(Ordering::Relaxed) != 1 {
+        return Err("private Binder handler did not complete on its caller before return".into());
+    }
     if identity(&reply)? != original || reply.len() != source.len() {
         return Err("same-process Binder relay substituted the sealed APK allocation".into());
     }
     drop(endpoint);
     drop(source);
+    log::info!("LutinRS verified private Binder handler completes on the calling thread");
     Ok(reply)
 }
 

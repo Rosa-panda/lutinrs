@@ -850,8 +850,11 @@ impl AppLocalBinder {
     }
 
     /// Copy a bounded same-process reply directly into caller storage,
-    /// without allocating a Rust reply vector. Only a successful native
-    /// copy returns an initialized prefix. Do not assume a returned error
+    /// without allocating the caller's Rust reply vector. The handler
+    /// still creates its reply and Binder still serializes the byte array.
+    /// The same-process handler runs synchronously on this calling thread:
+    /// do not hold locks it can re-enter or do unbounded work on the UI thread.
+    /// Only a successful native copy returns an initialized prefix. Do not assume a returned error
     /// initializes any portion of the destination; the unused tail is never read.
     pub fn exchange_bytes_into<'out>(
         &self,
@@ -912,6 +915,7 @@ impl AppLocalBinder {
     /// Exchange checked anonymous memory with this private endpoint. Binder
     /// transfers independent FD ownership; both sides recheck the complete
     /// immutable and non-executable seals before a descriptor is exposed.
+    /// This is synchronous on the calling thread, not a Binder worker.
     pub fn exchange_sealed_memory(
         &self,
         operation: u16,
