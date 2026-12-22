@@ -250,3 +250,17 @@ checks one non-sync packet before issuing the request, requires a subsequent
 real sync flag, and decodes the app-generated EGL colors. The assertion accepts either of the
 two later packets to honor the codec's asynchronous hint contract. It does not
 measure hardware encode throughput.
+
+
+### Adaptive AVC controls
+
+`AvcEncoderControls` can send a bounded target bitrate and a sync-frame
+request together using one native parameter object. Validation uses the
+same bitrate range as initial setup. An empty change or invalid rate is
+rejected before Android is called; the Surface and codec remain owned by
+the app. The running synthetic fixture checks native acceptance of a new
+target alongside a sync request and verifies a subsequent sync packet.
+It does not claim that the configured rate was actually reached or that
+all fields take effect atomically.
+
+Source: [MediaCodec dynamic video bitrate parameter](https://developer.android.com/reference/android/media/MediaCodec#PARAMETER_KEY_VIDEO_BITRATE).

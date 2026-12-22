@@ -11,6 +11,42 @@ unsafe extern "C" {
     fn AMediaCodec_signalEndOfInputStream(codec: *mut super::Codec) -> i32;
 }
 
+fn bitrate_value(bits_per_second: u32) -> Result<i32, MediaCodecError> {
+    if !(16_000..=40_000_000).contains(&bits_per_second) {
+        return Err(MediaCodecError::InvalidConfig);
+    }
+    Ok(bits_per_second as i32)
+}
+
+/// Controls sent together to the started AVC encoder. Native acceptance
+/// is not atomic application and does not report the effective bitrate.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct AvcEncoderControls {
+    pub target_bitrate: Option<u32>,
+    pub request_sync_frame: bool,
+}
+impl AvcEncoderControls {
+    const SYNC_ONLY: Self = Self {
+        target_bitrate: None,
+        request_sync_frame: true,
+    };
+
+    fn format(self) -> Result<CodecFormat, MediaCodecError> {
+        let bitrate = self.target_bitrate.map(bitrate_value).transpose()?;
+        if bitrate.is_none() && !self.request_sync_frame {
+            return Err(MediaCodecError::InvalidConfig);
+        }
+        let mut params = CodecFormat::new()?;
+        if let Some(bitrate) = bitrate {
+            params.set_int(c"video-bitrate", bitrate);
+        }
+        if self.request_sync_frame {
+            params.set_int(c"request-sync", 0);
+        }
+        Ok(params)
+    }
+}
+
 /// Bounded ordinary AVC encoder settings for a native input Surface.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AvcSurfaceEncodeConfig {
@@ -26,17 +62,17 @@ impl AvcSurfaceEncodeConfig {
             || !(16..=4096).contains(&self.height)
             || !self.width.is_multiple_of(2)
             || !self.height.is_multiple_of(2)
-            || !(16_000..=40_000_000).contains(&self.bitrate)
             || !(1..=120).contains(&self.frames_per_second)
             || !(1..=10).contains(&self.keyframe_seconds)
         {
             return Err(MediaCodecError::InvalidConfig);
         }
+        let bitrate = bitrate_value(self.bitrate)?;
         let mut format = CodecFormat::new()?;
         format.set_string(c"mime", c"video/avc");
         format.set_int(c"width", self.width as i32);
         format.set_int(c"height", self.height as i32);
-        format.set_int(c"bitrate", self.bitrate as i32);
+        format.set_int(c"bitrate", bitrate);
         format.set_int(c"frame-rate", self.frames_per_second as i32);
         format.set_int(c"i-frame-interval", self.keyframe_seconds as i32);
         // Public MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface.
@@ -61,7 +97,13 @@ impl AvcSurfaceEncoderOutput<'_> {
     /// Surface is borrowed. A successful request is not a frame observation.
     /// Confirm with the flag and timestamp of a later output packet.
     pub fn request_sync_frame(&mut self) -> Result<(), MediaCodecError> {
-        request_sync_frame(self.core)
+        self.set_controls(AvcEncoderControls::SYNC_ONLY)
+    }
+
+    /// Send an optional rate target and/or sync request while drawing into
+    /// the input Surface, without stopping or replacing the codec.
+    pub fn set_controls(&mut self, controls: AvcEncoderControls) -> Result<(), MediaCodecError> {
+        set_controls(self.core, controls)
     }
 
     pub fn poll(&mut self, timeout: Duration) -> Result<CodecOutput<'_>, MediaCodecError> {
@@ -111,7 +153,13 @@ impl NativeAvcSurfaceEncoder {
     /// No automatic retries and no synthetic output flags. If the codec
     /// ignores the hint, output packets remain the only authority.
     pub fn request_sync_frame(&mut self) -> Result<(), MediaCodecError> {
-        request_sync_frame(&mut self.core)
+        self.set_controls(AvcEncoderControls::SYNC_ONLY)
+    }
+
+    /// Change the rate target and/or request a sync frame. Invalid or empty
+    /// controls are refused before native parameter dispatch.
+    pub fn set_controls(&mut self, controls: AvcEncoderControls) -> Result<(), MediaCodecError> {
+        set_controls(&mut self.core, controls)
     }
 
     pub fn finish_input(&mut self) -> Result<(), MediaCodecError> {
@@ -138,17 +186,18 @@ impl NativeAvcSurfaceEncoder {
     }
 }
 
-fn request_sync_frame(core: &mut NativeAudioCodec) -> Result<(), MediaCodecError> {
+fn set_controls(
+    core: &mut NativeAudioCodec,
+    controls: AvcEncoderControls,
+) -> Result<(), MediaCodecError> {
     core.ready()?;
     if core.input_eos {
         return Err(MediaCodecError::InputEnded);
     }
-    let mut params = CodecFormat::new()?;
-    // Android's public MediaCodec parameter key is request-sync with integer zero.
-    params.set_int(c"request-sync", 0);
+    let params = controls.format()?;
     // SAFETY: the started exclusive AVC encoder and NDK params live for the
     // call. Android does not adopt the AMediaFormat (caller drops it).
-    check("AMediaCodec_setParameters(request-sync)", unsafe {
+    check("AMediaCodec_setParameters", unsafe {
         AMediaCodec_setParameters(core.raw.as_ptr(), params.raw.as_ptr())
     })
 }

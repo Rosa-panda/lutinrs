@@ -77,7 +77,7 @@ pub use egl::{CurrentEgl, EglConfig, EglContext, EglDisplay, EglError, EglSurfac
 mod media_codec;
 #[cfg(target_os = "android")]
 pub use media_codec::{
-    AacAudioConfig, AvcSurfaceConfig, AvcSurfaceEncodeConfig, AvcSurfaceEncoderOutput, CodecFormat, CodecOutput, CodecPacket, CodecPacketInfo, CodecRenderReports,
+    AacAudioConfig, AvcEncoderControls, AvcSurfaceConfig, AvcSurfaceEncodeConfig, AvcSurfaceEncoderOutput, CodecFormat, CodecOutput, CodecPacket, CodecPacketInfo, CodecRenderReports,
     InputResult, MediaCodecError, NativeAudioCodec, NativeAvcSurfaceDecoder, NativeAvcSurfaceEncoder,
     SurfaceVideoFrame, SurfaceVideoOutput,
 };

@@ -694,4 +694,4 @@ pub use video_surface::{
 
 #[path = "video_encoder.rs"]
 mod video_encoder;
-pub use video_encoder::{AvcSurfaceEncodeConfig, AvcSurfaceEncoderOutput, NativeAvcSurfaceEncoder};
+pub use video_encoder::{AvcEncoderControls, AvcSurfaceEncodeConfig, AvcSurfaceEncoderOutput, NativeAvcSurfaceEncoder};

@@ -1,7 +1,7 @@
 //! App-generated EGL colors encoded and decoded without physical capture.
 use lutin_android_bridge::native::{
-    AvcSurfaceEncodeConfig, CodecFormat, CodecOutput, EglDisplay, InputResult, MediaCodecError,
-    NativeAvcSurfaceDecoder, NativeAvcSurfaceEncoder, SurfaceVideoOutput,
+    AvcEncoderControls, AvcSurfaceEncodeConfig, CodecFormat, CodecOutput, EglDisplay, InputResult,
+    MediaCodecError, NativeAvcSurfaceDecoder, NativeAvcSurfaceEncoder, SurfaceVideoOutput,
 };
 use std::time::{Duration, Instant};
 
@@ -93,7 +93,21 @@ fn encode_and_decode() -> Result<(), Box<dyn std::error::Error>> {
                         "native AVC baseline did not include an ordinary non-sync frame".into(),
                     );
                 }
-                drain.request_sync_frame()?;
+                let invalid = drain.set_controls(AvcEncoderControls {
+                    target_bitrate: Some(0),
+                    request_sync_frame: true,
+                });
+                if invalid != Err(MediaCodecError::InvalidConfig)
+                    || drain.set_controls(AvcEncoderControls::default())
+                        != Err(MediaCodecError::InvalidConfig)
+                {
+                    return Err("native AVC encoder accepted invalid live controls".into());
+                }
+                drain.set_controls(AvcEncoderControls {
+                    target_bitrate: Some(220_000),
+                    request_sync_frame: true,
+                })?;
+                log::info!("LutinRS native AVC accepted a new target and sync request");
             }
             // SAFETY: current context owns the fixture Surface exclusively.
             unsafe {
