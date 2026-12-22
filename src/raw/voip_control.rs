@@ -51,6 +51,46 @@ const CONTROL: &CStr = c"android/telecom/CallControl";
 const EXECUTOR: &CStr = c"java/util/concurrent/Executor";
 const OUTCOME: &CStr = c"android/os/OutcomeReceiver";
 const CHANGE: &CStr = c"(Ljava/util/concurrent/Executor;Landroid/os/OutcomeReceiver;)V";
+const DISCONNECT: &CStr =
+    c"(Landroid/telecom/DisconnectCause;Ljava/util/concurrent/Executor;Landroid/os/OutcomeReceiver;)V";
+
+fn local_cause<'env, 'thread>(
+    env: &'env Env<'thread>,
+) -> Result<super::super::OwnedRef<'env, 'thread>, Error> {
+    let class = env.find_class(c"android/telecom/DisconnectCause")?;
+    let local = class.static_int(c"LOCAL")?;
+    let ctor = method_id(
+        env,
+        &class,
+        c"<init>",
+        c"(I)V",
+        "DisconnectCause constructor",
+    )?;
+    let table = env.ready_table()?;
+    let (new, delete) = unsafe {
+        (
+            addr_of!((*table).new_object_a).read(),
+            addr_of!((*table).delete_local_ref).read(),
+        )
+    };
+    let new = new.ok_or(Error::MissingFunction("NewObjectA"))?;
+    let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+    let args = [JValue { int: local }];
+    // SAFETY: public one-int constructor and Android's own LOCAL value.
+    env.owned_ref(
+        unsafe {
+            new(
+                env.ptr.as_ptr(),
+                class.0.ptr.as_ptr(),
+                ctor.as_ptr(),
+                args.as_ptr(),
+            )
+        },
+        delete,
+        "local Android DisconnectCause",
+    )
+}
+
 const ROUTE: &CStr =
     c"(Landroid/telecom/CallEndpoint;Ljava/util/concurrent/Executor;Landroid/os/OutcomeReceiver;)V";
 
@@ -239,15 +279,54 @@ impl<'owner, 'vm> AppVoipControl<'owner, 'vm> {
         executor: NonNull<c_void>,
         receiver: NonNull<c_void>,
     ) -> Result<AppVoipOutcome<'owner, 'vm>, VoipControlError> {
+        if !matches!(
+            pending.operation(),
+            CallTransition::Activate | CallTransition::Hold
+        ) {
+            return Err(VoipControlError::UnsupportedTransition);
+        }
+        unsafe { self.submit_phase_transition(env, session, pending, executor, receiver) }
+    }
+
+    /// Submit one deliberate local hang-up for this application's own call.
+    /// Uses only Android's LOCAL cause; it cannot end a carrier or foreign call.
+    ///
+    /// # Safety
+    /// Only an explicit user hang-up is valid. Executor and fresh outcome
+    /// receiver must be live same-VM references and must not reenter the
+    /// borrowed session while submission is in progress.
+    pub unsafe fn submit_disconnect(
+        &self,
+        env: &Env<'_>,
+        session: &mut AppCallSession,
+        pending: PendingTransition,
+        executor: NonNull<c_void>,
+        receiver: NonNull<c_void>,
+    ) -> Result<AppVoipOutcome<'owner, 'vm>, VoipControlError> {
+        if pending.operation() != CallTransition::Disconnect {
+            return Err(VoipControlError::UnsupportedTransition);
+        }
+        unsafe { self.submit_phase_transition(env, session, pending, executor, receiver) }
+    }
+
+    unsafe fn submit_phase_transition(
+        &self,
+        env: &Env<'_>,
+        session: &mut AppCallSession,
+        pending: PendingTransition,
+        executor: NonNull<c_void>,
+        receiver: NonNull<c_void>,
+    ) -> Result<AppVoipOutcome<'owner, 'vm>, VoipControlError> {
         if session.identity() != self.session
             || session.pending() != Some(pending)
             || pending.origin() != CallOrigin::App
         {
             return Err(VoipControlError::WrongTransaction);
         }
-        let name = match pending.operation() {
-            CallTransition::Activate => c"setActive",
-            CallTransition::Hold => c"setInactive",
+        let (name, signature) = match pending.operation() {
+            CallTransition::Activate => (c"setActive", CHANGE),
+            CallTransition::Hold => (c"setInactive", CHANGE),
+            CallTransition::Disconnect => (c"disconnect", DISCONNECT),
             _ => return Err(VoipControlError::UnsupportedTransition),
         };
         self.vm.check_env(env)?;
@@ -260,7 +339,18 @@ impl<'owner, 'vm> AppVoipControl<'owner, 'vm> {
         }
         let target = self.control.local(env)?;
         let control_class = env.find_class(CONTROL)?;
-        let method = method_id(env, &control_class, name, CHANGE, "CallControl transition")?;
+        let method = method_id(
+            env,
+            &control_class,
+            name,
+            signature,
+            "CallControl transition",
+        )?;
+        let cause = if pending.operation() == CallTransition::Disconnect {
+            Some(local_cause(env)?)
+        } else {
+            None
+        };
         let table = env.ready_table()?;
         let call = unsafe { addr_of!((*table).call_void_method_a).read() }
             .ok_or(Error::MissingFunction("CallVoidMethodA"))?;
@@ -273,12 +363,22 @@ impl<'owner, 'vm> AppVoipControl<'owner, 'vm> {
         }
         let args = [
             JValue {
+                object: cause
+                    .as_ref()
+                    .map_or(core::ptr::null_mut(), |value| value.ptr.as_ptr()),
+            },
+            JValue {
                 object: executor.as_ptr(),
             },
             JValue {
                 object: receiver.as_ptr(),
             },
         ];
+        let args = if cause.is_some() {
+            &args[..]
+        } else {
+            &args[1..]
+        };
         // SAFETY: all objects are typed live same-VM refs; matching logical
         // token claims a single send, and the callback cannot reenter it.
         unsafe {

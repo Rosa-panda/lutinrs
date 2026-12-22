@@ -174,3 +174,17 @@ fresh reordered endpoint, wrong/stale options, duplicate requests,
 wrong callback identity, and timeout. ART reflects the actual SDK route
 method descriptor; it never invokes a real endpoint change. This is not
 a global audio-device, carrier call or hardware-routing control.
+
+
+### Explicit local VoIP hang-up
+
+`AppVoipControl::submit_disconnect` accepts only a deliberate local user
+action for an already app-owned call with the matching Rust Disconnect
+transition. It constructs the framework's public
+[`DisconnectCause.LOCAL`](https://developer.android.com/reference/android/telecom/DisconnectCause#LOCAL)
+and submits the matching CallControl method once. It does not let the app
+invent carrier, remote, or emergency causes. JNI return leaves the phase
+untouched; a matching accepted outcome closes the logical call and
+invalidates outstanding route selections. The host CheckJNI fixture verifies
+the cause, exact result receiver and duplicate rejection. ART validates the
+real descriptor and local-cause construction, not a live call operation.

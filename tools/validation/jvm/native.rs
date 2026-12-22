@@ -1662,6 +1662,44 @@ extern "system" fn Java_JniSmoke_voipControl(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_voipDisconnect(
+    ptr: *mut c_void, _: *mut c_void, control: *mut c_void, executor: *mut c_void,
+    receiver: *mut c_void, other: *mut c_void,
+) -> i32 {
+    use raw::android::VoipControlError;
+    use telecom_state::{AppCallSession, CallDirection, CallOrigin, CallPhase, CallTransition, Completion};
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let vm = env.java_vm().unwrap();
+    let control_ref = NonNull::new(control).unwrap();
+    let executor = NonNull::new(executor).unwrap();
+    let receiver = NonNull::new(receiver).unwrap();
+    let other = NonNull::new(other).unwrap();
+    let mut session = AppCallSession::new(CallDirection::Outgoing).unwrap();
+    let control = unsafe { env.retain_app_voip_control(&vm, control_ref, &session) }.unwrap();
+    session.platform_ready(true).unwrap();
+    let active = session.begin(CallOrigin::App, CallTransition::Activate).unwrap();
+    session.complete(active.id(), true).unwrap();
+    let end = session.begin(CallOrigin::App, CallTransition::Disconnect).unwrap();
+    assert!(matches!(
+        unsafe { control.submit_activation(&env, &mut session, end, executor, receiver) },
+        Err(VoipControlError::UnsupportedTransition)
+    ));
+    let pending = unsafe { control.submit_disconnect(&env, &mut session, end, executor, receiver) }.unwrap();
+    assert_eq!(session.phase(), CallPhase::Active);
+    assert!(matches!(
+        unsafe { control.submit_disconnect(&env, &mut session, end, executor, other) },
+        Err(VoipControlError::WrongTransaction)
+    ));
+    assert!(matches!(unsafe { pending.finish(&env, &mut session, other, true) }, Err(VoipControlError::WrongObject)));
+    assert_eq!(
+        unsafe { pending.finish(&env, &mut session, receiver, true) }.unwrap(),
+        Completion::Applied(CallPhase::Disconnected)
+    );
+    assert!(matches!(unsafe { pending.finish(&env, &mut session, receiver, true) }, Err(VoipControlError::WrongTransaction)));
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_voipRouteRequest(
     ptr: *mut c_void, _: *mut c_void, control: *mut c_void, executor: *mut c_void,
     initial: *mut c_void, replacement: *mut c_void, first: *mut c_void, second: *mut c_void, third: *mut c_void,

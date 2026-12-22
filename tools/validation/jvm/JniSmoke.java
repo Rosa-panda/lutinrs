@@ -33,6 +33,10 @@ public final class JniSmoke {
             android.os.OutcomeReceiver<Void, android.telecom.CallException> activation,
             android.os.OutcomeReceiver<Void, android.telecom.CallException> hold, boolean throwing);
     private static native int voipEndpointList(Object list, int mode);
+    private static native int voipDisconnect(
+            android.telecom.CallControl control, java.util.concurrent.Executor executor,
+            android.os.OutcomeReceiver<Void, android.telecom.CallException> receiver,
+            android.os.OutcomeReceiver<Void, android.telecom.CallException> other);
     private static native int voipRouteRequest(
             android.telecom.CallControl control, java.util.concurrent.Executor executor,
             Object initial, Object replacement,
@@ -397,6 +401,14 @@ public final class JniSmoke {
         var speaker = new android.telecom.CallEndpoint(4);
         var speakerAgain = new android.telecom.CallEndpoint(4);
         var future = new android.telecom.CallEndpoint(99);
+        var disconnectSpy = new android.telecom.CallControl();
+        var disconnectCount = new java.util.concurrent.atomic.AtomicInteger();
+        if (voipDisconnect(disconnectSpy, Runnable::run, value -> disconnectCount.incrementAndGet(),
+                    value -> { throw new AssertionError("wrong receiver called"); }) != 0
+                || disconnectSpy.disconnectRequests != 1
+                || disconnectSpy.lastDisconnectCode != android.telecom.DisconnectCause.LOCAL
+                || disconnectCount.get() != 1)
+            throw new AssertionError("VoIP local disconnect dispatch");
         var routeSpy = new android.telecom.CallControl();
         var streaming = new android.telecom.CallEndpoint(5);
         var routeCount = new java.util.concurrent.atomic.AtomicInteger();

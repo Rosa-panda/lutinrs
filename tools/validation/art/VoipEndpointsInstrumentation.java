@@ -6,6 +6,7 @@ import android.os.Bundle;
 import android.os.ParcelUuid;
 import android.telecom.CallEndpoint;
 import android.telecom.CallControl;
+import android.telecom.DisconnectCause;
 import android.os.OutcomeReceiver;
 import java.util.concurrent.Executor;
 import java.util.Arrays;
@@ -37,7 +38,10 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
                     || CallControl.class.getMethod("setInactive", Executor.class, OutcomeReceiver.class)
                         .getReturnType() != void.class
                     || CallControl.class.getMethod("requestCallEndpointChange", CallEndpoint.class,
-                            Executor.class, OutcomeReceiver.class).getReturnType() != void.class) {
+                            Executor.class, OutcomeReceiver.class).getReturnType() != void.class
+                    || CallControl.class.getMethod("disconnect", DisconnectCause.class,
+                            Executor.class, OutcomeReceiver.class).getReturnType() != void.class
+                    || new DisconnectCause(DisconnectCause.LOCAL).getCode() != DisconnectCause.LOCAL) {
                 throw new IllegalStateException("CallControl signatures");
             }
             int verification = verifyChoices(Arrays.asList(first, second, third), Arrays.asList(second, first, third), first, second, third);
@@ -47,6 +51,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
                 result.putString("lutinrs_voip_control_abi", "verified CallControl descriptors on ART");
                 result.putString("lutinrs_voip_catalog", "verified fresh app VoIP route choices on ART");
                 result.putString("lutinrs_voip_route_abi", "verified CallEndpoint request descriptor on ART");
+                result.putString("lutinrs_voip_disconnect_abi", "verified local VoIP disconnect descriptor on ART");
             } else {
                 result.putInt("native_verification_status", verification);
             }
