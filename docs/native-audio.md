@@ -295,3 +295,21 @@ AAudio capacity; Android may allocate a different positive value.
 The simulator checks one inactive stereo media stream with all five
 requests, including separate requested and actual capacity; no effect is attached and no audio is captured or played in
 that composition check.
+
+### Distinguish an app route request from Android's current route
+
+For a live VoIP audio session with granted focus and an accepted
+communication-mode request, `current_route_status` uses the public
+Android API 31 getter. It projects only current/requested categories
+and whether Android selected the exact device chosen by the application.
+An accepted setter call, or another device of the same category, is not
+confirmation. An inactive or cleanup-pending session does not query the
+framework route. No hardware addresses, device names, stable identities,
+or other apps' routing history are exposed.
+
+The synthetic JVM fixture checks refused inactive observation, an
+accepted request followed by a same-category nonmatching device, an
+exact match, and loss-of-focus refusal. It does not make a real call
+or change a user's route.
+
+Reference: [Android communication routing](https://developer.android.com/reference/android/media/AudioManager#getCommunicationDevice()).

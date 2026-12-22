@@ -122,6 +122,23 @@ impl core::fmt::Debug for CommunicationRoute {
             .finish_non_exhaustive()
     }
 }
+/// Whether Android's current communication route matches the exact
+/// ephemeral device this app asked to use. An accepted request alone
+/// does not mean the device was selected.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CommunicationRouteConfirmation {
+    NoRequest,
+    Unconfirmed,
+    Confirmed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CommunicationRouteStatus {
+    pub current: Option<CommunicationRouteKind>,
+    pub requested: Option<CommunicationRouteKind>,
+    pub confirmation: CommunicationRouteConfirmation,
+}
+
 /// Sole Rust lease of the app's own communication audio policy. Prepared
 /// without requesting focus or setting mode; explicit start changes them.
 /// Callback loss must be forwarded by the app's generated listener. This
@@ -136,6 +153,7 @@ pub struct CommunicationAudioSession<'owner, 'vm> {
     mode_requested: bool,
     mode_request_accepted: bool,
     route_requested: bool,
+    requested_route: Option<CommunicationRoute>,
     route_listener: Option<VmGlobalInstance<'owner, 'vm>>,
     needs_cleanup: bool,
 }
@@ -338,6 +356,7 @@ impl MainThread<'_, '_> {
             mode_requested: false,
             mode_request_accepted: false,
             route_requested: false,
+            requested_route: None,
             route_listener: None,
             needs_cleanup: false,
         })
@@ -689,8 +708,80 @@ impl CommunicationAudioSession<'_, '_> {
         }
         self.needs_cleanup = false;
         self.route_requested = previous || selected;
+        if selected {
+            self.requested_route = Some(route);
+        }
         Ok(selected)
     }
+    /// Observe Android's selected communication route after this app's
+    /// session has gained focus and requested communication mode. None
+    /// means the public API is not available below 31. No device names,
+    /// addresses, IDs or unrelated device enumeration are returned.
+    ///
+    /// Confirmation is an instantaneous route match, not a guarantee that
+    /// a PCM stream is audible or that Android cannot change the route.
+    pub fn current_route_status(
+        &self,
+        main: &MainThread<'_, '_>,
+    ) -> Result<Option<CommunicationRouteStatus>, Error> {
+        let env = main.env();
+        self.check(env)?;
+        if self.needs_cleanup {
+            return Err(Error::CommunicationCleanupRequired);
+        }
+        if !self.focus_granted || !self.mode_request_accepted {
+            return Err(Error::CommunicationRouteUnavailable);
+        }
+        if env.android_api_level()? < 31 {
+            return Ok(None);
+        }
+        let manager = self.manager.local(env)?;
+        let class = env.find_class(c"android/media/AudioManager")?;
+        let get = method_id(
+            env,
+            &class,
+            c"getCommunicationDevice",
+            c"()Landroid/media/AudioDeviceInfo;",
+            "AudioManager.getCommunicationDevice",
+        )?;
+        let manager = NonNull::new(manager.as_raw()).ok_or(Error::NullResult("AudioManager"))?;
+        let current = match unsafe { object(env, manager, get, &[], "current communication device") } {
+            Ok(device) => {
+                let class = env.find_class(c"android/media/AudioDeviceInfo")?;
+                if !unsafe { class.is_instance(device.ptr) }? {
+                    return Err(Error::UnexpectedJavaType("AudioDeviceInfo"));
+                }
+                let get_id = method_id(env, &class, c"getId", c"()I", "communication device identity")?;
+                let get_type = method_id(env, &class, c"getType", c"()I", "communication category")?;
+                let table = env.ready_table()?;
+                let call = unsafe { addr_of!((*table).call_int_method_a).read() }
+                    .ok_or(Error::MissingFunction("CallIntMethodA"))?;
+                let read = |method: NonNull<c_void>| {
+                    // SAFETY: exact live app framework AudioDeviceInfo, scalar access only.
+                    let value = unsafe {
+                        call(env.ptr.as_ptr(), device.ptr.as_ptr(), method.as_ptr(), core::ptr::null())
+                    };
+                    if env.exception_pending()? { Err(Error::PendingException) } else { Ok(value) }
+                };
+                Some((read(get_id)?, read(get_type)?))
+            }
+            Err(Error::NullResult(_)) => None,
+            Err(error) => return Err(error),
+        };
+        let confirmation = match self.requested_route {
+            None => CommunicationRouteConfirmation::NoRequest,
+            Some(requested) if current == Some((requested.id, requested.raw_kind)) => {
+                CommunicationRouteConfirmation::Confirmed
+            }
+            Some(_) => CommunicationRouteConfirmation::Unconfirmed,
+        };
+        Ok(Some(CommunicationRouteStatus {
+            current: current.map(|(_, raw)| raw.into()),
+            requested: self.requested_route.map(CommunicationRoute::kind),
+            confirmation,
+        }))
+    }
+
     fn release_route(&mut self, env: &Env<'_>) -> Result<(), Error> {
         if !self.route_requested {
             return Ok(());
@@ -720,6 +811,7 @@ impl CommunicationAudioSession<'_, '_> {
             return Err(Error::PendingException);
         }
         self.route_requested = false;
+        self.requested_route = None;
         Ok(())
     }
     /// Release only this session's explicit route choice; Android chooses default.
@@ -817,6 +909,9 @@ impl CommunicationAudioSession<'_, '_> {
             return Ok(None);
         };
         let class = env.find_class(c"android/media/AudioDeviceInfo")?;
+        if !unsafe { class.is_instance(device) }? {
+            return Err(Error::UnexpectedJavaType("AudioDeviceInfo"));
+        }
         let id = method_id(env, &class, c"getType", c"()I", "route change category")?;
         let table = env.ready_table()?;
         let call = unsafe { addr_of!((*table).call_int_method_a).read() }

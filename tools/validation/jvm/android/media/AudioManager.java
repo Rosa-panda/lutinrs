@@ -8,6 +8,7 @@ public final class AudioManager {
     public interface OnAudioFocusChangeListener { void onAudioFocusChange(int focus); }
     public int focusResult=1, requests, abandons, mode, selected=-1;
     public boolean failFirstAbandon;
+    private boolean returnUnmatchedRoute;
     public AudioFocusRequest active;
     public final java.util.List<String> operations = new java.util.ArrayList<>();
     public int requestAudioFocus(AudioFocusRequest request) {
@@ -35,7 +36,15 @@ public final class AudioManager {
     }
     public boolean setCommunicationDevice(AudioDeviceInfo route) {
         if (mode != 3 || route.getId() != 12) return false;
-        selected=route.getId(); operations.add("route"); return true;
+        selected=route.getId(); returnUnmatchedRoute=true; operations.add("route"); return true;
+    }
+    public AudioDeviceInfo getCommunicationDevice() {
+        if (mode != 3) throw new AssertionError("observed route outside active app mode");
+        if (returnUnmatchedRoute) {
+            returnUnmatchedRoute=false;
+            return new AudioDeviceInfo(99, 2);
+        }
+        return selected == 12 ? new AudioDeviceInfo(12, 2) : new AudioDeviceInfo(11, 1);
     }
     public void clearCommunicationDevice() { selected=-1; operations.add("clear"); }
 }

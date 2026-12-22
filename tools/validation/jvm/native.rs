@@ -845,8 +845,8 @@ extern "system" fn Java_JniSmoke_communicationAudio(
     let listener_class = env.find_class(c"JniSmoke$FocusFixture").unwrap();
     let listener = unsafe { listener_class.alloc_instance() }.unwrap();
     use raw::android::{
-        CommunicationAudioSession, CommunicationRoute, CommunicationRouteKind, FocusChange,
-        FocusDecision,
+        CommunicationAudioSession, CommunicationRoute, CommunicationRouteConfirmation,
+        CommunicationRouteKind, CommunicationRouteStatus, FocusChange, FocusDecision,
     };
     let result = unsafe { main.prepare_communication_audio(&vm, context, &listener) };
     if mode == 0 {
@@ -859,6 +859,7 @@ extern "system" fn Java_JniSmoke_communicationAudio(
     let mut session: CommunicationAudioSession<'_, '_> = result.unwrap();
     let prepared: raw::android::AudioSessionState = session.state();
     assert!(!prepared.focus_registered);
+    assert_eq!(session.current_route_status(&main), Err(Error::CommunicationRouteUnavailable));
     assert!(matches!(
         unsafe { main.prepare_communication_audio(&vm, context, &listener) },
         Err(Error::CommunicationAudioBusy)
@@ -892,11 +893,28 @@ extern "system" fn Java_JniSmoke_communicationAudio(
             .into_iter()
             .find(|x| x.kind() == CommunicationRouteKind::Speaker)
             .unwrap();
+        assert_eq!(session.current_route_status(&main).unwrap(), Some(CommunicationRouteStatus {
+            current: Some(CommunicationRouteKind::Earpiece),
+            requested: None,
+            confirmation: CommunicationRouteConfirmation::NoRequest,
+        }));
         assert_eq!(session.select_route(&main, speaker), Ok(true));
+        // Same category is not enough to confirm the exact requested device.
+        assert_eq!(session.current_route_status(&main).unwrap(), Some(CommunicationRouteStatus {
+            current: Some(CommunicationRouteKind::Speaker),
+            requested: Some(CommunicationRouteKind::Speaker),
+            confirmation: CommunicationRouteConfirmation::Unconfirmed,
+        }));
+        assert_eq!(session.current_route_status(&main).unwrap(), Some(CommunicationRouteStatus {
+            current: Some(CommunicationRouteKind::Speaker),
+            requested: Some(CommunicationRouteKind::Speaker),
+            confirmation: CommunicationRouteConfirmation::Confirmed,
+        }));
         session
             .on_focus_change(&main, FocusChange::LossTransient)
             .unwrap();
         assert!(!session.state().focus_granted);
+        assert_eq!(session.current_route_status(&main), Err(Error::CommunicationRouteUnavailable));
         assert_eq!(
             session.select_route(&main, speaker),
             Err(Error::CommunicationRouteUnavailable)
