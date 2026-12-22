@@ -59,3 +59,5 @@ application buffers or display acquisition are exposed.
 The optional emulator fixture fills a private RGBA allocation, imports it,
 then reads a single pixel via its own framebuffer. Unavailable extensions
 are recorded distinctly rather than claimed as successful GPU import.
+
+API33+ also exposes a one-shot preferred frame timeline (vsync identity, expected presentation and deadline) through the direct NDK callback. The callback validates its preferred index, copies only these scalars before platform data becomes invalid, and uses the same single generation slot. Timeline values are scheduling predictions, not measured frame rates. The app can explicitly fall back to timestamp-only mode on older releases.

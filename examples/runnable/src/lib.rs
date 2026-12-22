@@ -323,6 +323,43 @@ fn verify_virtual_motion_sensor(
     Ok(())
 }
 
+fn verify_local_binder() -> Result<(), Box<dyn std::error::Error>> {
+    use core::num::NonZeroI32;
+    use lutin_android_bridge::native::{AppLocalBinder, LocalBinderError};
+    use std::sync::Arc;
+    let captured = Arc::new(AtomicUsize::new(0));
+    let identity = Arc::downgrade(&captured);
+    let reject = NonZeroI32::new(-7).ok_or("nonzero code")?;
+    let endpoint = AppLocalBinder::new(move |operation, value| {
+        captured.fetch_add(1, Ordering::Relaxed);
+        match operation {
+            1 => Ok(value),
+            2 => value.checked_add(5).ok_or(reject),
+            _ => Err(reject),
+        }
+    })?;
+    // Actual Binder object is created by this test, never looked up
+    // through a service manager or sent to a different application.
+    if endpoint.call_direct(1, i64::MIN)? != i64::MIN
+        || endpoint.call_serialized(1, i64::MAX)? != i64::MAX
+        || endpoint.call_serialized(2, 37)? != 42
+        || !matches!(endpoint.call_serialized(9, 0), Err(LocalBinderError::Rejected(code)) if code == reject)
+        || identity
+            .upgrade()
+            .ok_or("missing Binder state")?
+            .load(Ordering::Relaxed)
+            != 4
+    {
+        return Err("local Binder scalar protocol mismatch".into());
+    }
+    drop(endpoint);
+    if identity.upgrade().is_some() {
+        return Err("Binder handler outlived its local endpoint".into());
+    }
+    log::info!("LutinRS verified direct NDK private local Binder endpoint");
+    Ok(())
+}
+
 fn verify_native_rgba_queue() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{AppRgbaQueue, ImageQueueError};
     fn receive(
@@ -524,8 +561,8 @@ fn verify_gpu_import() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn verify_native_frame_ticket() -> Result<(), Box<dyn std::error::Error>> {
-    std::thread::spawn(|| -> Result<(), String> {
+fn verify_native_frame_ticket(preferred: bool) -> Result<(), Box<dyn std::error::Error>> {
+    std::thread::spawn(move || -> Result<(), String> {
         use lutin_android_bridge::native::{FrameError, NativeFrameTicket, NativeLooper};
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             let mut looper = NativeLooper::prepare()?;
@@ -565,6 +602,29 @@ fn verify_native_frame_ticket() -> Result<(), Box<dyn std::error::Error>> {
             }
             if !matches!(ticket.try_take(), Err(FrameError::Stale)) {
                 return Err("duplicate frame delivery".into());
+            }
+            if preferred {
+                let mut timeline = NativeFrameTicket::request_preferred_timeline()?;
+                let mut value = None;
+                for _ in 0..20 {
+                    let _ = looper.poll_once(std::time::Duration::from_millis(100))?;
+                    if let Some(timing) = timeline.try_take_timing()? {
+                        value = Some(timing);
+                        break;
+                    }
+                }
+                let timing = value.ok_or("missing preferred native timeline")?;
+                let preferred = timing
+                    .preferred
+                    .ok_or("missing preferred timeline fields")?;
+                if timing.frame_time_ns == 0
+                    || preferred.vsync_id < 0
+                    || preferred.deadline_ns > preferred.expected_presentation_ns
+                    || !matches!(timeline.try_take_timing(), Err(FrameError::Stale))
+                {
+                    return Err("invalid native preferred frame timeline".into());
+                }
+                log::info!("LutinRS verified native preferred frame deadline timeline");
             }
             Ok(())
         })();
@@ -1434,6 +1494,9 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 verify_native_egl()?;
                 verify_gpu_import()?;
                 verify_native_rgba_queue()?;
+                if env.android_api_level()? >= 29 {
+                    verify_local_binder()?;
+                }
                 let codec_cache = if env.android_api_level()? >= 28 {
                     Some(unsafe { env.app_cache_dir(activity) }?)
                 } else {
@@ -1441,7 +1504,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 };
                 verify_native_codec(codec_cache)?;
                 if env.android_api_level()? >= 29 || cfg!(target_pointer_width = "64") {
-                    verify_native_frame_ticket()?;
+                    verify_native_frame_ticket(env.android_api_level()? >= 33)?;
                 }
                 if env.android_api_level()? >= 34 {
                     // Local descriptor construction only. No account registration,

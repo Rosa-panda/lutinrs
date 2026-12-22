@@ -56,7 +56,7 @@ mod frame_ticket;
 #[cfg(target_os = "android")]
 mod choreographer;
 #[cfg(any(target_os = "android", test))]
-pub use frame_ticket::FrameError;
+pub use frame_ticket::{FrameError, FrameTiming, PreferredFrameTimeline};
 #[cfg(target_os = "android")]
 pub use choreographer::NativeFrameTicket;
 
@@ -76,3 +76,7 @@ pub use image_reader::{AppRgbaImage, AppRgbaQueue, ImageQueueError};
 mod media_container;
 #[cfg(target_os = "android")]
 pub use media_container::{AacMediaExtractor, AacMp4Muxer, ExtractedSample, MediaContainerError};
+#[cfg(target_os = "android")]
+mod local_binder;
+#[cfg(target_os = "android")]
+pub use local_binder::{AppLocalBinder, LocalBinderError};

@@ -16,6 +16,10 @@ audio_expected=0
 if (( expected_api >= 28 )); then audio_expected=1; fi
 voip_expected=0
 if (( expected_api >= 34 )); then voip_expected=1; fi
+binder_expected=0
+if (( expected_api >= 29 )); then binder_expected=1; fi
+timeline_expected=0
+if (( expected_api >= 33 )); then timeline_expected=1; fi
 marker='Android delivered Runnable.run() to Rust'
 test -f "$apk"
 adb_cmd() { timeout 25 adb -s "$serial" "$@"; }
@@ -54,7 +58,7 @@ check_callback() {
         pid=$(adb_cmd shell pidof -s "$package" | tr -d '\r' || true)
         if [[ $pid =~ ^[0-9]+$ && $pid != "$previous_pid" ]]; then
             output=$(adb_cmd logcat -d --pid="$pid" -v threadtime -s 'lutinrs-demo:I' '*:S')
-            if awk -v pid="$pid" -v marker="$marker" -v receiver_marker="$receiver_marker" -v expected_receiver="$receiver_expected" -v audio_expected="$audio_expected" -v voip_expected="$voip_expected" '
+            if awk -v pid="$pid" -v marker="$marker" -v receiver_marker="$receiver_marker" -v expected_receiver="$receiver_expected" -v audio_expected="$audio_expected" -v voip_expected="$voip_expected" -v binder_expected="$binder_expected" -v timeline_expected="$timeline_expected" '
                 index($0, marker) && $3 == pid { count++; if ($4 == pid) main++ }
                 $3 == pid && index($0, "LutinRS verified typed app-local Intent payload") { payload++ }
                 $3 == pid && index($0, receiver_marker) { received++; if ($4 == pid) receiver_main++ }
@@ -77,9 +81,11 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified own hardware buffer EGLImage import") { gpu_import++ }
             $3 == pid && index($0, "LutinRS native EGLImage extensions unavailable") { gpu_unavailable++ }
             $3 == pid && index($0, "LutinRS verified direct NDK app RGBA image queue") { image_queue++ }
+            $3 == pid && index($0, "LutinRS verified direct NDK private local Binder endpoint") { binder++ }
             $3 == pid && index($0, "LutinRS verified direct NDK synthetic AAC roundtrip") { codec++ }
             $3 == pid && index($0, "LutinRS verified direct NDK own-file AAC MP4 container") { container++ }
             $3 == pid && index($0, "LutinRS verified native Choreographer frame ticket") { native_frame++ }
+            $3 == pid && index($0, "LutinRS verified native preferred frame deadline timeline") { native_timeline++ }
             $3 == pid && index($0, "LutinRS verified local transactional VoIP account descriptor") { voip++ }
             $3 == pid && index($0, "LutinRS verified synthetic VoIP Boolean handshake") { voip_ack++ }
             $3 == pid && index($0, "LutinRS verified direct NDK hardware buffer") { hardware_buffer++ }
@@ -100,12 +106,12 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified resource configuration") { configuration++ }
             $3 == pid && index($0, "LutinRS verified app version and target SDK") { version++ }
             $3 == pid && index($0, "LutinRS verified app-private preferences") { prefs++ }
-                END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && handler == 1 && handler_main == 1 && frame == 1 && frame_main == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && sensor == 1 && native_window == 1 && shared_memory == 1 && egl == 1 && gpu_import + gpu_unavailable == 1 && image_queue == 1 && codec == 1 && container == audio_expected && native_frame == 1 && voip == voip_expected && voip_ack == voip_expected && hardware_buffer == 1 && native_loop == 1 && audio == audio_expected && capacity == 1 && display == 1 && clocks == 1 && contrast == 1 && app_locale == 1 && network_state == 1 && power == 1 && memory == 1 && external == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && retained == 1 && bound == 1 && payload == expected_receiver && received == expected_receiver && receiver_main == expected_receiver) }
+                END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && handler == 1 && handler_main == 1 && frame == 1 && frame_main == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && sensor == 1 && native_window == 1 && shared_memory == 1 && egl == 1 && gpu_import + gpu_unavailable == 1 && image_queue == 1 && binder == binder_expected && codec == 1 && container == audio_expected && native_frame == 1 && native_timeline == timeline_expected && voip == voip_expected && voip_ack == voip_expected && hardware_buffer == 1 && native_loop == 1 && audio == audio_expected && capacity == 1 && display == 1 && clocks == 1 && contrast == 1 && app_locale == 1 && network_state == 1 && power == 1 && memory == 1 && external == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && retained == 1 && bound == 1 && payload == expected_receiver && received == expected_receiver && receiver_main == expected_receiver) }
             ' <<< "$output"; then
                 # Wait briefly for a duplicate callback from the same launch.
                 sleep 1
                 output=$(adb_cmd logcat -d --pid="$pid" -v threadtime -s 'lutinrs-demo:I' '*:S')
-                if awk -v pid="$pid" -v marker="$marker" -v receiver_marker="$receiver_marker" -v expected_receiver="$receiver_expected" -v audio_expected="$audio_expected" -v voip_expected="$voip_expected" '
+                if awk -v pid="$pid" -v marker="$marker" -v receiver_marker="$receiver_marker" -v expected_receiver="$receiver_expected" -v audio_expected="$audio_expected" -v voip_expected="$voip_expected" -v binder_expected="$binder_expected" -v timeline_expected="$timeline_expected" '
                     index($0, marker) && $3 == pid { count++; if ($4 == pid) main++ }
                     $3 == pid && index($0, "LutinRS verified typed app-local Intent payload") { payload++ }
                 $3 == pid && index($0, receiver_marker) { received++; if ($4 == pid) receiver_main++ }
@@ -128,9 +134,11 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified own hardware buffer EGLImage import") { gpu_import++ }
             $3 == pid && index($0, "LutinRS native EGLImage extensions unavailable") { gpu_unavailable++ }
             $3 == pid && index($0, "LutinRS verified direct NDK app RGBA image queue") { image_queue++ }
+            $3 == pid && index($0, "LutinRS verified direct NDK private local Binder endpoint") { binder++ }
             $3 == pid && index($0, "LutinRS verified direct NDK synthetic AAC roundtrip") { codec++ }
             $3 == pid && index($0, "LutinRS verified direct NDK own-file AAC MP4 container") { container++ }
             $3 == pid && index($0, "LutinRS verified native Choreographer frame ticket") { native_frame++ }
+            $3 == pid && index($0, "LutinRS verified native preferred frame deadline timeline") { native_timeline++ }
             $3 == pid && index($0, "LutinRS verified local transactional VoIP account descriptor") { voip++ }
             $3 == pid && index($0, "LutinRS verified synthetic VoIP Boolean handshake") { voip_ack++ }
             $3 == pid && index($0, "LutinRS verified direct NDK hardware buffer") { hardware_buffer++ }
@@ -151,7 +159,7 @@ check_callback() {
                     $3 == pid && index($0, "LutinRS verified resource configuration") { configuration++ }
                     $3 == pid && index($0, "LutinRS verified app version and target SDK") { version++ }
                     $3 == pid && index($0, "LutinRS verified app-private preferences") { prefs++ }
-                    END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && handler == 1 && handler_main == 1 && frame == 1 && frame_main == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && sensor == 1 && native_window == 1 && shared_memory == 1 && egl == 1 && gpu_import + gpu_unavailable == 1 && image_queue == 1 && codec == 1 && container == audio_expected && native_frame == 1 && voip == voip_expected && voip_ack == voip_expected && hardware_buffer == 1 && native_loop == 1 && audio == audio_expected && capacity == 1 && display == 1 && clocks == 1 && contrast == 1 && app_locale == 1 && network_state == 1 && power == 1 && memory == 1 && external == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && retained == 1 && bound == 1 && payload == expected_receiver && received == expected_receiver && receiver_main == expected_receiver) }
+                    END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && handler == 1 && handler_main == 1 && frame == 1 && frame_main == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && sensor == 1 && native_window == 1 && shared_memory == 1 && egl == 1 && gpu_import + gpu_unavailable == 1 && image_queue == 1 && binder == binder_expected && codec == 1 && container == audio_expected && native_frame == 1 && native_timeline == timeline_expected && voip == voip_expected && voip_ack == voip_expected && hardware_buffer == 1 && native_loop == 1 && audio == audio_expected && capacity == 1 && display == 1 && clocks == 1 && contrast == 1 && app_locale == 1 && network_state == 1 && power == 1 && memory == 1 && external == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && retained == 1 && bound == 1 && payload == expected_receiver && received == expected_receiver && receiver_main == expected_receiver) }
                 ' <<< "$output"; then
                     printf '%s\n' "$output" >&2
                     printf '%s\n' "$pid"
@@ -187,7 +195,7 @@ check_warm_resume() {
     for (( attempt=0; attempt<20; attempt++ )); do
         [[ $(adb_cmd shell pidof -s "$package" | tr -d '\r') == "$pid" ]] || return 1
         output=$(adb_cmd logcat -d --pid="$pid" -v threadtime -s 'lutinrs-demo:I' '*:S')
-        if awk -v pid="$pid" -v marker="$marker" -v receiver_marker="$receiver_marker" -v expected_receiver="$receiver_expected" -v audio_expected="$audio_expected" -v voip_expected="$voip_expected" -v before="$before" '
+        if awk -v pid="$pid" -v marker="$marker" -v receiver_marker="$receiver_marker" -v expected_receiver="$receiver_expected" -v audio_expected="$audio_expected" -v voip_expected="$voip_expected" -v binder_expected="$binder_expected" -v timeline_expected="$timeline_expected" -v before="$before" '
             $3 == pid && index($0, "LutinRS activity instance 1 resumed without resubmission") { resumes++ }
             $3 == pid && index($0, "LutinRS activity instance") && index($0, "created") { created++ }
             $3 == pid && index($0, marker) { callbacks++; if ($4 == pid) main++ }
@@ -225,7 +233,7 @@ check_activity_replacement() {
     for (( attempt=0; attempt<20; attempt++ )); do
         [[ $(adb_cmd shell pidof -s "$package" | tr -d '\r') == "$pid" ]] || return 1
         output=$(adb_cmd logcat -d --pid="$pid" -v threadtime -s 'lutinrs-demo:I' '*:S')
-        if awk -v pid="$pid" -v marker="$marker" -v receiver_marker="$receiver_marker" -v expected_receiver="$receiver_expected" -v audio_expected="$audio_expected" -v voip_expected="$voip_expected" '
+        if awk -v pid="$pid" -v marker="$marker" -v receiver_marker="$receiver_marker" -v expected_receiver="$receiver_expected" -v audio_expected="$audio_expected" -v voip_expected="$voip_expected" -v binder_expected="$binder_expected" -v timeline_expected="$timeline_expected" '
             $3 == pid && index($0, "LutinRS activity instance 1 destroyed") { destroyed++ }
             $3 == pid && index($0, "LutinRS activity instance 2 created") { new_instance++ }
             $3 == pid && index($0, "LutinRS activity instance") && index($0, "created") { created++ }
@@ -245,9 +253,11 @@ check_activity_replacement() {
             $3 == pid && index($0, "LutinRS verified own hardware buffer EGLImage import") { gpu_import++ }
             $3 == pid && index($0, "LutinRS native EGLImage extensions unavailable") { gpu_unavailable++ }
             $3 == pid && index($0, "LutinRS verified direct NDK app RGBA image queue") { image_queue++ }
+            $3 == pid && index($0, "LutinRS verified direct NDK private local Binder endpoint") { binder++ }
             $3 == pid && index($0, "LutinRS verified direct NDK synthetic AAC roundtrip") { codec++ }
             $3 == pid && index($0, "LutinRS verified direct NDK own-file AAC MP4 container") { container++ }
             $3 == pid && index($0, "LutinRS verified native Choreographer frame ticket") { native_frame++ }
+            $3 == pid && index($0, "LutinRS verified native preferred frame deadline timeline") { native_timeline++ }
             $3 == pid && index($0, "LutinRS verified local transactional VoIP account descriptor") { voip++ }
             $3 == pid && index($0, "LutinRS verified synthetic VoIP Boolean handshake") { voip_ack++ }
             $3 == pid && index($0, "LutinRS verified direct NDK hardware buffer") { hardware_buffer++ }
@@ -305,7 +315,7 @@ check_plain_cloud_launch() {
         pid=$(adb_cmd shell pidof -s "$package" | tr -d '\r' || true)
         if [[ $pid =~ ^[0-9]+$ && $pid != "$previous_pid" ]]; then
             output=$(adb_cmd logcat -d --pid="$pid" -v threadtime -s 'lutinrs-demo:I' '*:S')
-            if awk -v pid="$pid" -v marker="$marker" -v receiver_marker="$receiver_marker" -v audio_expected="$audio_expected" -v voip_expected="$voip_expected" '
+            if awk -v pid="$pid" -v marker="$marker" -v receiver_marker="$receiver_marker" -v audio_expected="$audio_expected" -v voip_expected="$voip_expected" -v binder_expected="$binder_expected" -v timeline_expected="$timeline_expected" '
                 $3 == pid && index($0, marker) { callbacks++; if ($4 == pid) main++ }
                 $3 == pid && index($0, "LutinRS verified typed app-local Intent payload") { payload++ }
                 $3 == pid && index($0, receiver_marker) { received++; if ($4 == pid) receiver_main++ }
@@ -323,9 +333,11 @@ check_plain_cloud_launch() {
             $3 == pid && index($0, "LutinRS verified own hardware buffer EGLImage import") { gpu_import++ }
             $3 == pid && index($0, "LutinRS native EGLImage extensions unavailable") { gpu_unavailable++ }
             $3 == pid && index($0, "LutinRS verified direct NDK app RGBA image queue") { image_queue++ }
+            $3 == pid && index($0, "LutinRS verified direct NDK private local Binder endpoint") { binder++ }
             $3 == pid && index($0, "LutinRS verified direct NDK synthetic AAC roundtrip") { codec++ }
             $3 == pid && index($0, "LutinRS verified direct NDK own-file AAC MP4 container") { container++ }
             $3 == pid && index($0, "LutinRS verified native Choreographer frame ticket") { native_frame++ }
+            $3 == pid && index($0, "LutinRS verified native preferred frame deadline timeline") { native_timeline++ }
             $3 == pid && index($0, "LutinRS verified local transactional VoIP account descriptor") { voip++ }
             $3 == pid && index($0, "LutinRS verified synthetic VoIP Boolean handshake") { voip_ack++ }
             $3 == pid && index($0, "LutinRS verified direct NDK hardware buffer") { hardware_buffer++ }
@@ -349,7 +361,7 @@ check_plain_cloud_launch() {
                 $3 == pid && index($0, "LutinRS verified parent-checked retained binding") { bound++ }
                 $3 == pid && index($0, "LutinRS verified retained class across attachments") { retained++ }
                 $3 == pid && index($0, "LutinRS verified Intent extras") { extras++ }
-                END { exit !(callbacks == 1 && main == 1 && payload == 1 && received == 1 && receiver_main == 1 && handler == 1 && handler_main == 1 && frame == 1 && frame_main == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && native_window == 1 && shared_memory == 1 && egl == 1 && gpu_import + gpu_unavailable == 1 && image_queue == 1 && codec == 1 && container == audio_expected && native_frame == 1 && voip == voip_expected && voip_ack == voip_expected && hardware_buffer == 1 && native_loop == 1 && audio == audio_expected && capacity == 1 && display == 1 && clocks == 1 && contrast == 1 && app_locale == 1 && network_state == 1 && power == 1 && memory == 1 && external == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && bound == 1 && retained == 1 && extras == 0 && sensor == 0) }
+                END { exit !(callbacks == 1 && main == 1 && payload == 1 && received == 1 && receiver_main == 1 && handler == 1 && handler_main == 1 && frame == 1 && frame_main == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && native_window == 1 && shared_memory == 1 && egl == 1 && gpu_import + gpu_unavailable == 1 && image_queue == 1 && binder == binder_expected && codec == 1 && container == audio_expected && native_frame == 1 && native_timeline == timeline_expected && voip == voip_expected && voip_ack == voip_expected && hardware_buffer == 1 && native_loop == 1 && audio == audio_expected && capacity == 1 && display == 1 && clocks == 1 && contrast == 1 && app_locale == 1 && network_state == 1 && power == 1 && memory == 1 && external == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && bound == 1 && retained == 1 && extras == 0 && sensor == 0) }
             ' <<< "$output"; then
                 printf '%s\n' "$output" >&2
                 printf 'Plain cloud launcher verified in fresh process %s.\n' "$pid"

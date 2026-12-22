@@ -6,6 +6,7 @@ pub enum FrameError {
     TokenExhausted,
     Stale,
     InvalidTimestamp,
+    InvalidTimeline,
 }
 impl core::fmt::Display for FrameError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -13,11 +14,49 @@ impl core::fmt::Display for FrameError {
     }
 }
 impl std::error::Error for FrameError {}
+/// Preferred platform timeline for the app's next rendering work. These
+/// timestamps are predictions/deadlines, not measured frame throughput.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PreferredFrameTimeline {
+    pub vsync_id: i64,
+    pub expected_presentation_ns: u64,
+    pub deadline_ns: u64,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FrameTiming {
+    pub frame_time_ns: u64,
+    pub preferred: Option<PreferredFrameTimeline>,
+}
+impl FrameTiming {
+    pub(crate) fn legacy(nanos: i64) -> Result<Self, FrameError> {
+        Ok(Self {
+            frame_time_ns: u64::try_from(nanos).map_err(|_| FrameError::InvalidTimestamp)?,
+            preferred: None,
+        })
+    }
+    pub(crate) fn timeline(
+        nanos: i64,
+        vsync_id: i64,
+        expected: i64,
+        deadline: i64,
+    ) -> Result<Self, FrameError> {
+        if vsync_id < 0 || deadline < 0 || expected < deadline {
+            return Err(FrameError::InvalidTimeline);
+        }
+        let mut result = Self::legacy(nanos)?;
+        result.preferred = Some(PreferredFrameTimeline {
+            vsync_id,
+            expected_presentation_ns: expected as u64,
+            deadline_ns: deadline as u64,
+        });
+        Ok(result)
+    }
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Phase {
     Waiting,
     Cancelled,
-    Ready(i64),
+    Ready(Result<FrameTiming, FrameError>),
 }
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FrameSlot {
@@ -40,10 +79,10 @@ impl FrameSlot {
         self.current = Some((id, Phase::Waiting));
         Ok(id)
     }
-    pub fn deliver(&mut self, id: usize, nanos: i64) {
+    pub fn deliver(&mut self, id: usize, timing: Result<FrameTiming, FrameError>) {
         match self.current {
             Some((current, Phase::Waiting)) if current == id => {
-                self.current = Some((id, Phase::Ready(nanos)))
+                self.current = Some((id, Phase::Ready(timing)))
             }
             Some((current, Phase::Cancelled)) if current == id => self.current = None,
             _ => {}
@@ -58,14 +97,12 @@ impl FrameSlot {
             _ => {}
         }
     }
-    pub fn take(&mut self, id: usize) -> Result<Option<u64>, FrameError> {
+    pub fn take(&mut self, id: usize) -> Result<Option<FrameTiming>, FrameError> {
         match self.current {
             Some((current, Phase::Waiting)) if current == id => Ok(None),
             Some((current, Phase::Ready(value))) if current == id => {
                 self.current = None;
-                u64::try_from(value)
-                    .map(Some)
-                    .map_err(|_| FrameError::InvalidTimestamp)
+                value.map(Some)
             }
             _ => Err(FrameError::Stale),
         }
@@ -80,13 +117,19 @@ mod tests {
         let first = slot.reserve().unwrap();
         assert_eq!(slot.take(first), Ok(None));
         assert_eq!(slot.reserve(), Err(FrameError::Busy));
-        slot.deliver(first, 9_000_000_000);
-        slot.deliver(first, 1);
-        assert_eq!(slot.take(first), Ok(Some(9_000_000_000)));
+        slot.deliver(first, FrameTiming::legacy(9_000_000_000));
+        slot.deliver(first, FrameTiming::legacy(1));
+        assert_eq!(
+            slot.take(first),
+            Ok(Some(FrameTiming {
+                frame_time_ns: 9_000_000_000,
+                preferred: None
+            }))
+        );
         let second = slot.reserve().unwrap();
-        slot.deliver(first, 10);
+        slot.deliver(first, FrameTiming::legacy(10));
         assert_eq!(slot.take(second), Ok(None));
-        slot.deliver(second, -1);
+        slot.deliver(second, FrameTiming::legacy(-1));
         assert_eq!(slot.take(second), Err(FrameError::InvalidTimestamp));
         assert_eq!(slot.take(second), Err(FrameError::Stale));
     }
@@ -97,11 +140,39 @@ mod tests {
         slot.cancel(id);
         assert_eq!(slot.reserve(), Err(FrameError::Busy));
         assert_eq!(slot.take(id), Err(FrameError::Stale));
-        slot.deliver(id, 42);
+        slot.deliver(id, FrameTiming::legacy(42));
         let next = slot.reserve().unwrap();
         assert_ne!(next, id);
         slot.cancel(id);
-        slot.deliver(next, 43);
-        assert_eq!(slot.take(next), Ok(Some(43)));
+        slot.deliver(next, FrameTiming::legacy(43));
+        assert_eq!(
+            slot.take(next),
+            Ok(Some(FrameTiming {
+                frame_time_ns: 43,
+                preferred: None
+            }))
+        );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn preferred_timeline_preserves_values_and_rejects_invalid_deadline() {
+    let timing = FrameTiming::timeline(8, 2, 40, 30).unwrap();
+    assert_eq!(
+        timing.preferred.unwrap(),
+        PreferredFrameTimeline {
+            vsync_id: 2,
+            expected_presentation_ns: 40,
+            deadline_ns: 30
+        }
+    );
+    assert_eq!(
+        FrameTiming::timeline(8, 2, 20, 30),
+        Err(FrameError::InvalidTimeline)
+    );
+    assert_eq!(
+        FrameTiming::timeline(8, -1, 40, 30),
+        Err(FrameError::InvalidTimeline)
+    );
 }
