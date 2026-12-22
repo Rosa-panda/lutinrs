@@ -1161,16 +1161,45 @@ fn verify_native_vulkan_hardware_image() -> Result<(), Box<dyn std::error::Error
             writer.write_packed(&bytes)?;
             writer.unlock_sync()?;
             // SAFETY: synchronized CPU completion and no other producer.
+            if !matches!(unsafe { device.bind_rgba10_buffer(&mut buffer) }, Err(VulkanError::Unavailable)) {
+                return Err("Vulkan accepted RGBA8888 as packed RGB10".into());
+            }
             let imported = match unsafe { device.bind_rgba_buffer(&mut buffer) } {
                 Ok(image) => image,
                 Err(VulkanError::Unavailable) => return Ok(false),
                 Err(error) => return Err(error.into()),
             };
-            if imported.dimensions() != (16, 8) || imported.allocation_size() == 0 {
+            if imported.dimensions() != (16, 8) || imported.allocation_size() == 0
+                || imported.pixel_format() != PixelFormat::Rgba8888
+            {
                 return Err("Vulkan own AHB allocation geometry".into());
             }
             // Binding/teardown only. No image commands or pixel readback.
             drop(imported);
+            use lutin_android_bridge::native::HardwareAllocationSupport;
+            let format = PixelFormat::Rgba1010102;
+            let usage = HardwareBufferUsage::GpuSampled;
+            if HardwareBuffer::allocation_support(16, 8, format, usage)? == HardwareAllocationSupport::Supported {
+                let mut packed = HardwareBuffer::allocate(16, 8, format, usage)?;
+                // SAFETY: this is a distinct allocation with no outside use.
+                let mut writer = unsafe { packed.lock_write() }?;
+                writer.write_packed(&0xc000_0222_u32.to_le_bytes().repeat(16 * 8))?;
+                writer.unlock_sync()?;
+                // SAFETY: sole app allocation; prior CPU writes completed.
+                match unsafe { device.bind_rgba10_buffer(&mut packed) } {
+                    Ok(image) => {
+                        if image.pixel_format() != format || image.dimensions() != (16, 8) || image.allocation_size() == 0 {
+                            return Err("Vulkan packed RGB10 hardware image geometry".into());
+                        }
+                        drop(image);
+                        log::info!("LutinRS verified Vulkan packed RGB10 hardware image binding");
+                    }
+                    Err(VulkanError::Unavailable) => log::info!("LutinRS Vulkan packed RGB10 hardware import unavailable"),
+                    Err(error) => return Err(error.into()),
+                };
+            } else {
+                log::info!("LutinRS Vulkan packed RGB10 allocation unavailable");
+            }
             drop(device);
             drop(instance);
             Ok(true)

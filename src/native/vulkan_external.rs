@@ -8,6 +8,7 @@ use core::ffi::CStr;
 const HANDLE_AHB: u32 = 0x400;
 const IMPORTABLE: u32 = 4;
 const RGBA: u32 = 37;
+const RGBA_PACKED_10: u32 = 64;
 const SAMPLED: u32 = 4;
 const IMAGE_2D: u32 = 1;
 const FORMAT_NOT_SUPPORTED: i32 = -11;
@@ -334,11 +335,15 @@ pub struct VulkanHardwareImage<'device, 'buffer> {
     memory: NonDispatch,
     allocation_size: u64,
     dimensions: (usize, usize),
+    pixel_format: PixelFormat,
     _buffer: PhantomData<&'buffer mut HardwareBuffer>,
 }
 impl VulkanHardwareImage<'_, '_> {
     pub fn dimensions(&self) -> (usize, usize) {
         self.dimensions
+    }
+    pub fn pixel_format(&self) -> PixelFormat {
+        self.pixel_format
     }
     pub fn allocation_size(&self) -> u64 {
         self.allocation_size
@@ -367,8 +372,32 @@ impl NativeVulkanImageDevice {
         &'device mut self,
         buffer: &'buffer mut HardwareBuffer,
     ) -> Result<VulkanHardwareImage<'device, 'buffer>, VulkanError> {
+        // SAFETY: forwarded exact ownership/synchronization preconditions.
+        unsafe { self.bind_packed_color(buffer, PixelFormat::Rgba8888, RGBA) }
+    }
+
+    /// Bind the application's dedicated packed R10G10B10A2 allocation
+    /// as the exact Vulkan A2B10G10R10_UNORM_PACK32 format. No format
+    /// reinterpretation, queue transition, shader access or pixel reading.
+    ///
+    /// # Safety
+    /// As for bind_rgba_buffer: the buffer is app-owned, no foreign
+    /// producer can access it, and all prior CPU/GPU/fence work completed.
+    pub unsafe fn bind_rgba10_buffer<'device, 'buffer>(
+        &'device mut self, buffer: &'buffer mut HardwareBuffer,
+    ) -> Result<VulkanHardwareImage<'device, 'buffer>, VulkanError> {
+        // SAFETY: forwarded exact ownership/synchronization preconditions.
+        unsafe { self.bind_packed_color(buffer, PixelFormat::Rgba1010102, RGBA_PACKED_10) }
+    }
+
+    unsafe fn bind_packed_color<'device, 'buffer>(
+        &'device mut self,
+        buffer: &'buffer mut HardwareBuffer,
+        pixel_format: PixelFormat,
+        vk_format: u32,
+    ) -> Result<VulkanHardwareImage<'device, 'buffer>, VulkanError> {
         let layout = buffer.layout();
-        if !buffer.gpu_importable() || layout.format() != PixelFormat::Rgba8888 {
+        if !buffer.gpu_importable() || layout.format() != pixel_format {
             return Err(VulkanError::Unavailable);
         }
         let external = ExternalImageInfo {
@@ -379,7 +408,7 @@ impl NativeVulkanImageDevice {
         let input = PhysicalImageFormat {
             stype: 1000059004,
             next: (&external as *const ExternalImageInfo).cast(),
-            format: RGBA,
+            format: vk_format,
             kind: IMAGE_2D,
             tiling: 0,
             usage: SAMPLED,
@@ -443,7 +472,7 @@ impl NativeVulkanImageDevice {
         check("vkGetAndroidHardwareBufferPropertiesANDROID", unsafe {
             (self.get_buffer)(raw, buffer.as_raw().as_ptr().cast_const(), &mut props)
         })?;
-        if format.format != RGBA
+        if format.format != vk_format
             || format.features & 1 == 0
             || props.allocation_size == 0
             || props.allocation_size > out.properties.max_resource
@@ -457,6 +486,7 @@ impl NativeVulkanImageDevice {
             memory: null_non_dispatch(),
             allocation_size: props.allocation_size,
             dimensions: (layout.width(), layout.height()),
+            pixel_format,
             _buffer: PhantomData,
         };
         let external_create = ExternalCreate {
@@ -469,7 +499,7 @@ impl NativeVulkanImageDevice {
             next: (&external_create as *const ExternalCreate).cast(),
             flags: 0,
             kind: IMAGE_2D,
-            format: RGBA,
+            format: vk_format,
             extent: Extent {
                 width: layout.width() as u32,
                 height: layout.height() as u32,

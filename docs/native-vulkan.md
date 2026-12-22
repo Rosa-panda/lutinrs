@@ -51,3 +51,13 @@ The API 35 emulator uses a synthetic private RGBA allocation with CPU
 unlock complete and verifies real dedicated bind/teardown if supported;
 unsupported driver/format/usage cases are explicitly reported. No claim of
 Vulkan rendering or reading imported memory.
+
+An exact app-owned R10G10B10A2 buffer can use
+`NativeVulkanImageDevice::bind_rgba10_buffer`. The bridge checks the
+concrete `VK_FORMAT_A2B10G10R10_UNORM_PACK32` equivalent in both the
+physical-device external-image query and the Android buffer properties.
+It retains dedicated Vulkan memory/image and buffer ownership; it
+does not reinterpret RGBA8, transfer queue ownership, sample pixels or
+claim HDR. A device may reject allocation or packed import independently.
+See [Khronos Android hardware-buffer equivalence and import rules](https://registry.khronos.org/vulkan/specs/latest/pdf/vkspec.pdf#page=1261)
+and the [Android NDK buffer-format mapping](https://android.googlesource.com/platform/frameworks/native/+/17a9c62a2e14faabcd54387241c0c1b3e4896441/libs/nativewindow/include/android/hardware_buffer.h).
