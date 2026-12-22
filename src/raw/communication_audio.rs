@@ -79,6 +79,15 @@ pub struct AudioSessionState {
     pub needs_cleanup: bool,
 }
 
+impl AudioSessionState {
+    /// Local gate for feeding this app's own communication output. It is
+    /// not a hardware route assertion and does not start or stop audio.
+    pub const fn may_feed_owned_output(self) -> bool {
+        self.open && !self.needs_cleanup && self.focus_registered
+            && self.focus_granted && self.mode_requested && self.mode_request_accepted
+    }
+}
+
 /// App communication route categories, without hardware names/addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommunicationRouteKind {
@@ -564,8 +573,13 @@ impl CommunicationAudioSession<'_, '_> {
                 self.focus_granted = true;
                 self.enter_mode(env)?;
             }
-            FocusChange::Loss
-            | FocusChange::LossTransient
+            FocusChange::Loss => {
+                // Permanent loss is terminal for this focus request. Keep
+                // exact owned JNI resources for explicit retryable cleanup.
+                self.focus_granted = false;
+                self.needs_cleanup = true;
+            }
+            FocusChange::LossTransient
             | FocusChange::LossCanDuck
             | FocusChange::Unknown(_) => {
                 self.focus_granted = false;
@@ -1088,6 +1102,9 @@ impl CommunicationAudioSession<'_, '_> {
         }
         self.vm.check_env(env)?;
         self.needs_cleanup = true;
+        // Revocation is immediate, even if Android later refuses a cleanup
+        // step and we must keep ownership for an explicit retry.
+        self.focus_granted = false;
         self.remove_route_listener(env)?;
         self.release_route(env)?;
         if self.mode_requested {

@@ -469,3 +469,22 @@ For an adapter that defers work without a completion callback,
 native BootTime timer. On wake, `retire_expired_budget` checks that
 the same request is still pending before retiring it, without a JNI
 call. An early wake is not expiry and cannot change call state.
+
+### Permanent focus loss cannot silently reopen app audio
+
+Transient loss pauses eligibility; an exact later gain can resume this
+app's existing request. Permanent `AUDIOFOCUS_LOSS` instead closes the
+output gate and marks the exact retained resources for explicit cleanup.
+A delayed gain from that same listener cannot reopen it. After closing,
+only an explicit fresh session can request focus again. Explicit close
+also revokes the local output gate before Java cleanup, even when Android
+refuses cleanup and the caller must retry with the same retained objects.
+`AudioSessionState::may_feed_owned_output` reads that conservative gate;
+it does not start a stream, check hardware audibility, or grant metadata
+access beyond the existing app session.
+
+See [Android's permanent loss contract](https://developer.android.com/media/optimize/audio-focus#permanent-loss)
+and [AOSP focus stack treatment](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android14-release/services/core/java/com/android/server/audio/MediaFocusControl.java).
+The synthetic CheckJNI audio manager exercises transient recovery, a
+late gain after permanent loss, a fresh generation, and cleanup refusal
+without opening a stream, microphone, or actual call.

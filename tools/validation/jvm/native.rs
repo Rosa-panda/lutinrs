@@ -867,6 +867,7 @@ extern "system" fn Java_JniSmoke_communicationAudioFixture(
     );
     let prepared: raw::android::AudioSessionState = session.state();
     assert!(!prepared.focus_registered);
+    assert!(!prepared.may_feed_owned_output());
     assert_eq!(session.route_callback_token(), None);
     assert_eq!(session.current_route_status(&main), Err(Error::CommunicationRouteUnavailable));
     assert!(matches!(
@@ -882,6 +883,7 @@ extern "system" fn Java_JniSmoke_communicationAudioFixture(
     assert_eq!(session.start(&main), Ok(FocusDecision::Granted));
     assert_eq!(session.start(&main), Ok(FocusDecision::Granted));
     assert!(session.state().mode_request_accepted);
+    assert!(session.state().may_feed_owned_output());
     if mode == 2 {
         let route_class = env.find_class(c"JniSmoke$RouteFixture").unwrap();
         let route_callback = unsafe { route_class.alloc_instance() }.unwrap();
@@ -944,6 +946,7 @@ extern "system" fn Java_JniSmoke_communicationAudioFixture(
         unsafe { session.observe_focus_notification(&main, focus_token, focus_receiver, -2) }
             .unwrap();
         assert!(!session.state().focus_granted);
+        assert!(!session.state().may_feed_owned_output());
         assert_eq!(
             unsafe { session.observe_route_notification(&main, route_token, receiver, None) },
             Err(Error::CommunicationRouteUnavailable)
@@ -955,6 +958,16 @@ extern "system" fn Java_JniSmoke_communicationAudioFixture(
         );
         unsafe { session.observe_focus_notification(&main, focus_token, focus_receiver, 1) }.unwrap();
         assert!(session.state().focus_granted);
+        assert!(session.state().may_feed_owned_output());
+        unsafe { session.observe_focus_notification(&main, focus_token, focus_receiver, -1) }.unwrap();
+        assert!(!session.state().may_feed_owned_output());
+        assert!(session.state().needs_cleanup && session.state().focus_registered);
+        assert_eq!(
+            unsafe { session.observe_focus_notification(&main, focus_token, focus_receiver, 1) },
+            Err(Error::CommunicationCleanupRequired)
+        );
+        assert_eq!(session.start(&main), Err(Error::CommunicationCleanupRequired));
+        assert!(!session.state().may_feed_owned_output());
         session.close(&main).unwrap();
         session.close(&main).unwrap();
         assert_eq!(session.focus_callback_token(), None);
@@ -977,7 +990,7 @@ extern "system" fn Java_JniSmoke_communicationAudioFixture(
             unsafe { later.observe_focus_notification(&main, focus_token, focus_receiver, -2) },
             Err(Error::CommunicationFocusCallbackUnavailable)
         );
-        assert!(later.state().focus_granted);
+        assert!(later.state().focus_granted && later.state().may_feed_owned_output());
         assert_eq!(
             unsafe { later.register_route_listener(&main, context, &route_callback) },
             Ok(true)
@@ -997,6 +1010,8 @@ extern "system" fn Java_JniSmoke_communicationAudioFixture(
             session.state().needs_cleanup
                 && session.state().focus_registered
                 && !session.state().mode_requested
+                && !session.state().focus_granted
+                && !session.state().may_feed_owned_output()
         );
         assert!(matches!(
             unsafe { main.prepare_communication_audio(&vm, context, &listener) },
