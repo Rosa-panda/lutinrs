@@ -17,7 +17,7 @@ LINE = re.compile(
 EVENTS = {
     "create", "start", "resume", "pause", "stop", "destroy", "window",
     "input queue", "input queue destroyed", "save", "finish requested",
-    "finish from input requested",
+    "finish from input requested", "frame rate hint applied and cleared",
 }
 
 

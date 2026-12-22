@@ -23,6 +23,13 @@ TYPE(ANativeWindow_setBuffersGeometry,int32_t(*)(ANativeWindow*,int32_t,int32_t,
 _Static_assert(sizeof(ARect)==16&&offsetof(ARect,left)==0&&offsetof(ARect,top)==4&&offsetof(ARect,right)==8&&offsetof(ARect,bottom)==12,"window damage layout");
 TYPE(ANativeWindow_lock,int32_t(*)(ANativeWindow*,ANativeWindow_Buffer*,ARect*));
 TYPE(ANativeWindow_unlockAndPost,int32_t(*)(ANativeWindow*));
+#if __ANDROID_API__ >= 31
+_Static_assert(ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT==0&&ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE==1,"frame rate compatibility");
+_Static_assert(ANATIVEWINDOW_CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS==0&&ANATIVEWINDOW_CHANGE_FRAME_RATE_ALWAYS==1,"frame rate strategy");
+TYPE(ANativeWindow_setFrameRate,int32_t(*)(ANativeWindow*,float,int8_t));
+TYPE(ANativeWindow_setFrameRateWithChangeStrategy,int32_t(*)(ANativeWindow*,float,int8_t,int8_t));
+TYPE(ANativeWindow_clearFrameRate,int32_t(*)(ANativeWindow*));
+#endif
 TYPE(ANativeWindow_fromSurface,ANativeWindow*(*)(JNIEnv*,jobject));
 _Static_assert(AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN==(3UL<<4)&&AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE==(1UL<<8)&&AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT==(1UL<<9),"hardware usage bits");
 _Static_assert(sizeof(AHardwareBuffer_Desc)==40&&offsetof(AHardwareBuffer_Desc,usage)==16&&offsetof(AHardwareBuffer_Desc,stride)==24&&offsetof(AHardwareBuffer_Desc,rfu1)==32,"hardware description layout");
@@ -35,5 +42,7 @@ TYPE(AHardwareBuffer_unlock,int(*)(AHardwareBuffer*,int32_t*));
 C
 for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26; do
  "$bin/$triple-clang" -x c -std=c11 -fsyntax-only "$src"
- printf 'ANativeWindow/AHardwareBuffer ABI matched: %s\n' "$triple"
+ rate_triple=${triple%26}31
+ "$bin/$rate_triple-clang" -x c -std=c11 -fsyntax-only "$src"
+ printf 'ANativeWindow/AHardwareBuffer ABI matched: %s (including API 31 rate hints)\n' "$triple"
 done

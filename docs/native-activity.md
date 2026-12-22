@@ -110,3 +110,18 @@ attach a manual consumer. A read failure reports to `input_error` and
 disables delivery for that queue; a panic cannot cross the native ABI.
 The default remains manual lifecycle handling. There is no input injection,
 event recording, or other-window access.
+
+### Native window frame-rate preference
+
+`NativeWindow::request_frame_rate` submits a positive finite content rate
+for this app's producer Surface. Android chooses the actual display mode;
+a successful hint is not proof of a refresh-rate change. Adaptive and
+fixed-source compatibility are explicit, and potentially disruptive
+switches require an explicit opt-in. API 30 can submit seamless hints;
+API 31 adds change strategies. The library resolves the public symbols
+once, clears an existing request explicitly, and does not silently
+downgrade a requested switching strategy.
+
+The independent NativeActivity applies and clears a seamless hint on its
+own settled window only. It checks Android's return status, not display
+timing. See [Android's native window reference](https://developer.android.com/ndk/reference/group/a-native-window#ANativeWindow_setFrameRateWithChangeStrategy).

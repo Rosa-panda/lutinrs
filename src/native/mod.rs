@@ -29,6 +29,8 @@ pub use input::{
 #[cfg(target_os = "android")]
 mod hardware_buffer;
 mod surface_layout;
+mod frame_rate;
+pub use frame_rate::{FrameRateCompatibility, FrameRateHint, FrameRateSwitch};
 #[cfg(target_os = "android")]
 pub use hardware_buffer::{
     HardwareBuffer, HardwareBufferError, HardwareBufferUsage, HardwareWrite,

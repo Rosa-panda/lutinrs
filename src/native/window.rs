@@ -1,14 +1,14 @@
 //! Thread-confined ownership of an app's native producer window.
 //! CPU lock guard and raw surface seam for native renderers, not UI design
 //! or screen capture.
-use super::{BufferLayout, LayoutError, PixelFormat, PixelRect};
+use super::{BufferLayout, FrameRateHint, FrameRateSwitch, LayoutError, PixelFormat, PixelRect};
 use core::{
-    ffi::c_void,
+    ffi::{c_char, c_void},
     marker::PhantomData,
     mem::MaybeUninit,
     ptr::{self, NonNull},
 };
-use std::rc::Rc;
+use std::{rc::Rc, sync::OnceLock};
 #[repr(C)]
 struct Window {
     _opaque: [u8; 0],
@@ -50,6 +50,53 @@ unsafe extern "C" {
     fn ANativeWindow_unlockAndPost(window: *mut Window) -> i32;
     fn ANativeWindow_fromSurface(env: *mut c_void, surface: *mut c_void) -> *mut Window;
 }
+#[link(name = "dl")]
+unsafe extern "C" {
+    fn dlopen(name: *const c_char, flags: i32) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    fn dlclose(handle: *mut c_void) -> i32;
+}
+type SetRate = unsafe extern "C" fn(*mut Window, f32, i8) -> i32;
+type SetRateWithStrategy = unsafe extern "C" fn(*mut Window, f32, i8, i8) -> i32;
+type ClearRate = unsafe extern "C" fn(*mut Window) -> i32;
+struct RateApi {
+    set: Option<SetRate>,
+    set_with_strategy: Option<SetRateWithStrategy>,
+    clear: Option<ClearRate>,
+}
+fn rate_api() -> Option<&'static RateApi> {
+    static API: OnceLock<Option<RateApi>> = OnceLock::new();
+    API.get_or_init(|| {
+        // Only fixed public symbols from libandroid. Keep the one successful
+        // loader reference for process lifetime while function pointers live.
+        let lib = NonNull::new(unsafe { dlopen(c"libandroid.so".as_ptr(), 2) })?;
+        let set = unsafe { dlsym(lib.as_ptr(), c"ANativeWindow_setFrameRate".as_ptr()) };
+        let set_with_strategy = unsafe {
+            dlsym(
+                lib.as_ptr(),
+                c"ANativeWindow_setFrameRateWithChangeStrategy".as_ptr(),
+            )
+        };
+        let clear = unsafe { dlsym(lib.as_ptr(), c"ANativeWindow_clearFrameRate".as_ptr()) };
+        if set.is_null() && set_with_strategy.is_null() {
+            unsafe {
+                dlclose(lib.as_ptr());
+            }
+            return None;
+        }
+        Some(RateApi {
+            set: NonNull::new(set)
+                .map(|p| unsafe { core::mem::transmute::<*mut c_void, SetRate>(p.as_ptr()) }),
+            set_with_strategy: NonNull::new(set_with_strategy).map(|p| unsafe {
+                core::mem::transmute::<*mut c_void, SetRateWithStrategy>(p.as_ptr())
+            }),
+            clear: NonNull::new(clear)
+                .map(|p| unsafe { core::mem::transmute::<*mut c_void, ClearRate>(p.as_ptr()) }),
+        })
+    })
+    .as_ref()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowError {
     NullWindow,
@@ -57,6 +104,7 @@ pub enum WindowError {
     InvalidGeometry,
     InvalidRow,
     InvalidDamage,
+    FrameRateUnsupported,
     NullBuffer,
     Layout(LayoutError),
     Native { operation: &'static str, code: i32 },
@@ -162,6 +210,53 @@ impl NativeWindow {
             ANativeWindow_setBuffersGeometry(self.ptr.as_ptr(), width, height, format)
         })
     }
+    /// Ask Android to prefer a rate for this app-owned producer window.
+    /// A successful request does not mean the display changed modes. The
+    /// API 30 fallback is seamless-only; API 31 adds explicit strategies.
+    pub fn request_frame_rate(&mut self, hint: FrameRateHint) -> Result<(), WindowError> {
+        if self.poisoned {
+            return Err(WindowError::Poisoned);
+        }
+        let api = rate_api().ok_or(WindowError::FrameRateUnsupported)?;
+        let window = self.ptr.as_ptr();
+        if let Some(set) = api.set_with_strategy {
+            return status("ANativeWindow_setFrameRateWithChangeStrategy", unsafe {
+                set(
+                    window,
+                    hint.hz(),
+                    hint.compatibility() as i8,
+                    hint.switching() as i8,
+                )
+            });
+        }
+        let legacy = api
+            .set
+            .filter(|_| hint.switching() == FrameRateSwitch::SeamlessOnly)
+            .ok_or(WindowError::FrameRateUnsupported)?;
+        status("ANativeWindow_setFrameRate", unsafe {
+            legacy(window, hint.hz(), hint.compatibility() as i8)
+        })
+    }
+
+    /// Clear the preference, returning this window to the Android default.
+    pub fn clear_frame_rate(&mut self) -> Result<(), WindowError> {
+        if self.poisoned {
+            return Err(WindowError::Poisoned);
+        }
+        let api = rate_api().ok_or(WindowError::FrameRateUnsupported)?;
+        let window = self.ptr.as_ptr();
+        if let Some(clear) = api.clear {
+            return status("ANativeWindow_clearFrameRate", unsafe { clear(window) });
+        }
+        if let Some(set) = api.set_with_strategy {
+            return status("ANativeWindow_setFrameRateWithChangeStrategy", unsafe {
+                set(window, 0.0, 0, 0)
+            });
+        }
+        let set = api.set.ok_or(WindowError::FrameRateUnsupported)?;
+        status("ANativeWindow_setFrameRate", unsafe { set(window, 0.0, 0) })
+    }
+
     /// Lock the full producer buffer for application rendering. The guard
     /// has exclusive access and may expose only checked visible rows.
     /// Android may block until a producer buffer is available.

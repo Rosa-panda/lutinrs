@@ -73,6 +73,11 @@ if (( ! warm ));then printf '%s\n' "$output" >&2;exit 1;fi
 printf 'Direct Rust NativeActivity warm resume verified PID %s instance %s.\n' "$pid" "$instance"
 api=$(adb_cmd shell getprop ro.build.version.sdk | tr -d '\r')
 [[ "$api" =~ ^[0-9]+$ ]]
+if (( api >= 30 )); then
+    grep -Eq "^[^ ]+[[:space:]]+[^ ]+[[:space:]]+$pid[[:space:]]+$pid[[:space:]]+I[[:space:]]+lutinrs-native:[[:space:]]+LutinRS direct NativeActivity frame rate hint applied and cleared instance=$instance$" <<< "$output" ||
+        { printf '%s\n' "$output" >&2; exit 1; }
+    printf 'Own native window frame rate hint and clear accepted PID %s instance %s.\n' "$pid" "$instance"
+fi
 if (( api >= 29 )); then
     composed=0
     for ((attempt=0;attempt<5;attempt++)); do

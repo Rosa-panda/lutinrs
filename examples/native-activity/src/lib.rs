@@ -4,9 +4,9 @@ use core::ffi::{c_char, CStr};
 mod input_fixture;
 mod surface_fixture;
 use lutin_android_bridge::native::{
-    ActivityEvent, BorrowedInputEvent, InputError, InputQueueEvent, MotionAction,
-    NativeActivityContext, NativeActivityError, NativeActivityHandler, NativeWindow, PixelFormat,
-    SurfaceEvent,
+    ActivityEvent, BorrowedInputEvent, FrameRateCompatibility, FrameRateHint, FrameRateSwitch,
+    InputError, InputQueueEvent, MotionAction, NativeActivityContext, NativeActivityError,
+    NativeActivityHandler, NativeWindow, PixelFormat, SurfaceEvent,
 };
 use lutin_android_bridge::raw::android::NativeConfiguration;
 use lutin_android_bridge::rust_native_activity;
@@ -163,6 +163,18 @@ impl NativeActivityHandler for Demo {
                     log_instance(self.id, "window");
                 } else {
                     log(c"LutinRS native fixture parent window not posted");
+                }
+                if ctx.sdk_version().is_ok_and(|api| api >= 30) {
+                    let hint = FrameRateHint::new(
+                        30.0,
+                        FrameRateCompatibility::Adaptive,
+                        FrameRateSwitch::SeamlessOnly,
+                    )
+                    .expect("constant valid fixture rate");
+                    if window.request_frame_rate(hint).is_ok() && window.clear_frame_rate().is_ok()
+                    {
+                        log_instance(self.id, "frame rate hint applied and cleared");
+                    }
                 }
                 if ctx.sdk_version().is_ok_and(|api| api >= 29) {
                     match surface_fixture::start(window, self.id) {
