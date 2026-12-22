@@ -3,6 +3,8 @@ package android.content;
 import java.util.HashMap;
 import java.util.Map;
 public class Context {
+    public Intent lastBroadcast;
+    public void sendBroadcast(Intent intent) { lastBroadcast = intent; }
     private final ClipboardManager clipboard = new ClipboardManager();
     public Object getSystemService(String name) {
         return name.equals("clipboard") ? clipboard : null;

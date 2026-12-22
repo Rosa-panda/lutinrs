@@ -35,11 +35,32 @@ extern "system" fn run(ptr: *mut c_void, _this: *mut c_void) {
 // non-exported manifest receiver. No untrusted Intent contents are read.
 #[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_CloudReceiver_onReceive(
-    _env: *mut c_void,
+    ptr: *mut c_void,
     _this: *mut c_void,
     _context: *mut c_void,
-    _intent: *mut c_void,
+    raw_intent: *mut c_void,
 ) {
+    // SAFETY: Android supplies the live callback frame and Intent. Only the
+    // fixed synthetic test keys from this app-local sender are considered.
+    let result = (|| -> Result<bool, lutin_android_bridge::raw::Error> {
+        let env = unsafe { Env::from_raw(ptr) }?;
+        let Some(raw_intent) = NonNull::new(raw_intent) else {
+            return Ok(false);
+        };
+        let intent = unsafe { env.borrow_intent(raw_intent) }?;
+        Ok(
+            intent.action()?.as_deref() == Some("dev.lutinrs.SMOKE_RECEIVER")
+                && intent.string_extra("lutinrs-receiver-text")?.as_deref() == Some("fixture")
+                && intent.int_extra("lutinrs-receiver-int", 0)? == -17
+                && intent.long_extra("lutinrs-receiver-long", 0)? == i64::MIN
+                && intent.bool_extra("lutinrs-receiver-bool", false)?,
+        )
+    })();
+    if result != Ok(true) {
+        log::error!("App-local receiver payload was not verified");
+        return;
+    }
+    log::info!("LutinRS verified typed app-local Intent payload");
     log::info!("Android delivered app-local manifest receiver to Rust");
 }
 
@@ -412,9 +433,14 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
             // SAFETY: the same live Activity is a Context for this app.
             if !*receiver_sent && cloud_launcher {
                 // SAFETY: explicit fixed class in this app's package.
-                unsafe {
-                    env.send_app_broadcast(activity, &format!("{APP_PACKAGE}.CloudReceiver"))
-                }?;
+                let mut intent =
+                    unsafe { env.app_intent(activity, &format!("{APP_PACKAGE}.CloudReceiver")) }?;
+                intent.set_action("dev.lutinrs.SMOKE_RECEIVER")?;
+                intent.put_string("lutinrs-receiver-text", "fixture")?;
+                intent.put_int("lutinrs-receiver-int", -17)?;
+                intent.put_long("lutinrs-receiver-long", i64::MIN)?;
+                intent.put_boolean("lutinrs-receiver-bool", true)?;
+                unsafe { intent.send_broadcast(activity) }?;
                 *receiver_sent = true;
             }
             // SAFETY: receiver is a live NativeActivity; the instance implements Runnable.

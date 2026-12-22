@@ -448,6 +448,40 @@ extern "system" fn Java_JniSmoke_resourceValues(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_appIntents(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    activity: *mut c_void,
+) -> i32 {
+    // SAFETY: actual JVM frame and verification-only Activity ABI stub.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let receiver = NonNull::new(activity).unwrap();
+    let main = env.android_main_thread().unwrap().unwrap();
+    // SAFETY: fixture is a live app-owned Context with matching signatures.
+    let mut intent: raw::android::AppIntent<'_, '_> =
+        unsafe { env.app_intent(receiver, "dev.lutinrs.fixture.Receiver") }.unwrap();
+    intent.set_action("dev.lutinrs.fixture.ACTION").unwrap();
+    intent.put_string("text", "收件🦀").unwrap();
+    intent.put_int("int", -17).unwrap();
+    intent.put_long("long", i64::MIN).unwrap();
+    intent.put_boolean("bool", true).unwrap();
+    let view = intent.read().unwrap();
+    assert_eq!(view.action(), Ok(Some("dev.lutinrs.fixture.ACTION".into())));
+    assert_eq!(view.string_extra("text"), Ok(Some("收件🦀".into())));
+    assert_eq!(view.int_extra("int", 0), Ok(-17));
+    assert_eq!(view.long_extra("long", 0), Ok(i64::MIN));
+    assert_eq!(view.bool_extra("bool", false), Ok(true));
+    drop(view);
+    // SAFETY: same fixture Context.
+    unsafe { intent.send_broadcast(receiver) }.unwrap();
+    let other = unsafe { env.app_intent(receiver, "other.app.Receiver") };
+    assert!(matches!(other, Err(Error::InvalidComponentName)));
+    let detail = unsafe { env.app_intent(receiver, "dev.lutinrs.fixture.Detail") }.unwrap();
+    unsafe { main.start_app_activity(receiver, &detail) }.unwrap();
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_clipboard(
     ptr: *mut c_void,
     _: *mut c_void,

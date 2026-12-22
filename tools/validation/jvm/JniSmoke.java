@@ -17,6 +17,7 @@ public final class JniSmoke {
     private static native int configuration(android.content.Context context);
     private static native int activityThread(android.app.Activity activity);
     private static native int clipboard(android.app.Activity activity, boolean nonText);
+    private static native int appIntents(android.app.Activity activity);
     static final int LEVEL = 42;
     static final long WRONG = 1;
     private static int constructions;
@@ -200,6 +201,12 @@ public final class JniSmoke {
             .setPrimaryClip(android.content.ClipData.nonTextFixture());
         if (clipboard(clipboardActivity, true) != 0)
             throw new AssertionError("non-text clipboard not ignored");
+
+        if (appIntents(fixtureActivity) != 0
+                || !fixtureActivity.lastBroadcast.targetPackage.equals("dev.lutinrs.fixture")
+                || !fixtureActivity.lastBroadcast.targetClass.equals("dev.lutinrs.fixture.Receiver")
+                || !fixtureActivity.lastStarted.targetClass.equals("dev.lutinrs.fixture.Detail"))
+            throw new AssertionError("app-local Intent routing mismatch");
 
         ClassLoader own = JniSmoke.class.getClassLoader();
         ClassLoader platform = java.sql.Driver.class.getClassLoader();

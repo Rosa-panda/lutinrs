@@ -527,3 +527,22 @@ Host CheckJNI verifies the actual method declarations against an in-memory
 clipboard ABI stub, including empty and non-text items and Unicode; the
 test never touches an OS clipboard. Real Android user-initiated UI
 acceptance remains separate.
+
+### Explicit app-owned Intent construction
+
+Typed string, integer, long and boolean extras and a custom action can
+be placed on an explicit component in the current app. A scoped read
+view and app-local broadcast dispatch share the same JNI ownership
+rules; starting an app-owned Activity additionally requires the main
+Looper guard. External package names, implicit dispatch and permission
+grant flags are not supported.
+
+The [Android Intent reference](https://developer.android.com/reference/android/content/Intent)
+and [Android 15 source](https://android.googlesource.com/platform/frameworks/base/+/android-15.0.0_r1/core/java/android/content/Intent.java)
+describe the Context-based setClassName overload and primitive extra
+overloads. The [Context reference](https://developer.android.com/reference/android/content/Context)
+defines broadcast delivery and Activity launch. Host CheckJNI checks
+the exact argument ABI and in-memory round trips; the disposable Android
+smoke receiver checks only fixed synthetic extras addressed to itself.
+Activity launching is covered only by the host fixture until device
+acceptance.

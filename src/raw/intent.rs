@@ -77,6 +77,35 @@ impl ActivityIntent<'_, '_> {
 }
 
 impl<'thread> Env<'thread> {
+    /// Borrow any live Android Intent received in this JNI frame (e.g.
+    /// a receiver callback), creating a distinct local reference.
+    /// The returned typed view never takes ownership of the caller's handle.
+    /// # Safety
+    /// intent must be a live android.content.Intent reference usable on this
+    /// thread and VM throughout this call.
+    pub unsafe fn borrow_intent(
+        &self,
+        intent: NonNull<c_void>,
+    ) -> Result<ActivityIntent<'_, 'thread>, Error> {
+        let table = self.ready_table()?;
+        // SAFETY: exact NewLocalRef and DeleteLocalRef slots.
+        let (new, delete) = unsafe {
+            (
+                addr_of!((*table).new_local_ref).read(),
+                addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let new = new.ok_or(Error::MissingFunction("NewLocalRef"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        // SAFETY: caller supplied a live Intent.
+        let ptr = unsafe { new(self.ptr.as_ptr(), intent.as_ptr()) };
+        let intent = self.owned_ref(ptr, delete, "NewLocalRef Intent")?;
+        let class = self.find_class(c"android/content/Intent")?;
+        // SAFETY: owned Intent matches the exact Java class.
+        let reader = unsafe { NamedExtras::new(self, intent.ptr, &class) }?;
+        Ok(ActivityIntent { reader, intent })
+    }
+
     /// Read Activity.getIntent() without transferring ownership of Activity.
     ///
     /// # Safety

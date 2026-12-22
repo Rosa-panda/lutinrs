@@ -24,7 +24,8 @@ set -- "$root/tools/validation/jvm/android/content/SharedPreferences.java" \
     "$root/tools/validation/jvm/android/view/View.java" \
     "$root/tools/validation/jvm/android/widget/Toast.java" \
     "$root/tools/validation/jvm/android/content/ClipData.java" \
-    "$root/tools/validation/jvm/android/content/ClipboardManager.java"
+    "$root/tools/validation/jvm/android/content/ClipboardManager.java" \
+    "$root/tools/validation/jvm/android/content/Intent.java"
 if command -v javac >/dev/null 2>&1; then
     javac -d "$out" "$@"
 else

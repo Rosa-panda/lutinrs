@@ -1,6 +1,8 @@
 // Verification-only Activity ABI stub; this is not Android lifecycle behavior.
 package android.app;
 public class Activity extends android.content.Context {
+    public android.content.Intent lastStarted;
+    public void startActivity(android.content.Intent intent) { lastStarted = intent; }
     private final android.view.Window window = new android.view.Window();
     public android.view.Window getWindow() { return window; }
     public String[] requested;

@@ -13,6 +13,7 @@ mod calls;
 #[path = "components.rs"]
 mod components;
 pub use app_info::AppInfo;
+pub use components::AppIntent;
 #[path = "intent.rs"]
 pub(crate) mod intent;
 #[path = "permissions.rs"]

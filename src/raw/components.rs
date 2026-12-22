@@ -1,11 +1,12 @@
 //! Narrow app-owned framework component operations; no cross-package routing.
-use super::super::{Env, Error, JValue};
+use super::super::{Env, Error, JValue, LocalClass, OwnedRef};
 use super::{
     calls::{copy_string, method_id, object_no_args},
-    intent::new_key,
+    intent::{new_key, ActivityIntent},
+    MainThread,
 };
 use core::{
-    ffi::c_void,
+    ffi::{c_void, CStr},
     ptr::{addr_of, NonNull},
 };
 
@@ -24,7 +25,7 @@ fn app_class_name(package: &str, class: &str) -> bool {
         })
 }
 
-impl Env<'_> {
+impl<'thread> Env<'thread> {
     /// Return a live Java object's runtime class name.
     /// # Safety
     /// object must be a live JNI object reference in this VM, valid on the
@@ -57,26 +58,22 @@ impl Env<'_> {
         copy_string(name)
     }
 
-    /// Request an explicit broadcast to a receiver declared in the supplied
-    /// app's own package. The framework determines whether it can be delivered;
-    /// return does not mean onReceive has executed. No implicit or external
-    /// broadcasts, permission changes, or cross-user APIs are provided.
-    ///
+    /// Construct an explicit Intent addressed to a class within the
+    /// supplied app's own package. No implicit intent resolution or other
+    /// package is accepted. The Intent stays in the current JNI frame.
     /// # Safety
-    /// Context must be a live Context for this app in the current VM and
-    /// usable in this thread throughout the call.
-    pub unsafe fn send_app_broadcast(
+    /// context is a live app-owned Context in this VM, valid in this thread.
+    pub unsafe fn app_intent(
         &self,
         context: NonNull<c_void>,
         receiver_class: &str,
-    ) -> Result<(), Error> {
+    ) -> Result<AppIntent<'_, 'thread>, Error> {
         // SAFETY: caller promises a live app Context.
         let package = unsafe { self.app_package_name(context) }?;
         if !app_class_name(&package, receiver_class) {
             return Err(Error::InvalidComponentName);
         }
         let intent_class = self.find_class(c"android/content/Intent")?;
-        let context_class = self.find_class(c"android/content/Context")?;
         let constructor = method_id(self, &intent_class, c"<init>", c"()V", "Intent constructor")?;
         let target = method_id(
             self,
@@ -85,27 +82,18 @@ impl Env<'_> {
             c"(Landroid/content/Context;Ljava/lang/String;)Landroid/content/Intent;",
             "Intent.setClassName",
         )?;
-        let send = method_id(
-            self,
-            &context_class,
-            c"sendBroadcast",
-            c"(Landroid/content/Intent;)V",
-            "Context.sendBroadcast",
-        )?;
         let class_name = new_key(self, receiver_class)?;
         let table = self.ready_table()?;
-        // SAFETY: exact NewObjectA, CallObjectMethodA, CallVoidMethodA and DeleteLocalRef slots.
-        let (new, call, send_void, delete) = unsafe {
+        // SAFETY: exact NewObjectA, CallObjectMethodA and DeleteLocalRef slots.
+        let (new, call, delete) = unsafe {
             (
                 addr_of!((*table).new_object_a).read(),
                 addr_of!((*table).call_object_method_a).read(),
-                addr_of!((*table).call_void_method_a).read(),
                 addr_of!((*table).delete_local_ref).read(),
             )
         };
         let new = new.ok_or(Error::MissingFunction("NewObjectA"))?;
         let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
-        let send_void = send_void.ok_or(Error::MissingFunction("CallVoidMethodA"))?;
         let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
         // SAFETY: exact zero-argument Intent constructor.
         let intent = unsafe {
@@ -136,23 +124,206 @@ impl Env<'_> {
             )
         };
         let explicit = self.owned_ref(explicit, delete, "Intent.setClassName")?;
-        let args = [JValue {
-            object: explicit.ptr.as_ptr(),
-        }];
-        // SAFETY: the receiver is the caller's Context, with the explicit app Intent.
-        unsafe {
-            send_void(
-                self.ptr.as_ptr(),
-                context.as_ptr(),
-                send.as_ptr(),
+        Ok(AppIntent {
+            value: explicit,
+            class: intent_class,
+            package,
+        })
+    }
+
+    /// Request an explicit app-local broadcast without any extra payload.
+    /// Framework delivery is asynchronous and not guaranteed by return.
+    /// # Safety
+    /// context is a live app-owned Context in this VM, valid in this thread.
+    pub unsafe fn send_app_broadcast(
+        &self,
+        context: NonNull<c_void>,
+        receiver_class: &str,
+    ) -> Result<(), Error> {
+        // SAFETY: caller promises a live app Context; constructor validates name.
+        let intent = unsafe { self.app_intent(context, receiver_class) }?;
+        // SAFETY: same original app Context.
+        unsafe { intent.send_broadcast(context) }
+    }
+}
+
+/// Explicit app-owned Intent with a local reference. No URI resolution,
+/// permission flags, other-package targeting or implicit dispatch.
+pub struct AppIntent<'env, 'thread> {
+    value: OwnedRef<'env, 'thread>,
+    class: LocalClass<'env, 'thread>,
+    package: String,
+}
+
+impl<'env, 'thread> AppIntent<'env, 'thread> {
+    pub fn put_string(&mut self, key: &str, text: &str) -> Result<(), Error> {
+        let env = self.value.env;
+        let text = new_key(env, text)?;
+        self.put(
+            key,
+            JValue {
+                object: text.ptr.as_ptr(),
+            },
+            c"(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
+        )
+    }
+
+    pub fn put_int(&mut self, key: &str, value: i32) -> Result<(), Error> {
+        self.put(
+            key,
+            JValue { int: value },
+            c"(Ljava/lang/String;I)Landroid/content/Intent;",
+        )
+    }
+
+    pub fn put_long(&mut self, key: &str, value: i64) -> Result<(), Error> {
+        self.put(
+            key,
+            JValue { long: value },
+            c"(Ljava/lang/String;J)Landroid/content/Intent;",
+        )
+    }
+
+    pub fn put_boolean(&mut self, key: &str, value: bool) -> Result<(), Error> {
+        self.put(
+            key,
+            JValue {
+                boolean: u8::from(value),
+            },
+            c"(Ljava/lang/String;Z)Landroid/content/Intent;",
+        )
+    }
+
+    pub fn set_action(&mut self, action: &str) -> Result<(), Error> {
+        let value = new_key(self.value.env, action)?;
+        self.mutate(
+            c"setAction",
+            c"(Ljava/lang/String;)Landroid/content/Intent;",
+            &[JValue {
+                object: value.ptr.as_ptr(),
+            }],
+        )
+    }
+
+    fn put(&mut self, key: &str, value: JValue, signature: &CStr) -> Result<(), Error> {
+        let name = new_key(self.value.env, key)?;
+        self.mutate(
+            c"putExtra",
+            signature,
+            &[
+                JValue {
+                    object: name.ptr.as_ptr(),
+                },
+                value,
+            ],
+        )
+    }
+
+    fn mutate(&mut self, method: &CStr, signature: &CStr, args: &[JValue]) -> Result<(), Error> {
+        let env = self.value.env;
+        let id = method_id(
+            env,
+            &self.class,
+            method,
+            signature,
+            "Intent mutation method ID",
+        )?;
+        let table = env.ready_table()?;
+        // SAFETY: exact object call and local deletion JNI slots.
+        let (call, delete) = unsafe {
+            (
+                addr_of!((*table).call_object_method_a).read(),
+                addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        // SAFETY: private callers select only fixed matching signatures and live arguments.
+        let next = unsafe {
+            call(
+                env.ptr.as_ptr(),
+                self.value.ptr.as_ptr(),
+                id.as_ptr(),
                 args.as_ptr(),
             )
         };
-        if self.exception_pending()? {
+        self.value = env.owned_ref(next, delete, "Intent mutation")?;
+        Ok(())
+    }
+
+    /// Scoped read view of this same mutable Java Intent.
+    pub fn read(&self) -> Result<ActivityIntent<'env, 'thread>, Error> {
+        // SAFETY: this owner holds a live matching Intent.
+        unsafe { self.value.env.borrow_intent(self.value.ptr) }
+    }
+
+    /// Send to the explicitly addressed app-local receiver. Android decides
+    /// asynchronous delivery.
+    /// # Safety
+    /// context is a live Context for the same app, same thread and VM.
+    pub unsafe fn send_broadcast(&self, context: NonNull<c_void>) -> Result<(), Error> {
+        // SAFETY: caller supplies a live Context; validate its app package.
+        unsafe { self.dispatch(context, c"android/content/Context", c"sendBroadcast") }
+    }
+
+    unsafe fn dispatch(
+        &self,
+        context: NonNull<c_void>,
+        class_name: &CStr,
+        method: &CStr,
+    ) -> Result<(), Error> {
+        let env = self.value.env;
+        // SAFETY: caller supplies live Context. Addressing remains bound to this package.
+        if unsafe { env.app_package_name(context) }? != self.package {
+            return Err(Error::InvalidComponentName);
+        }
+        let class = env.find_class(class_name)?;
+        let id = method_id(
+            env,
+            &class,
+            method,
+            c"(Landroid/content/Intent;)V",
+            "App-local Intent dispatch",
+        )?;
+        let table = env.ready_table()?;
+        // SAFETY: exact CallVoidMethodA slot.
+        let call = unsafe { addr_of!((*table).call_void_method_a).read() }
+            .ok_or(Error::MissingFunction("CallVoidMethodA"))?;
+        let args = [JValue {
+            object: self.value.ptr.as_ptr(),
+        }];
+        // SAFETY: fixed dispatch methods have exact Intent parameter.
+        unsafe {
+            call(
+                env.ptr.as_ptr(),
+                context.as_ptr(),
+                id.as_ptr(),
+                args.as_ptr(),
+            )
+        };
+        if env.exception_pending()? {
             Err(Error::PendingException)
         } else {
             Ok(())
         }
+    }
+}
+
+impl MainThread<'_, '_> {
+    /// Start the explicit app-owned Activity addressed by this Intent.
+    /// Android decides lifecycle and delivery; no external/implicit launch.
+    /// # Safety
+    /// activity is a live usable Activity in this app and JNI frame.
+    pub unsafe fn start_app_activity(
+        &self,
+        activity: NonNull<c_void>,
+        intent: &AppIntent<'_, '_>,
+    ) -> Result<(), Error> {
+        if intent.value.env.ptr != self.env().ptr {
+            return Err(Error::WrongVm);
+        }
+        // SAFETY: same thread environment and caller's live app Activity.
+        unsafe { intent.dispatch(activity, c"android/app/Activity", c"startActivity") }
     }
 }
 
