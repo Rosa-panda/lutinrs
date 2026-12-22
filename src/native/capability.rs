@@ -10,6 +10,7 @@ pub enum NativeFacility {
     AppTrace,
     NativeWindow,
     AppSurfaceJniHandoff,
+    SurfaceTextureProducer,
     NativeInputQueue,
     JavaMotionEventCopy,
     SharedMemory,
@@ -78,6 +79,7 @@ impl NativeFacility {
         Self::AppTrace,
         Self::NativeWindow,
         Self::AppSurfaceJniHandoff,
+        Self::SurfaceTextureProducer,
         Self::NativeInputQueue,
         Self::JavaMotionEventCopy,
         Self::SharedMemory,
@@ -131,6 +133,7 @@ impl NativeFacility {
             Self::AppTrace => "app-trace",
             Self::NativeWindow => "native-window",
             Self::AppSurfaceJniHandoff => "app-surface-jni-handoff",
+            Self::SurfaceTextureProducer => "surface-texture-producer",
             Self::NativeInputQueue => "native-input-queue",
             Self::JavaMotionEventCopy => "java-motion-event-copy",
             Self::SharedMemory => "shared-memory",
@@ -204,7 +207,7 @@ impl NativeFacility {
             NativeImageDecode | NativePngEncode | AAudioResourceRelease => (30, true),
             AAudioCommunicationAttributes | AAudioEffectSessionAllocation => (28, true),
             AacCodec | AacMp4Muxer => (21, true),
-            AacMediaExtractor => (28, true),
+            AacMediaExtractor | SurfaceTextureProducer => (28, true),
             LocalBinder
             | LocalBinderWeakOwnership
             | DefaultNetworkPolicyCallback

@@ -405,6 +405,28 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_closeO
     if matches!(window.dimensions(), Ok((12, 8, _))) { 0 } else { 2 }
 }
 
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_checkSurfaceTextureProducer(
+    raw: *mut c_void,
+    _: *mut c_void,
+    texture: *mut c_void,
+    wrong: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::Error;
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 1 };
+    let (Some(texture), Some(wrong)) = (NonNull::new(texture), NonNull::new(wrong)) else { return 2 };
+    if !matches!(
+        unsafe { env.open_app_surface_texture(wrong) },
+        Err(Error::UnexpectedJavaType("SurfaceTexture"))
+    ) {
+        return 3;
+    }
+    // The synthetic detached app consumer stays owned by Java; we
+    // observe producer metadata only, without EGL, frames or pixel reads.
+    let Ok(producer) = (unsafe { env.open_app_surface_texture(texture) }) else { return 4 };
+    if matches!(producer.window().dimensions(), Ok((14, 10, _))) { 0 } else { 5 }
+}
+
 // Isolated positive ART fixture: only resolve metadata in its own package.
 #[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkProtectedBinding(

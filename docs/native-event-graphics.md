@@ -290,3 +290,21 @@ References: [public NDK native-window JNI header](https://android.googlesource.c
 and [pinned AOSP implementation](https://android.googlesource.com/platform/frameworks/base/+/76679ead10446fada83de455d976e1ea93b6c5a3/native/android/native_window_jni.cpp).
 The ART test round-trips an app-private reader's producer, rejects a wrong
 JNI type, and checks the original Rust owner after Java releases its Surface.
+
+### Keep the Java SurfaceTexture consumer alive (API 28+)
+
+`Env::open_app_surface_texture` obtains a strong Java local reference
+before opening the native ASurfaceTexture and acquiring its producer.
+Rust drops the acquired producer first, then the native wrapper, then
+the Java local ref. The app must not explicitly release its Java consumer
+or introduce a competing producer during the borrow. The Rust guard
+does not attach to an EGL context, acquire a consumer frame, or release
+the original Java object.
+
+The [NDK SurfaceTexture contract](https://developer.android.com/ndk/reference/group/surface-texture)
+requires retaining the Java reference separately. See also
+[Android's native SurfaceTexture tests](https://android.googlesource.com/platform/cts/+/refs/heads/main/tests/tests/graphics/jni/android_graphics_cts_ASurfaceTextureTest.cpp).
+The isolated ART test uses a detached app-owned texture, checks the
+producer's reported dimensions, and proves that Java can still create
+a valid Surface after the Rust guard drops. It never renders or reads
+a frame.

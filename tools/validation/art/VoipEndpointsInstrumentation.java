@@ -9,6 +9,7 @@ import android.system.OsConstants;
 import java.nio.ByteBuffer;
 import android.content.Context;
 import android.hardware.HardwareBuffer;
+import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraManager;
 import android.net.ConnectivityManager;
@@ -123,6 +124,27 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
         return status != 0 ? status : closed;
     }
 
+    private static native int checkSurfaceTextureProducer(Object texture, Object wrong);
+
+    private static int verifySurfaceTextureProducer() {
+        SurfaceTexture texture = new SurfaceTexture(false);
+        try {
+            texture.setDefaultBufferSize(14, 10);
+            int observed = checkSurfaceTextureProducer(texture, new Object());
+            if (observed != 0) return observed;
+            // Rust released the native producer and wrapper references.
+            // Java's original detached consumer must still be usable.
+            Surface owner = new Surface(texture);
+            try {
+                return owner.isValid() ? 0 : 6;
+            } finally {
+                owner.release();
+            }
+        } finally {
+            texture.release();
+        }
+    }
+
     private int verifyConfiguredCamera() throws CameraAccessException {
         CameraManager manager = getTargetContext().getSystemService(CameraManager.class);
         if (manager == null) return 21;
@@ -204,6 +226,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
             int hardware = checkHardwareBufferHandoff();
             int motion = checkMotionEventCopy();
             int surface = verifySurfaceHandoff();
+            int texture = verifySurfaceTextureProducer();
+            if (texture == 0) result.putString("lutinrs_surface_texture", "verified retained app SurfaceTexture producer and Java lifetime on ART");
+            else result.putInt("lutinrs_surface_texture_failure", texture);
             if (surface == 0) result.putString("lutinrs_java_surface", "verified independent app Surface references across JNI on ART");
             else result.putInt("lutinrs_java_surface_failure", surface);
             if (motion == 0) result.putString("lutinrs_java_motion", "verified native app MotionEvent copy and history after recycle on ART");
@@ -219,7 +244,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
                 result.putInt("camera_metadata_verification_status", camera);
             }
             if (verification == 0 && failureVerification == 0 && network == 0) {
-                if (camera == 0 && memory == 0 && hardware == 0 && motion == 0 && surface == 0) code = Activity.RESULT_OK;
+                if (camera == 0 && memory == 0 && hardware == 0 && motion == 0 && surface == 0 && texture == 0) code = Activity.RESULT_OK;
                 result.putString("lutinrs_network_dex", "verified Rust-generated NetworkCallback construction and dispatch on ART");
                 result.putString("lutinrs_network_callback", "verified default-network ABI and permission refusal on ART");
                 result.putString("lutinrs_voip", "verified exact native VoIP endpoint choices on ART");

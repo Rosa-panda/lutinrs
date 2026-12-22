@@ -401,3 +401,8 @@ mod java_hardware_buffer;
 
 #[cfg(target_os = "android")]
 mod java_motion_event;
+
+#[cfg(target_os = "android")]
+mod java_surface_texture;
+#[cfg(target_os = "android")]
+pub use java_surface_texture::AppSurfaceTextureProducer;

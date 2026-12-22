@@ -181,7 +181,7 @@ impl NativeWindow {
 
     /// Adopt exactly one acquired app-owned native producer reference.
     /// SAFETY: caller explicitly transfers the live reference and ownership.
-    pub(super) unsafe fn adopt_owned(raw: NonNull<c_void>) -> Self {
+    pub(crate) unsafe fn adopt_owned(raw: NonNull<c_void>) -> Self {
         Self { ptr: raw.cast(), poisoned: false, _owner: PhantomData }
     }
     pub(super) fn is_poisoned(&self) -> bool {

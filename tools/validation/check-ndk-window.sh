@@ -8,6 +8,8 @@ cat > "$src" <<'C'
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
 #include <android/hardware_buffer_jni.h>
+#include <android/surface_texture.h>
+#include <android/surface_texture_jni.h>
 #include <stddef.h>
 #include <android/trace.h>
 #define TYPE(fn, sig) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn), sig), #fn " prototype")
@@ -23,6 +25,11 @@ TYPE(ANativeWindow_acquire,void(*)(ANativeWindow*));
 TYPE(ANativeWindow_release,void(*)(ANativeWindow*));
 TYPE(ANativeWindow_getWidth,int32_t(*)(ANativeWindow*));
 TYPE(ANativeWindow_toSurface,jobject(*)(JNIEnv*,ANativeWindow*));
+#if __ANDROID_API__ >= 28
+TYPE(ASurfaceTexture_fromSurfaceTexture,ASurfaceTexture*(*)(JNIEnv*,jobject));
+TYPE(ASurfaceTexture_release,void(*)(ASurfaceTexture*));
+TYPE(ASurfaceTexture_acquireANativeWindow,ANativeWindow*(*)(ASurfaceTexture*));
+#endif
 TYPE(ANativeWindow_getHeight,int32_t(*)(ANativeWindow*));
 TYPE(ANativeWindow_getFormat,int32_t(*)(ANativeWindow*));
 TYPE(ANativeWindow_setBuffersGeometry,int32_t(*)(ANativeWindow*,int32_t,int32_t,int32_t));
