@@ -1,7 +1,8 @@
 //! App-generated EGL colors encoded and decoded without physical capture.
 use lutin_android_bridge::native::{
     AvcEncoderControls, AvcSurfaceEncodeConfig, CodecFormat, CodecOutput, EglDisplay, InputResult,
-    MediaCodecError, NativeAvcSurfaceDecoder, NativeAvcSurfaceEncoder, SurfaceVideoOutput,
+    MediaCodecError, NativeAvcSurfaceDecoder, NativeAvcSurfaceEncoder, ProducerDataSpace,
+    SurfaceVideoOutput,
 };
 use std::time::{Duration, Instant};
 
@@ -91,6 +92,12 @@ fn encode_and_decode() -> Result<(), Box<dyn std::error::Error>> {
     let mut output = FixturePackets::default();
     {
         let (window, mut drain) = encoder.split()?;
+        window.set_producer_data_space(ProducerDataSpace::Srgb)?;
+        if window.producer_data_space()? != ProducerDataSpace::Srgb.as_android() {
+            return Err("AVC producer did not report the explicit native color tag".into());
+        }
+        window.set_producer_data_space(ProducerDataSpace::Unspecified)?;
+        log::info!("LutinRS verified native codec producer color tag applied and reset");
         let display = EglDisplay::initialize_default()?;
         let config = display.recordable_window_config()?;
         let mut surface = config.window(window)?;

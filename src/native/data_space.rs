@@ -123,3 +123,22 @@ mod tests {
         );
     }
 }
+
+/// Standard color tags an app may attach to future buffers on a native
+/// producer. Existing pixel contents are not transformed by this selection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(i32)]
+pub enum ProducerDataSpace {
+    /// Remove the app override and allow the consumer's default.
+    Unspecified = 0,
+    Srgb = 142_671_872,
+    LinearSrgb = 138_477_568,
+    DisplayP3 = 143_261_696,
+    Bt709Limited = 281_083_904,
+    Bt2020PqFull = 163_971_072,
+}
+impl ProducerDataSpace {
+    pub const fn as_android(self) -> AndroidDataSpace {
+        AndroidDataSpace::from_raw(self as i32)
+    }
+}

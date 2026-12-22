@@ -26,6 +26,12 @@ TYPE(ANativeWindow_release,void(*)(ANativeWindow*));
 TYPE(ANativeWindow_getWidth,int32_t(*)(ANativeWindow*));
 TYPE(ANativeWindow_toSurface,jobject(*)(JNIEnv*,ANativeWindow*));
 #if __ANDROID_API__ >= 28
+#include <android/data_space.h>
+TYPE(ANativeWindow_setBuffersDataSpace,int32_t(*)(ANativeWindow*,int32_t));
+TYPE(ANativeWindow_getBuffersDataSpace,int32_t(*)(ANativeWindow*));
+_Static_assert(ADATASPACE_UNKNOWN==0 && ADATASPACE_SRGB==142671872
+    && ADATASPACE_SRGB_LINEAR==138477568 && ADATASPACE_DISPLAY_P3==143261696
+    && ADATASPACE_BT709==281083904 && ADATASPACE_BT2020_PQ==163971072,"window color values");
 TYPE(ASurfaceTexture_fromSurfaceTexture,ASurfaceTexture*(*)(JNIEnv*,jobject));
 TYPE(ASurfaceTexture_release,void(*)(ASurfaceTexture*));
 TYPE(ASurfaceTexture_acquireANativeWindow,ANativeWindow*(*)(ASurfaceTexture*));
@@ -67,6 +73,9 @@ TYPE(AImageDecoder_decodeImage,int(*)(AImageDecoder*,void*,size_t,size_t));
 TYPE(ANativeWindow_setFrameRate,int32_t(*)(ANativeWindow*,float,int8_t));
 TYPE(ANativeWindow_setFrameRateWithChangeStrategy,int32_t(*)(ANativeWindow*,float,int8_t,int8_t));
 #endif
+#if __ANDROID_API__ >= 34
+TYPE(ANativeWindow_getBuffersDefaultDataSpace,int32_t(*)(ANativeWindow*));
+#endif
 TYPE(ANativeWindow_fromSurface,ANativeWindow*(*)(JNIEnv*,jobject));
 _Static_assert(AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN==3UL&&AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN==(3UL<<4)&&AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE==(1UL<<8)&&AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT==(1UL<<9),"hardware usage bits");
 _Static_assert(sizeof(AHardwareBuffer_Desc)==40&&offsetof(AHardwareBuffer_Desc,usage)==16&&offsetof(AHardwareBuffer_Desc,stride)==24&&offsetof(AHardwareBuffer_Desc,rfu1)==32,"hardware description layout");
@@ -90,5 +99,6 @@ for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-andr
  "$bin/$triple-clang" -x c -std=c11 -fsyntax-only "$src"
  rate_triple=${triple%26}31
  "$bin/$rate_triple-clang" -x c -std=c11 -fsyntax-only "$src"
+ "$bin/${triple%26}34-clang" -x c -std=c11 -fsyntax-only "$src"
  printf 'ANativeWindow/AHardwareBuffer ABI matched: %s (including API 31 rate hints)\n' "$triple"
 done

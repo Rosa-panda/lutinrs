@@ -120,7 +120,7 @@ pub use image_encode::encode_native_png;
 #[cfg(any(target_os = "android", test))]
 pub use image_encode::ImageEncodeError;
 mod data_space;
-pub use data_space::{AndroidDataSpace, ColorRange, ColorStandard, ColorTransfer, DataSpaceDescription};
+pub use data_space::{AndroidDataSpace, ColorRange, ColorStandard, ColorTransfer, DataSpaceDescription, ProducerDataSpace};
 mod yuv_planes;
 #[cfg(target_os = "android")]
 mod yuv_reader;

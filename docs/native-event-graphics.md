@@ -369,3 +369,20 @@ Neither method changes a clock, measures physical latency or assigns an
 assumed clock domain to a timestamp.
 
 References: [Android elapsed-clock definitions](https://developer.android.com/reference/android/os/SystemClock).
+
+
+### Producer color tags on a native window
+
+The app-owned `NativeWindow` exposes typed producer color tags and separate
+producer and consumer-default queries. The API-28 producer functions and
+API-34 consumer getter are resolved from their public `libnativewindow`
+provider, with a clear unavailable result when absent. RGB queue checks
+reuse the same native calls while preserving their full-frame and drained
+queue requirements. Tags describe future queued pixels; they do not convert
+the pixels or certify a display gamut. Unknown and vendor-reported readback
+values remain exact.
+
+Sources: [public native window dataspace ABI](https://android.googlesource.com/platform/frameworks/native/+/refs/heads/main/libs/nativewindow/include/android/native_window.h),
+[AOSP implementation](https://android.googlesource.com/platform/frameworks/native/+/refs/heads/main/libs/nativewindow/ANativeWindow.cpp).
+The disposable codec fixture applies and clears a tag before generating its
+own pixels; the RGBA queue fixture independently verifies image metadata.

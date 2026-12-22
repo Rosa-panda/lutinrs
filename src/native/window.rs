@@ -107,6 +107,7 @@ pub enum WindowError {
     InvalidRow,
     InvalidDamage,
     FrameRateUnsupported,
+    DataSpaceUnsupported,
     NullBuffer,
     Layout(LayoutError),
     Native { operation: &'static str, code: i32 },
@@ -459,3 +460,7 @@ impl Drop for WindowBuffer<'_> {
         let _ = self.post_inner();
     }
 }
+
+
+#[path = "window_color.rs"]
+mod window_color;

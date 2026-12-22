@@ -3,7 +3,7 @@
 //! display content, camera frames or other apps' images.
 use super::image_readiness::{self, ImageReadyPublisher};
 use super::{
-    BufferLayout, ImageReadiness, NativeWindow, PixelFormat, PixelRect, RgbaRows, WindowBuffer,
+    BufferLayout, ImageReadiness, NativeWindow, PixelFormat, PixelRect, ProducerDataSpace, RgbaRows, WindowBuffer,
     WindowError,
 };
 use core::{
@@ -105,33 +105,7 @@ pub(crate) fn lookup_optional(lib: &CStr, name: &CStr) -> Option<NonNull<c_void>
     // Keep a successful library reference for its cached function pointer.
     result
 }
-type GetProducerDataSpace = unsafe extern "C" fn(*mut c_void) -> i32;
-type SetDataSpace = unsafe extern "C" fn(*mut c_void, i32) -> i32;
 pub(super) type GetDataSpace = unsafe extern "C" fn(*const Image, *mut i32) -> i32;
-fn set_data_space_api() -> Option<SetDataSpace> {
-    static API: OnceLock<Option<SetDataSpace>> = OnceLock::new();
-    *API.get_or_init(|| {
-        lookup_optional(c"libandroid.so", c"ANativeWindow_setBuffersDataSpace")
-            .map(|ptr| unsafe { core::mem::transmute::<*mut c_void, SetDataSpace>(ptr.as_ptr()) })
-    })
-}
-fn get_producer_data_space_api() -> Option<GetProducerDataSpace> {
-    static API: OnceLock<Option<GetProducerDataSpace>> = OnceLock::new();
-    *API.get_or_init(|| {
-        lookup_optional(c"libandroid.so", c"ANativeWindow_getBuffersDataSpace").map(|ptr| unsafe {
-            core::mem::transmute::<*mut c_void, GetProducerDataSpace>(ptr.as_ptr())
-        })
-    })
-}
-fn get_consumer_default_data_space_api() -> Option<GetProducerDataSpace> {
-    static API: OnceLock<Option<GetProducerDataSpace>> = OnceLock::new();
-    *API.get_or_init(|| {
-        lookup_optional(c"libnativewindow.so", c"ANativeWindow_getBuffersDefaultDataSpace")
-            .map(|ptr| unsafe {
-                core::mem::transmute::<*mut c_void, GetProducerDataSpace>(ptr.as_ptr())
-            })
-    })
-}
 pub(super) fn get_data_space_api() -> Option<GetDataSpace> {
     static API: OnceLock<Option<GetDataSpace>> = OnceLock::new();
     *API.get_or_init(|| {
@@ -152,12 +126,12 @@ pub enum RgbaColorTag {
     Other(i32),
 }
 impl RgbaColorTag {
-    fn raw(self) -> Result<i32, ImageQueueError> {
+    fn producer_tag(self) -> Result<ProducerDataSpace, ImageQueueError> {
         match self {
-            Self::Unspecified => Ok(0),
-            Self::Srgb => Ok(142_671_872),
-            Self::LinearSrgb => Ok(138_477_568),
-            Self::DisplayP3 => Ok(143_261_696),
+            Self::Unspecified => Ok(ProducerDataSpace::Unspecified),
+            Self::Srgb => Ok(ProducerDataSpace::Srgb),
+            Self::LinearSrgb => Ok(ProducerDataSpace::LinearSrgb),
+            Self::DisplayP3 => Ok(ProducerDataSpace::DisplayP3),
             Self::Other(_) => Err(ImageQueueError::InvalidColorTag),
         }
     }
@@ -210,6 +184,14 @@ impl core::fmt::Display for ImageQueueError {
     }
 }
 impl std::error::Error for ImageQueueError {}
+fn color_window_error(error: WindowError) -> ImageQueueError {
+    match error {
+        WindowError::DataSpaceUnsupported => ImageQueueError::ColorTagUnavailable,
+        WindowError::Poisoned => ImageQueueError::Poisoned,
+        WindowError::Native { operation, code } => ImageQueueError::Native { operation, code },
+        other => ImageQueueError::Window(other),
+    }
+}
 fn status(operation: &'static str, code: i32) -> Result<(), ImageQueueError> {
     if code == 0 {
         Ok(())
@@ -402,14 +384,9 @@ impl AppRgbaQueue {
         if self.queued != 0 {
             return Err(ImageQueueError::QueueFull);
         }
-        let raw = tag.raw()?;
-        let set = set_data_space_api().ok_or(ImageQueueError::ColorTagUnavailable)?;
-        let producer = self.producer.as_ref().ok_or(ImageQueueError::Poisoned)?;
-        // SAFETY: exclusive queue owns the live producer and no frame is
-        // acquired or pending; raw is a fixed allowed public dataspace.
-        status("ANativeWindow_setBuffersDataSpace", unsafe {
-            set(producer.as_raw().as_ptr(), raw)
-        })?;
+        let native_tag = tag.producer_tag()?;
+        self.producer.as_mut().ok_or(ImageQueueError::Poisoned)?
+            .set_producer_data_space(native_tag).map_err(color_window_error)?;
         self.submitted_color_tag = Some(tag);
         self.has_baseline = false;
         Ok(())
@@ -418,14 +395,9 @@ impl AppRgbaQueue {
     /// Query the native producer's current setting (API 28+). This is not
     /// the value reported by the separate AImageReader consumer API.
     pub fn producer_color_tag(&self) -> Result<RgbaColorTag, ImageQueueError> {
-        let get = get_producer_data_space_api().ok_or(ImageQueueError::ColorTagUnavailable)?;
-        let producer = self.producer.as_ref().ok_or(ImageQueueError::Poisoned)?;
-        // SAFETY: the queue keeps its own producer reference live.
-        let raw = unsafe { get(producer.as_raw().as_ptr()) };
-        if raw < 0 {
-            status("ANativeWindow_getBuffersDataSpace", raw)?;
-        }
-        Ok(RgbaColorTag::from_raw(raw))
+        let tag = self.producer.as_ref().ok_or(ImageQueueError::Poisoned)?
+            .producer_data_space().map_err(color_window_error)?;
+        Ok(RgbaColorTag::from_raw(tag.raw()))
     }
 
     /// Read this queue's native consumer default dataspace (API 34+).
@@ -434,16 +406,9 @@ impl AppRgbaQueue {
     /// A reported unspecified or unrecognized tag is preserved. This call
     /// does not request conversion or alter producer, consumer or image state.
     pub fn consumer_default_color_tag(&self) -> Result<RgbaColorTag, ImageQueueError> {
-        let get = get_consumer_default_data_space_api()
-            .ok_or(ImageQueueError::ColorTagUnavailable)?;
-        let producer = self.producer.as_ref().ok_or(ImageQueueError::Poisoned)?;
-        // SAFETY: this queue retains the live native window; the query
-        // reads its consumer default and creates no new native reference.
-        let raw = unsafe { get(producer.as_raw().as_ptr()) };
-        if raw < 0 {
-            status("ANativeWindow_getBuffersDefaultDataSpace", raw)?;
-        }
-        Ok(RgbaColorTag::from_raw(raw))
+        let tag = self.producer.as_ref().ok_or(ImageQueueError::Poisoned)?
+            .consumer_default_data_space().map_err(color_window_error)?;
+        Ok(RgbaColorTag::from_raw(tag.raw()))
     }
 
     /// Post a fully initialized tightly packed app-owned RGBA image.
