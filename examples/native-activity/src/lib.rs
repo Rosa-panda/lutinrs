@@ -179,7 +179,11 @@ impl NativeActivityHandler for Demo {
         {
             return Err(NativeActivityError::AppRejected);
         }
-        log_instance(id, "resource qualifier matching verified");
+        if let Ok(message) = CString::new(format!(
+            "LutinRS native resource qualifier matching verified instance={id}"
+        )) {
+            log(&message);
+        }
         log_instance(id, "create");
         Ok(Self {
             id,

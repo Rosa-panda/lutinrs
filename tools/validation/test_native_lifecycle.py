@@ -14,6 +14,14 @@ class LifecycleTests(unittest.TestCase):
         rows += [line("pause",2),line("resume",2)]
         self.assertEqual(settled(parse("\n".join(rows))[123]), (2,2,2,1))
 
+    def test_resource_diagnostic_does_not_enter_lifecycle_stream(self):
+        diagnostic = line("resource qualifier matching verified", 2).replace(
+            "LutinRS direct NativeActivity", "LutinRS native"
+        )
+        rows = [diagnostic] + [line(event, 2) for event in
+                               ["create", "start", "resume", "input queue", "window"]]
+        self.assertEqual(settled(parse("\n".join(rows))[123]), (2, 1, 1, 0))
+
     def test_unbalanced_does_not_pass(self):
         rows = [line(event,1) for event in ["create","start","resume"]]
         rows += [line(event,2) for event in ["create","start","resume","input queue","window"]]
