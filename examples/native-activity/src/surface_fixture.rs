@@ -1,4 +1,4 @@
-//! Disposable own-window fixture. Frame callbacks drive two asynchronous
+//! Disposable own-window fixture. Frame callbacks drive asynchronous
 //! submissions without waiting for the compositor on the Activity thread.
 use crate::log;
 use core::{
@@ -7,8 +7,8 @@ use core::{
     ptr::{self, NonNull},
 };
 use lutin_android_bridge::native::{
-    AppSurfaceLayer, HardwareBuffer, HardwareBufferUsage, NativeWindow, PixelFormat, SurfaceCommit,
-    SurfaceCommitStatus, SurfaceReleaseStatus,
+    AppSurfaceLayer, HardwareBuffer, HardwareBufferUsage, NativeWindow, PixelFormat,
+    RetiredSurfaceBuffer, SurfaceCommit, SurfaceCommitStatus, SurfaceReclaim, SurfaceReleaseStatus,
 };
 use std::{
     collections::HashMap,
@@ -40,10 +40,13 @@ struct Probe {
     layer: AppSurfaceLayer<'static>,
     phase: Phase,
     frames: u16,
+    first_allocation: usize,
 }
 enum Phase {
     First(SurfaceCommit),
     Replacement(SurfaceCommit),
+    Release(RetiredSurfaceBuffer),
+    Reused(SurfaceCommit),
     Finished,
 }
 pub(crate) struct Fixture(usize);
@@ -115,22 +118,33 @@ impl Probe {
             return false;
         }
         self.frames += 1;
-        let (status, first) = match &self.phase {
-            Phase::First(ticket) => (ticket.status(), true),
-            Phase::Replacement(ticket) => (ticket.status(), false),
-            Phase::Finished => return false,
+        if matches!(self.phase, Phase::Release(_)) {
+            return self.advance_release();
+        }
+        let (status, submission) = match &self.phase {
+            Phase::First(ticket) => (ticket.status(), 1),
+            Phase::Replacement(ticket) => (ticket.status(), 2),
+            Phase::Reused(ticket) => (ticket.status(), 3),
+            Phase::Release(_) | Phase::Finished => return false,
         };
         match status {
             SurfaceCommitStatus::Pending => true,
             SurfaceCommitStatus::Cancelled => false,
-            SurfaceCommitStatus::Completed if first => {
+            SurfaceCommitStatus::Completed if submission == 3 => {
+                marker("verified own SurfaceControl buffer reused", self.instance);
+                self.phase = Phase::Finished;
+                false
+            }
+            SurfaceCommitStatus::Completed if submission == 1 => {
                 marker("verified own SurfaceControl completion", self.instance);
                 if self.layer.take_previous_release().is_some() {
                     log(c"LutinRS own SurfaceControl returned a previous buffer for its first frame");
                     self.phase = Phase::Finished;
                     return false;
                 }
-                match submit(&mut self.layer, [0x30, 0x70, 0x20, 0xff]) {
+                match fresh_buffer()
+                    .and_then(|buffer| submit(&mut self.layer, buffer, [0x30, 0x70, 0x20, 0xff]))
+                {
                     Ok(ticket) => {
                         self.phase = Phase::Replacement(ticket);
                         self.frames = 0;
@@ -150,49 +164,80 @@ impl Probe {
                     self.phase = Phase::Finished;
                     return false;
                 }
-                // Keep the ownership pair intact; this fixture does not
-                // claim the optional release fence has signaled or rewrite it.
+                marker("verified own SurfaceControl replacement", self.instance);
                 if let Some(previous) = previous {
                     marker(
                         "received own previous SurfaceControl release fence",
                         self.instance,
                     );
-                    let evidence = match previous.release_status() {
-                        Ok(SurfaceReleaseStatus::Signaled) => {
-                            "verified own previous SurfaceControl fence signaled"
-                        }
-                        Ok(SurfaceReleaseStatus::Pending) => {
-                            "observed own previous SurfaceControl fence pending"
-                        }
-                        Ok(SurfaceReleaseStatus::FenceError(_)) => {
-                            "observed own previous SurfaceControl fence error"
-                        }
-                        Ok(SurfaceReleaseStatus::Unrecognized(_)) | Err(_) => {
-                            log(c"LutinRS own SurfaceControl release descriptor could not be queried");
-                            self.phase = Phase::Finished;
-                            return false;
-                        }
-                    };
-                    marker(evidence, self.instance);
+                    self.phase = Phase::Release(previous);
+                    self.frames = 0;
+                    true
                 } else {
+                    // No FD means no proof. This path must not rewrite a buffer.
                     marker(
                         "received no reusable previous SurfaceControl buffer",
                         self.instance,
                     );
+                    self.phase = Phase::Finished;
+                    false
                 }
-                marker("verified own SurfaceControl replacement", self.instance);
-                self.phase = Phase::Finished;
+            }
+        }
+    }
+
+    fn advance_release(&mut self) -> bool {
+        let Phase::Release(retired) = std::mem::replace(&mut self.phase, Phase::Finished) else {
+            return false;
+        };
+        // SAFETY: this test never shares the first allocation elsewhere.
+        // try_reclaim itself verifies the compositor's successful release.
+        let buffer = match unsafe { retired.try_reclaim() } {
+            SurfaceReclaim::Released(buffer) => buffer,
+            SurfaceReclaim::Unreleased {
+                retired,
+                status: Ok(SurfaceReleaseStatus::Pending),
+            } => {
+                self.phase = Phase::Release(retired);
+                return true;
+            }
+            SurfaceReclaim::Unreleased { .. } => {
+                log(c"LutinRS own SurfaceControl release did not signal successfully");
+                return false;
+            }
+        };
+        if buffer.as_raw().as_ptr().addr() != self.first_allocation {
+            log(c"LutinRS own SurfaceControl returned the wrong retired allocation");
+            return false;
+        }
+        marker(
+            "verified own previous SurfaceControl fence signaled",
+            self.instance,
+        );
+        match submit(&mut self.layer, buffer, [0x60, 0x20, 0x50, 0xff]) {
+            Ok(ticket) => {
+                self.phase = Phase::Reused(ticket);
+                self.frames = 0;
+                true
+            }
+            Err(()) => {
+                log(c"LutinRS own SurfaceControl reused-buffer submission failed");
                 false
             }
         }
     }
 }
 
-fn submit(child: &mut AppSurfaceLayer<'_>, rgba: [u8; 4]) -> Result<SurfaceCommit, ()> {
-    let mut buffer =
-        HardwareBuffer::allocate(8, 8, PixelFormat::Rgba8888, HardwareBufferUsage::GpuSampled)
-            .map_err(|_| ())?;
-    // Fresh app-owned buffer, no other producer or consumer.
+fn fresh_buffer() -> Result<HardwareBuffer, ()> {
+    HardwareBuffer::allocate(8, 8, PixelFormat::Rgba8888, HardwareBufferUsage::GpuSampled)
+        .map_err(|_| ())
+}
+fn submit(
+    child: &mut AppSurfaceLayer<'_>,
+    mut buffer: HardwareBuffer,
+    rgba: [u8; 4],
+) -> Result<SurfaceCommit, ()> {
+    // App-only allocation: fresh or returned after proven release.
     let mut writer = unsafe { buffer.lock_write() }.map_err(|_| ())?;
     let mut pixels = [0u8; 8 * 8 * 4];
     pixels.as_chunks_mut::<4>().0.fill(rgba);
@@ -206,7 +251,9 @@ pub(crate) fn start(window: NativeWindow, instance: usize) -> Result<Fixture, ()
         .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
         .map_err(|_| ())?;
     let mut layer = AppSurfaceLayer::from_owned_window(window).map_err(|_| ())?;
-    let first = submit(&mut layer, [0x20, 0x40, 0x60, 0xff])?;
+    let buffer = fresh_buffer()?;
+    let first_allocation = buffer.as_raw().as_ptr().addr();
+    let first = submit(&mut layer, buffer, [0x20, 0x40, 0x60, 0xff])?;
     ACTIVE.with(|active| {
         active.borrow_mut().insert(
             token,
@@ -215,6 +262,7 @@ pub(crate) fn start(window: NativeWindow, instance: usize) -> Result<Fixture, ()
                 layer,
                 phase: Phase::First(first),
                 frames: 0,
+                first_allocation,
             },
         )
     });

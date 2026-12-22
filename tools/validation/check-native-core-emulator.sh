@@ -80,15 +80,22 @@ if (( api >= 29 )); then
         [[ "$observed" == "$pid" ]] || break
         output=$(adb_cmd logcat -d -v threadtime --pid="$pid" -s 'lutinrs-native:I' '*:S')
         if grep -Eq "LutinRS verified own SurfaceControl completion instance=$instance$" <<< "$output" \
-            && grep -Eq "LutinRS verified own SurfaceControl replacement instance=$instance$" <<< "$output" \
-            && grep -Eq "LutinRS received (own previous SurfaceControl release fence|no reusable previous SurfaceControl buffer) instance=$instance$" <<< "$output"; then
-            composed=1
-            break
+            && grep -Eq "LutinRS verified own SurfaceControl replacement instance=$instance$" <<< "$output"; then
+            if grep -Eq "LutinRS received own previous SurfaceControl release fence instance=$instance$" <<< "$output"; then
+                if grep -Eq "LutinRS verified own previous SurfaceControl fence signaled instance=$instance$" <<< "$output" \
+                    && grep -Eq "LutinRS verified own SurfaceControl buffer reused instance=$instance$" <<< "$output"; then
+                    composed=1
+                    break
+                fi
+            elif grep -Eq "LutinRS received no reusable previous SurfaceControl buffer instance=$instance$" <<< "$output"; then
+                composed=1
+                break
+            fi
         fi
         sleep 1
     done
     if (( ! composed )); then printf '%s\n' "$output" >&2; exit 1; fi
-    grep -E "LutinRS received (own previous SurfaceControl release fence|no reusable previous SurfaceControl buffer) instance=$instance$" <<< "$output"
+    grep -E "LutinRS (received own previous SurfaceControl release fence|received no reusable previous SurfaceControl buffer|verified own previous SurfaceControl fence signaled|verified own SurfaceControl buffer reused) instance=$instance$" <<< "$output"
     printf 'Own SurfaceControl first and replacement transactions completed PID %s instance %s.\n' "$pid" "$instance"
 fi
 before_finish=$(adb_cmd logcat -d -v threadtime -s 'lutinrs-native:I' '*:S' | python3 "$validator" pids "$pid")

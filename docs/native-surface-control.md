@@ -20,7 +20,8 @@ borrow, and manages the child and transaction resources directly in Rust.
 - The fence may still be pending. The public NDK libsync-backed
   `release_status` distinguishes a signaled fence from an error or an
   unknown state, without waiting. Verify successful completion before
-  calling `into_released_buffer`; transaction completion alone does not
+  calling `into_released_buffer`, or use `try_reclaim` to perform that
+  check and retain the buffer and fence on non-success. Transaction completion alone does not
   prove that the compositor has released the buffer. If the app submitted
   the same allocation through other native APIs, it also owns those
   synchronization obligations.
@@ -43,8 +44,12 @@ into the layer. Close or drop it before returning from the matching window
 destruction callback; a retained reference does not extend Android's surface
 lifecycle. The standalone emulator fixture drives two private synthetic buffers over
 main-thread Choreographer callbacks. It requires first and replacement
-transaction completion, and distinguishes a real release fence from the
-conservative no-reuse path. It does not wait on or reuse the buffer.
+transaction completion. Without a real release descriptor the fixture
+retains the conservative no-reuse path. With a descriptor it checks for
+successful libsync signal without blocking, verifies allocation identity,
+rewrites only that private old allocation, and requires completion from
+its third submission. This is correctness validation, not a measured
+allocation or frame-time speedup.
 
 The release callback reads only the private child entry from the documented
 NDK transaction stats. It does not persist the framework stats pointer or

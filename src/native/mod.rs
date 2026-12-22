@@ -105,7 +105,7 @@ pub use vulkan::{NativeVulkanImageDevice, NativeVulkanInstance, NativeVulkanQueu
 #[cfg(target_os = "android")]
 mod surface_control;
 #[cfg(target_os = "android")]
-pub use surface_control::{AppSurfaceLayer, RetiredSurfaceBuffer, SurfaceCommit, SurfaceLayerError, SurfaceSubmitError};
+pub use surface_control::{AppSurfaceLayer, RetiredSurfaceBuffer, SurfaceCommit, SurfaceLayerError, SurfaceReclaim, SurfaceSubmitError};
 #[cfg(any(target_os = "android", test))]
 mod surface_commit_state;
 #[cfg(any(target_os = "android", test))]

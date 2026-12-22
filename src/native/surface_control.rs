@@ -261,6 +261,15 @@ pub struct RetiredSurfaceBuffer {
     buffer: HardwareBuffer,
     release_fence: NativeSyncFence,
 }
+/// Result of checking a retired buffer without waiting. A non-successful
+/// result preserves the exact old buffer and fence together.
+pub enum SurfaceReclaim {
+    Released(HardwareBuffer),
+    Unreleased {
+        retired: RetiredSurfaceBuffer,
+        status: std::io::Result<SurfaceReleaseStatus>,
+    },
+}
 impl RetiredSurfaceBuffer {
     /// The fence may still be unsignaled. Borrow it to establish completion.
     pub fn release_fence(&self) -> BorrowedFd<'_> {
@@ -272,6 +281,24 @@ impl RetiredSurfaceBuffer {
     pub fn release_status(&self) -> std::io::Result<SurfaceReleaseStatus> {
         self.release_fence.status()
     }
+    /// Check the exact release fence and return the old buffer only after
+    /// libsync confirms a successful signal. No fence wait is performed.
+    ///
+    /// # Safety
+    /// The caller must ensure no other native consumer retains access to
+    /// this allocation, apart from the app child tracked by this token.
+    pub unsafe fn try_reclaim(self) -> SurfaceReclaim {
+        let status = self.release_status();
+        if matches!(status, Ok(SurfaceReleaseStatus::Signaled)) {
+            SurfaceReclaim::Released(self.buffer)
+        } else {
+            SurfaceReclaim::Unreleased {
+                retired: self,
+                status,
+            }
+        }
+    }
+
     /// # Safety
     /// The caller must have verified successful release-fence completion
     /// and ensured no other native consumer retains access to this buffer.
