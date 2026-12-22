@@ -22,6 +22,10 @@ TYPE(ASurfaceTransaction_reparent,void(*)(ASurfaceTransaction*,ASurfaceControl*,
 TYPE(ASurfaceTransaction_setVisibility,void(*)(ASurfaceTransaction*,ASurfaceControl*,ASurfaceTransactionVisibility));
 TYPE(ASurfaceTransaction_setBuffer,void(*)(ASurfaceTransaction*,ASurfaceControl*,AHardwareBuffer*,int));
 TYPE(ASurfaceTransaction_setOnComplete,void(*)(ASurfaceTransaction*,void*,ASurfaceTransaction_OnComplete));
+#if __ANDROID_API__ >= 33
+static_assert(sizeof(AVsyncId)==8);
+TYPE(ASurfaceTransaction_setFrameTimeline,void(*)(ASurfaceTransaction*,AVsyncId));
+#endif
 TYPE(ASurfaceTransactionStats_getASurfaceControls,void(*)(ASurfaceTransactionStats*,ASurfaceControl***,size_t*));
 TYPE(ASurfaceTransactionStats_releaseASurfaceControls,void(*)(ASurfaceControl**));
 TYPE(ASurfaceTransactionStats_getPreviousReleaseFenceFd,int(*)(ASurfaceTransactionStats*,ASurfaceControl*));
@@ -33,5 +37,7 @@ static_assert(offsetof(struct sync_file_info,sync_fence_info)==48);
 C
 for triple in aarch64-linux-android29 armv7a-linux-androideabi29 i686-linux-android29 x86_64-linux-android29; do
  "$bin/$triple-clang++" -x c++ -std=c++17 -fsyntax-only "$src"
- printf 'SurfaceControl ABI matched: %s\n' "$triple"
+ timeline_triple=${triple%29}33
+ "$bin/$timeline_triple-clang++" -x c++ -std=c++17 -fsyntax-only "$src"
+ printf 'SurfaceControl ABI matched: %s (including API 33 frame timeline)\n' "$triple"
 done

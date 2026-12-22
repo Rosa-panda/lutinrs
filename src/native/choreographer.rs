@@ -1,6 +1,6 @@
 //! Public NDK display frame and refresh timing for the application's rendering
 //! thread. No rendering scheduler, perpetual loop, display capture or JNI.
-use super::frame_ticket::{FrameError, FrameSlot, FrameTiming};
+use super::frame_ticket::{FrameError, FrameSlot, FrameTiming, NativePresentationTarget};
 use super::refresh_slot::{NativeRefreshPeriod, RefreshSlot};
 use crate::raw::Env;
 use core::{
@@ -202,6 +202,21 @@ impl NativeFrameTicket {
             _thread: PhantomData,
         })
     }
+    /// Consume the preferred native callback as a one-transaction SurfaceControl target.
+    /// A timestamp-only ticket has no vsync ID and returns InvalidTimeline.
+    pub fn try_take_presentation_target(
+        &mut self,
+    ) -> Result<Option<NativePresentationTarget>, FrameError> {
+        self.try_take_timing()?
+            .map(|timing| {
+                timing
+                    .preferred
+                    .map(NativePresentationTarget::from_platform)
+                    .ok_or(FrameError::InvalidTimeline)
+            })
+            .transpose()
+    }
+
     /// Consume the copied frame timing once; nonblocking.
     pub fn try_take_timing(&mut self) -> Result<Option<FrameTiming>, FrameError> {
         SLOT.try_with(|cell| {

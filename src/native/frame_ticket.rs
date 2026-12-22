@@ -22,6 +22,21 @@ pub struct PreferredFrameTimeline {
     pub expected_presentation_ns: u64,
     pub deadline_ns: u64,
 }
+/// One presentation target obtained from an actual native frame callback.
+/// It is consumed when tagging a transaction. A stale target can be ignored
+/// by Android; this is not proof of when a transaction was displayed.
+#[cfg(target_os = "android")]
+#[derive(Debug)]
+pub struct NativePresentationTarget(PreferredFrameTimeline);
+#[cfg(target_os = "android")]
+impl NativePresentationTarget {
+    pub(crate) fn from_platform(timeline: PreferredFrameTimeline) -> Self {
+        Self(timeline)
+    }
+    pub fn timing(&self) -> PreferredFrameTimeline {
+        self.0
+    }
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FrameTiming {
     pub frame_time_ns: u64,

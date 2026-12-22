@@ -102,6 +102,10 @@ if (( api >= 29 )); then
     if (( ! composed )); then printf '%s\n' "$output" >&2; exit 1; fi
     grep -E "LutinRS (received own previous SurfaceControl release fence|received no reusable previous SurfaceControl buffer|verified own previous SurfaceControl fence signaled|verified own SurfaceControl buffer reused) instance=$instance$" <<< "$output"
     printf 'Own SurfaceControl first and replacement transactions completed PID %s instance %s.\n' "$pid" "$instance"
+    if (( api >= 33 )); then
+        grep -E "LutinRS verified own SurfaceControl timeline-tagged completion instance=$instance$" <<< "$output" ||
+            { printf '%s\n' "$output" >&2; exit 1; }
+    fi
 fi
 # Send one harmless synthetic touch to the foreground disposable fixture.
 # Require both projections in the exact same app PID and settled instance.

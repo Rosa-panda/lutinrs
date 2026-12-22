@@ -56,3 +56,19 @@ NDK transaction stats. It does not persist the framework stats pointer or
 consume a fence belonging to a different layer. This is one-generation
 retirement, not a queue or buffer pool. Take a release token before submitting
 a later replacement, otherwise the retired reference is dropped.
+
+### Tag an app transaction with its Android frame timeline
+
+On API 33+, request a preferred `NativeFrameTicket` and consume it with
+`try_take_presentation_target`. The returned one-shot target comes from a
+real native Choreographer callback, not an arbitrary application integer.
+Pass it to `AppSurfaceLayer::submit_for_timeline` with the same buffer and
+acquire-fence ownership rules as a normal submit. Failure returns the
+buffer and fence; a retry needs a fresh target. On older systems the
+ordinary submission path remains available.
+
+The independent app fixture tags the replacement transaction and checks
+that it completes, with the existing guarded release/reuse checks. Android
+may ignore a stale target. Completion is not a measurement of the display
+timestamp or proof of hitting a deadline. See the [public NDK timeline
+contract](https://developer.android.com/ndk/reference/group/native-activity#ASurfaceTransaction_setFrameTimeline).

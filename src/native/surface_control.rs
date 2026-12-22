@@ -3,7 +3,8 @@
 //! no display capture, external layers, or access to system compositor state.
 use super::surface_commit_state::State;
 use super::{
-    HardwareBuffer, NativeSyncFence, NativeWindow, SurfaceCommitStatus, SurfaceReleaseStatus,
+    HardwareBuffer, NativePresentationTarget, NativeSyncFence, NativeWindow, SurfaceCommitStatus,
+    SurfaceReleaseStatus,
 };
 use core::{
     ffi::{c_char, c_void},
@@ -29,12 +30,14 @@ struct Stats {
     _opaque: [u8; 0],
 }
 type Complete = unsafe extern "C" fn(*mut c_void, *mut Stats);
+type FrameTimelineSetter = unsafe extern "C" fn(*mut Transaction, i64);
 struct Api {
     create_layer: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut Control,
     release_layer: unsafe extern "C" fn(*mut Control),
     create_transaction: unsafe extern "C" fn() -> *mut Transaction,
     delete_transaction: unsafe extern "C" fn(*mut Transaction),
     apply: unsafe extern "C" fn(*mut Transaction),
+    timeline: Option<FrameTimelineSetter>,
     reparent: unsafe extern "C" fn(*mut Transaction, *mut Control, *mut Control),
     visibility: unsafe extern "C" fn(*mut Transaction, *mut Control, i8),
     buffer: unsafe extern "C" fn(*mut Transaction, *mut Control, *mut c_void, i32),
@@ -89,6 +92,15 @@ fn api() -> Result<&'static Api, SurfaceLayerError> {
                 c"ASurfaceTransaction_apply",
                 unsafe extern "C" fn(*mut Transaction)
             ),
+            timeline: NonNull::new(unsafe {
+                dlsym(
+                    handle.as_ptr(),
+                    c"ASurfaceTransaction_setFrameTimeline".as_ptr(),
+                )
+            })
+            .map(|ptr| unsafe {
+                core::mem::transmute::<*mut c_void, FrameTimelineSetter>(ptr.as_ptr())
+            }),
             reparent: get!(
                 c"ASurfaceTransaction_reparent",
                 unsafe extern "C" fn(*mut Transaction, *mut Control, *mut Control)
@@ -130,6 +142,7 @@ pub enum SurfaceLayerError {
     Closed,
     Pending,
     InvalidBuffer,
+    FrameTimelineUnavailable,
     AllocationFailed,
     TokenExhausted,
     RegistryUnavailable,
@@ -353,6 +366,32 @@ impl<'window> AppSurfaceLayer<'window> {
         buffer: HardwareBuffer,
         acquire_fence: Option<OwnedFd>,
     ) -> Result<SurfaceCommit, SurfaceSubmitError> {
+        unsafe { self.submit_inner(buffer, acquire_fence, None) }
+    }
+
+    /// Submit with a fresh API33 Choreographer frame-timeline target.
+    /// The target is consumed even on failure; retry with a fresh callback.
+    /// Android can ignore a stale target and does not report when it did.
+    /// The completion/release contract is the same as for submit.
+    ///
+    /// # Safety
+    /// The same buffer ownership, producer synchronization and exact
+    /// acquire-fence requirements as `submit` apply.
+    pub unsafe fn submit_for_timeline(
+        &mut self,
+        buffer: HardwareBuffer,
+        acquire_fence: Option<OwnedFd>,
+        target: NativePresentationTarget,
+    ) -> Result<SurfaceCommit, SurfaceSubmitError> {
+        unsafe { self.submit_inner(buffer, acquire_fence, Some(target)) }
+    }
+
+    unsafe fn submit_inner(
+        &mut self,
+        buffer: HardwareBuffer,
+        acquire_fence: Option<OwnedFd>,
+        target: Option<NativePresentationTarget>,
+    ) -> Result<SurfaceCommit, SurfaceSubmitError> {
         let prepared = (|| {
             let control = self.control.ok_or(SurfaceLayerError::Closed)?;
             if self
@@ -375,6 +414,14 @@ impl<'window> AppSurfaceLayer<'window> {
             {
                 return Err(SurfaceLayerError::InvalidBuffer);
             }
+            let timeline = target
+                .map(|target| {
+                    self.api
+                        .timeline
+                        .map(|set| (set, target.timing().vsync_id))
+                        .ok_or(SurfaceLayerError::FrameTimelineUnavailable)
+                })
+                .transpose()?;
             let tx = Tx::new(self.api)?;
             let token = NEXT
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
@@ -396,9 +443,9 @@ impl<'window> AppSurfaceLayer<'window> {
                         release: release.as_ref().map(Arc::downgrade),
                     },
                 );
-            Ok((control, tx, token, state, release))
+            Ok((control, tx, token, state, release, timeline))
         })();
-        let (control, tx, token, state, release) = match prepared {
+        let (control, tx, token, state, release, timeline) = match prepared {
             Ok(value) => value,
             Err(error) => {
                 return Err(SurfaceSubmitError {
@@ -412,6 +459,9 @@ impl<'window> AppSurfaceLayer<'window> {
         // Public setBuffer transfers fence ownership and apply takes its
         // own hardware-buffer reference; we retain only our app reference.
         unsafe {
+            if let Some((set, id)) = timeline {
+                set(tx.raw.as_ptr(), id);
+            }
             (self.api.buffer)(
                 tx.raw.as_ptr(),
                 control.as_ptr(),

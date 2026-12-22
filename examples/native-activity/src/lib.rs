@@ -177,7 +177,11 @@ impl NativeActivityHandler for Demo {
                     }
                 }
                 if ctx.sdk_version().is_ok_and(|api| api >= 29) {
-                    match surface_fixture::start(window, self.id) {
+                    match surface_fixture::start(
+                        window,
+                        self.id,
+                        ctx.sdk_version().is_ok_and(|api| api >= 33),
+                    ) {
                         Ok(layer) => self.surface_fixture = Some(layer),
                         Err(()) => log(c"LutinRS own SurfaceControl fixture failed to submit"),
                     }

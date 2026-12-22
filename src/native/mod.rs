@@ -61,6 +61,8 @@ mod choreographer;
 pub use frame_ticket::{FrameError, FrameTiming, PreferredFrameTimeline};
 #[cfg(target_os = "android")]
 pub use choreographer::{NativeFrameTicket, NativeRefreshSubscription};
+#[cfg(target_os = "android")]
+pub use frame_ticket::NativePresentationTarget;
 #[cfg(any(target_os = "android", test))]
 mod refresh_slot;
 #[cfg(any(target_os = "android", test))]

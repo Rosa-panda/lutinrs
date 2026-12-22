@@ -7,8 +7,9 @@ use core::{
     ptr::{self, NonNull},
 };
 use lutin_android_bridge::native::{
-    AppSurfaceLayer, HardwareBuffer, HardwareBufferUsage, NativeWindow, PixelFormat,
-    RetiredSurfaceBuffer, SurfaceCommit, SurfaceCommitStatus, SurfaceReclaim, SurfaceReleaseStatus,
+    AppSurfaceLayer, HardwareBuffer, HardwareBufferUsage, NativeFrameTicket,
+    NativePresentationTarget, NativeWindow, PixelFormat, RetiredSurfaceBuffer, SurfaceCommit,
+    SurfaceCommitStatus, SurfaceReclaim, SurfaceReleaseStatus,
 };
 use std::{
     collections::HashMap,
@@ -41,9 +42,11 @@ struct Probe {
     phase: Phase,
     frames: u16,
     first_allocation: usize,
+    attach_timeline: bool,
 }
 enum Phase {
     First(SurfaceCommit),
+    WaitingForTimeline(NativeFrameTicket),
     Replacement(SurfaceCommit),
     Release(RetiredSurfaceBuffer),
     Reused(SurfaceCommit),
@@ -121,11 +124,22 @@ impl Probe {
         if matches!(self.phase, Phase::Release(_)) {
             return self.advance_release();
         }
+        if let Phase::WaitingForTimeline(ticket) = &mut self.phase {
+            return match ticket.try_take_presentation_target() {
+                Ok(Some(target)) => self.submit_replacement(Some(target)),
+                Ok(None) => true,
+                Err(_) => {
+                    log(c"LutinRS own SurfaceControl timeline target unavailable");
+                    self.phase = Phase::Finished;
+                    false
+                }
+            };
+        }
         let (status, submission) = match &self.phase {
             Phase::First(ticket) => (ticket.status(), 1),
             Phase::Replacement(ticket) => (ticket.status(), 2),
             Phase::Reused(ticket) => (ticket.status(), 3),
-            Phase::Release(_) | Phase::Finished => return false,
+            Phase::WaitingForTimeline(_) | Phase::Release(_) | Phase::Finished => return false,
         };
         match status {
             SurfaceCommitStatus::Pending => true,
@@ -142,19 +156,21 @@ impl Probe {
                     self.phase = Phase::Finished;
                     return false;
                 }
-                match fresh_buffer()
-                    .and_then(|buffer| submit(&mut self.layer, buffer, [0x30, 0x70, 0x20, 0xff]))
-                {
-                    Ok(ticket) => {
-                        self.phase = Phase::Replacement(ticket);
-                        self.frames = 0;
-                        true
+                if self.attach_timeline {
+                    match NativeFrameTicket::request_preferred_timeline() {
+                        Ok(ticket) => {
+                            self.phase = Phase::WaitingForTimeline(ticket);
+                            self.frames = 0;
+                            true
+                        }
+                        Err(_) => {
+                            log(c"LutinRS own SurfaceControl could not request a preferred timeline");
+                            self.phase = Phase::Finished;
+                            false
+                        }
                     }
-                    Err(()) => {
-                        log(c"LutinRS own SurfaceControl replacement submission failed");
-                        self.phase = Phase::Finished;
-                        false
-                    }
+                } else {
+                    self.submit_replacement(None)
                 }
             }
             SurfaceCommitStatus::Completed => {
@@ -165,6 +181,13 @@ impl Probe {
                     return false;
                 }
                 marker("verified own SurfaceControl replacement", self.instance);
+                if self.attach_timeline {
+                    marker(
+                        "verified own SurfaceControl timeline-tagged completion",
+                        self.instance,
+                    );
+                }
+
                 if let Some(previous) = previous {
                     marker(
                         "received own previous SurfaceControl release fence",
@@ -182,6 +205,23 @@ impl Probe {
                     self.phase = Phase::Finished;
                     false
                 }
+            }
+        }
+    }
+
+    fn submit_replacement(&mut self, timeline: Option<NativePresentationTarget>) -> bool {
+        match fresh_buffer()
+            .and_then(|buffer| submit(&mut self.layer, buffer, [0x30, 0x70, 0x20, 0xff], timeline))
+        {
+            Ok(ticket) => {
+                self.phase = Phase::Replacement(ticket);
+                self.frames = 0;
+                true
+            }
+            Err(()) => {
+                log(c"LutinRS own SurfaceControl replacement submission failed");
+                self.phase = Phase::Finished;
+                false
             }
         }
     }
@@ -214,7 +254,7 @@ impl Probe {
             "verified own previous SurfaceControl fence signaled",
             self.instance,
         );
-        match submit(&mut self.layer, buffer, [0x60, 0x20, 0x50, 0xff]) {
+        match submit(&mut self.layer, buffer, [0x60, 0x20, 0x50, 0xff], None) {
             Ok(ticket) => {
                 self.phase = Phase::Reused(ticket);
                 self.frames = 0;
@@ -236,6 +276,7 @@ fn submit(
     child: &mut AppSurfaceLayer<'_>,
     mut buffer: HardwareBuffer,
     rgba: [u8; 4],
+    timeline: Option<NativePresentationTarget>,
 ) -> Result<SurfaceCommit, ()> {
     // App-only allocation: fresh or returned after proven release.
     let mut writer = unsafe { buffer.lock_write() }.map_err(|_| ())?;
@@ -243,17 +284,27 @@ fn submit(
     pixels.as_chunks_mut::<4>().0.fill(rgba);
     writer.write_packed(&pixels).map_err(|_| ())?;
     writer.unlock_sync().map_err(|_| ())?;
-    unsafe { child.submit(buffer, None) }.map_err(|_| ())
+    unsafe {
+        match timeline {
+            Some(target) => child.submit_for_timeline(buffer, None, target),
+            None => child.submit(buffer, None),
+        }
+    }
+    .map_err(|_| ())
 }
 
-pub(crate) fn start(window: NativeWindow, instance: usize) -> Result<Fixture, ()> {
+pub(crate) fn start(
+    window: NativeWindow,
+    instance: usize,
+    attach_timeline: bool,
+) -> Result<Fixture, ()> {
     let token = NEXT
         .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
         .map_err(|_| ())?;
     let mut layer = AppSurfaceLayer::from_owned_window(window).map_err(|_| ())?;
     let buffer = fresh_buffer()?;
     let first_allocation = buffer.as_raw().as_ptr().addr();
-    let first = submit(&mut layer, buffer, [0x20, 0x40, 0x60, 0xff])?;
+    let first = submit(&mut layer, buffer, [0x20, 0x40, 0x60, 0xff], None)?;
     ACTIVE.with(|active| {
         active.borrow_mut().insert(
             token,
@@ -263,6 +314,7 @@ pub(crate) fn start(window: NativeWindow, instance: usize) -> Result<Fixture, ()
                 phase: Phase::First(first),
                 frames: 0,
                 first_allocation,
+                attach_timeline,
             },
         )
     });
