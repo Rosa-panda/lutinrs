@@ -17,6 +17,7 @@ struct FixturePackets {
     format: Option<CodecFormat>,
     frames: Vec<(i64, Vec<u8>)>,
     output_ended: bool,
+    first_packet_format: Option<CodecFormat>,
     sync_timestamps: Vec<i64>,
 }
 impl FixturePackets {
@@ -32,6 +33,9 @@ impl FixturePackets {
                 if !info.is_config() && !packet.bytes().is_empty() {
                     if self.frames.len() >= 4 || packet.bytes().len() > 65_536 {
                         return Err("unexpected synthetic AVC encoder payload".into());
+                    }
+                    if self.first_packet_format.is_none() {
+                        self.first_packet_format = packet.buffer_format()?;
                     }
                     if info.is_sync() {
                         self.sync_timestamps.push(info.presentation_time_us);
@@ -63,6 +67,27 @@ fn encode_and_decode() -> Result<(), Box<dyn std::error::Error>> {
         frames_per_second: 20,
         keyframe_seconds: 10,
     })?;
+    {
+        let first = encoder
+            .component_name()?
+            .ok_or("native AVC encoder name unavailable")?;
+        let second = encoder
+            .component_name()?
+            .ok_or("second native AVC encoder name unavailable")?;
+        if first.as_c_str() != second.as_c_str() {
+            return Err("native AVC encoder name changed between diagnostics".into());
+        }
+        drop(first);
+        if second.as_c_str().is_empty() {
+            return Err("second native AVC name expired early".into());
+        }
+    }
+    let accepted = encoder
+        .accepted_input_format()?
+        .ok_or("AVC accepted input format unavailable")?;
+    if !has_fixture_geometry(&accepted) {
+        return Err("AVC accepted input format has unexpected geometry".into());
+    }
     let mut output = FixturePackets::default();
     {
         let (window, mut drain) = encoder.split()?;
@@ -149,6 +174,14 @@ fn encode_and_decode() -> Result<(), Box<dyn std::error::Error>> {
         return Err("native AVC encoder did not deliver a sync packet after the request".into());
     }
     log::info!("LutinRS observed an encoded sync frame after a direct NDK request");
+    if !output
+        .first_packet_format
+        .as_ref()
+        .is_some_and(has_fixture_geometry)
+        || !has_fixture_geometry(&accepted)
+    {
+        return Err("AVC codec-owned format snapshots did not survive packet/codec closure".into());
+    }
     let format = output
         .format
         .ok_or("missing native AVC encoder output format")?;
@@ -157,12 +190,25 @@ fn encode_and_decode() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn has_fixture_geometry(format: &CodecFormat) -> bool {
+    format.int(c"width") == Some(32) && format.int(c"height") == Some(32)
+}
+
 fn verify_encoded_colors(
     format: &CodecFormat,
     frames: &[(i64, Vec<u8>)],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (reader, mut window) = super::avc_fixture::offscreen()?;
     let mut decoder = NativeAvcSurfaceDecoder::from_track_format(&mut window, format)?;
+    {
+        let name = decoder
+            .component_name()?
+            .ok_or("native AVC decoder name unavailable")?;
+        if name.as_c_str().is_empty() {
+            return Err("native AVC decoder returned an empty name".into());
+        }
+    }
+    log::info!("LutinRS verified app AVC component diagnostics without logging names");
     let (mut sent, mut received, mut eos) = (0, 0, false);
     let deadline = Instant::now() + Duration::from_secs(4);
     loop {
@@ -181,7 +227,23 @@ fn verify_encoded_colors(
             SurfaceVideoOutput::EndOfStream => break,
             SurfaceVideoOutput::Frame(frame) => {
                 let pts = frame.info().presentation_time_us;
+                let output_format = if received == 0 {
+                    frame.buffer_format()?
+                } else {
+                    None
+                };
                 frame.submit()?;
+                if received == 0 {
+                    let Some(format) = output_format else {
+                        return Err("AVC decoded slot format unavailable".into());
+                    };
+                    if !has_fixture_geometry(&format) {
+                        return Err("AVC decoded slot format has unexpected geometry".into());
+                    }
+                    log::info!(
+                        "LutinRS verified native accepted input and exact output slot formats"
+                    );
+                }
                 let image = loop {
                     if let Some(image) = reader.try_acquire()? {
                         break image;

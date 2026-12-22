@@ -632,6 +632,15 @@ impl CodecPacket<'_> {
     pub fn info(&self) -> CodecPacketInfo {
         self.info
     }
+    /// Get the format of this exact dequeued packet, not a later format event.
+    /// The returned metadata remains owned after the packet is released.
+    pub fn buffer_format(&self) -> Result<Option<CodecFormat>, MediaCodecError> {
+        if self.released {
+            return Err(MediaCodecError::InvalidBuffer);
+        }
+        self.owner.dequeued_buffer_format(self.index)
+    }
+
     pub fn bytes(&self) -> &[u8] {
         // SAFETY: NDK owns stable initialized bytes in the dequeued slot;
         // exclusive owner borrow prevents dequeue/stop while this view lives.
@@ -681,6 +690,13 @@ impl Drop for CodecPacket<'_> {
         let _ = self.finish();
     }
 }
+
+#[path = "codec_formats.rs"]
+mod codec_formats;
+
+#[path = "codec_component.rs"]
+mod codec_component;
+pub use codec_component::CodecComponentName;
 
 #[path = "codec_render_observer.rs"]
 mod codec_render_observer;

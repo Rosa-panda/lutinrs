@@ -276,6 +276,16 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
         }))
     }
 
+    /// Diagnose the component selected for this app-owned decoder.
+    pub fn component_name(&self) -> Result<Option<super::CodecComponentName<'_>>, MediaCodecError> {
+        self.core.component_name()
+    }
+
+    /// Read the input format accepted by this decoder, if supported.
+    pub fn accepted_input_format(&self) -> Result<Option<CodecFormat>, MediaCodecError> {
+        self.core.accepted_input_format()
+    }
+
     pub fn close(mut self) -> Result<(), MediaCodecError> {
         let observation = self.stop_render_observation();
         let codec = self.core.close();
@@ -293,6 +303,15 @@ pub struct SurfaceVideoFrame<'codec> {
 impl SurfaceVideoFrame<'_> {
     pub fn info(&self) -> CodecPacketInfo {
         self.info
+    }
+
+    /// Read format metadata for this live output slot without mapping pixels.
+    /// Returned metadata is independent of whether the slot is rendered.
+    pub fn buffer_format(&self) -> Result<Option<CodecFormat>, MediaCodecError> {
+        if self.released {
+            return Err(MediaCodecError::InvalidBuffer);
+        }
+        self.core.dequeued_buffer_format(self.index)
     }
 
     /// Return the slot to Android for rendering with its codec presentation time.

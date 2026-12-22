@@ -68,6 +68,10 @@ TYPE(AMediaCodec_setOnFrameRenderedCallback,
  media_status_t(*)(AMediaCodec*,AMediaCodecOnFrameRendered,void*));
 #endif
 #if __ANDROID_API__ >= 28
+TYPE(AMediaCodec_getInputFormat,AMediaFormat*(*)(AMediaCodec*));
+TYPE(AMediaCodec_getBufferFormat,AMediaFormat*(*)(AMediaCodec*,size_t));
+TYPE(AMediaCodec_getName,media_status_t(*)(AMediaCodec*,char**));
+TYPE(AMediaCodec_releaseName,void(*)(AMediaCodec*,char*));
 TYPE(AMediaExtractor_getSampleSize,ssize_t(*)(AMediaExtractor*));
 #endif
 

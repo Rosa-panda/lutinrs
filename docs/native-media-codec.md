@@ -264,3 +264,33 @@ It does not claim that the configured rate was actually reached or that
 all fields take effect atomically.
 
 Source: [MediaCodec dynamic video bitrate parameter](https://developer.android.com/reference/android/media/MediaCodec#PARAMETER_KEY_VIDEO_BITRATE).
+
+
+### Diagnose the actual native codec component
+
+`component_name` borrows a started app-owned AAC or AVC codec and returns
+the owned NDK result paired with `AMediaCodec_releaseName`; it does not copy
+or enumerate names. Before API 28, or without both symbols, it returns
+`None`. An empty or null result on a successful getter is an error, not a
+fictional component. The guard cannot outlive or close the same codec.
+A component name is useful for diagnostics but does not establish hardware
+acceleration, performance, or effective bitrate.
+
+Sources: [public NDK name lifecycle](https://developer.android.com/ndk/reference/group/media#AMediaCodec_getName),
+[AOSP getName/releaseName allocation pair](https://android.googlesource.com/platform/frameworks/av/+/05b5120253a087a84f158a7e55737698269e8ae8/media/ndk/NdkMediaCodec.cpp).
+The fixture reads the app encoder and decoder without publishing vendor names.
+
+
+### Read negotiated and per-packet native formats
+
+`accepted_input_format` exposes the configured codec's native input format
+rather than echoing the original request. `buffer_format` on a live packet
+or Surface frame addresses its exact dequeued index, not the most recent
+format-change event. Both are opt-in public API 28 queries; old platforms
+return `None`. Each returned `CodecFormat` owns its native allocation and
+survives releasing the packet or closing the codec. There is no allocation
+or query in the normal output loop unless called. Format information alone
+does not expose pixels or establish effective bitrate.
+
+Sources: [public NDK codec format getters](https://developer.android.com/ndk/reference/group/media#AMediaCodec_getBufferFormat),
+[AOSP returned native format ownership](https://android.googlesource.com/platform/frameworks/av/+/2c97e3371f0d33cf7805c48c4b89534841afc781/media/ndk/NdkMediaCodec.cpp).

@@ -131,6 +131,17 @@ impl NativeAvcSurfaceEncoder {
         Ok(Self { core, input })
     }
 
+    /// Diagnose the component selected for this app-owned encoder; the name
+    /// is not an indication of hardware acceleration.
+    pub fn component_name(&self) -> Result<Option<super::CodecComponentName<'_>>, MediaCodecError> {
+        self.core.component_name()
+    }
+
+    /// Read the configured Surface encoder's accepted input format.
+    pub fn accepted_input_format(&self) -> Result<Option<CodecFormat>, MediaCodecError> {
+        self.core.accepted_input_format()
+    }
+
     /// Split native producer and codec output for one owning thread.
     /// Poll output as needed while rendering so the codec doesn't stall.
     /// Drop the rendering/window borrow before closing or signaling EOS.
