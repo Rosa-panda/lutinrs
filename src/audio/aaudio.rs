@@ -354,6 +354,81 @@ pub struct PlaybackStats {
     pub frames_read: i64,
     pub buffer_size_frames: i32,
 }
+/// Outcome of one explicit control-thread observation. This is not a
+/// latency measurement, and a native buffer may clamp the request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BufferTune {
+    Inactive,
+    CounterUnavailable { native_value: i32 },
+    Baseline,
+    NoNewXRun,
+    AtLimit,
+    RequestCompleted { requested: u32, actual: u32 },
+}
+
+/// A growth-only controller for one app-owned output stream. Holding the
+/// exclusive borrow prevents changing app stream state concurrently.
+pub struct OutputBufferTuner<'stream, T: PcmSample> {
+    stream: &'stream mut AudioOutputStream<T>,
+    max_request: core::num::NonZeroU32,
+    history: super::buffer_growth::XRunHistory,
+}
+
+impl<T: PcmSample> OutputBufferTuner<'_, T> {
+    /// Grow by up to one negotiated burst for each increase observed in
+    /// the device xrun counter. No automatic scheduling, waits or work on
+    /// the real-time callback. Do not use software-ring misses as xruns.
+    pub fn tune_once(&mut self) -> Result<BufferTune, AudioError> {
+        use super::buffer_growth::{next_request, CounterChange};
+        let stream = &mut self.stream;
+        if let Some(error) = stream.callback_error() {
+            return Err(error);
+        }
+        if stream.state()? != PlaybackState::Started {
+            self.history.reset();
+            return Ok(BufferTune::Inactive);
+        }
+        let raw = stream.pointer()?.as_ptr();
+        // SAFETY: the guard keeps the stream live and exclusive on its
+        // control thread, outside the native real-time callback.
+        let count = unsafe { AAudioStream_getXRunCount(raw) };
+        let Ok(count) = u32::try_from(count) else {
+            self.history.reset();
+            return Ok(BufferTune::CounterUnavailable {
+                native_value: count,
+            });
+        };
+        match self.history.observe(count) {
+            CounterChange::Baseline => return Ok(BufferTune::Baseline),
+            CounterChange::Unchanged => return Ok(BufferTune::NoNewXRun),
+            CounterChange::Advanced => {}
+        }
+        let positive = |value| {
+            u32::try_from(value)
+                .ok()
+                .and_then(core::num::NonZeroU32::new)
+                .ok_or(AudioError::NegotiationMismatch)
+        };
+        let (current, burst, capacity) = unsafe {
+            (
+                positive(AAudioStream_getBufferSizeInFrames(raw))?,
+                positive(AAudioStream_getFramesPerBurst(raw))?,
+                positive(AAudioStream_getBufferCapacityInFrames(raw))?,
+            )
+        };
+        let Some(request) = next_request(current, burst, capacity, self.max_request) else {
+            return Ok(BufferTune::AtLimit);
+        };
+        // Record the observed xrun before requesting native change. A failed
+        // or clamped request isn't retried for the same observation.
+        let actual = stream.set_buffer_size_frames(request.get())?;
+        Ok(BufferTune::RequestCompleted {
+            requested: request.get(),
+            actual,
+        })
+    }
+}
+
 /// Owning stream controller, confined to one Rust control thread. The separate
 /// PcmProducer can move to another app-owned thread; the native audio callback
 /// consumes without JNI or locks. No capture or recording path.
@@ -431,6 +506,16 @@ impl<T: PcmSample> AudioOutputStream<T> {
             )
         })?;
         Ok(PlaybackState::from_raw(next))
+    }
+    /// Borrow this stream for opt-in buffer growth. The app controls how
+    /// often to poll and the maximum requested size. Drop the guard to
+    /// resume calling start/pause/flush/stop through the stream owner.
+    pub fn buffer_tuner(&mut self, max_request: core::num::NonZeroU32) -> OutputBufferTuner<'_, T> {
+        OutputBufferTuner {
+            stream: self,
+            max_request,
+            history: super::buffer_growth::XRunHistory::default(),
+        }
     }
     pub fn set_buffer_size_frames(&mut self, requested: u32) -> Result<u32, AudioError> {
         if requested == 0 || requested > i32::MAX as u32 {

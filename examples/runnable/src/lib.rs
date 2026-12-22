@@ -2748,6 +2748,21 @@ fn verify_native_audio_output() -> Result<(), Box<dyn std::error::Error>> {
         // Only this app's native worker sleeps; audio callback never blocks.
         std::thread::sleep(Duration::from_millis(10));
     }
+    if stream.state()? != PlaybackState::Started {
+        return Err("AAudio playback stopped before buffer observation".into());
+    }
+    let max_request =
+        core::num::NonZeroU32::new(u32::try_from(stream.format().buffer_capacity_frames)?)
+            .ok_or("AAudio has no output frames capacity")?;
+    {
+        use lutin_android_bridge::audio::BufferTune;
+        let mut tuner = stream.buffer_tuner(max_request);
+        match tuner.tune_once()? {
+            BufferTune::Baseline => {}
+            _ => return Err("started native output did not establish xrun baseline".into()),
+        }
+    }
+    log::info!("LutinRS verified native AAudio output-buffer tuning baseline");
     stream.request_stop()?;
     // Native requestStop is asynchronous; do not treat it as completion.
     let state = stream.state()?;

@@ -134,3 +134,21 @@ The projection has an explicit time window and checked arithmetic. It is
 neither drift estimation nor proof of display timing. The offscreen sample
 uses a synthetic audio anchor to validate the timestamp plumbing separately
 from actual AAudio timestamp availability.
+
+### Opt-in hardware buffer growth
+
+`AudioOutputStream::buffer_tuner` borrows the stream on its control thread.
+The first valid native xrun count is a baseline. An increase triggers at most
+one request to grow by a burst under both the caller's request ceiling and the
+current native capacity. The actual native result is reported separately:
+Android can quantize or clamp a request. Stopped or reset observations
+rebaseline instead of growing, and a failed resize is not repeatedly submitted
+for one increment. Missing Rust PCM is tracked separately and never triggers
+growth. No polling or resizing is done in the audio callback.
+
+This follows Android's [AAudio runtime buffer-sizing guidance](https://developer.android.com/ndk/guides/audio/aaudio/aaudio)
+and uses the burst-increment model found in [Oboe 1.9.3](https://github.com/google/oboe/blob/1.9.3/src/common/LatencyTuner.cpp),
+without depending on its runtime. Local tests replay baseline, counter resets,
+burst growth and both ceilings. The emulator fixture observes the initial
+native count while rendering only silence. It does not provoke audio dropouts or
+measure output latency, and does not assume a resize will occur.
