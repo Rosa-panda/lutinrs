@@ -16,10 +16,12 @@ must_reject() {
         printf 'Unexpectedly accepted invalid JNI resource lifetime: %s\n' "$1" >&2
         exit 1
     fi
-    if ! grep -Fq 'error[E0505]' stderr; then cat stderr >&2; exit 1; fi
+    expected=${2:-E0505}
+    if ! grep -Fq "error[$expected]" stderr; then cat stderr >&2; exit 1; fi
 }
 cat > allowed.rs <<'RS'
-use lutin_android_bridge::native::{AppMotionSnapshot, JavaSharedMemory};
+use core::mem::MaybeUninit;
+use lutin_android_bridge::native::{AppLocalBinder, AppMotionSnapshot, JavaSharedMemory, NativeVulkanF16Transfer};
 use lutin_android_bridge::raw::android::AppSurfaceTextureProducer;
 pub fn motion(owner: AppMotionSnapshot) {
     let view = owner.event();
@@ -37,6 +39,15 @@ pub unsafe fn memory(owner: JavaSharedMemory) {
     drop(mapping);
     drop(owner);
 }
+pub fn binder_reply<'a>(owner: AppLocalBinder, storage: &'a mut [MaybeUninit<u8>]) -> &'a [u8] {
+    let reply = owner.exchange_bytes_into(0, b"app-owned sample", storage).unwrap();
+    drop(owner);
+    reply
+}
+pub fn f16_row(transfer: &NativeVulkanF16Transfer) -> Option<&[[u8; 8]]> {
+    transfer.pixel_row(0)
+}
+
 RS
 cat > motion.rs <<'RS'
 use lutin_android_bridge::native::AppMotionSnapshot;
@@ -62,8 +73,46 @@ pub unsafe fn invalid(owner: JavaSharedMemory) {
     let _ = mapping.size();
 }
 RS
+cat > binder_stack.rs <<'RS'
+use core::mem::MaybeUninit;
+use lutin_android_bridge::native::AppLocalBinder;
+pub fn invalid(owner: &AppLocalBinder) -> &[u8] {
+    let mut destination = [MaybeUninit::uninit(); 32];
+    owner.exchange_bytes_into(0, b"local", &mut destination).unwrap()
+}
+RS
+cat > binder_reuse.rs <<'RS'
+use core::mem::MaybeUninit;
+use lutin_android_bridge::native::AppLocalBinder;
+pub fn invalid(owner: &AppLocalBinder) {
+    let mut destination = [MaybeUninit::uninit(); 32];
+    let first = owner.exchange_bytes_into(0, b"first", &mut destination).unwrap();
+    let _ = owner.exchange_bytes_into(0, b"second", &mut destination);
+    let _ = first.len();
+}
+RS
+cat > f16_drop.rs <<'RS'
+use lutin_android_bridge::native::NativeVulkanF16Transfer;
+pub fn invalid(owner: NativeVulkanF16Transfer) {
+    let row = owner.pixel_row(0);
+    drop(owner);
+    let _ = row.map(|v| v.len());
+}
+RS
+cat > f16_reuse.rs <<'RS'
+use lutin_android_bridge::native::NativeVulkanF16Transfer;
+pub fn invalid(owner: &mut NativeVulkanF16Transfer) {
+    let row = owner.pixel_row(0);
+    let _ = owner.submit_copy();
+    let _ = row.map(|v| v.len());
+}
+RS
 compile allowed.rs
 must_reject motion.rs
 must_reject texture.rs
 must_reject memory.rs
-printf 'Rust JNI app resource lifetimes verified: %s\n' "$target"
+must_reject binder_stack.rs E0515
+must_reject binder_reuse.rs E0499
+must_reject f16_drop.rs
+must_reject f16_reuse.rs E0502
+printf 'Rust JNI, Binder and Vulkan app resource lifetimes verified: %s\n' "$target"
