@@ -238,9 +238,6 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified direct AAC decode from stored APK asset extent") { asset_decode++ }
             $3 == pid && index($0, "LutinRS verified native PNG decode from stored and deflated APK assets") { asset_png++ }
                     $3 == pid && index($0, "LutinRS verified virtual NDK sensor event batches with timing request") { sensor++ }
-            $3 == pid && index($0, "LutinRS verified native inactive direct motion channel ownership") { sensor_direct++ }
-            $3 == pid && index($0, "LutinRS virtual motion sensor has no shared-memory direct transport") { sensor_direct_unavailable++ }
-            $3 == pid && index($0, "LutinRS Android refused an inactive direct motion channel") { sensor_direct_refused++ }
                     $3 == pid && index($0, "LutinRS verified native inactive direct motion channel ownership") { sensor_direct++ }
                     $3 == pid && index($0, "LutinRS virtual motion sensor has no shared-memory direct transport") { sensor_direct_unavailable++ }
                     $3 == pid && index($0, "LutinRS Android refused an inactive direct motion channel") { sensor_direct_refused++ }
