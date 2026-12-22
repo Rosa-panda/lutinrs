@@ -25,6 +25,7 @@ impl OutputCaptureRestriction {
 #[test]
 fn no_unknown_or_weaker_policy_is_accepted() {
     use OutputCaptureRestriction::*;
+    assert_eq!((SystemOnly.raw(), Disallow.raw()), (2, 3));
     assert_eq!(SystemOnly.confirmed(2), Some(SystemOnly));
     assert_eq!(SystemOnly.confirmed(3), Some(Disallow));
     assert_eq!(Disallow.confirmed(3), Some(Disallow));
