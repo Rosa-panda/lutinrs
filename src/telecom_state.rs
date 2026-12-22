@@ -96,6 +96,7 @@ pub struct AppCallSession {
     phase: CallPhase,
     pending: Option<PendingTransition>,
     submitted_app: bool,
+    admission_pending: bool,
     route_pending: Option<RouteRequestId>,
     route_uncertain: bool,
 }
@@ -111,6 +112,7 @@ impl AppCallSession {
             phase: CallPhase::AwaitingPlatform,
             pending: None,
             submitted_app: false,
+            admission_pending: false,
             route_pending: None,
             route_uncertain: false,
         })
@@ -127,6 +129,7 @@ impl AppCallSession {
         if self.phase != CallPhase::AwaitingPlatform {
             return Err(TransactionError::NotReady);
         }
+        self.admission_pending = false;
         self.phase = if !accepted {
             CallPhase::Disconnected
         } else {
@@ -137,6 +140,27 @@ impl AppCallSession {
         };
         Ok(self.phase)
     }
+    pub(crate) fn claim_admission(&mut self) -> bool {
+        if self.phase != CallPhase::AwaitingPlatform || self.admission_pending {
+            return false;
+        }
+        self.admission_pending = true;
+        true
+    }
+
+    pub(crate) fn admission_is_pending(&self) -> bool {
+        self.phase == CallPhase::AwaitingPlatform && self.admission_pending
+    }
+
+    pub(crate) fn expire_admission(&mut self) -> Result<(), TransactionError> {
+        if !self.admission_is_pending() {
+            return Err(TransactionError::StaleTransaction);
+        }
+        self.admission_pending = false;
+        self.phase = CallPhase::Uncertain;
+        Ok(())
+    }
+
     /// Reserve a transition. This does not execute it or acknowledge it to
     /// Android. Busy/invalid requests must be handled by the call adapter.
     pub fn begin(
@@ -259,6 +283,7 @@ impl AppCallSession {
     /// are invalidated, including a callback racing this event.
     pub fn platform_closed(&mut self) {
         self.pending = None;
+        self.admission_pending = false;
         self.submitted_app = false;
         self.route_pending = None;
         self.phase = CallPhase::Disconnected;
@@ -281,6 +306,22 @@ mod tests {
     use CallOrigin::*;
     use CallPhase::*;
     use CallTransition::*;
+
+    #[test]
+    fn platform_admission_is_reserved_once_and_deadline_is_uncertain() {
+        let mut session = AppCallSession::new(Incoming).unwrap();
+        assert!(session.claim_admission());
+        assert!(!session.claim_admission());
+        assert!(session.admission_is_pending());
+        session.expire_admission().unwrap();
+        assert_eq!(session.phase(), Uncertain);
+        assert!(!session.admission_is_pending());
+        assert!(!session.claim_admission());
+        assert_eq!(
+            session.platform_ready(true),
+            Err(TransactionError::NotReady)
+        );
+    }
 
     #[test]
     fn route_submission_is_single_pending_and_does_not_change_call_phase() {

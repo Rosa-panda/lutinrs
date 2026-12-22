@@ -220,3 +220,21 @@ Rust remains Ringing until the matching outcome; duplicate and wrong
 receivers do not apply the operation. The host fixture verifies exact
 arguments and side effects on a mock; ART only checks the framework
 descriptor and constant without answering a real call.
+
+### Matching the app-owned admission outcome
+
+`Env::prepare_app_voip_admission` binds one fresh OutcomeReceiver to one
+logical app-owned session before submitting any platform operation. Only the
+exact matching result with an actual CallControl can move the pending
+session to Ringing or Dialing. A mismatched/late result or a timed-out
+admission cannot resurrect it. Host CheckJNI uses a private fixture; the
+Android instrumentation verifies only the real
+[TelecomManager.addCall](https://developer.android.com/reference/android/telecom/TelecomManager)
+descriptor, without invoking it.
+
+The bridge does **not** submit addCall here. Before an app wires submission,
+it needs its own MANAGE_OWN_CALLS setup, account/user authorization, and
+the platform's separately declared protected ConnectionService where
+required for the documented temporary background-activity-launch grant.
+The same PhoneAccountHandle identity is not that service. No manifest
+permissions, registration or background launch are added by this guard.

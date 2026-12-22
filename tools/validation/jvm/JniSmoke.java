@@ -33,6 +33,10 @@ public final class JniSmoke {
             android.os.OutcomeReceiver<Void, android.telecom.CallException> activation,
             android.os.OutcomeReceiver<Void, android.telecom.CallException> hold, boolean throwing);
     private static native int voipEndpointList(Object list, int mode);
+    private static native int voipAdmission(android.telecom.CallControl control,
+            android.os.OutcomeReceiver<android.telecom.CallControl, android.telecom.CallException> receiver,
+            android.os.OutcomeReceiver<android.telecom.CallControl, android.telecom.CallException> other,
+            android.telecom.CallException error, boolean accepted);
     private static native int voipTypedFailure(android.telecom.CallControl control,
             java.util.concurrent.Executor executor, android.os.OutcomeReceiver<Void, android.telecom.CallException> receiver,
             android.telecom.CallException exception, Object routeList, int code, boolean route);
@@ -408,6 +412,16 @@ public final class JniSmoke {
         var speaker = new android.telecom.CallEndpoint(4);
         var speakerAgain = new android.telecom.CallEndpoint(4);
         var future = new android.telecom.CallEndpoint(99);
+        android.os.OutcomeReceiver<android.telecom.CallControl, android.telecom.CallException> admission =
+                value -> { throw new AssertionError("admission fixture never dispatches"); };
+        android.os.OutcomeReceiver<android.telecom.CallControl, android.telecom.CallException> alternative =
+                value -> { throw new AssertionError("wrong admission receiver"); };
+        var admittedControl = new android.telecom.CallControl();
+        var timeout = new android.telecom.CallException(null, 6);
+        if (voipAdmission(admittedControl, admission, alternative, timeout, true) != 0
+                || voipAdmission(admittedControl, admission, alternative, timeout, false) != 0
+                || admittedControl.activeRequests != 0 || admittedControl.routeRequests != 0)
+            throw new AssertionError("own VoIP admission correlation");
         for (boolean route : new boolean[] {false, true}) {
             for (int code : new int[] {3, 5, 6, 99}) {
                 var rejected = new android.telecom.CallControl();

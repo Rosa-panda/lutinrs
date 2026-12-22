@@ -189,7 +189,7 @@ pub struct VoipFailureReport {
     pub disposition: VoipFailureDisposition,
 }
 impl VoipFailureCode {
-    fn disposition(self) -> VoipFailureDisposition {
+    pub(super) fn disposition(self) -> VoipFailureDisposition {
         match self {
             Self::NotTracked => VoipFailureDisposition::NoLongerTracked,
             Self::TimedOut | Self::Unspecified | Self::Unrecognized(_) => {
@@ -202,7 +202,7 @@ impl VoipFailureCode {
     }
 }
 
-unsafe fn verify_receiver(
+pub(super) unsafe fn verify_receiver(
     env: &Env<'_>,
     retained: &VmGlobalInstance<'_, '_>,
     receiver: NonNull<c_void>,

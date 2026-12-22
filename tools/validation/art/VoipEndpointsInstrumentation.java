@@ -7,6 +7,9 @@ import android.os.ParcelUuid;
 import android.telecom.CallEndpoint;
 import android.telecom.CallAttributes;
 import android.telecom.CallControl;
+import android.telecom.CallControlCallback;
+import android.telecom.CallEventCallback;
+import android.telecom.TelecomManager;
 import android.telecom.CallException;
 import android.telecom.DisconnectCause;
 import android.os.OutcomeReceiver;
@@ -48,7 +51,10 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
                     || new DisconnectCause(DisconnectCause.LOCAL).getCode() != DisconnectCause.LOCAL
                     || CallControl.class.getMethod("answer", int.class, Executor.class,
                             OutcomeReceiver.class).getReturnType() != void.class
-                    || CallAttributes.class.getField("AUDIO_CALL").getInt(null) != CallAttributes.AUDIO_CALL) {
+                    || CallAttributes.class.getField("AUDIO_CALL").getInt(null) != CallAttributes.AUDIO_CALL
+                    || TelecomManager.class.getMethod("addCall", CallAttributes.class, Executor.class,
+                            OutcomeReceiver.class, CallControlCallback.class, CallEventCallback.class)
+                            .getReturnType() != void.class) {
                 throw new IllegalStateException("CallControl signatures");
             }
             int verification = verifyChoices(Arrays.asList(first, second, third), Arrays.asList(second, first, third), first, second, third);
@@ -64,6 +70,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
                 result.putString("lutinrs_voip_disconnect_abi", "verified local VoIP disconnect descriptor on ART");
                 result.putString("lutinrs_voip_failure", "verified native CallException codes on ART");
                 result.putString("lutinrs_voip_answer_abi", "verified audio-only VoIP answer descriptor on ART");
+                result.putString("lutinrs_voip_admission_abi", "verified app-call admission descriptor on ART");
             } else {
                 result.putInt("native_verification_status", verification);
                 result.putInt("failure_verification_status", failureVerification);

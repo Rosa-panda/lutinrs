@@ -75,6 +75,9 @@ pub use voip_control::{
     AppVoipControl, AppVoipOutcome, AppVoipRouteOutcome, VoipControlError, VoipFailureCode,
     VoipFailureDisposition, VoipFailureReport, VoipRouteOutcomeStatus,
 };
+#[path = "voip_admission.rs"]
+mod voip_admission;
+pub use voip_admission::AppVoipAdmission;
 #[path = "voip_routes.rs"]
 mod voip_routes;
 pub use voip_routes::{RetainedVoipEndpoint, VoipRouteCatalog, VoipRouteChoice, VoipRouteError};

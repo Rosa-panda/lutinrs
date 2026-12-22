@@ -1662,6 +1662,54 @@ extern "system" fn Java_JniSmoke_voipControl(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_voipAdmission(
+    ptr: *mut c_void, _: *mut c_void, control: *mut c_void, receiver: *mut c_void,
+    other: *mut c_void, error: *mut c_void, accepted: u8,
+) -> i32 {
+    use raw::android::{VoipControlError, VoipFailureDisposition};
+    use telecom_state::{AppCallSession, CallDirection, CallPhase};
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let vm = env.java_vm().unwrap();
+    let control = NonNull::new(control).unwrap();
+    let receiver = NonNull::new(receiver).unwrap();
+    let other = NonNull::new(other).unwrap();
+    let error = NonNull::new(error).unwrap();
+    let mut session = AppCallSession::new(CallDirection::Incoming).unwrap();
+    let mut different = AppCallSession::new(CallDirection::Incoming).unwrap();
+    let ticket = unsafe { env.prepare_app_voip_admission(&vm, &mut session, receiver) }.unwrap();
+    assert_eq!(session.phase(), CallPhase::AwaitingPlatform);
+    assert!(matches!(
+        unsafe { env.prepare_app_voip_admission(&vm, &mut session, other) },
+        Err(VoipControlError::WrongTransaction)
+    ));
+    assert!(matches!(
+        unsafe { ticket.accept(&env, &mut different, receiver, control) },
+        Err(VoipControlError::WrongTransaction)
+    ));
+    assert!(matches!(
+        unsafe { ticket.accept(&env, &mut session, other, control) },
+        Err(VoipControlError::WrongObject)
+    ));
+    if accepted != 0 {
+        let _bound = unsafe { ticket.accept(&env, &mut session, receiver, control) }.unwrap();
+        assert_eq!(session.phase(), CallPhase::Ringing);
+        assert!(matches!(
+            unsafe { ticket.accept(&env, &mut session, receiver, control) },
+            Err(VoipControlError::WrongTransaction)
+        ));
+    } else {
+        let failure = unsafe { ticket.fail(&env, &mut session, receiver, error) }.unwrap();
+        assert_eq!(failure.disposition, VoipFailureDisposition::Uncertain);
+        assert_eq!(session.phase(), CallPhase::Uncertain);
+        assert!(matches!(
+            unsafe { ticket.accept(&env, &mut session, receiver, control) },
+            Err(VoipControlError::WrongTransaction)
+        ));
+    }
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_voipTypedFailure(
     ptr: *mut c_void, _: *mut c_void, control: *mut c_void, executor: *mut c_void,
     receiver: *mut c_void, exception: *mut c_void, list: *mut c_void, code: i32, route: u8,
