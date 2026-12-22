@@ -11,6 +11,8 @@ pub enum NativeFacility {
     AppTrace,
     AppAsyncTrace,
     NativeWindow,
+    WindowBufferRotation,
+    WindowProducerDataSpace,
     AppSurfaceJniHandoff,
     SurfaceTextureProducer,
     NativeInputQueue,
@@ -24,9 +26,19 @@ pub enum NativeFacility {
     HardwareBufferIdentity,
     JavaHardwareBufferMetadata,
     EglContext,
+    EglSwapDamage,
+    EglBufferAgeRepair,
+    EglPartialRedrawHint,
+    EglFrameEventTimestamps,
+    EglCompositorTiming,
     VulkanQueue,
     VulkanHardwareImage,
     OwnSurfaceLayer,
+    OwnSurfaceLayerDamage,
+    OwnSurfaceLayerColor,
+    OwnSurfaceLayerOpacity,
+    OwnSurfaceLayerRotation,
+    OwnSurfaceLayerPlacement,
     HardwareTexture,
     GpuCompletionFence,
     GpuFenceWait,
@@ -50,6 +62,9 @@ pub enum NativeFacility {
     AAudioResourceRelease,
     AAudioHardwareOutputFormat,
     AacCodec,
+    AvcLiveEncoderControls,
+    AvcDecoderSurfaceHandoff,
+    NativeCodecDiagnostics,
     CodecSurfaceRenderObservation,
     AacMp4Muxer,
     AacMediaExtractor,
@@ -60,6 +75,8 @@ pub enum NativeFacility {
     PerformanceHint,
     AppOwnedVoipAccount,
     AppOwnedVoipRegistrationObservation,
+    AppOwnedVoipMuteObservation,
+    AppOwnedVoipEndpointIdentity,
     DefaultNetworkCallback,
     AppSocketRouting,
     DefaultNetworkPolicyCallback,
@@ -92,6 +109,8 @@ impl NativeFacility {
         Self::AppTrace,
         Self::AppAsyncTrace,
         Self::NativeWindow,
+        Self::WindowBufferRotation,
+        Self::WindowProducerDataSpace,
         Self::AppSurfaceJniHandoff,
         Self::SurfaceTextureProducer,
         Self::NativeInputQueue,
@@ -105,9 +124,19 @@ impl NativeFacility {
         Self::HardwareBufferIdentity,
         Self::JavaHardwareBufferMetadata,
         Self::EglContext,
+        Self::EglSwapDamage,
+        Self::EglBufferAgeRepair,
+        Self::EglPartialRedrawHint,
+        Self::EglFrameEventTimestamps,
+        Self::EglCompositorTiming,
         Self::VulkanQueue,
         Self::VulkanHardwareImage,
         Self::OwnSurfaceLayer,
+        Self::OwnSurfaceLayerDamage,
+        Self::OwnSurfaceLayerColor,
+        Self::OwnSurfaceLayerOpacity,
+        Self::OwnSurfaceLayerRotation,
+        Self::OwnSurfaceLayerPlacement,
         Self::HardwareTexture,
         Self::GpuCompletionFence,
         Self::GpuFenceWait,
@@ -131,6 +160,9 @@ impl NativeFacility {
         Self::AAudioResourceRelease,
         Self::AAudioHardwareOutputFormat,
         Self::AacCodec,
+        Self::AvcLiveEncoderControls,
+        Self::AvcDecoderSurfaceHandoff,
+        Self::NativeCodecDiagnostics,
         Self::CodecSurfaceRenderObservation,
         Self::AacMp4Muxer,
         Self::AacMediaExtractor,
@@ -141,6 +173,8 @@ impl NativeFacility {
         Self::PerformanceHint,
         Self::AppOwnedVoipAccount,
         Self::AppOwnedVoipRegistrationObservation,
+        Self::AppOwnedVoipMuteObservation,
+        Self::AppOwnedVoipEndpointIdentity,
         Self::DefaultNetworkCallback,
         Self::AppSocketRouting,
         Self::DefaultNetworkPolicyCallback,
@@ -158,6 +192,8 @@ impl NativeFacility {
             Self::AppTrace => "app-trace",
             Self::AppAsyncTrace => "app-async-trace",
             Self::NativeWindow => "native-window",
+            Self::WindowBufferRotation => "window-buffer-rotation",
+            Self::WindowProducerDataSpace => "window-producer-dataspace",
             Self::AppSurfaceJniHandoff => "app-surface-jni-handoff",
             Self::SurfaceTextureProducer => "surface-texture-producer",
             Self::NativeInputQueue => "native-input-queue",
@@ -171,9 +207,19 @@ impl NativeFacility {
             Self::HardwareBufferIdentity => "hardware-buffer-identity",
             Self::JavaHardwareBufferMetadata => "java-hardware-buffer-metadata",
             Self::EglContext => "egl-context",
+            Self::EglSwapDamage => "egl-swap-damage",
+            Self::EglBufferAgeRepair => "egl-buffer-age-repair",
+            Self::EglPartialRedrawHint => "egl-partial-redraw-hint",
+            Self::EglFrameEventTimestamps => "egl-frame-event-timestamps",
+            Self::EglCompositorTiming => "egl-compositor-timing",
             Self::VulkanQueue => "vulkan-queue",
             Self::VulkanHardwareImage => "vulkan-hardware-image",
             Self::OwnSurfaceLayer => "own-surface-layer",
+            Self::OwnSurfaceLayerDamage => "own-surface-layer-damage",
+            Self::OwnSurfaceLayerColor => "own-surface-layer-color",
+            Self::OwnSurfaceLayerOpacity => "own-surface-layer-opacity",
+            Self::OwnSurfaceLayerRotation => "own-surface-layer-rotation",
+            Self::OwnSurfaceLayerPlacement => "own-surface-layer-placement",
             Self::HardwareTexture => "hardware-texture",
             Self::GpuCompletionFence => "gpu-completion-fence",
             Self::GpuFenceWait => "gpu-fence-wait",
@@ -197,6 +243,9 @@ impl NativeFacility {
             Self::AAudioResourceRelease => "aaudio-resource-release",
             Self::AAudioHardwareOutputFormat => "aaudio-hardware-output-format",
             Self::AacCodec => "aac-codec",
+            Self::AvcLiveEncoderControls => "avc-live-encoder-controls",
+            Self::AvcDecoderSurfaceHandoff => "avc-decoder-surface-handoff",
+            Self::NativeCodecDiagnostics => "native-codec-diagnostics",
             Self::CodecSurfaceRenderObservation => "codec-surface-render-observation",
             Self::AacMp4Muxer => "aac-mp4-muxer",
             Self::AacMediaExtractor => "aac-media-extractor",
@@ -207,6 +256,8 @@ impl NativeFacility {
             Self::PerformanceHint => "performance-hint",
             Self::AppOwnedVoipAccount => "app-owned-voip-account",
             Self::AppOwnedVoipRegistrationObservation => "app-owned-voip-registration-observation",
+            Self::AppOwnedVoipMuteObservation => "app-owned-voip-mute-observation",
+            Self::AppOwnedVoipEndpointIdentity => "app-owned-voip-endpoint-identity",
             Self::DefaultNetworkCallback => "default-network-callback",
             Self::AppSocketRouting => "app-socket-routing",
             Self::DefaultNetworkPolicyCallback => "default-network-policy-callback",
@@ -233,9 +284,22 @@ impl NativeFacility {
             | HardwareBuffer
             | JavaHardwareBufferMetadata => (26, true),
             EglContext => (9, true),
+            // EGL capabilities depend on advertised display extensions, not
+            // only on the Android version. Use this toolkit's package floor.
+            EglSwapDamage
+            | EglBufferAgeRepair
+            | EglPartialRedrawHint
+            | EglFrameEventTimestamps
+            | EglCompositorTiming => (26, true),
+            WindowBufferRotation => (26, false),
+            WindowProducerDataSpace => (28, true),
             VulkanQueue => (24, true),
             VulkanHardwareImage => (26, true),
-            OwnSurfaceLayer => (29, true),
+            OwnSurfaceLayer
+            | OwnSurfaceLayerDamage
+            | OwnSurfaceLayerColor
+            | OwnSurfaceLayerOpacity => (29, true),
+            OwnSurfaceLayerRotation | OwnSurfaceLayerPlacement => (31, true),
             HardwareTexture | GpuCompletionFence | GpuFenceWait => (26, true),
             FrameTimestamp => (if lp64 { 24 } else { 29 }, true),
             PreferredFrameTimeline | BudgetedFrameTimeline | CodecSurfaceRenderObservation => {
@@ -252,6 +316,8 @@ impl NativeFacility {
             NativeImageDecode | NativePngEncode | AAudioResourceRelease => (30, true),
             AAudioCommunicationAttributes | AAudioEffectSessionAllocation => (28, true),
             AacCodec | AacMp4Muxer => (21, true),
+            AvcLiveEncoderControls | AvcDecoderSurfaceHandoff => (26, true),
+            NativeCodecDiagnostics => (28, true),
             AacMediaExtractor | SurfaceTextureProducer => (28, true),
             LocalBinder
             | LocalBinderWeakOwnership
@@ -261,7 +327,10 @@ impl NativeFacility {
             ThermalMonitor => (30, true),
             ThermalHeadroom | JavaMotionEventCopy | HardwareBufferIdentity => (31, true),
             PerformanceHint => (33, true),
-            AppOwnedVoipAccount | AppOwnedVoipRegistrationObservation => (34, true),
+            AppOwnedVoipAccount
+            | AppOwnedVoipRegistrationObservation
+            | AppOwnedVoipMuteObservation
+            | AppOwnedVoipEndpointIdentity => (34, true),
             DefaultNetworkCallback | CameraMetadata => (24, true),
         };
         NativeRequirement {
@@ -355,16 +424,66 @@ mod tests {
     }
 
     #[test]
+    fn modern_native_facilities_have_explicit_floor_and_probe() {
+        use NativeFacility::*;
+        for (facility, floor) in [
+            (WindowProducerDataSpace, 28),
+            (EglSwapDamage, 26),
+            (EglBufferAgeRepair, 26),
+            (EglPartialRedrawHint, 26),
+            (EglFrameEventTimestamps, 26),
+            (EglCompositorTiming, 26),
+            (OwnSurfaceLayerDamage, 29),
+            (OwnSurfaceLayerColor, 29),
+            (OwnSurfaceLayerOpacity, 29),
+            (OwnSurfaceLayerRotation, 31),
+            (OwnSurfaceLayerPlacement, 31),
+            (AvcLiveEncoderControls, 26),
+            (AvcDecoderSurfaceHandoff, 26),
+            (NativeCodecDiagnostics, 28),
+            (AppOwnedVoipMuteObservation, 34),
+            (AppOwnedVoipEndpointIdentity, 34),
+        ] {
+            assert!(NativeFacility::ALL.contains(&facility));
+            for lp64 in [false, true] {
+                assert_eq!(
+                    facility.requirement(lp64),
+                    NativeRequirement {
+                        min_api: floor,
+                        runtime_probe: true
+                    }
+                );
+                assert_eq!(
+                    facility.eligibility(floor - 1, lp64),
+                    ApiEligibility::TooOld { minimum: floor }
+                );
+                assert_eq!(
+                    facility.eligibility(floor, lp64),
+                    ApiEligibility::NeedsRuntimeProbe
+                );
+            }
+        }
+        assert_eq!(
+            WindowBufferRotation.eligibility(26, true),
+            ApiEligibility::ApiEligible
+        );
+    }
+
+    #[test]
     fn declaration_inventory_has_no_false_device_guarantee() {
         for (index, facility) in NativeFacility::ALL.iter().enumerate() {
             assert!(!NativeFacility::ALL[..index].contains(facility));
-            assert!(!NativeFacility::ALL[..index]
-                .iter()
-                .any(|other| other.key() == facility.key()));
-            assert!(facility
-                .key()
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'));
+            assert!(
+                !NativeFacility::ALL[..index]
+                    .iter()
+                    .any(|other| other.key() == facility.key())
+            );
+            assert!(
+                facility
+                    .key()
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+            );
             let minimum = facility.requirement(false).min_api;
             assert_eq!(
                 facility.eligibility(minimum - 1, false),

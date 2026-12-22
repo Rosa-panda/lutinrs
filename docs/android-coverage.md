@@ -931,3 +931,15 @@ of the AssetManager and restricts positional and sequential reads to the
 validated extent; a caller cannot obtain the surrounding APK descriptor from
 this API. Compressed assets continue to use the existing streaming reader.
 This is a bounded data-plane path, not a measured throughput improvement.
+
+
+### Host capability matrix
+
+Run `lutinrs capabilities --api 35 --abi arm64-v8a` to plan an Android build
+without accessing a device. The stable output distinguishes the native
+window's color and rotation APIs, EGL driver-dependent damage/age/timing,
+private SurfaceControl transactions, live AVC controls and codec format
+diagnostics, and app-owned VoIP event handling. Version eligibility is not
+a runtime guarantee. The EGL rows use the toolkit's minimum package API;
+a driver probe is still necessary for each extension. Codec, layer and
+Telecom permissions and support remain explicit at the point of use.

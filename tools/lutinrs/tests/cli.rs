@@ -148,6 +148,10 @@ fn capabilities_reports_explicit_android_api_and_abi_without_acting_on_a_device(
         );
         assert!(output.lines().any(|line| line == frame));
         assert!(output.lines().any(|line| line == image));
+        assert!(output.lines().any(|line| line == "egl-frame-event-timestamps	26	needs-runtime-probe"));
+        let layer_status = if api == "26" { "too-old" } else { "needs-runtime-probe" };
+        assert!(output.lines().any(|line| line == format!("own-surface-layer-placement	31	{layer_status}")));
+        assert!(output.lines().any(|line| line == format!("app-owned-voip-mute-observation	34	{layer_status}")));
         assert!(output
             .lines()
             .any(|line| line == "read-only-shared-snapshot\t26\tapi-eligible"));
