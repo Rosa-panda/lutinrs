@@ -2,7 +2,9 @@
 //! application's own Telecom callback. No creation or control of carrier calls.
 use super::super::{Env, Error, JValue, LocalInstance, OwnedRef, Vm, VmGlobalInstance};
 use super::calls::method_id;
-use crate::telecom::{AppCallSession, CallOrigin, Completion, PendingTransition, TransactionError};
+use crate::telecom_state::{
+    AppCallSession, CallOrigin, Completion, PendingTransition, TransactionError,
+};
 use core::{
     ffi::c_void,
     ptr::{addr_of, NonNull},

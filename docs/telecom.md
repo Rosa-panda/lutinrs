@@ -58,4 +58,4 @@ erased `OutcomeReceiver` signatures. This is a build-time extension seam,
 not a running adapter. In particular, a streaming request must be rejected
 by apps that do not implement streaming; the library does not enable it.
 
-The synthetic on-device Consumer fixture receives boxed true and false outcomes, rejects a different session and duplicate/late acknowledgement, and exercises retained JNI reference identity. No Telecom call is created or registered. The adapter must serialize session access, respect the platform callback deadline, and invoke acknowledgement only after actual app operation completion.
+The synthetic on-device Consumer fixture receives boxed true and false outcomes, rejects a different session and duplicate/late acknowledgement, and exercises retained JNI reference identity. The standalone host CheckJNI fixture additionally verifies a throwing Consumer transitions to uncertain and is never retried. No Telecom call is created or registered. The adapter must serialize session access, respect the platform callback deadline, and invoke acknowledgement only after actual app operation completion.

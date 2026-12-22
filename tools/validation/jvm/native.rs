@@ -1,7 +1,10 @@
 // This fixture exercises the exact in-repo Rust source via a real JVM.
 #[path = "../../../src/raw.rs"]
-#[allow(dead_code)]
+#[allow(dead_code, unused_imports)]
 mod raw;
+#[path = "../../../src/telecom_state.rs"]
+#[allow(dead_code)]
+mod telecom_state;
 
 use core::{ffi::c_void, ptr::NonNull};
 use raw::{Env, Error, NativeMethod};
@@ -1592,4 +1595,38 @@ extern "system" fn Java_JniSmoke_storage(
         }
     }
     0
+}
+
+// Strictly synthetic Java Consumer, not a Telecom service or actual call.
+#[no_mangle]
+extern "system" fn Java_JniSmoke_voipAck(ptr: *mut c_void, _: *mut c_void, consumer: *mut c_void, mode: i32) -> i32 {
+    use raw::android::VoipHandshakeError;
+    use telecom_state::{AppCallSession, CallDirection, CallOrigin, CallPhase, CallTransition, Completion};
+    let run = || -> Result<(), Box<dyn std::error::Error>> {
+        let env = unsafe { Env::from_raw(ptr) }?;
+        let vm = env.java_vm()?;
+        let mut session = AppCallSession::new(CallDirection::Incoming)?;
+        session.platform_ready(true)?;
+        let pending = session.begin(CallOrigin::Platform, CallTransition::Answer)?;
+        let consumer = NonNull::new(consumer).ok_or("missing fixture Consumer")?;
+        let mut ack = unsafe { env.retain_voip_handshake(&vm, consumer, &session, pending) }?;
+        let result = ack.acknowledge(&env, &mut session, mode != 1);
+        if mode == 2 {
+            let uncertain = matches!(result, Err(VoipHandshakeError::Jni(Error::PendingException)))
+                && session.phase() == CallPhase::Uncertain
+                && matches!(ack.acknowledge(&env, &mut session, true), Err(VoipHandshakeError::AlreadyAttempted))
+                && env.exception_pending()?;
+            // This is a verification-only native boundary: consume exception
+            // so Java can assert the exact uncertain outcome and call count.
+            env.discard_pending_exception()?;
+            if !uncertain { return Err("uncertain callback was retried or misclassified".into()); }
+        } else {
+            let expected = if mode == 0 { Completion::Applied(CallPhase::Active) } else { Completion::Rejected(CallPhase::Ringing) };
+            if result? != expected || !matches!(ack.acknowledge(&env, &mut session, true), Err(VoipHandshakeError::AlreadyAttempted)) {
+                return Err("acknowledgement result or duplicate".into());
+            }
+        }
+        Ok(())
+    };
+    i32::from(run().is_err())
 }

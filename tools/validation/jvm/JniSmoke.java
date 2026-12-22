@@ -27,6 +27,7 @@ public final class JniSmoke {
     private static native int sharesheet(android.app.Activity activity);
     private static native int notifications(android.app.Activity activity, boolean available);
     private static native int communicationAudio(android.content.Context context, int mode);
+    private static native int voipAck(java.util.function.Consumer<Boolean> callback, int mode);
     public static final class RouteFixture implements android.media.AudioManager.OnCommunicationDeviceChangedListener { public void onCommunicationDeviceChanged(android.media.AudioDeviceInfo device) {} }
     public static final class FocusFixture implements android.media.AudioManager.OnAudioFocusChangeListener {
         public void onAudioFocusChange(int focus) {}
@@ -344,6 +345,13 @@ public final class JniSmoke {
         retryContext.audio.failFirstAbandon = true;
         if (communicationAudio(retryContext, 3) != 0 || retryContext.audio.abandons != 2 || retryContext.audio.active != null)
             throw new AssertionError("focus cleanup retry mismatch");
+        java.util.ArrayList<Boolean> callbackResults = new java.util.ArrayList<>();
+        if (voipAck(callbackResults::add, 0) != 0 || voipAck(callbackResults::add, 1) != 0
+                || !callbackResults.equals(java.util.List.of(true, false)))
+            throw new AssertionError("VoIP synthetic Consumer outcome mismatch");
+        int[] attempts = {0};
+        if (voipAck(value -> { attempts[0]++; throw new IllegalStateException("synthetic callback failure"); }, 2) != 0 || attempts[0] != 1)
+            throw new AssertionError("VoIP callback failure was not uncertain/once only");
         if (handlerRequests() != 0 || android.os.Handler.dispatch() != 9876543210L || HandlerFixture.calls != 1)
             throw new AssertionError("main Handler identity and delay mismatch");
         if (frameRequests() != 0) throw new AssertionError("frame requests mismatch");

@@ -323,6 +323,66 @@ fn verify_virtual_motion_sensor(
     Ok(())
 }
 
+fn verify_native_rgba_queue() -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{AppRgbaQueue, ImageQueueError};
+    fn receive(
+        queue: &mut AppRgbaQueue,
+        expected: &[u8],
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for _ in 0..20 {
+            if let Some(image) = queue.try_acquire()? {
+                let rows = image.rows();
+                if (rows.width(), rows.height()) != (7, 5) || image.row(5).is_some() {
+                    return Err("RGBA image geometry".into());
+                }
+                for y in 0..rows.height() {
+                    if image.row(y) != Some(&expected[y * 28..(y + 1) * 28]) {
+                        return Err("RGBA app queue visible rows".into());
+                    }
+                }
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Err("app RGBA queue returned no image".into())
+    }
+    std::thread::spawn(|| -> Result<(), String> {
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let mut queue = AppRgbaQueue::new(7, 5, 2)?;
+            let first: Vec<u8> = (0..140).map(|n| n as u8).collect();
+            let second: Vec<u8> = first.iter().map(|n| 255 - n).collect();
+            if queue.try_acquire()?.is_some()
+                || !matches!(
+                    queue.post_rgba(&first[..139]),
+                    Err(ImageQueueError::InvalidFrame)
+                )
+            {
+                return Err("initial RGBA queue state".into());
+            }
+            queue.post_rgba(&first)?;
+            queue.post_rgba(&second)?;
+            if !matches!(queue.post_rgba(&first), Err(ImageQueueError::QueueFull))
+                || queue.queued() != 2
+            {
+                return Err("RGBA native queue backpressure".into());
+            }
+            receive(&mut queue, &first)?;
+            queue.post_rgba(&first)?;
+            receive(&mut queue, &second)?;
+            receive(&mut queue, &first)?;
+            if queue.try_acquire()?.is_some() || queue.queued() != 0 {
+                return Err("RGBA queue drain".into());
+            }
+            Ok(())
+        })();
+        result.map_err(|e| e.to_string())
+    })
+    .join()
+    .map_err(|_| "RGBA worker panicked")??;
+    log::info!("LutinRS verified direct NDK app RGBA image queue");
+    Ok(())
+}
+
 fn verify_gpu_import() -> Result<(), Box<dyn std::error::Error>> {
     // Own buffer filled on CPU and read via an EGLImage texture FBO.
     // This is not a screen readback, camera frame or external buffer.
@@ -1277,6 +1337,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 verify_native_shared_memory()?;
                 verify_native_egl()?;
                 verify_gpu_import()?;
+                verify_native_rgba_queue()?;
                 verify_native_codec()?;
                 if env.android_api_level()? >= 29 || cfg!(target_pointer_width = "64") {
                     verify_native_frame_ticket()?;

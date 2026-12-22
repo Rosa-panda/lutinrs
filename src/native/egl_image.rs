@@ -123,14 +123,12 @@ impl CurrentEgl<'_, '_, '_> {
         }
         let egl_extensions = unsafe { CStr::from_ptr(egl_extensions) }.to_bytes();
         let gl_extensions = unsafe { CStr::from_ptr(gl_extensions.cast()) }.to_bytes();
-        if !extension(egl_extensions, b"EGL_ANDROID_get_native_client_buffer")
-            || !extension(egl_extensions, b"EGL_ANDROID_image_native_buffer")
-            || !extension(egl_extensions, b"EGL_KHR_image_base")
-            || !extension(gl_extensions, b"GL_OES_EGL_image")
-        {
-            return Ok(false);
-        }
-        Ok(true)
+        Ok(
+            extension(egl_extensions, b"EGL_ANDROID_get_native_client_buffer")
+                && extension(egl_extensions, b"EGL_ANDROID_image_native_buffer")
+                && extension(egl_extensions, b"EGL_KHR_image_base")
+                && extension(gl_extensions, b"GL_OES_EGL_image"),
+        )
     }
 
     /// Import an application-owned sampled HardwareBuffer without copying

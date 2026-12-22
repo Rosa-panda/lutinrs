@@ -1,0 +1,32 @@
+#!/usr/bin/env sh
+set -eu
+: "${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME}"
+bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+src=$(mktemp)
+trap 'rm -f "$src"' EXIT
+cat > "$src" <<'C'
+#include <media/NdkImageReader.h>
+#include <android/hardware_buffer.h>
+#include <stddef.h>
+#define TYPE(fn,sig) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn),sig),#fn " prototype")
+_Static_assert(AIMAGE_FORMAT_RGBA_8888==1 && AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN==3 && AMEDIA_IMGREADER_NO_BUFFER_AVAILABLE==-30001,"image queue constants");
+_Static_assert(sizeof(AImageCropRect)==16 && offsetof(AImageCropRect,left)==0 && offsetof(AImageCropRect,top)==4 && offsetof(AImageCropRect,right)==8 && offsetof(AImageCropRect,bottom)==12,"image crop layout");
+TYPE(AImageReader_newWithUsage,media_status_t(*)(int32_t,int32_t,int32_t,uint64_t,int32_t,AImageReader**));
+TYPE(AImageReader_delete,void(*)(AImageReader*));
+TYPE(AImageReader_getWindow,media_status_t(*)(AImageReader*,ANativeWindow**));
+TYPE(AImageReader_acquireNextImage,media_status_t(*)(AImageReader*,AImage**));
+TYPE(AImage_delete,void(*)(AImage*));
+TYPE(AImage_getWidth,media_status_t(*)(const AImage*,int32_t*));
+TYPE(AImage_getHeight,media_status_t(*)(const AImage*,int32_t*));
+TYPE(AImage_getFormat,media_status_t(*)(const AImage*,int32_t*));
+TYPE(AImage_getNumberOfPlanes,media_status_t(*)(const AImage*,int32_t*));
+TYPE(AImage_getCropRect,media_status_t(*)(const AImage*,AImageCropRect*));
+TYPE(AImage_getTimestamp,media_status_t(*)(const AImage*,int64_t*));
+TYPE(AImage_getPlaneData,media_status_t(*)(const AImage*,int,uint8_t**,int*));
+TYPE(AImage_getPlaneRowStride,media_status_t(*)(const AImage*,int,int32_t*));
+TYPE(AImage_getPlanePixelStride,media_status_t(*)(const AImage*,int,int32_t*));
+C
+for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26; do
+ "$bin/$triple-clang" -x c -std=c11 -fsyntax-only "$src"
+ printf 'AImageReader ABI matched: %s\n' "$triple"
+done
