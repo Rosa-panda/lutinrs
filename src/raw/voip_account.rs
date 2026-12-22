@@ -235,7 +235,7 @@ impl<'env, 'thread> PreparedVoipAccount<'env, 'thread> {
             return Err(VoipAccountError::InvalidCall);
         }
         let env = self.env;
-        let direction = match direction {
+        let direction_value = match direction {
             CallDirection::Incoming => 1,
             CallDirection::Outgoing => 2,
         };
@@ -245,7 +245,7 @@ impl<'env, 'thread> PreparedVoipAccount<'env, 'thread> {
         let builder = unsafe {
             construct(
             env, &class, c"(Landroid/telecom/PhoneAccountHandle;ILjava/lang/CharSequence;Landroid/net/Uri;)V",
-            &[arg(&self.handle), JValue { int: direction }, arg(&label), arg(&address)]
+            &[arg(&self.handle), JValue { int: direction_value }, arg(&label), arg(&address)]
         )
         }?;
         let set_type = method_id(
@@ -291,7 +291,12 @@ impl<'env, 'thread> PreparedVoipAccount<'env, 'thread> {
         )?;
         let attributes =
             unsafe { object(env, builder.ptr, build, &[], "CallAttributes.Builder.build") }?;
-        Ok(PreparedVoipCallAttributes { env, attributes })
+        Ok(PreparedVoipCallAttributes {
+            env,
+            attributes,
+            package: self.package.clone(),
+            direction,
+        })
     }
     /// Inspect capability bits on this freshly constructed account only.
     pub fn is_transactional(&self) -> Result<bool, VoipAccountError> {
@@ -459,8 +464,10 @@ fn sip_uri<'env, 'thread>(
 /// Frame-local CallAttributes description for **this application's** VoIP
 /// account. No call registration, creation, signaling or routing side effect.
 pub struct PreparedVoipCallAttributes<'env, 'thread> {
-    env: &'env Env<'thread>,
-    attributes: OwnedRef<'env, 'thread>,
+    pub(super) env: &'env Env<'thread>,
+    pub(super) attributes: OwnedRef<'env, 'thread>,
+    pub(super) package: String,
+    pub(super) direction: CallDirection,
 }
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct VoipAttributeSummary {

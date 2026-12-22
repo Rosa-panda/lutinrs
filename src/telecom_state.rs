@@ -196,6 +196,10 @@ impl AppCallSession {
         self.pending = Some(pending);
         Ok(pending)
     }
+    pub(crate) fn direction(&self) -> CallDirection {
+        self.direction
+    }
+
     pub(crate) fn identity(&self) -> u64 {
         self.session
     }

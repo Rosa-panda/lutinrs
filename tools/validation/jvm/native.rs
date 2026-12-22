@@ -1689,6 +1689,54 @@ extern "system" fn Java_JniSmoke_voipBinding(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_voipSubmitAdmission(
+    ptr: *mut c_void, _: *mut c_void, activity: *mut c_void, executor: *mut c_void,
+    receiver: *mut c_void, handshakes: *mut c_void, events: *mut c_void, throwing: u8,
+) -> i32 {
+    use raw::android::{VoipBindingReadiness, VoipControlError};
+    use telecom_state::{AppCallSession, CallDirection, CallPhase};
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let main = env.android_main_thread().unwrap().unwrap();
+    let vm = env.java_vm().unwrap();
+    let activity = NonNull::new(activity).unwrap();
+    let executor = NonNull::new(executor).unwrap();
+    let receiver = NonNull::new(receiver).unwrap();
+    let handshakes = NonNull::new(handshakes).unwrap();
+    let events = NonNull::new(events).unwrap();
+    let mut outgoing = AppCallSession::new(CallDirection::Outgoing).unwrap();
+    let account = unsafe { env.prepare_voip_account(activity, "fixture", "Synthetic app account") }.unwrap();
+    let good = account.prepare_audio_call(CallDirection::Outgoing, "fixture-peer@example.invalid", "Fixture", true).unwrap();
+    let wrong = account.prepare_audio_call(CallDirection::Incoming, "fixture-peer@example.invalid", "Fixture", true).unwrap();
+    let ready = "dev.lutinrs.fixture.OwnConnection";
+    let missing = "dev.lutinrs.fixture.MissingConnection";
+    let mut pending = unsafe { env.prepare_app_voip_admission(&vm, &mut outgoing, receiver) }.unwrap();
+    assert!(matches!(
+        unsafe { pending.submit_add_call(&main, activity, &mut outgoing, &wrong, ready, executor, handshakes, events) },
+        Err(VoipControlError::WrongTransaction)
+    ));
+    assert!(matches!(
+        unsafe { pending.submit_add_call(&main, activity, &mut outgoing, &good, missing, executor, handshakes, events) },
+        Err(VoipControlError::BindingNotReady(VoipBindingReadiness::ServiceNotAvailable))
+    ));
+    let sent = unsafe { pending.submit_add_call(&main, activity, &mut outgoing, &good, ready, executor, handshakes, events) };
+    if throwing != 0 {
+        if !matches!(sent, Err(VoipControlError::SubmissionUncertain(Error::PendingException)))
+            || outgoing.phase() != CallPhase::Uncertain || !env.exception_pending().unwrap()
+        {
+            std::process::abort();
+        }
+        return 0;
+    }
+    sent.unwrap();
+    assert_eq!(outgoing.phase(), CallPhase::AwaitingPlatform);
+    assert!(matches!(
+        unsafe { pending.submit_add_call(&main, activity, &mut outgoing, &good, ready, executor, handshakes, events) },
+        Err(VoipControlError::AdmissionAlreadySubmitted)
+    ));
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_voipAdmission(
     ptr: *mut c_void, _: *mut c_void, control: *mut c_void, receiver: *mut c_void,
     other: *mut c_void, error: *mut c_void, accepted: u8,

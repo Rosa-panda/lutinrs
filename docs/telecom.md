@@ -232,7 +232,7 @@ Android instrumentation verifies only the real
 [TelecomManager.addCall](https://developer.android.com/reference/android/telecom/TelecomManager)
 descriptor, without invoking it.
 
-The bridge does **not** submit addCall here. Before an app wires submission,
+Preparing this guard does not submit addCall. Before an app wires submission,
 it needs its own MANAGE_OWN_CALLS setup, account/user authorization, and
 the platform's separately declared protected ConnectionService where
 required for the documented temporary background-activity-launch grant.
@@ -259,3 +259,25 @@ call. Do not add synthetic services or permissions to production to pass the
 check. Host CheckJNI verifies positive and negative result shapes and exact
 intent scoping. The permission-free Android APK tests denial before the
 package query; it never opens a dialer or submits a call.
+
+### Foreground submission of a prepared own-app call
+
+`AppVoipAdmission::submit_add_call` is a separate explicit action for a
+foreground app user. It requires a same-package, audio-only prepared
+CallAttributes with the matching Rust call direction, current readiness of
+the protected service, a granted MANAGE_OWN_CALLS permission, and the
+matching, correctly typed app-owned callbacks. The application remains
+responsible for opt-in, its registered transactional account and its own
+VoIP signaling. The bridge neither registers an account automatically nor
+dials a carrier number, accesses contacts or opens audio.
+
+The call into
+[TelecomManager.addCall](https://developer.android.com/reference/android/telecom/TelecomManager)
+uses the same action/outcome ordering as the
+[pinned AndroidX transactional integration](https://android.googlesource.com/platform/frameworks/support/+/6705df693ed04890228c0971b2c22b49e2eb0c64/core/core-telecom/src/main/java/androidx/core/telecom/CallsManager.kt).
+No success is inferred from JNI return, a submission is never retried after
+an exception, and receipt processing still checks the originating receiver.
+Host CheckJNI only records the exact fake-manager arguments, including
+missing-service denial, wrong direction, duplicate and thrown submission.
+The Android fixture continues to verify the public descriptor only: it has
+no MANAGE_OWN_CALLS permission and never submits or registers a real call.

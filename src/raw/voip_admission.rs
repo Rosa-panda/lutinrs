@@ -1,12 +1,19 @@
 //! Correlate an app-owned transactional Telecom admission outcome.
-//! This module does not invoke addCall or register an account.
-use super::super::{Env, Vm, VmGlobalInstance};
+//! Only the explicit foreground API may submit a prepared own-app call.
+use super::super::{Env, Error, JValue, Vm, VmGlobalInstance};
 use super::{
+    calls::method_id,
+    intent::new_key,
+    voip_account::object,
     voip_control::{retain_object, verify_receiver},
-    AppVoipControl, VoipControlError, VoipFailureDisposition, VoipFailureReport,
+    AppVoipControl, MainThread, PreparedVoipCallAttributes, VoipBindingReadiness, VoipControlError,
+    VoipFailureDisposition, VoipFailureReport,
 };
 use crate::telecom_state::AppCallSession;
-use core::{ffi::c_void, ptr::NonNull};
+use core::{
+    ffi::c_void,
+    ptr::{addr_of, NonNull},
+};
 
 /// One-shot token for an app's own platform add-call outcome. The caller
 /// owns dispatch, account/manifest configuration and timeout policy.
@@ -15,6 +22,7 @@ pub struct AppVoipAdmission<'owner, 'vm> {
     vm: &'owner Vm<'vm>,
     receiver: VmGlobalInstance<'owner, 'vm>,
     session: u64,
+    submitted: bool,
 }
 impl Env<'_> {
     /// Remember one exact fresh app-owned OutcomeReceiver before a caller
@@ -47,6 +55,7 @@ impl Env<'_> {
             vm,
             receiver,
             session: session.identity(),
+            submitted: false,
         })
     }
 }
@@ -56,6 +65,131 @@ impl<'owner, 'vm> AppVoipAdmission<'owner, 'vm> {
             return Err(VoipControlError::WrongTransaction);
         }
         Ok(())
+    }
+
+    /// Submit this app's prepared audio-only VoIP session to Android
+    /// Telecom once, after a deliberate foreground user action. The app
+    /// retains responsibility for a registered account and its private
+    /// signaling. This does not dial a carrier number or open audio.
+    ///
+    /// # Safety
+    /// activity is a live own foreground Activity in this frame, and all
+    /// callback arguments are live own, correctly bound objects in its
+    /// VM. Executor and callbacks must queue results without reentering
+    /// the borrowed session during dispatch. Do not invoke this method
+    /// for a session already submitted through another adapter. No
+    /// fallback launch or retry.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn submit_add_call(
+        &mut self,
+        main: &MainThread<'_, '_>,
+        activity: NonNull<c_void>,
+        session: &mut AppCallSession,
+        attributes: &PreparedVoipCallAttributes<'_, '_>,
+        binding_service: &str,
+        executor: NonNull<c_void>,
+        handshakes: NonNull<c_void>,
+        events: NonNull<c_void>,
+    ) -> Result<(), VoipControlError> {
+        self.matches(session)?;
+        if self.submitted {
+            return Err(VoipControlError::AdmissionAlreadySubmitted);
+        }
+        let env = main.env();
+        self.vm.check_env(env)?;
+        if attributes.env.ptr != env.ptr || attributes.direction != session.direction() {
+            return Err(VoipControlError::WrongTransaction);
+        }
+        let activity_class = env.find_class(c"android/app/Activity")?;
+        if !unsafe { activity_class.is_instance(activity)? }
+            || unsafe { env.app_package_name(activity)? } != attributes.package
+        {
+            return Err(VoipControlError::WrongObject);
+        }
+        let readiness = unsafe { env.inspect_voip_binding_service(activity, binding_service) }
+            .map_err(VoipControlError::BindingCheck)?;
+        if readiness != VoipBindingReadiness::Ready {
+            return Err(VoipControlError::BindingNotReady(readiness));
+        }
+        for (value, class) in [
+            (executor, c"java/util/concurrent/Executor"),
+            (handshakes, c"android/telecom/CallControlCallback"),
+            (events, c"android/telecom/CallEventCallback"),
+        ] {
+            if !unsafe { env.find_class(class)?.is_instance(value)? } {
+                return Err(VoipControlError::WrongObject);
+            }
+        }
+        let ctx = env.find_class(c"android/content/Context")?;
+        let get_manager = method_id(
+            env,
+            &ctx,
+            c"getSystemService",
+            c"(Ljava/lang/String;)Ljava/lang/Object;",
+            "own Telecom service",
+        )?;
+        let name = new_key(env, "telecom")?;
+        let manager = unsafe {
+            object(
+                env,
+                activity,
+                get_manager,
+                &[JValue {
+                    object: name.ptr.as_ptr(),
+                }],
+                "TelecomManager service",
+            )?
+        };
+        let manager_class = env.find_class(c"android/telecom/TelecomManager")?;
+        if !unsafe { manager_class.is_instance(manager.ptr)? } {
+            return Err(VoipControlError::WrongObject);
+        }
+        let method = method_id(
+            env, &manager_class, c"addCall",
+            c"(Landroid/telecom/CallAttributes;Ljava/util/concurrent/Executor;Landroid/os/OutcomeReceiver;Landroid/telecom/CallControlCallback;Landroid/telecom/CallEventCallback;)V",
+            "TelecomManager.addCall",
+        )?;
+        let table = env.ready_table()?;
+        let call = unsafe { addr_of!((*table).call_void_method_a).read() }
+            .ok_or(Error::MissingFunction("CallVoidMethodA"))?;
+        let outcome = self.receiver.local(env)?;
+        let args = [
+            JValue {
+                object: attributes.attributes.ptr.as_ptr(),
+            },
+            JValue {
+                object: executor.as_ptr(),
+            },
+            JValue {
+                object: outcome.as_raw(),
+            },
+            JValue {
+                object: handshakes.as_ptr(),
+            },
+            JValue {
+                object: events.as_ptr(),
+            },
+        ];
+        self.submitted = true;
+        // SAFETY: permission, app package, documented protected service,
+        // exact frame-local references and control/event types checked.
+        unsafe {
+            call(
+                env.ptr.as_ptr(),
+                manager.ptr.as_ptr(),
+                method.as_ptr(),
+                args.as_ptr(),
+            )
+        };
+        match env.exception_pending() {
+            Ok(false) => Ok(()),
+            status => {
+                session.expire_admission()?;
+                Err(VoipControlError::SubmissionUncertain(
+                    status.err().unwrap_or(Error::PendingException),
+                ))
+            }
+        }
     }
 
     /// Adopt the platform's actual newly delivered CallControl and only

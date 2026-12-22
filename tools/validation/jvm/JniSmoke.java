@@ -34,6 +34,11 @@ public final class JniSmoke {
             android.os.OutcomeReceiver<Void, android.telecom.CallException> hold, boolean throwing);
     private static native int voipEndpointList(Object list, int mode);
     private static native int voipBinding(android.content.Context context, int mode);
+    private static native int voipSubmitAdmission(android.app.Activity activity,
+            java.util.concurrent.Executor executor,
+            android.os.OutcomeReceiver<android.telecom.CallControl, android.telecom.CallException> receiver,
+            android.telecom.CallControlCallback handshakes, android.telecom.CallEventCallback events,
+            boolean throwing);
     private static native int voipAdmission(android.telecom.CallControl control,
             android.os.OutcomeReceiver<android.telecom.CallControl, android.telecom.CallException> receiver,
             android.os.OutcomeReceiver<android.telecom.CallControl, android.telecom.CallException> other,
@@ -442,6 +447,30 @@ public final class JniSmoke {
                 new android.content.pm.ServiceInfo(ownedPackage, ownedPackage + ".NotConnection", signaturePermission, true, true)));
         if (voipBinding(bindingContext, 7) != 0) throw new AssertionError("class not an Android ConnectionService");
 
+        var callActivity = new android.app.Activity();
+        callActivity.allowOwnCalls = true;
+        callActivity.ownPackageManager.telecomServices = java.util.List.of(protectedEntry);
+        java.util.concurrent.Executor callExecutor = Runnable::run;
+        android.os.OutcomeReceiver<android.telecom.CallControl, android.telecom.CallException> callResult =
+                value -> { throw new AssertionError("admission recorder never completes automatically"); };
+        android.telecom.CallControlCallback controlCallbacks = new android.telecom.CallControlCallback() {};
+        android.telecom.CallEventCallback eventCallbacks = new android.telecom.CallEventCallback() {};
+        if (voipSubmitAdmission(callActivity, callExecutor, callResult, controlCallbacks, eventCallbacks, false) != 0)
+            throw new AssertionError("fake Telecom admission submission");
+        var submitted = callActivity.ownTelecom;
+        if (submitted.submissions != 1 || submitted.executor != callExecutor || submitted.receiver != callResult
+                || submitted.handshakes != controlCallbacks || submitted.events != eventCallbacks
+                || submitted.attributes.direction != 2 || submitted.attributes.type != 1
+                || !"sip".equals(submitted.attributes.address.getScheme()))
+            throw new AssertionError("exact app-owned admission arguments");
+        callActivity.ownTelecom.throwAfterSubmission = true;
+        try {
+            voipSubmitAdmission(callActivity, callExecutor, callResult, controlCallbacks, eventCallbacks, true);
+            throw new AssertionError("submission exception disappeared");
+        } catch (IllegalStateException expected) {
+            if (!"synthetic admission dispatch".equals(expected.getMessage()) || submitted.submissions != 2)
+                throw expected;
+        }
         android.os.OutcomeReceiver<android.telecom.CallControl, android.telecom.CallException> admission =
                 value -> { throw new AssertionError("admission fixture never dispatches"); };
         android.os.OutcomeReceiver<android.telecom.CallControl, android.telecom.CallException> alternative =

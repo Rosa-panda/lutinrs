@@ -20,7 +20,9 @@ public class Context {
     public final android.app.LocaleManager locale = new android.app.LocaleManager();
     public final android.app.NotificationManager notifications = new android.app.NotificationManager();
     public final android.net.ConnectivityManager connectivity = new android.net.ConnectivityManager();
+    public final android.telecom.TelecomManager ownTelecom = new android.telecom.TelecomManager();
     public Object getSystemService(String name) {
+        if (name.equals("telecom")) return ownTelecom;
         return name.equals("clipboard") ? clipboard : name.equals("activity") ? new android.app.ActivityManager() : name.equals("power") ? new android.os.PowerManager() : name.equals("connectivity") ? connectivity : name.equals("notification") ? notifications : name.equals("locale") ? locale : name.equals("uimode") ? uiMode : name.equals("audio") ? audio : null;
     }
     public java.io.File getFilesDir() { return new java.io.File("/fixture/files"); }

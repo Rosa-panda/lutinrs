@@ -42,6 +42,12 @@ set -- "$root/tools/validation/jvm/android/content/SharedPreferences.java" \
     "$root/tools/validation/jvm/dev/lutinrs/fixture/OwnConnection.java" \
     "$root/tools/validation/jvm/dev/lutinrs/fixture/NotConnection.java" \
     "$root/tools/validation/jvm/android/telecom/DisconnectCause.java" \
+    "$root/tools/validation/jvm/android/content/ComponentName.java" \
+    "$root/tools/validation/jvm/android/telecom/PhoneAccountHandle.java" \
+    "$root/tools/validation/jvm/android/telecom/PhoneAccount.java" \
+    "$root/tools/validation/jvm/android/telecom/CallEventCallback.java" \
+    "$root/tools/validation/jvm/android/telecom/CallControlCallback.java" \
+    "$root/tools/validation/jvm/android/telecom/TelecomManager.java" \
     "$root/tools/validation/jvm/android/telecom/CallAttributes.java" \
     "$root/tools/validation/jvm/android/telecom/CallControl.java" \
     "$root/tools/validation/jvm/android/telecom/CallEndpoint.java" \
