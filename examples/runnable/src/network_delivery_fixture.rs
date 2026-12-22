@@ -382,7 +382,7 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateT
     _: *mut core::ffi::c_void,
     _: *mut core::ffi::c_void,
 ) -> i32 {
-    use lutin_android_bridge::native::tcp_transport_info;
+    use lutin_android_bridge::native::{set_tcp_user_timeout, tcp_transport_info, tcp_user_timeout};
     use std::{io::{Read, Write}, net::{Ipv4Addr, TcpListener, TcpStream}, time::Duration};
     let result = (|| -> Result<(), u8> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| 1)?;
@@ -405,6 +405,16 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateT
         {
             return Err(14);
         }
+        let alias = sender.try_clone().map_err(|_| 15)?;
+        let policy = Some(Duration::from_millis(2_375));
+        set_tcp_user_timeout(&sender, policy).map_err(|_| 16)?;
+        if tcp_user_timeout(&alias).map_err(|_| 17)? != policy
+            || tcp_user_timeout(&receiver).map_err(|_| 18)?.is_some()
+        {
+            return Err(19);
+        }
+        set_tcp_user_timeout(&sender, None).map_err(|_| 20)?;
+        if tcp_user_timeout(&alias).map_err(|_| 21)?.is_some() { return Err(22); }
         Ok(())
     })();
     result.err().map_or(0, i32::from)

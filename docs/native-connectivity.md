@@ -169,3 +169,15 @@ and [minimum RTT contract](https://github.com/torvalds/linux/blob/v6.12/include/
 are the source references. The host and socket-enabled ART fixtures send
 a fixed synthetic message between two private loopback sockets and check
 the exact receiver-counter delta. No external endpoint is used.
+
+`set_tcp_user_timeout` is separate from the read-only snapshot. It sets
+the local TCP policy on an existing app-owned stream, accepting only
+positive whole milliseconds in the kernel's signed range. Passing `None`
+restores kernel policy. `tcp_user_timeout` reads the configured option
+back, not a countdown or the calculated default. Cloned handles share
+the option; the opposite loopback endpoint remains unchanged. This is
+neither an app request deadline nor a connect/idle timer. See
+[Linux tcp(7)](https://man7.org/linux/man-pages/man7/tcp.7.html) and
+[Linux v6.12 option dispatch](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/tcp.c).
+Tests confirm readback and reset; they do not induce packet loss or claim
+deadline accuracy.

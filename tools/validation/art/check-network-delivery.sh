@@ -23,6 +23,7 @@ overflow='INSTRUMENTATION_RESULT: lutinrs_udp_queue_overflow=verified cumulative
 batch='INSTRUMENTATION_RESULT: lutinrs_udp_receive_batch=verified bounded recvmmsg on private loopback only'
 send_batch='INSTRUMENTATION_RESULT: lutinrs_udp_send_batch=verified scatter-gather datagrams and accepted prefix on private loopback only'
 tcp='INSTRUMENTATION_RESULT: lutinrs_tcp_info=verified TCP_INFO byte delta on private loopback only'
+tcp_timeout='INSTRUMENTATION_RESULT: lutinrs_tcp_timeout=verified TCP_USER_TIMEOUT readback and reset on private loopback only'
 if [[ "$mode" == socket ]]; then
     test "$(grep -Fxc "$binding" <<< "$result")" = 1
     test "$(grep -Fxc "$timestamp" <<< "$result")" = 1
@@ -30,6 +31,7 @@ if [[ "$mode" == socket ]]; then
     test "$(grep -Fxc "$batch" <<< "$result")" = 1
     test "$(grep -Fxc "$send_batch" <<< "$result")" = 1
     test "$(grep -Fxc "$tcp" <<< "$result")" = 1
+    test "$(grep -Fxc "$tcp_timeout" <<< "$result")" = 1
 else
     ! grep -Fxq "$binding" <<< "$result"
     ! grep -Fxq "$timestamp" <<< "$result"
@@ -37,4 +39,5 @@ else
     ! grep -Fxq "$batch" <<< "$result"
     ! grep -Fxq "$send_batch" <<< "$result"
     ! grep -Fxq "$tcp" <<< "$result"
+    ! grep -Fxq "$tcp_timeout" <<< "$result"
 fi

@@ -4,11 +4,13 @@ use std::{io, net::TcpStream, os::fd::AsRawFd, time::Duration};
 
 const IPPROTO_TCP: i32 = 6;
 const TCP_INFO: i32 = 11;
+const TCP_USER_TIMEOUT: i32 = 18;
 const LEGACY_PREFIX: usize = 104;
 const REQUESTED_PREFIX: usize = 152;
 
 #[link(name = "c")]
 unsafe extern "C" {
+    fn setsockopt(fd: i32, level: i32, option: i32, value: *const c_void, len: u32) -> i32;
     fn getsockopt(fd: i32, level: i32, option: i32, value: *mut c_void, len: *mut u32) -> i32;
 }
 
@@ -65,6 +67,71 @@ pub fn tcp_transport_info(stream: &TcpStream) -> io::Result<TcpTransportInfo> {
     decode(initialized)
 }
 
+/// Read this socket's configured transport timeout. None is the kernel
+/// default, not an assertion that the connection never times out.
+pub fn tcp_user_timeout(stream: &TcpStream) -> io::Result<Option<Duration>> {
+    let mut value = 0_i32;
+    let mut size = size_of::<i32>() as u32;
+    // SAFETY: Bionic's TCP option returns a signed int in milliseconds.
+    if unsafe {
+        getsockopt(
+            stream.as_raw_fd(),
+            IPPROTO_TCP,
+            TCP_USER_TIMEOUT,
+            (&mut value as *mut i32).cast(),
+            &mut size,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if size != size_of::<i32>() as u32 || value < 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid TCP_USER_TIMEOUT readback",
+        ));
+    }
+    Ok((value != 0).then(|| Duration::from_millis(value as u64)))
+}
+
+/// Apply TCP_USER_TIMEOUT only to this application's stream. None resets it
+/// to the kernel default. Durations must be positive whole milliseconds and
+/// fit the kernel's signed option; no rounding or saturation is performed.
+///
+/// This is transport policy for unacknowledged data or a closed peer receive
+/// window, not an idle, connect, socket I/O, or application request deadline.
+/// It changes the socket shared by cloned handles; serialize policy changes.
+pub fn set_tcp_user_timeout(stream: &TcpStream, timeout: Option<Duration>) -> io::Result<()> {
+    let value = user_timeout_milliseconds(timeout)?;
+    // SAFETY: the option takes an initialized signed int on this live socket.
+    if unsafe {
+        setsockopt(
+            stream.as_raw_fd(),
+            IPPROTO_TCP,
+            TCP_USER_TIMEOUT,
+            (&value as *const i32).cast(),
+            size_of::<i32>() as u32,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn user_timeout_milliseconds(timeout: Option<Duration>) -> io::Result<i32> {
+    let Some(timeout) = timeout else {
+        return Ok(0);
+    };
+    match i32::try_from(timeout.as_millis()) {
+        Ok(ms) if ms > 0 && timeout.subsec_nanos().is_multiple_of(1_000_000) => Ok(ms),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a positive whole millisecond TCP timeout that fits i32",
+        )),
+    }
+}
+
 fn bad_prefix() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid TCP_INFO prefix length")
 }
@@ -111,6 +178,32 @@ mod tests {
         io::{Read, Write},
         net::{Ipv4Addr, TcpListener},
     };
+
+    #[test]
+    fn policy_bounds_and_socket_alias_readback_are_exact() {
+        assert!(user_timeout_milliseconds(Some(Duration::ZERO)).is_err());
+        assert!(user_timeout_milliseconds(Some(Duration::from_micros(1001))).is_err());
+        assert!(
+            user_timeout_milliseconds(Some(Duration::from_millis(i32::MAX as u64 + 1))).is_err()
+        );
+        assert_eq!(
+            user_timeout_milliseconds(Some(Duration::from_millis(i32::MAX as u64))).unwrap(),
+            i32::MAX
+        );
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let alias = sender.try_clone().unwrap();
+        let (other, _) = listener.accept().unwrap();
+        let custom = Duration::from_millis(2_375);
+        assert_eq!(tcp_user_timeout(&alias).unwrap(), None);
+        set_tcp_user_timeout(&sender, Some(custom)).unwrap();
+        assert_eq!(tcp_user_timeout(&alias).unwrap(), Some(custom));
+        assert_eq!(tcp_user_timeout(&other).unwrap(), None);
+        assert!(set_tcp_user_timeout(&sender, Some(Duration::ZERO)).is_err());
+        assert_eq!(tcp_user_timeout(&alias).unwrap(), Some(custom));
+        set_tcp_user_timeout(&sender, None).unwrap();
+        assert_eq!(tcp_user_timeout(&alias).unwrap(), None);
+    }
 
     #[test]
     fn decodes_only_fields_present_in_returned_prefix() {
