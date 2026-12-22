@@ -5,6 +5,9 @@ import android.app.Instrumentation;
 import android.os.Bundle;
 import android.os.ParcelUuid;
 import android.telecom.CallEndpoint;
+import android.telecom.CallControl;
+import android.os.OutcomeReceiver;
+import java.util.concurrent.Executor;
 import java.util.Arrays;
 import java.util.List;
 
@@ -29,14 +32,21 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
                     ParcelUuid.fromString("00000000-0000-0000-0000-000000000002"));
             CallEndpoint third = new CallEndpoint("test handset", CallEndpoint.TYPE_EARPIECE,
                     ParcelUuid.fromString("00000000-0000-0000-0000-000000000003"));
+            if (CallControl.class.getMethod("setActive", Executor.class, OutcomeReceiver.class)
+                        .getReturnType() != void.class
+                    || CallControl.class.getMethod("setInactive", Executor.class, OutcomeReceiver.class)
+                        .getReturnType() != void.class) {
+                throw new IllegalStateException("CallControl signatures");
+            }
             int verification = verifyChoices(Arrays.asList(first, second, third), first, second, third);
             if (verification == 0) {
                 code = Activity.RESULT_OK;
                 result.putString("lutinrs_voip", "verified exact native VoIP endpoint choices on ART");
+                result.putString("lutinrs_voip_control_abi", "verified CallControl descriptors on ART");
             } else {
                 result.putInt("native_verification_status", verification);
             }
-        } catch (RuntimeException | LinkageError exception) {
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError exception) {
             result.putString("failure", exception.getClass().getSimpleName());
         }
         finish(code, result);

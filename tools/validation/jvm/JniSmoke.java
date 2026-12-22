@@ -28,6 +28,10 @@ public final class JniSmoke {
     private static native int dialer(android.app.Activity activity, boolean prefill);
     private static native int notifications(android.app.Activity activity, boolean available);
     private static native int communicationAudio(android.content.Context context, int mode);
+    private static native int voipControl(
+            android.telecom.CallControl control, java.util.concurrent.Executor executor,
+            android.os.OutcomeReceiver<Void, android.telecom.CallException> activation,
+            android.os.OutcomeReceiver<Void, android.telecom.CallException> hold, boolean throwing);
     private static native int voipEndpointList(Object list, int mode);
     private static native int voipAck(java.util.function.Consumer<Boolean> callback, int mode);
     public static final class RouteFixture implements android.media.AudioManager.OnCommunicationDeviceChangedListener { public void onCommunicationDeviceChanged(android.media.AudioDeviceInfo device) {} }
@@ -359,6 +363,29 @@ public final class JniSmoke {
         if (communicationAudio(retryContext, 3) != 0 || retryContext.audio.abandons != 2 || retryContext.audio.active != null)
             throw new AssertionError("focus cleanup retry mismatch");
         java.util.ArrayList<Boolean> callbackResults = new java.util.ArrayList<>();
+        var control = new android.telecom.CallControl();
+        var results = new java.util.ArrayList<Boolean>();
+        android.os.OutcomeReceiver<Void, android.telecom.CallException> onActive =
+                value -> results.add(true);
+        android.os.OutcomeReceiver<Void, android.telecom.CallException> onHold =
+                new android.os.OutcomeReceiver<>() {
+                    public void onResult(Void value) { results.add(true); }
+                    public void onError(android.telecom.CallException e) { results.add(false); }
+                };
+        if (voipControl(control, Runnable::run, onActive, onHold, false) != 0
+                || control.activeRequests != 1 || control.inactiveRequests != 1
+                || !results.equals(java.util.List.of(true, false)))
+            throw new AssertionError("own VoIP exact submission/outcome");
+        var brokenControl = new android.telecom.CallControl();
+        brokenControl.throwAfterRequest = true;
+        try {
+            voipControl(brokenControl, Runnable::run, value -> {}, value -> {}, true);
+            throw new AssertionError("CallControl submission error disappeared");
+        } catch (IllegalStateException expected) {
+            if (!"synthetic submission failure".equals(expected.getMessage())
+                    || brokenControl.activeRequests != 1 || brokenControl.inactiveRequests != 0)
+                throw expected;
+        }
         var speaker = new android.telecom.CallEndpoint(4);
         var speakerAgain = new android.telecom.CallEndpoint(4);
         var future = new android.telecom.CallEndpoint(99);

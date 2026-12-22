@@ -24,10 +24,9 @@ personal information, and no phone or media data is collected. This state
 machine intentionally does not initiate calls or select routes. The
 `VoipHandshake` adapter retains an exact app-owned Consumer and
 acknowledges only a matching pending platform transition once; a JNI error
-after attempted invocation marks the transition uncertain. The future
-CallControl adapter must still retain exact app-owned control identity,
-separate events from requests, and use independent
-endpoint observation and user-consented routing. On timeout do not report
+after attempted invocation marks the transition uncertain. The separate
+CallControl activation/hold adapter retains exact app-owned control identity;
+route requests and endpoint observation remain independent. On timeout do not report
 success or blindly repeat a side-effecting operation.
 
 The existing standalone AudioManager focus/route lease is **not** the route
@@ -112,3 +111,25 @@ app-user action. It neither selects a carrier account nor requests CALL_PHONE,
 and does not invoke ACTION_CALL. Host CheckJNI checks dispatch into a non-launching
 Activity stub. The Android fixture builds and checks synthetic
 empty and prefilled Intents without opening the dialer or placing a call.
+
+### App-origin activation and hold
+
+After Android supplies a `CallControl` for an already-added app-owned VoIP
+call, the app may retain it against that one Rust session. The bridge
+checks the platform class and JNI VM, then admits only one activation/hold
+submission for a matching app-origin transition. A copied transaction or a
+second control guard cannot send it again. JNI return does not change state;
+that requires the matching exact `OutcomeReceiver` object and current token.
+A dispatch exception makes state uncertain and leaves the original JNI
+exception pending. Rejection, timeout, teardown and duplicate handling remain
+separate. The callback adapter must serialize completions and never reenter
+the session during JNI submission.
+
+The method descriptors follow [Android CallControl](https://developer.android.com/reference/android/telecom/CallControl);
+compare the [pinned AndroidX CallsManager](https://android.googlesource.com/platform/frameworks/support/+/6705df693ed04890228c0971b2c22b49e2eb0c64/core/core-telecom/src/main/java/androidx/core/telecom/CallsManager.kt)
+for retaining the per-call object from the add-call outcome. Linux CheckJNI
+uses private platform-shaped stubs for exact calls, wrong/duplicate callback
+rejection, and an exception after attempted submission. The Android
+instrumentation only reflects the actual API's method descriptors. No fixture
+invokes a real activation/hold or creates a call, and the adapter does not
+cover carrier calls, dialing, routing or recording.

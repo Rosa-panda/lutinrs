@@ -5,25 +5,28 @@ read official APIs and other libraries to check behavior and compare
 approaches; their bridge code is not the design of our direct JNI core.
 System-provided JVM/Android and SDK/NDK tooling remain prerequisites.
 
-| Area | Works in this draft | Fill next, in this order |
+| Area | Works in this draft | Next practical boundary |
 | --- | --- | --- |
-| Direct JNI ABI | Typed object/primitive/string/array calls; scoped and VM-owned class/object references; explicit attach/detach | Additional narrow framework contracts as required |
-| Native registration | Shared declaration/DEX, registration, defining loader, retained bindings and explicit teardown | More app lifecycle callback examples |
-| Threading and Activity | Main Looper guard, Activity state/title/orientation/task operations, Runnable, Choreographer, Handler, clock domains | Integrated UI/lifecycle acceptance |
-| Framework components | App-owned explicit Intent typed payloads; own-app Activity result flow; non-exported manifest receiver; permission result decoding | Additional app-local component examples |
-| App data and resources | Private preferences and string sets, own package metadata, resources, app locales/theme, display/frame/geometry, assets and scoped paths | Additional app-configuration/resource types |
-| User-visible app operations | Toast, haptics, clipboard, window/IME, ordinary app notification, system sharesheet and explicit Storage Access Framework document picker; user-selected read-only FD | Interactive acceptance and user-approved lifecycle integration |
-| System signals | Own permission state/OS consent flow, memory/power/thermal hints, nonidentifying default-network state | Additional app workload signals only where needed |
-| Native audio | Rust-owned AAudio output, preallocated PCM ring, typed state and control | App-owned audio focus, route ownership and lifecycle |
-| Tooling | Pinned standalone app generator, exact DEX and APK verification, emulator and physical smoke packaging | User-facing examples and batched device acceptance |
+| Direct JNI and VM | Typed primitive/object/array calls, assignability and identity, frame-local/VM-owned guards, thread attachment and class/DEX registration | Expand only with exact ABI and exception tests |
+| Native lifecycle and event loop | Rust-only NativeActivity bootstrap alongside the Runnable example, native windows and input queues, Looper, worker wake, timers and frame callbacks | More app-owned cancellation and re-creation fixtures |
+| Framework and app resources | Private preferences, own package/configuration, app-local components, permission results and scoped document selection | Broaden public app-component arguments and denial paths |
+| App filesystem and IPC | Atomic file publication, file watches, direct regular-file range copy, app-local FD channel and private shared-memory views | Better composition of app-owned native resources without public peer discovery |
+| Graphics and media | Own surfaces/images and hardware buffers, EGL/Vulkan, fences, composition deadlines, native AVC/AAC codecs and atomic MP4 | More documented interop paths and app-owned producer/consumer backpressure |
+| Native audio | AAudio output callbacks, bounded PCM ring, monotonic playback timestamps, xrun baseline and optional tuning, direct decoder PCM ring feed | Longer synthetic pipeline tests; do not infer device latency from the emulator |
+| App-owned Telecom | Direct JNI account/attributes, user-mediated dialer handoff, one-shot platform acknowledgements, exact endpoint identities and app-origin activation/hold bookkeeping | Finish scoped creation and route-selection adapters; no carrier/private call access |
+| Device and workload signals | Public sensor queue, thermal and performance-hint lifecycle, nonidentifying network state | Expand public, explicitly app-scoped observation and release contracts |
+| Tooling and packaging | Pinned standalone app generator, exact DEX and APK verification, 64-bit ELF/ZIP alignment checks | Batch physical tests separately from development emulator |
 
-
-The default bridge crate has no third-party runtime dependency. The Runnable
-example and CLI starter call the direct path for scoped DEX binding and
-Activity dispatch. android-activity remains the app bootstrap and has its
-own JNI dependencies; the optional bridge runtime remains a comparison
-path. Android 35 emulator and the initial physical main-thread callback
-have been recorded; newer APIs still require physical-device acceptance.
+The bridge's default runtime path is implemented in Rust, without a
+third-party JNI wrapper. The Runnable example keeps android-activity for
+bootstrap; the independent NativeActivity example uses the Rust-owned
+entry and callbacks. Neither path is evidence of privileged or hidden API
+coverage. See the subsystem guides for version floors and fixture limits:
+[Android lifecycle](native-activity.md), [audio](native-audio.md),
+[Telecom](telecom.md), [event and graphics](native-event-graphics.md),
+[codec](native-media-codec.md), [IPC](native-local-binder.md) and
+[consumer packaging](consumer-smoke.md). A synthetic platform object or an
+offline APK/ABI check is not a physical test.
 
 ## Verification checkpoints
 

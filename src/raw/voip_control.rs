@@ -1,0 +1,227 @@
+//! Exact CallControl identity for an application-owned VoIP session.
+//! No carrier call, account registration, or call creation API.
+use super::super::{Env, Error, JValue, LocalInstance, Vm, VmGlobalInstance};
+use super::calls::method_id;
+use crate::telecom_state::{
+    AppCallSession, CallOrigin, CallPhase, CallTransition, Completion, PendingTransition,
+    TransactionError, TransactionId,
+};
+use core::{
+    ffi::{c_void, CStr},
+    ptr::{addr_of, NonNull},
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoipControlError {
+    UnsupportedApi,
+    WrongObject,
+    WrongTransaction,
+    UnsupportedTransition,
+    Jni(Error),
+    SubmissionUncertain(Error),
+    State(TransactionError),
+}
+impl From<Error> for VoipControlError {
+    fn from(error: Error) -> Self {
+        Self::Jni(error)
+    }
+}
+impl From<TransactionError> for VoipControlError {
+    fn from(error: TransactionError) -> Self {
+        Self::State(error)
+    }
+}
+impl core::fmt::Display for VoipControlError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for VoipControlError {}
+
+const CONTROL: &CStr = c"android/telecom/CallControl";
+const EXECUTOR: &CStr = c"java/util/concurrent/Executor";
+const OUTCOME: &CStr = c"android/os/OutcomeReceiver";
+const CHANGE: &CStr = c"(Ljava/util/concurrent/Executor;Landroid/os/OutcomeReceiver;)V";
+
+fn retain<'owner, 'vm>(
+    env: &Env<'_>,
+    vm: &'owner Vm<'vm>,
+    object: NonNull<c_void>,
+) -> Result<VmGlobalInstance<'owner, 'vm>, Error> {
+    vm.check_env(env)?;
+    let table = env.ready_table()?;
+    let (duplicate, delete) = unsafe {
+        (
+            addr_of!((*table).new_local_ref).read(),
+            addr_of!((*table).delete_local_ref).read(),
+        )
+    };
+    let duplicate = duplicate.ok_or(Error::MissingFunction("NewLocalRef"))?;
+    let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+    // SAFETY: called after validating the borrowed object in this JNI frame.
+    let local = LocalInstance(env.owned_ref(
+        unsafe { duplicate(env.ptr.as_ptr(), object.as_ptr()) },
+        delete,
+        "VoIP control object",
+    )?);
+    vm.keep_instance(&local)
+}
+
+/// VM-owned reference to the exact control object for one app session.
+pub struct AppVoipControl<'owner, 'vm> {
+    vm: &'owner Vm<'vm>,
+    control: VmGlobalInstance<'owner, 'vm>,
+    session: u64,
+}
+
+/// In-flight app-origin operation routed through one exact OutcomeReceiver.
+/// Dropping only releases its reference; it never implies Telecom success,
+/// cancellation, or a confirmed call state.
+pub struct AppVoipOutcome<'owner, 'vm> {
+    receiver: VmGlobalInstance<'owner, 'vm>,
+    id: TransactionId,
+}
+
+impl Env<'_> {
+    /// Retain an already delivered CallControl for this application's own
+    /// new VoIP session. No OS operation is dispatched. The caller still
+    /// applies platform_ready() after accepting this successful binding.
+    ///
+    /// # Safety
+    /// control is the live object supplied to this app's matching addCall
+    /// outcome in this JNI frame. Do not bind a foreign or fabricated call.
+    pub unsafe fn retain_app_voip_control<'owner, 'vm>(
+        &self,
+        vm: &'owner Vm<'vm>,
+        control: NonNull<c_void>,
+        session: &AppCallSession,
+    ) -> Result<AppVoipControl<'owner, 'vm>, VoipControlError> {
+        if session.phase() != CallPhase::AwaitingPlatform {
+            return Err(VoipControlError::WrongTransaction);
+        }
+        if self.android_api_level()? < 34 {
+            return Err(VoipControlError::UnsupportedApi);
+        }
+        let class = self.find_class(CONTROL)?;
+        if !unsafe { class.is_instance(control)? } {
+            return Err(VoipControlError::WrongObject);
+        }
+        Ok(AppVoipControl {
+            vm,
+            control: retain(self, vm, control)?,
+            session: session.identity(),
+        })
+    }
+}
+
+impl<'owner, 'vm> AppVoipControl<'owner, 'vm> {
+    /// Dispatch one explicit app-origin Activate or Hold request. A later
+    /// exact outcome, not successful JNI return, changes Rust's phase.
+    ///
+    /// # Safety
+    /// Executor and a fresh receiver for this token are live app-owned
+    /// JNI references in this Env. The receiver may queue its result but
+    /// must not synchronously reenter or borrow this session. Caller
+    /// serializes the eventual result against session timeout/teardown.
+    pub unsafe fn submit_activation(
+        &self,
+        env: &Env<'_>,
+        session: &mut AppCallSession,
+        pending: PendingTransition,
+        executor: NonNull<c_void>,
+        receiver: NonNull<c_void>,
+    ) -> Result<AppVoipOutcome<'owner, 'vm>, VoipControlError> {
+        if session.identity() != self.session
+            || session.pending() != Some(pending)
+            || pending.origin() != CallOrigin::App
+        {
+            return Err(VoipControlError::WrongTransaction);
+        }
+        let name = match pending.operation() {
+            CallTransition::Activate => c"setActive",
+            CallTransition::Hold => c"setInactive",
+            _ => return Err(VoipControlError::UnsupportedTransition),
+        };
+        self.vm.check_env(env)?;
+        let (executor_class, receiver_class) =
+            (env.find_class(EXECUTOR)?, env.find_class(OUTCOME)?);
+        if !unsafe { executor_class.is_instance(executor)? }
+            || !unsafe { receiver_class.is_instance(receiver)? }
+        {
+            return Err(VoipControlError::WrongObject);
+        }
+        let target = self.control.local(env)?;
+        let control_class = env.find_class(CONTROL)?;
+        let method = method_id(env, &control_class, name, CHANGE, "CallControl transition")?;
+        let table = env.ready_table()?;
+        let call = unsafe { addr_of!((*table).call_void_method_a).read() }
+            .ok_or(Error::MissingFunction("CallVoidMethodA"))?;
+        let outcome = AppVoipOutcome {
+            receiver: retain(env, self.vm, receiver)?,
+            id: pending.id(),
+        };
+        if !session.claim_app_submission(pending) {
+            return Err(VoipControlError::WrongTransaction);
+        }
+        let args = [
+            JValue {
+                object: executor.as_ptr(),
+            },
+            JValue {
+                object: receiver.as_ptr(),
+            },
+        ];
+        // SAFETY: all objects are typed live same-VM refs; matching logical
+        // token claims a single send, and the callback cannot reenter it.
+        unsafe {
+            call(
+                env.ptr.as_ptr(),
+                target.as_raw(),
+                method.as_ptr(),
+                args.as_ptr(),
+            )
+        };
+        match env.exception_pending() {
+            Ok(false) => Ok(outcome),
+            status => {
+                // Dispatch may have occurred before an exception. Do not
+                // retry or convert this into a normal platform rejection.
+                session.expire(pending.id())?;
+                Err(VoipControlError::SubmissionUncertain(
+                    status.err().unwrap_or(Error::PendingException),
+                ))
+            }
+        }
+    }
+}
+
+impl AppVoipOutcome<'_, '_> {
+    pub fn id(&self) -> TransactionId {
+        self.id
+    }
+
+    /// Apply an exact success/error callback after returning from submission.
+    /// The pending state and receiver identity reject wrong or stale outcomes.
+    ///
+    /// # Safety
+    /// Receiver is the live `this` from the app's corresponding current
+    /// OutcomeReceiver.onResult/onError call. Do not synthesize a result.
+    pub unsafe fn finish(
+        &self,
+        env: &Env<'_>,
+        session: &mut AppCallSession,
+        receiver: NonNull<c_void>,
+        accepted: bool,
+    ) -> Result<Completion, VoipControlError> {
+        if session.pending().map(PendingTransition::id) != Some(self.id) {
+            return Err(VoipControlError::WrongTransaction);
+        }
+        let exact = self.receiver.local(env)?;
+        let exact =
+            NonNull::new(exact.as_raw()).ok_or(Error::NullResult("VoIP outcome receiver"))?;
+        if !unsafe { env.is_same_object(exact, receiver)? } {
+            return Err(VoipControlError::WrongObject);
+        }
+        Ok(session.complete(self.id, accepted)?)
+    }
+}

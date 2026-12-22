@@ -89,6 +89,7 @@ pub struct AppCallSession {
     direction: CallDirection,
     phase: CallPhase,
     pending: Option<PendingTransition>,
+    submitted_app: bool,
 }
 impl AppCallSession {
     pub fn new(direction: CallDirection) -> Result<Self, TransactionError> {
@@ -101,6 +102,7 @@ impl AppCallSession {
             direction,
             phase: CallPhase::AwaitingPlatform,
             pending: None,
+            submitted_app: false,
         })
     }
     pub fn phase(&self) -> CallPhase {
@@ -160,6 +162,21 @@ impl AppCallSession {
         self.pending = Some(pending);
         Ok(pending)
     }
+    pub(crate) fn identity(&self) -> u64 {
+        self.session
+    }
+
+    /// Reserve the one native submission for an app-origin token, across
+    /// all adapters that might retain the same platform object.
+    pub(crate) fn claim_app_submission(&mut self, request: PendingTransition) -> bool {
+        if self.submitted_app || request.origin != CallOrigin::App || self.pending != Some(request)
+        {
+            return false;
+        }
+        self.submitted_app = true;
+        true
+    }
+
     /// Consume one exact result. A rejected operation keeps its prior phase.
     /// A late/duplicate response is never allowed to change state.
     pub fn complete(
@@ -187,12 +204,14 @@ impl AppCallSession {
     /// are invalidated, including a callback racing this event.
     pub fn platform_closed(&mut self) {
         self.pending = None;
+        self.submitted_app = false;
         self.phase = CallPhase::Disconnected;
     }
     fn take(&mut self, id: TransactionId) -> Result<PendingTransition, TransactionError> {
         if self.pending.map(|p| p.id) != Some(id) {
             return Err(TransactionError::StaleTransaction);
         }
+        self.submitted_app = false;
         self.pending
             .take()
             .ok_or(TransactionError::StaleTransaction)
@@ -206,6 +225,27 @@ mod tests {
     use CallOrigin::*;
     use CallPhase::*;
     use CallTransition::*;
+
+    #[test]
+    fn a_logical_app_token_is_submitted_once_even_with_multiple_adapters() {
+        let mut a = AppCallSession::new(Outgoing).unwrap();
+        let mut b = AppCallSession::new(Outgoing).unwrap();
+        a.platform_ready(true).unwrap();
+        b.platform_ready(true).unwrap();
+        let request = a.begin(App, Activate).unwrap();
+        let foreign = b.begin(App, Activate).unwrap();
+        assert!(!a.claim_app_submission(foreign));
+        assert!(a.claim_app_submission(request));
+        assert!(!a.claim_app_submission(request));
+        a.complete(request.id(), true).unwrap();
+        let platform = a.begin(Platform, Hold).unwrap();
+        assert!(!a.claim_app_submission(platform));
+        a.complete(platform.id(), false).unwrap();
+        let app = a.begin(App, Hold).unwrap();
+        assert!(a.claim_app_submission(app));
+        a.platform_closed();
+        assert!(!a.claim_app_submission(app));
+    }
 
     #[test]
     fn incoming_does_not_activate_before_acceptance() {

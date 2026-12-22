@@ -1617,6 +1617,51 @@ extern "system" fn Java_JniSmoke_storage(
 
 // Strictly synthetic Java Consumer, not a Telecom service or actual call.
 #[no_mangle]
+extern "system" fn Java_JniSmoke_voipControl(
+    ptr: *mut c_void, _: *mut c_void, control: *mut c_void, executor: *mut c_void,
+    activation: *mut c_void, hold: *mut c_void, throwing: u8,
+) -> i32 {
+    use raw::android::VoipControlError;
+    use telecom_state::{AppCallSession, CallDirection, CallOrigin, CallPhase, CallTransition, Completion};
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let vm = env.java_vm().unwrap();
+    let control = NonNull::new(control).unwrap();
+    let executor = NonNull::new(executor).unwrap();
+    let activation = NonNull::new(activation).unwrap();
+    let hold = NonNull::new(hold).unwrap();
+    let mut session = AppCallSession::new(CallDirection::Outgoing).unwrap();
+    let first = unsafe { env.retain_app_voip_control(&vm, control, &session) }.unwrap();
+    let duplicate = unsafe { env.retain_app_voip_control(&vm, control, &session) }.unwrap();
+    session.platform_ready(true).unwrap();
+    let activate = session.begin(CallOrigin::App, CallTransition::Activate).unwrap();
+    // The JVM fixture callbacks only append booleans; they never reenter Rust.
+    let active = unsafe { first.submit_activation(&env, &mut session, activate, executor, activation) };
+    if throwing != 0 {
+        // The JVM verifies the original exception is still pending, never swallowed.
+        if !matches!(active, Err(VoipControlError::SubmissionUncertain(Error::PendingException)))
+            || session.phase() != CallPhase::Uncertain || session.pending().is_some()
+            || !env.exception_pending().unwrap()
+        {
+            std::process::abort();
+        }
+        return 0;
+    }
+    let active = active.unwrap();
+    assert_eq!(session.phase(), CallPhase::Dialing);
+    assert!(matches!(
+        unsafe { duplicate.submit_activation(&env, &mut session, activate, executor, activation) },
+        Err(VoipControlError::WrongTransaction)
+    ));
+    assert!(matches!(unsafe { active.finish(&env, &mut session, hold, true) }, Err(VoipControlError::WrongObject)));
+    assert_eq!(unsafe { active.finish(&env, &mut session, activation, true) }.unwrap(), Completion::Applied(CallPhase::Active));
+    assert!(matches!(unsafe { active.finish(&env, &mut session, activation, true) }, Err(VoipControlError::WrongTransaction)));
+    let pause = session.begin(CallOrigin::App, CallTransition::Hold).unwrap();
+    let paused = unsafe { first.submit_activation(&env, &mut session, pause, executor, hold) }.unwrap();
+    assert_eq!(unsafe { paused.finish(&env, &mut session, hold, false) }.unwrap(), Completion::Rejected(CallPhase::Active));
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_voipEndpointList(
     ptr: *mut c_void, _: *mut c_void, list: *mut c_void, mode: i32,
 ) -> i32 {

@@ -33,6 +33,9 @@ set -- "$root/tools/validation/jvm/android/content/SharedPreferences.java" \
     "$root/tools/validation/jvm/android/media/AudioAttributes.java" \
     "$root/tools/validation/jvm/android/media/AudioFocusRequest.java" \
     "$root/tools/validation/jvm/android/media/AudioDeviceInfo.java" \
+    "$root/tools/validation/jvm/android/os/OutcomeReceiver.java" \
+    "$root/tools/validation/jvm/android/telecom/CallException.java" \
+    "$root/tools/validation/jvm/android/telecom/CallControl.java" \
     "$root/tools/validation/jvm/android/telecom/CallEndpoint.java" \
     "$root/tools/validation/jvm/android/app/Activity.java" \
     "$root/tools/validation/jvm/android/app/ActivityManager.java" \
