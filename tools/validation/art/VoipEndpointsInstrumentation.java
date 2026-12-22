@@ -13,7 +13,7 @@ import java.util.List;
 
 /** Disposable API 34+ fixture: no Telecom service, permissions or call. */
 public final class VoipEndpointsInstrumentation extends Instrumentation {
-    private static native int verifyChoices(List<?> available, CallEndpoint first,
+    private static native int verifyChoices(List<?> available, List<?> replacement, CallEndpoint first,
             CallEndpoint second, CallEndpoint third);
 
     @Override public void onCreate(Bundle arguments) {
@@ -38,11 +38,12 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
                         .getReturnType() != void.class) {
                 throw new IllegalStateException("CallControl signatures");
             }
-            int verification = verifyChoices(Arrays.asList(first, second, third), first, second, third);
+            int verification = verifyChoices(Arrays.asList(first, second, third), Arrays.asList(second, first, third), first, second, third);
             if (verification == 0) {
                 code = Activity.RESULT_OK;
                 result.putString("lutinrs_voip", "verified exact native VoIP endpoint choices on ART");
                 result.putString("lutinrs_voip_control_abi", "verified CallControl descriptors on ART");
+                result.putString("lutinrs_voip_catalog", "verified fresh app VoIP route choices on ART");
             } else {
                 result.putInt("native_verification_status", verification);
             }

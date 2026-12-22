@@ -43,7 +43,8 @@ const EXECUTOR: &CStr = c"java/util/concurrent/Executor";
 const OUTCOME: &CStr = c"android/os/OutcomeReceiver";
 const CHANGE: &CStr = c"(Ljava/util/concurrent/Executor;Landroid/os/OutcomeReceiver;)V";
 
-fn retain<'owner, 'vm>(
+/// Retain an already verified strong reference from the current frame.
+pub(super) unsafe fn retain_object<'owner, 'vm>(
     env: &Env<'_>,
     vm: &'owner Vm<'vm>,
     object: NonNull<c_void>,
@@ -108,7 +109,7 @@ impl Env<'_> {
         }
         Ok(AppVoipControl {
             vm,
-            control: retain(self, vm, control)?,
+            control: unsafe { retain_object(self, vm, control)? },
             session: session.identity(),
         })
     }
@@ -157,7 +158,7 @@ impl<'owner, 'vm> AppVoipControl<'owner, 'vm> {
         let call = unsafe { addr_of!((*table).call_void_method_a).read() }
             .ok_or(Error::MissingFunction("CallVoidMethodA"))?;
         let outcome = AppVoipOutcome {
-            receiver: retain(env, self.vm, receiver)?,
+            receiver: unsafe { retain_object(env, self.vm, receiver)? },
             id: pending.id(),
         };
         if !session.claim_app_submission(pending) {

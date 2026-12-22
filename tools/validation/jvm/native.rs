@@ -1662,6 +1662,53 @@ extern "system" fn Java_JniSmoke_voipControl(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_voipRouteCatalog(
+    ptr: *mut c_void, _: *mut c_void, initial: *mut c_void, replacement: *mut c_void,
+    invalid: *mut c_void, empty: *mut c_void, second: *mut c_void,
+) -> i32 {
+    use raw::android::{VoipEndpointKind, VoipRouteCatalog, VoipRouteError};
+    use telecom_state::{AppCallSession, CallDirection};
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let vm = env.java_vm().unwrap();
+    let mut session = AppCallSession::new(CallDirection::Outgoing).unwrap();
+    let foreign = AppCallSession::new(CallDirection::Incoming).unwrap();
+    let mut catalog = VoipRouteCatalog::new(&vm, &session);
+    session.platform_ready(true).unwrap();
+    let initial = NonNull::new(initial).unwrap();
+    let replacement = NonNull::new(replacement).unwrap();
+    let invalid = NonNull::new(invalid).unwrap();
+    let empty = NonNull::new(empty).unwrap();
+    let second = NonNull::new(second).unwrap();
+    unsafe { catalog.refresh(&env, &session, initial) }.unwrap();
+    let options: Vec<_> = catalog.choices(&session).unwrap().collect();
+    assert_eq!(options.len(), 2);
+    assert_eq!(options[0].kind(), VoipEndpointKind::Speaker);
+    assert_eq!(options[0].kind(), options[1].kind());
+    assert_ne!(options[0], options[1]);
+    assert!(matches!(catalog.endpoint(&env, &foreign, options[0]), Err(VoipRouteError::WrongSession)));
+    unsafe { catalog.refresh(&env, &session, replacement) }.unwrap();
+    assert!(matches!(catalog.endpoint(&env, &session, options[0]), Err(VoipRouteError::StaleChoice)));
+    let choice = catalog.choices(&session).unwrap().next().unwrap();
+    {
+        let retained = catalog.endpoint(&env, &session, choice).unwrap();
+        assert!(unsafe { env.is_same_object(retained.as_raw(), second) }.unwrap());
+    }
+    // New list partially converts, then fails. It never resurrects the
+    // previously observed options or publishes partially retained entries.
+    assert!(unsafe { catalog.refresh(&env, &session, invalid) }.is_err());
+    assert_eq!(catalog.choices(&session).unwrap().count(), 0);
+    assert!(matches!(catalog.endpoint(&env, &session, choice), Err(VoipRouteError::StaleChoice)));
+    unsafe { catalog.refresh(&env, &session, initial) }.unwrap();
+    let choice = catalog.choices(&session).unwrap().next().unwrap();
+    unsafe { catalog.refresh(&env, &session, empty) }.unwrap();
+    assert_eq!(catalog.choices(&session).unwrap().count(), 0);
+    assert!(matches!(catalog.endpoint(&env, &session, choice), Err(VoipRouteError::StaleChoice)));
+    session.platform_closed();
+    assert!(matches!(catalog.endpoint(&env, &session, choice), Err(VoipRouteError::InactiveSession)));
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_voipEndpointList(
     ptr: *mut c_void, _: *mut c_void, list: *mut c_void, mode: i32,
 ) -> i32 {

@@ -63,11 +63,15 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     env: *mut c_void,
     _class: *mut c_void,
     choices: *mut c_void,
+    replacement: *mut c_void,
     first: *mut c_void,
     second: *mut c_void,
     third: *mut c_void,
 ) -> i32 {
-    use lutin_android_bridge::raw::android::VoipEndpointKind;
+    use lutin_android_bridge::{
+        raw::android::{VoipEndpointKind, VoipRouteCatalog, VoipRouteError},
+        telecom::{AppCallSession, CallDirection},
+    };
     let result = (|| -> Result<i32, Box<dyn std::error::Error>> {
         // SAFETY: all pointers come from the fixture's current JNI frame.
         let env = unsafe { Env::from_raw(env) }?;
@@ -93,6 +97,57 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
                     return Ok(3);
                 }
             }
+        }
+        let vm = env.java_vm()?;
+        let mut session = AppCallSession::new(CallDirection::Outgoing)?;
+        session.platform_ready(true)?;
+        let replacement = NonNull::new(replacement).ok_or("missing replacement options")?;
+        let mut catalog = VoipRouteCatalog::new(&vm, &session);
+        let mut second_catalog = VoipRouteCatalog::new(&vm, &session);
+        unsafe {
+            catalog.refresh(&env, &session, choices)?;
+            second_catalog.refresh(&env, &session, choices)?;
+        }
+        let (removed, second_token) = {
+            let mut all = catalog.choices(&session)?;
+            (
+                all.next().ok_or("missing old route")?,
+                all.next().ok_or("missing another old route")?,
+            )
+        };
+        if removed == second_token || removed.kind() != second_token.kind() {
+            return Ok(5);
+        }
+        if !matches!(
+            second_catalog.endpoint(&env, &session, removed),
+            Err(VoipRouteError::StaleChoice)
+        ) {
+            return Ok(6);
+        }
+        unsafe { catalog.refresh(&env, &session, replacement)? };
+        if !matches!(
+            catalog.endpoint(&env, &session, removed),
+            Err(VoipRouteError::StaleChoice)
+        ) {
+            return Ok(7);
+        }
+        let choice = catalog
+            .choices(&session)?
+            .next()
+            .ok_or("missing refreshed route")?;
+        {
+            let chosen = catalog.endpoint(&env, &session, choice)?;
+            let expected = NonNull::new(second).ok_or("missing second endpoint")?;
+            if !unsafe { env.is_same_object(chosen.as_raw(), expected) }? {
+                return Ok(8);
+            }
+        }
+        session.platform_closed();
+        if !matches!(
+            catalog.endpoint(&env, &session, choice),
+            Err(VoipRouteError::InactiveSession)
+        ) {
+            return Ok(9);
         }
         Ok(0)
     })();

@@ -133,3 +133,25 @@ rejection, and an exception after attempted submission. The Android
 instrumentation only reflects the actual API's method descriptors. No fixture
 invokes a real activation/hold or creates a call, and the adapter does not
 cover carrier calls, dialing, routing or recording.
+
+
+### Retaining the latest route choices
+
+`VoipRouteCatalog` retains the exact objects from the latest available route
+event for one live app-owned session, using the same bounded frame parser.
+A user-facing selection token contains a unique generation and a position,
+not an endpoint identifier or even an assumed device name. Same-kind entries
+remain distinct. A new callback invalidates all old tokens even when its
+format is invalid; partial JNI references are dropped. The endpoint is usable
+as a scoped JNI reference only while borrowing the matching catalog and live
+session; it cannot escape with a safe reference. Session teardown or an
+uncertain state prevents resolution.
+
+[Android CallControl](https://developer.android.com/reference/android/telecom/CallControl)
+requires an endpoint from the available list, and the pinned
+[AndroidX CallSession](https://android.googlesource.com/platform/frameworks/support/+/46d66f49c9f153bf54cf090e44494519f96214f5/core/core-telecom/src/main/java/androidx/core/telecom/internal/CallSession.kt)
+also separates available choices from requests. This adapter still does not
+request a route change. The host fixture checks cross-session rejection,
+reordering, malformed/empty replacement and teardown; the disposable ART
+fixture checks exact real objects after reordering and rejects stale choices
+and choices from another catalog. Neither uses audio hardware or a real call.

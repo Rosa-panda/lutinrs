@@ -33,6 +33,8 @@ public final class JniSmoke {
             android.os.OutcomeReceiver<Void, android.telecom.CallException> activation,
             android.os.OutcomeReceiver<Void, android.telecom.CallException> hold, boolean throwing);
     private static native int voipEndpointList(Object list, int mode);
+    private static native int voipRouteCatalog(Object initial, Object replacement, Object invalid, Object empty,
+            android.telecom.CallEndpoint second);
     private static native int voipAck(java.util.function.Consumer<Boolean> callback, int mode);
     public static final class RouteFixture implements android.media.AudioManager.OnCommunicationDeviceChangedListener { public void onCommunicationDeviceChanged(android.media.AudioDeviceInfo device) {} }
     public static final class FocusFixture implements android.media.AudioManager.OnAudioFocusChangeListener {
@@ -389,6 +391,10 @@ public final class JniSmoke {
         var speaker = new android.telecom.CallEndpoint(4);
         var speakerAgain = new android.telecom.CallEndpoint(4);
         var future = new android.telecom.CallEndpoint(99);
+        if (voipRouteCatalog(java.util.List.of(speaker, speakerAgain),
+                java.util.List.of(speakerAgain, speaker), java.util.List.of(speaker, "wrong endpoint"),
+                java.util.List.of(), speakerAgain) != 0)
+            throw new AssertionError("VoIP route catalog generation/ownership");
         if (voipEndpointList(java.util.List.of(speaker, speakerAgain, future), 0) != 0
                 || voipEndpointList(java.util.List.of(), 1) != 0
                 || voipEndpointList(java.util.List.of("not an endpoint"), 2) != 0
