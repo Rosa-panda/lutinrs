@@ -18,8 +18,12 @@ System-provided JVM/Android and SDK/NDK tooling remain prerequisites.
 | Device and workload signals | Public sensor queue, thermal and performance-hint lifecycle, nonidentifying network state | Expand public, explicitly app-scoped observation and release contracts |
 | Tooling and packaging | Pinned standalone app generator, exact DEX and APK verification, 64-bit ELF/ZIP alignment checks | Batch physical tests separately from development emulator |
 
-The CLI inventory distinguishes Vulkan queue support, coherent readback, and
-private RGBA8 image readback. It lists hardware-backed half-float image decode
+The CLI inventory distinguishes Vulkan queue support, coherent readback,
+private RGBA8 image readback, and controlled Android F16 readback. Native motion
+batch projection is separate from the API 31 Java event-copy adapter. The
+native batch row uses the toolkit package floor; it does not assert that a
+particular input device reports every axis requested. The inventory also
+lists hardware-backed half-float image decode
 and sealed-memory media extraction separately from CPU decode and ordinary
 descriptor extraction. These rows are minimum platform checks only; they do
 not prove a device can allocate compatible buffers, use hardware acceleration,

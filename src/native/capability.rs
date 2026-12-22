@@ -18,6 +18,7 @@ pub enum NativeFacility {
     AppSurfaceJniHandoff,
     SurfaceTextureProducer,
     NativeInputQueue,
+    NativeMotionBatch,
     JavaMotionEventCopy,
     SharedMemory,
     JavaSharedMemoryDuplication,
@@ -37,6 +38,7 @@ pub enum NativeFacility {
     VulkanQueue,
     VulkanCoherentReadback,
     VulkanRgba8ImageReadback,
+    VulkanAndroidF16Readback,
     VulkanHardwareImage,
     OwnSurfaceLayer,
     OwnSurfaceLayerDamage,
@@ -138,6 +140,7 @@ impl NativeFacility {
         Self::AppSurfaceJniHandoff,
         Self::SurfaceTextureProducer,
         Self::NativeInputQueue,
+        Self::NativeMotionBatch,
         Self::JavaMotionEventCopy,
         Self::SharedMemory,
         Self::JavaSharedMemoryDuplication,
@@ -157,6 +160,7 @@ impl NativeFacility {
         Self::VulkanQueue,
         Self::VulkanCoherentReadback,
         Self::VulkanRgba8ImageReadback,
+        Self::VulkanAndroidF16Readback,
         Self::VulkanHardwareImage,
         Self::OwnSurfaceLayer,
         Self::OwnSurfaceLayerDamage,
@@ -243,6 +247,7 @@ impl NativeFacility {
             Self::AppSurfaceJniHandoff => "app-surface-jni-handoff",
             Self::SurfaceTextureProducer => "surface-texture-producer",
             Self::NativeInputQueue => "native-input-queue",
+            Self::NativeMotionBatch => "native-motion-batch",
             Self::JavaMotionEventCopy => "java-motion-event-copy",
             Self::SharedMemory => "shared-memory",
             Self::JavaSharedMemoryDuplication => "java-shared-memory-duplication",
@@ -262,6 +267,7 @@ impl NativeFacility {
             Self::VulkanQueue => "vulkan-queue",
             Self::VulkanCoherentReadback => "vulkan-coherent-readback",
             Self::VulkanRgba8ImageReadback => "vulkan-rgba8-image-readback",
+            Self::VulkanAndroidF16Readback => "vulkan-android-f16-readback",
             Self::VulkanHardwareImage => "vulkan-hardware-image",
             Self::OwnSurfaceLayer => "own-surface-layer",
             Self::OwnSurfaceLayerDamage => "own-surface-layer-damage",
@@ -342,7 +348,7 @@ impl NativeFacility {
             SharedMemory | NativeTimer | ThreadWorkTiming | ProcessWorkTiming | ProcessResourceAccounting | ReadOnlySharedSnapshot => (26, false),
             // These checked direct symbols work at the toolkit's API 26
             // package floor; this does not date the matcher introduction.
-            AppSurfaceJniHandoff | NativeResourceQualifierMatch => (26, false),
+            AppSurfaceJniHandoff | NativeResourceQualifierMatch | NativeMotionBatch => (26, false),
             AppTrace | AppSocketRouting => (23, true),
             JavaSharedMemoryDuplication => (27, true),
             MotionSensors
@@ -389,6 +395,7 @@ impl NativeFacility {
             | NativeImageStraightAlpha
             | NativeImageHalfFloat
             | NativeImageHardwareHalfFloat
+            | VulkanAndroidF16Readback
             | NativeImageTargetColorSpace
             | NativePngEncode
             | NativeJpegWebpEncode
@@ -463,6 +470,20 @@ mod tests {
 
     #[test]
     fn app_owned_native_extensions_report_distinct_floors() {
+        assert!(NativeFacility::ALL.contains(&NativeFacility::NativeMotionBatch));
+        assert_eq!(NativeFacility::NativeMotionBatch.key(), "native-motion-batch");
+        assert_eq!(
+            NativeFacility::NativeMotionBatch.eligibility(25, true),
+            ApiEligibility::TooOld { minimum: 26 }
+        );
+        assert_eq!(
+            NativeFacility::NativeMotionBatch.eligibility(26, true),
+            ApiEligibility::ApiEligible
+        );
+        assert_eq!(
+            NativeFacility::JavaMotionEventCopy.eligibility(30, true),
+            ApiEligibility::TooOld { minimum: 31 }
+        );
         assert_eq!(
             NativeFacility::NativeResourceQualifierMatch.eligibility(26, true),
             ApiEligibility::ApiEligible
@@ -493,6 +514,7 @@ mod tests {
             (NativeFacility::AppSocketRouting, "app-socket-routing", 23),
             (NativeFacility::VulkanCoherentReadback, "vulkan-coherent-readback", 24),
             (NativeFacility::VulkanRgba8ImageReadback, "vulkan-rgba8-image-readback", 24),
+            (NativeFacility::VulkanAndroidF16Readback, "vulkan-android-f16-readback", 30),
             (NativeFacility::NativeImageHardwareHalfFloat, "native-image-hardware-half-float", 30),
             (NativeFacility::SealedMemoryMediaExtractor, "sealed-memory-media-extractor", 30),
         ] {
