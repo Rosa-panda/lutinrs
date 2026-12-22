@@ -377,3 +377,21 @@ See [the public NDK CPU lock ABI](https://developer.android.com/ndk/reference/gr
 and [the NDK image decoder's stride and buffer contract](https://developer.android.com/ndk/reference/group/image-decoder#aimagedecoder_decodeimage).
 The emulator fixture tests incompatible destination rejection and exact
 CPU-visible native pixels after unlocking a fresh, app-private allocation.
+
+
+### Convert native YUV420 views into bounded RGBA rows
+
+`Yuv420View::convert_rgba_into` takes an explicit BT.601 or BT.709
+limited-range matrix, uses fixed-point scales with saturation at the
+output, and writes opaque RGBA to caller-owned strided storage. Odd
+crop origins preserve chroma phase; each transformed chroma pair is
+reused for its adjacent luma samples. Plane padding is never read and
+output padding is never written. The operation does not infer a matrix,
+perform HDR tone mapping, or guarantee color-profile matching.
+
+The plane rules follow [Android YUV_420_888](https://developer.android.com/reference/android/graphics/ImageFormat#YUV_420_888),
+with the limited-range matrices cross-checked against
+[libyuv's documented row matrices](https://chromium.googlesource.com/libyuv/libyuv/+/refs/heads/main/source/row_common.cc).
+Host tests cover odd crops and padding; the Android fixture converts the
+actual private image decoded from synthetic AVC and compares sampled
+RGBA against independent floating-point equations. No camera or speed claim.

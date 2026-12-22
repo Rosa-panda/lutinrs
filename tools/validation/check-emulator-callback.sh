@@ -190,7 +190,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified app-local descriptor transfer and native Looper readiness") { native_fd_channel++ }
             $3 == pid && index($0, "LutinRS verified native AVC surface timestamps and app-owned YUV output") { native_avc_surface++ }
             $3 == pid && index($0, "LutinRS verified native codec render-time report and observer retirement") { native_avc_render++ }
-            $3 == pid && index($0, "LutinRS verified borrowed YUV plane projection from synthetic AVC") { native_yuv_planes++ }
+            $3 == pid && index($0, "LutinRS verified borrowed native YUV planes and bounded RGBA conversion") { native_yuv_planes++ }
             $3 == pid && index($0, "LutinRS verified owned YUV reader and slot lifecycle") { native_yuv_owner++ }
             $3 == pid && index($0, "LutinRS verified YUV release with a real completed sync-file") { native_yuv_release++ }
             $3 == pid && index($0, "LutinRS verified borrowed native YUV hardware handle") { native_yuv_buffer++ }
@@ -339,7 +339,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified app-local descriptor transfer and native Looper readiness") { native_fd_channel++ }
             $3 == pid && index($0, "LutinRS verified native AVC surface timestamps and app-owned YUV output") { native_avc_surface++ }
             $3 == pid && index($0, "LutinRS verified native codec render-time report and observer retirement") { native_avc_render++ }
-            $3 == pid && index($0, "LutinRS verified borrowed YUV plane projection from synthetic AVC") { native_yuv_planes++ }
+            $3 == pid && index($0, "LutinRS verified borrowed native YUV planes and bounded RGBA conversion") { native_yuv_planes++ }
             $3 == pid && index($0, "LutinRS verified owned YUV reader and slot lifecycle") { native_yuv_owner++ }
             $3 == pid && index($0, "LutinRS verified YUV release with a real completed sync-file") { native_yuv_release++ }
             $3 == pid && index($0, "LutinRS verified borrowed native YUV hardware handle") { native_yuv_buffer++ }
@@ -554,7 +554,7 @@ check_activity_replacement() {
             $3 == pid && index($0, "LutinRS verified app-local descriptor transfer and native Looper readiness") { native_fd_channel++ }
             $3 == pid && index($0, "LutinRS verified native AVC surface timestamps and app-owned YUV output") { native_avc_surface++ }
             $3 == pid && index($0, "LutinRS verified native codec render-time report and observer retirement") { native_avc_render++ }
-            $3 == pid && index($0, "LutinRS verified borrowed YUV plane projection from synthetic AVC") { native_yuv_planes++ }
+            $3 == pid && index($0, "LutinRS verified borrowed native YUV planes and bounded RGBA conversion") { native_yuv_planes++ }
             $3 == pid && index($0, "LutinRS verified owned YUV reader and slot lifecycle") { native_yuv_owner++ }
             $3 == pid && index($0, "LutinRS verified YUV release with a real completed sync-file") { native_yuv_release++ }
             $3 == pid && index($0, "LutinRS verified borrowed native YUV hardware handle") { native_yuv_buffer++ }
@@ -730,7 +730,7 @@ check_plain_cloud_launch() {
             $3 == pid && index($0, "LutinRS verified app-local descriptor transfer and native Looper readiness") { native_fd_channel++ }
             $3 == pid && index($0, "LutinRS verified native AVC surface timestamps and app-owned YUV output") { native_avc_surface++ }
             $3 == pid && index($0, "LutinRS verified native codec render-time report and observer retirement") { native_avc_render++ }
-            $3 == pid && index($0, "LutinRS verified borrowed YUV plane projection from synthetic AVC") { native_yuv_planes++ }
+            $3 == pid && index($0, "LutinRS verified borrowed native YUV planes and bounded RGBA conversion") { native_yuv_planes++ }
             $3 == pid && index($0, "LutinRS verified owned YUV reader and slot lifecycle") { native_yuv_owner++ }
             $3 == pid && index($0, "LutinRS verified YUV release with a real completed sync-file") { native_yuv_release++ }
             $3 == pid && index($0, "LutinRS verified borrowed native YUV hardware handle") { native_yuv_buffer++ }

@@ -94,6 +94,41 @@ impl<'a> YuvPlane<'a> {
     }
 }
 
+/// Explicit limited-range Y′CbCr matrix. This choice is not inferred
+/// from plane strides or native storage format.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum YuvRgbaMatrix {
+    Bt601Limited,
+    Bt709Limited,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum YuvRgbaError {
+    InvalidOutputStride,
+    DestinationTooSmall { required: usize },
+    OutputLayoutOverflow,
+    InconsistentSource,
+}
+impl core::fmt::Display for YuvRgbaError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for YuvRgbaError {}
+
+impl YuvRgbaMatrix {
+    fn offsets(self, cb: u8, cr: u8) -> [i32; 3] {
+        let u = i32::from(cb) - 128;
+        let v = i32::from(cr) - 128;
+        // Rounded 8-bit fixed point coefficients derived from each luma
+        // definition and the 219/224 limited-range signal scales.
+        match self {
+            Self::Bt601Limited => [409 * v, -100 * u - 208 * v, 516 * u],
+            Self::Bt709Limited => [459 * v, -55 * u - 136 * v, 541 * u],
+        }
+    }
+}
+
 /// Read-only Y, Cb and Cr with full-resolution crop phase retained.
 #[derive(Clone, Copy, Debug)]
 pub struct Yuv420View<'a> {
@@ -161,6 +196,73 @@ impl<'a> Yuv420View<'a> {
         (self.y, self.cb, self.cr)
     }
 
+    /// Convert visible luma and nearest chroma samples into caller-owned
+    /// RGBA8888 with opaque alpha. Chroma phase includes an odd crop origin;
+    /// row padding is not read or written. No color profile, transfer curve
+    /// or HDR tone mapping is inferred from the chosen matrix.
+    pub fn convert_rgba_into(
+        &self,
+        matrix: YuvRgbaMatrix,
+        output: &mut [u8],
+        stride: usize,
+    ) -> Result<usize, YuvRgbaError> {
+        let visible = self
+            .y
+            .width
+            .checked_mul(4)
+            .ok_or(YuvRgbaError::OutputLayoutOverflow)?;
+        if stride < visible {
+            return Err(YuvRgbaError::InvalidOutputStride);
+        }
+        let span = (self.y.height - 1)
+            .checked_mul(stride)
+            .and_then(|n| n.checked_add(visible))
+            .ok_or(YuvRgbaError::OutputLayoutOverflow)?;
+        let output = output
+            .get_mut(..span)
+            .ok_or(YuvRgbaError::DestinationTooSmall { required: span })?;
+        let x_phase = self.crop.left & 1;
+        let y_phase = self.crop.top & 1;
+        for row in 0..self.y.height {
+            let y = self.y.row(row).ok_or(YuvRgbaError::InconsistentSource)?;
+            let chroma_row = (row + y_phase) / 2;
+            let cb = self
+                .cb
+                .row(chroma_row)
+                .ok_or(YuvRgbaError::InconsistentSource)?;
+            let cr = self
+                .cr
+                .row(chroma_row)
+                .ok_or(YuvRgbaError::InconsistentSource)?;
+            let mut chroma = cb.zip(cr);
+            let next_offsets = |(cb, cr)| matrix.offsets(cb, cr);
+            let mut offsets = chroma
+                .next()
+                .map(next_offsets)
+                .ok_or(YuvRgbaError::InconsistentSource)?;
+            let dest = &mut output[row * stride..row * stride + visible];
+            for (column, (pixel, y)) in dest.as_chunks_mut::<4>().0.iter_mut().zip(y).enumerate() {
+                // Reuse the same transformed chroma offsets until the next
+                // 4:2:0 cell. Do not sample its interleaved padding or neighbor.
+                if column != 0 && (column + x_phase) & 1 == 0 {
+                    offsets = chroma
+                        .next()
+                        .map(next_offsets)
+                        .ok_or(YuvRgbaError::InconsistentSource)?;
+                }
+                let luma = 298 * (i32::from(y) - 16) + 128;
+                let channel = |bias: i32| ((luma + bias) >> 8i32).clamp(0, 255) as u8;
+                *pixel = [
+                    channel(offsets[0]),
+                    channel(offsets[1]),
+                    channel(offsets[2]),
+                    255,
+                ];
+            }
+        }
+        Ok(span)
+    }
+
     /// Sample relative to the luma crop; odd crop origins preserve chroma phase.
     pub fn sample(&self, x: usize, y: usize) -> Option<[u8; 3]> {
         if x >= self.y.width || y >= self.y.height {
@@ -208,6 +310,63 @@ fn plane<'a>(r: YuvCrop, data: PlaneStorage<'a>) -> Result<YuvPlane<'a>, YuvPlan
         row_stride: data.row_stride,
         pixel_stride: data.pixel_stride,
     })
+}
+
+#[cfg(test)]
+#[test]
+fn yuv_rgba_conversion_preserves_odd_xy_crop_phases_and_padding() {
+    let y = [81; 15];
+    let view = Yuv420View::new(
+        4,
+        3,
+        YuvCrop {
+            left: 1,
+            top: 1,
+            right: 4,
+            bottom: 3,
+        },
+        YuvPlaneBytes {
+            bytes: &y,
+            row_stride: 5,
+            pixel_stride: 1,
+        },
+        YuvPlaneBytes {
+            bytes: &[90, 9, 128, 9, 128, 9, 90, 9],
+            row_stride: 4,
+            pixel_stride: 2,
+        },
+        YuvPlaneBytes {
+            bytes: &[240, 9, 128, 9, 128, 9, 240, 9],
+            row_stride: 4,
+            pixel_stride: 2,
+        },
+    )
+    .unwrap();
+    let mut output = [0xa5; 32];
+    assert_eq!(
+        view.convert_rgba_into(YuvRgbaMatrix::Bt601Limited, &mut output, 11),
+        Err(YuvRgbaError::InvalidOutputStride)
+    );
+    assert_eq!(
+        view.convert_rgba_into(YuvRgbaMatrix::Bt601Limited, &mut output[..27], 16),
+        Err(YuvRgbaError::DestinationTooSmall { required: 28 })
+    );
+    assert_eq!(output, [0xa5; 32]);
+    assert_eq!(
+        view.convert_rgba_into(YuvRgbaMatrix::Bt601Limited, &mut output, 16),
+        Ok(28)
+    );
+    let red = [255, 0, 0, 255];
+    let grey = [76, 76, 76, 255];
+    assert_eq!(&output[..12], [red, grey, grey].concat());
+    assert_eq!(&output[16..28], [grey, red, red].concat());
+    assert_eq!(output[12..16], [0xa5; 4]);
+    assert_eq!(output[28..], [0xa5; 4]);
+    assert_eq!(
+        view.convert_rgba_into(YuvRgbaMatrix::Bt709Limited, &mut output, 16),
+        Ok(28)
+    );
+    assert_eq!(output[..4], [255, 24, 0, 255]);
 }
 
 #[cfg(target_os = "android")]

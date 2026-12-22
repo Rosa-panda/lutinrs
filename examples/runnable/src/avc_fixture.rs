@@ -3,7 +3,7 @@ use core::{ffi::c_void, marker::PhantomData, ptr::NonNull};
 use lutin_android_bridge::audio::{AudioMediaClock, PlaybackTimestamp};
 use lutin_android_bridge::native::{
     AppYuvReader, AvcDecodeInput, AvcMediaExtractor, AvcSurfaceConfig, AvcSyncSeek, InputResult, MediaCodecError,
-    NativeAvcSurfaceDecoder, NativeSyncFence, NativeWindow, SurfaceVideoOutput, SyncFenceStatus, TimerClock, TimerDeadline, Yuv420View, YuvCrop,
+    NativeAvcSurfaceDecoder, NativeSyncFence, NativeWindow, SurfaceVideoOutput, SyncFenceStatus, TimerClock, TimerDeadline, Yuv420View, YuvCrop, YuvRgbaMatrix,
 };
 use std::time::{Duration, Instant};
 
@@ -86,6 +86,16 @@ fn compare_yuv_projection(image: NonNull<c_void>, view: Yuv420View<'_>) -> Resul
     {
         return Err("synthetic YUV plane dimensions".into());
     }
+    const STRIDE: usize = 32 * 4 + 4;
+    let mut rgba = [0xa5_u8; STRIDE * 32];
+    let span = view
+        .convert_rgba_into(YuvRgbaMatrix::Bt601Limited, &mut rgba, STRIDE)
+        .map_err(|error| error.to_string())?;
+    if span != STRIDE * 31 + 32 * 4
+        || rgba.as_chunks::<STRIDE>().0.iter().any(|row| row[32 * 4..] != [0xa5; 4])
+    {
+        return Err("native YUV conversion touched caller stride padding".into());
+    }
     for (x, y) in [(0usize, 0usize), (17, 19), (31, 31)] {
         let mut expected = [0; 3];
         for (i, expected) in expected.iter_mut().enumerate() {
@@ -125,6 +135,22 @@ fn compare_yuv_projection(image: NonNull<c_void>, view: Yuv420View<'_>) -> Resul
         }
         if view.sample(x, y) != Some(expected) {
             return Err("Rust projection does not match acquired YUV sample".into());
+        }
+        // Compare the fixed-point conversion against the independently
+        // scaled BT.601 equations using the actual NDK acquired sample.
+        let luma = (f64::from(expected[0]) - 16.0) * (255.0 / 219.0);
+        let u = (f64::from(expected[1]) - 128.0) * (255.0 / 224.0);
+        let v = (f64::from(expected[2]) - 128.0) * (255.0 / 224.0);
+        let r = luma + 1.402 * v;
+        let g = luma - (0.114 * 1.772 * u + 0.299 * 1.402 * v) / 0.587;
+        let b = luma + 1.772 * u;
+        let actual = &rgba[y * STRIDE + x * 4..y * STRIDE + x * 4 + 4];
+        if actual[3] != 255
+            || actual[..3].iter().zip([r, g, b]).any(|(&value, expected)| {
+                value.abs_diff(expected.round().clamp(0.0, 255.0) as u8) > 2
+            })
+        {
+            return Err("native YUV conversion does not match scaled BT.601 sample".into());
         }
     }
     if view.sample(32, 31).is_some() || cr.row(16).is_some() {
@@ -353,7 +379,7 @@ fn fixture(completed_release_fence: Option<NativeSyncFence>) -> Result<(), Strin
     if after.is_some() {
         log::info!("LutinRS verified native YUV dataspace before and after mapping");
     }
-    log::info!("LutinRS verified borrowed YUV plane projection from synthetic AVC");
+    log::info!("LutinRS verified borrowed native YUV planes and bounded RGBA conversion");
     let transferred = if let Some(fence) = completed_release_fence {
         if fence.status().map_err(|error| error.to_string())? != SyncFenceStatus::Signaled {
             return Err("release fixture expected an already signaled native sync-file".into());
