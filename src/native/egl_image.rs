@@ -59,6 +59,7 @@ pub enum EglImageError {
     Unsupported,
     InvalidBuffer,
     WrongContext,
+    OutstandingTexture,
     DuplicateFence(Option<i32>),
     Egl { operation: &'static str, code: i32 },
     Gl { operation: &'static str, code: u32 },
@@ -168,17 +169,39 @@ impl Drop for Image {
         }
     }
 }
+pub(super) struct TextureOwner {
+    image: Image,
+    context: Handle,
+    texture: u32,
+}
+impl Drop for TextureOwner {
+    fn drop(&mut self) {
+        // A GL texture name is scoped to the current context's share group.
+        // Never delete it in a different context. Image then drops on its display.
+        if unsafe { eglGetCurrentContext() } == self.context {
+            unsafe { glDeleteTextures(1, &self.texture) };
+        }
+    }
+}
+
 /// An EGLImage-backed GLES2 texture in this app's current context. Retains
 /// exclusive Rust borrows of the original buffer and the bound context.
 /// Externally submitted GPU operations still require explicit synchronization.
 pub struct EglHardwareTexture<'current, 'buffer> {
-    image: Image,
-    context: Handle,
-    texture: u32,
-    _current: PhantomData<&'current mut ()>,
+    owner: &'current mut Option<TextureOwner>,
     _buffer: PhantomData<&'buffer mut HardwareBuffer>,
 }
 impl CurrentEgl<'_, '_, '_> {
+    /// Release an import whose borrow guard was forgotten. A live guard
+    /// prevents this exclusive call. This does not wait for GPU completion.
+    pub fn reclaim_unclaimed_texture(&mut self) -> Result<bool, EglImageError> {
+        let (_, context, _) = self.raw_handles();
+        if unsafe { eglGetCurrentContext() } != context {
+            return Err(EglImageError::WrongContext);
+        }
+        Ok(self.hardware_texture_slot().take().is_some())
+    }
+
     /// Enqueue a GPU-side dependency on the current app GLES context.
     /// The caller's typed fence is retained. No client-side wait is issued;
     /// the app still coordinates the actual resources that the fence guards.
@@ -222,6 +245,9 @@ impl CurrentEgl<'_, '_, '_> {
         let (display, context, _) = self.raw_handles();
         if unsafe { eglGetCurrentContext() } != context {
             return Err(EglImageError::WrongContext);
+        }
+        if self.hardware_texture_slot().is_some() {
+            return Err(EglImageError::OutstandingTexture);
         }
         if !buffer.gpu_importable() {
             return Err(EglImageError::InvalidBuffer);
@@ -302,32 +328,35 @@ impl CurrentEgl<'_, '_, '_> {
             }
             return Err(error);
         }
+        let owner = self.hardware_texture_slot();
+        *owner = Some(TextureOwner { image, context, texture });
         Ok(EglHardwareTexture {
-            image,
-            context,
-            texture,
-            _current: PhantomData,
+            owner,
             _buffer: PhantomData,
         })
     }
 }
 impl EglHardwareTexture<'_, '_> {
+    fn owner(&self) -> &TextureOwner {
+        self.owner.as_ref().expect("live EGL texture guard")
+    }
+
     pub fn texture_name(&self) -> u32 {
-        self.texture
+        self.owner().texture
     }
     /// Borrow the image handle; do not destroy or import it elsewhere without
     /// implementing the corresponding ownership and synchronization protocol.
     pub fn image_handle(&self) -> *mut c_void {
-        self.image.raw
+        self.owner().image.raw
     }
     /// Export a newly duplicated native completion-fence FD, without
     /// blocking the rendering thread. The caller owns it and can integrate
     /// it into its own Looper before CPU access. No external FD is imported.
     pub fn completion_fence(&mut self) -> Result<OwnedFd, EglImageError> {
-        if unsafe { eglGetCurrentContext() } != self.context {
+        if unsafe { eglGetCurrentContext() } != self.owner().context {
             return Err(EglImageError::WrongContext);
         }
-        let display = self.image.display;
+        let display = self.owner().image.display;
         let extensions = unsafe { eglQueryString(display, EGL_EXTENSIONS) };
         if extensions.is_null() {
             return Err(EglImageError::Unsupported);
@@ -378,13 +407,13 @@ impl EglHardwareTexture<'_, '_> {
     /// Enqueue an app-owned fence dependency on this texture's bound GLES
     /// context. Later GPU commands observe it without a CPU fence wait.
     pub fn enqueue_sync_wait(&mut self, fence: &NativeSyncFence) -> Result<(), EglImageError> {
-        enqueue_sync_wait(self.image.display, self.context, fence)
+        enqueue_sync_wait(self.owner().image.display, self.owner().context, fence)
     }
 
     /// Explicit synchronous GPU completion for CPU handoff. No implicit
     /// per-frame stall; applications should prefer native fences where useful.
     pub fn finish_gpu(&mut self) -> Result<(), EglImageError> {
-        if unsafe { eglGetCurrentContext() } != self.context {
+        if unsafe { eglGetCurrentContext() } != self.owner().context {
             return Err(EglImageError::WrongContext);
         }
         unsafe {
@@ -395,13 +424,6 @@ impl EglHardwareTexture<'_, '_> {
 }
 impl Drop for EglHardwareTexture<'_, '_> {
     fn drop(&mut self) {
-        // If foreign unsafe GL has broken the current-context contract, do
-        // not delete this numeric name from a different context.
-        if unsafe { eglGetCurrentContext() } == self.context {
-            unsafe {
-                glDeleteTextures(1, &self.texture);
-            }
-        }
-        // Image is destroyed afterwards by its own display-scoped guard.
+        drop(self.owner.take());
     }
 }

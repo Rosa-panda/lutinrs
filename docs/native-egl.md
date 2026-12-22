@@ -149,3 +149,17 @@ next composition deadline, nominal interval, and estimated time from
 composition to presentation. It does not enable frame telemetry, change a
 window's refresh preference, or say that a particular frame was presented.
 Offscreen EGL consumers may have no compositor schedule.
+
+
+### Forgotten hardware-texture handles
+
+The bound context retains its one imported GLES texture and display-owned
+EGLImage. Forgetting the Rust guard does not transfer ownership: a second
+import returns `OutstandingTexture` until the app reclaims the import with
+`reclaim_unclaimed_texture` or unbinds. Unbind deletes the texture name while
+its context is still current, then destroys the EGLImage on its own display.
+No GL name is deleted from a different current context. Resource release is
+not a fence or proof that the buffer can be written again.
+
+The lifetime split follows [EGL 1.5, §2.5.2](https://registry.khronos.org/EGL/specs/eglspec.1.5.pdf)
+and [EGL_KHR_image_base](https://registry.khronos.org/EGL/extensions/KHR/EGL_KHR_image_base.txt).

@@ -313,6 +313,7 @@ impl<'d> EglConfig<'d> {
             config: self.raw,
             raw,
             poisoned: false,
+            hardware_texture: None,
         })
     }
     pub fn pbuffer(&self, width: i32, height: i32) -> Result<EglSurface<'d, 'static>, EglError> {
@@ -402,6 +403,7 @@ pub struct EglContext<'d> {
     config: Handle,
     raw: Handle,
     poisoned: bool,
+    hardware_texture: Option<super::egl_image::TextureOwner>,
 }
 impl<'d> EglContext<'d> {
     /// Bind an owned context and surface for native GL rendering on this
@@ -446,6 +448,7 @@ impl<'d> EglContext<'d> {
 }
 impl Drop for EglContext<'_> {
     fn drop(&mut self) {
+        drop(self.hardware_texture.take());
         unsafe {
             eglDestroyContext(self.display.raw, self.raw);
         }
@@ -466,6 +469,10 @@ pub struct CurrentEgl<'a, 'd, 'w> {
     bound: bool,
 }
 impl CurrentEgl<'_, '_, '_> {
+    pub(super) fn hardware_texture_slot(&mut self) -> &mut Option<super::egl_image::TextureOwner> {
+        &mut self.context.hardware_texture
+    }
+
     pub fn swap(&mut self) -> Result<(), EglError> {
         self.invalidate_redraw_history();
         self.swap_native()
@@ -662,6 +669,7 @@ impl CurrentEgl<'_, '_, '_> {
             return Ok(());
         }
         self.bound = false;
+        drop(self.context.hardware_texture.take());
         let release = check("eglMakeCurrent release", unsafe {
             eglMakeCurrent(
                 self.context.display.raw,

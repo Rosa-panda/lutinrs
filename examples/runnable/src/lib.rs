@@ -2927,6 +2927,7 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
             );
             fn glDeleteFramebuffers(n: i32, names: *const u32);
             fn glGetError() -> u32;
+            fn glIsTexture(name: u32) -> u8;
         }
         let result = (|| -> Result<GpuImportProbe, Box<dyn std::error::Error>> {
             let display = EglDisplay::initialize_default()?;
@@ -3033,7 +3034,37 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                 Err(error) => return Err(error.into()),
             };
             drop(texture);
+            let mut unused = HardwareBuffer::allocate(
+                8,
+                8,
+                PixelFormat::Rgba8888,
+                HardwareBufferUsage::GpuRenderTarget,
+            )?;
+            // SAFETY: private buffer; none of these three texture imports
+            // is used by any GPU commands beyond binding and deletion.
+            let abandoned = unsafe { current.import_hardware_texture(&mut unused) }?;
+            let abandoned_name = abandoned.texture_name();
+            std::mem::forget(abandoned);
+            if !matches!(
+                unsafe { current.import_hardware_texture(&mut unused) },
+                Err(EglImageError::OutstandingTexture)
+            ) || unsafe { glIsTexture(abandoned_name) } != 1
+                || !current.reclaim_unclaimed_texture()?
+                || current.reclaim_unclaimed_texture()?
+                || unsafe { glIsTexture(abandoned_name) } != 0
+            {
+                return Err("app EGL context did not retain and reclaim its texture".into());
+            }
+            let abandoned = unsafe { current.import_hardware_texture(&mut unused) }?;
+            let abandoned_name = abandoned.texture_name();
+            std::mem::forget(abandoned);
             current.unbind()?;
+            let current = context.bind(&mut surface)?;
+            if unsafe { glIsTexture(abandoned_name) } != 0 || unsafe { glGetError() } != 0 {
+                return Err("app EGL unbind did not retire its outstanding texture".into());
+            }
+            current.unbind()?;
+            log::info!("LutinRS verified EGL context reclaims forgotten app texture");
             Ok((true, completed_fence))
         })();
         result.map_err(|e| e.to_string())
