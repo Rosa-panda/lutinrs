@@ -40,6 +40,12 @@ _Static_assert(EGL_SWAP_BEHAVIOR==0x3093 && EGL_BUFFER_DESTROYED==0x3095,"partia
 _Static_assert(EGL_BUFFER_AGE_EXT==0x313D && EGL_BUFFER_AGE_KHR==0x313D,"age query ABI");
 TYPE(eglQuerySurface,EGLBoolean(*)(EGLDisplay,EGLSurface,EGLint,EGLint*));
 TYPE(eglSurfaceAttrib,EGLBoolean(*)(EGLDisplay,EGLSurface,EGLint,EGLint));
+_Static_assert(EGL_COMPOSITE_DEADLINE_ANDROID==0x3431 && EGL_COMPOSITE_INTERVAL_ANDROID==0x3432
+    && EGL_COMPOSITE_TO_PRESENT_LATENCY_ANDROID==0x3433,"compositor timing ABI values");
+_Static_assert(__builtin_types_compatible_p(PFNEGLGETCOMPOSITORTIMINGSUPPORTEDANDROIDPROC,
+    EGLBoolean(*)(EGLDisplay,EGLSurface,EGLint)),"compositor timing support ABI");
+_Static_assert(__builtin_types_compatible_p(PFNEGLGETCOMPOSITORTIMINGANDROIDPROC,
+    EGLBoolean(*)(EGLDisplay,EGLSurface,EGLint,const EGLint*,EGLnsecsANDROID*)),"compositor timing ABI");
 _Static_assert(EGL_TIMESTAMPS_ANDROID==0x3430 && EGL_REQUESTED_PRESENT_TIME_ANDROID==0x3434
     && EGL_RENDERING_COMPLETE_TIME_ANDROID==0x3435 && EGL_COMPOSITION_LATCH_TIME_ANDROID==0x3436
     && EGL_DISPLAY_PRESENT_TIME_ANDROID==0x343A && EGL_TIMESTAMP_PENDING_ANDROID==-2

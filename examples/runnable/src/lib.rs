@@ -2866,6 +2866,15 @@ fn verify_native_egl() -> Result<(), Box<dyn std::error::Error>> {
                 return Err("EGL first damaged swap did not establish a full baseline".into());
             }
             wait_for_buffer()?;
+            match current.compositor_timing() {
+                Ok(Some(estimate)) if estimate.composition_interval.is_some() => {
+                    log::info!("LutinRS obtained an optional compositor interval for its app window");
+                }
+                Ok(_) | Err(EglError::Native { code: 0x300d, .. }) => {
+                    log::info!("LutinRS offscreen app window supplied no compositor interval");
+                }
+                Err(error) => return Err(error.into()),
+            }
             let timestamps_enabled = current.enable_frame_timestamps()?;
             let mut recorded_frame = None;
             let mut used_driver_redraw_hint = false;

@@ -149,6 +149,7 @@ pub struct EglDisplay {
     swap_damage: OnceCell<Option<SwapDamageFn>>,
     buffer_age: OnceCell<bool>,
     partial_update: OnceCell<Option<SwapDamageFn>>,
+    compositor_timing_api: OnceCell<Option<egl_compositor_timing::CompositorTimingApi>>,
     _thread: PhantomData<Rc<()>>,
 }
 impl EglDisplay {
@@ -164,6 +165,7 @@ impl EglDisplay {
             swap_damage: OnceCell::new(),
             buffer_age: OnceCell::new(),
             partial_update: OnceCell::new(),
+            compositor_timing_api: OnceCell::new(),
             _thread: PhantomData,
         })
     }
@@ -685,3 +687,8 @@ impl Drop for CurrentEgl<'_, '_, '_> {
 #[path = "egl_frame_timestamps.rs"]
 mod egl_frame_timestamps;
 pub use egl_frame_timestamps::{EglFrameTicket, EglFrameTimeReport, EglFrameTimes};
+
+
+#[path = "egl_compositor_timing.rs"]
+mod egl_compositor_timing;
+pub use egl_compositor_timing::EglCompositorTiming;

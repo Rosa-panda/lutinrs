@@ -82,7 +82,7 @@ mod egl_timestamp_value;
 #[cfg(any(target_os = "android", test))]
 pub use egl_timestamp_value::EglFrameStageTime;
 #[cfg(target_os = "android")]
-pub use egl::{CurrentEgl, EglConfig, EglContext, EglDisplay, EglError, EglFrameTicket, EglFrameTimeReport, EglFrameTimes, EglSurface, EglSurfaceKind, EglSwapDamage};
+pub use egl::{CurrentEgl, EglCompositorTiming, EglConfig, EglContext, EglDisplay, EglError, EglFrameTicket, EglFrameTimeReport, EglFrameTimes, EglSurface, EglSurfaceKind, EglSwapDamage};
 #[cfg(target_os = "android")]
 mod media_codec;
 #[cfg(target_os = "android")]

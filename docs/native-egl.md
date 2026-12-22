@@ -141,3 +141,11 @@ proof of physical presentation, or a latency benchmark.
 Source: [Khronos Android frame timestamp extension](https://registry.khronos.org/EGL/extensions/ANDROID/EGL_ANDROID_get_frame_timestamps.txt).
 The disposable offscreen fixture never requires physical presentation.
 It queries a frame if available and checks local retirement behavior.
+
+
+`compositor_timing` is a separate app-window schedule snapshot from the
+same Android extension. Fields are requested only when EGL advertises them:
+next composition deadline, nominal interval, and estimated time from
+composition to presentation. It does not enable frame telemetry, change a
+window's refresh preference, or say that a particular frame was presented.
+Offscreen EGL consumers may have no compositor schedule.
