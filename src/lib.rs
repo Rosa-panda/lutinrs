@@ -4,6 +4,7 @@
 //! build scripts on the host. Enable `runtime` for the JNI loading adapter.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod binding;
 mod dex;
 pub mod raw;
 #[cfg(feature = "runtime")]

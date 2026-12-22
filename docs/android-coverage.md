@@ -8,7 +8,7 @@ System-provided JVM/Android and SDK/NDK tooling remain prerequisites.
 | Area | Works in this draft | Fill next, in this order |
 | --- | --- | --- |
 | Direct JNI ABI | Thread-bound environment, GetVersion, ExceptionCheck, FindClass, and scoped local/global class references | Process-lifetime references with VM-owned cleanup; typed calls and object references |
-| Native registration | Shared declaration and DEX generation; direct RegisterNatives and explicit class loading with defining-loader checks | Direct API 26+ DEX loader construction and strict identity check; next migrate binding lifecycle and the sample app once the Android path is tested |
+| Native registration | Shared declaration and DEX generation; direct RegisterNatives and explicit class loading with defining-loader checks | Direct API 26+ scoped binding and instance allocation; next add lifetime-safe process reuse and migrate the sample app |
 | Threading and Activity | Runnable smoke example; no separate task runtime | Direct VM attach ownership, main-thread dispatch, Activity recreation and cleanup |
 | Framework components | Interface callbacks; manifest subclass DEX output | Manifest receiver packaging and device acceptance; then services/components when an app needs them |
 | Framework and NDK calls | No broad convenience wrappers yet | Add small API-level-checked modules from actual app needs, e.g. system information, Intent extras and scoped file access |
@@ -87,3 +87,12 @@ constructor path with a test ClassLoader, including a thrown constructor
 exception. Android's actual DEX loading still requires a device check;
 the runnable app continues to use the transitional adapter until the
 new binding lifecycle is integrated and verified.
+
+### Scoped callback binding
+
+`binding::bind_embedded` validates Rust binding metadata against the same
+InterfaceSpec used to emit DEX. It loads the class and registers directly,
+returning a frame-local class guard. Use `alloc_instance` only for classes
+that can be allocated without a constructor, such as the stateless emitted
+callbacks. Its borrowed raw handle must not outlive the guard. Do not cache
+a scoped reference; an attachment-aware cache is still to be implemented.

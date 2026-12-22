@@ -5,6 +5,11 @@ public final class JniSmoke {
     private static native int loadClass(ClassLoader loader, int mode) throws ClassNotFoundException;
     private static native int callback(int input);
     private static native java.nio.ByteBuffer buffer(boolean empty);
+    private static native Stateless allocStateless();
+    private static int constructions;
+    static final class Stateless {
+        Stateless() { constructions++; }
+    }
     private static native int constructLoader(ClassLoader parent, boolean fail);
     static final class FixtureLoader extends ClassLoader {
         FixtureLoader(java.nio.ByteBuffer payload, ClassLoader parent) {
@@ -41,6 +46,8 @@ public final class JniSmoke {
         } catch (IllegalStateException expected) {
             if (!expected.getMessage().equals("fixture rejection")) throw expected;
         }
+        if (allocStateless() == null || constructions != 0)
+            throw new AssertionError("instance must not invoke its constructor");
         if (bind(own) != 0) throw new AssertionError("reference or registration failed");
         java.nio.ByteBuffer nonempty = buffer(false);
         if (nonempty.position() != 0 || nonempty.limit() != 4

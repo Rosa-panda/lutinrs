@@ -33,6 +33,7 @@ union JValue {
     double: f64,
 }
 
+type AllocObjectFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void) -> *mut c_void;
 type NewObjectAFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void, *const JValue) -> *mut c_void;
 type NewByteArrayFn = unsafe extern "system" fn(*mut RawEnv, i32) -> *mut c_void;
@@ -53,7 +54,9 @@ struct NativeInterface {
     delete_global_ref: Option<DeleteRefFn>,
     delete_local_ref: Option<DeleteRefFn>,
     is_same_object: Option<IsSameObjectFn>,
-    _before_new_object_a: [Slot; 5],
+    _before_alloc_object: [Slot; 2],
+    alloc_object: Option<AllocObjectFn>,
+    _before_new_object_a: [Slot; 2],
     new_object_a: Option<NewObjectAFn>,
     _before_get_method_id: [Slot; 2],
     get_method_id: Option<GetMethodIdFn>,
@@ -133,6 +136,22 @@ pub struct LocalClass<'env, 'thread>(OwnedRef<'env, 'thread>);
 /// a cross-thread or cross-attachment cache.
 pub struct GlobalClass<'env, 'thread>(OwnedRef<'env, 'thread>);
 
+/// A live, frame-local Java object allocated without invoking its constructor.
+pub struct LocalInstance<'env, 'thread>(OwnedRef<'env, 'thread>);
+
+impl LocalInstance<'_, '_> {
+    /// Borrow a raw reference valid until this guard drops.
+    pub fn as_raw(&self) -> *mut c_void {
+        self.0.ptr.as_ptr()
+    }
+
+    /// Leave cleanup to the Java native-call frame or to the new owner.
+    pub fn into_raw(self) -> *mut c_void {
+        let this = core::mem::ManuallyDrop::new(self);
+        this.0.ptr.as_ptr()
+    }
+}
+
 /// A Java-owned byte buffer referenced by the current JNI local frame.
 /// The buffer never borrows the Rust slice used to initialize it.
 pub struct LocalByteBuffer<'env, 'thread>(OwnedRef<'env, 'thread>);
@@ -207,6 +226,30 @@ impl<'decl> NativeMethod<'decl> {
 }
 
 impl LocalClass<'_, '_> {
+    /// Allocate an instance without executing any Java constructor.
+    ///
+    /// # Safety
+    /// Only use this when the class can be used with zero-initialized fields
+    /// without breaking its invariants. LutinRS-generated interface classes
+    /// have no instance state; arbitrary Java classes may not be safe.
+    pub unsafe fn alloc_instance(&self) -> Result<LocalInstance<'_, '_>, Error> {
+        let env = self.0.env;
+        let table = env.ready_table()?;
+        // SAFETY: exact JNI slots and current environment.
+        let (alloc, delete) = unsafe {
+            (
+                core::ptr::addr_of!((*table).alloc_object).read(),
+                core::ptr::addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let alloc = alloc.ok_or(Error::MissingFunction("AllocObject"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        // SAFETY: class is live and caller ensures construction invariants.
+        let object = unsafe { alloc(env.ptr.as_ptr(), self.0.ptr.as_ptr()) };
+        env.owned_ref(object, delete, "AllocObject")
+            .map(LocalInstance)
+    }
+
     /// Register methods on an app-owned class. Zero entries are a no-op.
     /// A failed batch may have registered earlier entries; no rollback is
     /// attempted, and any pending Java exception is preserved.
@@ -663,6 +706,10 @@ mod tests {
             core::mem::offset_of!(NativeInterface, new_object_a),
             30 * size
         );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, alloc_object),
+            27 * size
+        );
         assert_eq!(core::mem::size_of::<JValue>(), 8);
         assert_eq!(
             core::mem::align_of::<JValue>(),
@@ -690,7 +737,9 @@ mod tests {
             delete_global_ref: None,
             delete_local_ref: None,
             is_same_object: None,
-            _before_new_object_a: [None; 5],
+            _before_alloc_object: [None; 2],
+            alloc_object: None,
+            _before_new_object_a: [None; 2],
             new_object_a: None,
             _before_get_method_id: [None; 2],
             get_method_id: None,
@@ -746,7 +795,9 @@ mod tests {
             delete_global_ref: None,
             delete_local_ref: None,
             is_same_object: None,
-            _before_new_object_a: [None; 5],
+            _before_alloc_object: [None; 2],
+            alloc_object: None,
+            _before_new_object_a: [None; 2],
             new_object_a: None,
             _before_get_method_id: [None; 2],
             get_method_id: None,

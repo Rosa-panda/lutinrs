@@ -143,3 +143,12 @@ extern "system" fn Java_JniSmoke_constructLoader(
         _ => 1,
     }
 }
+
+#[no_mangle]
+extern "system" fn Java_JniSmoke_allocStateless(ptr: *mut c_void, _: *mut c_void) -> *mut c_void {
+    // SAFETY: JVM supplied the environment for this frame.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let class = env.find_class(c"JniSmoke$Stateless").unwrap();
+    // SAFETY: test class has no per-instance state or invariants.
+    unsafe { class.alloc_instance() }.unwrap().into_raw()
+}
