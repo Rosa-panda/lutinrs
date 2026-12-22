@@ -78,3 +78,12 @@ A release fence whose fd is zero is not forwarded: some AOSP branches
 interpret only strictly positive release descriptors as real fences.
 Failure returns both the image and the fence unchanged, so the caller
 can obtain a fresh descriptor or otherwise establish completion.
+
+
+`NativeSyncFence::merge` composes two caller-owned native dependencies
+into a newly owned sync descriptor via
+[libsync](https://developer.android.com/ndk/reference/group/sync).
+Neither input is consumed and Rust does not wait in the merge call.
+The fixture uses two actual EGL fences, observes combined readiness through
+the Looper, checks the originals remain signaled, and uses the completed
+merged descriptor to verify the synthetic YUV slot release.

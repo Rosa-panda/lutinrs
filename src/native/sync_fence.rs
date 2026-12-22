@@ -1,9 +1,12 @@
 //! Owned sync-file descriptors emitted by this app's native graphics APIs.
 use super::SyncFenceStatus;
-use core::ptr::{self, NonNull};
+use core::{
+    ffi::{c_char, CStr},
+    ptr::{self, NonNull},
+};
 use std::{
     io,
-    os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
+    os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
 };
 
 // Public API26 libsync. Read aggregate status only, not native driver data.
@@ -18,6 +21,7 @@ struct SyncFileInfo {
 }
 #[link(name = "sync")]
 unsafe extern "C" {
+    fn sync_merge(name: *const c_char, left: i32, right: i32) -> i32;
     fn sync_file_info(fd: i32) -> *mut SyncFileInfo;
     fn sync_file_info_free(info: *mut SyncFileInfo);
 }
@@ -40,6 +44,28 @@ impl NativeSyncFence {
     /// synchronization contract; this does not validate such a pairing.
     pub fn into_fd(self) -> OwnedFd {
         self.0
+    }
+
+    /// Merge two owned Android sync-file dependencies without consuming either
+    /// input or waiting in this thread. Android may deduplicate signaled
+    /// points. The new descriptor is owned even if it aliases an input's
+    /// sync file. This is not a readiness proof, nor does it validate which
+    /// resources the two inputs protect. Check relevant errors on inputs.
+    pub fn merge(&self, name: &CStr, other: &Self) -> io::Result<Self> {
+        if name.is_empty() || name.to_bytes().len() >= 32 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "sync name must be 1..31 bytes",
+            ));
+        }
+        // SAFETY: the C name and two typed live sync-file descriptors remain
+        // valid during the native call. Android transfers only the result.
+        let fd = unsafe { sync_merge(name.as_ptr(), self.0.as_raw_fd(), other.0.as_raw_fd()) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: sync_merge returned a distinct owned descriptor.
+        Ok(Self(unsafe { OwnedFd::from_raw_fd(fd) }))
     }
 
     /// Query the aggregate status without blocking for signal. This may

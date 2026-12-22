@@ -1483,8 +1483,8 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                 return Err("app-owned EGLImage texture readback mismatch".into());
             }
             let completed_fence = match texture.completion_sync_fence() {
-                Ok(fence) => {
-                    match texture.enqueue_sync_wait(&fence) {
+                Ok(early) => {
+                    match texture.enqueue_sync_wait(&early) {
                         Ok(()) => log::info!("LutinRS verified own GPU server fence wait"),
                         Err(EglImageError::Unsupported) => {
                             log::info!("LutinRS GPU server fence wait extensions unavailable");
@@ -1497,11 +1497,12 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
 
                     // A fresh worker owns this duplicate and waits for its
                     // signal through the existing direct native Looper.
+                    let combined = early.merge(c"lutinrs-frame-ready", &fence)?;
                     let completed = std::thread::spawn(move || -> Result<lutin_android_bridge::native::NativeSyncFence, String> {
                         use lutin_android_bridge::native::{FdInterest, NativeLooper, PollEvent, SyncFenceStatus};
                         let result = (|| -> Result<lutin_android_bridge::native::NativeSyncFence, Box<dyn std::error::Error>> {
                             let mut looper = NativeLooper::prepare()?;
-                            let token = looper.register(fence.try_clone()?.into_fd(), FdInterest::Read)?;
+                            let token = looper.register(combined.try_clone()?.into_fd(), FdInterest::Read)?;
                             for _ in 0..20 {
                                 let event =
                                     looper.poll_once(std::time::Duration::from_millis(100))?;
@@ -1512,10 +1513,13 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                                 {
                                     if found == token && events.readable() && !events.error() {
                                         looper.remove(token)?;
-                                        if fence.status()? != SyncFenceStatus::Signaled {
-                                            return Err("GPU sync-file readiness was not a successful signal".into());
+                                        if combined.status()? != SyncFenceStatus::Signaled
+                                            || early.status()? != SyncFenceStatus::Signaled
+                                            || fence.status()? != SyncFenceStatus::Signaled
+                                        {
+                                            return Err("merged GPU sync-file did not preserve both dependencies".into());
                                         }
-                                        return Ok(fence);
+                                        return Ok(combined);
                                     }
                                 }
                             }
@@ -1526,6 +1530,7 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                     .join()
                     .map_err(|_| "native fence worker panicked")??;
                     log::info!("LutinRS verified own GPU completion fence fd and sync status");
+                    log::info!("LutinRS verified merged native GPU sync files and original ownership");
                     Some(completed)
                 }
                 Err(EglImageError::Unsupported) => {

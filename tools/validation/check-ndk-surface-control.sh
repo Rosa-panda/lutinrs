@@ -31,6 +31,7 @@ TYPE(ASurfaceTransactionStats_getPresentFenceFd,int(*)(ASurfaceTransactionStats*
 TYPE(ASurfaceTransactionStats_getASurfaceControls,void(*)(ASurfaceTransactionStats*,ASurfaceControl***,size_t*));
 TYPE(ASurfaceTransactionStats_releaseASurfaceControls,void(*)(ASurfaceControl**));
 TYPE(ASurfaceTransactionStats_getPreviousReleaseFenceFd,int(*)(ASurfaceTransactionStats*,ASurfaceControl*));
+TYPE(sync_merge,int32_t(*)(const char*,int32_t,int32_t));
 TYPE(sync_file_info,struct sync_file_info*(*)(int32_t));
 TYPE(sync_file_info_free,void(*)(struct sync_file_info*));
 static_assert(sizeof(struct sync_file_info)==56);
