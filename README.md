@@ -1,6 +1,6 @@
 # LutinRS: Android bridge for Rust
 
-Private MVP for apps that use the Android system APIs directly. Reuse the
+Initial version for apps that use the Android system APIs directly. Reuse the
 Android callback bridge rather than copying Lutin's Android code. No app
 UI toolkit, app state, network behavior, or user permissions are included.
 
@@ -53,10 +53,10 @@ Runnable APK.
 - No generic Java assembler, custom activity framework, arbitrary downloaded
   code loading, Android permission helpers, or public release in this MVP.
 
-The DEX writer was extracted from
-`Rosa-panda/lutin` at `62404e3f5fc1060df0dc96934b06f27d23671f82`, file
-`mobile/app/src/dex.rs`. The original format tests were retained with a self-contained fixture. This private project does not change Lutin or
-grant a new public license for its code.
+The DEX writer was adapted from the author's Lutin Android implementation.
+The original format tests were retained with a stand-alone fixture.
+LutinRS is available under the [MIT License](LICENSE); this does not change
+the licensing or visibility of the separate Lutin repository.
 
 References: [Android loader](https://developer.android.com/reference/dalvik/system/InMemoryDexClassLoader),
 [cargo-apk](https://github.com/rust-mobile/cargo-apk),
