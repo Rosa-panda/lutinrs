@@ -555,6 +555,44 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspec
     0
 }
 
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspectMultiMotionEvent(
+    _: *mut c_void,
+    _: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::native::{InputError, MotionAxis, MotionSampleTime, PointerTool};
+    let Some(owner) = RETAINED_JAVA_MOTION.with(|state| state.take()) else { return 1; };
+    let borrowed = owner.event();
+    let Some(event) = borrowed.motion() else { return 2; };
+    if event.pointer_count() != 2 || event.history_count() != 1 {
+        return 3;
+    }
+    let axes = [MotionAxis::X, MotionAxis::Y, MotionAxis::Pressure];
+    let samples = [MotionSampleTime::Historical(0), MotionSampleTime::Current];
+    let mut values = [-9.0; 12];
+    let mut times = [-3; 2];
+    let mut pointers = [None; 2];
+    if !matches!(
+        event.axes_for_pointers_into(&[1, 2], &samples, &axes, &mut values, &mut times, &mut pointers),
+        Err(InputError::PointerOutOfRange)
+    ) || values != [-9.0; 12] || times != [-3; 2] || pointers != [None; 2] {
+        return 4;
+    }
+    if event.axes_for_pointers_into(&[1, 0], &samples, &axes, &mut values, &mut times, &mut pointers).is_err()
+        || values != [11.5, 12.25, 0.5, 1.5, 2.25, 0.25, 13.5, 14.25, 0.625, 3.5, 4.25, 0.75]
+        || times != [2_010_000_000, 2_020_000_000]
+    {
+        return 5;
+    }
+    let [Some(second), Some(first)] = pointers else { return 6; };
+    if (second.pointer_id, first.pointer_id) != (8, 2)
+        || second.tool != PointerTool::Finger || first.tool != PointerTool::Finger
+        || second.source != first.source || second.button_state != first.button_state {
+        return 7;
+    }
+    0
+}
+
 thread_local! {
     static SURFACE_READER: std::cell::RefCell<Option<lutin_android_bridge::native::AppYuvReader>> =
         const { std::cell::RefCell::new(None) };

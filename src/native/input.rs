@@ -247,13 +247,37 @@ impl MotionEvent<'_> {
         output: &mut [f32],
         time_nanos: &mut [i64],
     ) -> Result<MotionBatchPointer, InputError> {
-        if samples.len().checked_mul(axes.len()) != Some(output.len()) {
+        let mut metadata = [None];
+        self.axes_for_pointers_into(&[pointer], samples, axes, output, time_nanos, &mut metadata)?;
+        Ok(metadata[0].expect("successful single-pointer batch has metadata"))
+    }
+
+    /// Project several pointers and time samples from a single event.
+    /// Values are ordered by sample, selected pointer, then axis.
+    /// Timestamps are written once per sample, pointer metadata once per
+    /// selected pointer. An invalid index or shape leaves all outputs intact.
+    pub fn axes_for_pointers_into(
+        &self,
+        pointers: &[usize],
+        samples: &[MotionSampleTime],
+        axes: &[MotionAxis],
+        output: &mut [f32],
+        time_nanos: &mut [i64],
+        metadata: &mut [Option<MotionBatchPointer>],
+    ) -> Result<(), InputError> {
+        let row_width = pointers.len().checked_mul(axes.len())
+            .ok_or(InputError::AxisOutputLength)?;
+        if samples.len().checked_mul(row_width) != Some(output.len()) {
             return Err(InputError::AxisOutputLength);
         }
         if samples.len() != time_nanos.len() {
             return Err(InputError::MotionTimeOutputLength);
         }
-        if pointer >= self.pointer_count() {
+        if pointers.len() != metadata.len() {
+            return Err(InputError::MotionPointerOutputLength);
+        }
+        let count = self.pointer_count();
+        if pointers.iter().any(|&index| index >= count) {
             return Err(InputError::PointerOutOfRange);
         }
         let history = self.history_count();
@@ -263,37 +287,44 @@ impl MotionEvent<'_> {
             return Err(InputError::HistoryOutOfRange);
         }
         let event = self.ptr.as_ptr();
-        let width = axes.len();
+        // SAFETY: checked pointers and immutable native event. Android
+        // exposes these masks once for the event, not per history sample.
+        let (source, button_state) = unsafe {
+            (AInputEvent_getSource(event) as u32, AMotionEvent_getButtonState(event) as u32)
+        };
+        for (&pointer, slot) in pointers.iter().zip(metadata) {
+            *slot = Some(unsafe {
+                MotionBatchPointer {
+                    pointer_id: AMotionEvent_getPointerId(event, pointer),
+                    tool: PointerTool::from_raw(AMotionEvent_getToolType(event, pointer)),
+                    source,
+                    button_state,
+                }
+            });
+        }
         for (row, (sample, time)) in samples.iter().zip(time_nanos).enumerate() {
-            let start = row * width;
-            let values = &mut output[start..start + width];
-            // SAFETY: all pointer and sample indices were checked, and the
-            // immutable native event cannot be recycled while borrowed.
-            unsafe {
+            let row_start = row * row_width;
+            *time = unsafe {
                 match *sample {
-                    MotionSampleTime::Current => {
-                        *time = AMotionEvent_getEventTime(event);
-                        for (&axis, value) in axes.iter().zip(values) {
-                            *value = AMotionEvent_getAxisValue(event, axis as i32, pointer);
+                    MotionSampleTime::Current => AMotionEvent_getEventTime(event),
+                    MotionSampleTime::Historical(index) => AMotionEvent_getHistoricalEventTime(event, index),
+                }
+            };
+            for (column, &pointer) in pointers.iter().enumerate() {
+                let start = row_start + column * axes.len();
+                let values = &mut output[start..start + axes.len()];
+                for (&axis, out) in axes.iter().zip(values) {
+                    *out = unsafe {
+                        match *sample {
+                            MotionSampleTime::Current => AMotionEvent_getAxisValue(event, axis as i32, pointer),
+                            MotionSampleTime::Historical(index) =>
+                                AMotionEvent_getHistoricalAxisValue(event, axis as i32, pointer, index),
                         }
-                    }
-                    MotionSampleTime::Historical(index) => {
-                        *time = AMotionEvent_getHistoricalEventTime(event, index);
-                        for (&axis, value) in axes.iter().zip(values) {
-                            *value = AMotionEvent_getHistoricalAxisValue(event, axis as i32, pointer, index);
-                        }
-                    }
+                    };
                 }
             }
         }
-        Ok(unsafe {
-            MotionBatchPointer {
-                pointer_id: AMotionEvent_getPointerId(event, pointer),
-                tool: PointerTool::from_raw(AMotionEvent_getToolType(event, pointer)),
-                source: AInputEvent_getSource(event) as u32,
-                button_state: AMotionEvent_getButtonState(event) as u32,
-            }
-        })
+        Ok(())
     }
 
     pub fn historical_time_nanos(&self, history: usize) -> Option<i64> {

@@ -456,3 +456,9 @@ pointer indices or history indices leave both outputs unchanged. The
 [NDK input API](https://developer.android.com/ndk/reference/group/input#amotionevent_gethistoricalaxisvalue)
 defines the axis and timestamp primitives. The disposable fixture only
 reads its own constructed Java event after recycling the original.
+
+`axes_for_pointers_into` also projects several selected pointers in one
+pass. Values are sample-major, then caller-selected pointer, then axis;
+times are common to all pointers in a sample. The fixture verifies two
+distinct pointer IDs supplied in reversed order and exact current and
+history coordinates, using only its own constructed motion event.

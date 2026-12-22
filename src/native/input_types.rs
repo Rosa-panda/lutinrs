@@ -144,6 +144,7 @@ pub enum InputError {
     HistoryOutOfRange,
     AxisOutputLength,
     MotionTimeOutputLength,
+    MotionPointerOutputLength,
 }
 impl core::fmt::Display for InputError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {

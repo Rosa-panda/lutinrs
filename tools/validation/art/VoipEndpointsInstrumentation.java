@@ -133,6 +133,41 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         return inspectCopiedMotionEvent();
     }
 
+    private static native int inspectMultiMotionEvent();
+
+    private static MotionEvent.PointerCoords pointerCoords(float x, float y, float pressure) {
+        MotionEvent.PointerCoords value = new MotionEvent.PointerCoords();
+        value.x = x;
+        value.y = y;
+        value.pressure = pressure;
+        value.size = 1.0f;
+        return value;
+    }
+
+    private static int checkMultiMotionEventCopy() {
+        MotionEvent.PointerProperties first = new MotionEvent.PointerProperties();
+        first.id = 2;
+        first.toolType = MotionEvent.TOOL_TYPE_FINGER;
+        MotionEvent.PointerProperties second = new MotionEvent.PointerProperties();
+        second.id = 8;
+        second.toolType = MotionEvent.TOOL_TYPE_FINGER;
+        MotionEvent sample = MotionEvent.obtain(2000L, 2010L, MotionEvent.ACTION_MOVE, 2,
+                new MotionEvent.PointerProperties[] {first, second},
+                new MotionEvent.PointerCoords[] {
+                    pointerCoords(1.5f, 2.25f, 0.25f), pointerCoords(11.5f, 12.25f, 0.5f)
+                }, 0, 0, 1.0f, 1.0f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
+        try {
+            sample.addBatch(2020L, new MotionEvent.PointerCoords[] {
+                pointerCoords(3.5f, 4.25f, 0.75f), pointerCoords(13.5f, 14.25f, 0.625f)
+            }, 0);
+            int copied = copyOwnMotionEvent(sample, new Object());
+            if (copied != 0) return copied;
+        } finally {
+            sample.recycle();
+        }
+        return inspectMultiMotionEvent();
+    }
+
     private static native Surface exportOwnSurface();
     private static native int checkOwnSurfaceImport(Object surface, Object wrong);
     private static native int closeOwnSurfaceFixture();
@@ -434,6 +469,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             else result.putInt("lutinrs_java_surface_failure", surface);
             if (motion == 0) result.putString("lutinrs_java_motion", "verified native app MotionEvent copy and batched axes after recycle on ART");
             else result.putInt("lutinrs_java_motion_failure", motion);
+            int multiMotion = checkMultiMotionEventCopy();
+            if (multiMotion == 0) result.putString("lutinrs_java_multi_motion", "verified two reordered app pointers and historical axes on ART");
+            else result.putInt("lutinrs_java_multi_motion_error", multiMotion);
             if (hardware == 0) {
                 result.putString("lutinrs_java_hardware_buffer", "verified independent app HardwareBuffer owners across JNI on ART");
                 result.putString("lutinrs_hardware_buffer_identity", "same allocation across JNI handoffs with different identity for a separate allocation");
