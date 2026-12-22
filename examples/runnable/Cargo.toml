@@ -29,3 +29,7 @@ target_sdk_version = 35
 [package.metadata.android.application]
 label = "LutinRS callback demo"
 uses_cleartext_traffic = false
+
+# cargo-apk must treat this example as an independent package, even inside
+# the repository checkout. It already carries its own lockfile.
+[workspace]
