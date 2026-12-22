@@ -4767,6 +4767,12 @@ fn verify_native_directory_watch(
                     }
                     let mut stage = AtomicAppFile::begin(&root, OsStr::new(AFTER))?;
                     stage.write_all(b"atomic ")?;
+                    if stage.reserve_range(i64::MAX as u64, 1).err().map(|e| e.kind())
+                        != Some(std::io::ErrorKind::InvalidInput)
+                    {
+                        return Err("native app-stage reservation accepted an overflowing range".into());
+                    }
+                    stage.reserve_range(0, 8192)?;
                     stage.write_all(b"replacement")?;
                     if fs::read(&target)? != b"synthetic file event" {
                         return Err("app opened destination changed before publication".into());
@@ -4819,6 +4825,7 @@ fn verify_native_directory_watch(
                     }
                     log::info!("LutinRS verified direct native app-file range publication");
                     log::info!("LutinRS verified atomic app-file replacement and abort");
+                    log::info!("LutinRS verified app-stage reservation preserves cursor and published bytes");
                     log::info!(
                         "LutinRS verified app-file reload after atomic publish notification"
                     );

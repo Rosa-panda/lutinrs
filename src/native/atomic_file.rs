@@ -35,6 +35,7 @@ unsafe extern "C" {
 #[link(name = "c")]
 unsafe extern "C" {
     fn sendfile64(out: i32, input: i32, offset: *mut i64, count: usize) -> isize;
+    fn fallocate64(fd: i32, mode: i32, offset: i64, length: i64) -> i32;
 }
 
 #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
@@ -214,6 +215,43 @@ impl<'directory> AtomicAppFile<'directory> {
         ))
     }
 
+    /// Ask the filesystem to reserve space for a nonempty range on this
+    /// unpublished app file. This preserves both the logical file length
+    /// and the current write cursor. It can block; use an app worker.
+    ///
+    /// Unsupported filesystems and allocation errors are returned as-is.
+    /// No zero-writing fallback or publication takes place. A failed native
+    /// request is not an allocation rollback; dropping the stage discards it.
+    /// Reserve only an application-bounded, intentionally sized range.
+    #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+    pub fn reserve_range(&mut self, offset: u64, length: u64) -> io::Result<()> {
+        const FALLOC_FL_KEEP_SIZE: i32 = 1;
+        if length == 0
+            || offset
+                .checked_add(length)
+                .is_none_or(|end| end > i64::MAX as u64)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid stage reservation range",
+            ));
+        }
+        // SAFETY: exact off64_t ABI and checked extent; this fd is the
+        // live privately owned stage, not a previously published inode.
+        if unsafe {
+            fallocate64(
+                self.file.as_raw_fd(),
+                FALLOC_FL_KEEP_SIZE,
+                offset as i64,
+                length as i64,
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     /// Stage exactly a byte range from a stable app-owned regular file via
     /// the kernel, without a userspace payload buffer. The source cursor is
     /// unchanged. The caller must prevent writes to the range during the call
@@ -361,6 +399,38 @@ impl Drop for AtomicAppFile<'_> {
 mod tests {
     use super::*;
     use std::{fs, io::Read, path::PathBuf};
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn stage_reservation_never_moves_cursor_extends_eof_or_touches_the_published_inode() {
+        use std::io::Seek;
+        let path =
+            std::env::temp_dir().join(format!("lutinrs-stage-reservations-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let directory = File::open(&path).unwrap();
+        let target = OsStr::new("target");
+        fs::write(path.join(target), b"original").unwrap();
+        let mut stage = AtomicAppFile::begin(&directory, target).unwrap();
+        stage.write_all(b"ab").unwrap();
+        assert!(stage.reserve_range(0, 0).is_err());
+        assert!(stage.reserve_range(i64::MAX as u64, 1).is_err());
+        assert!(stage.reserve_range(u64::MAX, 2).is_err());
+        stage.reserve_range(0, 8192).unwrap();
+        assert_eq!(stage.file.stream_position().unwrap(), 2);
+        assert_eq!(stage.file.metadata().unwrap().len(), 2);
+        assert_eq!(fs::read(path.join(target)).unwrap(), b"original");
+        stage.write_all(b"cd").unwrap();
+        stage.commit().unwrap();
+        assert_eq!(fs::read(path.join(target)).unwrap(), b"abcd");
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
+    }
 
     #[test]
     fn rejects_paths_and_the_reserved_staging_namespace() {

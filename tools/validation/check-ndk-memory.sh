@@ -18,6 +18,8 @@ cat > "$src" <<'C'
 _Static_assert(PROT_READ==1&&PROT_WRITE==2&&MAP_SHARED==1&&MAP_PRIVATE==2,"mapping flags");
 _Static_assert(sizeof(off_t)==sizeof(void*),"native mmap offset width");
 TYPE(ASharedMemory_create,int(*)(const char*,size_t));
+_Static_assert(sizeof(off64_t)==8 && FALLOC_FL_KEEP_SIZE==1,"staging allocation ABI");
+TYPE(fallocate64,int(*)(int,int,off64_t,off64_t));
 #if __ANDROID_API__ >= 27
 TYPE(ASharedMemory_dupFromJava,int(*)(JNIEnv*,jobject));
 #endif

@@ -209,3 +209,20 @@ See [Android's open flag handling](https://android.googlesource.com/kernel/commo
 and [Linux procfs descriptor semantics](https://docs.kernel.org/filesystems/proc.html).
 The ABI check accounts for different ARM and x86 `O_NOFOLLOW` bits.
 The fixtures exercise a replacement and reject an app-local symlink.
+
+### Reserve capacity before publishing an app file
+
+`AtomicAppFile::reserve_range` invokes native Bionic/Linux
+`fallocate64(FALLOC_FL_KEEP_SIZE)` on the unpublished inode. It reports
+unsupported allocation and storage errors; it does not pad the file,
+move the cursor, or expose a partial publication. Use it on an app-owned
+worker with a bounded expected file size for an atomic download or export.
+It does not promise space for all future metadata or other files, and
+reserve success is separate from durable sync and publication.
+
+See the [Bionic Android 15 signature](https://github.com/aosp-mirror/platform_bionic/blob/android-15.0.0_r1/libc/include/fcntl.h),
+[Linux v6.12 allocation checks](https://github.com/torvalds/linux/blob/v6.12/fs/open.c)
+and [the KEEP_SIZE contract](https://man7.org/linux/man-pages/man2/fallocate.2.html).
+The host and Android fixtures use a bounded 8 KiB reservation on a
+disposable app file and check overflow, original visibility and exact
+final bytes. This is not a storage throughput measurement.
