@@ -8,7 +8,7 @@ use core::{
 };
 use lutin_android_bridge::native::{
     AppSurfaceLayer, HardwareBuffer, HardwareBufferUsage, NativeWindow, PixelFormat, SurfaceCommit,
-    SurfaceCommitStatus,
+    SurfaceCommitStatus, SurfaceReleaseStatus,
 };
 use std::{
     collections::HashMap,
@@ -152,11 +152,28 @@ impl Probe {
                 }
                 // Keep the ownership pair intact; this fixture does not
                 // claim the optional release fence has signaled or rewrite it.
-                if previous.is_some() {
+                if let Some(previous) = previous {
                     marker(
                         "received own previous SurfaceControl release fence",
                         self.instance,
                     );
+                    let evidence = match previous.release_status() {
+                        Ok(SurfaceReleaseStatus::Signaled) => {
+                            "verified own previous SurfaceControl fence signaled"
+                        }
+                        Ok(SurfaceReleaseStatus::Pending) => {
+                            "observed own previous SurfaceControl fence pending"
+                        }
+                        Ok(SurfaceReleaseStatus::FenceError(_)) => {
+                            "observed own previous SurfaceControl fence error"
+                        }
+                        Ok(SurfaceReleaseStatus::Unrecognized(_)) | Err(_) => {
+                            log(c"LutinRS own SurfaceControl release descriptor could not be queried");
+                            self.phase = Phase::Finished;
+                            return false;
+                        }
+                    };
+                    marker(evidence, self.instance);
                 } else {
                     marker(
                         "received no reusable previous SurfaceControl buffer",

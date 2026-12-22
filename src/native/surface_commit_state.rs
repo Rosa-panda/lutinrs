@@ -25,9 +25,45 @@ impl State {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SurfaceReleaseStatus {
+    Pending,
+    Signaled,
+    FenceError(i32),
+    Unrecognized(i32),
+}
+impl SurfaceReleaseStatus {
+    pub(super) fn from_native(value: i32) -> Self {
+        match value {
+            0 => Self::Pending,
+            1 => Self::Signaled,
+            n if n < 0 => Self::FenceError(n),
+            n => Self::Unrecognized(n),
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_exact_sync_success_is_signaled() {
+        assert_eq!(
+            SurfaceReleaseStatus::from_native(0),
+            SurfaceReleaseStatus::Pending
+        );
+        assert_eq!(
+            SurfaceReleaseStatus::from_native(1),
+            SurfaceReleaseStatus::Signaled
+        );
+        assert_eq!(
+            SurfaceReleaseStatus::from_native(-5),
+            SurfaceReleaseStatus::FenceError(-5)
+        );
+        assert_eq!(
+            SurfaceReleaseStatus::from_native(2),
+            SurfaceReleaseStatus::Unrecognized(2)
+        );
+    }
     #[test]
     fn completion_is_terminal() {
         let state = State::new();

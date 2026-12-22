@@ -17,7 +17,9 @@ borrow, and manages the child and transaction resources directly in Rust.
   app buffer and the independently owned compositor release fence. The
   current buffer cannot be returned. When completion has no unambiguous
   fence descriptor, the wrapper does not expose the old buffer for reuse.
-- The fence may still be pending. Verify successful completion before
+- The fence may still be pending. The public NDK libsync-backed
+  `release_status` distinguishes a signaled fence from an error or an
+  unknown state, without waiting. Verify successful completion before
   calling `into_released_buffer`; transaction completion alone does not
   prove that the compositor has released the buffer. If the app submitted
   the same allocation through other native APIs, it also owns those

@@ -6,6 +6,8 @@ src=$(mktemp)
 trap 'rm -f "$src"' EXIT
 cat > "$src" <<'C'
 #include <android/surface_control.h>
+#include <android/sync.h>
+#include <cstddef>
 #include <type_traits>
 #define TYPE(fn,sig) static_assert(std::is_same_v<decltype(&fn),sig>,#fn " prototype")
 static_assert(sizeof(ASurfaceTransactionVisibility)==1);
@@ -23,6 +25,11 @@ TYPE(ASurfaceTransaction_setOnComplete,void(*)(ASurfaceTransaction*,void*,ASurfa
 TYPE(ASurfaceTransactionStats_getASurfaceControls,void(*)(ASurfaceTransactionStats*,ASurfaceControl***,size_t*));
 TYPE(ASurfaceTransactionStats_releaseASurfaceControls,void(*)(ASurfaceControl**));
 TYPE(ASurfaceTransactionStats_getPreviousReleaseFenceFd,int(*)(ASurfaceTransactionStats*,ASurfaceControl*));
+TYPE(sync_file_info,struct sync_file_info*(*)(int32_t));
+TYPE(sync_file_info_free,void(*)(struct sync_file_info*));
+static_assert(sizeof(struct sync_file_info)==56);
+static_assert(offsetof(struct sync_file_info,status)==32);
+static_assert(offsetof(struct sync_file_info,sync_fence_info)==48);
 C
 for triple in aarch64-linux-android29 armv7a-linux-androideabi29 i686-linux-android29 x86_64-linux-android29; do
  "$bin/$triple-clang++" -x c++ -std=c++17 -fsyntax-only "$src"

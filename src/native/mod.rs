@@ -105,4 +105,4 @@ pub use surface_control::{AppSurfaceLayer, RetiredSurfaceBuffer, SurfaceCommit, 
 #[cfg(any(target_os = "android", test))]
 mod surface_commit_state;
 #[cfg(any(target_os = "android", test))]
-pub use surface_commit_state::SurfaceCommitStatus;
+pub use surface_commit_state::{SurfaceCommitStatus, SurfaceReleaseStatus};
