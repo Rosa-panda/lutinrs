@@ -1839,6 +1839,23 @@ extern "system" fn Java_JniSmoke_voipBinding(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_voipAccountReported(
+    ptr: *mut c_void, _: *mut c_void, context: *mut c_void,
+) -> i32 {
+    use raw::android::VoipAccountError;
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let context = NonNull::new(context).unwrap();
+    let result = unsafe { env.prepare_voip_account(context, "fixture", "Synthetic app account") }
+        .and_then(|account| unsafe { account.is_reported_registered(context) });
+    match result {
+        Ok(false) => 0,
+        Ok(true) => 1,
+        Err(VoipAccountError::PermissionUnavailable) => 2,
+        _ => -1,
+    }
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_voipSubmitAdmission(
     ptr: *mut c_void, _: *mut c_void, activity: *mut c_void, executor: *mut c_void,
     receiver: *mut c_void, handshakes: *mut c_void, events: *mut c_void, throwing: u8,

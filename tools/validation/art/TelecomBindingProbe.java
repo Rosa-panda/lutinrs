@@ -5,7 +5,7 @@ import android.app.Instrumentation;
 import android.content.Context;
 import android.os.Bundle;
 
-/** Read-only positive preflight. Never gets TelecomManager or binds a Service. */
+/** Read-only positive preflight. Never registers an account, binds a Service or places a call. */
 public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkProtectedBinding(Context context);
 
@@ -22,6 +22,7 @@ public final class TelecomBindingProbe extends Instrumentation {
             int status = checkProtectedBinding(getTargetContext());
             if (status == 0) {
                 output.putString("lutinrs_binding", "verified own protected Telecom service resolution on ART");
+                output.putString("lutinrs_own_account", "verified absent prepared own Telecom account on ART");
                 result = Activity.RESULT_OK;
             } else {
                 output.putInt("lutinrs_binding_failure", status);

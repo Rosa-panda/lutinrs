@@ -37,6 +37,7 @@ public final class JniSmoke {
             android.os.OutcomeReceiver<Void, android.telecom.CallException> activation,
             android.os.OutcomeReceiver<Void, android.telecom.CallException> hold, boolean throwing);
     private static native int voipEndpointList(Object list, int mode);
+    private static native int voipAccountReported(android.content.Context context);
     private static native int voipBinding(android.content.Context context, int mode);
     private static native int voipSubmitAdmission(android.app.Activity activity,
             java.util.concurrent.Executor executor,
@@ -459,6 +460,21 @@ public final class JniSmoke {
         var manager = bindingContext.ownPackageManager;
         final String ownedPackage = "dev.lutinrs.fixture", bindingClass = ownedPackage + ".OwnConnection";
         final String signaturePermission = "android.permission.BIND_TELECOM_CONNECTION_SERVICE";
+        var registrationContext = new android.content.Context();
+        var registrationManager = registrationContext.ownTelecom;
+        if (voipAccountReported(registrationContext) != 2 || registrationManager.ownAccountQueries != 0)
+            throw new AssertionError("unguarded own account lookup");
+        registrationContext.allowOwnCalls = true;
+        if (voipAccountReported(registrationContext) != 0)
+            throw new AssertionError("empty list must not imply a match");
+        registrationManager.ownAccounts = java.util.List.of(new android.telecom.PhoneAccountHandle(
+                new android.content.ComponentName("dev.lutinrs.fixture", "dev.lutinrs.fixture"), "wrong-id"));
+        if (voipAccountReported(registrationContext) != 0)
+            throw new AssertionError("wrong prepared handle matched");
+        registrationManager.ownAccounts = java.util.List.of(new android.telecom.PhoneAccountHandle(
+                new android.content.ComponentName("dev.lutinrs.fixture", "dev.lutinrs.fixture"), "fixture"));
+        if (voipAccountReported(registrationContext) != 1 || registrationManager.ownAccountQueries != 3)
+            throw new AssertionError("equivalent but distinct own handle did not match");
         if (voipBinding(bindingContext, 0) != 0 || manager.serviceQueries != 0)
             throw new AssertionError("permission denial queried services");
         bindingContext.allowOwnCalls = true;

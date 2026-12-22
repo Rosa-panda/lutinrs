@@ -328,3 +328,21 @@ read-only Rust preflight, verifying the real package manager can resolve the
 exact enabled, exported and protected class. It never binds the service,
 asks for signature permissions, registers an account, adds a call or opens
 any audio. The existing negative smoke APK remains permission-free.
+
+### Read-only confirmation of the prepared account
+
+`PreparedVoipAccount::is_reported_registered` verifies the original
+package and MANAGE_OWN_CALLS, then queries
+[TelecomManager.getOwnSelfManagedPhoneAccounts](https://developer.android.com/reference/android/telecom/TelecomManager#getOwnSelfManagedPhoneAccounts()).
+The [Android 15 registrar](https://android.googlesource.com/platform/packages/services/Telecomm/+/refs/heads/android15-release/src/com/android/server/telecom/PhoneAccountRegistrar.java)
+adds the self-managed bit when registering a transactional account.
+Rust passes the original full handle to Java List membership, using
+platform value equality, with no account labels or identifiers copied
+or exposed. A negative result means only that the prepared handle
+wasn't observed; the framework can return an empty list when its
+service is unavailable. It is not a permission or call admission check.
+
+Host CheckJNI tests permission denial before lookup and exact logical
+equality. On Android the isolated binding probe verifies an unregistered
+own handle isn't reported, without registering an account, binding the
+service, or starting audio or calls.

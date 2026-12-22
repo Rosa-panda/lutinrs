@@ -4,6 +4,12 @@ import android.os.OutcomeReceiver;
 import java.util.concurrent.Executor;
 public final class TelecomManager {
     public int submissions;
+    public int ownAccountQueries;
+    public java.util.List<PhoneAccountHandle> ownAccounts = java.util.List.of();
+    public java.util.List<PhoneAccountHandle> getOwnSelfManagedPhoneAccounts() {
+        ownAccountQueries++;
+        return ownAccounts;
+    }
     public CallAttributes attributes;
     public Executor executor;
     public OutcomeReceiver<CallControl, CallException> receiver;

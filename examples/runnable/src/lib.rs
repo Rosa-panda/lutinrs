@@ -228,11 +228,19 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkProtectedB
     };
     if unsafe {
         env.inspect_voip_binding_service(context, "dev.lutinrs.bindingprobe.InertConnectionService")
-    } == Ok(VoipBindingReadiness::Ready)
+    } != Ok(VoipBindingReadiness::Ready)
     {
+        return 3;
+    }
+    let Ok(account) = (unsafe { env.prepare_voip_account(context, "not-registered", "CI probe") }) else {
+        return 4;
+    };
+    // The disposable package has never registered this account. Querying
+    // exact membership is read-only and must not register or bind it.
+    if unsafe { account.is_reported_registered(context) } == Ok(false) {
         0
     } else {
-        3
+        5
     }
 }
 

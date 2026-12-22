@@ -340,11 +340,65 @@ impl<'env, 'thread> PreparedVoipAccount<'env, 'thread> {
     pub unsafe fn unregister(&self, context: NonNull<c_void>) -> Result<(), VoipAccountError> {
         unsafe { self.change_registration(context, false) }
     }
-    unsafe fn change_registration(
+    /// Check if Android currently reports this exact app-owned account.
+    /// No identifiers or list of accounts are returned. A negative answer is
+    /// not proof of unregistration: the framework can return an empty list
+    /// when the service is unavailable. This is not call-admission approval.
+    ///
+    /// # Safety
+    /// context must be a live Context from the same app/VM/frame.
+    pub unsafe fn is_reported_registered(
         &self,
         context: NonNull<c_void>,
-        register: bool,
-    ) -> Result<(), VoipAccountError> {
+    ) -> Result<bool, VoipAccountError> {
+        let env = self.env;
+        let (manager, class) = unsafe { self.own_account_manager(context) }?;
+        let query = method_id(
+            env,
+            &class,
+            c"getOwnSelfManagedPhoneAccounts",
+            c"()Ljava/util/List;",
+            "TelecomManager.getOwnSelfManagedPhoneAccounts",
+        )?;
+        let accounts = unsafe { object(env, manager.ptr, query, &[], "own Telecom accounts") }?;
+        let list = env.find_class(c"java/util/List")?;
+        if !unsafe { list.is_instance(accounts.ptr)? } {
+            return Err(VoipAccountError::InvalidPlatformResult);
+        }
+        let contains = method_id(
+            env,
+            &list,
+            c"contains",
+            c"(Ljava/lang/Object;)Z",
+            "own Telecom account equality",
+        )?;
+        let table = env.ready_table()?;
+        let call = unsafe { addr_of!((*table).call_boolean_method_a).read() }
+            .ok_or(Error::MissingFunction("CallBooleanMethodA"))?;
+        // List membership uses Java value equality on the complete
+        // platform handle, including user, not Rust string comparison.
+        let result = unsafe {
+            call(
+                env.ptr.as_ptr(),
+                accounts.ptr.as_ptr(),
+                contains.as_ptr(),
+                [arg(&self.handle)].as_ptr(),
+            )
+        };
+        if env.exception_pending()? {
+            return Err(Error::PendingException.into());
+        }
+        match result {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(VoipAccountError::InvalidPlatformResult),
+        }
+    }
+
+    unsafe fn own_account_manager(
+        &self,
+        context: NonNull<c_void>,
+    ) -> Result<(OwnedRef<'env, 'thread>, LocalClass<'env, 'thread>), VoipAccountError> {
         let env = self.env;
         if unsafe { env.app_package_name(context) }? != self.package {
             return Err(VoipAccountError::InvalidAccount);
@@ -371,6 +425,19 @@ impl<'env, 'thread> PreparedVoipAccount<'env, 'thread> {
             )
         }?;
         let class = env.find_class(c"android/telecom/TelecomManager")?;
+        if !unsafe { class.is_instance(manager.ptr)? } {
+            return Err(VoipAccountError::InvalidPlatformResult);
+        }
+        Ok((manager, class))
+    }
+
+    unsafe fn change_registration(
+        &self,
+        context: NonNull<c_void>,
+        register: bool,
+    ) -> Result<(), VoipAccountError> {
+        let env = self.env;
+        let (manager, class) = unsafe { self.own_account_manager(context) }?;
         let (name, signature, value) = if register {
             (
                 c"registerPhoneAccount",
