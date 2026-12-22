@@ -53,10 +53,12 @@ _Static_assert(ANATIVEWINDOW_CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS==0&&ANATIVEWINDO
 #include <android/data_space.h>
 _Static_assert(ANDROID_BITMAP_FORMAT_RGBA_8888==1,"bitmap RGBA format");
 _Static_assert(sizeof(AndroidBitmapInfo)==20&&offsetof(AndroidBitmapInfo,flags)==16,"bitmap ABI");
-_Static_assert(ANDROID_BITMAP_FLAGS_ALPHA_PREMUL==0&&ANDROID_BITMAP_COMPRESS_FORMAT_PNG==1
-    &&ADATASPACE_SRGB==142671872,"PNG RGBA constants");
+_Static_assert(ANDROID_BITMAP_FLAGS_ALPHA_PREMUL==0&&ANDROID_BITMAP_FLAGS_ALPHA_OPAQUE==1
+    &&ANDROID_BITMAP_COMPRESS_FORMAT_PNG==1&&ANDROID_BITMAP_COMPRESS_FORMAT_JPEG==0
+    &&ANDROID_BITMAP_COMPRESS_FORMAT_WEBP_LOSSY==3&&ANDROID_BITMAP_COMPRESS_FORMAT_WEBP_LOSSLESS==4
+    &&ADATASPACE_SRGB==142671872,"Bitmap encoder RGBA constants");
 TYPE(AndroidBitmap_compress,int(*)(const AndroidBitmapInfo*,int32_t,const void*,int32_t,int32_t,void*,AndroidBitmap_CompressWriteFunc));
-_Static_assert(__builtin_types_compatible_p(AndroidBitmap_CompressWriteFunc,bool(*)(void*,const void*,size_t)),"PNG write callback ABI");
+_Static_assert(__builtin_types_compatible_p(AndroidBitmap_CompressWriteFunc,bool(*)(void*,const void*,size_t)),"Bitmap write callback ABI");
 TYPE(AImageDecoder_createFromBuffer,int(*)(const void*,size_t,AImageDecoder**));
 TYPE(AImageDecoder_createFromAAsset,int(*)(struct AAsset*,AImageDecoder**));
 TYPE(AImageDecoder_createFromFd,int(*)(int,AImageDecoder**));

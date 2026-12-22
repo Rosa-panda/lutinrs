@@ -135,7 +135,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified native RGBA damage redraw") { image_damage++ }
             $3 == pid && index($0, "LutinRS verified native RGBA metadata, discard and on-demand mapping") { image_metadata++ }
             $3 == pid && index($0, "LutinRS verified bounded native RGBA decode into caller rows") { native_image_decode++ }
-            $3 == pid && index($0, "LutinRS verified native PNG stream and RGBA roundtrip") { native_image_encode++ }
+            $3 == pid && index($0, "LutinRS verified native PNG JPEG and both WebP modes via bounded stream") { native_image_encode++ }
             $3 == pid && index($0, "LutinRS verified native half-size RGBA decode with separate budgets") { native_image_sample++ }
             $3 == pid && index($0, "LutinRS verified native linear PNG to explicit sRGB conversion") { native_image_srgb++ }
             $3 == pid && index($0, "LutinRS verified direct PNG file decode after atomic publication") { native_image_file++ }
@@ -276,7 +276,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified native RGBA damage redraw") { image_damage++ }
             $3 == pid && index($0, "LutinRS verified native RGBA metadata, discard and on-demand mapping") { image_metadata++ }
             $3 == pid && index($0, "LutinRS verified bounded native RGBA decode into caller rows") { native_image_decode++ }
-            $3 == pid && index($0, "LutinRS verified native PNG stream and RGBA roundtrip") { native_image_encode++ }
+            $3 == pid && index($0, "LutinRS verified native PNG JPEG and both WebP modes via bounded stream") { native_image_encode++ }
             $3 == pid && index($0, "LutinRS verified native half-size RGBA decode with separate budgets") { native_image_sample++ }
             $3 == pid && index($0, "LutinRS verified native linear PNG to explicit sRGB conversion") { native_image_srgb++ }
             $3 == pid && index($0, "LutinRS verified direct PNG file decode after atomic publication") { native_image_file++ }
@@ -483,7 +483,7 @@ check_activity_replacement() {
             $3 == pid && index($0, "LutinRS verified native RGBA damage redraw") { image_damage++ }
             $3 == pid && index($0, "LutinRS verified native RGBA metadata, discard and on-demand mapping") { image_metadata++ }
             $3 == pid && index($0, "LutinRS verified bounded native RGBA decode into caller rows") { native_image_decode++ }
-            $3 == pid && index($0, "LutinRS verified native PNG stream and RGBA roundtrip") { native_image_encode++ }
+            $3 == pid && index($0, "LutinRS verified native PNG JPEG and both WebP modes via bounded stream") { native_image_encode++ }
             $3 == pid && index($0, "LutinRS verified native half-size RGBA decode with separate budgets") { native_image_sample++ }
             $3 == pid && index($0, "LutinRS verified native linear PNG to explicit sRGB conversion") { native_image_srgb++ }
             $3 == pid && index($0, "LutinRS verified direct PNG file decode after atomic publication") { native_image_file++ }
@@ -651,7 +651,7 @@ check_plain_cloud_launch() {
             $3 == pid && index($0, "LutinRS verified native RGBA damage redraw") { image_damage++ }
             $3 == pid && index($0, "LutinRS verified native RGBA metadata, discard and on-demand mapping") { image_metadata++ }
             $3 == pid && index($0, "LutinRS verified bounded native RGBA decode into caller rows") { native_image_decode++ }
-            $3 == pid && index($0, "LutinRS verified native PNG stream and RGBA roundtrip") { native_image_encode++ }
+            $3 == pid && index($0, "LutinRS verified native PNG JPEG and both WebP modes via bounded stream") { native_image_encode++ }
             $3 == pid && index($0, "LutinRS verified native half-size RGBA decode with separate budgets") { native_image_sample++ }
             $3 == pid && index($0, "LutinRS verified native linear PNG to explicit sRGB conversion") { native_image_srgb++ }
             $3 == pid && index($0, "LutinRS verified direct PNG file decode after atomic publication") { native_image_file++ }

@@ -1383,7 +1383,98 @@ fn verify_native_png_encode() -> Result<(), Box<dyn std::error::Error>> {
     if image.row(0) != Some(&rgba[..8]) || image.row(1).is_some() {
         return Err("native PNG premultiplied roundtrip mismatch".into());
     }
-    log::info!("LutinRS verified native PNG stream and RGBA roundtrip");
+    verify_native_jpeg_webp_encode()?;
+    log::info!("LutinRS verified native PNG JPEG and both WebP modes via bounded stream");
+    Ok(())
+}
+
+fn verify_native_jpeg_webp_encode() -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{
+        encode_native_image, ImageCompressionLevel, ImageEncodeError, NativeImageDecoder,
+        NativeImageEncoding,
+    };
+    // A platform encoder may prepend a VP8X/ICC chunk, so walk bounded RIFF
+    // chunks instead of requiring the codec fourcc to be the first chunk.
+    fn webp_codec(bytes: &[u8]) -> Option<&[u8]> {
+        if !bytes.starts_with(b"RIFF") || bytes.get(8..12)? != b"WEBP" {
+            return None;
+        }
+        let declared = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
+        if declared.checked_add(8)? != bytes.len() {
+            return None;
+        }
+        let mut chunks = bytes.get(12..)?;
+        while !chunks.is_empty() {
+            let (header, body) = chunks.split_at_checked(8)?;
+            let size = u32::from_le_bytes(header[4..].try_into().ok()?) as usize;
+            let tail = body.get(size.checked_add(size & 1)?..)?;
+            match &header[..4] {
+                tag @ (b"VP8 " | b"VP8L") if size > 0 => return Some(tag),
+                _ => chunks = tail,
+            }
+        }
+        None
+    }
+
+    let quality = ImageCompressionLevel::new(100).unwrap();
+    let jpeg = NativeImageEncoding::Jpeg(quality);
+    let mut output = Vec::new();
+    let transparent = [128, 0, 0, 128, 0, 0, 0, 0];
+    if !matches!(
+        encode_native_image(jpeg, &transparent, 2, 1, 8, 4096, &mut output),
+        Err(ImageEncodeError::JpegRequiresOpaquePixels)
+    ) || !output.is_empty()
+    {
+        return Err("native JPEG silently accepted non-opaque pixels".into());
+    }
+
+    let pixel = [52_u8, 89, 131, 255];
+    let mut row = pixel.repeat(16);
+    row.extend_from_slice(&[0; 4]); // Not an alpha channel: this is stride padding.
+    let padded_source = row.repeat(16);
+    for encoding in [jpeg, NativeImageEncoding::WebpLossy(quality)] {
+        output.clear();
+        let count = encode_native_image(encoding, &padded_source, 16, 16, 68, 4096, &mut output)?;
+        let signature = if encoding == jpeg {
+            output.starts_with(&[0xff, 0xd8]) && output.ends_with(&[0xff, 0xd9])
+        } else {
+            webp_codec(&output) == Some(b"VP8 ")
+        };
+        if !signature || count != output.len() {
+            return Err("native lossy encoder emitted the wrong format or size".into());
+        }
+        let mut decoder = NativeImageDecoder::from_bytes(&output, 1024)?;
+        let mut decoded = [0; 1024];
+        let image = decoder.decode_into(&mut decoded, 64)?;
+        let row = image.row(15).ok_or("missing last native lossy row")?;
+        if row.len() != 64
+            || image.row(16).is_some()
+            || row.chunks_exact(4).any(|sample| {
+                sample[3] != 255
+                    || sample[..3]
+                        .iter()
+                        .zip(pixel)
+                        .any(|(&a, b)| a.abs_diff(b) > 5)
+            })
+        {
+            return Err("native lossy image did not preserve the flat-color fixture".into());
+        }
+    }
+
+    let lossless = NativeImageEncoding::WebpLossless {
+        effort: ImageCompressionLevel::new(65).unwrap(),
+    };
+    output.clear();
+    let count = encode_native_image(lossless, &transparent, 2, 1, 8, 4096, &mut output)?;
+    if count != output.len() || webp_codec(&output) != Some(b"VP8L") {
+        return Err("native lossless WebP emitted the wrong bitstream".into());
+    }
+    let mut decoder = NativeImageDecoder::from_bytes(&output, 8)?;
+    let mut decoded = [0; 8];
+    let image = decoder.decode_into(&mut decoded, 8)?;
+    if image.row(0) != Some(&transparent) || image.row(1).is_some() {
+        return Err("native lossless WebP alpha fixture changed on roundtrip".into());
+    }
     Ok(())
 }
 

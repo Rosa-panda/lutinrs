@@ -1,4 +1,4 @@
-//! Synchronous Android NDK PNG encoding from caller-owned RGBA pixels.
+//! Synchronous Android NDK image encoding from caller-owned RGBA pixels.
 use std::{
     any::Any,
     io::{self, Write},
@@ -10,6 +10,7 @@ pub enum ImageEncodeError {
     Unavailable,
     InvalidGeometry,
     InputTooSmall { required: usize },
+    JpegRequiresOpaquePixels,
     OutputLimit,
     Writer(io::Error),
     InvalidCallback,
@@ -28,6 +29,48 @@ impl std::error::Error for ImageEncodeError {
             None
         }
     }
+}
+
+/// A native compressor setting in the inclusive range 0–100.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageCompressionLevel(u8);
+
+impl ImageCompressionLevel {
+    pub const fn new(level: u8) -> Option<Self> {
+        if level <= 100 {
+            Some(Self(level))
+        } else {
+            None
+        }
+    }
+
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+}
+
+/// API 30 Android bitmap encoding formats, with no implicit WebP mode switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeImageEncoding {
+    Png,
+    /// Visual quality. Input pixels must be opaque; no implicit alpha drop.
+    Jpeg(ImageCompressionLevel),
+    /// Visual quality, distinct from compression effort.
+    WebpLossy(ImageCompressionLevel),
+    /// Effort to reduce size, not visual quality.
+    WebpLossless {
+        effort: ImageCompressionLevel,
+    },
+}
+
+#[cfg(any(target_os = "android", test))]
+fn jpeg_is_opaque(pixels: &[u8], width: u32, stride: u32) -> bool {
+    pixels.chunks_exact(stride as usize).all(|row| {
+        row[3..width as usize * 4]
+            .iter()
+            .step_by(4)
+            .all(|&a| a == 255)
+    })
 }
 
 fn input_len(width: u32, height: u32, stride: u32) -> Result<usize, ImageEncodeError> {
@@ -87,7 +130,7 @@ impl EncodeStream<'_> {
 
 #[cfg(target_os = "android")]
 mod android {
-    use super::{input_len, EncodeStream, ImageEncodeError};
+    use super::{input_len, jpeg_is_opaque, EncodeStream, ImageEncodeError, NativeImageEncoding};
     use core::{
         ffi::{c_char, c_void},
         ptr::NonNull,
@@ -108,7 +151,11 @@ mod android {
     };
     const RGBA_8888: i32 = 1;
     const PREMULTIPLIED: u32 = 0;
+    const OPAQUE: u32 = 1;
+    const JPEG: i32 = 0;
     const PNG: i32 = 1;
+    const WEBP_LOSSY: i32 = 3;
+    const WEBP_LOSSLESS: i32 = 4;
     const SRGB: i32 = 142_671_872;
     type WriteFn = unsafe extern "C" fn(*mut c_void, *const c_void, usize) -> bool;
     type Compress = unsafe extern "C" fn(
@@ -143,7 +190,11 @@ mod android {
         })
     }
 
-    unsafe extern "C" fn write_png(context: *mut c_void, data: *const c_void, len: usize) -> bool {
+    unsafe extern "C" fn write_image(
+        context: *mut c_void,
+        data: *const c_void,
+        len: usize,
+    ) -> bool {
         // SAFETY: AndroidBitmap_compress calls its stream synchronously. This
         // pointer is to the exclusive local stream for that compression call.
         let Some(stream) = (unsafe { context.cast::<EncodeStream<'_>>().as_mut() }) else {
@@ -163,13 +214,35 @@ mod android {
         stream.push(unsafe { core::slice::from_raw_parts(data.cast::<u8>(), len) })
     }
 
+    /// Encode PNG via the same bounded stream as the other native formats.
+    pub fn encode_native_png(
+        pixels: &[u8],
+        width: u32,
+        height: u32,
+        stride: u32,
+        output_limit: usize,
+        output: &mut dyn Write,
+    ) -> Result<usize, ImageEncodeError> {
+        encode_native_image(
+            NativeImageEncoding::Png,
+            pixels,
+            width,
+            height,
+            stride,
+            output_limit,
+            output,
+        )
+    }
+
     /// Encode app-owned premultiplied sRGB RGBA into a writer on API30+.
     /// The input includes complete stride bytes for every row. It is not
-    /// copied by the Rust bridge. The final writer may hold partial bytes
+    /// copied by the Rust bridge. JPEG scans visible alpha before writing;
+    /// pad bytes are not pixels and are not scanned. The writer may hold partial bytes
     /// on failure; stage it with AtomicAppFile if publication must be atomic.
     /// The byte cap bounds encoded bytes given to the writer, not platform
     /// memory or time. A writer panic resumes only after C has returned.
-    pub fn encode_native_png(
+    pub fn encode_native_image(
+        encoding: NativeImageEncoding,
         pixels: &[u8],
         width: u32,
         height: u32,
@@ -184,13 +257,28 @@ mod android {
         if output_limit == 0 {
             return Err(ImageEncodeError::OutputLimit);
         }
+        let (format, level, flags) = match encoding {
+            NativeImageEncoding::Png => (PNG, 100, PREMULTIPLIED),
+            NativeImageEncoding::Jpeg(quality) => {
+                if !jpeg_is_opaque(pixels, width, stride) {
+                    return Err(ImageEncodeError::JpegRequiresOpaquePixels);
+                }
+                (JPEG, i32::from(quality.get()), OPAQUE)
+            }
+            NativeImageEncoding::WebpLossy(quality) => {
+                (WEBP_LOSSY, i32::from(quality.get()), PREMULTIPLIED)
+            }
+            NativeImageEncoding::WebpLossless { effort } => {
+                (WEBP_LOSSLESS, i32::from(effort.get()), PREMULTIPLIED)
+            }
+        };
         let compress = compress_api().ok_or(ImageEncodeError::Unavailable)?;
         let info = BitmapInfo {
             width,
             height,
             stride,
             format: RGBA_8888,
-            flags: PREMULTIPLIED,
+            flags,
         };
         let mut stream = EncodeStream {
             writer: output,
@@ -206,10 +294,10 @@ mod android {
                 &info,
                 SRGB,
                 pixels.as_ptr().cast(),
-                PNG,
-                100,
+                format,
+                level,
                 (&mut stream as *mut EncodeStream<'_>).cast(),
-                write_png,
+                write_image,
             )
         };
         if let Some(panic) = stream.panic {
@@ -225,7 +313,7 @@ mod android {
     }
 }
 #[cfg(target_os = "android")]
-pub use android::encode_native_png;
+pub use android::{encode_native_image, encode_native_png};
 
 #[cfg(test)]
 mod tests {
@@ -238,6 +326,22 @@ mod tests {
         assert!(input_len(3, 2, 13).is_err());
         assert!(input_len(u32::MAX, 2, u32::MAX).is_err());
         assert!(input_len(0, 2, 4).is_err());
+    }
+
+    #[test]
+    fn jpeg_checks_all_visible_alpha_and_ignores_padding() {
+        let mut pixels = [22, 25, 27, 255, 0, 0, 0, 0].repeat(2);
+        assert!(jpeg_is_opaque(&pixels, 1, 8));
+        pixels[11] = 254;
+        assert!(!jpeg_is_opaque(&pixels, 1, 8));
+    }
+
+    #[test]
+    fn validates_inclusive_compression_levels() {
+        assert_eq!(ImageCompressionLevel::new(0).unwrap().get(), 0);
+        assert_eq!(ImageCompressionLevel::new(100).unwrap().get(), 100);
+        assert!(ImageCompressionLevel::new(101).is_none());
+        assert!(ImageCompressionLevel::new(255).is_none());
     }
 
     #[test]
