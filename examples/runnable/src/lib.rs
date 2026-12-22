@@ -788,17 +788,27 @@ fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> 
                         session.report_actual(start.elapsed())?;
                         if api_level >= 35 {
                             use lutin_android_bridge::native::{measure_native_work, NativeWorkBreakdown};
-                            // Measure a distinct completed work cycle rather than
-                            // reporting the previous one twice or faking a duration.
-                            let (_, raw) = measure_native_work(|| {
-                                let mut checksum = 0_u64;
-                                for value in 1_u64..=128 {
-                                    checksum ^= std::hint::black_box(value).wrapping_mul(17);
+                            // Short work can fit inside one emulator CPU-clock
+                            // tick. Retry with bounded larger real work, never
+                            // invent a positive component or report it twice.
+                            let mut report = None;
+                            for rounds in [32_768_u64, 131_072, 524_288] {
+                                let (_, raw) = measure_native_work(|| {
+                                    let mut checksum = 0_u64;
+                                    for value in 1..=rounds {
+                                        checksum ^= std::hint::black_box(value).wrapping_mul(17);
+                                    }
+                                    std::hint::black_box(checksum)
+                                });
+                                let timing = raw?;
+                                if timing.thread_cpu.is_zero() || timing.elapsed.is_zero() {
+                                    continue;
                                 }
-                                std::hint::black_box(checksum)
-                            });
-                            let report = NativeWorkBreakdown::from_cpu_measurement(raw?)
-                                .map_err(|error| format!("native measured work breakdown: {error:?}"))?;
+                                report = Some(NativeWorkBreakdown::from_cpu_measurement(timing)
+                                    .map_err(|error| format!("native measured work breakdown: {error:?}"))?);
+                                break;
+                            }
+                            let report = report.ok_or("native clock did not resolve a measured ADPF work cycle")?;
                             match session.report_breakdown(report) {
                                 Ok(()) => log::info!("LutinRS verified structured native ADPF report of measured app work"),
                                 Err(PerformanceHintError::StructuredReportUnavailable)
