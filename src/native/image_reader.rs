@@ -89,7 +89,7 @@ fn lookup_optional(lib: &CStr, name: &CStr) -> Option<NonNull<c_void>> {
     } else {
         0
     };
-    // Only the two fixed public NDK symbols below use this resolver.
+    // Only the fixed public NDK symbols below use this resolver.
     let library = NonNull::new(unsafe { dlopen(lib.as_ptr(), now) })?;
     let result = NonNull::new(unsafe { dlsym(library.as_ptr(), name.as_ptr()) });
     if result.is_none() {
@@ -98,6 +98,7 @@ fn lookup_optional(lib: &CStr, name: &CStr) -> Option<NonNull<c_void>> {
     // Keep a successful library reference for its cached function pointer.
     result
 }
+type GetProducerDataSpace = unsafe extern "C" fn(*mut c_void) -> i32;
 type SetDataSpace = unsafe extern "C" fn(*mut c_void, i32) -> i32;
 type GetDataSpace = unsafe extern "C" fn(*const Image, *mut i32) -> i32;
 fn set_data_space_api() -> Option<SetDataSpace> {
@@ -105,6 +106,14 @@ fn set_data_space_api() -> Option<SetDataSpace> {
     *API.get_or_init(|| {
         lookup_optional(c"libandroid.so", c"ANativeWindow_setBuffersDataSpace")
             .map(|ptr| unsafe { core::mem::transmute::<*mut c_void, SetDataSpace>(ptr.as_ptr()) })
+    })
+}
+fn get_producer_data_space_api() -> Option<GetProducerDataSpace> {
+    static API: OnceLock<Option<GetProducerDataSpace>> = OnceLock::new();
+    *API.get_or_init(|| {
+        lookup_optional(c"libandroid.so", c"ANativeWindow_getBuffersDataSpace").map(|ptr| unsafe {
+            core::mem::transmute::<*mut c_void, GetProducerDataSpace>(ptr.as_ptr())
+        })
     })
 }
 fn get_data_space_api() -> Option<GetDataSpace> {
@@ -245,6 +254,7 @@ pub struct AppRgbaQueue {
     readiness: Option<ReadinessBinding>,
     layout: BufferLayout,
     queued: usize,
+    submitted_color_tag: Option<RgbaColorTag>,
     policy: QueuePolicy,
     has_baseline: bool,
     outstanding: bool,
@@ -287,6 +297,7 @@ impl AppRgbaQueue {
             readiness: None,
             layout,
             queued: 0,
+            submitted_color_tag: None,
             policy,
             has_baseline: false,
             outstanding: false,
@@ -383,8 +394,22 @@ impl AppRgbaQueue {
         status("ANativeWindow_setBuffersDataSpace", unsafe {
             set(producer.as_raw().as_ptr(), raw)
         })?;
+        self.submitted_color_tag = Some(tag);
         self.has_baseline = false;
         Ok(())
+    }
+
+    /// Query the native producer's current setting (API 28+). This is not
+    /// the value reported by the separate AImageReader consumer API.
+    pub fn producer_color_tag(&self) -> Result<RgbaColorTag, ImageQueueError> {
+        let get = get_producer_data_space_api().ok_or(ImageQueueError::ColorTagUnavailable)?;
+        let producer = self.producer.as_ref().ok_or(ImageQueueError::Poisoned)?;
+        // SAFETY: the queue keeps its own producer reference live.
+        let raw = unsafe { get(producer.as_raw().as_ptr()) };
+        if raw < 0 {
+            status("ANativeWindow_getBuffersDataSpace", raw)?;
+        }
+        Ok(RgbaColorTag::from_raw(raw))
     }
 
     /// Post a fully initialized tightly packed app-owned RGBA image.
@@ -599,6 +624,9 @@ pub struct RgbaFrameInfo {
     pub height: usize,
     /// Native producer timestamp, in nanoseconds; no cross-device time base assumed.
     pub timestamp_ns: i64,
+    /// Producer tag explicitly selected for this submission; not a claim
+    /// about the consumer's dataspace report. No tag is inferred from pixels.
+    pub submitted_color_tag: Option<RgbaColorTag>,
 }
 
 /// A native app-owned RGBA frame with metadata but no CPU plane access.
@@ -648,12 +676,14 @@ impl<'queue> AppRgbaFrame<'queue> {
         status("AImage_getTimestamp", unsafe {
             AImage_getTimestamp(image, &mut timestamp_ns)
         })?;
+        let submitted_color_tag = slot.owner.submitted_color_tag;
         Ok(Self {
             slot,
             info: RgbaFrameInfo {
                 width: layout.width(),
                 height: layout.height(),
                 timestamp_ns,
+                submitted_color_tag,
             },
         })
     }
@@ -662,9 +692,10 @@ impl<'queue> AppRgbaFrame<'queue> {
         self.info
     }
 
-    /// Query this exact acquired buffer's tag, without mapping CPU pixels
-    /// (Android API 34+). Missing API is distinct from an unspecified tag.
-    pub fn color_tag(&self) -> Result<RgbaColorTag, ImageQueueError> {
+    /// Query Android's AImage dataspace report (API 34+), without mapping
+    /// CPU pixels. Some implementations derive it from the reader format,
+    /// independently of the producer tag. An absent API is not `Unspecified`.
+    pub fn reported_color_tag(&self) -> Result<RgbaColorTag, ImageQueueError> {
         image_color_tag(&self.slot)
     }
 
@@ -713,8 +744,8 @@ impl AppRgbaImage<'_> {
     pub fn info(&self) -> RgbaFrameInfo {
         self.info
     }
-    /// Query the color interpretation of this exact native buffer.
-    pub fn color_tag(&self) -> Result<RgbaColorTag, ImageQueueError> {
+    /// Query the AImage dataspace report, not the tracked producer tag.
+    pub fn reported_color_tag(&self) -> Result<RgbaColorTag, ImageQueueError> {
         image_color_tag(&self._slot)
     }
     pub fn rows(&self) -> RgbaRows {

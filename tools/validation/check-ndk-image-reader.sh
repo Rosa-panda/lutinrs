@@ -30,6 +30,7 @@ TYPE(AImage_getCropRect,media_status_t(*)(const AImage*,AImageCropRect*));
 TYPE(AImage_getTimestamp,media_status_t(*)(const AImage*,int64_t*));
 #if __ANDROID_API__ >= 34
 TYPE(ANativeWindow_setBuffersDataSpace,int32_t(*)(ANativeWindow*,int32_t));
+TYPE(ANativeWindow_getBuffersDataSpace,int32_t(*)(ANativeWindow*));
 TYPE(AImage_getDataSpace,media_status_t(*)(const AImage*,int32_t*));
 _Static_assert(ADATASPACE_UNKNOWN==0 && ADATASPACE_SRGB==142671872 &&
     ADATASPACE_SRGB_LINEAR==138477568 && ADATASPACE_DISPLAY_P3==143261696,"RGBA dataspace constants");

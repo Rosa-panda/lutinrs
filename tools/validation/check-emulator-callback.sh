@@ -122,7 +122,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS GPU server fence wait extensions unavailable") { gpu_wait_unavailable++ }
             $3 == pid && index($0, "LutinRS verified direct NDK app RGBA image queue with native readiness and generated pixels") { image_queue++ }
             $3 == pid && index($0, "LutinRS verified newest native RGBA preview and bounded backlog") { image_latest++ }
-            $3 == pid && index($0, "LutinRS verified native RGBA buffer color tags without conversion") { image_color++ }
+            $3 == pid && index($0, "LutinRS verified native RGBA producer tags and separate consumer reporting") { image_color++ }
             $3 == pid && index($0, "LutinRS verified native RGBA damage redraw") { image_damage++ }
             $3 == pid && index($0, "LutinRS verified native RGBA metadata, discard and on-demand mapping") { image_metadata++ }
             $3 == pid && index($0, "LutinRS verified bounded native RGBA decode into caller rows") { native_image_decode++ }
@@ -210,7 +210,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS GPU server fence wait extensions unavailable") { gpu_wait_unavailable++ }
             $3 == pid && index($0, "LutinRS verified direct NDK app RGBA image queue with native readiness and generated pixels") { image_queue++ }
             $3 == pid && index($0, "LutinRS verified newest native RGBA preview and bounded backlog") { image_latest++ }
-            $3 == pid && index($0, "LutinRS verified native RGBA buffer color tags without conversion") { image_color++ }
+            $3 == pid && index($0, "LutinRS verified native RGBA producer tags and separate consumer reporting") { image_color++ }
             $3 == pid && index($0, "LutinRS verified native RGBA damage redraw") { image_damage++ }
             $3 == pid && index($0, "LutinRS verified native RGBA metadata, discard and on-demand mapping") { image_metadata++ }
             $3 == pid && index($0, "LutinRS verified bounded native RGBA decode into caller rows") { native_image_decode++ }
@@ -364,7 +364,7 @@ check_activity_replacement() {
             $3 == pid && index($0, "LutinRS GPU server fence wait extensions unavailable") { gpu_wait_unavailable++ }
             $3 == pid && index($0, "LutinRS verified direct NDK app RGBA image queue with native readiness and generated pixels") { image_queue++ }
             $3 == pid && index($0, "LutinRS verified newest native RGBA preview and bounded backlog") { image_latest++ }
-            $3 == pid && index($0, "LutinRS verified native RGBA buffer color tags without conversion") { image_color++ }
+            $3 == pid && index($0, "LutinRS verified native RGBA producer tags and separate consumer reporting") { image_color++ }
             $3 == pid && index($0, "LutinRS verified native RGBA damage redraw") { image_damage++ }
             $3 == pid && index($0, "LutinRS verified native RGBA metadata, discard and on-demand mapping") { image_metadata++ }
             $3 == pid && index($0, "LutinRS verified bounded native RGBA decode into caller rows") { native_image_decode++ }
@@ -479,7 +479,7 @@ check_plain_cloud_launch() {
             $3 == pid && index($0, "LutinRS GPU server fence wait extensions unavailable") { gpu_wait_unavailable++ }
             $3 == pid && index($0, "LutinRS verified direct NDK app RGBA image queue with native readiness and generated pixels") { image_queue++ }
             $3 == pid && index($0, "LutinRS verified newest native RGBA preview and bounded backlog") { image_latest++ }
-            $3 == pid && index($0, "LutinRS verified native RGBA buffer color tags without conversion") { image_color++ }
+            $3 == pid && index($0, "LutinRS verified native RGBA producer tags and separate consumer reporting") { image_color++ }
             $3 == pid && index($0, "LutinRS verified native RGBA damage redraw") { image_damage++ }
             $3 == pid && index($0, "LutinRS verified native RGBA metadata, discard and on-demand mapping") { image_metadata++ }
             $3 == pid && index($0, "LutinRS verified bounded native RGBA decode into caller rows") { native_image_decode++ }

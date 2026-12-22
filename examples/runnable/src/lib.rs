@@ -852,6 +852,9 @@ fn verify_native_queue_color_tags() -> Result<(), Box<dyn std::error::Error>> {
         queue
             .set_color_tag(RgbaColorTag::LinearSrgb)
             .map_err(|e| e.to_string())?;
+        if queue.producer_color_tag().map_err(|e| e.to_string())? != RgbaColorTag::LinearSrgb {
+            return Err("native window did not accept the linear producer tag".into());
+        }
         queue
             .post_rgba_generated(|_, _| pixel)
             .map_err(|e| e.to_string())?;
@@ -865,9 +868,10 @@ fn verify_native_queue_color_tags() -> Result<(), Box<dyn std::error::Error>> {
             .try_acquire_frame()
             .map_err(|e| e.to_string())?
             .ok_or("missing linear frame")?;
-        if frame.color_tag().map_err(|e| e.to_string())? != RgbaColorTag::LinearSrgb {
-            return Err("consumer did not observe the actual linear buffer tag".into());
+        if frame.info().submitted_color_tag != Some(RgbaColorTag::LinearSrgb) {
+            return Err("app queue lost its tracked linear producer tag".into());
         }
+        let linear_report = frame.reported_color_tag().map_err(|e| e.to_string())?;
         let image = frame.map().map_err(|e| e.to_string())?;
         let expected = pixel.repeat(3);
         if image.row(0) != Some(expected.as_slice()) || image.row(1) != Some(expected.as_slice()) {
@@ -878,6 +882,9 @@ fn verify_native_queue_color_tags() -> Result<(), Box<dyn std::error::Error>> {
         queue
             .set_color_tag(RgbaColorTag::Srgb)
             .map_err(|e| e.to_string())?;
+        if queue.producer_color_tag().map_err(|e| e.to_string())? != RgbaColorTag::Srgb {
+            return Err("native window did not accept the sRGB producer tag".into());
+        }
         let rect = PixelRect::new(0, 0, 1, 1).ok_or("bad synthetic damage bounds")?;
         if !matches!(
             queue.post_rgba_damage(rect, |_, _| unreachable!()),
@@ -892,18 +899,22 @@ fn verify_native_queue_color_tags() -> Result<(), Box<dyn std::error::Error>> {
             .try_acquire()
             .map_err(|e| e.to_string())?
             .ok_or("missing sRGB frame")?;
-        if image.color_tag().map_err(|e| e.to_string())? != RgbaColorTag::Srgb
+        let srgb_report = image.reported_color_tag().map_err(|e| e.to_string())?;
+        if image.info().submitted_color_tag != Some(RgbaColorTag::Srgb)
             || image.row(0) != Some(expected.as_slice())
             || image.row(1) != Some(expected.as_slice())
         {
-            return Err("consumer did not observe sRGB metadata over the original bytes".into());
+            return Err("app queue lost its sRGB producer tag or original bytes".into());
         }
+        log::info!(
+            "LutinRS AImage format-derived or native reports: {linear_report:?}, {srgb_report:?}"
+        );
         Ok(())
     })
     .join()
     .map_err(|_| "native color tags worker panicked")?;
     result?;
-    log::info!("LutinRS verified native RGBA buffer color tags without conversion");
+    log::info!("LutinRS verified native RGBA producer tags and separate consumer reporting");
     Ok(())
 }
 

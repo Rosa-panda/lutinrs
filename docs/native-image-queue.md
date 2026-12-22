@@ -188,10 +188,16 @@ path only. See the [NDK newest-image contract](https://developer.android.com/ndk
 
 ### Color tags on unconverted native RGBA buffers
 
-On API 28+ the queue author may request a fixed color interpretation for
-future submissions using `ANativeWindow_setBuffersDataSpace`. This labels
-matching app-written bytes and does not perform any conversion. The queue
-must be drained, and a tag change requires a new complete frame before
-accepting damage. API 34+ can query the exact acquired frame via
-`AImage_getDataSpace` before mapping it. Unsupported APIs report unavailability
-rather than substituting a guessed color interpretation.
+On API 28+ the queue can set and read its own producer's color tag using
+`ANativeWindow_setBuffersDataSpace` and `ANativeWindow_getBuffersDataSpace`.
+The queue must be drained, and a tag change requires a new complete frame before
+accepting damage. The app must write bytes in the matching color space; setting
+a tag does not convert them. For its own submissions, the queue retains the
+explicitly selected producer tag as separate Rust provenance metadata.
+
+On API 34+ `reported_color_tag` returns what `AImage_getDataSpace` reports
+for the acquired image, without CPU mapping. It is not proof that Android
+preserved the producer tag in this getter. For example, the [Android 15 AImage
+implementation](https://android.googlesource.com/platform/frameworks/av/+/refs/tags/android-15.0.0_r1/media/ndk/NdkImage.cpp)
+derives the reported value from the reader's public format. An unavailable
+symbol returns an error rather than an invented or presumed value.
