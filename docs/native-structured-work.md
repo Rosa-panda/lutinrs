@@ -19,3 +19,11 @@ and [AOSP hint implementation](https://android.googlesource.com/platform/framewo
 The disposable app uses two distinct deterministic work cycles and
 measures the calling thread. It reports an actual structured result only
 if the device supports the service; no GPU duration is fabricated.
+
+
+The same app session can explicitly request power-efficient scheduling
+or restore the default using API 35's advisory native preference. The
+Rust session remembers only successfully acknowledged requests and
+does not repeat an unchanged request. It never changes system policy
+or CPU frequency. The disposable fixture restores its own default and
+does not infer measured battery savings from Android acceptance.

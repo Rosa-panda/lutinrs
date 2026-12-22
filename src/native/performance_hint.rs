@@ -69,6 +69,25 @@ fn structured_api() -> Option<&'static StructuredApi> {
     })
     .as_ref()
 }
+type SetPowerPreference = unsafe extern "C" fn(*mut Session, bool) -> i32;
+fn power_preference_api() -> Option<SetPowerPreference> {
+    static API: OnceLock<Option<SetPowerPreference>> = OnceLock::new();
+    *API.get_or_init(|| {
+        super::image_reader::lookup_optional(
+            c"libandroid.so",
+            c"APerformanceHint_setPreferPowerEfficiency",
+        )
+        // SAFETY: fixed public API-35 symbol with the header-checked bool ABI.
+        .map(|ptr| unsafe { core::mem::transmute::<*mut c_void, SetPowerPreference>(ptr.as_ptr()) })
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HintPowerPreference {
+    Default,
+    PreferEfficiency,
+}
+
 struct Api {
     manager: unsafe extern "C" fn() -> *mut Manager,
     create: unsafe extern "C" fn(*mut Manager, *const i32, usize, i64) -> *mut Session,
@@ -142,6 +161,7 @@ pub enum PerformanceHintError {
     Unavailable,
     InvalidDuration,
     StructuredReportUnavailable,
+    PowerPreferenceUnavailable,
     Native { operation: &'static str, code: i32 },
 }
 impl core::fmt::Display for PerformanceHintError {
@@ -175,6 +195,7 @@ pub struct AppPerformanceHintSession {
     target_ns: i64,
     preferred: Option<Duration>,
     structured: Option<WorkSlot>,
+    power_preference: Option<HintPowerPreference>,
     _thread: PhantomData<Rc<()>>,
 }
 impl AppPerformanceHintSession {
@@ -200,6 +221,7 @@ impl AppPerformanceHintSession {
             target_ns,
             preferred,
             structured: None,
+            power_preference: None,
             _thread: PhantomData,
         })
     }
@@ -254,6 +276,34 @@ impl AppPerformanceHintSession {
             (slot.api.report)(self.raw.as_ptr(), slot.raw.as_ptr())
         };
         check("APerformanceHint_reportActualWorkDuration2", result)
+    }
+
+    /// The last preference accepted by Android for this session. Before a
+    /// successful call this is unknown; it is never a read of CPU policy.
+    pub fn last_power_preference(&self) -> Option<HintPowerPreference> {
+        self.power_preference
+    }
+
+    /// Explicit native API-35 advisory mode for this app session. A same
+    /// accepted request is idempotent. Platform failure preserves the last
+    /// acknowledged value; no other app or CPU frequency is controlled.
+    pub fn set_power_preference(
+        &mut self,
+        preference: HintPowerPreference,
+    ) -> Result<(), PerformanceHintError> {
+        if self.power_preference == Some(preference) {
+            return Ok(());
+        }
+        let set = power_preference_api().ok_or(PerformanceHintError::PowerPreferenceUnavailable)?;
+        // SAFETY: live owned session, caller chose the current app's mode.
+        check("APerformanceHint_setPreferPowerEfficiency", unsafe {
+            set(
+                self.raw.as_ptr(),
+                preference == HintPowerPreference::PreferEfficiency,
+            )
+        })?;
+        self.power_preference = Some(preference);
+        Ok(())
     }
 
     pub fn target_duration(&self) -> Duration {

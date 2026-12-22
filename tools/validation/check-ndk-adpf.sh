@@ -34,6 +34,7 @@ TYPE(AWorkDuration_setWorkPeriodStartTimestampNanos,void(*)(AWorkDuration*,int64
 TYPE(AWorkDuration_setActualTotalDurationNanos,void(*)(AWorkDuration*,int64_t));
 TYPE(AWorkDuration_setActualCpuDurationNanos,void(*)(AWorkDuration*,int64_t));
 TYPE(AWorkDuration_setActualGpuDurationNanos,void(*)(AWorkDuration*,int64_t));
+TYPE(APerformanceHint_setPreferPowerEfficiency,int(*)(APerformanceHintSession*,bool));
 TYPE(APerformanceHint_reportActualWorkDuration2,int(*)(APerformanceHintSession*,AWorkDuration*));
 static_assert(sizeof(AThermalHeadroomThreshold)==8 && offsetof(AThermalHeadroomThreshold,thermalStatus)==4);
 #endif

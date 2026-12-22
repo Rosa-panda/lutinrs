@@ -791,6 +791,31 @@ fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> 
                         if session.target_duration() != std::time::Duration::from_millis(20) {
                             return Err("performance hint target mismatch".into());
                         }
+                        if api_level >= 35 {
+                            use lutin_android_bridge::native::HintPowerPreference;
+                            if session.last_power_preference().is_some() {
+                                return Err("fresh ADPF session inferred a power preference".into());
+                            }
+                            match session.set_power_preference(HintPowerPreference::PreferEfficiency) {
+                                Ok(()) => {
+                                    session.set_power_preference(HintPowerPreference::PreferEfficiency)?;
+                                    if session.last_power_preference() != Some(HintPowerPreference::PreferEfficiency) {
+                                        return Err("ADPF did not keep the accepted preference".into());
+                                    }
+                                    session.set_power_preference(HintPowerPreference::Default)?;
+                                    if session.last_power_preference() != Some(HintPowerPreference::Default) {
+                                        return Err("ADPF did not restore the accepted default preference".into());
+                                    }
+                                    log::info!("LutinRS verified native ADPF efficiency preference and default restore");
+                                }
+                                Err(PerformanceHintError::PowerPreferenceUnavailable)
+                                | Err(PerformanceHintError::Native {
+                                    operation: "APerformanceHint_setPreferPowerEfficiency",
+                                    code: 38 | -38,
+                                }) => log::info!("LutinRS native ADPF efficiency preference unavailable"),
+                                Err(error) => return Err(error.into()),
+                            }
+                        }
                         drop(session);
                         log::info!("LutinRS verified own thread native performance hint session");
                     }
