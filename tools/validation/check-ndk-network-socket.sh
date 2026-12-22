@@ -9,6 +9,8 @@ cat > "$src" <<'C'
 #include <sys/socket.h>
 #include <sys/uio.h>
 #include <linux/time_types.h>
+#include <linux/tcp.h>
+#include <netinet/in.h>
 #include <stddef.h>
 static_assert(std::is_same_v<net_handle_t,uint64_t>);
 static_assert(std::is_same_v<decltype(&android_setsocknetwork),int(*)(uint64_t,int)>);
@@ -23,6 +25,13 @@ static_assert(sizeof(mmsghdr)==8*sizeof(void*) && offsetof(mmsghdr,msg_len)==7*s
 static_assert(std::is_same_v<decltype(&sendmmsg),int(*)(int,const mmsghdr*,unsigned int,int)>);
 static_assert(std::is_same_v<decltype(&recvmmsg),int(*)(int,mmsghdr*,unsigned int,int,const timespec*)>);
 static_assert(std::is_same_v<decltype(&setsockopt),int(*)(int,int,int,const void*,socklen_t)>);
+
+static_assert(IPPROTO_TCP==6 && TCP_INFO==11);
+static_assert(std::is_same_v<decltype(&getsockopt),int(*)(int,int,int,void*,socklen_t*)>);
+static_assert(offsetof(tcp_info,tcpi_state)==0 && offsetof(tcp_info,tcpi_unacked)==24);
+static_assert(offsetof(tcp_info,tcpi_rtt)==68 && offsetof(tcp_info,tcpi_rttvar)==72 && offsetof(tcp_info,tcpi_snd_cwnd)==80);
+static_assert(offsetof(tcp_info,tcpi_total_retrans)==100 && offsetof(tcp_info,tcpi_bytes_acked)==120 && offsetof(tcp_info,tcpi_bytes_received)==128);
+static_assert(offsetof(tcp_info,tcpi_notsent_bytes)==144 && offsetof(tcp_info,tcpi_min_rtt)==148);
 
 C
 for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26; do

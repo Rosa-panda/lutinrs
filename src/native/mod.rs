@@ -227,6 +227,10 @@ pub use performance_hint::{with_current_hint_worker, AppHintWorker, AppHintWorke
 mod datagram_timestamp;
 #[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
 pub use datagram_timestamp::{ConnectedUdpBatchSender, DatagramParts, MAX_CONNECTED_DATAGRAM_SEND_BATCH, DatagramQueueDrops, DatagramRealtime, DatagramStamp, ReceivedDatagram, TimestampedUdp, MAX_TIMESTAMPED_DATAGRAM_BATCH};
+#[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
+mod tcp_transport_info;
+#[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
+pub use tcp_transport_info::{tcp_transport_info, TcpTransportInfo};
 mod capability;
 pub use capability::{ApiEligibility, NativeFacility, NativeRequirement};
 #[cfg(target_os = "android")]

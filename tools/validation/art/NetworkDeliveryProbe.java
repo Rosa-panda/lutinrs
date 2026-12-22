@@ -14,6 +14,7 @@ public final class NetworkDeliveryProbe extends Instrumentation {
     private static native int observe(Context context, ClassLoader loader);
     private static native int verifySocketBinding(Network network);
     private static native int verifyPrivateDatagramTimestamp();
+    private static native int verifyPrivateTcpInfo();
 
     @Override public void onCreate(Bundle extras) {
         super.onCreate(extras);
@@ -71,6 +72,13 @@ public final class NetworkDeliveryProbe extends Instrumentation {
                     output.putString("lutinrs_udp_queue_overflow", "verified cumulative overflow on private loopback only");
                     output.putString("lutinrs_udp_receive_batch", "verified bounded recvmmsg on private loopback only");
                     output.putString("lutinrs_udp_send_batch", "verified scatter-gather datagrams and accepted prefix on private loopback only");
+                    int tcp = verifyPrivateTcpInfo();
+                    if (tcp != 0) {
+                        output.putInt("lutinrs_tcp_info_failure", tcp);
+                        finish(result, output);
+                        return;
+                    }
+                    output.putString("lutinrs_tcp_info", "verified TCP_INFO byte delta on private loopback only");
 
                 }
                 result = Activity.RESULT_OK;

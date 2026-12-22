@@ -150,3 +150,22 @@ ABI: [Bionic Android 15 socket header](https://github.com/aosp-mirror/platform_b
 and NDK r27c checks for all four Android targets. Partial progress follows
 [Linux sendmmsg(2)](https://man7.org/linux/man-pages/man2/sendmmsg.2.html)
 and the [Linux v6.12 native send loop](https://github.com/torvalds/linux/blob/v6.12/net/socket.c).
+
+### App-owned TCP transport snapshot
+
+`tcp_transport_info` borrows an existing `TcpStream` and reads its
+kernel counters with one `getsockopt(TCP_INFO)`. It sends no traffic
+and does not alter the socket. The fixed-width UAPI prefix exposes
+congestion window in segments, pending packets, and RTT estimates in
+microseconds. The length copied by the kernel governs which extensions
+are present. Missing bytes are not zero, and the kernel's missing
+minimum RTT sentinel is not a 71-minute observation. Neither loopback
+RTT nor bytes acknowledged indicates application latency or delivery.
+
+NDK r27c checks every field offset across four Android ABIs. Linux v6.12
+[UAPI fields](https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/tcp.h),
+[kernel copy limit](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/tcp.c#L4117-L4129)
+and [minimum RTT contract](https://github.com/torvalds/linux/blob/v6.12/include/net/tcp.h#L744-L748)
+are the source references. The host and socket-enabled ART fixtures send
+a fixed synthetic message between two private loopback sockets and check
+the exact receiver-counter delta. No external endpoint is used.

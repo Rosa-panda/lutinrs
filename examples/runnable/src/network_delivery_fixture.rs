@@ -376,3 +376,36 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateD
     })();
     result.err().map_or(0, i32::from)
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateTcpInfo(
+    _: *mut core::ffi::c_void,
+    _: *mut core::ffi::c_void,
+) -> i32 {
+    use lutin_android_bridge::native::tcp_transport_info;
+    use std::{io::{Read, Write}, net::{Ipv4Addr, TcpListener, TcpStream}, time::Duration};
+    let result = (|| -> Result<(), u8> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| 1)?;
+        let address = listener.local_addr().map_err(|_| 2)?;
+        if !address.ip().is_loopback() { return Err(3); }
+        let timeout = Duration::from_secs(1);
+        let mut sender = TcpStream::connect_timeout(&address, timeout).map_err(|_| 4)?;
+        let (mut receiver, peer) = listener.accept().map_err(|_| 5)?;
+        if !peer.ip().is_loopback() { return Err(6); }
+        sender.set_write_timeout(Some(timeout)).map_err(|_| 7)?;
+        receiver.set_read_timeout(Some(timeout)).map_err(|_| 8)?;
+        let before = tcp_transport_info(&receiver).map_err(|_| 9)?;
+        if before.state != 1 || before.congestion_window_segments == 0 { return Err(10); }
+        sender.write_all(b"tcp-info").map_err(|_| 11)?;
+        let mut data = [0_u8; 8];
+        receiver.read_exact(&mut data).map_err(|_| 12)?;
+        let after = tcp_transport_info(&receiver).map_err(|_| 13)?;
+        if data != *b"tcp-info" || before.bytes_received.zip(after.bytes_received)
+            .and_then(|(before, after)| after.checked_sub(before)) != Some(8)
+        {
+            return Err(14);
+        }
+        Ok(())
+    })();
+    result.err().map_or(0, i32::from)
+}
