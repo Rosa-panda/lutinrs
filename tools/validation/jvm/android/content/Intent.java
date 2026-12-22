@@ -7,12 +7,18 @@ public final class Intent {
     public String targetClass;
     private String action;
     private String mime;
+    private android.net.Uri data;
     public String category;
     public String syntheticData;
     public Intent chooserPayload;
     private final Map<String,Object> extras = new HashMap<>();
     public Intent() {}
     public Intent(String action) { this.action=action; }
+    public Intent(String action, android.net.Uri data) {
+        this.action=action;
+        this.data=data;
+    }
+    public android.net.Uri getData() { return data; }
     public Intent addCategory(String value) { category=value; return this; }
     public Intent setType(String value) { mime=value; return this; }
     public static Intent createChooser(Intent payload, CharSequence title) {

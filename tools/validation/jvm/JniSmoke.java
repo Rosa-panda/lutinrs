@@ -25,6 +25,7 @@ public final class JniSmoke {
     private static native int configuration(android.content.Context context);
     private static native int windowInsetsMissing(android.app.Activity activity);
     private static native int sharesheet(android.app.Activity activity);
+    private static native int dialer(android.app.Activity activity, boolean prefill);
     private static native int notifications(android.app.Activity activity, boolean available);
     private static native int communicationAudio(android.content.Context context, int mode);
     private static native int voipEndpointList(Object list, int mode);
@@ -322,6 +323,17 @@ public final class JniSmoke {
         if (selectedFd(document, docResult) != 0) throw new AssertionError("selected document fd mismatch");
         docResult.syntheticData = "file:///not-a-user-content-uri";
         if (documentResult(docResult, 3) != 0) throw new AssertionError("non-content picker result accepted");
+        android.app.Activity dial = new android.app.Activity();
+        if (dialer(dial, false) != 0
+                || !"android.intent.action.DIAL".equals(dial.lastStarted.getAction())
+                || dial.lastStarted.targetPackage != null || dial.lastStarted.getData() != null)
+            throw new AssertionError("dialer launch without prefill");
+        if (dialer(dial, true) != 0
+                || !"android.intent.action.DIAL".equals(dial.lastStarted.getAction())
+                || dial.lastStarted.targetPackage != null
+                || !"tel".equals(dial.lastStarted.getData().getScheme())
+                || !"+12025550123".equals(dial.lastStarted.getData().getSchemeSpecificPart()))
+            throw new AssertionError("dialer launch with synthetic prefill");
         android.app.Activity sharing = new android.app.Activity();
         if (sharesheet(sharing) != 0 || !sharing.lastStarted.getAction().equals("android.intent.action.CHOOSER")
                 || sharing.lastStarted.targetPackage != null

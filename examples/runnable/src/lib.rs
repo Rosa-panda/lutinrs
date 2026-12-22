@@ -3373,6 +3373,24 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                     log::info!("LutinRS verified local app VoIP attributes");
                     verify_voip_handshake(&vm, env, activity)?;
                 }
+                {
+                    // Only construct and inspect synthetic requests. Never open
+                    // the system phone UI from the Android test fixture.
+                    use lutin_android_bridge::raw::android::DialNumber;
+                    let number = DialNumber::new("+12025550123")?;
+                    let other = DialNumber::new("00123")?;
+                    let empty = env.prepare_system_dialer(None)?;
+                    let filled = env.prepare_system_dialer(Some(number))?;
+                    if !empty.matches(None)?
+                        || empty.matches(Some(number))?
+                        || !filled.matches(Some(number))?
+                        || filled.matches(Some(other))?
+                        || filled.matches(None)?
+                    {
+                        return Err("framework dialer request did not match its input".into());
+                    }
+                    log::info!("LutinRS verified user-mediated dialer Intent without launching");
+                }
                 verify_app_assets(env, activity)?;
                 verify_app_metadata(env, activity, cloud_launcher)?;
                 verify_app_resources(env, activity)?;

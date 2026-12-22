@@ -94,3 +94,21 @@ without making a Java list call. This fixture uses
 [Android Instrumentation](https://developer.android.com/reference/android/app/Instrumentation)
 in its own app package and does not start, register or route a call. No
 fixture is included unless the cloud smoke build opts in.
+
+### User-mediated system dialer
+
+The normal phone handoff is separate from app-owned VoIP.
+`Env::prepare_system_dialer` makes a frame-local
+[`ACTION_DIAL` Intent](https://developer.android.com/guide/components/intents-common#Phone)
+optionally prefilled with an app-supplied plain number. Rust constructs the
+opaque tel URI with
+[`Uri.fromParts`](https://developer.android.com/reference/android/net/Uri#fromParts(java.lang.String,java.lang.String,java.lang.String))
+and no fragment; USSD/MMI syntax, separators and URI fragments are not accepted.
+As in the
+[AOSP Dialer manifest](https://android.googlesource.com/platform/packages/apps/Dialer/+/android-cts-7.1_r24/AndroidManifest.xml),
+the OS matches the user-visible action and scheme. Only the foreground
+`MainThread::show_system_dialer` path starts that Intent, after an explicit
+app-user action. It neither selects a carrier account nor requests CALL_PHONE,
+and does not invoke ACTION_CALL. Host CheckJNI checks dispatch into a non-launching
+Activity stub. The Android fixture builds and checks synthetic
+empty and prefilled Intents without opening the dialer or placing a call.

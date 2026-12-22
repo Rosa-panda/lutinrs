@@ -77,6 +77,9 @@ pub use voip_account::{
 };
 #[path = "communication_audio.rs"]
 mod communication_audio;
+#[path = "dialer.rs"]
+mod dialer;
+pub use dialer::{DialNumber, InvalidDialNumber, PreparedSystemDialer};
 #[path = "documents.rs"]
 mod documents;
 pub use communication_audio::{

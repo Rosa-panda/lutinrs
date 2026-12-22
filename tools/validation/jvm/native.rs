@@ -759,6 +759,24 @@ extern "system" fn Java_JniSmoke_windowInsetsMissing(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_dialer(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    activity: *mut c_void,
+    prefill: u8,
+) -> i32 {
+    use raw::android::DialNumber;
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let main = env.android_main_thread().unwrap().unwrap();
+    let number = (prefill != 0).then(|| DialNumber::new("+12025550123").unwrap());
+    let prepared = env.prepare_system_dialer(number).unwrap();
+    assert!(prepared.matches(number).unwrap());
+    // This is a host stub Activity that only stores the argument in memory.
+    unsafe { main.show_system_dialer(NonNull::new(activity).unwrap(), number) }.unwrap();
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_sharesheet(
     ptr: *mut c_void,
     _: *mut c_void,

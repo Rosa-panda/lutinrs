@@ -4,4 +4,10 @@ public final class Uri {
     public final String text;
     private Uri(String text) { this.text=text; }
     public static Uri parse(String text) { return new Uri(text); }
+    public static Uri fromParts(String scheme, String part, String fragment) {
+        if (fragment != null) throw new AssertionError("fixture expects no fragment");
+        return new Uri(scheme + ":" + part);
+    }
+    public String getScheme() { return text.substring(0, text.indexOf(':')); }
+    public String getSchemeSpecificPart() { return text.substring(text.indexOf(':') + 1); }
 }
