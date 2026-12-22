@@ -448,6 +448,48 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_closeO
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyFencedOwnYuvImage(
+    _: *mut c_void,
+    _: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::native::YuvFrameWaitError;
+    use std::time::{Duration, Instant};
+    SURFACE_READER.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let Some(reader) = slot.as_mut() else { return 1 };
+        let (_, mut consumer) = reader.split();
+        let expires = Instant::now() + Duration::from_millis(900);
+        let mut pending = loop {
+            match consumer.try_next_async() {
+                Ok(Some(frame)) => break frame,
+                Ok(None) if Instant::now() < expires => std::thread::sleep(Duration::from_millis(2)),
+                Ok(None) => return 2,
+                Err(_) => return 3,
+            }
+        };
+        if pending.acquire_fence_fd().is_none() {
+            return 4;
+        }
+        let mut frame = loop {
+            match pending.try_into_ready() {
+                Ok(frame) => break frame,
+                Err((owner, YuvFrameWaitError::Pending)) if Instant::now() < expires => {
+                    pending = owner;
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err((_, YuvFrameWaitError::Pending)) => return 5,
+                Err(_) => return 6,
+            }
+        };
+        match frame.view() {
+            Ok(view) if view.sample(2, 2) == Some([41, 119, 173]) => 0,
+            Ok(_) => 7,
+            Err(_) => 8,
+        }
+    })
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_checkSurfaceTextureProducer(
     raw: *mut c_void,
     _: *mut c_void,

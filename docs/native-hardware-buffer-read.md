@@ -133,3 +133,13 @@ discard exercised fence forwarding.
 References: [NDK image-reader ABI](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/main/media/ndk/include/media/NdkImageReader.h)
 [AOSP reader acquire/release implementation](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/main/media/ndk/NdkImageReader.cpp),
 and [AOSP Fence::dup](https://android.googlesource.com/platform/frameworks/native/+/65a1504/libs/ui/Fence.cpp).
+
+The independent API 34+ ART producer probe also uses public SDK EGL and
+ImageWriter calls to place an actual offscreen EGL sync-file on one
+private YUV image. It requires Rust to receive an actual producer FD,
+then validates known image bytes only after promotion. This is a
+synchronization correctness fixture, not a throughput measurement. No
+hidden Java sync-fence FD constructor or accessor is used.
+
+References: [SDK EGL fence duplication](https://developer.android.com/reference/android/opengl/EGLExt)
+and [SDK Image.setFence](https://developer.android.com/reference/android/media/Image#setFence(android.hardware.SyncFence)).

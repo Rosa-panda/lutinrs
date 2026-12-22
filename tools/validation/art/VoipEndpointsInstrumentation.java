@@ -9,6 +9,20 @@ import android.system.OsConstants;
 import java.nio.ByteBuffer;
 import android.content.Context;
 import android.hardware.HardwareBuffer;
+import android.hardware.SyncFence;
+import android.graphics.ImageFormat;
+import android.media.Image;
+import android.media.ImageWriter;
+import android.opengl.EGL14;
+import android.opengl.EGL15;
+import android.opengl.EGLConfig;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLExt;
+import android.opengl.EGLSurface;
+import android.opengl.EGLSync;
+import android.opengl.GLES20;
+import java.io.IOException;
 import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraManager;
@@ -125,6 +139,94 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
         return status != 0 ? status : closed;
     }
 
+    private static native int verifyFencedOwnYuvImage();
+
+    // Test-only SDK producer. Java's public EGL<->SyncFence handoff is used
+    // deliberately: SyncFence fd import/export helpers are hidden Android APIs.
+    private static int checkOwnYuvProducerFence() throws IOException {
+        final int eglSyncNativeFenceAndroid = 0x3144;
+        Surface surface = exportOwnSurface();
+        if (surface == null) return 21;
+        EGLDisplay display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+        EGLContext context = EGL14.EGL_NO_CONTEXT;
+        EGLSurface pbuffer = EGL14.EGL_NO_SURFACE;
+        EGLSync sync = EGL15.EGL_NO_SYNC;
+        boolean initialized = false;
+        try {
+            int[] version = new int[2];
+            if (display == EGL14.EGL_NO_DISPLAY
+                    || !EGL14.eglInitialize(display, version, 0, version, 1)) return 22;
+            initialized = true;
+            int[] configAttributes = {
+                    EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+                    EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                    EGL14.EGL_RED_SIZE, 8, EGL14.EGL_NONE,
+            };
+            EGLConfig[] configs = new EGLConfig[1];
+            int[] count = new int[1];
+            if (!EGL14.eglChooseConfig(display, configAttributes, 0, configs, 0, 1, count, 0)
+                    || count[0] == 0) return 23;
+            context = EGL14.eglCreateContext(display, configs[0], EGL14.EGL_NO_CONTEXT,
+                    new int[] { EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE }, 0);
+            pbuffer = EGL14.eglCreatePbufferSurface(display, configs[0],
+                    new int[] { EGL14.EGL_WIDTH, 4, EGL14.EGL_HEIGHT, 4, EGL14.EGL_NONE }, 0);
+            if (context == EGL14.EGL_NO_CONTEXT || pbuffer == EGL14.EGL_NO_SURFACE
+                    || !EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)) return 24;
+            // Private offscreen work; nothing obtained from the display.
+            GLES20.glClearColor(0, 1, 0, 1);
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+            sync = EGL15.eglCreateSync(display, eglSyncNativeFenceAndroid,
+                    new long[] { EGL14.EGL_NONE }, 0);
+            if (sync == EGL15.EGL_NO_SYNC) return 25;
+            GLES20.glFlush();
+            try (SyncFence fence = EGLExt.eglDupNativeFenceFDANDROID(display, sync);
+                 ImageWriter writer = ImageWriter.newInstance(surface, 2, ImageFormat.YUV_420_888)) {
+                if (!fence.isValid()) return 26;
+                Image frame = writer.dequeueInputImage();
+                boolean queued = false;
+                try {
+                    Image.Plane[] planes = frame.getPlanes();
+                    byte[] synthetic = {41, 119, (byte) 173};
+                    if (planes.length != synthetic.length) return 27;
+                    for (int i = 0; i < planes.length; i++) {
+                        ByteBuffer bytes = planes[i].getBuffer();
+                        // Chroma planes can overlap in a semiplanar image.
+                        // Write only actual samples, not all bytes of the view.
+                        int width = i == 0 ? 12 : 6;
+                        int height = i == 0 ? 8 : 4;
+                        for (int row = 0; row < height; row++) {
+                            for (int col = 0; col < width; col++) {
+                                int offset = row * planes[i].getRowStride()
+                                        + col * planes[i].getPixelStride();
+                                bytes.put(offset, synthetic[i]);
+                            }
+                        }
+                    }
+                    frame.setFence(fence);
+                    writer.queueInputImage(frame);
+                    queued = true;
+                    return verifyFencedOwnYuvImage();
+                } finally {
+                    if (!queued) frame.close();
+                }
+            }
+        } finally {
+            if (initialized) {
+                if (sync != EGL15.EGL_NO_SYNC) EGL15.eglDestroySync(display, sync);
+                EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE,
+                        EGL14.EGL_NO_CONTEXT);
+                if (pbuffer != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, pbuffer);
+                if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context);
+                EGL14.eglTerminate(display);
+            }
+            try {
+                surface.release();
+            } finally {
+                closeOwnSurfaceFixture();
+            }
+        }
+    }
+
     private static native int checkSurfaceTextureProducer(Object texture, Object wrong);
 
     private static int verifySurfaceTextureProducer() {
@@ -228,6 +330,11 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
             int motion = checkMotionEventCopy();
             int surface = verifySurfaceHandoff();
             int texture = verifySurfaceTextureProducer();
+            int producerFence = checkOwnYuvProducerFence();
+            if (producerFence == 0) {
+                result.putString("lutinrs_yuv_producer_fence", "received a real producer sync-file before accessing the app YUV frame");
+            } else result.putInt("lutinrs_yuv_producer_fence_failure", producerFence);
+
             if (texture == 0) result.putString("lutinrs_surface_texture", "verified retained app SurfaceTexture producer and Java lifetime on ART");
             else result.putInt("lutinrs_surface_texture_failure", texture);
             if (surface == 0) result.putString("lutinrs_java_surface", "verified independent app Surface references across JNI on ART");
@@ -246,7 +353,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
             } else {
                 result.putInt("camera_metadata_verification_status", camera);
             }
-            if (verification == 0 && failureVerification == 0 && network == 0) {
+            if (verification == 0 && failureVerification == 0 && network == 0 && producerFence == 0) {
                 if (camera == 0 && memory == 0 && hardware == 0 && motion == 0 && surface == 0 && texture == 0) code = Activity.RESULT_OK;
                 result.putString("lutinrs_network_dex", "verified Rust-generated NetworkCallback construction and dispatch on ART");
                 result.putString("lutinrs_network_callback", "verified default-network ABI and permission refusal on ART");
@@ -264,7 +371,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
                 result.putInt("network_verification_status", network);
                 result.putInt("failure_verification_status", failureVerification);
             }
-        } catch (ReflectiveOperationException | CameraAccessException | ErrnoException | RuntimeException | LinkageError exception) {
+        } catch (ReflectiveOperationException | CameraAccessException | IOException | ErrnoException | RuntimeException | LinkageError exception) {
             result.putString("failure", exception.getClass().getSimpleName());
         }
         finish(code, result);
