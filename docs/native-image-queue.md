@@ -70,3 +70,18 @@ returned area, and logs how many pixels were redrawn. This measures the
 fixture contract, not real-device performance or guaranteed partial work.
 See the [NDK native window lock contract](https://developer.android.com/ndk/reference/group/a-native-window#ANativeWindow_lock)
 and [AOSP Surface::lock](https://android.googlesource.com/platform/frameworks/native/+/refs/heads/main/libs/gui/Surface.cpp).
+
+### Metadata and on-demand CPU access
+
+`try_acquire_frame` acquires a native frame, validates its format, full crop
+and dimensions, and exposes the producer timestamp without requesting plane
+stride or data. Drop it if only metadata was needed, or call `map` for the
+checked CPU row view. `try_discard` also avoids projecting metadata when the
+caller only needs to consume the next frame. All three paths retain
+single-flight ownership and use direct native deletion for release.
+This is not asynchronous fence acquisition: the native queue can still
+wait for its producer fence. The [NDK plane contract](https://developer.android.com/ndk/reference/group/media#AImage_getPlaneData)
+and [Android 15 AImage implementation](https://android.googlesource.com/platform/frameworks/av/+/refs/tags/android-security-15.0.0_r8/media/ndk/NdkImage.cpp)
+separate metadata from plane access. Emulator coverage verifies that
+metadata-only release and discard free the slot and the next frame still
+maps with matching metadata and exact pixels.

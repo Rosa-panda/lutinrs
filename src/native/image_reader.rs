@@ -336,9 +336,26 @@ impl AppRgbaQueue {
         self.poisoned = false;
         Ok(redraw)
     }
-    /// Acquire the next fully posted app frame; no implicit retry loop.
-    /// Android may wait on its producer fence before CPU data access.
+    /// Acquire and map the next fully posted app frame.
+    /// Android may wait on the producer fence.
     pub fn try_acquire(&mut self) -> Result<Option<AppRgbaImage<'_>>, ImageQueueError> {
+        self.try_acquire_frame()?.map(AppRgbaFrame::map).transpose()
+    }
+
+    /// Acquire the next app frame and read metadata without mapping pixels.
+    /// Drop the frame to release it, or call map to obtain visible rows.
+    /// This uses the same native synchronization as try_acquire.
+    pub fn try_acquire_frame(&mut self) -> Result<Option<AppRgbaFrame<'_>>, ImageQueueError> {
+        self.acquire_slot()?.map(AppRgbaFrame::inspect).transpose()
+    }
+
+    /// Release the next available app frame without projecting metadata or
+    /// mapping CPU pixels. False means there was nothing to discard.
+    pub fn try_discard(&mut self) -> Result<bool, ImageQueueError> {
+        Ok(self.acquire_slot()?.is_some())
+    }
+
+    fn acquire_slot(&mut self) -> Result<Option<ImageSlot<'_>>, ImageQueueError> {
         self.ready()?;
         if self.queued == 0 {
             return Ok(None);
@@ -357,18 +374,9 @@ impl AppRgbaQueue {
             return Err(ImageQueueError::InvalidFrame);
         };
         self.queued -= 1;
-        // Construct a guard before reading metadata, so any failed step
-        // releases the exact native image rather than exhausting the queue.
         self.outstanding = true;
-        let mut guard = AppRgbaImage {
-            owner: self,
-            image,
-            rows: None,
-            data: NonNull::dangling(),
-            timestamp_ns: 0,
-        };
-        guard.inspect()?;
-        Ok(Some(guard))
+        // This single guard owns native release in all access modes.
+        Ok(Some(ImageSlot { owner: self, image }))
     }
 }
 fn generate_frame_pixels(
@@ -417,27 +425,43 @@ impl Drop for AppRgbaQueue {
         }
     }
 }
-/// An acquired image and direct borrowed view of initialized visible rows.
-/// Padding is never read. Dropping it releases the specific queue slot.
-pub struct AppRgbaImage<'a> {
+struct ImageSlot<'a> {
     owner: &'a mut AppRgbaQueue,
     image: NonNull<Image>,
-    rows: Option<RgbaRows>,
-    data: NonNull<u8>,
-    timestamp_ns: i64,
 }
-impl AppRgbaImage<'_> {
-    fn inspect(&mut self) -> Result<(), ImageQueueError> {
-        let image = self.image.as_ptr();
-        let (mut width, mut height, mut format, mut count, mut stride, mut pixel, mut len) =
-            (0, 0, 0, 0, 0, 0, 0);
+impl Drop for ImageSlot<'_> {
+    fn drop(&mut self) {
+        unsafe { AImage_delete(self.image.as_ptr()) };
+        self.owner.outstanding = false;
+    }
+}
+
+/// Metadata known without requesting a CPU plane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RgbaFrameInfo {
+    pub width: usize,
+    pub height: usize,
+    /// Native producer timestamp, in nanoseconds; no cross-device time base assumed.
+    pub timestamp_ns: i64,
+}
+
+/// A native app-owned RGBA frame with metadata but no CPU plane access.
+/// This keeps the same exclusive queue slot until dropped or mapped.
+pub struct AppRgbaFrame<'queue> {
+    slot: ImageSlot<'queue>,
+    info: RgbaFrameInfo,
+}
+impl<'queue> AppRgbaFrame<'queue> {
+    fn inspect(slot: ImageSlot<'queue>) -> Result<Self, ImageQueueError> {
+        let image = slot.image.as_ptr();
+        let (mut width, mut height, mut format, mut count) = (0, 0, 0, 0);
+        let mut timestamp_ns = 0;
         let mut crop = Crop {
             left: 0,
             top: 0,
             right: 0,
             bottom: 0,
         };
-        let mut data = ptr::null_mut();
         status("AImage_getWidth", unsafe {
             AImage_getWidth(image, &mut width)
         })?;
@@ -453,10 +477,11 @@ impl AppRgbaImage<'_> {
         status("AImage_getCropRect", unsafe {
             AImage_getCropRect(image, &mut crop)
         })?;
+        let layout = slot.owner.layout;
         if format != RGBA
             || count != 1
-            || width != self.owner.layout.width() as i32
-            || height != self.owner.layout.height() as i32
+            || width != layout.width() as i32
+            || height != layout.height() as i32
             || crop.left != 0
             || crop.top != 0
             || crop.right != width
@@ -464,6 +489,29 @@ impl AppRgbaImage<'_> {
         {
             return Err(ImageQueueError::InvalidFrame);
         }
+        status("AImage_getTimestamp", unsafe {
+            AImage_getTimestamp(image, &mut timestamp_ns)
+        })?;
+        Ok(Self {
+            slot,
+            info: RgbaFrameInfo {
+                width: layout.width(),
+                height: layout.height(),
+                timestamp_ns,
+            },
+        })
+    }
+
+    pub fn info(&self) -> RgbaFrameInfo {
+        self.info
+    }
+
+    /// Request the CPU plane and move the exact native slot into a row view.
+    /// On failure the slot is released rather than exposing invalid bytes.
+    pub fn map(self) -> Result<AppRgbaImage<'queue>, ImageQueueError> {
+        let image = self.slot.image.as_ptr();
+        let (mut stride, mut pixel, mut len) = (0, 0, 0);
+        let mut data = ptr::null_mut();
         status("AImage_getPlanePixelStride", unsafe {
             AImage_getPlanePixelStride(image, 0, &mut pixel)
         })?;
@@ -473,37 +521,49 @@ impl AppRgbaImage<'_> {
         status("AImage_getPlaneData", unsafe {
             AImage_getPlaneData(image, 0, &mut data, &mut len)
         })?;
-        status("AImage_getTimestamp", unsafe {
-            AImage_getTimestamp(image, &mut self.timestamp_ns)
-        })?;
-        self.rows = Some(
-            RgbaRows::new(width, height, stride, pixel, len)
-                .ok_or(ImageQueueError::InvalidFrame)?,
-        );
-        self.data = NonNull::new(data).ok_or(ImageQueueError::InvalidFrame)?;
-        Ok(())
+        let rows = RgbaRows::new(
+            self.info.width as i32,
+            self.info.height as i32,
+            stride,
+            pixel,
+            len,
+        )
+        .ok_or(ImageQueueError::InvalidFrame)?;
+        let data = NonNull::new(data).ok_or(ImageQueueError::InvalidFrame)?;
+        Ok(AppRgbaImage {
+            _slot: self.slot,
+            rows,
+            data,
+            info: self.info,
+        })
+    }
+}
+
+/// An acquired image and direct borrowed view of initialized visible rows.
+/// Padding is never read. Dropping it releases the specific queue slot.
+pub struct AppRgbaImage<'a> {
+    _slot: ImageSlot<'a>,
+    rows: RgbaRows,
+    data: NonNull<u8>,
+    info: RgbaFrameInfo,
+}
+impl AppRgbaImage<'_> {
+    pub fn info(&self) -> RgbaFrameInfo {
+        self.info
     }
     pub fn rows(&self) -> RgbaRows {
-        self.rows.expect("inspected before returning")
+        self.rows
     }
     pub fn timestamp_ns(&self) -> i64 {
-        self.timestamp_ns
+        self.info.timestamp_ns
     }
     pub fn row(&self, y: usize) -> Option<&[u8]> {
-        let range = self.rows?.range(y)?;
+        let range = self.rows.range(y)?;
         // SAFETY: verified full app-owned initialization, exact native
         // plane bounds and row offsets. Reader/image remain exclusively
         // held until the returned row borrow and image guard end.
         Some(unsafe {
             core::slice::from_raw_parts(self.data.as_ptr().add(range.start), range.len())
         })
-    }
-}
-impl Drop for AppRgbaImage<'_> {
-    fn drop(&mut self) {
-        unsafe {
-            AImage_delete(self.image.as_ptr());
-        }
-        self.owner.outstanding = false;
     }
 }

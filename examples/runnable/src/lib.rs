@@ -584,8 +584,8 @@ fn verify_local_binder() -> Result<(), Box<dyn std::error::Error>> {
 
 fn verify_native_rgba_queue() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
-        AppRgbaQueue, FdInterest, FdToken, ImageQueueError, ImageReadiness, ImageReadinessEvent,
-        NativeLooper, PixelRect, PollEvent, WindowError,
+        AppRgbaImage, AppRgbaQueue, FdInterest, FdToken, ImageQueueError, ImageReadiness,
+        ImageReadinessEvent, NativeLooper, PixelRect, PollEvent, WindowError,
     };
     fn wait_ready(
         looper: &mut NativeLooper,
@@ -615,28 +615,34 @@ fn verify_native_rgba_queue() -> Result<(), Box<dyn std::error::Error>> {
         }
         Err("RGBA readiness channel did not close".into())
     }
+    fn check_pixels(
+        image: &AppRgbaImage<'_>,
+        expected: &[u8],
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let rows = image.rows();
+        if (rows.width(), rows.height()) != (7, 5) || image.row(5).is_some() {
+            return Err("RGBA image geometry".into());
+        }
+        for y in 0..rows.height() {
+            if image.row(y) != Some(&expected[y * 28..(y + 1) * 28]) {
+                // Private deterministic test bytes only, never user pixels.
+                let got = image.row(y).and_then(|row| row.get(..4));
+                return Err(format!(
+                    "RGBA synthetic row {y} first four={got:?}, expected={:?}",
+                    &expected[y * 28..y * 28 + 4]
+                )
+                .into());
+            }
+        }
+        Ok(())
+    }
     fn receive(
         queue: &mut AppRgbaQueue,
         expected: &[u8],
     ) -> Result<(), Box<dyn std::error::Error>> {
         for _ in 0..20 {
             if let Some(image) = queue.try_acquire()? {
-                let rows = image.rows();
-                if (rows.width(), rows.height()) != (7, 5) || image.row(5).is_some() {
-                    return Err("RGBA image geometry".into());
-                }
-                for y in 0..rows.height() {
-                    if image.row(y) != Some(&expected[y * 28..(y + 1) * 28]) {
-                        // Private deterministic test bytes only, never user pixels.
-                        let got = image.row(y).and_then(|row| row.get(..4));
-                        return Err(format!(
-                            "RGBA synthetic row {y} first four={got:?}, expected={:?}",
-                            &expected[y * 28..y * 28 + 4]
-                        )
-                        .into());
-                    }
-                }
-                return Ok(());
+                return check_pixels(&image, expected);
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
@@ -750,6 +756,40 @@ fn verify_native_rgba_queue() -> Result<(), Box<dyn std::error::Error>> {
             receive(&mut queue, &expected)?;
             let count = rendered.into_iter().filter(|visited| *visited).count();
             log::info!("LutinRS verified native RGBA damage redraw covering {count}/35 pixels");
+            if queue.try_discard()? {
+                return Err("empty RGBA queue reported a discarded frame".into());
+            }
+            // Metadata-only acquisition can be dropped without reading a plane.
+            queue.post_rgba(&second)?;
+            wait_ready(&mut looper, token, &mut readiness)?;
+            let frame = queue
+                .try_acquire_frame()?
+                .ok_or("RGBA metadata frame missing")?;
+            let info = frame.info();
+            if (info.width, info.height) != (7, 5) || info.timestamp_ns <= 0 {
+                return Err("RGBA metadata geometry or producer timestamp".into());
+            }
+            drop(frame);
+            // Discard a different frame without walking metadata or mapping planes.
+            queue.post_rgba(&second)?;
+            wait_ready(&mut looper, token, &mut readiness)?;
+            if !queue.try_discard()? || queue.queued() != 0 {
+                return Err("RGBA discard did not release the exact frame".into());
+            }
+            // A later frame still maps on demand with the same metadata and bytes.
+            queue.post_rgba(&first)?;
+            wait_ready(&mut looper, token, &mut readiness)?;
+            let frame = queue
+                .try_acquire_frame()?
+                .ok_or("RGBA on-demand frame missing")?;
+            let info = frame.info();
+            let mapped = frame.map()?;
+            if mapped.info() != info || mapped.timestamp_ns() != info.timestamp_ns {
+                return Err("RGBA metadata changed while mapping".into());
+            }
+            check_pixels(&mapped, &first)?;
+            drop(mapped);
+            log::info!("LutinRS verified native RGBA metadata, discard and on-demand mapping");
             looper.remove(token)?;
             if queue.try_acquire()?.is_some() || queue.queued() != 0 {
                 return Err("RGBA queue drain".into());

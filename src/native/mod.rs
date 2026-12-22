@@ -77,7 +77,7 @@ pub use image_readiness::{ImageReadiness, ImageReadinessEvent};
 #[cfg(target_os = "android")]
 mod image_reader;
 #[cfg(target_os = "android")]
-pub use image_reader::{AppRgbaImage, AppRgbaQueue, ImageQueueError};
+pub use image_reader::{AppRgbaFrame, AppRgbaImage, AppRgbaQueue, ImageQueueError, RgbaFrameInfo};
 #[cfg(target_os = "android")]
 mod media_container;
 #[cfg(target_os = "android")]
