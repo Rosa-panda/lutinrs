@@ -47,7 +47,15 @@ import java.util.Arrays;
 import java.util.List;
 
 /** Disposable API 34+ fixture: no Telecom service, permissions or call. */
-public final class VoipEndpointsInstrumentation extends Instrumentation {
+public final class VoipEndpointsInstrumentation extends Instrumentation implements Consumer<Boolean> {
+    private int disconnectAcks;
+
+    // Use this fixture instance so the Android-stub javac and one-class
+    // packaging path need neither LambdaMetafactory nor an inner class.
+    @Override public void accept(Boolean value) {
+        disconnectAcks += Boolean.TRUE.equals(value) ? 1 : 100;
+    }
+
     private static native int verifyChoices(List<?> available, List<?> replacement, CallEndpoint first,
             CallEndpoint second, CallEndpoint third, CallEndpoint reported, CallEndpoint unmatched,
             List<?> duplicateIds);
@@ -314,12 +322,10 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
                     ParcelUuid.fromString("00000000-0000-0000-0000-000000000002"));
             CallEndpoint unmatched = new CallEndpoint("unknown speaker", CallEndpoint.TYPE_SPEAKER,
                     ParcelUuid.fromString("00000000-0000-0000-0000-000000000004"));
-            int[] acks = {0};
+            disconnectAcks = 0;
             int disconnectVerification = verifyDisconnectRequest(
-                    new DisconnectCause(DisconnectCause.REMOTE),
-                    resultValue -> acks[0] += Boolean.TRUE.equals(resultValue) ? 1 : 100,
-                    new Object());
-            if (disconnectVerification == 0 && acks[0] != 1) disconnectVerification = 6;
+                    new DisconnectCause(DisconnectCause.REMOTE), this, new Object());
+            if (disconnectVerification == 0 && disconnectAcks != 1) disconnectVerification = 6;
             int verification = verifyChoices(Arrays.asList(first, second, third),
                     Arrays.asList(second, first, third), first, second, third, reported, unmatched,
                     Arrays.asList(second, reported));
