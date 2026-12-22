@@ -17,6 +17,51 @@ use std::{
 struct Manager {
     _opaque: [u8; 0],
 }
+#[repr(C)]
+struct ThresholdAbi {
+    headroom: f32,
+    status: i32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<ThresholdAbi>() == 8);
+    assert!(core::mem::offset_of!(ThresholdAbi, status) == 4);
+};
+
+type Thresholds = unsafe extern "C" fn(*mut Manager, *mut *const ThresholdAbi, *mut usize) -> i32;
+type DeviceApi = unsafe extern "C" fn() -> i32;
+
+fn threshold_api() -> Option<Thresholds> {
+    static API: OnceLock<Option<Thresholds>> = OnceLock::new();
+    *API.get_or_init(|| {
+        super::image_reader::lookup_optional(
+            c"libandroid.so",
+            c"AThermal_getThermalHeadroomThresholds",
+        )
+        // SAFETY: exact public NDK API 35 threshold signature.
+        .map(|p| unsafe { core::mem::transmute::<*mut c_void, Thresholds>(p.as_ptr()) })
+    })
+}
+fn actual_device_api() -> Option<i32> {
+    static API: OnceLock<Option<i32>> = OnceLock::new();
+    *API.get_or_init(|| {
+        let symbol =
+            super::image_reader::lookup_optional(c"libc.so", c"android_get_device_api_level")?;
+        // SAFETY: public Bionic runtime SDK query, not the app's target SDK.
+        let query = unsafe { core::mem::transmute::<*mut c_void, DeviceApi>(symbol.as_ptr()) };
+        let level = unsafe { query() };
+        (level > 0).then_some(level)
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NativeThermalThresholdReport {
+    ApiUnavailable,
+    /// Newer NDK versions can change returned ownership. This API-35
+    /// borrowed-array path is not used on those systems.
+    DifferentArrayOwnership,
+    DeviceUnavailable,
+    Available(super::NativeThermalThresholds),
+}
 type Callback = unsafe extern "C" fn(*mut c_void, i32);
 type Headroom = unsafe extern "C" fn(*mut Manager, i32) -> f32;
 struct Api {
@@ -187,6 +232,8 @@ pub enum NativeThermalError {
     RegistryUnavailable,
     TokenExhausted,
     InvalidForecast,
+    InvalidThresholdBuffer,
+    InvalidThresholds(super::ThermalThresholdError),
     RateLimited,
     Native { operation: &'static str, code: i32 },
 }
@@ -292,6 +339,51 @@ impl NativeThermalMonitor {
             Ok(value)
         }
     }
+    /// Read a checked snapshot through the Android 15 (API 35) manager-
+    /// owned array contract. No pointer escapes the manager lock and the
+    /// cached platform array is never freed by Rust. Android 16 or later
+    /// can return caller-owned arrays and uses a separate contract.
+    pub fn thresholds(&self) -> Result<NativeThermalThresholdReport, NativeThermalError> {
+        use NativeThermalThresholdReport as Report;
+        if !self.running {
+            return Err(NativeThermalError::Closed);
+        }
+        match actual_device_api() {
+            Some(35) => {}
+            Some(36..) => return Ok(Report::DifferentArrayOwnership),
+            _ => return Ok(Report::ApiUnavailable),
+        }
+        let Some(get) = threshold_api() else {
+            return Ok(Report::ApiUnavailable);
+        };
+        self.process.with_manager(|manager| {
+            let mut values = core::ptr::null();
+            let mut count = 0usize;
+            // SAFETY: actual SDK is 35, native process manager held through
+            // the call, with writable exact output pointers.
+            let code = unsafe { get(manager, &mut values, &mut count) };
+            if code == 38 || code == -38 {
+                // ENOSYS: current system does not provide thresholds.
+                return Ok(Report::DeviceUnavailable);
+            }
+            check("AThermal_getThermalHeadroomThresholds", code)?;
+            if count == 0 {
+                return Ok(Report::DeviceUnavailable);
+            }
+            if count > 7 || values.is_null() || !values.is_aligned() {
+                return Err(NativeThermalError::InvalidThresholdBuffer);
+            }
+            // SAFETY: API 35 owns the published immutable threshold array,
+            // count is bounded and alive under the manager. Copy the values.
+            let rows = unsafe { core::slice::from_raw_parts(values, count) };
+            let table = super::NativeThermalThresholds::from_values(
+                rows.iter().map(|row| (row.status.into(), row.headroom)),
+            )
+            .map_err(NativeThermalError::InvalidThresholds)?;
+            Ok(Report::Available(table))
+        })?
+    }
+
     /// Stop delivering status to this observer and freeze its snapshot.
     /// The one native process listener is intentionally kept alive.
     pub fn stop(&mut self) -> Result<(), NativeThermalError> {

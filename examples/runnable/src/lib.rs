@@ -710,6 +710,22 @@ fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> 
                         {
                             return Err("thermal observers did not close independently".into());
                         }
+                        if api_level == 35 {
+                            use lutin_android_bridge::native::{NativeThermalStatus, NativeThermalThresholdReport};
+                            match second.thresholds()? {
+                                NativeThermalThresholdReport::Available(table) => {
+                                    if table.value(NativeThermalStatus::Severe)
+                                        .is_some_and(|severe| severe != 1.0) {
+                                        return Err("invalid severe thermal threshold".into());
+                                    }
+                                    log::info!("LutinRS verified Android borrowed native thermal threshold snapshot");
+                                }
+                                NativeThermalThresholdReport::DeviceUnavailable => {
+                                    log::info!("LutinRS native thermal thresholds unavailable on the Android device");
+                                }
+                                _ => return Err("unexpected public API-35 thermal threshold contract".into()),
+                            }
+                        }
                         let _ = second.current_status()?;
                         drop(second);
                         if !second_observer.snapshot().closed {

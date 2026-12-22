@@ -6,6 +6,8 @@ src=$(mktemp)
 trap 'rm -f "$src"' EXIT
 cat > "$src" <<'C'
 #include <android/thermal.h>
+#include <android/api-level.h>
+#include <cstddef>
 #include <dlfcn.h>
 #include <android/performance_hint.h>
 #include <unistd.h>
@@ -23,6 +25,11 @@ TYPE(AThermal_registerThermalStatusListener,int(*)(AThermalManager*,AThermal_Sta
 TYPE(AThermal_unregisterThermalStatusListener,int(*)(AThermalManager*,AThermal_StatusCallback,void*));
 #if __ANDROID_API__ >= 31
 TYPE(AThermal_getThermalHeadroom,float(*)(AThermalManager*,int));
+#if __ANDROID_API__ >= 35
+TYPE(android_get_device_api_level,int(*)(void));
+TYPE(AThermal_getThermalHeadroomThresholds,int(*)(AThermalManager*,const AThermalHeadroomThreshold**,size_t*));
+static_assert(sizeof(AThermalHeadroomThreshold)==8 && offsetof(AThermalHeadroomThreshold,thermalStatus)==4);
+#endif
 #endif
 #if __ANDROID_API__ >= 33
 TYPE(APerformanceHint_getManager,APerformanceHintManager*(*)(void));
@@ -36,5 +43,6 @@ TYPE(gettid,pid_t(*)(void));
 C
 for triple in aarch64-linux-android30 armv7a-linux-androideabi30 i686-linux-android30 x86_64-linux-android30 aarch64-linux-android33 armv7a-linux-androideabi33 i686-linux-android33 x86_64-linux-android33; do
  "$bin/$triple-clang++" -x c++ -std=c++17 -fsyntax-only "$src"
- printf 'Thermal / ADPF ABI matched: %s\n' "$triple"
+ "$bin/${triple%??}35-clang++" -x c++ -std=c++17 -fsyntax-only "$src"
+ printf 'Thermal / ADPF ABI matched: %s (and API 35 thresholds)\n' "$triple"
 done

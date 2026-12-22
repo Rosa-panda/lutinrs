@@ -149,11 +149,15 @@ pub use local_binder::{AppLocalBinder, LocalBinderError};
 #[cfg(any(target_os = "android", test))]
 mod thermal_state;
 #[cfg(any(target_os = "android", test))]
+mod thermal_thresholds;
+#[cfg(any(target_os = "android", test))]
+pub use thermal_thresholds::{NativeThermalThresholds, ThermalThresholdError};
+#[cfg(any(target_os = "android", test))]
 pub use thermal_state::{NativeThermalSnapshot, NativeThermalStatus};
 #[cfg(target_os = "android")]
 mod thermal;
 #[cfg(target_os = "android")]
-pub use thermal::{NativeThermalError, NativeThermalMonitor, ThermalObserver};
+pub use thermal::{NativeThermalError, NativeThermalMonitor, NativeThermalThresholdReport, ThermalObserver};
 #[cfg(target_os = "android")]
 mod performance_hint;
 #[cfg(target_os = "android")]
