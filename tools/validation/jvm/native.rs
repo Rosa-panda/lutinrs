@@ -218,3 +218,37 @@ extern "system" fn Java_JniSmoke_readInt(ptr: *mut c_void, _: *mut c_void, wrong
         _ => std::process::abort(),
     }
 }
+
+#[no_mangle]
+extern "system" fn Java_JniSmoke_extras(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    target: *mut c_void,
+    throws_java: u8,
+) -> i32 {
+    // SAFETY: this is the current JNI frame and Java supplied the exact fixture type.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let class = env.find_class(c"JniSmoke$ExtraFixture").unwrap();
+    let reader = unsafe {
+        raw::android::intent::NamedExtras::new(&env, NonNull::new(target).unwrap(), &class)
+    }
+    .unwrap();
+    if throws_java != 0 {
+        return match reader.string_extra("throw") {
+            Err(Error::PendingException) => 0,
+            _ => std::process::abort(),
+        };
+    }
+    let ok = reader.int_extra("int", 0) == Ok(-27)
+        && reader.int_extra("absent", -91) == Ok(-91)
+        && reader
+            .string_extra("名字\0🦀")
+            .as_ref()
+            .ok()
+            .and_then(|str| str.as_deref())
+            == Some("雪\0🦀")
+        && reader.string_extra("empty") == Ok(Some(String::new()))
+        && reader.string_extra("missing") == Ok(None)
+        && reader.string_extra("bad") == Err(Error::InvalidUtf16);
+    i32::from(!ok)
+}

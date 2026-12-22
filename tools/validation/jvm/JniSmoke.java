@@ -29,8 +29,31 @@ public final class JniSmoke {
         }
     }
 
+    private static native int extras(ExtraFixture target, boolean throwsJava);
+    static final class ExtraFixture {
+        int getIntExtra(String key, int fallback) {
+            return key.equals("int") ? -27 : fallback;
+        }
+        String getStringExtra(String key) {
+            if (key.equals("名字" + (char) 0 + "🦀")) return "雪" + (char) 0 + "🦀";
+            if (key.equals("empty")) return "";
+            if (key.equals("bad")) return String.valueOf((char) 0xd800);
+            if (key.equals("throw")) throw new IllegalStateException("fixture");
+            return null;
+        }
+    }
+
     public static void main(String[] args) throws ClassNotFoundException {
         System.load(args[0]);
+        ExtraFixture extras = new ExtraFixture();
+        if (extras(extras, false) != 0) throw new AssertionError("intent value mismatch");
+        try {
+            extras(extras, true);
+            throw new AssertionError("missing Java exception from intent getter");
+        } catch (IllegalStateException expected) {
+            if (!expected.getMessage().equals("fixture")) throw expected;
+        }
+
         ClassLoader own = JniSmoke.class.getClassLoader();
         if (loadClass(own, 0) != 0) throw new AssertionError("explicit loading failed");
         if (loadClass(new ClassLoader(own) {}, 1) != 0)

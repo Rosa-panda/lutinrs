@@ -24,7 +24,8 @@ adb_cmd install -r "$apk"
 check_callback() {
     local previous_pid=$1 pid='' output='' start=''
     adb_cmd shell am force-stop "$package"
-    start=$(adb_cmd shell am start -W -n "$launch" | tr -d '\r')
+    start=$(adb_cmd shell am start -W -n "$launch" \
+        --ei lutinrs-smoke-count -17 --es lutinrs-smoke-text callback-fixture | tr -d '\r')
     printf '%s\n' "$start" >&2
     grep -q '^Status: ok$' <<< "$start"
     for (( attempt=0; attempt<20; attempt++ )); do
@@ -33,14 +34,16 @@ check_callback() {
             output=$(adb_cmd logcat -d --pid="$pid" -v threadtime -s 'lutinrs-demo:I' '*:S')
             if awk -v pid="$pid" -v marker="$marker" '
                 index($0, marker) && $3 == pid { count++; if ($4 == pid) main++ }
-                END { exit !(count == 1 && main == 1) }
+                $3 == pid && index($0, "LutinRS verified Intent extras") { extras++ }
+                END { exit !(count == 1 && main == 1 && extras == 1) }
             ' <<< "$output"; then
                 # Wait briefly for a duplicate callback from the same launch.
                 sleep 1
                 output=$(adb_cmd logcat -d --pid="$pid" -v threadtime -s 'lutinrs-demo:I' '*:S')
                 if awk -v pid="$pid" -v marker="$marker" '
                     index($0, marker) && $3 == pid { count++; if ($4 == pid) main++ }
-                    END { exit !(count == 1 && main == 1) }
+                    $3 == pid && index($0, "LutinRS verified Intent extras") { extras++ }
+                END { exit !(count == 1 && main == 1 && extras == 1) }
                 ' <<< "$output"; then
                     printf '%s\n' "$output" >&2
                     printf '%s\n' "$pid"
@@ -51,11 +54,11 @@ check_callback() {
         fi
         sleep 1
     done
-    printf 'No unique Rust callback on the application main thread (pid=%s).\n%s\n' "$pid" "$output" >&2
+    printf 'Intent read or unique Rust main-thread callback missing (pid=%s).\n%s\n' "$pid" "$output" >&2
     adb_cmd logcat -d -t 40 -s 'AndroidRuntime:E' 'lutinrs-demo:E' '*:S' >&2 || true
     return 1
 }
 
 first=$(check_callback '')
 second=$(check_callback "$first")
-printf 'Rust callback observed on the application main thread after both cold launches (%s, %s).\n' "$first" "$second"
+printf 'Intent read and Rust main-thread callback verified after both cold launches (%s, %s).\n' "$first" "$second"

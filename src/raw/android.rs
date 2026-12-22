@@ -1,6 +1,12 @@
-//! Narrow Android Activity calls used by the native Runnable example.
+//! Narrow Android framework operations. Calls that resolve Android platform
+//! classes require Android; building the API on a host does not execute them.
+
+#[path = "intent.rs"]
+pub(crate) mod intent;
 use super::{Env, Error, JValue, LocalInstance, OwnedRef};
 use core::{ffi::c_void, ptr::NonNull};
+/// An Android Activity’s frame-local launch Intent.
+pub type ActivityIntent<'env, 'thread> = intent::ActivityIntent<'env, 'thread>;
 
 /// A frame-local ClassLoader returned by an Android Activity.
 pub struct ActivityLoader<'env, 'thread>(OwnedRef<'env, 'thread>);

@@ -8,7 +8,6 @@ use core::{
     ptr::NonNull,
 };
 
-#[cfg(target_os = "android")]
 #[path = "raw/android.rs"]
 pub mod android;
 
@@ -28,6 +27,11 @@ type GetMethodIdFn = unsafe extern "system" fn(
 ) -> *mut c_void;
 type CallObjectMethodAFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void, *const JValue) -> *mut c_void;
+type CallIntMethodAFn =
+    unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void, *const JValue) -> i32;
+type NewStringFn = unsafe extern "system" fn(*mut RawEnv, *const u16, i32) -> *mut c_void;
+type GetStringLengthFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void) -> i32;
+type GetStringRegionFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *mut u16);
 type CallVoidMethodAFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void, *const JValue);
 type GetStaticFieldIdFn = unsafe extern "system" fn(
@@ -42,6 +46,7 @@ type NewStringUtfFn = unsafe extern "system" fn(*mut RawEnv, *const c_char) -> *
 #[repr(C)]
 union JValue {
     object: *mut c_void,
+    int: i32,
     long: i64,
     double: f64,
 }
@@ -95,7 +100,9 @@ struct NativeInterface {
     get_method_id: Option<GetMethodIdFn>,
     _before_call_object: [Slot; 2],
     call_object_method_a: Option<CallObjectMethodAFn>,
-    _before_call_void: [Slot; 26],
+    _before_call_int: [Slot; 14],
+    call_int_method_a: Option<CallIntMethodAFn>,
+    _before_call_void: [Slot; 11],
     call_void_method_a: Option<CallVoidMethodAFn>,
     _before_get_static_method_id: [Slot; 49],
     get_static_method_id: Option<GetMethodIdFn>,
@@ -105,7 +112,10 @@ struct NativeInterface {
     get_static_field_id: Option<GetStaticFieldIdFn>,
     _before_get_static_int_field: [Slot; 5],
     get_static_int_field: Option<GetStaticIntFieldFn>,
-    _before_new_string_utf: [Slot; 16],
+    _before_new_string: [Slot; 12],
+    new_string: Option<NewStringFn>,
+    get_string_length: Option<GetStringLengthFn>,
+    _before_new_string_utf: [Slot; 2],
     new_string_utf: Option<NewStringUtfFn>,
     _before_new_byte_array: [Slot; 8],
     new_byte_array: Option<NewByteArrayFn>,
@@ -115,7 +125,8 @@ struct NativeInterface {
     register_natives: Option<RegisterNativesFn>,
     _before_get_java_vm: [Slot; 3],
     get_java_vm: Option<GetJavaVmFn>,
-    _before_exception_check: [Slot; 8],
+    get_string_region: Option<GetStringRegionFn>,
+    _before_exception_check: [Slot; 7],
     exception_check: Option<ExceptionCheckFn>,
 }
 
@@ -131,6 +142,8 @@ pub enum Error {
     NullResult(&'static str),
     InvalidClassName,
     InvalidFieldName,
+    StringTooLong,
+    InvalidUtf16,
     TooManyNativeMethods,
     WrongDefiningLoader,
     ByteBufferTooLarge,
@@ -150,6 +163,8 @@ impl core::fmt::Display for Error {
             Self::PendingException => f.write_str("JNI call requires no pending Java exception"),
             Self::MissingFunction(name) => write!(f, "JNI table does not contain {name}"),
             Self::NullResult(name) => write!(f, "{name} returned null without a Java exception"),
+            Self::StringTooLong => f.write_str("Java string length is outside the supported range"),
+            Self::InvalidUtf16 => f.write_str("Java string contains an unpaired UTF-16 surrogate"),
             Self::InvalidFieldName => f.write_str("expected a non-empty ASCII JNI field name"),
             Self::InvalidClassName => f.write_str("expected a non-empty ASCII JNI class name"),
             Self::ByteBufferTooLarge => f.write_str("byte buffer length exceeds JNI jsize"),
@@ -1030,6 +1045,22 @@ mod tests {
             core::mem::offset_of!(NativeInterface, get_static_int_field),
             150 * size
         );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, call_int_method_a),
+            51 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, new_string),
+            163 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, get_string_length),
+            164 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, get_string_region),
+            220 * size
+        );
         assert_eq!(core::mem::size_of::<JValue>(), 8);
         assert_eq!(
             core::mem::align_of::<JValue>(),
@@ -1067,7 +1098,9 @@ mod tests {
             get_method_id: None,
             _before_call_object: [None; 2],
             call_object_method_a: None,
-            _before_call_void: [None; 26],
+            _before_call_int: [None; 14],
+            call_int_method_a: None,
+            _before_call_void: [None; 11],
             call_void_method_a: None,
             _before_get_static_method_id: [None; 49],
             get_static_method_id: None,
@@ -1077,7 +1110,10 @@ mod tests {
             get_static_field_id: None,
             _before_get_static_int_field: [None; 5],
             get_static_int_field: None,
-            _before_new_string_utf: [None; 16],
+            _before_new_string: [None; 12],
+            new_string: None,
+            get_string_length: None,
+            _before_new_string_utf: [None; 2],
             new_string_utf: None,
             _before_new_byte_array: [None; 8],
             new_byte_array: None,
@@ -1087,7 +1123,8 @@ mod tests {
             register_natives: None,
             _before_get_java_vm: [None; 3],
             get_java_vm: None,
-            _before_exception_check: [None; 8],
+            get_string_region: None,
+            _before_exception_check: [None; 7],
             exception_check: Some(fake_exception),
         };
         let mut ptr: RawEnv = &table;
@@ -1135,7 +1172,9 @@ mod tests {
             get_method_id: None,
             _before_call_object: [None; 2],
             call_object_method_a: None,
-            _before_call_void: [None; 26],
+            _before_call_int: [None; 14],
+            call_int_method_a: None,
+            _before_call_void: [None; 11],
             call_void_method_a: None,
             _before_get_static_method_id: [None; 49],
             get_static_method_id: None,
@@ -1145,7 +1184,10 @@ mod tests {
             get_static_field_id: None,
             _before_get_static_int_field: [None; 5],
             get_static_int_field: None,
-            _before_new_string_utf: [None; 16],
+            _before_new_string: [None; 12],
+            new_string: None,
+            get_string_length: None,
+            _before_new_string_utf: [None; 2],
             new_string_utf: None,
             _before_new_byte_array: [None; 8],
             new_byte_array: None,
@@ -1155,7 +1197,8 @@ mod tests {
             register_natives: None,
             _before_get_java_vm: [None; 3],
             get_java_vm: None,
-            _before_exception_check: [None; 8],
+            get_string_region: None,
+            _before_exception_check: [None; 7],
             exception_check: None,
         };
         ptr = &table;

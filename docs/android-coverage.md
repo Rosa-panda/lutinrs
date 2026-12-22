@@ -11,7 +11,7 @@ System-provided JVM/Android and SDK/NDK tooling remain prerequisites.
 | Native registration | Shared declaration and DEX generation; direct RegisterNatives and explicit class loading with defining-loader checks | Direct API 26+ scoped binding and instance allocation; next add lifetime-safe process reuse and migrate the sample app |
 | Threading and Activity | Direct GetJavaVM/GetEnv and owned attach/detach; runnable smoke example | Direct Activity and UI-thread dispatch, then sample migration |
 | Framework components | Interface callbacks; manifest subclass DEX output | Manifest receiver packaging and device acceptance; then services/components when an app needs them |
-| Framework and NDK calls | Read device SDK level through Build.VERSION.SDK_INT | Add small API-level-checked modules from actual app needs, e.g. Intent extras and scoped file access |
+| Framework and NDK calls | Read device SDK level; scoped Activity Intent integer / text extras | Add small API-level-checked modules from actual app needs, e.g. Intent extras and scoped file access |
 | Tooling | Scaffold a pinned standalone app, validate declarations, emit DEX | Add explicit packaging checks and a device/benchmark command only as they become repeatable |
 
 The default bridge crate has no third-party runtime dependency. The Runnable
@@ -121,3 +121,23 @@ For comparison, [jni-rs 0.22.5 Env::get_static_field](https://docs.rs/jni/0.22.5
 dispatches according to a general Java field signature and returns a general
 value. LutinRS's initial wrapper uses the constant descriptor I and returns
 an i32 directly. No device latency comparison is claimed.
+
+### Intent parameters
+
+`Env::activity_intent` borrows an Activity's Intent in the current JNI frame.
+`ActivityIntent::int_extra` preserves Android's integer default and
+`string_extra` separates absence from an empty string. Unicode keys and
+values cross JNI as exact UTF-16, including supplementary characters and
+embedded NULs. Invalid UTF-16 is reported and Java exceptions are preserved.
+
+Reference: [Android Intent getters](https://developer.android.com/reference/android/content/Intent#getStringExtra(java.lang.String))
+and [JNI string functions](https://docs.oracle.com/en/java/javase/25/docs/specs/jni/functions.html#string-operations).
+The host JVM fixture checks the underlying method calls independently of
+Android. The emulator launches the sample with explicit integer and text
+extras and verifies both the read and the UI-thread callback without
+printing the parameters themselves.
+
+The first implementation uses the JNI UTF-16 path instead of JNI modified
+UTF-8 conversion (compare jni-rs 0.22.5's JString constructors and accessors
+in `src/objects/jstring.rs`). This keeps Java string units explicit without
+borrowing VM string storage across calls. No performance comparison is implied.

@@ -22,6 +22,15 @@ fn submit(app: &AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
     let activity = NonNull::new(app.activity_as_ptr()).ok_or("null NativeActivity reference")?;
     vm.with_attached_env(|env| {
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            // SAFETY: NativeActivity owns this live Activity reference.
+            if let Some(intent) = unsafe { env.activity_intent(activity) }? {
+                if intent.int_extra("lutinrs-smoke-count", 0)? == -17
+                    && intent.string_extra("lutinrs-smoke-text")?.as_deref()
+                        == Some("callback-fixture")
+                {
+                    log::info!("LutinRS verified Intent extras");
+                }
+            }
             let native = binding::NativeBinding {
                 method: RUN,
                 function: NonNull::new(run as *mut c_void).ok_or("null callback pointer")?,
