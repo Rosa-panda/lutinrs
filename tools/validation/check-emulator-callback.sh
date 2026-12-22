@@ -720,7 +720,7 @@ check_plain_cloud_launch() {
 # Only the disposable fixture is profiled; no system categories are enabled.
 # On-device filtering never transfers unrelated trace records to the runner.
 check_native_trace() (
-    local pid='' tid='' records='' attempt
+    local pid='' tid='' end_tid='' records='' attempt ids=''
     adb_cmd shell am force-stop "$package"
     adb_cmd shell atrace --async_start -a "$package" -b 256 >/dev/null
     trap 'adb_cmd shell atrace --async_stop >/dev/null 2>&1 || true' EXIT
@@ -728,9 +728,14 @@ check_native_trace() (
     for (( attempt=0; attempt<20; attempt++ )); do
         pid=$(adb_cmd shell pidof -s "$package" | tr -d '\r' || true)
         if [[ $pid =~ ^[0-9]+$ ]]; then
-            tid=$(adb_cmd logcat -d --pid="$pid" -v threadtime -s 'lutinrs-demo:I' '*:S' |
-                awk -v pid="$pid" '$3 == pid && index($0, "LutinRS emitted native trace fixture") { tid=$4 } END { print tid }')
-            [[ $tid =~ ^[0-9]+$ && $tid != "$pid" ]] && break
+            ids=$(adb_cmd logcat -d --pid="$pid" -v threadtime -s 'lutinrs-demo:I' '*:S' |
+                awk -v pid="$pid" '
+                    $3 == pid && index($0, "LutinRS emitted native trace fixture") { begin=$4 }
+                    $3 == pid && index($0, "LutinRS finished async native traces") { end=$4 }
+                    END { print begin, end }')
+            read -r tid end_tid <<< "$ids"
+            [[ $tid =~ ^[0-9]+$ && $end_tid =~ ^[0-9]+$ &&
+                $tid != "$pid" && $end_tid != "$pid" && $tid != "$end_tid" ]] && break
         fi
         sleep 1
     done
@@ -738,19 +743,37 @@ check_native_trace() (
         echo 'Android app trace was not enabled or emission did not finish.' >&2
         return 1
     fi
-    records=$(adb_cmd shell "atrace --async_stop | grep -E '^[[:space:]]*[^[:space:]]*-$tid[[:space:]]+.*tracing_mark_write: (B\|$pid\|lutinrs-fixture-(outer|inner)|E\|$pid)[[:space:]]*\$'") || { echo "No fixture trace records found for its worker." >&2; return 1; }
+    records=$(adb_cmd shell "atrace --async_stop | grep -E '^[[:space:]]*[^[:space:]]*-($tid|$end_tid)[[:space:]]+.*tracing_mark_write: (B\|$pid\|lutinrs-fixture-(outer|inner)|E\|$pid|[SF]\|$pid\|lutinrs-fixture-async\|[0-9]+|C\|$pid\|lutinrs-fixture-count\|-?[0-9]+)[[:space:]]*\$'") ||
+        { echo 'No trace records found for the disposable fixture workers.' >&2; return 1; }
     trap - EXIT
-    awk -v pid="$pid" '
+    awk -v pid="$pid" -v begin="$tid" -v end="$end_tid" '
         NF {
-            if (NR == 1) tid = $1
-            if ($1 != tid) exit 1
-            if (NR == 1 && $NF != "B|" pid "|lutinrs-fixture-outer") exit 1
-            if (NR == 2 && $NF != "B|" pid "|lutinrs-fixture-inner") exit 1
-            if (NR >= 3 && $NF != "E|" pid) exit 1
+            task = $1
+            sub(/^.*-/, "", task)
+            split($NF, parts, "[|]")
+            if (task == begin) {
+                n++
+                if (n == 1 && $NF != "B|" pid "|lutinrs-fixture-outer") exit 1
+                if (n == 2 && $NF != "B|" pid "|lutinrs-fixture-inner") exit 1
+                if ((n == 3 || n == 4) && $NF != "E|" pid) exit 1
+                if (n == 5 || n == 6) {
+                    if (parts[1] != "S" || parts[4] !~ /^[1-9][0-9]*$/) exit 1
+                    started[n-4] = parts[4]
+                }
+                if (n == 7 && $NF != "C|" pid "|lutinrs-fixture-count|-4294967297") exit 1
+                if (n > 7) exit 1
+            } else if (task == end) {
+                m++
+                if (m > 2 || parts[1] != "F") exit 1
+                finished[m] = parts[4]
+            } else exit 1
         }
-        END { if (NR != 4) exit 1 }
-    ' <<< "$records" || return 1
-    echo 'LutinRS verified app-scoped NDK trace nesting'
+        END {
+            if (n != 7 || m != 2 || started[1] == started[2] ||
+                started[1] != finished[1] || started[2] != finished[2]) exit 1
+        }
+    ' <<< "$records" || { printf '%s\n' "$records" >&2; return 1; }
+    echo 'LutinRS verified app-scoped NDK trace nesting, cross-thread cookies and 64-bit counter'
 )
 
 first=$(check_callback '')

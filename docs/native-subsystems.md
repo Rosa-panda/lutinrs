@@ -62,19 +62,28 @@ map, not a claim that every Android API has already been wrapped.
 Rust operation directly through `libandroid` (`ATrace_*`). It does not start or
 configure recording. Fixed static labels have no allocation; the operation
 always executes even when no trace is requested. Nested operations close on the
-same OS thread on return or unwind. A future's execution, cross-thread tasks,
-system categories and private platform tracing are intentionally out of scope.
+same OS thread on return or unwind. A future's execution is not implicitly
+traced. On API 29+, use a `native::begin_native_async_trace` guard to mark a
+task explicitly from submission to completion: it may move across threads
+and drops with the identical name and unique process-local cookie. Use a
+name owned by the application and not shared with another instrumentation
+producer. `native::native_trace_counter` emits signed 64-bit app observations
+such as queue depth. Newer symbols resolve lazily; API 26–28 retain their
+synchronous path. System categories and private tracing are out of scope.
 Trace activation can change externally while the operation runs; a recorded
 marker or completed pair is therefore not guaranteed by the API.
 
 The disposable API 35 fixture allows shell profiling only in its generated
 manifest. The check filters captured records on the emulator to its synthetic
-worker and its own PID and requires the exact begin/begin/end/end order. This is
+workers and their own PID. It verifies nested markers, two overlapping
+same-name spans with distinct cookies on a separate finishing thread, and an
+exact signed counter outside the 32-bit range. This is
 a correctness check, not a latency benchmark or a recommendation to enable
 profiling in consumer production manifests.
 
 References: [public Android NDK tracing](https://developer.android.com/ndk/reference/group/tracing),
-[Perfetto app-only ATrace instrumentation](https://perfetto.dev/docs/getting-started/atrace).
+[Perfetto app-only ATrace instrumentation](https://perfetto.dev/docs/getting-started/atrace),
+and [AOSP NDK tracing implementation](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android14-mainline-mediaprovider-release/native/android/trace.cpp).
 
 ### Borrowed APK asset directory names
 

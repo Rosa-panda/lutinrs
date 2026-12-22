@@ -214,7 +214,10 @@ pub use timer::{measure_native_work, NativeTimer, NativeWorkTiming, TimerClock, 
 #[cfg(any(target_os = "android", test))]
 mod trace;
 #[cfg(target_os = "android")]
-pub use trace::{native_trace_enabled, with_native_trace};
+pub use trace::{
+    NativeAsyncTrace, begin_native_async_trace, native_trace_counter, native_trace_enabled,
+    with_native_trace,
+};
 
 
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]

@@ -32,6 +32,7 @@ on:
       - 'tools/validation/check-ndk-surface-control.sh'
       - 'tools/validation/check-ndk-asset-region.sh'
       - 'tools/validation/check-ndk-configuration.sh'
+      - 'tools/validation/check-ndk-trace.sh'
       - 'tools/validation/check-ndk-choreographer.sh'
       - 'tools/validation/check-ndk-camera-metadata.sh'
       - 'tools/validation/build_cloud_smoke_apk.py'
@@ -113,6 +114,7 @@ jobs:
           sh ../../tools/validation/check-ndk-surface-control.sh
           sh ../../tools/validation/check-ndk-asset-region.sh
           sh ../../tools/validation/check-ndk-configuration.sh
+          sh ../../tools/validation/check-ndk-trace.sh
           sh ../../tools/validation/check-ndk-choreographer.sh
           sh ../../tools/validation/check-ndk-camera-metadata.sh
           sh ../../tools/validation/check-ndk-activity.sh

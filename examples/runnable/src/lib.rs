@@ -4252,7 +4252,9 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
 }
 
 fn emit_native_trace_fixture() {
-    use lutin_android_bridge::native::{native_trace_enabled, with_native_trace};
+    use lutin_android_bridge::native::{
+        begin_native_async_trace, native_trace_counter, native_trace_enabled, with_native_trace,
+    };
     if !native_trace_enabled() {
         return;
     }
@@ -4264,6 +4266,24 @@ fn emit_native_trace_fixture() {
             });
             if value == 42 {
                 log::info!("LutinRS emitted native trace fixture");
+                let label = c"lutinrs-fixture-async";
+                if let (Some(first), Some(second)) =
+                    (begin_native_async_trace(label), begin_native_async_trace(label))
+                {
+                    if !native_trace_counter(c"lutinrs-fixture-count", -4_294_967_297) {
+                        return;
+                    }
+                    if let Ok(finisher) = std::thread::Builder::new()
+                        .name("lutin-trace-end".into())
+                        .spawn(move || {
+                            drop(first);
+                            drop(second);
+                            log::info!("LutinRS finished async native traces");
+                        })
+                    {
+                        let _ = finisher.join();
+                    }
+                }
             }
         })
     {
