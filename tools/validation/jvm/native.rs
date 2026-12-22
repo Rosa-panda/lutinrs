@@ -1499,6 +1499,76 @@ extern "system" fn Java_JniSmoke_networkPayload(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_networkTracker(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    first: *mut c_void,
+    equal: *mut c_void,
+    other: *mut c_void,
+    caps: *mut c_void,
+) {
+    use raw::android::{
+        DefaultNetworkSnapshot as State, DefaultNetworkTracker, NetworkAvailability,
+    };
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let vm = env.java_vm().unwrap();
+    let generation = core::num::NonZeroU64::new(1).unwrap();
+    let stale = core::num::NonZeroU64::new(2).unwrap();
+    let [first, equal, other, caps] = [first, equal, other, caps].map(|p| NonNull::new(p).unwrap());
+    let mut tracker = DefaultNetworkTracker::new(&vm, generation);
+    // SAFETY: verification references belong to this JVM frame. Deliberately
+    // separate equal wrappers model distinct parcel deliveries by Android.
+    unsafe {
+        assert!(!env.is_same_object(first, equal).unwrap());
+        assert_eq!(tracker.available(&env, stale, first).unwrap(), None);
+        assert_eq!(
+            tracker.available(&env, generation, first).unwrap(),
+            Some(State::WaitingForCapabilities)
+        );
+        assert_eq!(tracker.available(&env, generation, equal).unwrap(), None);
+        assert_eq!(
+            tracker
+                .capabilities_changed(&env, generation, equal, caps)
+                .unwrap(),
+            Some(State::Available(NetworkAvailability {
+                internet_capability: true,
+                validated: true,
+                not_metered: false,
+            }))
+        );
+        assert_eq!(
+            tracker
+                .capabilities_changed(&env, generation, equal, caps)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            tracker.available(&env, generation, other).unwrap(),
+            Some(State::WaitingForCapabilities)
+        );
+        assert_eq!(
+            tracker
+                .capabilities_changed(&env, generation, equal, caps)
+                .unwrap(),
+            None
+        );
+        assert_eq!(tracker.lost(&env, generation, first).unwrap(), None);
+        assert_eq!(tracker.lost(&env, stale, other).unwrap(), None);
+        assert_eq!(
+            tracker.lost(&env, generation, other).unwrap(),
+            Some(State::NoDefault)
+        );
+        assert_eq!(
+            tracker.available(&env, generation, first).unwrap(),
+            Some(State::WaitingForCapabilities)
+        );
+        tracker.close();
+        assert_eq!(tracker.available(&env, generation, other).unwrap(), None);
+        assert_eq!(tracker.snapshot(), State::NoDefault);
+    }
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_storageCapacity(
     ptr: *mut c_void,
     _: *mut c_void,

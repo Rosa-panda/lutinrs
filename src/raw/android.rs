@@ -54,6 +54,8 @@ mod memory;
 pub use memory::AppMemoryInfo;
 #[path = "connectivity.rs"]
 mod connectivity;
+mod connectivity_events;
+pub use connectivity_events::{DefaultNetworkSnapshot, DefaultNetworkTracker};
 pub use connectivity::{
     ConnectivityState, DefaultNetworkClose, DefaultNetworkRegistration, DefaultNetworkSubscription,
     NetworkAvailability,

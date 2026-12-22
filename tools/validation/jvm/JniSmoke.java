@@ -13,6 +13,8 @@ public final class JniSmoke {
     private static native int powerInfo(android.content.Context context, boolean modern);
     private static native void networkRegistration(android.content.Context context, Object callback, int mode);
     private static native boolean networkPayload(Object caps);
+    private static native void networkTracker(android.net.Network first, android.net.Network equal,
+            android.net.Network replacement, android.net.NetworkCapabilities flags);
     private static native int connectivity(android.content.Context context, int expected);
     private static native int storageCapacity(android.content.Context context);
     private static native int clockInfo();
@@ -287,6 +289,8 @@ public final class JniSmoke {
         }
         if (owner.retained != null || owner.registers != 3 || owner.unregisters != 3)
             throw new AssertionError("uncertain unregister duplicate");
+        networkTracker(new android.net.Network(101), new android.net.Network(101),
+                new android.net.Network(201), new android.net.NetworkCapabilities());
         if (!networkPayload(new android.net.NetworkCapabilities()) || networkPayload(new Object()))
             throw new AssertionError("callback payload verification");
         if (storageCapacity(prefsContext) != 0) throw new AssertionError("app filesystem capacity mismatch");

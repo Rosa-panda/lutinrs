@@ -34,3 +34,14 @@ The generated class does not load a native library. Reject old generations in
 the Rust receiver; JNI methods must never unwind or hold a mutable receiver
 borrow across Android calls. The ART fixture constructs the class and checks
 synthetic virtual dispatch. It does not constitute real framework delivery.
+
+`DefaultNetworkTracker` changes state only for the active registration
+generation. It retains at most one opaque network reference and uses
+[Android's Network equality](https://android.googlesource.com/platform/prebuilts/fullsdk/sources/+/refs/heads/androidx-core-telecom-release/android-35/android/net/Network.java)
+rather than JNI object identity: parcel delivery may create distinct Java
+wrappers for the same logical network. Discard old capabilities or losses
+when a new default arrives; do not log or expose the network's identifier.
+The host test covers equal-but-distinct objects, replacements, duplicate
+flags, old losses, and teardown while work is queued. The tracker consumes
+ordered callbacks; if the app forwards them to a worker, maintain that order
+within each registration.
