@@ -163,3 +163,20 @@ Host Linux tests use the actual eventfd for concurrent counters, exact
 drain and saturation. The disposable Android fixture checks Looper
 readiness for two Rust workers totaling seven notifications and a
 second empty read. These are correctness checks, not a throughput claim.
+
+### App-owned directory notifications
+
+`NativeDirectoryWatch` watches a caller-opened directory using public
+[Bionic inotify](https://android.googlesource.com/platform/bionic/+/c13fb75/libc/include/sys/inotify.h).
+Register its duplicate with your Looper and read batches into reusable
+scratch storage. The original open descriptor is resolved through the
+app's own procfd entry, so changing a path or symlink cannot redirect the
+watch to another inode. Names are borrowed without UTF-8 conversion and
+rename cookies allow correlation. Watch overflow explicitly requires a
+rescan; a move, deletion, unmount or unregistration is reported separately.
+It is not recursive and does not scan, modify, or log watched entries.
+
+Host tests cover malformed records, overflow, byte-preserving names and
+real local close-after-write. The Android fixture watches only a freshly
+created disposable cache directory and checks a matched rename cookie
+through the native Looper before removing its own files.

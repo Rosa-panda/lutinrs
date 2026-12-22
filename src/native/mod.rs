@@ -6,6 +6,13 @@ mod event;
 mod event_counter;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 pub use event_counter::{EventNotify, NativeEventCounter, NativeEventSender};
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+mod directory_watch;
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+pub use directory_watch::{
+    DirectoryChange, DirectoryChangeFlags, DirectoryChanges, NativeDirectoryWatch,
+    MIN_DIRECTORY_EVENT_BYTES,
+};
 mod sensor_types;
 #[cfg(target_os = "android")]
 mod shared_memory;

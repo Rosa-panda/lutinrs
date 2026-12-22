@@ -1593,6 +1593,93 @@ fn verify_native_window(app: &AndroidApp) -> Result<(), Box<dyn std::error::Erro
     log::info!("LutinRS verified direct NDK native window producer");
     Ok(())
 }
+fn verify_native_directory_watch(
+    cache: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let cache = cache.to_path_buf();
+    std::thread::spawn(move || -> Result<(), String> {
+        use lutin_android_bridge::native::{
+            DirectoryChange, DirectoryChangeFlags, FdInterest, NativeDirectoryWatch, NativeLooper,
+            PollEvent,
+        };
+        use std::{fs, io::Write, path::PathBuf, time::Duration};
+
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            const BEFORE: &str = "before";
+            const AFTER: &str = "after";
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = cache.join(format!("lutinrs-watch-{}-{sequence}", std::process::id()));
+            fs::create_dir(&path)?;
+            struct Cleanup(PathBuf);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    let _ = fs::remove_file(self.0.join(BEFORE));
+                    let _ = fs::remove_file(self.0.join(AFTER));
+                    let _ = fs::remove_dir(&self.0);
+                }
+            }
+            let _cleanup = Cleanup(path.clone());
+            let root = fs::File::open(&path)?;
+            let mut watch = NativeDirectoryWatch::new(&root)?;
+            let mut looper = NativeLooper::prepare()?;
+            let token = looper.register(watch.try_clone_poll_fd()?, FdInterest::Read)?;
+            let mut scratch = [0; 4096];
+            if watch.read_batch(&mut scratch)?.next().is_some() {
+                return Err("new app directory watch not empty".into());
+            }
+            let mut source = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path.join(BEFORE))?;
+            source.write_all(b"synthetic file event")?;
+            drop(source);
+            fs::rename(path.join(BEFORE), path.join(AFTER))?;
+
+            let mut closed = false;
+            let (mut from, mut to) = (None, None);
+            for _ in 0..10 {
+                let event = looper.poll_once(Duration::from_millis(100))?;
+                if !matches!(event.event, PollEvent::Ready { token: found, events }
+                    if found == token && events.readable() && !events.error())
+                {
+                    continue;
+                }
+                for change in watch.read_batch(&mut scratch)? {
+                    let DirectoryChange::Entry {
+                        name,
+                        flags,
+                        move_cookie,
+                    } = change?
+                    else {
+                        return Err("unexpected app directory watch invalidation".into());
+                    };
+                    if name == BEFORE && flags.raw() & DirectoryChangeFlags::CLOSED_AFTER_WRITE != 0
+                    {
+                        closed = true;
+                    }
+                    if name == BEFORE && flags.raw() & DirectoryChangeFlags::MOVED_FROM != 0 {
+                        from = Some(move_cookie);
+                    }
+                    if name == AFTER && flags.raw() & DirectoryChangeFlags::MOVED_TO != 0 {
+                        to = Some(move_cookie);
+                    }
+                }
+                if closed && from.is_some_and(|cookie| cookie != 0 && Some(cookie) == to) {
+                    looper.remove(token)?;
+                    log::info!("LutinRS verified native app directory watch and rename cookie");
+                    return Ok(());
+                }
+            }
+            Err("native Looper directory events or move cookie missing".into())
+        })();
+        result.map_err(|e| e.to_string())
+    })
+    .join()
+    .map_err(|_| "native directory watch worker panicked")??;
+    Ok(())
+}
+
 fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
     // Dedicated Rust native thread: never poll NativeActivity/main Looper.
     let result = std::thread::spawn(|| -> Result<(), String> {
@@ -2334,8 +2421,10 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 if env.android_api_level()? >= 29 {
                     verify_local_binder()?;
                 }
+                let own_cache = unsafe { env.app_cache_dir(activity) }?;
+                verify_native_directory_watch(&own_cache)?;
                 let codec_cache = if env.android_api_level()? >= 28 {
-                    Some(unsafe { env.app_cache_dir(activity) }?)
+                    Some(own_cache)
                 } else {
                     None
                 };
