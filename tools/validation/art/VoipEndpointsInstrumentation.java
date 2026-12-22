@@ -35,7 +35,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
             if (CallControl.class.getMethod("setActive", Executor.class, OutcomeReceiver.class)
                         .getReturnType() != void.class
                     || CallControl.class.getMethod("setInactive", Executor.class, OutcomeReceiver.class)
-                        .getReturnType() != void.class) {
+                        .getReturnType() != void.class
+                    || CallControl.class.getMethod("requestCallEndpointChange", CallEndpoint.class,
+                            Executor.class, OutcomeReceiver.class).getReturnType() != void.class) {
                 throw new IllegalStateException("CallControl signatures");
             }
             int verification = verifyChoices(Arrays.asList(first, second, third), Arrays.asList(second, first, third), first, second, third);
@@ -44,6 +46,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation {
                 result.putString("lutinrs_voip", "verified exact native VoIP endpoint choices on ART");
                 result.putString("lutinrs_voip_control_abi", "verified CallControl descriptors on ART");
                 result.putString("lutinrs_voip_catalog", "verified fresh app VoIP route choices on ART");
+                result.putString("lutinrs_voip_route_abi", "verified CallEndpoint request descriptor on ART");
             } else {
                 result.putInt("native_verification_status", verification);
             }

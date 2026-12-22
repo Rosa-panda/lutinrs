@@ -150,8 +150,27 @@ uncertain state prevents resolution.
 [Android CallControl](https://developer.android.com/reference/android/telecom/CallControl)
 requires an endpoint from the available list, and the pinned
 [AndroidX CallSession](https://android.googlesource.com/platform/frameworks/support/+/46d66f49c9f153bf54cf090e44494519f96214f5/core/core-telecom/src/main/java/androidx/core/telecom/internal/CallSession.kt)
-also separates available choices from requests. This adapter still does not
-request a route change. The host fixture checks cross-session rejection,
+also separates available choices from requests. The catalog itself does not request a route change. The host fixture checks cross-session rejection,
 reordering, malformed/empty replacement and teardown; the disposable ART
 fixture checks exact real objects after reordering and rejects stale choices
 and choices from another catalog. Neither uses audio hardware or a real call.
+
+### Explicit app-owned route request
+
+`AppVoipControl::request_route` is a separate action for the app user's
+deliberate choice in an active, application-owned call. It passes only the
+exact original CallEndpoint from the current catalog to
+[requestCallEndpointChange](https://developer.android.com/reference/android/telecom/CallControl),
+not a synthesized route or stale index. Unknown and streaming choices
+are not accepted. The same Rust session allows one pending route request;
+a separately retained exact OutcomeReceiver correlates the result. Accepted
+means only Telecom accepted the request. The later endpoint event is still
+the source of truth about the observed route. A timeout or uncertain JNI
+submission prevents retries in that call rather than guessing; ordinary
+call control stays available.
+
+CheckJNI exercises a private fake CallControl and verifies the exact
+fresh reordered endpoint, wrong/stale options, duplicate requests,
+wrong callback identity, and timeout. ART reflects the actual SDK route
+method descriptor; it never invokes a real endpoint change. This is not
+a global audio-device, carrier call or hardware-routing control.

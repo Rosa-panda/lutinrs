@@ -33,6 +33,12 @@ public final class JniSmoke {
             android.os.OutcomeReceiver<Void, android.telecom.CallException> activation,
             android.os.OutcomeReceiver<Void, android.telecom.CallException> hold, boolean throwing);
     private static native int voipEndpointList(Object list, int mode);
+    private static native int voipRouteRequest(
+            android.telecom.CallControl control, java.util.concurrent.Executor executor,
+            Object initial, Object replacement,
+            android.os.OutcomeReceiver<Void, android.telecom.CallException> first,
+            android.os.OutcomeReceiver<Void, android.telecom.CallException> second,
+            android.os.OutcomeReceiver<Void, android.telecom.CallException> third);
     private static native int voipRouteCatalog(Object initial, Object replacement, Object invalid, Object empty,
             android.telecom.CallEndpoint second);
     private static native int voipAck(java.util.function.Consumer<Boolean> callback, int mode);
@@ -391,6 +397,16 @@ public final class JniSmoke {
         var speaker = new android.telecom.CallEndpoint(4);
         var speakerAgain = new android.telecom.CallEndpoint(4);
         var future = new android.telecom.CallEndpoint(99);
+        var routeSpy = new android.telecom.CallControl();
+        var streaming = new android.telecom.CallEndpoint(5);
+        var routeCount = new java.util.concurrent.atomic.AtomicInteger();
+        if (voipRouteRequest(routeSpy, Runnable::run, java.util.List.of(speaker, speakerAgain),
+                    java.util.List.of(speakerAgain, speaker, streaming),
+                    value -> routeCount.incrementAndGet(), value -> routeCount.incrementAndGet(),
+                    value -> routeCount.incrementAndGet()) != 0
+                || routeSpy.routeRequests != 2 || routeSpy.lastRoute != speakerAgain
+                || routeCount.get() != 2)
+            throw new AssertionError("VoIP route request did not preserve fresh exact choice");
         if (voipRouteCatalog(java.util.List.of(speaker, speakerAgain),
                 java.util.List.of(speakerAgain, speaker), java.util.List.of(speaker, "wrong endpoint"),
                 java.util.List.of(), speakerAgain) != 0)

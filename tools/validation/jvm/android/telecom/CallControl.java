@@ -6,6 +6,8 @@ import java.util.concurrent.Executor;
 public final class CallControl {
     public int activeRequests;
     public int inactiveRequests;
+    public int routeRequests;
+    public CallEndpoint lastRoute;
     public boolean throwAfterRequest;
 
     public void setActive(Executor executor, OutcomeReceiver<Void, CallException> receiver) {
@@ -17,5 +19,11 @@ public final class CallControl {
     public void setInactive(Executor executor, OutcomeReceiver<Void, CallException> receiver) {
         inactiveRequests++;
         executor.execute(() -> receiver.onError(new CallException()));
+    }
+    public void requestCallEndpointChange(
+            CallEndpoint endpoint, Executor executor, OutcomeReceiver<Void, CallException> receiver) {
+        routeRequests++;
+        lastRoute = endpoint;
+        executor.execute(() -> receiver.onResult(null));
     }
 }

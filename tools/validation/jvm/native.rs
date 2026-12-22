@@ -1662,6 +1662,59 @@ extern "system" fn Java_JniSmoke_voipControl(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_voipRouteRequest(
+    ptr: *mut c_void, _: *mut c_void, control: *mut c_void, executor: *mut c_void,
+    initial: *mut c_void, replacement: *mut c_void, first: *mut c_void, second: *mut c_void, third: *mut c_void,
+) -> i32 {
+    use raw::android::{VoipControlError, VoipRouteCatalog, VoipRouteError, VoipRouteOutcomeStatus};
+    use telecom_state::{AppCallSession, CallDirection, CallOrigin, CallPhase, CallTransition, TransactionError};
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let vm = env.java_vm().unwrap();
+    let control = NonNull::new(control).unwrap();
+    let executor = NonNull::new(executor).unwrap();
+    let initial = NonNull::new(initial).unwrap();
+    let replacement = NonNull::new(replacement).unwrap();
+    let first = NonNull::new(first).unwrap();
+    let second = NonNull::new(second).unwrap();
+    let third = NonNull::new(third).unwrap();
+    let mut session = AppCallSession::new(CallDirection::Outgoing).unwrap();
+    let control = unsafe { env.retain_app_voip_control(&vm, control, &session) }.unwrap();
+    session.platform_ready(true).unwrap();
+    let t = session.begin(CallOrigin::App, CallTransition::Activate).unwrap();
+    session.complete(t.id(), true).unwrap();
+    let mut catalog = VoipRouteCatalog::new(&vm, &session);
+    unsafe { catalog.refresh(&env, &session, initial) }.unwrap();
+    let stale = catalog.choices(&session).unwrap().next().unwrap();
+    unsafe { catalog.refresh(&env, &session, replacement) }.unwrap();
+    let choices: Vec<_> = catalog.choices(&session).unwrap().collect();
+    assert!(matches!(
+        unsafe { control.request_route(&env, &mut session, &catalog, stale, executor, first) },
+        Err(VoipControlError::Route(VoipRouteError::StaleChoice))
+    ));
+    assert!(matches!(
+        unsafe { control.request_route(&env, &mut session, &catalog, choices[2], executor, first) },
+        Err(VoipControlError::UnsupportedRoute)
+    ));
+    let pending = unsafe { control.request_route(&env, &mut session, &catalog, choices[0], executor, first) }.unwrap();
+    assert!(matches!(
+        unsafe { control.request_route(&env, &mut session, &catalog, choices[0], executor, second) },
+        Err(VoipControlError::State(TransactionError::Busy))
+    ));
+    assert!(matches!(unsafe { pending.finish(&env, &mut session, second, true) }, Err(VoipControlError::WrongObject)));
+    assert_eq!(unsafe { pending.finish(&env, &mut session, first, true) }.unwrap(), VoipRouteOutcomeStatus::AcceptedByPlatform);
+    assert!(matches!(unsafe { pending.finish(&env, &mut session, first, true) }, Err(VoipControlError::WrongTransaction)));
+    assert_eq!(session.phase(), CallPhase::Active);
+    let wait = unsafe { control.request_route(&env, &mut session, &catalog, choices[0], executor, second) }.unwrap();
+    assert_eq!(wait.expire(&mut session).unwrap(), VoipRouteOutcomeStatus::Uncertain);
+    assert_eq!(session.phase(), CallPhase::Active);
+    assert!(matches!(
+        unsafe { control.request_route(&env, &mut session, &catalog, choices[0], executor, third) },
+        Err(VoipControlError::State(TransactionError::NotReady))
+    ));
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_voipRouteCatalog(
     ptr: *mut c_void, _: *mut c_void, initial: *mut c_void, replacement: *mut c_void,
     invalid: *mut c_void, empty: *mut c_void, second: *mut c_void,

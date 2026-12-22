@@ -1,10 +1,12 @@
 //! Exact CallControl identity for an application-owned VoIP session.
 //! No carrier call, account registration, or call creation API.
 use super::super::{Env, Error, JValue, LocalInstance, Vm, VmGlobalInstance};
-use super::calls::method_id;
+use super::{
+    calls::method_id, VoipEndpointKind, VoipRouteCatalog, VoipRouteChoice, VoipRouteError,
+};
 use crate::telecom_state::{
     AppCallSession, CallOrigin, CallPhase, CallTransition, Completion, PendingTransition,
-    TransactionError, TransactionId,
+    RouteRequestId, TransactionError, TransactionId,
 };
 use core::{
     ffi::{c_void, CStr},
@@ -20,6 +22,8 @@ pub enum VoipControlError {
     Jni(Error),
     SubmissionUncertain(Error),
     State(TransactionError),
+    Route(VoipRouteError),
+    UnsupportedRoute,
 }
 impl From<Error> for VoipControlError {
     fn from(error: Error) -> Self {
@@ -29,6 +33,11 @@ impl From<Error> for VoipControlError {
 impl From<TransactionError> for VoipControlError {
     fn from(error: TransactionError) -> Self {
         Self::State(error)
+    }
+}
+impl From<VoipRouteError> for VoipControlError {
+    fn from(error: VoipRouteError) -> Self {
+        Self::Route(error)
     }
 }
 impl core::fmt::Display for VoipControlError {
@@ -42,6 +51,8 @@ const CONTROL: &CStr = c"android/telecom/CallControl";
 const EXECUTOR: &CStr = c"java/util/concurrent/Executor";
 const OUTCOME: &CStr = c"android/os/OutcomeReceiver";
 const CHANGE: &CStr = c"(Ljava/util/concurrent/Executor;Landroid/os/OutcomeReceiver;)V";
+const ROUTE: &CStr =
+    c"(Landroid/telecom/CallEndpoint;Ljava/util/concurrent/Executor;Landroid/os/OutcomeReceiver;)V";
 
 /// Retain an already verified strong reference from the current frame.
 pub(super) unsafe fn retain_object<'owner, 'vm>(
@@ -83,6 +94,20 @@ pub struct AppVoipOutcome<'owner, 'vm> {
     id: TransactionId,
 }
 
+/// A route outcome is not the observed route; Android's later endpoint
+/// callback remains authoritative even when the request was accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoipRouteOutcomeStatus {
+    AcceptedByPlatform,
+    RejectedByPlatform,
+    Uncertain,
+}
+
+pub struct AppVoipRouteOutcome<'owner, 'vm> {
+    receiver: VmGlobalInstance<'owner, 'vm>,
+    id: RouteRequestId,
+}
+
 impl Env<'_> {
     /// Retain an already delivered CallControl for this application's own
     /// new VoIP session. No OS operation is dispatched. The caller still
@@ -116,6 +141,88 @@ impl Env<'_> {
 }
 
 impl<'owner, 'vm> AppVoipControl<'owner, 'vm> {
+    /// Submit a deliberate user selection for this application's active
+    /// VoIP call, using only an original endpoint from the current catalog.
+    /// It does not request a carrier/device-wide route or streaming.
+    ///
+    /// # Safety
+    /// Executor and a fresh, unique receiver are app-owned same-VM refs.
+    /// The app must supply the latest serialized platform options, call
+    /// only from a current explicit route action, and must not reenter
+    /// this session from the callback during JNI submission.
+    pub unsafe fn request_route(
+        &self,
+        env: &Env<'_>,
+        session: &mut AppCallSession,
+        catalog: &VoipRouteCatalog<'_, '_>,
+        choice: VoipRouteChoice,
+        executor: NonNull<c_void>,
+        receiver: NonNull<c_void>,
+    ) -> Result<AppVoipRouteOutcome<'owner, 'vm>, VoipControlError> {
+        if session.identity() != self.session {
+            return Err(VoipControlError::WrongTransaction);
+        }
+        session.check_route_request()?;
+        self.vm.check_env(env)?;
+        let (endpoint, kind) = catalog.current_object(env, session, choice)?;
+        if matches!(
+            kind,
+            VoipEndpointKind::Streaming | VoipEndpointKind::Unknown(_)
+        ) {
+            return Err(VoipControlError::UnsupportedRoute);
+        }
+        let (executor_class, receiver_class) =
+            (env.find_class(EXECUTOR)?, env.find_class(OUTCOME)?);
+        if !unsafe { executor_class.is_instance(executor)? }
+            || !unsafe { receiver_class.is_instance(receiver)? }
+        {
+            return Err(VoipControlError::WrongObject);
+        }
+        let target = self.control.local(env)?;
+        let control_class = env.find_class(CONTROL)?;
+        let method = method_id(
+            env,
+            &control_class,
+            c"requestCallEndpointChange",
+            ROUTE,
+            "CallControl route request",
+        )?;
+        let table = env.ready_table()?;
+        let call = unsafe { addr_of!((*table).call_void_method_a).read() }
+            .ok_or(Error::MissingFunction("CallVoidMethodA"))?;
+        let kept = unsafe { retain_object(env, self.vm, receiver)? };
+        let id = session.begin_route_request()?;
+        let args = [
+            JValue {
+                object: endpoint.as_raw(),
+            },
+            JValue {
+                object: executor.as_ptr(),
+            },
+            JValue {
+                object: receiver.as_ptr(),
+            },
+        ];
+        // SAFETY: all references and exact descriptors were checked.
+        unsafe {
+            call(
+                env.ptr.as_ptr(),
+                target.as_raw(),
+                method.as_ptr(),
+                args.as_ptr(),
+            )
+        };
+        match env.exception_pending() {
+            Ok(false) => Ok(AppVoipRouteOutcome { receiver: kept, id }),
+            status => {
+                session.finish_route_request(id, true)?;
+                Err(VoipControlError::SubmissionUncertain(
+                    status.err().unwrap_or(Error::PendingException),
+                ))
+            }
+        }
+    }
+
     /// Dispatch one explicit app-origin Activate or Hold request. A later
     /// exact outcome, not successful JNI return, changes Rust's phase.
     ///
@@ -224,5 +331,45 @@ impl AppVoipOutcome<'_, '_> {
             return Err(VoipControlError::WrongObject);
         }
         Ok(session.complete(self.id, accepted)?)
+    }
+}
+
+impl AppVoipRouteOutcome<'_, '_> {
+    /// Consume the current result without inferring a route change, even
+    /// from success. The app follows the actual endpoint event.
+    ///
+    /// # Safety
+    /// Receiver is the live `this` for this current onResult/onError call
+    /// in the same VM. Do not synthesize a platform outcome.
+    pub unsafe fn finish(
+        &self,
+        env: &Env<'_>,
+        session: &mut AppCallSession,
+        receiver: NonNull<c_void>,
+        accepted: bool,
+    ) -> Result<VoipRouteOutcomeStatus, VoipControlError> {
+        if !session.route_is_pending(self.id) {
+            return Err(VoipControlError::WrongTransaction);
+        }
+        let exact = self.receiver.local(env)?;
+        if !unsafe { env.is_same_object(exact.0.ptr, receiver)? } {
+            return Err(VoipControlError::WrongObject);
+        }
+        session.finish_route_request(self.id, false)?;
+        Ok(if accepted {
+            VoipRouteOutcomeStatus::AcceptedByPlatform
+        } else {
+            VoipRouteOutcomeStatus::RejectedByPlatform
+        })
+    }
+
+    /// On a caller deadline, do not guess or retry the route for this
+    /// session; general call activation/hold/teardown remain independent.
+    pub fn expire(
+        self,
+        session: &mut AppCallSession,
+    ) -> Result<VoipRouteOutcomeStatus, VoipControlError> {
+        session.finish_route_request(self.id, true)?;
+        Ok(VoipRouteOutcomeStatus::Uncertain)
     }
 }

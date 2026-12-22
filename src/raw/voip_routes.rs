@@ -198,6 +198,18 @@ impl<'owner, 'vm> VoipRouteCatalog<'owner, 'vm> {
         session: &'catalog AppCallSession,
         choice: VoipRouteChoice,
     ) -> Result<RetainedVoipEndpoint<'catalog, 'thread>, VoipRouteError> {
+        let (object, kind) = self.current_object(env, session, choice)?;
+        Ok(RetainedVoipEndpoint { object, kind })
+    }
+
+    /// Used only for synchronous submission after freshness/liveness checks.
+    /// The caller must not retain the returned reference past the request.
+    pub(super) fn current_object<'env, 'thread>(
+        &self,
+        env: &'env Env<'thread>,
+        session: &AppCallSession,
+        choice: VoipRouteChoice,
+    ) -> Result<(LocalInstance<'env, 'thread>, VoipEndpointKind), VoipRouteError> {
         self.check(session)?;
         if self.generation != Some(choice.generation) {
             return Err(VoipRouteError::StaleChoice);
@@ -209,9 +221,6 @@ impl<'owner, 'vm> VoipRouteCatalog<'owner, 'vm> {
         if *kind != choice.kind {
             return Err(VoipRouteError::StaleChoice);
         }
-        Ok(RetainedVoipEndpoint {
-            object: retained.local(env)?,
-            kind: *kind,
-        })
+        Ok((retained.local(env)?, *kind))
     }
 }

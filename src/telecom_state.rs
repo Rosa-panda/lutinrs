@@ -79,6 +79,12 @@ pub enum Completion {
     Rejected(CallPhase),
     Uncertain,
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct RouteRequestId {
+    session: u64,
+    sequence: u64,
+}
+
 /// One application-owned logical call, with no platform handles or media.
 /// The adapter serializes callbacks on its own executor, uses exact retained
 /// callback identities, and acknowledges only after its media/control
@@ -90,6 +96,8 @@ pub struct AppCallSession {
     phase: CallPhase,
     pending: Option<PendingTransition>,
     submitted_app: bool,
+    route_pending: Option<RouteRequestId>,
+    route_uncertain: bool,
 }
 impl AppCallSession {
     pub fn new(direction: CallDirection) -> Result<Self, TransactionError> {
@@ -103,6 +111,8 @@ impl AppCallSession {
             phase: CallPhase::AwaitingPlatform,
             pending: None,
             submitted_app: false,
+            route_pending: None,
+            route_uncertain: false,
         })
     }
     pub fn phase(&self) -> CallPhase {
@@ -177,6 +187,47 @@ impl AppCallSession {
         true
     }
 
+    pub(crate) fn check_route_request(&self) -> Result<(), TransactionError> {
+        if self.phase != CallPhase::Active || self.route_uncertain {
+            return Err(TransactionError::NotReady);
+        }
+        if self.route_pending.is_some() || self.pending.is_some() {
+            return Err(TransactionError::Busy);
+        }
+        Ok(())
+    }
+
+    /// Route acceptance is independent of observed route and call phase.
+    pub(crate) fn begin_route_request(&mut self) -> Result<RouteRequestId, TransactionError> {
+        self.check_route_request()?;
+        let sequence = self.next_sequence;
+        self.next_sequence = sequence.checked_add(1).ok_or(TransactionError::Exhausted)?;
+        let id = RouteRequestId {
+            session: self.session,
+            sequence,
+        };
+        self.route_pending = Some(id);
+        Ok(id)
+    }
+
+    pub(crate) fn route_is_pending(&self, id: RouteRequestId) -> bool {
+        matches!(self.phase, CallPhase::Active | CallPhase::Inactive)
+            && self.route_pending == Some(id)
+    }
+
+    pub(crate) fn finish_route_request(
+        &mut self,
+        id: RouteRequestId,
+        uncertain: bool,
+    ) -> Result<(), TransactionError> {
+        if !self.route_is_pending(id) {
+            return Err(TransactionError::StaleTransaction);
+        }
+        self.route_pending = None;
+        self.route_uncertain |= uncertain;
+        Ok(())
+    }
+
     /// Consume one exact result. A rejected operation keeps its prior phase.
     /// A late/duplicate response is never allowed to change state.
     pub fn complete(
@@ -187,6 +238,9 @@ impl AppCallSession {
         let pending = self.take(id)?;
         if accepted {
             self.phase = pending.target;
+            if self.phase == CallPhase::Disconnected {
+                self.route_pending = None;
+            }
             Ok(Completion::Applied(self.phase))
         } else {
             Ok(Completion::Rejected(self.phase))
@@ -198,6 +252,7 @@ impl AppCallSession {
     pub fn expire(&mut self, id: TransactionId) -> Result<Completion, TransactionError> {
         self.take(id)?;
         self.phase = CallPhase::Uncertain;
+        self.route_pending = None;
         Ok(Completion::Uncertain)
     }
     /// The owning adapter has confirmed terminal teardown. Pending identities
@@ -205,6 +260,7 @@ impl AppCallSession {
     pub fn platform_closed(&mut self) {
         self.pending = None;
         self.submitted_app = false;
+        self.route_pending = None;
         self.phase = CallPhase::Disconnected;
     }
     fn take(&mut self, id: TransactionId) -> Result<PendingTransition, TransactionError> {
@@ -225,6 +281,57 @@ mod tests {
     use CallOrigin::*;
     use CallPhase::*;
     use CallTransition::*;
+
+    #[test]
+    fn route_submission_is_single_pending_and_does_not_change_call_phase() {
+        let mut session = AppCallSession::new(Outgoing).unwrap();
+        session.platform_ready(true).unwrap();
+        assert_eq!(
+            session.begin_route_request(),
+            Err(TransactionError::NotReady)
+        );
+        let active = session.begin(App, Activate).unwrap();
+        session.complete(active.id(), true).unwrap();
+        let first = session.begin_route_request().unwrap();
+        assert_eq!(session.begin_route_request(), Err(TransactionError::Busy));
+        session.finish_route_request(first, false).unwrap();
+        assert_eq!(session.phase(), Active);
+        let second = session.begin_route_request().unwrap();
+        assert_ne!(first, second);
+        assert_eq!(
+            session.finish_route_request(first, false),
+            Err(TransactionError::StaleTransaction)
+        );
+        session.finish_route_request(second, true).unwrap();
+        assert_eq!(
+            session.begin_route_request(),
+            Err(TransactionError::NotReady)
+        );
+        // A route timeout must not prevent an ordinary user-requested hold.
+        assert!(session.begin(App, Hold).is_ok());
+    }
+
+    #[test]
+    fn a_terminal_or_uncertain_call_invalidates_an_inflight_route_result() {
+        for accepted in [true, false] {
+            let mut session = AppCallSession::new(Outgoing).unwrap();
+            session.platform_ready(true).unwrap();
+            let activate = session.begin(App, Activate).unwrap();
+            session.complete(activate.id(), true).unwrap();
+            let route = session.begin_route_request().unwrap();
+            let disconnect = session.begin(App, Disconnect).unwrap();
+            if accepted {
+                session.complete(disconnect.id(), true).unwrap();
+            } else {
+                session.expire(disconnect.id()).unwrap();
+            }
+            assert!(!session.route_is_pending(route));
+            assert_eq!(
+                session.finish_route_request(route, false),
+                Err(TransactionError::StaleTransaction)
+            );
+        }
+    }
 
     #[test]
     fn a_logical_app_token_is_submitted_once_even_with_multiple_adapters() {
