@@ -278,3 +278,39 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifySocketBi
     }
     0
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateDatagramTimestamp(
+    _: *mut core::ffi::c_void,
+    _: *mut core::ffi::c_void,
+) -> i32 {
+    use lutin_android_bridge::native::{DatagramStamp, TimestampedUdp};
+    use std::{net::{Ipv4Addr, UdpSocket}, time::{Duration, Instant}};
+    // Both peers are bound by this same disposable app, to loopback only.
+    // No LAN endpoint, unspecified address, DNS or external routing is used.
+    let result = (|| -> Result<(), u8> {
+        let receiver = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| 1)?;
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| 2)?;
+        let red = receiver.local_addr().map_err(|_| 3)?;
+        let blue = sender.local_addr().map_err(|_| 4)?;
+        if !red.ip().is_loopback() || !blue.ip().is_loopback() { return Err(5); }
+        receiver.connect(blue).map_err(|_| 6)?;
+        sender.connect(red).map_err(|_| 7)?;
+        let mut receiver = TimestampedUdp::new(receiver).map_err(|_| 8)?;
+        let mut storage = [0_u8; 3];
+        if receiver.try_receive(&mut storage).map_err(|_| 9)?.is_some() { return Err(10); }
+        if sender.send(b"udp").map_err(|_| 11)? != 3 { return Err(12); }
+        let deadline = Instant::now() + Duration::from_millis(900);
+        let packet = loop {
+            if let Some(packet) = receiver.try_receive(&mut storage).map_err(|_| 13)? { break packet; }
+            if Instant::now() >= deadline { return Err(14); }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        if storage != *b"udp" || packet.copied != 3 || packet.payload_truncated { return Err(15); }
+        match packet.stamp {
+            DatagramStamp::Realtime(stamp) if stamp.seconds > 0 => Ok(()),
+            _ => Err(16),
+        }
+    })();
+    result.err().map_or(0, i32::from)
+}

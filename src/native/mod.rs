@@ -223,6 +223,10 @@ pub use work_breakdown::{NativeWorkBreakdown, WorkBreakdownError};
 mod performance_hint;
 #[cfg(target_os = "android")]
 pub use performance_hint::{with_current_hint_worker, AppHintWorker, AppHintWorkerGroup, AppPerformanceHintSession, HintPowerPreference, PerformanceHintError};
+#[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
+mod datagram_timestamp;
+#[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
+pub use datagram_timestamp::{DatagramRealtime, DatagramStamp, ReceivedDatagram, TimestampedUdp};
 mod capability;
 pub use capability::{ApiEligibility, NativeFacility, NativeRequirement};
 #[cfg(target_os = "android")]

@@ -77,3 +77,28 @@ and [Android 35 ConnectivityManager](https://android.googlesource.com/platform/p
 The disposable permission-limited ART callback requires a real policy
 notification and original-object unregister, without changing system settings.
 Host CheckJNI tests coalescing, equal JNI parcel wrappers and stale events.
+
+### Software ingress times for app-owned UDP
+
+`TimestampedUdp` wraps an application-supplied connected UDP socket.
+It requests only the time64 `SO_TIMESTAMPNS_NEW` per-socket software
+receive timestamp. It does not open or connect a socket, change network
+policy, inspect a foreign socket, or send any data. The option is shared by
+descriptor aliases; do not use a second reader or modifier on that socket.
+Nonblocking receive writes directly to the caller's payload buffer. An
+empty received datagram, a would-block result, payload truncation, and
+missing/truncated/malformed timestamp metadata remain distinct.
+
+The reported time is kernel `CLOCK_REALTIME`, not a monotonic clock, media
+timestamp, remote sender time, or network latency measurement. The old
+32-bit timestamp ABI is not silently used if the option is unavailable.
+See the [Linux kernel timestamping contract](https://docs.kernel.org/networking/timestamping.html#so-timestampns-also-so-timestampns-old-and-so-timestampns-new)
+and [Android bionic socket UAPI](https://android.googlesource.com/platform/bionic/+/7123abff5170eea24a895e673562815a11fa53ca/libc/kernel/uapi/asm-generic/socket.h).
+Host tests exercise an actual private loopback pair. No external traffic
+is required. The Android ABI check is distinct from runtime socket permission
+or platform support.
+
+The Android instrumentation uses the existing socket-enabled test APK only.
+It also binds both peers to the same app's IPv4 loopback and sends three
+synthetic bytes; the regular observer APK still has no socket permission
+and sends nothing. Neither test talks to a remote host.

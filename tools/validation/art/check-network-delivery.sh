@@ -18,8 +18,11 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_network_policy=received Andro
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1
 
 binding='INSTRUMENTATION_RESULT: lutinrs_network_socket=bound and cleared one idle app socket through the NDK'
+timestamp='INSTRUMENTATION_RESULT: lutinrs_udp_ingress_clock=verified time64 ingress on private loopback only'
 if [[ "$mode" == socket ]]; then
     test "$(grep -Fxc "$binding" <<< "$result")" = 1
+    test "$(grep -Fxc "$timestamp" <<< "$result")" = 1
 else
     ! grep -Fxq "$binding" <<< "$result"
+    ! grep -Fxq "$timestamp" <<< "$result"
 fi

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build an isolated, traffic-free default-network observer APK; never install it."""
+"""Build an isolated observer or loopback-only socket probe APK; never install it."""
 import argparse
 from pathlib import Path
 import re

@@ -9,10 +9,11 @@ import android.net.Network;
 import android.os.Bundle;
 import android.os.SystemClock;
 
-/** Traffic-free isolated observer; optionally marks one unconnected socket. */
+/** Isolated observer; the socket-enabled build additionally uses a private loopback pair. */
 public final class NetworkDeliveryProbe extends Instrumentation {
     private static native int observe(Context context, ClassLoader loader);
     private static native int verifySocketBinding(Network network);
+    private static native int verifyPrivateDatagramTimestamp();
 
     @Override public void onCreate(Bundle extras) {
         super.onCreate(extras);
@@ -60,6 +61,14 @@ public final class NetworkDeliveryProbe extends Instrumentation {
                         return;
                     }
                     output.putString("lutinrs_network_socket", "bound and cleared one idle app socket through the NDK");
+                    int stamp = verifyPrivateDatagramTimestamp();
+                    if (stamp != 0) {
+                        output.putInt("lutinrs_udp_ingress_clock_failure", stamp);
+                        finish(result, output);
+                        return;
+                    }
+                    output.putString("lutinrs_udp_ingress_clock", "verified time64 ingress on private loopback only");
+
                 }
                 result = Activity.RESULT_OK;
             } else {

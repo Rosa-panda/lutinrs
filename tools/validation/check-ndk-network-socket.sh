@@ -6,9 +6,21 @@ trap 'rm -f "$src"' EXIT
 cat > "$src" <<'C'
 #include <android/multinetwork.h>
 #include <type_traits>
+#include <sys/socket.h>
+#include <sys/uio.h>
+#include <linux/time_types.h>
+#include <stddef.h>
 static_assert(std::is_same_v<net_handle_t,uint64_t>);
 static_assert(std::is_same_v<decltype(&android_setsocknetwork),int(*)(uint64_t,int)>);
 static_assert(NETWORK_UNSPECIFIED == uint64_t{0});
+static_assert(SOL_SOCKET==1 && SO_TIMESTAMPNS_NEW==64 && MSG_CTRUNC==8 && MSG_TRUNC==0x20 && MSG_DONTWAIT==0x40);
+static_assert(sizeof(socklen_t)==4 && sizeof(iovec)==2*sizeof(void*));
+static_assert(sizeof(msghdr)==7*sizeof(void*) && offsetof(msghdr,msg_iov)==2*sizeof(void*) && offsetof(msghdr,msg_control)==4*sizeof(void*) && offsetof(msghdr,msg_flags)==6*sizeof(void*));
+static_assert(sizeof(cmsghdr)==sizeof(void*)+8 && offsetof(cmsghdr,cmsg_level)==sizeof(void*) && CMSG_LEN(16)==sizeof(void*)+24);
+static_assert(sizeof(__kernel_timespec)==16 && offsetof(__kernel_timespec,tv_nsec)==8);
+static_assert(std::is_same_v<decltype(&recvmsg),ssize_t(*)(int,msghdr*,int)>);
+static_assert(std::is_same_v<decltype(&setsockopt),int(*)(int,int,int,const void*,socklen_t)>);
+
 C
 for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26; do
  "$bin/$triple-clang++" -x c++ -std=c++17 -fsyntax-only "$src"
