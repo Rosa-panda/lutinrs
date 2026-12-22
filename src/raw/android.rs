@@ -28,6 +28,9 @@ pub use configuration::{LayoutDirection, NightMode, Orientation, ResourceConfigu
 #[path = "main_thread.rs"]
 mod main_thread;
 pub use main_thread::{MainThread, RequestedOrientation};
+#[path = "memory.rs"]
+mod memory;
+pub use memory::AppMemoryInfo;
 #[path = "metrics.rs"]
 mod metrics;
 pub use metrics::ResourceMetrics;

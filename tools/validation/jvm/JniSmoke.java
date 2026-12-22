@@ -10,6 +10,7 @@ public final class JniSmoke {
     private static native int vmGlobalClass(boolean throwing);
     private static native int parentIdentity(ClassLoader parent, ClassLoader different, ClassLoader platformParent);
     private static native int readInt(boolean wrongType);
+    private static native int memoryInfo(android.content.Context context);
     private static native int preferences(android.content.Context context, boolean wrongType);
     private static native int appInfo(android.content.Context context, boolean legacy);
     private static native int externalPaths(android.content.Context context);
@@ -174,6 +175,7 @@ public final class JniSmoke {
         android.os.Build.VERSION.SDK_INT = 35;
         if (appInfo(prefsContext, false) != 0) throw new AssertionError("modern package version mismatch");
 
+        if (memoryInfo(prefsContext) != 0) throw new AssertionError("memory info signatures mismatch");
         if (metrics(prefsContext) != 0) throw new AssertionError("resource metric signatures mismatch");
 
         if (configuration(prefsContext) != 0) throw new AssertionError("resource configuration mismatch");

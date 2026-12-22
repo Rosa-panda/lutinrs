@@ -7,12 +7,14 @@ System-provided JVM/Android and SDK/NDK tooling remain prerequisites.
 
 | Area | Works in this draft | Fill next, in this order |
 | --- | --- | --- |
-| Direct JNI ABI | Thread-bound environment, GetVersion, ExceptionCheck, FindClass, and scoped local/global class references | Process-lifetime references with VM-owned cleanup; typed calls and object references |
-| Native registration | Shared declaration and DEX generation; direct RegisterNatives, explicit class loading with defining-loader checks and API 26+ scoped binding / instance allocation | Lifetime-safe VM/class-loader scoped reuse and explicit teardown |
-| Threading and Activity | Direct GetJavaVM/GetEnv, owned attach/detach, Activity loader and main-thread dispatch; direct Runnable sample | Same-process warm-resume and Activity-recreation tests; lifecycle-safe dispatch ownership |
-| Framework components | Interface callbacks; manifest subclass DEX output | Manifest receiver packaging and device acceptance; then services/components when an app needs them |
-| Framework and NDK calls | Read device SDK level; scoped Activity Intent integer / text extras; app-internal files/cache/no-backup/code-cache/data paths and package name | Add small API-level-checked modules from actual app needs, e.g. Intent extras and scoped file access |
-| Tooling | Scaffold a pinned standalone app, validate declarations, emit DEX | Reproducible physical smoke packaging and benchmark command; APK signature, ABI and DEX verification already available |
+| Direct JNI ABI | Thread-bound environment, exception checks, owned local/global references, typed object/primitive/string/array calls | Additional typed collections and common framework argument/result shapes |
+| Native registration | Declaration/DEX generation, direct registration, verified defining loader, scoped/retained bindings with explicit teardown | Higher-level app lifecycle integration |
+| Threading and Activity | Owned attach/detach, actual main Looper guard, Activity lifecycle/title/orientation/task actions, callbacks | Insets, keyboard and ordinary window interactions |
+| Framework components | App-local explicit Intent typed payloads, native Runnable, generated non-exported receiver | Additional app-owned component callbacks and local event integration |
+| App data and resources | Private preferences, package metadata, resources, locale/display configuration, APK assets, app-specific internal/external paths | String collections and additional app-private data shapes |
+| System signals | Passive own-app permission query/consent path, memory sizing/pressure | Ordinary app power state, accessibility display preferences and connectivity availability without identifiers |
+| Tooling | Pinned standalone app generator, DEX and APK checks, emulator and physical smoke packaging | Consumer runtime acceptance, feature examples and batch validation |
+
 
 The default bridge crate has no third-party runtime dependency. The Runnable
 example and CLI starter call the direct path for scoped DEX binding and
@@ -569,3 +571,22 @@ applies. The verification-only JVM fixture covers all byte bit patterns at
 the signed-byte boundary, missing/wrong-type values, empty arrays and a
 caller limit smaller than the array. The Android sample sends only a
 fixed four-byte fixture inside the app.
+
+### App memory sizing and pressure
+
+`Env::app_memory_info` returns Android's normal ActivityManager heap
+size classes, low-RAM classification and a snapshot of coarse memory
+pressure: available/total bytes, low-memory threshold and low-memory
+flag. The limits are advisory Java heap classes and must not be treated
+as Rust allocation limits. It neither enumerates processes nor monitors
+other apps, and does not register a background component.
+
+[ActivityManager](https://developer.android.com/reference/android/app/ActivityManager)
+and [MemoryInfo](https://developer.android.com/reference/android/app/ActivityManager.MemoryInfo)
+define these units and output fields. The
+[Android 15 implementation](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/app/ActivityManager.java)
+exposes the memory classes and fills a caller-owned MemoryInfo object.
+Host CheckJNI checks exact field widths, including an 8 GiB synthetic total;
+the four NDK ABI layout checks include boolean and long field getters.
+The emulator fixture checks that the platform provides sizing hints
+without logging actual memory values.

@@ -366,6 +366,13 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                     return Err("Android returned a relative external app path".into());
                 }
                 log::info!("LutinRS verified app-specific external directories");
+                // SAFETY: the same Activity is a live app-owned Context.
+                let memory = unsafe { env.app_memory_info(activity) }?;
+                if memory.total_bytes == 0 || memory.large_memory_class_mb < memory.memory_class_mb
+                {
+                    return Err("invalid Android memory sizing hints".into());
+                }
+                log::info!("LutinRS verified Android memory sizing");
                 verify_app_assets(env, activity)?;
                 verify_app_metadata(env, activity, cloud_launcher)?;
                 verify_app_resources(env, activity)?;

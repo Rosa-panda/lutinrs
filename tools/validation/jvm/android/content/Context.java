@@ -7,7 +7,7 @@ public class Context {
     public void sendBroadcast(Intent intent) { lastBroadcast = intent; }
     private final ClipboardManager clipboard = new ClipboardManager();
     public Object getSystemService(String name) {
-        return name.equals("clipboard") ? clipboard : null;
+        return name.equals("clipboard") ? clipboard : name.equals("activity") ? new android.app.ActivityManager() : null;
     }
     public java.io.File getExternalFilesDir(String type) {
         if (type != null) throw new IllegalArgumentException("expected base external files");

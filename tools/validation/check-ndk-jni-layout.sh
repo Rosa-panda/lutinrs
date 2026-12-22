@@ -35,7 +35,9 @@ JNI_SLOT(CallDoubleMethodA, 60);
 JNI_SLOT(CallVoidMethodA, 63);
 JNI_SLOT(GetFieldID, 94);
 JNI_SLOT(GetObjectField, 95);
+JNI_SLOT(GetBooleanField, 96);
 JNI_SLOT(GetIntField, 100);
+JNI_SLOT(GetLongField, 101);
 JNI_SLOT(GetFloatField, 102);
 JNI_SLOT(CallStaticFloatMethodA, 137);
 JNI_SLOT(GetStaticFieldID, 144);
@@ -80,6 +82,8 @@ JNI_TYPE(CallDoubleMethodA, jdouble (*)(JNIEnv*, jobject, jmethodID, const jvalu
 JNI_TYPE(CallVoidMethodA, void (*)(JNIEnv*, jobject, jmethodID, const jvalue*));
 JNI_TYPE(GetFieldID, jfieldID (*)(JNIEnv*, jclass, const char*, const char*));
 JNI_TYPE(GetObjectField, jobject (*)(JNIEnv*, jobject, jfieldID));
+JNI_TYPE(GetBooleanField, jboolean (*)(JNIEnv*, jobject, jfieldID));
+JNI_TYPE(GetLongField, jlong (*)(JNIEnv*, jobject, jfieldID));
 JNI_TYPE(GetIntField, jint (*)(JNIEnv*, jobject, jfieldID));
 JNI_TYPE(GetFloatField, jfloat (*)(JNIEnv*, jobject, jfieldID));
 JNI_TYPE(CallStaticFloatMethodA, jfloat (*)(JNIEnv*, jclass, jmethodID, const jvalue*));

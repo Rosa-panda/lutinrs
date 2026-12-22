@@ -47,6 +47,8 @@ type CallVoidMethodAFn =
 type GetObjectFieldFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void) -> *mut c_void;
 type GetFloatFieldFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void) -> f32;
+type GetBooleanFieldFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void) -> u8;
+type GetLongFieldFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void) -> i64;
 type GetIntFieldFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void) -> i32;
 type GetStaticFieldIdFn = unsafe extern "system" fn(
     *mut RawEnv,
@@ -140,9 +142,10 @@ struct NativeInterface {
     _before_get_field_id: [Slot; 30],
     get_field_id: Option<GetStaticFieldIdFn>,
     get_object_field: Option<GetObjectFieldFn>,
-    _before_get_int_field: [Slot; 4],
+    get_boolean_field: Option<GetBooleanFieldFn>,
+    _before_get_int_field: [Slot; 3],
     get_int_field: Option<GetIntFieldFn>,
-    _before_get_float_field: Slot,
+    get_long_field: Option<GetLongFieldFn>,
     get_float_field: Option<GetFloatFieldFn>,
     _before_get_static_method_id: [Slot; 10],
     get_static_method_id: Option<GetMethodIdFn>,
@@ -203,6 +206,7 @@ pub enum Error {
     ByteBufferTooLarge,
     ArrayTooLarge,
     ArrayAllocationFailed,
+    InvalidMemoryInfo,
     RegisterNativesFailed(i32),
 }
 
@@ -238,6 +242,9 @@ impl core::fmt::Display for Error {
             Self::InvalidClassName => f.write_str("expected a non-empty ASCII JNI class name"),
             Self::ArrayTooLarge => {
                 f.write_str("array exceeds the caller-provided size limit or JNI jsize")
+            }
+            Self::InvalidMemoryInfo => {
+                f.write_str("Android returned invalid negative or zero memory limits")
             }
             Self::ArrayAllocationFailed => {
                 f.write_str("could not allocate storage for a Java array")
@@ -1191,6 +1198,14 @@ mod tests {
             95 * size
         );
         assert_eq!(
+            core::mem::offset_of!(NativeInterface, get_boolean_field),
+            96 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, get_long_field),
+            101 * size
+        );
+        assert_eq!(
             core::mem::offset_of!(NativeInterface, get_int_field),
             100 * size
         );
@@ -1360,9 +1375,10 @@ mod tests {
             _before_get_field_id: [None; 30],
             get_field_id: None,
             get_object_field: None,
-            _before_get_int_field: [None; 4],
+            get_boolean_field: None,
+            _before_get_int_field: [None; 3],
             get_int_field: None,
-            _before_get_float_field: None,
+            get_long_field: None,
             get_float_field: None,
             _before_get_static_method_id: [None; 10],
             get_static_method_id: None,
@@ -1459,9 +1475,10 @@ mod tests {
             _before_get_field_id: [None; 30],
             get_field_id: None,
             get_object_field: None,
-            _before_get_int_field: [None; 4],
+            get_boolean_field: None,
+            _before_get_int_field: [None; 3],
             get_int_field: None,
-            _before_get_float_field: None,
+            get_long_field: None,
             get_float_field: None,
             _before_get_static_method_id: [None; 10],
             get_static_method_id: None,

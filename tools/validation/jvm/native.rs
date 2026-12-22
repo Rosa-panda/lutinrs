@@ -699,6 +699,30 @@ extern "system" fn Java_JniSmoke_externalPaths(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_memoryInfo(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+) -> i32 {
+    // SAFETY: actual JVM frame and matching verification-only Context stub.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let actual = unsafe { env.app_memory_info(NonNull::new(context).unwrap()) }.unwrap();
+    assert_eq!(
+        actual,
+        raw::android::AppMemoryInfo {
+            memory_class_mb: 128,
+            large_memory_class_mb: 256,
+            low_ram_device: true,
+            available_bytes: 357913941,
+            total_bytes: 8589934592,
+            low_memory_threshold_bytes: 536870912,
+            low_memory: true,
+        }
+    );
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_preferences(
     ptr: *mut c_void,
     _: *mut c_void,
