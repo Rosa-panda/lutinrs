@@ -1,4 +1,4 @@
-//! Reuse the in-tree Runnable source as the versioned starter template.
+//! Reuse the Runnable build files with a minimal application template.
 use std::{
     fs::{self, OpenOptions},
     io::{self, Write},
@@ -8,7 +8,7 @@ use std::{
 const MANIFEST: &str = include_str!("../../../examples/runnable/Cargo.toml");
 const BUILD: &str = include_str!("../../../examples/runnable/build.rs");
 const CALLBACK: &str = include_str!("../../../examples/runnable/callback.rs");
-const APP: &str = include_str!("../../../examples/runnable/src/lib.rs");
+const APP: &str = include_str!("../templates/app.rs");
 const ASSET: &[u8] = include_bytes!("../../../examples/runnable/assets/lutinrs-smoke.txt");
 const OLD_ID: &str = "dev.lutinrs.runnable";
 const OLD_CLASS: &str = "Ldev/lutinrs/runnable/Callback;";
@@ -62,6 +62,7 @@ pub fn create(
     let pin = format!("git = \"https://github.com/Rosa-panda/lutinrs.git\", rev = \"{rev}\"");
     let manifest = MANIFEST
         .replace("lutinrs-runnable-demo", name)
+        .replace("LutinRS callback demo", name)
         .replace(OLD_ID, id)
         .replace("path = \"../..\"", &pin);
     let class = format!("L{}/Callback;", id.replace('.', "/"));

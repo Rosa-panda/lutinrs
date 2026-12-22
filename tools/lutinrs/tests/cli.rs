@@ -85,6 +85,10 @@ fn scaffold_is_independent_and_pins_both_dependency_roles() {
     let source = fs::read_to_string(app.join("src/lib.rs")).unwrap();
     assert!(source.contains("dev.example.demo"));
     assert!(!source.contains("dev.lutinrs.runnable"));
+    assert!(!source.contains("CloudReceiver"));
+    assert!(!source.contains("CloudActivity"));
+    assert!(!source.contains("verify_app_preferences"));
+    assert!(source.contains("binding::bind_embedded"));
     assert_eq!(
         fs::read(app.join("assets/lutinrs-smoke.txt")).unwrap(),
         b"LutinRS packaged asset fixture\n"

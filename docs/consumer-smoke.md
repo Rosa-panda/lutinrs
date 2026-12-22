@@ -6,28 +6,30 @@ anything to crates.io.
 
 ## Run from outside the repository
 
-Copy only the Runnable example's `Cargo.toml`, `build.rs`, `callback.rs` and
-`src/lib.rs` into a new directory outside the checkout. Replace both path
-dependencies with the same approved Git revision:
-
-```toml
-[build-dependencies]
-lutin-android-bridge = { git = "https://github.com/Rosa-panda/lutinrs.git", rev = "<verified commit>" }
-
-[target.'cfg(target_os = "android")'.dependencies]
-lutin-android-bridge = { git = "https://github.com/Rosa-panda/lutinrs.git", rev = "<verified commit>" }
-```
-
-Keep the other dependencies and APK metadata from the example. Regenerate the
-new app's lockfile once after changing the dependency source; keep that
-lockfile thereafter. No LutinRS sources or JNI/DEX internals should be copied.
+Build the host CLI from the revision you intend to exercise, then generate
+a new standalone project in an empty destination outside the checkout.
+The generator supplies the APK manifest metadata, exact callback declaration,
+build script, a minimal Rust Activity loop, and a packaged asset. The
+full in-tree demo, its test-only cloud receiver, and its isolated
+preferences fixture are not copied into the new application.
 
 ```sh
+cargo build --locked -p lutinrs
+REV="$(git rev-parse HEAD)"
+# Use a revision already pushed to the public repository.
+target/debug/lutinrs new consumer-smoke \
+  --rev "$REV" --package-id dev.example.consumer \
+  -o /path/outside/checkout/consumer-smoke
+cd /path/outside/checkout/consumer-smoke
 cargo generate-lockfile
 cargo metadata --locked --format-version 1
 cargo clippy --locked --target aarch64-linux-android -- -D warnings
 cargo apk build
 ```
+
+The generated app uses the same exact public Git revision for both build
+and Android dependencies. Keep the generated lockfile thereafter. No
+bridge sources or JNI/DEX internals should be copied manually.
 
 Inspect metadata: one `lutin-android-bridge` package should resolve to the
 expected URL and exact Git revision. Build scripts use the host dependency;
@@ -40,9 +42,9 @@ and [feature resolver behavior](https://doc.rust-lang.org/cargo/reference/featur
 Use the APK from **this** build on an ARM64 device at API 26 or later:
 
 ```sh
-adb install -r target/debug/apk/lutinrs-runnable-demo.apk
-adb shell am force-stop dev.lutinrs.runnable
-adb shell am start -n dev.lutinrs.runnable/android.app.NativeActivity
+adb install -r target/debug/apk/consumer-smoke.apk
+adb shell am force-stop dev.example.consumer
+adb shell am start -n dev.example.consumer/android.app.NativeActivity
 adb logcat -s lutinrs-demo:I
 ```
 

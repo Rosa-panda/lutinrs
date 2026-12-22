@@ -26,7 +26,8 @@ into Android apps. The native DEX writer is the only emitter.
 cargo run --locked -p lutinrs -- --help
 cargo run --locked -p lutinrs -- validate tools/lutinrs/specs/runnable.toml
 cargo run --locked -p lutinrs -- emit tools/lutinrs/specs/runnable.toml --output callback.dex
-cargo run --locked -p lutinrs -- new my-app --rev <verified-commit> --package-id dev.example.myapp
+REV="$(git rev-parse HEAD)" # use an already pushed public revision
+cargo run --locked -p lutinrs -- new my-app --rev "$REV" --package-id dev.example.myapp
 cargo test --workspace --locked --all-features
 ```
 
@@ -67,14 +68,16 @@ Git dependencies and the reproducible build and device-acceptance commands.
 Add `lutin-android-bridge` to build-dependencies to generate one class
 from validated class and method descriptors. Add it again as an Android
 target dependency without extra features for direct runtime registration.
-The example registers one class on its first successful Resume per Activity
-and posts a Runnable; other interfaces use their own method signatures.
+The generated minimal starter registers one class on its first successful
+Resume per Activity and posts a Runnable. It does not copy the full
+in-tree test harness or the demo-only receiver into a new application.
 
 The host library also emits one manifest-instantiated class with an
 accessible no-arg superclass constructor and a static native library load.
 An app must package the output and provide its own manifest declaration
-and matching JNI exports. That packaging path is not exercised by the
-Runnable APK.
+and matching JNI exports. The disposable cloud smoke package exercises
+a generated non-exported app-local receiver; the minimal starter does
+not include that receiver.
 
 See [architecture and acceptance criteria](docs/architecture.md) for module boundaries,
 upstream comparisons, and the conditions for verifying a new feature. See the
@@ -92,7 +95,9 @@ today and which runtime paths still need replacement.
   startup separately from sustained callback cost on the same device and
   build mode before claiming a speedup.
 - No generic Java assembler, custom activity framework, arbitrary downloaded
-  code loading, Android permission helpers, or public release in this MVP.
+  code loading, permission bypass, or public crate release in this draft.
+  The ordinary permission helper delegates app-owned requests to Android
+  and its OS consent UI.
 
 The DEX writer was adapted from the author's Lutin Android implementation.
 The original format tests were retained with a stand-alone fixture.

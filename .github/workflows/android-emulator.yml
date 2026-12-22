@@ -9,6 +9,9 @@ on:
       - 'tools/validation/build_cloud_smoke_apk.py'
       - 'tools/validation/test_build_cloud_smoke_apk.py'
       - 'tools/lutinrs/specs/cloud-*.toml'
+      - 'tools/lutinrs/src/**'
+      - 'tools/lutinrs/templates/**'
+      - 'tools/validation/check-consumer-emulator.sh'
       - 'tools/validation/test_check_callback_apk.py'
       - '.github/workflows/android-emulator.yml'
   workflow_dispatch:
@@ -84,6 +87,23 @@ jobs:
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
             --abi x86_64 --output "$RUNNER_TEMP/cloud-smoke.apk"
+      - name: Build independent generated consumer
+        env:
+          CONSUMER_REV: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          target/debug/lutinrs new consumer-smoke --rev "$CONSUMER_REV" \
+            --package-id dev.example.consumer -o "$RUNNER_TEMP/consumer-smoke"
+          cd "$RUNNER_TEMP/consumer-smoke"
+          cargo generate-lockfile
+          cargo fetch --locked --target x86_64-linux-android
+          CARGO_NET_OFFLINE=true cargo apk build --target x86_64-linux-android
+          mapfile -t dex_files < <(find target/x86_64-linux-android/debug/build -type f -path '*/out/callback.dex')
+          test "${#dex_files[@]}" = 1
+          python3 "$GITHUB_WORKSPACE/tools/validation/check_callback_apk.py" \
+            --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --apk target/debug/apk/consumer-smoke.apk --package dev.example.consumer \
+            --min-api 26 --abi x86_64 --library libconsumer_smoke.so --dex "${dex_files[0]}"
       - name: Verify Activity and app-local receiver callbacks
         run: |
           # Make avdmanager and the emulator resolve the same SDK user and
@@ -107,3 +127,5 @@ jobs:
             tail -60 emulator.log
             exit 1
           fi
+          bash tools/validation/check-consumer-emulator.sh \
+            "$RUNNER_TEMP/consumer-smoke/target/debug/apk/consumer-smoke.apk"
