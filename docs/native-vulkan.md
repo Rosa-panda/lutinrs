@@ -69,3 +69,11 @@ app-owned RGBA_F16 allocation. It never infers eligibility from packed
 binding alone does not authorize sampling, queue transfer, or HDR
 presentation. See [the Khronos AHB equivalence table](https://registry.khronos.org/vulkan/specs/latest/pdf/vkspec.pdf#page=1261)
 and [the Android native format declaration](https://android.googlesource.com/platform/frameworks/native/+/17a9c62a2e14faabcd54387241c0c1b3e4896441/libs/nativewindow/include/android/hardware_buffer.h).
+
+The device remains the native owner of its imported image and dedicated
+memory even if an application forgets the Rust guard. It refuses another
+bind while recording an outstanding child; explicit reclamation or device
+drop destroys the image before freeing its memory and destroying the
+device. This applies only to this binding-only API: no queue command can
+refer to these unexposed handles. See the
+[Khronos device-child teardown rule](https://registry.khronos.org/VulkanSC/specs/1.0-extensions/man/html/vkDestroyDevice.html).

@@ -304,6 +304,8 @@ impl NativeVulkanInstance {
                 device,
                 get_image_format,
                 get_buffer,
+                active_image: null_non_dispatch(),
+                active_memory: null_non_dispatch(),
             });
         }
         Err(VulkanError::Unavailable)
@@ -317,14 +319,37 @@ pub struct NativeVulkanImageDevice {
     device: NonNull<c_void>,
     get_image_format: GetImageFormat,
     get_buffer: GetBufferProps,
+    active_image: NonDispatch,
+    active_memory: NonDispatch,
+}
+impl NativeVulkanImageDevice {
+    /// Recover forgotten binding-only resources. A live image guard
+    /// exclusively borrows this owner, so it cannot be reclaimed here.
+    /// This type never submits image commands or exposes native handles.
+    pub fn reclaim_unclaimed_binding(&mut self) -> bool {
+        let image = core::mem::replace(&mut self.active_image, null_non_dispatch());
+        let memory = core::mem::replace(&mut self.active_memory, null_non_dispatch());
+        let raw = self.device.as_ptr();
+        // SAFETY: these are the exclusively owned children of this live
+        // device. No commands can reference them; drop image before memory.
+        unsafe {
+            if image != null_non_dispatch() {
+                vkDestroyImage(raw, image, ptr::null());
+            }
+            if memory != null_non_dispatch() {
+                vkFreeMemory(raw, memory, ptr::null());
+            }
+        }
+        image != null_non_dispatch() || memory != null_non_dispatch()
+    }
 }
 impl Drop for NativeVulkanImageDevice {
     fn drop(&mut self) {
-        // No work is submitted to this private device by this binding-only
-        // module; exclusively borrowed imported images were already destroyed.
-        unsafe {
-            vkDestroyDevice(self.device.as_ptr(), ptr::null());
-        }
+        // Track native children here as well as in the Rust borrow. Safe
+        // callers can forget a guard without invoking its destructor.
+        self.reclaim_unclaimed_binding();
+        // SAFETY: all native children were released, and no work is submitted.
+        unsafe { vkDestroyDevice(self.device.as_ptr(), ptr::null()) };
     }
 }
 /// An app-owned imported RGBA image bound to dedicated Vulkan memory.
@@ -332,8 +357,6 @@ impl Drop for NativeVulkanImageDevice {
 /// until a subsequent explicit foreign queue ownership/layout protocol exists.
 pub struct VulkanHardwareImage<'device, 'buffer> {
     device: &'device mut NativeVulkanImageDevice,
-    image: NonDispatch,
-    memory: NonDispatch,
     allocation_size: u64,
     dimensions: (usize, usize),
     pixel_format: PixelFormat,
@@ -352,17 +375,10 @@ impl VulkanHardwareImage<'_, '_> {
 }
 impl Drop for VulkanHardwareImage<'_, '_> {
     fn drop(&mut self) {
-        // No submitted command can reference this private binding.
-        unsafe {
-            if self.image != null_non_dispatch() {
-                vkDestroyImage(self.device.device.as_ptr(), self.image, ptr::null());
-            }
-            if self.memory != null_non_dispatch() {
-                vkFreeMemory(self.device.device.as_ptr(), self.memory, ptr::null());
-            }
-        }
+        self.device.reclaim_unclaimed_binding();
     }
 }
+
 impl NativeVulkanImageDevice {
     /// Bind a concrete sampled RGBA8888 app-owned AHardwareBuffer to dedicated
     /// Vulkan memory. Does not read pixels or transition image layout.
@@ -412,6 +428,9 @@ impl NativeVulkanImageDevice {
         pixel_format: PixelFormat,
         vk_format: u32,
     ) -> Result<VulkanHardwareImage<'device, 'buffer>, VulkanError> {
+        if self.active_image != null_non_dispatch() || self.active_memory != null_non_dispatch() {
+            return Err(VulkanError::HardwareImageOutstanding);
+        }
         let layout = buffer.layout();
         if !buffer.gpu_importable() || layout.format() != pixel_format {
             return Err(VulkanError::Unavailable);
@@ -496,10 +515,8 @@ impl NativeVulkanImageDevice {
         {
             return Err(VulkanError::Unavailable);
         }
-        let mut guard = VulkanHardwareImage {
+        let guard = VulkanHardwareImage {
             device: self,
-            image: null_non_dispatch(),
-            memory: null_non_dispatch(),
             allocation_size: props.allocation_size,
             dimensions: (layout.width(), layout.height()),
             pixel_format,
@@ -538,7 +555,7 @@ impl NativeVulkanImageDevice {
         if image == null_non_dispatch() {
             return Err(VulkanError::NullResult);
         }
-        guard.image = image;
+        guard.device.active_image = image;
         // Vulkan forbids querying image memory requirements before a
         // hardware-buffer image is bound. Use actual AHB allocation size and
         // import-compatible memoryTypeBits with a dedicated image allocation.
@@ -566,7 +583,7 @@ impl NativeVulkanImageDevice {
         if memory == null_non_dispatch() {
             return Err(VulkanError::NullResult);
         }
-        guard.memory = memory;
+        guard.device.active_memory = memory;
         check("vkBindImageMemory AHB", unsafe {
             vkBindImageMemory(raw, image, memory, 0)
         })?;

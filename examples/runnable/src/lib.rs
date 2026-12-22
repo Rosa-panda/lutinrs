@@ -1223,6 +1223,21 @@ fn verify_native_vulkan_hardware_image() -> Result<(), Box<dyn std::error::Error
             } else {
                 log::info!("LutinRS Vulkan F16 allocation unavailable");
             }
+            // SAFETY: same private RGBA8888 source, and no GPU access
+            // was submitted through any imported image.
+            let forgotten = unsafe { device.bind_rgba_buffer(&mut buffer) }?;
+            core::mem::forget(forgotten);
+            // The device, not the lost Rust destructor, still owns the child.
+            if !matches!(unsafe { device.bind_rgba_buffer(&mut buffer) },
+                Err(VulkanError::HardwareImageOutstanding))
+                || !device.reclaim_unclaimed_binding() || device.reclaim_unclaimed_binding()
+            {
+                return Err("Vulkan device did not retain and reclaim the forgotten binding".into());
+            }
+            let another = unsafe { device.bind_rgba_buffer(&mut buffer) }?;
+            core::mem::forget(another);
+            // Its native image+memory must be destroyed before this device.
+            log::info!("LutinRS verified Vulkan device retains forgotten image ownership");
             drop(device);
             drop(instance);
             Ok(true)

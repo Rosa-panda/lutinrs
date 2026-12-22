@@ -194,6 +194,7 @@ unsafe extern "C" {
 pub enum VulkanError {
     Unavailable,
     ResourceLimit,
+    HardwareImageOutstanding,
     Pending,
     Poisoned,
     InvalidTimeout,
