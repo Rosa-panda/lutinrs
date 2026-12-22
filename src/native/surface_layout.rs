@@ -48,6 +48,7 @@ pub struct BufferLayout {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayoutError {
     InvalidDimensions,
+    InvalidDataLength,
     UnsupportedFormat,
     Overflow,
 }
@@ -110,6 +111,13 @@ impl BufferLayout {
     pub fn stride_bytes(self) -> usize {
         self.stride_bytes
     }
+    /// Tight input byte length, excluding native row padding.
+    pub fn packed_bytes(self) -> usize {
+        self.row_bytes * self.height
+    }
+    pub fn is_tightly_packed(self) -> bool {
+        self.row_bytes == self.stride_bytes
+    }
     pub fn total_bytes(self) -> usize {
         self.total_bytes
     }
@@ -121,6 +129,38 @@ impl BufferLayout {
         let offset = row * self.stride_bytes;
         Some(offset..offset + self.row_bytes)
     }
+}
+/// Copy exactly the visible packed image. Tight strides take one memcpy,
+/// padded strides copy only initialized rows, leaving padding undefined.
+/// # Safety
+/// destination is writable for each checked visible native row, source is
+/// nonoverlapping and the caller owns exclusive access for this copy.
+#[cfg(any(target_os = "android", test))]
+pub(super) unsafe fn copy_packed_visible(
+    layout: BufferLayout,
+    destination: core::ptr::NonNull<u8>,
+    source: &[u8],
+) -> Result<(), LayoutError> {
+    if source.len() != layout.packed_bytes() {
+        return Err(LayoutError::InvalidDataLength);
+    }
+    if layout.is_tightly_packed() {
+        unsafe {
+            core::ptr::copy_nonoverlapping(source.as_ptr(), destination.as_ptr(), source.len());
+        }
+    } else {
+        for (row, bytes) in source.chunks_exact(layout.row_bytes()).enumerate() {
+            let start = row * layout.stride_bytes();
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    bytes.as_ptr(),
+                    destination.as_ptr().add(start),
+                    bytes.len(),
+                );
+            }
+        }
+    }
+    Ok(())
 }
 #[cfg(test)]
 mod tests {
@@ -148,5 +188,33 @@ mod tests {
             BufferLayout::new(i32::MAX, i32::MAX, i32::MAX, PixelFormat::Rgba8888),
             Err(LayoutError::Overflow)
         );
+    }
+    #[test]
+    fn packed_transfer_preserves_visible_bytes_and_padding() {
+        for format in [PixelFormat::Rgba8888, PixelFormat::Rgb565] {
+            for stride in [3, 5] {
+                let layout = BufferLayout::new(3, 4, stride, format).unwrap();
+                let source: Vec<_> = (0..layout.packed_bytes()).map(|x| x as u8).collect();
+                let mut destination = vec![0xA5; layout.total_bytes()];
+                let pointer = core::ptr::NonNull::new(destination.as_mut_ptr()).unwrap();
+                assert_eq!(
+                    unsafe { copy_packed_visible(layout, pointer, &source[..source.len() - 1]) },
+                    Err(LayoutError::InvalidDataLength)
+                );
+                assert!(destination.iter().all(|x| *x == 0xA5));
+                unsafe { copy_packed_visible(layout, pointer, &source) }.unwrap();
+                for row in 0..layout.height() {
+                    let visible = layout.visible_row(row).unwrap();
+                    assert_eq!(
+                        &destination[visible.clone()],
+                        &source[row * layout.row_bytes()..(row + 1) * layout.row_bytes()]
+                    );
+                    assert!(destination[visible.end..(row + 1) * layout.stride_bytes()]
+                        .iter()
+                        .all(|x| *x == 0xA5));
+                }
+                assert_eq!(layout.is_tightly_packed(), stride == 3);
+            }
+        }
     }
 }

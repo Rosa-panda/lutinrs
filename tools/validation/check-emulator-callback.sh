@@ -25,6 +25,23 @@ if (( expected_api >= 30 )); then thermal_expected=1; fi
 marker='Android delivered Runnable.run() to Rust'
 test -f "$apk"
 adb_cmd() { timeout 25 adb -s "$serial" "$@"; }
+# Keep the same-process requirement strict. A transient empty pidof result
+# can occur while the shell is scheduling; a different PID is never accepted.
+# If lifecycle replacement really restarts/crashes, retain the native/app
+# diagnostics rather than returning silently.
+require_same_process() {
+    local expected=$1 observed=''
+    for (( check=0; check<5; check++ )); do
+        observed=$(adb_cmd shell pidof -s "$package" | tr -d '\r' || true)
+        [[ "$observed" == "$expected" ]] && return 0
+        [[ "$observed" =~ ^[0-9]+$ ]] && break
+        sleep 0.2
+    done
+    printf 'Same-process lifecycle check failed: expected PID %s, observed %s.\n' "$expected" "${observed:-missing}" >&2
+    adb_cmd logcat -d -t 100 -s 'AndroidRuntime:E' 'lutinrs-demo:E' 'libc:F' 'DEBUG:F' '*:S' >&2 || true
+    adb_cmd logcat -d --pid="$expected" -v threadtime -s 'lutinrs-demo:I' '*:S' >&2 || true
+    return 1
+}
 
 booted=0
 for (( attempt=0; attempt<90; attempt++ )); do
@@ -87,6 +104,8 @@ check_callback() {
             $3 == pid && index($0, "LutinRS native thermal listener unavailable") { thermal_native++ }
             $3 == pid && index($0, "LutinRS verified own thread native performance hint session") { performance_hint++ }
             $3 == pid && index($0, "LutinRS native performance hint session unavailable") { performance_hint++ }
+            $3 == pid && index($0, "LutinRS verified direct Vulkan own queue submission and fence") { vulkan++ }
+            $3 == pid && index($0, "LutinRS native Vulkan graphics queue unavailable") { vulkan++ }
             $3 == pid && index($0, "LutinRS verified direct NDK private local Binder endpoint") { binder++ }
             $3 == pid && index($0, "LutinRS verified direct NDK synthetic AAC roundtrip") { codec++ }
             $3 == pid && index($0, "LutinRS verified direct NDK own-file AAC MP4 container") { container++ }
@@ -112,7 +131,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified resource configuration") { configuration++ }
             $3 == pid && index($0, "LutinRS verified app version and target SDK") { version++ }
             $3 == pid && index($0, "LutinRS verified app-private preferences") { prefs++ }
-                END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && handler == 1 && handler_main == 1 && frame == 1 && frame_main == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && sensor == 1 && native_window == 1 && shared_memory == 1 && egl == 1 && gpu_import + gpu_unavailable == 1 && image_queue == 1 && thermal_native == thermal_expected && performance_hint == timeline_expected && binder == binder_expected && codec == 1 && container == audio_expected && native_frame == 1 && native_timeline == timeline_expected && voip == voip_expected && voip_ack == voip_expected && hardware_buffer == 1 && native_loop == 1 && audio == audio_expected && capacity == 1 && display == 1 && clocks == 1 && contrast == 1 && app_locale == 1 && network_state == 1 && power == 1 && memory == 1 && external == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && retained == 1 && bound == 1 && payload == expected_receiver && received == expected_receiver && receiver_main == expected_receiver) }
+                END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && handler == 1 && handler_main == 1 && frame == 1 && frame_main == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && sensor == 1 && native_window == 1 && shared_memory == 1 && egl == 1 && gpu_import + gpu_unavailable == 1 && image_queue == 1 && thermal_native == thermal_expected && performance_hint == timeline_expected && vulkan == 1 && binder == binder_expected && codec == 1 && container == audio_expected && native_frame == 1 && native_timeline == timeline_expected && voip == voip_expected && voip_ack == voip_expected && hardware_buffer == 1 && native_loop == 1 && audio == audio_expected && capacity == 1 && display == 1 && clocks == 1 && contrast == 1 && app_locale == 1 && network_state == 1 && power == 1 && memory == 1 && external == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && retained == 1 && bound == 1 && payload == expected_receiver && received == expected_receiver && receiver_main == expected_receiver) }
             ' <<< "$output"; then
                 # Wait briefly for a duplicate callback from the same launch.
                 sleep 1
@@ -144,6 +163,8 @@ check_callback() {
             $3 == pid && index($0, "LutinRS native thermal listener unavailable") { thermal_native++ }
             $3 == pid && index($0, "LutinRS verified own thread native performance hint session") { performance_hint++ }
             $3 == pid && index($0, "LutinRS native performance hint session unavailable") { performance_hint++ }
+            $3 == pid && index($0, "LutinRS verified direct Vulkan own queue submission and fence") { vulkan++ }
+            $3 == pid && index($0, "LutinRS native Vulkan graphics queue unavailable") { vulkan++ }
             $3 == pid && index($0, "LutinRS verified direct NDK private local Binder endpoint") { binder++ }
             $3 == pid && index($0, "LutinRS verified direct NDK synthetic AAC roundtrip") { codec++ }
             $3 == pid && index($0, "LutinRS verified direct NDK own-file AAC MP4 container") { container++ }
@@ -169,7 +190,7 @@ check_callback() {
                     $3 == pid && index($0, "LutinRS verified resource configuration") { configuration++ }
                     $3 == pid && index($0, "LutinRS verified app version and target SDK") { version++ }
                     $3 == pid && index($0, "LutinRS verified app-private preferences") { prefs++ }
-                    END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && handler == 1 && handler_main == 1 && frame == 1 && frame_main == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && sensor == 1 && native_window == 1 && shared_memory == 1 && egl == 1 && gpu_import + gpu_unavailable == 1 && image_queue == 1 && thermal_native == thermal_expected && performance_hint == timeline_expected && binder == binder_expected && codec == 1 && container == audio_expected && native_frame == 1 && native_timeline == timeline_expected && voip == voip_expected && voip_ack == voip_expected && hardware_buffer == 1 && native_loop == 1 && audio == audio_expected && capacity == 1 && display == 1 && clocks == 1 && contrast == 1 && app_locale == 1 && network_state == 1 && power == 1 && memory == 1 && external == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && retained == 1 && bound == 1 && payload == expected_receiver && received == expected_receiver && receiver_main == expected_receiver) }
+                    END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && handler == 1 && handler_main == 1 && frame == 1 && frame_main == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && sensor == 1 && native_window == 1 && shared_memory == 1 && egl == 1 && gpu_import + gpu_unavailable == 1 && image_queue == 1 && thermal_native == thermal_expected && performance_hint == timeline_expected && vulkan == 1 && binder == binder_expected && codec == 1 && container == audio_expected && native_frame == 1 && native_timeline == timeline_expected && voip == voip_expected && voip_ack == voip_expected && hardware_buffer == 1 && native_loop == 1 && audio == audio_expected && capacity == 1 && display == 1 && clocks == 1 && contrast == 1 && app_locale == 1 && network_state == 1 && power == 1 && memory == 1 && external == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && retained == 1 && bound == 1 && payload == expected_receiver && received == expected_receiver && receiver_main == expected_receiver) }
                 ' <<< "$output"; then
                     printf '%s\n' "$output" >&2
                     printf '%s\n' "$pid"
@@ -203,7 +224,7 @@ check_warm_resume() {
     before=$(awk 'index($0, "LutinRS activity instance 1 resumed without resubmission") { n++ } END { print n+0 }' <<< "$output")
     adb_cmd shell am start -W --activity-single-top -n "$launch" >&2
     for (( attempt=0; attempt<20; attempt++ )); do
-        [[ $(adb_cmd shell pidof -s "$package" | tr -d '\r') == "$pid" ]] || return 1
+        require_same_process "$pid" || return 1
         output=$(adb_cmd logcat -d --pid="$pid" -v threadtime -s 'lutinrs-demo:I' '*:S')
         if awk -v pid="$pid" -v marker="$marker" -v receiver_marker="$receiver_marker" -v expected_receiver="$receiver_expected" -v audio_expected="$audio_expected" -v voip_expected="$voip_expected" -v binder_expected="$binder_expected" -v timeline_expected="$timeline_expected" -v thermal_expected="$thermal_expected" -v before="$before" '
             $3 == pid && index($0, "LutinRS activity instance 1 resumed without resubmission") { resumes++ }
@@ -241,7 +262,7 @@ check_activity_replacement() {
     grep -q '^Status: ok$' <<< "$start"
     local matched=0
     for (( attempt=0; attempt<20; attempt++ )); do
-        [[ $(adb_cmd shell pidof -s "$package" | tr -d '\r') == "$pid" ]] || return 1
+        require_same_process "$pid" || return 1
         output=$(adb_cmd logcat -d --pid="$pid" -v threadtime -s 'lutinrs-demo:I' '*:S')
         if awk -v pid="$pid" -v marker="$marker" -v receiver_marker="$receiver_marker" -v expected_receiver="$receiver_expected" -v audio_expected="$audio_expected" -v voip_expected="$voip_expected" -v binder_expected="$binder_expected" -v timeline_expected="$timeline_expected" -v thermal_expected="$thermal_expected" '
             $3 == pid && index($0, "LutinRS activity instance 1 destroyed") { destroyed++ }
@@ -267,6 +288,8 @@ check_activity_replacement() {
             $3 == pid && index($0, "LutinRS native thermal listener unavailable") { thermal_native++ }
             $3 == pid && index($0, "LutinRS verified own thread native performance hint session") { performance_hint++ }
             $3 == pid && index($0, "LutinRS native performance hint session unavailable") { performance_hint++ }
+            $3 == pid && index($0, "LutinRS verified direct Vulkan own queue submission and fence") { vulkan++ }
+            $3 == pid && index($0, "LutinRS native Vulkan graphics queue unavailable") { vulkan++ }
             $3 == pid && index($0, "LutinRS verified direct NDK private local Binder endpoint") { binder++ }
             $3 == pid && index($0, "LutinRS verified direct NDK synthetic AAC roundtrip") { codec++ }
             $3 == pid && index($0, "LutinRS verified direct NDK own-file AAC MP4 container") { container++ }
@@ -351,6 +374,8 @@ check_plain_cloud_launch() {
             $3 == pid && index($0, "LutinRS native thermal listener unavailable") { thermal_native++ }
             $3 == pid && index($0, "LutinRS verified own thread native performance hint session") { performance_hint++ }
             $3 == pid && index($0, "LutinRS native performance hint session unavailable") { performance_hint++ }
+            $3 == pid && index($0, "LutinRS verified direct Vulkan own queue submission and fence") { vulkan++ }
+            $3 == pid && index($0, "LutinRS native Vulkan graphics queue unavailable") { vulkan++ }
             $3 == pid && index($0, "LutinRS verified direct NDK private local Binder endpoint") { binder++ }
             $3 == pid && index($0, "LutinRS verified direct NDK synthetic AAC roundtrip") { codec++ }
             $3 == pid && index($0, "LutinRS verified direct NDK own-file AAC MP4 container") { container++ }
@@ -379,7 +404,7 @@ check_plain_cloud_launch() {
                 $3 == pid && index($0, "LutinRS verified parent-checked retained binding") { bound++ }
                 $3 == pid && index($0, "LutinRS verified retained class across attachments") { retained++ }
                 $3 == pid && index($0, "LutinRS verified Intent extras") { extras++ }
-                END { exit !(callbacks == 1 && main == 1 && payload == 1 && received == 1 && receiver_main == 1 && handler == 1 && handler_main == 1 && frame == 1 && frame_main == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && native_window == 1 && shared_memory == 1 && egl == 1 && gpu_import + gpu_unavailable == 1 && image_queue == 1 && thermal_native == thermal_expected && performance_hint == timeline_expected && binder == binder_expected && codec == 1 && container == audio_expected && native_frame == 1 && native_timeline == timeline_expected && voip == voip_expected && voip_ack == voip_expected && hardware_buffer == 1 && native_loop == 1 && audio == audio_expected && capacity == 1 && display == 1 && clocks == 1 && contrast == 1 && app_locale == 1 && network_state == 1 && power == 1 && memory == 1 && external == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && bound == 1 && retained == 1 && extras == 0 && sensor == 0) }
+                END { exit !(callbacks == 1 && main == 1 && payload == 1 && received == 1 && receiver_main == 1 && handler == 1 && handler_main == 1 && frame == 1 && frame_main == 1 && main_looper == 1 && worker == 1 && storage == 1 && context == 1 && assets == 1 && native_window == 1 && shared_memory == 1 && egl == 1 && gpu_import + gpu_unavailable == 1 && image_queue == 1 && thermal_native == thermal_expected && performance_hint == timeline_expected && vulkan == 1 && binder == binder_expected && codec == 1 && container == audio_expected && native_frame == 1 && native_timeline == timeline_expected && voip == voip_expected && voip_ack == voip_expected && hardware_buffer == 1 && native_loop == 1 && audio == audio_expected && capacity == 1 && display == 1 && clocks == 1 && contrast == 1 && app_locale == 1 && network_state == 1 && power == 1 && memory == 1 && external == 1 && permission == 1 && resources == 1 && metrics == 1 && configuration == 1 && version == 1 && prefs == 1 && bound == 1 && retained == 1 && extras == 0 && sensor == 0) }
             ' <<< "$output"; then
                 printf '%s\n' "$output" >&2
                 printf 'Plain cloud launcher verified in fresh process %s.\n' "$pid"

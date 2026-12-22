@@ -2,7 +2,7 @@
 
 Direct `AImageReader_newWithUsage` and the reader's own native producer
 window let an application hand frames from Rust-owned bytes to the Android
-buffer queue and borrow the acquired image without a second copy. The
+buffer queue and borrow the acquired image without a second copy. Tight native strides use one copy; padded rows preserve native padding. The
 queue deliberately has no API accepting external producer handles,
 camera inputs, display capture or other-app content. The safe post path
 initializes every visible RGBA byte, rejects invalid dimensions/size and

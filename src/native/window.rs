@@ -263,6 +263,13 @@ impl WindowBuffer<'_> {
         };
         Ok(())
     }
+    /// Copy a fully initialized tightly packed image into the native
+    /// producer. Contiguous rows use one copy, padded layouts leave padding.
+    pub fn write_packed(&mut self, data: &[u8]) -> Result<(), WindowError> {
+        // SAFETY: the native buffer is locked and exclusively borrowed.
+        unsafe { super::surface_layout::copy_packed_visible(self.layout, self.bits, data) }?;
+        Ok(())
+    }
     /// Fill visible row bytes. Does not access stride padding.
     pub fn fill_row(&mut self, row: usize, value: u8) -> Result<(), WindowError> {
         let output = self.row_mut(row).ok_or(WindowError::InvalidRow)?;

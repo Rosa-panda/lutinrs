@@ -274,6 +274,12 @@ impl HardwareWrite<'_> {
         };
         Ok(())
     }
+    /// Copy a packed frame without touching undefined native row padding.
+    pub fn write_packed(&mut self, data: &[u8]) -> Result<(), HardwareBufferError> {
+        // SAFETY: caller owns exclusive CPU/GPU access for this locked buffer.
+        unsafe { super::surface_layout::copy_packed_visible(self.owner.layout, self.bits, data) }?;
+        Ok(())
+    }
     /// Complete CPU work synchronously. Blocking on the owner's thread,
     /// not a render/audio callback.
     pub fn unlock_sync(mut self) -> Result<(), HardwareBufferError> {

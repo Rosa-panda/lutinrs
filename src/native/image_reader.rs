@@ -148,7 +148,7 @@ impl AppRgbaQueue {
     /// Post a fully initialized tightly packed app-owned RGBA image.
     /// A second post is rejected until the previous frame is acquired and
     /// released; the native queue may otherwise drop an earlier frame.
-    /// Exactly one copy per visible row; native producer lock may wait on
+    /// A tight buffer uses one copy; padded buffers copy visible rows only. Native producer lock may wait on
     /// the system, hence call only on an appropriate app worker thread.
     pub fn post_rgba(&mut self, bytes: &[u8]) -> Result<(), ImageQueueError> {
         self.ready()?;
@@ -169,9 +169,7 @@ impl AppRgbaQueue {
             {
                 return Err(ImageQueueError::InvalidFrame);
             }
-            for (index, row) in bytes.chunks_exact(self.layout.row_bytes()).enumerate() {
-                frame.write_row(index, row)?;
-            }
+            frame.write_packed(bytes)?;
             frame.post()?;
             Ok(())
         })();

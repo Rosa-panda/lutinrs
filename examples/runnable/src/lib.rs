@@ -323,6 +323,59 @@ fn verify_virtual_motion_sensor(
     Ok(())
 }
 
+fn verify_native_vulkan_queue() -> Result<(), Box<dyn std::error::Error>> {
+    std::thread::spawn(|| -> Result<(), String> {
+        use lutin_android_bridge::native::{NativeVulkanInstance, VulkanError, VulkanFenceWait};
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let instance = match NativeVulkanInstance::new() {
+                Ok(instance) => instance,
+                Err(VulkanError::Unavailable) => {
+                    log::info!("LutinRS native Vulkan graphics queue unavailable");
+                    return Ok(());
+                }
+                Err(error) => return Err(error.into()),
+            };
+            let mut queue = match instance.graphics_queue() {
+                Ok(queue) => queue,
+                Err(VulkanError::Unavailable) => {
+                    log::info!("LutinRS native Vulkan graphics queue unavailable");
+                    return Ok(());
+                }
+                Err(error) => return Err(error.into()),
+            };
+            if queue.wait(std::time::Duration::ZERO)? != VulkanFenceWait::Idle {
+                return Err("Vulkan initial fence state".into());
+            }
+            for _ in 0..2 {
+                queue.submit_empty()?;
+                if !matches!(queue.submit_empty(), Err(VulkanError::Pending)) {
+                    return Err("Vulkan reused a pending command buffer".into());
+                }
+                let mut complete = false;
+                for _ in 0..20 {
+                    if queue.wait(std::time::Duration::from_millis(100))?
+                        == VulkanFenceWait::Signaled
+                    {
+                        complete = true;
+                        break;
+                    }
+                }
+                if !complete {
+                    return Err("Vulkan empty submit fence deadline".into());
+                }
+            }
+            drop(queue);
+            drop(instance);
+            log::info!("LutinRS verified direct Vulkan own queue submission and fence");
+            Ok(())
+        })();
+        result.map_err(|e| e.to_string())
+    })
+    .join()
+    .map_err(|_| "Vulkan worker panicked")??;
+    Ok(())
+}
+
 fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> {
     std::thread::spawn(move || -> Result<(), String> {
         use lutin_android_bridge::native::{
@@ -562,10 +615,8 @@ fn verify_gpu_import() -> Result<(), Box<dyn std::error::Error>> {
             )?;
             // SAFETY: fresh private allocation, no competing producers.
             let mut write = unsafe { buffer.lock_write() }?;
-            let row = [0u8, 255, 0, 255].repeat(8);
-            for y in 0..8 {
-                write.write_row(y, &row)?;
-            }
+            let frame = [0u8, 255, 0, 255].repeat(8 * 8);
+            write.write_packed(&frame)?;
             write.unlock_sync()?;
             // SAFETY: synchronous CPU unlock; no external producer/consumer.
             let mut texture = match unsafe { current.import_hardware_texture(&mut buffer) } {
@@ -1579,6 +1630,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 verify_gpu_import()?;
                 verify_native_rgba_queue()?;
                 verify_native_adpf(env.android_api_level()?)?;
+                verify_native_vulkan_queue()?;
                 if env.android_api_level()? >= 29 {
                     verify_local_binder()?;
                 }

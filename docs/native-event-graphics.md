@@ -93,3 +93,5 @@ inform exact event lifetime and pre-dispatch semantics. NDK header
 checks cover the complete used event/queue signatures; host tests check
 action/index decoding. Actual input queue integration remains a separate
 native lifecycle acceptance exercise, not system-wide input monitoring.
+
+Window and hardware-buffer write guards also accept a checked complete packed image. A tight stride is transferred with one contiguous copy, while a padded stride touches only visible rows. Host tests compare both layouts and guard padding; no device throughput gain is inferred.

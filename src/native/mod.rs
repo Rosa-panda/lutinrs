@@ -94,3 +94,7 @@ mod performance_hint;
 pub use performance_hint::{AppPerformanceHintSession, PerformanceHintError};
 mod capability;
 pub use capability::{ApiEligibility, NativeFacility, NativeRequirement};
+#[cfg(target_os = "android")]
+mod vulkan;
+#[cfg(target_os = "android")]
+pub use vulkan::{NativeVulkanInstance, NativeVulkanQueue, VulkanError, VulkanFenceWait};
