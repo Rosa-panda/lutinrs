@@ -91,6 +91,16 @@ fn submit(app: &AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
                     {
                         return Err("Intent metadata differs from smoke launch".into());
                     }
+                    if !intent.bool_extra("lutinrs-smoke-bool", false)?
+                        || intent.bool_extra("lutinrs-smoke-false", true)?
+                        || intent.long_extra("lutinrs-smoke-long", 0)? != -9_876_543_210_123
+                        || !intent.has_extra("lutinrs-smoke-false")?
+                        || intent.has_extra("lutinrs-smoke-absent")?
+                        || intent.long_extra("lutinrs-smoke-absent", i64::MIN)? != i64::MIN
+                    {
+                        return Err("Intent primitive values differ from smoke launch".into());
+                    }
+                    log::info!("LutinRS verified Intent primitives");
                     log::info!("LutinRS verified Intent metadata");
                     log::info!("LutinRS verified Intent extras");
                     verify_app_storage(env, app, activity)?;

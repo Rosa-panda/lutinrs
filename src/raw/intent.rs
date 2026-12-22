@@ -27,6 +27,30 @@ impl ActivityIntent<'_, '_> {
         self.reader.string_extra(name)
     }
 
+    /// Android returns the default when no boolean extra of this name matches.
+    pub fn bool_extra(&self, name: &str, default: bool) -> Result<bool, Error> {
+        let env = self.reader.env;
+        let class = env.find_class(c"android/content/Intent")?;
+        // SAFETY: the owned live Intent matches the platform declaration.
+        unsafe { read_bool_extra(env, self.intent.ptr, &class, name, Some(default)) }
+    }
+
+    /// Test whether the key exists, independent of the extra's type or value.
+    pub fn has_extra(&self, name: &str) -> Result<bool, Error> {
+        let env = self.reader.env;
+        let class = env.find_class(c"android/content/Intent")?;
+        // SAFETY: the owned live Intent matches the platform declaration.
+        unsafe { read_bool_extra(env, self.intent.ptr, &class, name, None) }
+    }
+
+    /// Read the signed 64-bit Android long value or the supplied default.
+    pub fn long_extra(&self, name: &str, default: i64) -> Result<i64, Error> {
+        let env = self.reader.env;
+        let class = env.find_class(c"android/content/Intent")?;
+        // SAFETY: the owned live Intent matches the platform declaration.
+        unsafe { read_long_extra(env, self.intent.ptr, &class, name, default) }
+    }
+
     /// Read the optional action assigned to the current Intent.
     pub fn action(&self) -> Result<Option<String>, Error> {
         self.text_metadata(c"getAction")
@@ -98,6 +122,99 @@ impl<'thread> Env<'thread> {
         // SAFETY: owned local Intent outlives reader use and matches class.
         let reader = unsafe { NamedExtras::new(self, intent.ptr, &class) }?;
         Ok(Some(ActivityIntent { reader, intent }))
+    }
+}
+
+/// Caller supplies a live receiver matching the Intent boolean getter declarations.
+/// Some(default) selects getBooleanExtra; None selects hasExtra.
+pub(crate) unsafe fn read_bool_extra(
+    env: &Env<'_>,
+    receiver: NonNull<c_void>,
+    class: &LocalClass<'_, '_>,
+    name: &str,
+    default: Option<bool>,
+) -> Result<bool, Error> {
+    let key = new_key(env, name)?;
+    let (method, signature) = if default.is_some() {
+        (c"getBooleanExtra", c"(Ljava/lang/String;Z)Z")
+    } else {
+        (c"hasExtra", c"(Ljava/lang/String;)Z")
+    };
+    let id = method_id(
+        env,
+        class,
+        method,
+        signature,
+        "Intent boolean extra method ID",
+    )?;
+    let table = env.table()?;
+    // SAFETY: slot 39 is CallBooleanMethodA with a JNI jboolean result.
+    let call = unsafe { addr_of!((*table).call_boolean_method_a).read() }
+        .ok_or(Error::MissingFunction("CallBooleanMethodA"))?;
+    let args = [
+        JValue {
+            object: key.ptr.as_ptr(),
+        },
+        JValue {
+            boolean: u8::from(default.unwrap_or(false)),
+        },
+    ];
+    // SAFETY: the method descriptor matches the first argument and, for
+    // getBooleanExtra only, the second. hasExtra reads only one argument.
+    let result = unsafe {
+        call(
+            env.ptr.as_ptr(),
+            receiver.as_ptr(),
+            id.as_ptr(),
+            args.as_ptr(),
+        )
+    };
+    if env.exception_pending()? {
+        Err(Error::PendingException)
+    } else {
+        Ok(result != 0)
+    }
+}
+
+/// Caller supplies a live receiver matching Intent.getLongExtra.
+pub(crate) unsafe fn read_long_extra(
+    env: &Env<'_>,
+    receiver: NonNull<c_void>,
+    class: &LocalClass<'_, '_>,
+    name: &str,
+    default: i64,
+) -> Result<i64, Error> {
+    let key = new_key(env, name)?;
+    let id = method_id(
+        env,
+        class,
+        c"getLongExtra",
+        c"(Ljava/lang/String;J)J",
+        "Intent long extra method ID",
+    )?;
+    let table = env.table()?;
+    // SAFETY: slot 54 is CallLongMethodA with a signed 64-bit JNI result.
+    let call = unsafe { addr_of!((*table).call_long_method_a).read() }
+        .ok_or(Error::MissingFunction("CallLongMethodA"))?;
+    let args = [
+        JValue {
+            object: key.ptr.as_ptr(),
+        },
+        JValue { long: default },
+    ];
+    // SAFETY: the caller's receiver and exact String/long signature match.
+    let result = unsafe {
+        call(
+            env.ptr.as_ptr(),
+            receiver.as_ptr(),
+            id.as_ptr(),
+            args.as_ptr(),
+        )
+    };
+    if env.exception_pending()? {
+        Err(Error::PendingException)
+    } else {
+        Ok(result)
     }
 }
 

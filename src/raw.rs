@@ -27,6 +27,10 @@ type GetMethodIdFn = unsafe extern "system" fn(
 ) -> *mut c_void;
 type CallObjectMethodAFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void, *const JValue) -> *mut c_void;
+type CallBooleanMethodAFn =
+    unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void, *const JValue) -> u8;
+type CallLongMethodAFn =
+    unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void, *const JValue) -> i64;
 type CallIntMethodAFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void, *const JValue) -> i32;
 type NewStringFn = unsafe extern "system" fn(*mut RawEnv, *const u16, i32) -> *mut c_void;
@@ -46,6 +50,7 @@ type NewStringUtfFn = unsafe extern "system" fn(*mut RawEnv, *const c_char) -> *
 #[repr(C)]
 union JValue {
     object: *mut c_void,
+    boolean: u8,
     int: i32,
     long: i64,
     double: f64,
@@ -100,9 +105,13 @@ struct NativeInterface {
     get_method_id: Option<GetMethodIdFn>,
     _before_call_object: [Slot; 2],
     call_object_method_a: Option<CallObjectMethodAFn>,
-    _before_call_int: [Slot; 14],
+    _before_call_boolean: [Slot; 2],
+    call_boolean_method_a: Option<CallBooleanMethodAFn>,
+    _before_call_int: [Slot; 11],
     call_int_method_a: Option<CallIntMethodAFn>,
-    _before_call_void: [Slot; 11],
+    _before_call_long: [Slot; 2],
+    call_long_method_a: Option<CallLongMethodAFn>,
+    _before_call_void: [Slot; 8],
     call_void_method_a: Option<CallVoidMethodAFn>,
     _before_get_static_method_id: [Slot; 49],
     get_static_method_id: Option<GetMethodIdFn>,
@@ -1050,6 +1059,14 @@ mod tests {
             150 * size
         );
         assert_eq!(
+            core::mem::offset_of!(NativeInterface, call_boolean_method_a),
+            39 * size
+        );
+        assert_eq!(
+            core::mem::offset_of!(NativeInterface, call_long_method_a),
+            54 * size
+        );
+        assert_eq!(
             core::mem::offset_of!(NativeInterface, call_int_method_a),
             51 * size
         );
@@ -1102,9 +1119,13 @@ mod tests {
             get_method_id: None,
             _before_call_object: [None; 2],
             call_object_method_a: None,
-            _before_call_int: [None; 14],
+            _before_call_boolean: [None; 2],
+            call_boolean_method_a: None,
+            _before_call_int: [None; 11],
             call_int_method_a: None,
-            _before_call_void: [None; 11],
+            _before_call_long: [None; 2],
+            call_long_method_a: None,
+            _before_call_void: [None; 8],
             call_void_method_a: None,
             _before_get_static_method_id: [None; 49],
             get_static_method_id: None,
@@ -1176,9 +1197,13 @@ mod tests {
             get_method_id: None,
             _before_call_object: [None; 2],
             call_object_method_a: None,
-            _before_call_int: [None; 14],
+            _before_call_boolean: [None; 2],
+            call_boolean_method_a: None,
+            _before_call_int: [None; 11],
             call_int_method_a: None,
-            _before_call_void: [None; 11],
+            _before_call_long: [None; 2],
+            call_long_method_a: None,
+            _before_call_void: [None; 8],
             call_void_method_a: None,
             _before_get_static_method_id: [None; 49],
             get_static_method_id: None,

@@ -26,6 +26,8 @@ check_callback() {
     adb_cmd shell am force-stop "$package"
     start=$(adb_cmd shell am start -W -n "$launch" \
         -a dev.lutinrs.SMOKE -d lutinrs-smoke://fixture -t text/plain \
+        --ez lutinrs-smoke-bool true --ez lutinrs-smoke-false false \
+        --el lutinrs-smoke-long -9876543210123 \
         --ei lutinrs-smoke-count -17 --es lutinrs-smoke-text callback-fixture | tr -d '\r')
     printf '%s\n' "$start" >&2
     grep -q '^Status: ok$' <<< "$start"
@@ -37,9 +39,10 @@ check_callback() {
                 index($0, marker) && $3 == pid { count++; if ($4 == pid) main++ }
                 $3 == pid && index($0, "LutinRS verified Intent extras") { extras++ }
                 $3 == pid && index($0, "LutinRS verified Intent metadata") { metadata++ }
+                $3 == pid && index($0, "LutinRS verified Intent primitives") { primitives++ }
                 $3 == pid && index($0, "LutinRS verified app storage directories") { storage++ }
                 $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
-                END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && storage == 1 && context == 1) }
+                END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && storage == 1 && context == 1) }
             ' <<< "$output"; then
                 # Wait briefly for a duplicate callback from the same launch.
                 sleep 1
@@ -48,9 +51,10 @@ check_callback() {
                     index($0, marker) && $3 == pid { count++; if ($4 == pid) main++ }
                     $3 == pid && index($0, "LutinRS verified Intent extras") { extras++ }
                     $3 == pid && index($0, "LutinRS verified Intent metadata") { metadata++ }
+                    $3 == pid && index($0, "LutinRS verified Intent primitives") { primitives++ }
                     $3 == pid && index($0, "LutinRS verified app storage directories") { storage++ }
                     $3 == pid && index($0, "LutinRS verified app context metadata") { context++ }
-                    END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && storage == 1 && context == 1) }
+                    END { exit !(count == 1 && main == 1 && extras == 1 && metadata == 1 && primitives == 1 && storage == 1 && context == 1) }
                 ' <<< "$output"; then
                     printf '%s\n' "$output" >&2
                     printf '%s\n' "$pid"

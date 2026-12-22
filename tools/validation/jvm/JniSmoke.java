@@ -31,6 +31,7 @@ public final class JniSmoke {
 
     private static native int extras(ExtraFixture target, boolean throwsJava);
     private static native int metadata(ExtraFixture target, boolean throwsJava);
+    private static native int primitives(ExtraFixture target, int mode);
     static final class ExtraFixture {
         String getAction() { return "fixture.action"; }
         String getDataString() { return "fixture:雪🦀" + (char) 0; }
@@ -38,6 +39,19 @@ public final class JniSmoke {
         String emptyText() { return ""; }
         String invalidText() { return String.valueOf((char) 0xd800); }
         String throwingText() { throw new IllegalStateException("metadata fixture"); }
+        boolean getBooleanExtra(String key, boolean fallback) {
+            if (key.equals("throw")) throw new IllegalStateException("boolean fixture");
+            if (key.equals("yes")) return true;
+            if (key.equals("no")) return false;
+            return fallback;
+        }
+        boolean hasExtra(String key) {
+            return key.equals("yes") || key.equals("no") || key.equals("long") || key.equals("null");
+        }
+        long getLongExtra(String key, long fallback) {
+            if (key.equals("throw")) throw new IllegalStateException("long fixture");
+            return key.equals("long") ? -9876543210123L : fallback;
+        }
         int getIntExtra(String key, int fallback) {
             return key.equals("int") ? -27 : fallback;
         }
@@ -98,6 +112,17 @@ public final class JniSmoke {
             throw new AssertionError("metadata exception not preserved");
         } catch (IllegalStateException expected) {
             if (!expected.getMessage().equals("metadata fixture")) throw expected;
+        }
+
+        if (primitives(extras, 0) != 0) throw new AssertionError("primitive extras mismatch");
+        for (int mode = 1; mode <= 2; mode++) {
+            try {
+                primitives(extras, mode);
+                throw new AssertionError("primitive exception not preserved");
+            } catch (IllegalStateException expected) {
+                if (!expected.getMessage().equals(mode == 1 ? "boolean fixture" : "long fixture"))
+                    throw expected;
+            }
         }
 
         ClassLoader own = JniSmoke.class.getClassLoader();

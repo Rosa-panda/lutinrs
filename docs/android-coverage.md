@@ -213,3 +213,19 @@ returns the action, string form of data, and explicit type as nullable strings.
 [Tauri deep-link plugin febf057](https://github.com/tauri-apps/plugins-workspace/blob/febf057dbf4d5c8ee5e76f650b3a8d1bc633ff74/plugins/deep-link/android/src/main/java/DeepLinkPlugin.kt)
 reads the action before interpreting non-null data, and handles new Intents
 separately. The bridge returns metadata only; app policy remains with its caller.
+
+### Typed boolean and long extras
+
+The direct Intent wrapper also supports exact Java boolean and signed 64-bit
+long values with Android-supplied defaults, and a separate presence query.
+No string conversion or narrowing is used. A present null or false value is
+not equivalent to a missing key. The method IDs are resolved only on demand,
+and Java exceptions remain pending. The new typed JNI slots are checked
+against the NDK header by the existing four-ABI verification script.
+
+References: [JNI method A variants and table indices](https://docs.oracle.com/en/java/javase/25/docs/specs/jni/functions.html)
+and [AOSP Android 15 Intent](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/content/Intent.java),
+where both primitive getters delegate to Bundle's typed/default behavior.
+The [jni-rs 0.22.5 Env API](https://docs.rs/jni/0.22.5/jni/struct.Env.html)
+offers generalized signature dispatch; this wrapper stays with fixed
+descriptors and native primitive return types. No latency claim is made.

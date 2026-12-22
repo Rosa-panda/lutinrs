@@ -283,6 +283,44 @@ extern "system" fn Java_JniSmoke_metadata(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_primitives(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    target: *mut c_void,
+    mode: i32,
+) -> i32 {
+    // SAFETY: the Java frame supplies its own environment and declared receiver.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let class = env.find_class(c"JniSmoke$ExtraFixture").unwrap();
+    let receiver = NonNull::new(target).unwrap();
+    let boolean = |name, default| {
+        // SAFETY: live fixture declares both exact boolean signatures.
+        unsafe { raw::android::intent::read_bool_extra(&env, receiver, &class, name, default) }
+    };
+    let long = |name, default| {
+        // SAFETY: the fixture declares the exact String/long signature.
+        unsafe { raw::android::intent::read_long_extra(&env, receiver, &class, name, default) }
+    };
+    if mode == 1 {
+        return i32::from(boolean("throw", Some(false)) != Err(Error::PendingException));
+    }
+    if mode == 2 {
+        return i32::from(long("throw", 0) != Err(Error::PendingException));
+    }
+    let ok = boolean("yes", Some(false)) == Ok(true)
+        && boolean("no", Some(true)) == Ok(false)
+        && boolean("missing", Some(false)) == Ok(false)
+        && boolean("missing", Some(true)) == Ok(true)
+        && boolean("yes", None) == Ok(true)
+        && boolean("null", None) == Ok(true)
+        && boolean("missing", None) == Ok(false)
+        && long("long", 0) == Ok(-9_876_543_210_123)
+        && long("missing", i64::MIN) == Ok(i64::MIN)
+        && long("missing", i64::MAX) == Ok(i64::MAX);
+    i32::from(!ok)
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_storage(
     ptr: *mut c_void,
     _: *mut c_void,
