@@ -2777,7 +2777,7 @@ fn verify_native_egl() -> Result<(), Box<dyn std::error::Error>> {
     // Own off-screen buffer: no display capture and no other app surface.
     std::thread::spawn(|| -> Result<(), String> {
         use lutin_android_bridge::native::{
-            EglDisplay, EglError, EglRedrawPlan, EglSurfaceKind, EglSwapDamage, PixelRect,
+            EglDisplay, EglError, EglFrameTimeReport, EglRedrawPlan, EglSurfaceKind, EglSwapDamage, PixelRect,
         };
         use std::time::Duration;
         #[link(name = "GLESv2")]
@@ -2866,6 +2866,8 @@ fn verify_native_egl() -> Result<(), Box<dyn std::error::Error>> {
                 return Err("EGL first damaged swap did not establish a full baseline".into());
             }
             wait_for_buffer()?;
+            let timestamps_enabled = current.enable_frame_timestamps()?;
+            let mut recorded_frame = None;
             let mut used_driver_redraw_hint = false;
             let mut observed_age_query = false;
             let mut swap_result = EglSwapDamage::Full;
@@ -2915,7 +2917,13 @@ fn verify_native_egl() -> Result<(), Box<dyn std::error::Error>> {
                         return Err("EGL repair did not preserve the unchanged app pixels".into());
                     }
                 }
-                swap_result = current.swap_with_damage(&[damage])?;
+                if timestamps_enabled && frame == 3 {
+                    let (submitted, ticket) = current.swap_with_timestamps(&[damage])?;
+                    swap_result = submitted;
+                    recorded_frame = Some(ticket);
+                } else {
+                    swap_result = current.swap_with_damage(&[damage])?;
+                }
                 wait_for_buffer()?;
             }
             if observed_age_query {
@@ -2927,6 +2935,18 @@ fn verify_native_egl() -> Result<(), Box<dyn std::error::Error>> {
                 log::info!("LutinRS verified native KHR pre-render damage hint and repair");
             } else {
                 log::info!("LutinRS completed EGL redraw without a native pre-render damage hint");
+            }
+            if let Some(ticket) = recorded_frame {
+                match current.frame_times(ticket)? {
+                    EglFrameTimeReport::Stages(_) => log::info!("LutinRS queried native EGL event stages for its exact app frame"),
+                    EglFrameTimeReport::HistoryExpired => log::info!("LutinRS handled expired native EGL frame history"),
+                }
+                current.disable_frame_timestamps()?;
+                if !matches!(current.frame_times(ticket), Err(EglError::WrongTimestampSession)) {
+                    return Err("EGL accepted a retired app frame ticket".into());
+                }
+            } else {
+                log::info!("LutinRS observed native EGL frame timestamps unavailable for this app window");
             }
             current.unbind()?;
             match swap_result {

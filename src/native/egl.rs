@@ -87,6 +87,8 @@ pub enum EglError {
     InvalidBufferAge,
     RedrawHintAlreadyDeclared,
     InvalidTimestamp,
+    WrongTimestampSession,
+    TimestampSessionExhausted,
     UnsupportedExtension,
     NoConfiguration,
     ContextAlreadyCurrent,
@@ -330,6 +332,7 @@ impl<'d> EglConfig<'d> {
             damage_baseline: None,
             redraw: RedrawHistory::default(),
             redraw_hint_attempted: false,
+            timestamps: None,
             _window: PhantomData,
         })
     }
@@ -355,6 +358,7 @@ impl<'d> EglConfig<'d> {
             damage_baseline: None,
             redraw: RedrawHistory::default(),
             redraw_hint_attempted: false,
+            timestamps: None,
             _window: PhantomData,
         })
     }
@@ -368,6 +372,7 @@ pub struct EglSurface<'d, 'w> {
     damage_baseline: Option<(i32, i32)>,
     redraw: RedrawHistory,
     redraw_hint_attempted: bool,
+    timestamps: Option<egl_frame_timestamps::TimestampState>,
     _window: PhantomData<&'w mut NativeWindow>,
 }
 impl EglSurface<'_, '_> {
@@ -675,3 +680,8 @@ impl Drop for CurrentEgl<'_, '_, '_> {
         let _ = self.release();
     }
 }
+
+
+#[path = "egl_frame_timestamps.rs"]
+mod egl_frame_timestamps;
+pub use egl_frame_timestamps::{EglFrameTicket, EglFrameTimeReport, EglFrameTimes};

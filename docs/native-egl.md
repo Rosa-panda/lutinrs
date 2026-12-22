@@ -125,3 +125,19 @@ repair plan without issuing the hint. Failed swaps do not reopen the
 pre-render declaration slot: the app must finish or replace that surface.
 
 Source: [Khronos partial-update preconditions](https://registry.khronos.org/EGL/extensions/KHR/EGL_KHR_partial_update.txt).
+
+
+### Attribute render timing to one app-owned EGL frame
+
+Enable frame timestamps only on the app's window. The extension is opt-in:
+normal swaps do not retrieve an ID or request telemetry. A timestamped
+swap gets Android's next frame ID before dispatch but returns its opaque
+ticket only after the swap succeeds. Reports expose requested-present,
+rendering-complete, latch and present separately, preserving unsupported,
+pending, invalid and known native timestamp values. A retired session is
+rejected locally; native history can expire. A ticket is not a fence,
+proof of physical presentation, or a latency benchmark.
+
+Source: [Khronos Android frame timestamp extension](https://registry.khronos.org/EGL/extensions/ANDROID/EGL_ANDROID_get_frame_timestamps.txt).
+The disposable offscreen fixture never requires physical presentation.
+It queries a frame if available and checks local retirement behavior.
