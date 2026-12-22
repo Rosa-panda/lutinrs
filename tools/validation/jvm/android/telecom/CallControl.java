@@ -7,6 +7,8 @@ public final class CallControl {
     public int activeRequests;
     public int inactiveRequests;
     public int routeRequests;
+    public int answerRequests;
+    public int lastAnswerType;
     public int disconnectRequests;
     public int lastDisconnectCode;
     public CallEndpoint lastRoute;
@@ -36,6 +38,11 @@ public final class CallControl {
             DisconnectCause cause, Executor executor, OutcomeReceiver<Void, CallException> receiver) {
         disconnectRequests++;
         lastDisconnectCode = cause.getCode();
+        executor.execute(() -> receiver.onResult(null));
+    }
+    public void answer(int type, Executor executor, OutcomeReceiver<Void, CallException> receiver) {
+        answerRequests++;
+        lastAnswerType = type;
         executor.execute(() -> receiver.onResult(null));
     }
 }

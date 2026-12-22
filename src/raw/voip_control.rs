@@ -55,6 +55,8 @@ const CHANGE: &CStr = c"(Ljava/util/concurrent/Executor;Landroid/os/OutcomeRecei
 const DISCONNECT: &CStr =
     c"(Landroid/telecom/DisconnectCause;Ljava/util/concurrent/Executor;Landroid/os/OutcomeReceiver;)V";
 
+const ANSWER: &CStr = c"(ILjava/util/concurrent/Executor;Landroid/os/OutcomeReceiver;)V";
+
 fn local_cause<'env, 'thread>(
     env: &'env Env<'thread>,
 ) -> Result<super::super::OwnedRef<'env, 'thread>, Error> {
@@ -407,6 +409,28 @@ impl<'owner, 'vm> AppVoipControl<'owner, 'vm> {
         unsafe { self.submit_phase_transition(env, session, pending, executor, receiver) }
     }
 
+    /// Answer one already ringing app-owned call after the user's explicit
+    /// Answer action. This path supplies only Android's AUDIO_CALL type and
+    /// never opens microphone or video capture, or answers a carrier call.
+    ///
+    /// # Safety
+    /// Only a current deliberate user answer is valid. Executor and fresh
+    /// receiver are live same-VM refs; callbacks must not reenter the
+    /// borrowed session during submission.
+    pub unsafe fn submit_audio_answer(
+        &self,
+        env: &Env<'_>,
+        session: &mut AppCallSession,
+        pending: PendingTransition,
+        executor: NonNull<c_void>,
+        receiver: NonNull<c_void>,
+    ) -> Result<AppVoipOutcome<'owner, 'vm>, VoipControlError> {
+        if pending.operation() != CallTransition::Answer {
+            return Err(VoipControlError::UnsupportedTransition);
+        }
+        unsafe { self.submit_phase_transition(env, session, pending, executor, receiver) }
+    }
+
     unsafe fn submit_phase_transition(
         &self,
         env: &Env<'_>,
@@ -425,7 +449,7 @@ impl<'owner, 'vm> AppVoipControl<'owner, 'vm> {
             CallTransition::Activate => (c"setActive", CHANGE),
             CallTransition::Hold => (c"setInactive", CHANGE),
             CallTransition::Disconnect => (c"disconnect", DISCONNECT),
-            _ => return Err(VoipControlError::UnsupportedTransition),
+            CallTransition::Answer => (c"answer", ANSWER),
         };
         self.vm.check_env(env)?;
         let (executor_class, receiver_class) =
@@ -449,6 +473,18 @@ impl<'owner, 'vm> AppVoipControl<'owner, 'vm> {
         } else {
             None
         };
+        let first_argument = match pending.operation() {
+            CallTransition::Answer => Some(JValue {
+                int: env
+                    .find_class(c"android/telecom/CallAttributes")?
+                    .static_int(c"AUDIO_CALL")?,
+            }),
+            CallTransition::Disconnect => cause.as_ref().map(|cause| JValue {
+                object: cause.ptr.as_ptr(),
+            }),
+            _ => None,
+        };
+        let first_index = usize::from(first_argument.is_none());
         let table = env.ready_table()?;
         let call = unsafe { addr_of!((*table).call_void_method_a).read() }
             .ok_or(Error::MissingFunction("CallVoidMethodA"))?;
@@ -460,11 +496,7 @@ impl<'owner, 'vm> AppVoipControl<'owner, 'vm> {
             return Err(VoipControlError::WrongTransaction);
         }
         let args = [
-            JValue {
-                object: cause
-                    .as_ref()
-                    .map_or(core::ptr::null_mut(), |value| value.ptr.as_ptr()),
-            },
+            first_argument.unwrap_or(JValue { int: 0 }),
             JValue {
                 object: executor.as_ptr(),
             },
@@ -472,11 +504,7 @@ impl<'owner, 'vm> AppVoipControl<'owner, 'vm> {
                 object: receiver.as_ptr(),
             },
         ];
-        let args = if cause.is_some() {
-            &args[..]
-        } else {
-            &args[1..]
-        };
+        let args = &args[first_index..];
         // SAFETY: all objects are typed live same-VM refs; matching logical
         // token claims a single send, and the callback cannot reenter it.
         unsafe {

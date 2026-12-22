@@ -36,6 +36,7 @@ set -- "$root/tools/validation/jvm/android/content/SharedPreferences.java" \
     "$root/tools/validation/jvm/android/os/OutcomeReceiver.java" \
     "$root/tools/validation/jvm/android/telecom/CallException.java" \
     "$root/tools/validation/jvm/android/telecom/DisconnectCause.java" \
+    "$root/tools/validation/jvm/android/telecom/CallAttributes.java" \
     "$root/tools/validation/jvm/android/telecom/CallControl.java" \
     "$root/tools/validation/jvm/android/telecom/CallEndpoint.java" \
     "$root/tools/validation/jvm/android/app/Activity.java" \

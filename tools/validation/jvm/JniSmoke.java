@@ -36,6 +36,10 @@ public final class JniSmoke {
     private static native int voipTypedFailure(android.telecom.CallControl control,
             java.util.concurrent.Executor executor, android.os.OutcomeReceiver<Void, android.telecom.CallException> receiver,
             android.telecom.CallException exception, Object routeList, int code, boolean route);
+    private static native int voipAudioAnswer(
+            android.telecom.CallControl control, java.util.concurrent.Executor executor,
+            android.os.OutcomeReceiver<Void, android.telecom.CallException> receiver,
+            android.os.OutcomeReceiver<Void, android.telecom.CallException> other);
     private static native int voipDisconnect(
             android.telecom.CallControl control, java.util.concurrent.Executor executor,
             android.os.OutcomeReceiver<Void, android.telecom.CallException> receiver,
@@ -425,6 +429,14 @@ public final class JniSmoke {
                     throw new AssertionError("typed platform failure disposition");
             }
         }
+        var answerSpy = new android.telecom.CallControl();
+        var answerCount = new java.util.concurrent.atomic.AtomicInteger();
+        if (voipAudioAnswer(answerSpy, Runnable::run, value -> answerCount.incrementAndGet(),
+                    value -> { throw new AssertionError("wrong receiver called"); }) != 0
+                || answerSpy.answerRequests != 1
+                || answerSpy.lastAnswerType != android.telecom.CallAttributes.AUDIO_CALL
+                || answerCount.get() != 1)
+            throw new AssertionError("VoIP explicit audio answer dispatch");
         var disconnectSpy = new android.telecom.CallControl();
         var disconnectCount = new java.util.concurrent.atomic.AtomicInteger();
         if (voipDisconnect(disconnectSpy, Runnable::run, value -> disconnectCount.incrementAndGet(),

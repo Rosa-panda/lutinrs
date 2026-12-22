@@ -206,3 +206,17 @@ phase, while a terminal event invalidates outstanding work. The host fixture
 simulates both paths against Java stubs. The ART fixture only constructs real
 CallException objects and verifies their documented codes without adding or
 operating a call.
+
+### User-selected audio answer
+
+For an already ringing app-owned incoming call,
+`AppVoipControl::submit_audio_answer` accepts only the app-origin Answer
+transaction after the user's explicit action. It uses the real framework
+[`CallAttributes.AUDIO_CALL`](https://developer.android.com/reference/android/telecom/CallAttributes#AUDIO_CALL)
+with the public [CallControl answer method](https://developer.android.com/reference/android/telecom/CallControl);
+it cannot request video or open a microphone. This is separate from a
+platform-origin Answer request, which still uses the callback handshake.
+Rust remains Ringing until the matching outcome; duplicate and wrong
+receivers do not apply the operation. The host fixture verifies exact
+arguments and side effects on a mock; ART only checks the framework
+descriptor and constant without answering a real call.
