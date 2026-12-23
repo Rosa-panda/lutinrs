@@ -10,6 +10,34 @@ pub struct YuvCrop {
     pub bottom: usize,
 }
 
+impl YuvCrop {
+    /// Convert known nonempty luma bounds to the smallest chroma rectangle
+    /// containing the samples used by luma under a 2:1 coordinate scale.
+    fn chroma_of_nonempty(self) -> Self {
+        Self {
+            left: self.left / 2,
+            top: self.top / 2,
+            right: (self.right - 1) / 2 + 1,
+            bottom: (self.bottom - 1) / 2 + 1,
+        }
+    }
+
+    fn relative_to_within(self, parent: Self) -> Result<Self, YuvPlaneError> {
+        if self.left >= self.right || self.top >= self.bottom
+            || self.left < parent.left || self.top < parent.top
+            || self.right > parent.right || self.bottom > parent.bottom
+        {
+            return Err(YuvPlaneError::InvalidCrop);
+        }
+        Ok(Self {
+            left: self.left - parent.left,
+            top: self.top - parent.top,
+            right: self.right - parent.left,
+            bottom: self.bottom - parent.top,
+        })
+    }
+}
+
 /// CPU-readable planar or interleaved storage. For interleaved chroma,
 /// both inputs can point into the same immutable backing allocation.
 #[derive(Clone, Copy, Debug)]
@@ -202,12 +230,7 @@ impl<'a> Yuv420View<'a> {
         {
             return Err(YuvPlaneError::InvalidStride);
         }
-        let chroma = YuvCrop {
-            left: crop.left / 2,
-            top: crop.top / 2,
-            right: (crop.right - 1) / 2 + 1,
-            bottom: (crop.bottom - 1) / 2 + 1,
-        };
+        let chroma = crop.chroma_of_nonempty();
         Ok(Self {
             crop,
             y: plane(crop, y)?,
@@ -218,6 +241,31 @@ impl<'a> Yuv420View<'a> {
 
     pub fn crop(&self) -> YuvCrop {
         self.crop
+    }
+
+    /// Borrow a nonempty subrectangle using the original image's absolute,
+    /// half-open luma coordinates. It must be inside this view's crop.
+    /// No plane is copied or remapped. Floor-dividing the absolute start
+    /// before translating to the parent chroma plane preserves odd phase.
+    pub fn subcrop(&self, crop: YuvCrop) -> Result<Self, YuvPlaneError> {
+        let y = crop.relative_to_within(self.crop)?;
+        let chroma = crop.chroma_of_nonempty()
+            .relative_to_within(self.crop.chroma_of_nonempty())?;
+        // Each selected plane sample is a subset of previously validated
+        // samples. Full native row strides still separate projected rows.
+        let project = |r, source: YuvPlane<'a>| {
+            plane(r, PlaneStorage {
+                bytes: source.bytes,
+                row_stride: source.row_stride,
+                pixel_stride: source.pixel_stride,
+            })
+        };
+        Ok(Self {
+            crop,
+            y: project(y, self.y)?,
+            cb: project(chroma, self.cb)?,
+            cr: project(chroma, self.cr)?,
+        })
     }
 
     pub fn planes(&self) -> (YuvPlane<'a>, YuvPlane<'a>, YuvPlane<'a>) {
@@ -724,5 +772,45 @@ mod tests {
             Yuv420View::new(4, 4, r, data(&bytes, usize::MAX, 1), chroma, chroma),
             Err(YuvPlaneError::LayoutOverflow)
         ));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn nested_yuv_subcrop_preserves_absolute_odd_phase_for_nonuniform_strided_chroma() {
+    let y = core::array::from_fn::<_, 54, _>(|i| 30 + i as u8);
+    let cb = core::array::from_fn::<_, 30, _>(|i| 65 + (i * 3) as u8);
+    let cr = core::array::from_fn::<_, 30, _>(|i| 210 - (i * 4) as u8);
+    let parent_crop = YuvCrop { left: 1, top: 1, right: 7, bottom: 6 };
+    let parent = Yuv420View::new(
+        7, 6, parent_crop,
+        YuvPlaneBytes { bytes: &y, row_stride: 9, pixel_stride: 1 },
+        YuvPlaneBytes { bytes: &cb, row_stride: 10, pixel_stride: 2 },
+        YuvPlaneBytes { bytes: &cr, row_stride: 10, pixel_stride: 2 },
+    ).unwrap();
+    let middle = parent.subcrop(YuvCrop { left: 2, top: 2, right: 7, bottom: 6 }).unwrap();
+    let target = YuvCrop { left: 3, top: 3, right: 7, bottom: 6 };
+    let tile = middle.subcrop(target).unwrap();
+    assert_eq!(tile.crop(), target);
+    assert!(matches!(middle.subcrop(parent_crop), Err(YuvPlaneError::InvalidCrop)));
+    assert!(matches!(
+        middle.subcrop(YuvCrop { left: 4, right: 4, ..target }),
+        Err(YuvPlaneError::InvalidCrop)
+    ));
+    for y in 0..3 {
+        for x in 0..4 {
+            assert_eq!(tile.sample(x, y), parent.sample(x + 2, y + 2));
+        }
+    }
+    assert_eq!(tile.sample(4, 0), None);
+    assert_eq!(tile.sample(0, 3), None);
+    let mut whole = [0_u8; 6 * 5 * 4];
+    parent.convert_rgba_into(YuvRgbaMatrix::Bt709Limited, &mut whole, 24).unwrap();
+    let mut output = [0xa5; 60];
+    assert_eq!(tile.convert_rgba_into(YuvRgbaMatrix::Bt709Limited, &mut output, 20), Ok(56));
+    for row in 0..3 {
+        let start = (row + 2) * 24 + 8;
+        assert_eq!(&output[row * 20..row * 20 + 16], &whole[start..start + 16]);
+        assert_eq!(&output[row * 20 + 16..row * 20 + 20], &[0xa5; 4]);
     }
 }

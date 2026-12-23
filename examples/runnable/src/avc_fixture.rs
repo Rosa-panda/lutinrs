@@ -1538,6 +1538,27 @@ fn check_decoded_codec_sdr() -> Result<(), i32> {
         }
     }
     output.unlock_sync().map_err(|_| 14)?;
+
+    let tile = view.subcrop(lutin_android_bridge::native::YuvCrop {
+        left: 3, top: 5, right: 8, bottom: 9,
+    }).map_err(|_| 15)?;
+    let mut tile_buffer = HardwareBuffer::allocate(
+        5, 4, PixelFormat::Rgba8888, HardwareBufferUsage::CpuReadWrite,
+    ).map_err(|_| 16)?;
+    // SAFETY: fresh app-owned tile, no GPU work, aliases or other writers.
+    let mut tile_lock = unsafe { tile_buffer.lock_write() }.map_err(|_| 16)?;
+    tile.convert_codec_sdr_rgba_into_hardware(decoded_color, &mut tile_lock).map_err(|_| 17)?;
+    tile_lock.unlock_sync().map_err(|_| 18)?;
+    // SAFETY: conversion just initialized every visible pixel; do not read padding.
+    let tile_result = unsafe { tile_buffer.lock_read() }.map_err(|_| 18)?;
+    for row in 0..4 {
+        let from = (row + 5) * STRIDE + 3 * 4;
+        if tile_result.row(row) != Some(&rgba[from..from + 5 * 4]) {
+            return Err(19);
+        }
+    }
+    tile_result.unlock_sync().map_err(|_| 20)?;
+    log::info!("LutinRS verified odd-origin YUV subcrop directly into a tile hardware buffer");
     drop(image);
     decoder.close().map_err(|_| 9)?;
     Ok(())
