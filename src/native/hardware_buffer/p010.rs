@@ -27,7 +27,7 @@ const _: () = {
     assert!(core::mem::offset_of!(RawPlanes, planes) == ptr);
     assert!(core::mem::size_of::<RawPlanes>() == ptr + 4 * (ptr + 8));
 };
-type LockPlanes = unsafe extern "C" fn(*mut Buffer, u64, i32, *const Rect, *mut RawPlanes) -> i32;
+type LockPlanes = unsafe extern "C" fn(*mut Buffer, u64, i32, *const PixelRect, *mut RawPlanes) -> i32;
 
 fn lock_planes_api() -> Option<LockPlanes> {
     static API: OnceLock<Option<LockPlanes>> = OnceLock::new();
