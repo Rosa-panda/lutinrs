@@ -631,6 +631,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                         "verified virtual camera concurrent template availability against the SDK without opening it");
                 result.putString("lutinrs_camera_concurrent_pair", "verified public concurrent camera pair advertisement against the API 35 virtual device without opening cameras");
                 result.putString("lutinrs_camera_logical_topology", "verified native and SDK virtual camera logical membership count without opening it");
+                result.putString("lutinrs_camera_extended_wake",
+                        "verified extended NDK readiness wake and re-registration without opening a camera");
                 result.putString("lutinrs_camera_wake", "verified selected virtual camera readiness woke the owned native Looper");
                 result.putString("lutinrs_camera_intrinsics", hasIntrinsics
                     ? "verified copied virtual camera intrinsics and pinhole projection without capture"

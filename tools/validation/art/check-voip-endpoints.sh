@@ -49,6 +49,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_availability=verified 
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_mandatory_stream_catalog=verified virtual camera concurrent template availability against the SDK without opening it' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_concurrent_pair=verified public concurrent camera pair advertisement against the API 35 virtual device without opening cameras' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_logical_topology=verified native and SDK virtual camera logical membership count without opening it' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_extended_wake=verified extended NDK readiness wake and re-registration without opening a camera' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_wake=verified selected virtual camera readiness woke the owned native Looper' <<< "$result")" = 1
 test "$(grep -Ecx 'INSTRUMENTATION_RESULT: lutinrs_camera_intrinsics=(verified copied virtual camera intrinsics and pinhole projection without capture|verified pinhole projection; calibration not visible to the permission-free test app)' <<< "$result")" = 1
 test "$(grep -Ecx 'INSTRUMENTATION_RESULT: lutinrs_camera_legacy_fit=(verified copied virtual legacy lens fit and corrected-to-source mapping|verified legacy mapping; fit not visible to the permission-free test app)' <<< "$result")" = 1

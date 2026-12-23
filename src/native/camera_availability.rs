@@ -13,6 +13,36 @@ pub enum CameraAvailabilityStatus {
     Unavailable = 2,
 }
 
+const READY: u8 = 1;
+const PRIORITY: u8 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CameraAvailabilityChanges {
+    /// The latest matching readiness, if it changed in this batch.
+    pub readiness: Option<CameraAvailabilityStatus>,
+    /// Android's unscoped access-priority hint. It identifies no camera or app.
+    pub access_priorities_changed: bool,
+}
+fn decode_changes(bits: u8, readiness: CameraAvailabilityStatus) -> Option<CameraAvailabilityChanges> {
+    (bits != 0).then_some(CameraAvailabilityChanges {
+        readiness: (bits & READY != 0).then_some(readiness),
+        access_priorities_changed: bits & PRIORITY != 0,
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn priority_hint_never_fabricates_selected_camera_readiness() {
+    use CameraAvailabilityStatus as Status;
+    assert_eq!(decode_changes(0, Status::Available), None);
+    let state = decode_changes(PRIORITY, Status::Unavailable).unwrap();
+    assert_eq!(state.readiness, None);
+    assert!(state.access_priorities_changed);
+    let state = decode_changes(READY | PRIORITY, Status::Available).unwrap();
+    assert_eq!(state.readiness, Some(Status::Available));
+    assert!(state.access_priorities_changed);
+}
+
 struct SelectedState {
     id: CString,
     status: AtomicU8,
@@ -84,6 +114,77 @@ mod platform {
         unavailable: Option<Hook>,
     }
 
+    type PriorityHook = unsafe extern "C" fn(*mut c_void);
+    type PhysicalHook = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char);
+
+    // API 29 reserved six trailing pointer slots. API 30 assigned the
+    // first two to optional physical callbacks without changing the size.
+    #[repr(C)]
+    struct ExtendedCallbacks {
+        availability: Callbacks,
+        priorities: Option<PriorityHook>,
+        physical_available: Option<PhysicalHook>,
+        physical_unavailable: Option<PhysicalHook>,
+        reserved: [*mut c_void; 4],
+    }
+
+    type ExtendedFn = unsafe extern "C" fn(*mut c_void, *const ExtendedCallbacks) -> i32;
+    #[derive(Clone, Copy)]
+    struct ExtendedApi {
+        register: ExtendedFn,
+        unregister: ExtendedFn,
+    }
+    fn extended_api() -> Option<ExtendedApi> {
+        static API: OnceLock<Option<ExtendedApi>> = OnceLock::new();
+        *API.get_or_init(|| super::super::ndk_symbols::resolve_ndk_table(c"libcamera2ndk.so", |resolve| {
+            let register = resolve(c"ACameraManager_registerExtendedAvailabilityCallback")?;
+            let unregister = resolve(c"ACameraManager_unregisterExtendedAvailabilityCallback")?;
+            // SAFETY: exact API 29 public functions, matched as a pair.
+            Some(unsafe { ExtendedApi {
+                register: core::mem::transmute::<*mut c_void, ExtendedFn>(register.as_ptr()),
+                unregister: core::mem::transmute::<*mut c_void, ExtendedFn>(unregister.as_ptr()),
+            } })
+        }))
+    }
+    const _: () = {
+        use core::mem::{offset_of, size_of};
+        assert!(size_of::<ExtendedCallbacks>() == size_of::<usize>() * 10);
+        assert!(offset_of!(ExtendedCallbacks, priorities) == size_of::<usize>() * 3);
+        assert!(offset_of!(ExtendedCallbacks, physical_available) == size_of::<usize>() * 4);
+        assert!(offset_of!(ExtendedCallbacks, reserved) == size_of::<usize>() * 6);
+    };
+
+    enum Registration {
+        Basic(Box<Callbacks>),
+        Extended(Box<ExtendedCallbacks>, ExtendedApi),
+    }
+    impl Registration {
+        fn token(&self) -> usize {
+            let callbacks = match self {
+                Self::Basic(cb) => &**cb,
+                Self::Extended(cb, _) => &cb.availability,
+            };
+            callbacks.context as usize
+        }
+
+        // SAFETY: same live manager and the exact original owned table.
+        unsafe fn set_registered(&self, manager: NonNull<c_void>, enabled: bool) -> i32 {
+            match self {
+                Self::Basic(callback) => unsafe {
+                    if enabled {
+                        ACameraManager_registerAvailabilityCallback(manager.as_ptr(), &**callback)
+                    } else {
+                        ACameraManager_unregisterAvailabilityCallback(manager.as_ptr(), &**callback)
+                    }
+                },
+                Self::Extended(callback, api) => unsafe {
+                    let function = if enabled { api.register } else { api.unregister };
+                    function(manager.as_ptr(), &**callback)
+                },
+            }
+        }
+    }
+
     #[link(name = "camera2ndk")]
     unsafe extern "C" {
         fn ACameraManager_registerAvailabilityCallback(manager: *mut c_void, callbacks: *const Callbacks) -> i32;
@@ -93,6 +194,22 @@ mod platform {
     struct ListenerState {
         selected: SelectedState,
         sender: Option<NativeEventSender>,
+        pending: AtomicU8,
+    }
+    impl ListenerState {
+        fn signal(&self, bits: u8) {
+            if let Some(sender) = &self.sender {
+                self.pending.fetch_or(bits, Ordering::AcqRel);
+                // Never wait for the consumer. A full eventfd is already
+                // readable. A later hint still retries if this wake fails.
+                for _ in 0..2 {
+                    match sender.notify(NonZeroU64::MIN) {
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        _ => break,
+                    }
+                }
+            }
+        }
     }
     static NEXT: AtomicUsize = AtomicUsize::new(1);
     static LIVE: OnceLock<Mutex<HashMap<usize, Weak<ListenerState>>>> = OnceLock::new();
@@ -111,28 +228,28 @@ mod platform {
         unsafe { notify(context, id, CameraAvailabilityStatus::Unavailable) }
     }
 
+    unsafe extern "C" fn priority_changed(context: *mut c_void) {
+        // This public callback deliberately has no camera identifier.
+        if let Some(state) = lookup(context) {
+            state.signal(PRIORITY);
+        }
+    }
+
+    fn lookup(context: *mut c_void) -> Option<Arc<ListenerState>> {
+        registry().lock().unwrap_or_else(|e| e.into_inner())
+            .get(&(context as usize)).and_then(Weak::upgrade)
+    }
+
     unsafe fn notify(context: *mut c_void, id: *const c_char, value: CameraAvailabilityStatus) {
         if id.is_null() {
             return;
         }
         // Tokens are only matched, never interpreted as pointers into Rust.
         // Release the registry lock before reading and publishing state.
-        let state = registry().lock().unwrap_or_else(|e| e.into_inner())
-            .get(&(context as usize)).and_then(Weak::upgrade);
-        if let Some(state) = state {
+        if let Some(state) = lookup(context) {
             // SAFETY: Android owns the ID through this callback.
             if state.selected.publish(unsafe { CStr::from_ptr(id) }, value) {
-                if let Some(sender) = &state.sender {
-                    // No callback thread waits for the consumer. A full
-                    // counter is already readable; a bounded EINTR retry
-                    // doesn't turn a hint into an unbounded operation.
-                    for _ in 0..2 {
-                        match sender.notify(NonZeroU64::MIN) {
-                            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                            _ => break,
-                        }
-                    }
-                }
+                state.signal(READY);
             }
         }
     }
@@ -144,7 +261,7 @@ mod platform {
         manager: NonNull<c_void>,
         state: Arc<ListenerState>,
         wake: Option<NativeEventCounter>,
-        callback: Box<Callbacks>,
+        callback: Registration,
         active: bool,
     }
 
@@ -155,6 +272,29 @@ mod platform {
             manager: NonNull<c_void>,
             id: &CStr,
             with_events: bool,
+        ) -> Result<Self, CameraAvailabilityError> {
+            unsafe { Self::register_inner(owner, manager, id, with_events, None) }
+        }
+
+        // SAFETY: same sole app-owned manager as the ordinary registration.
+        pub(crate) unsafe fn register_with_priorities(
+            owner: &'manager CameraCharacteristicsSource,
+            manager: NonNull<c_void>,
+            id: &CStr,
+        ) -> Result<Option<Self>, CameraAvailabilityError> {
+            if id.is_empty() {
+                return Err(CameraAvailabilityError::InvalidCameraId);
+            }
+            let Some(api) = extended_api() else { return Ok(None) };
+            unsafe { Self::register_inner(owner, manager, id, true, Some(api)) }.map(Some)
+        }
+
+        unsafe fn register_inner(
+            owner: &'manager CameraCharacteristicsSource,
+            manager: NonNull<c_void>,
+            id: &CStr,
+            with_events: bool,
+            extended: Option<ExtendedApi>,
         ) -> Result<Self, CameraAvailabilityError> {
             if id.is_empty() {
                 return Err(CameraAvailabilityError::InvalidCameraId);
@@ -170,16 +310,30 @@ mod platform {
             } else {
                 (None, None)
             };
-            let state = Arc::new(ListenerState { selected: SelectedState::new(id), sender });
-            let callback = Box::new(Callbacks {
+            let state = Arc::new(ListenerState {
+                selected: SelectedState::new(id),
+                sender,
+                pending: AtomicU8::new(0),
+            });
+            let callbacks = Callbacks {
                 context: token as *mut c_void,
                 available: Some(available),
                 unavailable: Some(unavailable),
-            });
+            };
+            let callback = match extended {
+                None => Registration::Basic(Box::new(callbacks)),
+                Some(api) => Registration::Extended(Box::new(ExtendedCallbacks {
+                    availability: callbacks,
+                    priorities: Some(priority_changed),
+                    physical_available: None,
+                    physical_unavailable: None,
+                    reserved: [core::ptr::null_mut(); 4],
+                }), api),
+            };
             registry().lock().unwrap_or_else(|e| e.into_inner()).insert(token, Arc::downgrade(&state));
             // SAFETY: callback table is backed by this scope, and context is
             // an opaque integer key. Registration may post initial events.
-            let status = unsafe { ACameraManager_registerAvailabilityCallback(manager.as_ptr(), &*callback) };
+            let status = unsafe { callback.set_registered(manager, true) };
             if status != 0 {
                 registry().lock().unwrap_or_else(|e| e.into_inner()).remove(&token);
                 return Err(CameraAvailabilityError::Platform(status));
@@ -200,9 +354,17 @@ mod platform {
         /// Drain the wake counter once, reading the newest snapshot if any.
         /// Neither the counter nor the snapshot is a history of transitions.
         pub fn take_status_change(&mut self) -> io::Result<Option<CameraAvailabilityStatus>> {
+            Ok(self.take_changes()?.and_then(|changes| changes.readiness))
+        }
+
+        /// Drain the private wake counter and return coalesced reasons.
+        /// Extended callers should use this instead of take_status_change.
+        /// A wake can be stale if a racing callback's flag was already read.
+        pub fn take_changes(&mut self) -> io::Result<Option<CameraAvailabilityChanges>> {
             let Some(counter) = self.wake.as_mut() else { return Ok(None) };
-            let changed = counter.try_take()?.is_some();
-            Ok(changed.then(|| self.latest()))
+            if counter.try_take()?.is_none() { return Ok(None); }
+            let bits = self.state.pending.swap(0, Ordering::AcqRel);
+            Ok(decode_changes(bits, self.latest()))
         }
 
         /// Unregister and consume the subscription; not a camera operation.
@@ -216,11 +378,9 @@ mod platform {
             // already have queued callbacks. They see an inert token, not a
             // dereferenceable pointer to a dropped Rust value.
             registry().lock().unwrap_or_else(|e| e.into_inner())
-                .remove(&(self.callback.context as usize));
+                .remove(&self.callback.token());
             // SAFETY: same live manager, exact same callback table and key.
-            let status = unsafe {
-                ACameraManager_unregisterAvailabilityCallback(self.manager.as_ptr(), &*self.callback)
-            };
+            let status = unsafe { self.callback.set_registered(self.manager, false) };
             if status == 0 { Ok(()) } else { Err(CameraAvailabilityError::Platform(status)) }
         }
     }

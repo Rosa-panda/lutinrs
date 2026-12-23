@@ -1248,6 +1248,18 @@ mod android {
             unsafe { super::super::CameraAvailability::register(self, self.0, id, true) }
         }
 
+        /// Observe one selected ID plus Android's unscoped access-priority
+        /// hint on the same private Looper wake channel. This does not open
+        /// a camera, identify other clients, or try to preempt them.
+        /// Returns None when the public API 29 functions are unavailable.
+        pub fn subscribe_availability_with_priority_events(
+            &self,
+            id: &CStr,
+        ) -> Result<Option<super::super::CameraAvailability<'_>>, super::super::CameraAvailabilityError> {
+            // SAFETY: the subscription borrows this live public NDK manager.
+            unsafe { super::super::CameraAvailability::register_with_priorities(self, self.0, id) }
+        }
+
         /// Take one public, app-visible camera list snapshot without opening
         /// a device. It includes cameras already in use and can outlive this
         /// manager; refresh explicitly if current membership matters.

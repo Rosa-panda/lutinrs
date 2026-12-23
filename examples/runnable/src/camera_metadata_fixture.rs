@@ -31,6 +31,35 @@ fn check_readiness_fd(id: std::ffi::CString) -> Result<(), i32> {
     }).join().map_err(|_| 76)?
 }
 
+fn check_extended_readiness(id: std::ffi::CString) -> Result<(), i32> {
+    use lutin_android_bridge::native::{CameraAvailabilityStatus, FdInterest, NativeLooper, PollEvent};
+    use std::time::Duration;
+    std::thread::spawn(move || -> Result<(), i32> {
+        let source = CameraCharacteristicsSource::new().map_err(|_| 101)?;
+        let mut looper = NativeLooper::prepare().map_err(|_| 102)?;
+        for _ in 0..2 {
+            let mut availability = source.subscribe_availability_with_priority_events(id.as_c_str())
+                .map_err(|_| 103)?.ok_or(104)?;
+            let fd = availability.try_clone_poll_fd().map_err(|_| 105)?.ok_or(106)?;
+            let token = looper.register(fd, FdInterest::Read).map_err(|_| 107)?;
+            let mut matched = false;
+            for _ in 0..20 {
+                if matches!(looper.poll_once(Duration::from_millis(100)).map_err(|_| 108)?.event,
+                    PollEvent::Ready { token: actual, events } if actual == token && events.readable())
+                {
+                    let changes = availability.take_changes().map_err(|_| 109)?;
+                    matched = changes.and_then(|x| x.readiness) == Some(CameraAvailabilityStatus::Available);
+                    if matched { break; }
+                }
+            }
+            looper.remove(token).map_err(|_| 110)?;
+            availability.close().map_err(|_| 111)?;
+            if !matched { return Err(112); }
+        }
+        Ok(())
+    }).join().map_err(|_| 113)?
+}
+
 fn profile_summary(catalog: CameraDynamicRangeCatalog<'_>) -> (u64, u64) {
     let mut supported = 0;
     let mut latency = 0;
@@ -81,6 +110,9 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
             }
         }
         if let Err(status) = check_readiness_fd(selected.clone()) {
+            return Ok(status);
+        }
+        if let Err(status) = check_extended_readiness(selected.clone()) {
             return Ok(status);
         }
         let visible = source.visible_ids()?;

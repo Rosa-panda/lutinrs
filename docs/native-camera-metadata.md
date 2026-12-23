@@ -393,3 +393,21 @@ inferred. Missing or unmatched data does not prove lack of support.
 
 See [the concurrent characteristic](https://developer.android.com/reference/android/hardware/camera2/CameraCharacteristics#SCALER_MANDATORY_CONCURRENT_STREAM_COMBINATIONS)
 and [Android 15 size-list semantics](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/hardware/camera2/params/MandatoryStreamCombination.java#L240-L253).
+
+### Selected camera readiness and access-priority hints
+
+`subscribe_availability_with_priority_events` opts into the API 29
+extended NDK callback and uses the existing private Looper FD.
+`take_changes` distinguishes readiness of the selected camera ID from
+Android's unscoped access-priority hint. Priority is not app identity,
+occupancy, a changed permission, or proof the camera is openable. It
+does not update the selected readiness state or try to open a camera.
+Both signals can independently coexist in a drained batch. No physical
+camera callback is registered. Unregister the matching table before
+releasing the manager, and don't read the duplicate polling FD directly.
+
+The NDK API 29 layout leaves six trailing pointer slots reserved. API 30
+uses two of those for optional physical callbacks without growing the
+structure. The bridge leaves both fields and all remaining reserved
+entries null. See [original Android NDK extension ABI](https://android.googlesource.com/platform/frameworks/av/+/1210f45ea764f0d186e55a19c068283a4ff6cfac%5E1..1210f45ea764f0d186e55a19c068283a4ff6cfac/)
+and [NDK r27 header](https://android.googlesource.com/toolchain/prebuilts/ndk-darwin/r27/+/refs/heads/androidx-room-release/toolchains/llvm/prebuilt/darwin-x86_64/sysroot/usr/include/camera/NdkCameraManager.h#333).

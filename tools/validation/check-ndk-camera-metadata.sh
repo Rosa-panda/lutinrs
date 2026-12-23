@@ -96,9 +96,23 @@ EXPECT(ACameraMetadata_free,void(*)(ACameraMetadata*));
 #if __ANDROID_API__ >= 29
 EXPECT(ACameraMetadata_isLogicalMultiCamera,
        bool(*)(const ACameraMetadata*, size_t*, const char* const**));
+using Extended = ACameraManager_ExtendedAvailabilityCallbacks;
+EXPECT(ACameraManager_registerExtendedAvailabilityCallback,
+       camera_status_t(*)(ACameraManager*, const Extended*));
+EXPECT(ACameraManager_unregisterExtendedAvailabilityCallback,
+       camera_status_t(*)(ACameraManager*, const Extended*));
+static_assert(sizeof(Extended) == 10 * sizeof(void*));
+static_assert(offsetof(Extended, availabilityCallbacks) == 0);
+static_assert(offsetof(Extended, onCameraAccessPrioritiesChanged) == 3 * sizeof(void*));
+static_assert(std::is_same_v<decltype(Extended::onCameraAccessPrioritiesChanged), void(*)(void*)>);
+#if __ANDROID_API__ >= 30
+static_assert(offsetof(Extended, onPhysicalCameraAvailable) == 4 * sizeof(void*));
+static_assert(offsetof(Extended, onPhysicalCameraUnavailable) == 5 * sizeof(void*));
+static_assert(offsetof(Extended, reserved) == 6 * sizeof(void*));
+#endif
 #endif
 C
-for triple in aarch64-linux-android24 armv7a-linux-androideabi24 i686-linux-android24 x86_64-linux-android24 aarch64-linux-android29 armv7a-linux-androideabi29 i686-linux-android29 x86_64-linux-android29; do
+for triple in aarch64-linux-android24 armv7a-linux-androideabi24 i686-linux-android24 x86_64-linux-android24 aarch64-linux-android29 armv7a-linux-androideabi29 i686-linux-android29 x86_64-linux-android29 aarch64-linux-android30 armv7a-linux-androideabi30 i686-linux-android30 x86_64-linux-android30; do
  "$bin/$triple-clang++" -x c++ -std=c++17 -Wall -Werror -fsyntax-only "$src"
  printf 'Read-only camera metadata ABI matched: %s\n' "$triple"
 done
