@@ -1409,3 +1409,87 @@ fn check_avc_track_color() -> Result<(), i32> {
     }
     Ok(())
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkDecodedCodecSdr(
+    _: *mut c_void,
+    _: *mut c_void,
+) -> i32 {
+    std::thread::Builder::new()
+        .spawn(check_decoded_codec_sdr)
+        .ok()
+        .and_then(|worker| worker.join().ok())
+        .map_or(1, |result| result.err().unwrap_or_default())
+}
+
+fn check_decoded_codec_sdr() -> Result<(), i32> {
+    use lutin_android_bridge::native::SealedAppMemory;
+    const MP4: &[u8] = &include!("avc_bt709_container.inc");
+    let sealed = SealedAppMemory::try_generate(c"lutinrs-avc-decoded-sdr", MP4.len(), |staging| {
+        staging[..MP4.len()].copy_from_slice(MP4);
+        Ok::<usize, core::convert::Infallible>(MP4.len())
+    })
+    .map_err(|_| 2)?;
+    let mut extractor =
+        AvcMediaExtractor::from_sealed_memory(&sealed, 0, MP4.len() as u64).map_err(|_| 2)?;
+    let format = extractor.select_avc_track(0).map_err(|_| 2)?;
+    let (reader, mut window) = offscreen_with_format(16, 16, 35).map_err(|_| 3)?;
+    let mut decoder = NativeAvcSurfaceDecoder::from_track_format(&mut window, &format)
+        .map_err(|_| 3)?;
+    let limit = Instant::now() + Duration::from_secs(3);
+    let mut input_ended = false;
+    let decoded_color = loop {
+        if Instant::now() >= limit {
+            return Err(4);
+        }
+        if !input_ended {
+            match extractor.queue_sample(&mut decoder, Duration::ZERO).map_err(|_| 4)? {
+                AvcDecodeInput::EndOfStream => {
+                    input_ended = decoder.finish_input(Duration::ZERO).map_err(|_| 4)? == InputResult::Queued;
+                }
+                AvcDecodeInput::Queued(_) | AvcDecodeInput::WouldBlock => {}
+            }
+        }
+        match decoder.poll_output(Duration::from_millis(20)).map_err(|_| 5)? {
+            SurfaceVideoOutput::Frame(frame) => {
+                if frame.info().presentation_time_us != 0 {
+                    return Err(5);
+                }
+                let output = frame.buffer_format().map_err(|_| 5)?.ok_or(5)?;
+                let color = output.video_color();
+                frame.submit().map_err(|_| 5)?;
+                break color;
+            }
+            SurfaceVideoOutput::EndOfStream => return Err(5),
+            _ => {}
+        }
+    };
+    let image = loop {
+        if Instant::now() >= limit {
+            return Err(6);
+        }
+        if let Some(image) = reader.try_acquire().map_err(|_| 6)? {
+            break image;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    // SAFETY: this private acquired ImageReader slot stays live, with no
+    // external writer, until we finish all affected reads.
+    let view = unsafe { Yuv420View::from_ndk_image(image.0) }.map_err(|_| 7)?;
+    const STRIDE: usize = 68;
+    let mut rgba = [0xa5; STRIDE * 16];
+    if view.convert_codec_sdr_rgba_into(decoded_color, &mut rgba, STRIDE).map_err(|_| 7)?
+        != STRIDE * 15 + 64
+    {
+        return Err(7);
+    }
+    let (r, g, b, a) = (rgba[0], rgba[1], rgba[2], rgba[3]);
+    if r > 12 || g > 12 || b < 230 || a != 255
+        || rgba.as_chunks::<STRIDE>().0.iter().any(|row| row[64..] != [0xa5; 4])
+    {
+        return Err(8);
+    }
+    drop(image);
+    decoder.close().map_err(|_| 9)?;
+    Ok(())
+}

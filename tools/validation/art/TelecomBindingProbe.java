@@ -52,6 +52,7 @@ public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkOwnDialerRole(Context context, Object wrong, int expected);
     private static native int checkDeviceTelecomFeatures(Context context, Object wrong, int expected);
     private static native int checkAvcTrackColor();
+    private static native int checkDecodedCodecSdr();
     private static native int checkNativeNotificationChannel(Context context, boolean present,
                                                             int importance, boolean appEnabled);
     private static native int checkNativeNotificationGroup(Context context, boolean present, boolean blocked);
@@ -409,6 +410,9 @@ public final class TelecomBindingProbe extends Instrumentation {
             && reportStep(output, "lutinrs_avc_track_color",
                           "verified native AVC color metadata selects only its explicit limited BT709 SDR matrix on Android",
                           checkAvcTrackColor())
+            && reportStep(output, "lutinrs_decoded_codec_sdr",
+                          "verified app-owned decoded AVC frame color drives limited SDR RGBA without touching row padding on Android",
+                          checkDecodedCodecSdr())
             && reportStep(output, "lutinrs_own_notification_channel",
                           "verified absent and existing own notification channel policy without posting on Android",
                           checkOwnNotificationChannelPolicy(context))

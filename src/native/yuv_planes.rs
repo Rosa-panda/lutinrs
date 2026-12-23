@@ -104,6 +104,7 @@ pub enum YuvRgbaMatrix {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum YuvRgbaError {
+    UnsupportedCodecColor,
     InvalidOutputStride,
     DestinationTooSmall { required: usize },
     OutputLayoutOverflow,
@@ -243,6 +244,23 @@ impl<'a> Yuv420View<'a> {
         };
         self.convert_rgba_into_uninitialized(matrix, output, stride)
             .map(|view| view.addressable_span())
+    }
+
+    /// Convert using explicit supported limited-range SDR metadata for
+    /// these exact decoded pixels. Callers must associate the codec output
+    /// metadata with this image, not infer it from the source TrackFormat or
+    /// a previously decoded frame. Unsupported metadata leaves output intact.
+    #[cfg(any(target_os = "android", test))]
+    pub fn convert_codec_sdr_rgba_into(
+        &self,
+        color: super::CodecVideoColor,
+        output: &mut [u8],
+        stride: usize,
+    ) -> Result<usize, YuvRgbaError> {
+        let matrix = color
+            .limited_sdr_matrix()
+            .ok_or(YuvRgbaError::UnsupportedCodecColor)?;
+        self.convert_rgba_into(matrix, output, stride)
     }
 
     fn rgba_span(&self, stride: usize) -> Result<(usize, usize), YuvRgbaError> {
@@ -434,6 +452,17 @@ fn yuv_rgba_conversion_preserves_odd_xy_crop_phases_and_padding() {
     assert_eq!(converted.row(1).map(<[u8]>::len), Some(12));
     assert_eq!(converted.row(2), None);
     let mut output = [0xa5; 32];
+    use super::{CodecColorRange, CodecColorStandard, CodecColorTransfer, CodecVideoColor};
+    let unspecified = CodecVideoColor {
+        standard: Some(CodecColorStandard::Bt709),
+        transfer: Some(CodecColorTransfer::Pq),
+        range: Some(CodecColorRange::Limited),
+    };
+    assert_eq!(
+        view.convert_codec_sdr_rgba_into(unspecified, &mut output, 16),
+        Err(YuvRgbaError::UnsupportedCodecColor),
+    );
+    assert_eq!(output, [0xa5; 32]);
     assert_eq!(
         view.convert_rgba_into(YuvRgbaMatrix::Bt601Limited, &mut output, 11),
         Err(YuvRgbaError::InvalidOutputStride)

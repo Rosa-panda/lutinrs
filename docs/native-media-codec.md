@@ -429,3 +429,15 @@ generated with FFmpeg from the `color` test source (no camera), setting
 matching FFmpeg color options and libx264 VUI fields and writing MP4
 `colr`. The Android fixture reads its actual extractable metadata rather
 than embedding an assumed matrix in the assertion path.
+
+
+`Yuv420View::convert_codec_sdr_rgba_into` checks the color policy
+before touching the caller's output buffer. Pass metadata from the
+corresponding *decoded output slot*; container metadata alone does
+not prove the decoder's output color, and an earlier slot's format
+can be stale. This conversion writes app-owned RGBA and leaves
+stride padding unchanged. It is not HDR tone mapping or profile
+conversion. The local test checks HDR rejection without mutating the
+output. The Android fixture decodes the synthetic blue AVC clip into
+the app's private offscreen image reader, observes the same frame's
+codec output format, converts, and checks the pixel and padding.
