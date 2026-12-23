@@ -5876,8 +5876,23 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
     if stream.playback_timestamp()?.is_some() {
         return Err("AAudio reported a timestamp before the stream was started".into());
     }
-    let silence = [0_i16; 1024];
-    producer.push(&silence)?;
+    const SILENT_FRAMES: usize = 1024;
+    if producer.push_generated(SILENT_FRAMES, |_, _| 0)? != SILENT_FRAMES {
+        return Err("AAudio generated silence was not staged before startup".into());
+    }
+
+    // Separately assert real values on a software queue, never on speakers.
+    let (mut generated, mut consume) = lutin_android_bridge::audio::pcm_ring::<i16>(4, 2)?;
+    generated.push(&[1, -1, 2, -2, 3, -3])?;
+    consume.render(&mut [0; 4])?;
+    if generated.push_generated(9, |frame, channel| 10 + (frame * 2 + channel) as i16)? != 3 {
+        return Err("native smoke PCM generation did not accept exactly the free prefix".into());
+    }
+    let mut produced = [0; 8];
+    if consume.render(&mut produced)? != 4 || produced != [3, -3, 10, 11, 12, 13, 14, 15] {
+        return Err("native smoke PCM generation lost stereo order around wrap".into());
+    }
+    log::info!("LutinRS verified direct PCM generation across wrap and bounded stereo publication");
     stream.request_start()?;
     let started = stream.wait_for_start(Duration::from_millis(750))?;
     if started != PlaybackStartOutcome::Started {
@@ -5935,7 +5950,7 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
             )
             .into());
         }
-        producer.push(&silence)?;
+        producer.push_generated(SILENT_FRAMES, |_, _| 0)?;
         // Only this app's native worker sleeps; audio callback never blocks.
         std::thread::sleep(Duration::from_millis(10));
     }

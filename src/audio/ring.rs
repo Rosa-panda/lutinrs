@@ -157,6 +157,32 @@ impl<T: PcmSample> PcmProducer<T> {
         })
     }
 
+    /// Generate samples directly into the available whole-frame prefix.
+    /// Indices are local to this call and visited in ascending frame, then
+    /// channel order, including across the wrap. Returns committed frames;
+    /// advance the caller's generator state only for accepted work.
+    /// The generator is not called when full or retired. If it unwinds,
+    /// none of this batch is published, but its external side effects
+    /// are not rolled back. The caller controls the generator's cost.
+    pub fn push_generated(
+        &mut self,
+        frames: usize,
+        mut sample: impl FnMut(usize, usize) -> T,
+    ) -> Result<usize, PcmRingError> {
+        let channels = self.0.channels;
+        self.push_frames(frames, |dest, start, samples| {
+            let frame_base = start / channels;
+            for frame in 0..samples / channels {
+                for channel in 0..channels {
+                    let value = sample(frame_base + frame, channel);
+                    // SAFETY: push_frames owns this contiguous write range.
+                    // The offset is inside it and every T is initialized.
+                    unsafe { dest.add(frame * channels + channel).write(value) };
+                }
+            }
+        })
+    }
+
     fn push_frames(
         &mut self,
         frames: usize,
@@ -291,6 +317,48 @@ mod tests {
         assert_eq!(producer.push_native_pcm16_bytes(&bytes[12..]), Ok(1));
         assert_eq!(consumer.render(&mut landed[..2]), Ok(1));
         assert_eq!(landed[..2], [7, -7]);
+    }
+
+    #[test]
+    fn generated_pcm_accepts_only_the_whole_prefix_across_a_wrap() {
+        let (mut producer, mut read) = pcm_ring::<i16>(4, 2).unwrap();
+        assert_eq!(producer.push(&[1, -1, 2, -2, 3, -3]), Ok(3));
+        assert_eq!(read.render(&mut [0; 4]), Ok(2));
+        let mut calls = Vec::new();
+        assert_eq!(producer.push_generated(10, |f, c| {
+            calls.push((f, c));
+            (10 + f * 2 + c) as i16
+        }), Ok(3));
+        assert_eq!(calls, [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)]);
+        assert_eq!(producer.push_generated(1, |_, _| panic!("full ring ran generator")), Ok(0));
+        let mut output = [0; 8];
+        assert_eq!(read.render(&mut output), Ok(4));
+        assert_eq!(output, [3, -3, 10, 11, 12, 13, 14, 15]);
+        drop(read);
+        assert_eq!(
+            producer.push_generated(1, |_, _| panic!("retired ring ran generator")),
+            Err(PcmRingError::InputClosed)
+        );
+    }
+
+    #[test]
+    fn generated_pcm_unwind_never_publishes_incomplete_stereo() {
+        let (mut producer, mut read) = pcm_ring::<f32>(4, 2).unwrap();
+        assert_eq!(producer.push(&[1.0, -1.0]), Ok(1));
+        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = producer.push_generated(3, |frame, channel| {
+                assert!((frame, channel) != (1, 1), "synthetic generator unwind");
+                0.25
+            });
+        }));
+        assert!(failure.is_err());
+        assert_eq!(producer.free_frames(), 3);
+        let mut output = [9.0; 8];
+        assert_eq!(read.render(&mut output), Ok(1));
+        assert_eq!(output, [1.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(producer.push_generated(3, |_, channel| if channel == 0 { 0.125 } else { -0.125 }), Ok(3));
+        assert_eq!(read.render(&mut output), Ok(3));
+        assert_eq!(output, [0.125, -0.125, 0.125, -0.125, 0.125, -0.125, 0.0, 0.0]);
     }
 
     #[test]
