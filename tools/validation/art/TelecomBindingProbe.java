@@ -1,6 +1,7 @@
 package dev.lutinrs.runnable;
 
 import android.app.Activity;
+import android.app.Application;
 import android.app.Instrumentation;
 import android.content.Context;
 import android.content.ComponentName;
@@ -21,6 +22,7 @@ public final class TelecomBindingProbe extends Instrumentation {
     private static native int finishPrivateService(ServiceConnection connection, ComponentName name,
                                                    IBinder binder, boolean requireConnected);
     private static native int generatedPrivateServiceStep(Context context, ClassLoader parent, int step, int serviceKind);
+    private static native int trimStep(Context context, ClassLoader parent, int phase);
 
     private static final class PrivateConnection implements ServiceConnection {
         final CountDownLatch delivered = new CountDownLatch(1);
@@ -147,6 +149,29 @@ public final class TelecomBindingProbe extends Instrumentation {
         return 82;
     }
 
+    private int checkApplicationTrim(final Context context) {
+        final int[] status = { -1 };
+        runOnMainSync(new Runnable() {
+            @Override public void run() {
+                final Application app = (Application) context.getApplicationContext();
+                final ClassLoader loader = context.getClassLoader();
+                status[0] = trimStep(context, loader, 0);
+                if (status[0] != 0) return;
+                try {
+                    // Explicit synthetic callback for our own application,
+                    // not induced system pressure or a claim about the OS.
+                    app.onTrimMemory(97);
+                } finally {
+                    status[0] = trimStep(context, loader, 1);
+                }
+                if (status[0] != 0) return;
+                app.onTrimMemory(98);
+                status[0] = trimStep(context, loader, 2);
+            }
+        });
+        return status[0];
+    }
+
     @Override public void onCreate(Bundle extras) {
         super.onCreate(extras);
         start();
@@ -183,7 +208,13 @@ public final class TelecomBindingProbe extends Instrumentation {
                                     output.putString("lutinrs_rust_service_scalar", "verified NDK Parcel scalar reply, typed rejection, and wrong-class refusal on ART");
                                     output.putString("lutinrs_rust_service_sealed", "verified bounded sealed FD request and reply surviving unbind on ART");
                                     output.putString("lutinrs_rust_service_unbind", "verified Android main-thread Rust Service onUnbind exactly once on ART");
-                                    result = Activity.RESULT_OK;
+                                    int trimStatus = checkApplicationTrim(getTargetContext());
+                                    if (trimStatus == 0) {
+                                        output.putString("lutinrs_app_trim", "verified own Application synthetic trim callback and exact removal on ART");
+                                        result = Activity.RESULT_OK;
+                                    } else {
+                                        output.putInt("lutinrs_app_trim_failure", trimStatus);
+                                    }
                                 } else {
                                     output.putInt("lutinrs_rust_service_scalar_failure", foreignStatus);
                                 }

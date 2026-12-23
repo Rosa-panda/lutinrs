@@ -60,6 +60,8 @@ pub use clock::AndroidClockSnapshot;
 #[path = "memory.rs"]
 mod memory;
 pub use memory::AppMemoryInfo;
+mod memory_callbacks;
+pub use memory_callbacks::{AppTrimClose, AppTrimRegistration, AppTrimSignal, AppTrimSubscription};
 #[path = "connectivity.rs"]
 mod connectivity;
 mod connectivity_events;

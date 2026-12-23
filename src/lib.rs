@@ -118,6 +118,19 @@ pub fn private_app_service_class_with_binding_lifecycle(
     manifest_class(class, PARENT, library, methods)
 }
 
+/// Emit the complete public ComponentCallbacks2 interface contract for a
+/// Rust-owned application callback. The caller allocates and registers
+/// the instance explicitly. Android determines which events arrive.
+pub fn app_trim_callback_class(class: &str) -> Result<Vec<u8>, Error> {
+    const CALLBACK: &str = "Landroid/content/ComponentCallbacks2;";
+    validate_app_subclass(class, CALLBACK)?;
+    interface(class, CALLBACK, &[
+        Method { name: "onConfigurationChanged", params: &["Landroid/content/res/Configuration;"], ret: "V" },
+        Method { name: "onLowMemory", params: &[], ret: "V" },
+        Method { name: "onTrimMemory", params: &["I"], ret: "V" },
+    ])
+}
+
 /// Emit the foreground app's inert Telecom binding service class. It
 /// extends Android's public ConnectionService and only calls super().
 /// It contains no initializer, native loading, or call callbacks. This

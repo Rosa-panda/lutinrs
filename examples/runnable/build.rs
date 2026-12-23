@@ -55,4 +55,10 @@ fn main() {
     ).emit_dex().expect("emit app-private ServiceConnection callback");
     std::fs::write(out.join("private-service-connection.dex"), private_service)
         .expect("write app-private ServiceConnection fixture");
+    let trim = lutin_android_bridge::app_trim_callback_class(
+        "Ldev/lutinrs/runnable/TrimCallback;",
+    ).expect("emit app memory callbacks");
+    std::fs::write(out.join("app-trim-callback.dex"), trim)
+        .expect("write app memory callback fixture");
+
 }

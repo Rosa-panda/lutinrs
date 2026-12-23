@@ -574,3 +574,91 @@ fn probe_stage(message: &'static core::ffi::CStr) {
     // SAFETY: stable liblog ABI, fixed tag and a live static diagnostic string.
     let _ = unsafe { __android_log_write(4, c"lutinrs-bp".as_ptr(), message.as_ptr()) };
 }
+
+type TrimSub = lutin_android_bridge::raw::android::AppTrimSubscription<'static, 'static>;
+thread_local! {
+    static TRIM_SUBSCRIPTION: RefCell<Option<TrimSub>> = const { RefCell::new(None) };
+    static TRIM_OBSERVED: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
+}
+
+extern "system" fn trim_memory(raw: *mut c_void, _: *mut c_void, value: i32) {
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return };
+    if !matches!(env.android_main_thread(), Ok(Some(_))) {
+        return;
+    }
+    let signal = lutin_android_bridge::raw::android::AppTrimSignal::from_raw(value);
+    if signal.background_or_higher() {
+        TRIM_OBSERVED.with(|seen| {
+            let (a, b) = seen.get();
+            match signal.raw() {
+                97 => seen.set((a.saturating_add(1), b)),
+                98 => seen.set((a, b.saturating_add(1))),
+                _ => {}
+            }
+        });
+    }
+}
+
+extern "system" fn trim_low_memory(_: *mut c_void, _: *mut c_void) {}
+extern "system" fn trim_configuration(_: *mut c_void, _: *mut c_void, _: *mut c_void) {}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_trimStep(
+    raw: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+    loader: *mut c_void,
+    phase: i32,
+) -> i32 {
+    use lutin_android_bridge::raw::{
+        android::{AppTrimClose, AppTrimRegistration},
+        NativeMethod,
+    };
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 1 };
+    let Ok(Some(main)) = env.android_main_thread() else { return 2 };
+    if phase == 2 {
+        return i32::from(TRIM_OBSERVED.with(Cell::get) != (1, 0));
+    }
+    if phase == 1 {
+        let Some(mut subscription) = TRIM_SUBSCRIPTION.with(|slot| slot.take()) else { return 4 };
+        let result = subscription.unregister(&main);
+        if !matches!(result, Ok(AppTrimClose::Unregistered)) {
+            return 5;
+        }
+        return i32::from(TRIM_OBSERVED.with(Cell::get) != (1, 0)
+            || !matches!(subscription.unregister(&main), Ok(AppTrimClose::AlreadyAttempted)));
+    }
+    if phase != 0 || TRIM_SUBSCRIPTION.with(|slot| slot.borrow().is_some()) {
+        return 6;
+    }
+    let (Some(context), Some(loader), Some(vm)) =
+        (NonNull::new(context), NonNull::new(loader), FIXTURE_VM.get())
+    else { return 7 };
+    const DEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/app-trim-callback.dex"));
+    let Ok(class) = (unsafe {
+        env.load_embedded_dex_class(Some(loader), DEX, c"dev.lutinrs.runnable.TrimCallback")
+    }) else { return 8 };
+    let native = |name, signature, pointer| {
+        NativeMethod::new(name, signature, NonNull::new(pointer)?)
+    };
+    let (Some(configuration), Some(low), Some(trim)) = (
+        native(c"onConfigurationChanged", c"(Landroid/content/res/Configuration;)V",
+            trim_configuration as *mut c_void),
+        native(c"onLowMemory", c"()V", trim_low_memory as *mut c_void),
+        native(c"onTrimMemory", c"(I)V", trim_memory as *mut c_void),
+    ) else { return 9 };
+    // SAFETY: Rust build output has this exact native method table.
+    if unsafe { class.register_natives(&[configuration, low, trim]) }.is_err() {
+        return 10;
+    }
+    let Ok(callback) = (unsafe { class.alloc_instance() }) else { return 11 };
+    TRIM_OBSERVED.with(|seen| seen.set((0, 0)));
+    // SAFETY: own disposable Context, exact live ComponentCallbacks2.
+    match unsafe { vm.register_app_trim_callbacks(&main, context, &callback) } {
+        Ok(AppTrimRegistration::Registered(guard)) => {
+            TRIM_SUBSCRIPTION.with(|slot| { slot.replace(Some(guard)); });
+            0
+        }
+        _ => 12,
+    }
+}

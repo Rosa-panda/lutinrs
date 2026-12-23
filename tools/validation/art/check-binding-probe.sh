@@ -31,4 +31,5 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_rust_service_bind=verified Ru
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_rust_service_scalar=verified NDK Parcel scalar reply, typed rejection, and wrong-class refusal on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_rust_service_sealed=verified bounded sealed FD request and reply surviving unbind on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_rust_service_unbind=verified Android main-thread Rust Service onUnbind exactly once on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_app_trim=verified own Application synthetic trim callback and exact removal on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1
