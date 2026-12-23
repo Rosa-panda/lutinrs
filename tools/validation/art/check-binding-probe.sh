@@ -42,4 +42,5 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_fence_cancel=verified 
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_app_stage_cancel=verified cancelled pipe wait preserves private staged bytes and publication on Android' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_phase_timer=verified coalesced absolute timer ticks stay on their native phase on Android' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_phase_timer_cancel=verified cancelling a timer wait preserves pending ticks and native phase on Android' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_pipe_occupancy=verified private pipe capacity and queued bytes without consuming data on Android' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1

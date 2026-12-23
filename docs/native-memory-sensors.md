@@ -357,3 +357,21 @@ Use a worker thread and an app-owned pipe, not the UI or audio callback.
 Sources: [Linux v6.12 splice implementation](https://github.com/torvalds/linux/blob/v6.12/fs/splice.c),
 [splice(2) nonblocking scope](https://man7.org/linux/man-pages/man2/splice.2.html)
 and [Bionic Android 15 fcntl declarations](https://github.com/aosp-mirror/platform_bionic/blob/android-15.0.0_r1/libc/include/fcntl.h).
+
+### Observe the backlog of a private pipe
+
+`PipeOccupancy` reads native `F_GETPIPE_SZ` and `FIONREAD` on either
+typed endpoint of an app-owned pipe without consuming bytes, changing
+flags, or resizing it. The output distinguishes kernel capacity from
+queued unread bytes. They are two observations, not an atomic result.
+Even at a constant capacity, their difference is not a guarantee that
+the next write fits: buffering granularity and other owners can affect
+progress. The caller still honors readiness and the actual write result.
+
+The Android fixture reads both endpoints of an unnamed disposable pipe,
+checks the unread count before and after one partial read, and verifies
+the original bytes remain unchanged after observation. It does not read
+or alter process-wide limits.
+
+Sources: [Linux pipe capacity and unread counts](https://man7.org/linux/man-pages/man7/pipe.7.html)
+and [Linux v6.12 pipe implementation](https://github.com/torvalds/linux/blob/v6.12/fs/pipe.c).

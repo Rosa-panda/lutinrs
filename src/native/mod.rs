@@ -11,6 +11,10 @@ pub use atomic_file::{CancellableStagedPipe, StagedPipeProgress};
 mod file_volume;
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_arch = "x86_64", target_pointer_width = "64", target_env = "gnu")))]
 pub use file_volume::AppFileVolume;
+#[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
+mod pipe_occupancy;
+#[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
+pub use pipe_occupancy::PipeOccupancy;
 mod event;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 mod event_counter;

@@ -13,6 +13,8 @@ cat > "$src" <<'C'
 #include <sys/statvfs.h>
 #include <sys/sendfile.h>
 #include <fcntl.h>
+#define BIONIC_IOCTL_NO_SIGNEDNESS_OVERLOAD 1
+#include <sys/ioctl.h>
 #include <unistd.h>
 #include <linux/memfd.h>
 #include <stddef.h>
@@ -44,6 +46,8 @@ TYPE(ASharedMemory_dupFromJava,int(*)(JNIEnv*,jobject));
 TYPE(memfd_create,int(*)(const char*,unsigned));
 TYPE(getpagesize,int(*)(void));
 TYPE(fcntl,int(*)(int,int,...));
+TYPE(ioctl,int(*)(int,int,...));
+_Static_assert(F_GETPIPE_SZ==1032 && FIONREAD==0x541b, "pipe occupancy commands");
 _Static_assert(F_GETFD==1 && FD_CLOEXEC==1,"descriptor-only inheritance flags");
 _Static_assert(MFD_CLOEXEC==1 && MFD_NOEXEC_SEAL==8,"memfd flags");
 _Static_assert(F_ADD_SEALS==1033 && F_GET_SEALS==1034 && F_SEAL_SEAL==1 && F_SEAL_SHRINK==2 &&

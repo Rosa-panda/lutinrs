@@ -80,3 +80,47 @@ fn run_fixture(cache: PathBuf) -> Result<(), i32> {
     }
     Ok(())
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkPipeOccupancy(
+    _: *mut c_void,
+    _: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::native::PipeOccupancy;
+    use std::io::Read;
+
+    let check = || -> Result<(), i32> {
+        let (mut reader, mut writer) = io::pipe().map_err(|_| 1)?;
+        let initial = PipeOccupancy::from_writer(&writer).map_err(|_| 2)?;
+        if initial.queued_bytes != 0
+            || PipeOccupancy::from_reader(&reader).map_err(|_| 2)? != initial
+        {
+            return Err(2);
+        }
+        writer.write_all(b"pipe").map_err(|_| 3)?;
+        let filled = PipeOccupancy::from_reader(&reader).map_err(|_| 4)?;
+        if filled.queued_bytes != 4
+            || filled.capacity_bytes != initial.capacity_bytes
+            || PipeOccupancy::from_writer(&writer).map_err(|_| 4)? != filled
+        {
+            return Err(4);
+        }
+        let mut first = [0_u8; 2];
+        reader.read_exact(&mut first).map_err(|_| 5)?;
+        if first != *b"pi"
+            || PipeOccupancy::from_writer(&writer)
+                .map_err(|_| 5)?
+                .queued_bytes
+                != 2
+        {
+            return Err(5);
+        }
+        let mut rest = [0_u8; 2];
+        reader.read_exact(&mut rest).map_err(|_| 6)?;
+        if rest != *b"pe" || PipeOccupancy::from_reader(&reader).map_err(|_| 6)? != initial {
+            return Err(6);
+        }
+        Ok(())
+    };
+    check().err().unwrap_or_default()
+}
