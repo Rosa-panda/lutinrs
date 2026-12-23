@@ -147,6 +147,22 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_finishPrivateSe
             Ok(true)
         )
     });
+    let exact_native = session.with_connected_native_binder(&main, |native| {
+        let Ok(roundtrip) = native.java_local() else {
+            return false;
+        };
+        let (Some(projected), Some(delivered)) =
+            (NonNull::new(roundtrip.as_raw()), NonNull::new(exact_binder))
+        else {
+            return false;
+        };
+        // SAFETY: JNI references are both live app-local Binder identities.
+        native.is_alive()
+            && matches!(
+                unsafe { env.is_same_object(projected, delivered) },
+                Ok(true)
+            )
+    });
     if session.unbind(&main).is_err() || session.state() != PrivateServiceBindingState::Closed {
         return 4;
     }
@@ -155,6 +171,11 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_finishPrivateSe
     }
     if previous != PrivateServiceBindingState::Connected
         || !matches!(current, Ok(Some(true)))
+        || !matches!(exact_native, Ok(Some(true)))
+        || !matches!(
+            session.with_connected_native_binder(&main, |_| ()),
+            Ok(None)
+        )
         || !matches!(session.with_connected_binder(&main, |_| ()), Ok(None))
         || !matches!(
             session.unbind(&main),

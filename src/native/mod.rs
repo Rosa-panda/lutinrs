@@ -196,6 +196,10 @@ pub use image_readiness::{ImageReadiness, ImageReadinessEvent};
 #[cfg(target_os = "android")]
 mod image_reader;
 #[cfg(target_os = "android")]
+mod ndk_symbols;
+#[cfg(target_os = "android")]
+pub(crate) use ndk_symbols::resolve_ndk_table;
+#[cfg(target_os = "android")]
 pub(crate) use image_reader::lookup_optional as lookup_native_symbol;
 #[cfg(target_os = "android")]
 pub use image_reader::{AppRgbaFrame, AppRgbaImage, AppRgbaQueue, ImageQueueError, RgbaColorTag, RgbaFrameInfo};

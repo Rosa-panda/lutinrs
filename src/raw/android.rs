@@ -29,6 +29,10 @@ mod private_service;
 pub use private_service::PrivateServiceResolution;
 mod private_service_session;
 pub use private_service_session::{PrivateServiceSession, PrivateServiceSessionError};
+#[cfg(target_os = "android")]
+mod private_service_ndk_binder;
+#[cfg(target_os = "android")]
+pub use private_service_ndk_binder::{PrivateNdkBinderError, ScopedLocalServiceBinder};
 pub use app_info::AppInfo;
 pub use components::{AppActivityResultCode, AppIntent, ReceivedActivityResult};
 #[path = "intent.rs"]

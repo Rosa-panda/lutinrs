@@ -149,6 +149,7 @@ public final class TelecomBindingProbe extends Instrumentation {
                 if (privateStatus == 0) {
                     output.putString("lutinrs_private_bind", "verified same-app bind delivery and one-shot unbind on ART");
                     output.putString("lutinrs_private_binder_lease", "verified exact connected Binder and absence after unbind on ART");
+                    output.putString("lutinrs_private_ndk_binder", "verified same-process Java Binder NDK round trip and scoped release on ART");
                     int generatedStatus = checkGeneratedConnection(getTargetContext(), false);
                     if (generatedStatus == 0) {
                         output.putString("lutinrs_generated_private_bind", "verified Rust-generated ServiceConnection binder delivery and release on ART");
