@@ -9,7 +9,10 @@ case "$package" in
     *) printf 'Unexpected isolated consumer package: %s\n' "$package" >&2; exit 2 ;;
 esac
 validator=$(dirname -- "${BASH_SOURCE[0]}")/consumer/check_device_log.py
-adb_cmd() { timeout 25 adb -s emulator-5554 "$@"; }
+serial=${LUTINRS_TEST_EMULATOR:-emulator-5554}
+case "$serial" in emulator-5554|emulator-5556) ;; *) exit 2 ;; esac
+expected_page=${4:-}
+adb_cmd() { timeout 25 adb -s "$serial" "$@"; }
 test -f "$apk"
 [[ $api =~ ^[0-9]+$ ]]
 [[ $(adb_cmd shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
@@ -80,6 +83,13 @@ if (( api >= 35 )); then
     expected_media=1
     page=$(adb_cmd shell getconf PAGE_SIZE | tr -d '\r')
     [[ $page =~ ^[1-9][0-9]+$ ]]
+    if [[ -n "$expected_page" && "$page" != "$expected_page" ]]; then
+        printf 'Expected guest page size %s bytes, observed %s.\n' "$expected_page" "$page" >&2
+        exit 1
+    fi
+elif [[ -n "$expected_page" ]]; then
+    printf 'An explicit page-size check requires the API 35+ consumer.\n' >&2
+    exit 2
 fi
 verify_cold_start
 if (( expected_media )); then

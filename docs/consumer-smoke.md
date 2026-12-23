@@ -70,6 +70,19 @@ are not accepted. This checker does not distinguish an emulator from a
 physical device; retain the device provider's evidence separately. No real
 account, camera, or telephony data is read by the test App.
 
+### Optional 16 KiB x86-64 emulator
+
+Use the API 35 workflow's `test_16k` input or temporarily apply the
+`android-16k-smoke` label before pushing the next pull-request commit. The normal emulator
+and ARM64 archive checks stay unchanged. The extra run uses Android's
+[experimental 16 KiB x86-64 emulator image](https://developer.android.com/guide/practices/page-sizes#set-up-the-android-emulator-with-a-16-kb-based-system-image)
+and passes only when both the guest shell and the app's own bionic
+call report 16384 bytes. It runs the direct consumer on two separate
+launches, with the same JNI and AVC/RGBA requirements as the normal
+image. This remains emulated; it is not evidence for a physical ARM64
+kernel, performance, or a production build. Remove the PR label after a
+batch if you don't need it to repeat on subsequent commits.
+
 ## Generate the direct NativeActivity host
 
 `lutinrs new my-app --rev <full-commit> --direct-native` generates the

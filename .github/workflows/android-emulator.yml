@@ -56,6 +56,10 @@ on:
         type: choice
         options: ["35", "26"]
         default: "35"
+      test_16k:
+        description: Also run the 16 KiB API 35 direct-consumer smoke
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -64,7 +68,7 @@ concurrency:
 jobs:
   callback:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
       ANDROID_TEST_API: ${{ inputs.api || '35' }}
       RUSTUP_TOOLCHAIN: 1.100.1
@@ -362,3 +366,37 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+
+      - name: Run the independent consumer with 16 KiB guest pages
+        if: >-
+          env.ANDROID_TEST_API == '35' &&
+          (inputs.test_16k || contains(github.event.pull_request.labels.*.name, 'android-16k-smoke'))
+        run: |
+          export ANDROID_USER_HOME="$RUNNER_TEMP/lutinrs-android-16k-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          unset ANDROID_SDK_HOME
+          mkdir -p "$ANDROID_AVD_HOME"
+          image='system-images;android-35;google_apis_ps16k;x86_64'
+          sdkmanager --sdk_root="$ANDROID_HOME" --install "$image"
+          printf 'no\n' | avdmanager create avd -n lutinrs-16k \
+            --path "$ANDROID_AVD_HOME/lutinrs-16k.avd" -k "$image" --force
+          "$ANDROID_HOME/emulator/emulator" -avd lutinrs-16k -port 5556 \
+            -camera-back none -camera-front none -no-window -no-audio -no-boot-anim \
+            -no-snapshot -gpu swiftshader -accel on > emulator-16k.log 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
+          export LUTINRS_TEST_EMULATOR=emulator-5556
+          timeout 120 adb -s "$LUTINRS_TEST_EMULATOR" wait-for-device
+          for attempt in {1..90}; do
+            boot=$(timeout 5 adb -s "$LUTINRS_TEST_EMULATOR" shell getprop sys.boot_completed | tr -d '\r' || true)
+            if [[ $boot == 1 ]]; then break; fi
+            sleep 1
+          done
+          test "$boot" = 1
+          if ! bash tools/validation/check-consumer-emulator.sh \
+            "$RUNNER_TEMP/direct-consumer/target/debug/apk/consumer-smoke.apk" \
+            35 dev.example.consumer.direct 16384; then
+            tail -60 emulator-16k.log
+            exit 1
+          fi
