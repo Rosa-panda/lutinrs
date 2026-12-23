@@ -483,3 +483,20 @@ value via `stream.content_type()`; unavailable symbols or a different
 reported value fail before returning the stream. The smoke test reads
 back media Speech without playback and refuses a voice-plus-Music pair.
 See [AAudio content types and stream builder](https://developer.android.com/ndk/reference/group/audio#AAudioStreamBuilder_setContentType).
+
+### Retire old PCM admission before reopening a stream
+
+A consumer drop, native terminal callback fault, or AAudio close retires
+producer input on that queue. New batches return `PcmRingError::InputClosed`
+rather than silently filling an old stream's buffer. `free_frames` returns zero
+and `is_input_closed` distinguishes retirement from backpressure. A batch
+already past the check may finish only in the old queue; stream reopen uses
+a new producer, so old PCM and old notices cannot become eligible there.
+The callback does not stop, close or reopen native streams. Handle those
+operations on the app control thread and read the new stream's format before reuse.
+
+The host test explicitly retires the input via the same internal signal
+used by the native error path; it does not inject an Android disconnection.
+API 35 opens, retires and reopens real unstarted outputs and checks clean
+notice separation and a new empty queue, with no playback or unplug event.
+See [AAudio disconnection](https://developer.android.com/ndk/guides/audio/aaudio/aaudio#disconnected).

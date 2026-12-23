@@ -490,6 +490,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 }
             });
             if (rustFocus[0] != 0) throw new IllegalStateException("Rust focus-only request " + rustFocus[0]);
+            result.putString("lutinrs_native_output_generation",
+                    "verified old unstarted PCM input and notices retire without affecting a fresh AAudio stream");
             result.putString("lutinrs_native_output_content_type",
                     "verified unstarted media speech readback and refusal to change voice preset to music");
             result.putString("lutinrs_native_output_spatialization",

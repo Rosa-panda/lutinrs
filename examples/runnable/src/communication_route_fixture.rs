@@ -179,8 +179,9 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     };
     if request.state() != AppFocusState::Prepared { return 10; }
     let config = OutputConfig { sample_rate_hz: 0, channels: 2, ring_frames: 256, usage: AudioUsage::Media };
-    let options = AudioOutputOptions::new().with_performance_preference(OutputPerformancePreference::None);
-    let Ok((output, control)) = open_gated_output_with_options::<i16>(
+    let options = AudioOutputOptions::new().with_performance_preference(OutputPerformancePreference::None)
+        .with_control_notices();
+    let Ok((mut output, control)) = open_gated_output_with_options::<i16>(
         config, options.with_platform_sample_rate(),
     ) else { return 13; };
     let Ok(selected_rate) = u32::try_from(output.stream.format().sample_rate_hz) else { return 18; };
@@ -209,8 +210,13 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         || request.arm_owned_output(&main) != Ok(AppOutputPermit::NotAttached) {
         return 15;
     }
-    if output.stream.close().is_err() { return 16; }
-    use lutin_android_bridge::audio::{open_output_with_options, AudioError, OutputContentType, OutputSpatialization};
+    use lutin_android_bridge::audio::{open_output_with_options, AudioError, OutputContentType, OutputSpatialization, PcmRingError};
+    if output.producer.push(&[11, 12]) != Ok(1) || output.stream.close().is_err() { return 16; }
+    let Some(mut old_notices) = output.notices else { return 26; };
+    if !output.producer.is_input_closed() || output.producer.free_frames() != 0
+        || output.producer.push(&[13, 14]) != Err(PcmRingError::InputClosed)
+        || !old_notices.drain().is_ok_and(|snapshot| snapshot.retired && snapshot.fault.is_none())
+    { return 27; }
     if !matches!(open_output_with_options::<i16>(config, options), Err(AudioError::InvalidConfig)) {
         return 19;
     }
@@ -218,12 +224,18 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         OutputConfig { sample_rate_hz: selected_rate, usage: AudioUsage::VoiceCommunication, ..config },
         options.with_content_type(OutputContentType::Music),
     ), Err(AudioError::InvalidConfig)) { return 24; }
-    let Ok(exact) = open_output_with_options::<i16>(
+    let Ok(mut exact) = open_output_with_options::<i16>(
         OutputConfig { sample_rate_hz: selected_rate, ..config },
         options.with_spatialization(OutputSpatialization::Never).with_content_type(OutputContentType::Speech),
     ) else { return 20; };
     if exact.stream.spatialization() != Some(OutputSpatialization::Never) { return 23; }
     if exact.stream.content_type() != Some(OutputContentType::Speech) { return 25; }
+    let Some(mut fresh_notices) = exact.notices.take() else { return 28; };
+    if exact.producer.is_input_closed() || exact.producer.free_frames() != config.ring_frames
+        || exact.producer.push(&[21, 22]) != Ok(1)
+        || !fresh_notices.drain().is_ok_and(|snapshot| !snapshot.wake && !snapshot.retired && snapshot.fault.is_none())
+        || !old_notices.drain().is_ok_and(|snapshot| snapshot.retired)
+    { return 29; }
     if u32::try_from(exact.stream.format().sample_rate_hz) != Ok(selected_rate)
         || exact.stream.close().is_err() {
         return 21;

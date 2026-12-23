@@ -3,7 +3,7 @@
 //! and publishes errors without blocking, allocation, JNI or network I/O.
 use super::{ClockedPlaybackTimestamp, PlaybackClock};
 use super::{output_device::classify_device, OutputDeviceId, OutputDeviceStatus, PlaybackQueueSample};
-use super::ring::{pcm_ring, PcmConsumer, PcmProducer, PcmRingError, PcmSample};
+use super::ring::{pcm_ring, PcmConsumer, PcmInputClose, PcmProducer, PcmRingError, PcmSample};
 use super::{
     stream_notices::{self, Publisher},
     AudioCallbackFault, AudioOutputNotices, AudioOutputOptions, HardwareOutputFormat, OutputCaptureRestriction,
@@ -452,6 +452,7 @@ use super::render_gate::{AudioRenderControl, AudioRenderGate, render_gate};
 
 struct CallbackState<T: PcmSample> {
     consumer: UnsafeCell<PcmConsumer<T>>,
+    input_close: PcmInputClose<T>,
     gate: Option<AudioRenderGate>,
     fixed_frames: i32,
     channels: usize,
@@ -470,6 +471,7 @@ unsafe impl<T: PcmSample> Sync for CallbackState<T> {}
 
 impl<T: PcmSample> CallbackState<T> {
     fn report_invalid_buffer(&self) {
+        self.input_close.close();
         // A queue must not retain an old permit after a terminal callback fault.
         if let Some(gate) = &self.gate { gate.detach(); }
         self.invalid_buffer.store(true, Ordering::Release);
@@ -482,6 +484,8 @@ impl<T: PcmSample> CallbackState<T> {
         if error == OK {
             return;
         }
+        // Reject fresh old-queue audio before broadcasting the terminal fault.
+        self.input_close.close();
         // This only withdraws the local render permit. Stream closure
         // and any explicit rebuild remain on the app's control thread.
         if let Some(gate) = &self.gate { gate.detach(); }
@@ -492,6 +496,7 @@ impl<T: PcmSample> CallbackState<T> {
     }
 
     fn begin_retirement(&self) {
+        self.input_close.close();
         self.closing.store(true, Ordering::Release);
         if let Some(gate) = &self.gate { gate.detach(); }
         if let Some(publisher) = &self.notices {
@@ -1250,6 +1255,7 @@ fn open_output_inner<T: PcmSample>(
     let (producer, consumer) = pcm_ring::<T>(config.ring_frames, config.channels)?;
     let mut callback = Box::new(CallbackState {
         consumer: UnsafeCell::new(consumer),
+        input_close: producer.input_close_handle(),
         gate,
         fixed_frames: fixed_frames.unwrap_or(0),
         channels: config.channels,

@@ -5,7 +5,7 @@ use core::{
     cell::UnsafeCell,
     mem::size_of,
     ptr,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::sync::Arc;
 
@@ -39,6 +39,7 @@ pub enum PcmRingError {
     InvalidCapacity,
     Allocation,
     PartialFrame,
+    InputClosed,
 }
 impl core::fmt::Display for PcmRingError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -48,6 +49,7 @@ impl core::fmt::Display for PcmRingError {
             }
             Self::Allocation => "PCM ring allocation failed",
             Self::PartialFrame => "PCM sample count does not contain complete interleaved frames",
+            Self::InputClosed => "PCM input has retired; open a new stream and producer",
         })
     }
 }
@@ -61,6 +63,7 @@ struct Ring<T: PcmSample> {
     channels: usize,
     head: Cursor,
     tail: Cursor,
+    input_closed: AtomicBool,
 }
 // SAFETY: only one Producer writes slots and one Consumer reads them. Head
 // is published after writes (Release), Consumer acquires it before reading.
@@ -71,6 +74,21 @@ unsafe impl<T: PcmSample> Sync for Ring<T> {}
 
 pub struct PcmProducer<T: PcmSample>(Arc<Ring<T>>);
 pub struct PcmConsumer<T: PcmSample>(Arc<Ring<T>>);
+
+/// Restrict future producer batches without touching consumer memory.
+#[cfg(any(target_os = "android", test))]
+pub(super) struct PcmInputClose<T: PcmSample>(Arc<Ring<T>>);
+#[cfg(any(target_os = "android", test))]
+impl<T: PcmSample> PcmInputClose<T> {
+    pub(super) fn close(&self) {
+        self.0.input_closed.store(true, Ordering::Release);
+    }
+}
+impl<T: PcmSample> Drop for PcmConsumer<T> {
+    fn drop(&mut self) {
+        self.0.input_closed.store(true, Ordering::Release);
+    }
+}
 
 /// Allocate all PCM storage before audio playback. Capacity is in frames,
 /// not samples. Maximum capacity is 2^20 frames and at most 8 channels.
@@ -95,6 +113,7 @@ pub fn pcm_ring<T: PcmSample>(
         channels,
         head: Cursor(AtomicUsize::new(0)),
         tail: Cursor(AtomicUsize::new(0)),
+        input_closed: AtomicBool::new(false),
     });
     Ok((PcmProducer(Arc::clone(&inner)), PcmConsumer(inner)))
 }
@@ -105,8 +124,20 @@ impl<T: PcmSample> PcmProducer<T> {
     pub fn capacity_frames(&self) -> usize {
         self.0.frames
     }
+    /// Whether this queue refuses future producer batches. A batch already
+    /// executing may finish in this old queue; it never crosses into a new one.
+    pub fn is_input_closed(&self) -> bool {
+        self.0.input_closed.load(Ordering::Acquire)
+    }
+    #[cfg(any(target_os = "android", test))]
+    pub(super) fn input_close_handle(&self) -> PcmInputClose<T> {
+        PcmInputClose(Arc::clone(&self.0))
+    }
     /// Conservative free frames at this instant. Never blocks.
     pub fn free_frames(&self) -> usize {
+        if self.is_input_closed() {
+            return 0;
+        }
         let head = self.0.head.0.load(Ordering::Relaxed);
         let tail = self.0.tail.0.load(Ordering::Acquire);
         self.0.frames.saturating_sub(head.wrapping_sub(tail))
@@ -119,24 +150,27 @@ impl<T: PcmSample> PcmProducer<T> {
             return Err(PcmRingError::PartialFrame);
         }
         let frames = data.len() / ring.channels;
-        Ok(self.push_frames(frames, |dest, start, samples| {
+        self.push_frames(frames, |dest, start, samples| {
             // SAFETY: source length and destination slots were checked;
             // private ring storage cannot alias the input slice.
             unsafe { ptr::copy_nonoverlapping(data.as_ptr().add(start), dest, samples) };
-        }))
+        })
     }
 
     fn push_frames(
         &mut self,
         frames: usize,
         mut write_samples: impl FnMut(*mut T, usize, usize),
-    ) -> usize {
+    ) -> Result<usize, PcmRingError> {
+        if self.is_input_closed() {
+            return Err(PcmRingError::InputClosed);
+        }
         let ring = &self.0;
         let head = ring.head.0.load(Ordering::Relaxed);
         let tail = ring.tail.0.load(Ordering::Acquire);
         let count = frames.min(ring.frames.saturating_sub(head.wrapping_sub(tail)));
         if count == 0 {
-            return 0;
+            return Ok(0);
         }
         let index = head & (ring.frames - 1);
         let first = count.min(ring.frames - index) * ring.channels;
@@ -151,7 +185,7 @@ impl<T: PcmSample> PcmProducer<T> {
         ring.head
             .0
             .store(head.wrapping_add(count), Ordering::Release);
-        count
+        Ok(count)
     }
 }
 
@@ -165,19 +199,17 @@ impl PcmProducer<i16> {
         if !bytes.len().is_multiple_of(frame_bytes) {
             return Err(PcmRingError::PartialFrame);
         }
-        Ok(
-            self.push_frames(bytes.len() / frame_bytes, |dest, start, samples| {
-                // SAFETY: byte copies need no source alignment, all bit
-                // patterns represent initialized i16, and both ranges fit.
-                unsafe {
-                    ptr::copy_nonoverlapping(
-                        bytes.as_ptr().add(start * size),
-                        dest.cast::<u8>(),
-                        samples * size,
-                    );
-                }
-            }),
-        )
+        self.push_frames(bytes.len() / frame_bytes, |dest, start, samples| {
+            // SAFETY: byte copies need no source alignment, all bit
+            // patterns represent initialized i16, and both ranges fit.
+            unsafe {
+                ptr::copy_nonoverlapping(
+                    bytes.as_ptr().add(start * size),
+                    dest.cast::<u8>(),
+                    samples * size,
+                );
+            }
+        })
     }
 }
 
@@ -337,4 +369,23 @@ mod tests {
         assert_eq!(c.render(&mut output), Ok(2));
         assert_eq!(output, [0.25, -0.5, 0.]);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_retired_input_rejects_both_producer_paths_and_cannot_cross_into_a_new_ring() {
+    let (mut old, consumer) = pcm_ring::<i16>(4, 2).unwrap();
+    let callback = old.input_close_handle();
+    assert_eq!(old.push(&[9, 10]), Ok(1));
+    callback.close();
+    assert!(old.is_input_closed());
+    assert_eq!(old.free_frames(), 0);
+    assert_eq!(old.push(&[11, 12]), Err(PcmRingError::InputClosed));
+    assert_eq!(old.push_native_pcm16_bytes(&[0; 4]), Err(PcmRingError::InputClosed));
+    drop(consumer);
+    let (mut fresh, fresh_consumer) = pcm_ring::<i16>(4, 2).unwrap();
+    assert_eq!(fresh.free_frames(), 4);
+    assert_eq!(fresh.push(&[1, 2]), Ok(1));
+    drop(fresh_consumer);
+    assert_eq!(fresh.push(&[3, 4]), Err(PcmRingError::InputClosed));
 }
