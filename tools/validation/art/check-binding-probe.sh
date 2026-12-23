@@ -38,4 +38,5 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_audio_output_snapshot=verifie
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_audio_output_hints=verified typed output hints match Android framework on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_app_fd_batch=verified ordered native FD batch and Looper readiness on Android' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_app_fd_cancel=verified eventfd cancellation preserves a queued descriptor batch on Android' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_fence_cancel=verified eventfd cancellation leaves a real GPU sync file usable on Android' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1

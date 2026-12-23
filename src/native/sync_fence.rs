@@ -1,5 +1,11 @@
 //! Owned sync-file descriptors emitted by this app's native graphics APIs.
-use super::{fence_wait::wait_until_ready, SyncFenceStatus};
+use super::{
+    event_counter::NativeEventCounter,
+    fence_wait::{
+        read_or_cancel_once, read_or_terminal_once, wait_until_ready, CancellableReadiness,
+    },
+    SyncFenceStatus,
+};
 use core::{
     ffi::{c_char, CStr},
     ptr::{self, NonNull},
@@ -27,20 +33,13 @@ unsafe extern "C" {
     fn sync_file_info_free(info: *mut SyncFileInfo);
 }
 
-#[repr(C)]
-struct PollFd {
-    fd: i32,
-    events: i16,
-    returned: i16,
+/// Result of a cancellable wait on an app-owned GPU/native sync file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CancellableSyncFenceWait {
+    TimedOut,
+    Cancelled,
+    Observed(SyncFenceStatus),
 }
-#[link(name = "c")]
-unsafe extern "C" {
-    fn poll(fds: *mut PollFd, count: u32, timeout_ms: i32) -> i32;
-}
-const POLLIN: i16 = 1;
-const POLLERR: i16 = 8;
-const POLLHUP: i16 = 16;
-const POLLNVAL: i16 = 32;
 
 /// One independently owned descriptor for an app GPU, CPU-unlock or
 /// compositor fence. It is not proof that any particular resource is ready.
@@ -93,35 +92,39 @@ impl NativeSyncFence {
     /// after readiness, because an errored dma-fence also wakes poll.
     pub fn wait_for_signal(&self, timeout: Duration) -> io::Result<SyncFenceStatus> {
         let ready = wait_until_ready(timeout, Instant::now, |timeout_ms| {
-            let mut fd = PollFd {
-                fd: self.0.as_raw_fd(),
-                events: POLLIN,
-                returned: 0,
-            };
-            // SAFETY: exactly one writable pollfd; the owned fence remains live.
-            let result = unsafe { poll(&mut fd, 1, timeout_ms) };
-            if result < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            if result == 0 {
-                return Ok(false);
-            }
-            if fd.returned & POLLNVAL != 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "invalid native fence descriptor",
-                ));
-            }
-            if fd.returned & (POLLIN | POLLERR | POLLHUP) == 0 {
-                return Err(io::Error::other("unexpected native fence readiness"));
-            }
-            Ok(true)
+            read_or_terminal_once(self.0.as_fd(), timeout_ms)
         })?;
         if ready {
             self.status()
         } else {
             Ok(SyncFenceStatus::Pending)
         }
+    }
+
+    /// Wait for this app's sync file and a dedicated event counter together.
+    /// Cancellation wins when both are ready in the same poll. It does not
+    /// drain the counter, modify the fence or cancel already queued GPU work.
+    /// A subsequent wait may still observe the fence's native status.
+    /// A positive timeout is for workers, not UI or real-time callbacks.
+    pub fn wait_cancellable(
+        &self,
+        timeout: Duration,
+        cancellation: &NativeEventCounter,
+    ) -> io::Result<CancellableSyncFenceWait> {
+        let mut observed = None;
+        wait_until_ready(timeout, Instant::now, |millis| {
+            observed =
+                match read_or_cancel_once(self.0.as_fd(), cancellation.borrowed_poll_fd(), millis)?
+                {
+                    CancellableReadiness::Pending => None,
+                    CancellableReadiness::Cancelled => Some(CancellableSyncFenceWait::Cancelled),
+                    CancellableReadiness::Ready => {
+                        Some(CancellableSyncFenceWait::Observed(self.status()?))
+                    }
+                };
+            Ok(observed.is_some())
+        })?;
+        Ok(observed.unwrap_or(CancellableSyncFenceWait::TimedOut))
     }
 
     /// Query the aggregate status without blocking for signal. This may

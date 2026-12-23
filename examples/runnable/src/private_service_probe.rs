@@ -19,6 +19,8 @@ use std::{
 
 #[path = "fd_batch_fixture.rs"]
 mod fd_batch_fixture;
+#[path = "gpu_cancel_fixture.rs"]
+mod gpu_cancel_fixture;
 
 #[path = "../private_service_spec.rs"]
 mod private_service_spec;

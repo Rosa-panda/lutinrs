@@ -490,3 +490,24 @@ before and inside a scoped affinity operation on that same worker, with
 no inferred speedup. See [getrusage(2) caller selectors](https://man7.org/linux/man-pages/man2/getrusage.2.html),
 [Bionic Android 15 resource ABI](https://github.com/aosp-mirror/platform_bionic/blob/android-15.0.0_r1/libc/include/sys/resource.h)
 and [Linux v6.12 native accounting](https://github.com/torvalds/linux/blob/v6.12/kernel/sys.c).
+
+### Cancel waiting without cancelling GPU work
+
+`NativeSyncFence::wait_cancellable` polls an app-owned sync file alongside
+a dedicated `NativeEventCounter`. It returns timeout, cancellation, or the
+observed native status independently. If both descriptors are ready in
+one poll, cancellation wins without draining the event counter. The fence
+remains owned by the caller. Cancelling a worker wait is not completion
+evidence, does not cancel GPU commands, and does not permit buffer reuse.
+After clearing the counter the caller may wait on the same fence again.
+Native readiness still requires checking aggregate status with libsync.
+
+The API 35 fixture creates a real sync file from a private EGL worker's
+GPU commands. A completed fence and pre-signalled cancellation counter
+are then ready together. Cancellation wins and does not consume the
+counter; clearing it allows observing the same fence's successful status.
+No throughput, timing, or presentation claim is made.
+
+Sources: [Linux 6.12 dma-buf synchronization](https://www.kernel.org/doc/html/v6.12/driver-api/dma-buf.html),
+[Android 15 libsync poll/status](https://github.com/aosp-mirror/platform_system_core/blob/android-15.0.0_r1/libsync/sync.c#L124-L151),
+and [Linux eventfd readiness](https://man7.org/linux/man-pages/man2/eventfd.2.html).

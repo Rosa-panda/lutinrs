@@ -30,6 +30,7 @@ public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkAudioOutputHints(Context context, int rate, int frames);
     private static native int checkAppFdBatch();
     private static native int checkAppFdBatchCancellation();
+    private static native int checkNativeFenceCancellation();
     private static native int audioOutputsStep(Context context, ClassLoader parent, int phase);
 
     private static final class PrivateConnection implements ServiceConnection {
@@ -284,7 +285,13 @@ public final class TelecomBindingProbe extends Instrumentation {
                                                         final int cancelled = checkAppFdBatchCancellation();
                                                         if (cancelled == 0) {
                                                             output.putString("lutinrs_app_fd_cancel", "verified eventfd cancellation preserves a queued descriptor batch on Android");
-                                                            result = Activity.RESULT_OK;
+                                                            final int fence = checkNativeFenceCancellation();
+                                                            if (fence == 0) {
+                                                                output.putString("lutinrs_native_fence_cancel", "verified eventfd cancellation leaves a real GPU sync file usable on Android");
+                                                                result = Activity.RESULT_OK;
+                                                            } else {
+                                                                output.putInt("lutinrs_native_fence_cancel_failure", fence);
+                                                            }
                                                         } else {
                                                             output.putInt("lutinrs_app_fd_cancel_failure", cancelled);
                                                         }

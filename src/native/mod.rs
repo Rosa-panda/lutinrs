@@ -274,7 +274,7 @@ mod fence_wait;
 #[cfg(target_os = "android")]
 mod sync_fence;
 #[cfg(target_os = "android")]
-pub use sync_fence::NativeSyncFence;
+pub use sync_fence::{CancellableSyncFenceWait, NativeSyncFence};
 
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_pointer_width = "64")))]
 mod timer;
