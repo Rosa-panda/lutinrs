@@ -26,10 +26,12 @@ RECEIVER = f"{PACKAGE}.CloudReceiver"
 VOIP_INSTRUMENTATION = f"{PACKAGE}.VoipEndpointsInstrumentation"
 VOIP_INERT_SERVICE = f"{PACKAGE}.InertTelecomBindingService"
 DOCUMENT_PROVIDER = f"{PACKAGE}.DocumentSaveFixtureProvider"
+DOCUMENT_GRANT_CLIENT = f"{PACKAGE}.DocumentGrantClientFixture"
 DOCUMENT_AUTHORITY = f"{PACKAGE}.fixture.save"
 MANIFEST = f'''<manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="{PACKAGE}" android:versionCode="1" android:versionName="1">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+    <!--grant-fixture-queries-->
     <application android:label="LutinRS Cloud Smoke" android:hasCode="true"
         android:extractNativeLibs="true" android:usesCleartextTraffic="false">
         <profileable android:shell="true" />
@@ -42,6 +44,7 @@ MANIFEST = f'''<manifest xmlns:android="http://schemas.android.com/apk/res/andro
         </activity>
         <receiver android:name="{RECEIVER}" android:exported="false" />
         <!--private-provider-fixture-->
+        <!--private-document-grant-client-->
     </application>
     <!--instrumentation-fixtures-->
 </manifest>
@@ -98,7 +101,7 @@ def add_voip_fixture(root, sdk, platform):
     compiled.mkdir()
     provider = source.with_name("DocumentSaveFixtureProvider.java")
     run("javac", "-source", "8", "-target", "8", "-bootclasspath", platform,
-        "-d", compiled, source, provider)
+        "-d", compiled, source, provider, source.with_name("DocumentGrantClientFixture.java"))
     classes = sorted(compiled.rglob("*.class"))
     run(sdk / "d8", "--min-api", "26", "--lib", platform, "--output", compiled, *classes)
     dex = compiled / "classes.dex"
@@ -107,6 +110,7 @@ def add_voip_fixture(root, sdk, platform):
             or f"L{VOIP_INSTRUMENTATION.replace('.', '/')};" not in description
             or "Landroid/app/Instrumentation;" not in description
             or f"L{DOCUMENT_PROVIDER.replace('.', '/')};" not in description
+            or f"L{DOCUMENT_GRANT_CLIENT.replace('.', '/')};" not in description
             or "Landroid/content/ContentProvider;" not in description):
         raise ValueError("unexpected VoIP instrumentation DEX")
     shutil.copyfile(dex, root / "classes3.dex")
@@ -233,8 +237,16 @@ def build(source, callback, cli, sdk, platform, abi, output, voip_art=False):
             'android:exported="false" android:grantUriPermissions="false" />'
             if voip_art else ""
         )
+        client = (
+            f'<activity android:name="{DOCUMENT_GRANT_CLIENT}" android:exported="false" />'
+            if voip_art else ""
+        )
         manifest.write_text(MANIFEST.replace("<!--instrumentation-fixtures-->", instruments)
-                            .replace("<!--private-provider-fixture-->", provider), encoding="utf-8")
+                            .replace("<!--private-provider-fixture-->", provider)
+                            .replace("<!--private-document-grant-client-->", client)
+                            .replace("<!--grant-fixture-queries-->",
+                                '<queries><package android:name="dev.lutinrs.document.fixture" /></queries>'
+                                if voip_art else ""), encoding="utf-8")
         unsigned = root / "unsigned.apk"
         run(sdk / "aapt", "package", "-f", "-M", manifest, "-I", platform,
             "-F", unsigned)
@@ -281,6 +293,12 @@ def build(source, callback, cli, sdk, platform, abi, output, voip_art=False):
             raise ValueError("signed APK lacks the generated launcher")
         tree = run(sdk / "aapt", "dump", "xmltree", signed, "AndroidManifest.xml", capture=True)
         check_receiver_manifest(tree, badging)
+        activities = re.findall(r"(?m)^ *E: activity[^\n]*\n((?: +A:[^\n]*\n)*)", tree)
+        grant_clients = [x for x in activities if DOCUMENT_GRANT_CLIENT in x]
+        if len(grant_clients) != int(voip_art) or any(
+            not re.search(r"android:exported[^=]*=\(type 0x12\)0x0(?:\s|$)", x) for x in grant_clients
+        ):
+            raise ValueError("unexpected document-grant client Activity declaration")
         check_document_provider(tree, voip_art)
         check_voip_instrumentation(tree, voip_art)
         if re.search(r"(?m)^ *E: service(?:\s|$)", tree):

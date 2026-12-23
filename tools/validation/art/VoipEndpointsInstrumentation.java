@@ -366,12 +366,59 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         return verifyStaticCameraMetadata(Integer.parseInt(fixture));
     }
 
+    private String documentGrantPhase;
+
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
+        documentGrantPhase = arguments == null ? null : arguments.getString("documentGrantPhase");
         start();
     }
 
+    private static void requireNoDocumentAccess(Context context) throws IOException {
+        try (android.os.ParcelFileDescriptor ignored = context.getContentResolver()
+                .openFileDescriptor(DocumentGrantClientFixture.DOCUMENT, "r")) {
+            throw new IllegalStateException("private fixture URI was accessible without a grant");
+        } catch (SecurityException expected) {
+            // Only an OS authorization refusal satisfies this fixture gate.
+        }
+    }
+
+    private void runDocumentGrantPhase() {
+        Bundle result = new Bundle();
+        int code = Activity.RESULT_CANCELED;
+        try {
+            System.loadLibrary("lutinrs_runnable_demo");
+            Context context = getTargetContext();
+            if ("take".equals(documentGrantPhase)) {
+                requireNoDocumentAccess(context);
+                DocumentGrantClientFixture.reset();
+                startActivitySync(new android.content.Intent(context, DocumentGrantClientFixture.class)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+                int status = DocumentGrantClientFixture.awaitFinished();
+                if (status != 0) throw new IllegalStateException("persisted READ take: " + status);
+                result.putString("lutinrs_document_actual_take", "one delivered cross-app READ grant persisted");
+            } else if ("recover".equals(documentGrantPhase)) {
+                int status = DocumentGrantClientFixture.readAndReleaseDocument(context);
+                if (status != 0) throw new IllegalStateException("persisted READ recover/release: " + status);
+                requireNoDocumentAccess(context);
+                result.putString("lutinrs_document_actual_recover",
+                        "persisted READ reopened synthetic bytes in new process, released, and denied");
+            } else {
+                throw new IllegalArgumentException("unexpected document grant phase");
+            }
+            result.putInt("lutinrs_document_pid", android.os.Process.myPid());
+            code = Activity.RESULT_OK;
+        } catch (Throwable failure) {
+            result.putString("error", failure.toString());
+        }
+        finish(code, result);
+    }
+
     @Override public void onStart() {
+        if (documentGrantPhase != null) {
+            runDocumentGrantPhase();
+            return;
+        }
         Bundle result = new Bundle();
         int code = Activity.RESULT_CANCELED;
         try {

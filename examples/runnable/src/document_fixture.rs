@@ -308,3 +308,48 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         _ => 7,
     }
 }
+
+const PERSISTENCE_FIXTURE_URI: &str = "content://dev.lutinrs.document.fixture.provider/synthetic";
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_takeDocumentRead(
+    ptr: *mut c_void, _: *mut c_void, context: *mut c_void, intent: *mut c_void, result_code: i32,
+) -> i32 {
+    use lutin_android_bridge::raw::android::PersistableDocumentSelection as S;
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 1 };
+    let Some(context) = NonNull::new(context) else { return 2 };
+    // This is the actual framework-delivered activity result from the
+    // separate fixed-fixture package, not a reconstructed Intent.
+    let Ok(result) = (unsafe { env.borrow_activity_result(31, result_code, NonNull::new(intent)) }) else { return 3 };
+    let Ok(S::Offered(offer)) = (unsafe { result.persistable_document_read(31) }) else { return 4 };
+    let Ok(taken) = (unsafe { env.take_persistable_document_read(context, offer) }) else { return 5 };
+    if taken.as_uri() != PERSISTENCE_FIXTURE_URI { return 6; }
+    if !matches!(unsafe { env.find_persisted_document_read(context, PERSISTENCE_FIXTURE_URI) }, Ok(Some(_))) {
+        return 7;
+    }
+    0
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_readAndReleaseDocument(
+    ptr: *mut c_void, _: *mut c_void, context: *mut c_void,
+) -> i32 {
+    use std::io::Read;
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 1 };
+    let Some(context) = NonNull::new(context) else { return 2 };
+    let Ok(Some(token)) = (unsafe { env.find_persisted_document_read(context, PERSISTENCE_FIXTURE_URI) }) else { return 3 };
+    let Ok(Some(fd)) = (unsafe { env.open_selected_document_read(context, token.selection()) }) else { return 4 };
+    {
+        let mut data = [0; 5];
+        let mut file = std::fs::File::from(fd);
+        if !matches!(file.read_exact(&mut data), Ok(()))
+            || data != *b"LUTIN" || !matches!(file.read(&mut [0]), Ok(0)) {
+            return 5;
+        }
+    }
+    if unsafe { env.release_persisted_document_read(context, &token) }.is_err() { return 6; }
+    if !matches!(unsafe { env.find_persisted_document_read(context, PERSISTENCE_FIXTURE_URI) }, Ok(None)) {
+        return 7;
+    }
+    0
+}

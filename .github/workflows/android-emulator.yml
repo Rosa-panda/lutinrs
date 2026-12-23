@@ -40,6 +40,7 @@ on:
       - 'tools/validation/test_build_cloud_smoke_apk.py'
       - 'tools/validation/art/**'
       - 'tools/validation/build_binding_probe_apk.py'
+      - 'tools/validation/build_document_grant_fixture_apk.py'
       - 'tools/validation/build_network_probe_apk.py'
       - 'tools/validation/check-android-page-size.py'
       - 'tools/lutinrs/specs/cloud-*.toml'
@@ -177,6 +178,13 @@ jobs:
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
             --abi x86_64 --voip-art --output "$RUNNER_TEMP/cloud-smoke.apk"
+      - name: Package the standalone document-grant provider fixture
+        if: env.ANDROID_TEST_API == '35'
+        run: |
+          python3 tools/validation/build_document_grant_fixture_apk.py \
+            --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
+            --output "$RUNNER_TEMP/document-grant-provider.apk"
       - name: Package isolated protected binding preflight probe
         if: env.ANDROID_TEST_API == '35'
         run: |
@@ -332,6 +340,9 @@ jobs:
             fi
           fi
           if (( ANDROID_TEST_API >= 35 )); then
+            if ! bash tools/validation/art/check-persisted-document.sh "$RUNNER_TEMP/document-grant-provider.apk"; then
+              failed=1
+            fi
             if ! bash tools/validation/art/check-network-delivery.sh "$RUNNER_TEMP/network-probe.apk"; then
               failed=1
             fi
