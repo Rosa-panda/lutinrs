@@ -1,4 +1,7 @@
 // This fixture exercises the exact in-repo Rust source via a real JVM.
+#[path = "../../../src/service_binding.rs"]
+#[allow(dead_code)]
+mod service_binding;
 #[path = "../../../src/raw.rs"]
 #[allow(dead_code, unused_imports)]
 mod raw;
