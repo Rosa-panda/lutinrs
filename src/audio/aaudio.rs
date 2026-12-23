@@ -7,7 +7,7 @@ use super::ring::{pcm_ring, PcmConsumer, PcmProducer, PcmRingError, PcmSample};
 use super::{
     stream_notices::{self, Publisher},
     AudioCallbackFault, AudioOutputNotices, AudioOutputOptions, HardwareOutputFormat, OutputCaptureRestriction,
-    OutputChannelLayout, PlaybackTimestamp,
+    OutputChannelLayout, OutputPerformanceMode, PlaybackTimestamp,
 };
 use core::{
     cell::UnsafeCell,
@@ -97,7 +97,6 @@ const OK: i32 = 0;
 const ALLOCATE_EFFECT_SESSION: i32 = 0;
 const OUTPUT: i32 = 0;
 const SHARED: i32 = 1;
-const LOW_LATENCY: i32 = 12;
 const CONTINUE: i32 = 0;
 const STOP: i32 = 1;
 const DISCONNECTED: i32 = -899;
@@ -133,6 +132,12 @@ pub struct OutputFormat {
     pub buffer_capacity_frames: i32,
     pub sharing_mode: i32,
     pub performance_mode: i32,
+}
+impl OutputFormat {
+    /// Negotiated performance mode of the opened native stream.
+    pub const fn negotiated_performance(self) -> OutputPerformanceMode {
+        OutputPerformanceMode::from_ndk(self.performance_mode)
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaybackState {
@@ -1194,7 +1199,7 @@ fn open_output_inner<T: PcmSample>(
             AAudioStreamBuilder_setBufferCapacityInFrames(ptr, frames);
         }
         AAudioStreamBuilder_setSharingMode(ptr, SHARED);
-        AAudioStreamBuilder_setPerformanceMode(ptr, LOW_LATENCY);
+        AAudioStreamBuilder_setPerformanceMode(ptr, options.performance as i32);
     }
     if config.usage == AudioUsage::VoiceCommunication {
         voice_usage(builder.0)?;

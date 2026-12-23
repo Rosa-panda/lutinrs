@@ -489,6 +489,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 }
             });
             if (rustFocus[0] != 0) throw new IllegalStateException("Rust focus-only request " + rustFocus[0]);
+            result.putString("lutinrs_native_output_performance",
+                    "verified native none preference and negotiated none for an unstarted output");
             result.putString("lutinrs_native_focus_only_request",
                     "verified Rust app focus-only prepare request and abandon on the foreground emulator Activity");
             result.putString("lutinrs_native_focus_pcm_gate",

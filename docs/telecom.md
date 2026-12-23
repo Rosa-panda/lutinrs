@@ -645,3 +645,14 @@ The first listener must receive permanent loss on its intended Handler;
 after the replacement abandons focus it must not regain focus during the
 bounded observation. See [Android 15 removal of definitively lost entries](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/services/core/java/com/android/server/audio/MediaFocusControl.java).
 This is a same-app focus stack test; it does not play or record audio.
+
+### Advisory AAudio performance preference
+
+An app can request no preference, power saving or low latency for one
+owned native output. Existing calls still prefer low latency. Android
+negotiates the actual mode; use `OutputFormat::negotiated_performance`
+rather than assuming the request was granted. Unknown return codes remain
+observable, and this callback output doesn't request offloaded playback.
+The API 35 fixture checks that a stream requested and negotiated no
+special preference without starting playback. It does not measure latency
+or power. See the [public AAudio builder/getter contract](https://developer.android.com/ndk/reference/group/audio#aaudiostreambuilder_setperformancemode).

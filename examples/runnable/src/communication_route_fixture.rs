@@ -175,12 +175,14 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     ) }) else { return 9; };
     use lutin_android_bridge::audio::{
         open_gated_output_with_options, AppOutputPermit, AudioOutputOptions, AudioUsage, OutputConfig,
+        OutputPerformanceMode, OutputPerformancePreference,
     };
     if request.state() != AppFocusState::Prepared { return 10; }
     let Ok((output, control)) = open_gated_output_with_options::<i16>(
         OutputConfig { sample_rate_hz: 48_000, channels: 2, ring_frames: 256, usage: AudioUsage::Media },
-        AudioOutputOptions::new(),
+        AudioOutputOptions::new().with_performance_preference(OutputPerformancePreference::None),
     ) else { return 13; };
+    if output.format().negotiated_performance() != OutputPerformanceMode::None { return 16; }
     if request.attach_owned_output(&main, control).is_err()
         || request.arm_owned_output(&main) != Ok(AppOutputPermit::Ineligible)
         || request.owned_output_ready() {

@@ -1,6 +1,39 @@
 use super::{OutputCaptureRestriction, OutputChannelLayout, OutputDeviceId};
 use core::num::NonZeroU32;
 
+const PERFORMANCE_NONE: i32 = 10;
+const PERFORMANCE_POWER_SAVING: i32 = 11;
+const PERFORMANCE_LOW_LATENCY: i32 = 12;
+
+/// Advisory preference for one app-owned AAudio output.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(i32)]
+pub enum OutputPerformancePreference {
+    None = PERFORMANCE_NONE,
+    PowerSaving = PERFORMANCE_POWER_SAVING,
+    #[default]
+    LowLatency = PERFORMANCE_LOW_LATENCY,
+}
+
+/// Actual performance mode reported for the open stream.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OutputPerformanceMode {
+    None,
+    PowerSaving,
+    LowLatency,
+    Unknown(i32),
+}
+impl OutputPerformanceMode {
+    pub(super) const fn from_ndk(mode: i32) -> Self {
+        match mode {
+            PERFORMANCE_NONE => Self::None,
+            PERFORMANCE_POWER_SAVING => Self::PowerSaving,
+            PERFORMANCE_LOW_LATENCY => Self::LowLatency,
+            other => Self::Unknown(other),
+        }
+    }
+}
+
 /// Independent opt-ins for one app-owned AAudio output. Unspecified options
 /// do not request Android policy or route changes.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -9,6 +42,7 @@ pub struct AudioOutputOptions {
     pub(super) capture_restriction: Option<OutputCaptureRestriction>,
     pub(super) allocate_effect_session: bool,
     pub(super) notices: bool,
+    pub(super) performance: OutputPerformancePreference,
     pub(super) required_output_device: Option<OutputDeviceId>,
     pub(super) fixed_callback_frames: Option<NonZeroU32>,
     pub(super) native_buffer_capacity: Option<NonZeroU32>,
@@ -20,6 +54,7 @@ impl AudioOutputOptions {
             capture_restriction: None,
             allocate_effect_session: false,
             notices: false,
+            performance: OutputPerformancePreference::LowLatency,
             native_buffer_capacity: None,
             fixed_callback_frames: None,
             required_output_device: None,
@@ -64,6 +99,13 @@ impl AudioOutputOptions {
         self
     }
 
+    /// Request a performance mode; Android may choose another.
+    /// The default preserves the library's original low-latency preference.
+    pub const fn with_performance_preference(mut self, performance: OutputPerformancePreference) -> Self {
+        self.performance = performance;
+        self
+    }
+
     pub const fn with_control_notices(mut self) -> Self {
         self.notices = true;
         self
@@ -103,4 +145,17 @@ fn options_are_independent_and_only_explicitly_enabled() {
             .capture_restriction,
         Some(OutputCaptureRestriction::Disallow)
     );
+}
+
+#[cfg(test)]
+#[test]
+fn performance_preference_abi_and_readback_are_distinct() {
+    let options = AudioOutputOptions::new();
+    assert_eq!(options.performance as i32, 12);
+    assert_eq!(options.with_performance_preference(OutputPerformancePreference::None).performance as i32, 10);
+    assert_eq!(OutputPerformancePreference::PowerSaving as i32, 11);
+    assert_eq!(OutputPerformanceMode::from_ndk(10), OutputPerformanceMode::None);
+    assert_eq!(OutputPerformanceMode::from_ndk(11), OutputPerformanceMode::PowerSaving);
+    assert_eq!(OutputPerformanceMode::from_ndk(12), OutputPerformanceMode::LowLatency);
+    assert_eq!(OutputPerformanceMode::from_ndk(99), OutputPerformanceMode::Unknown(99));
 }
