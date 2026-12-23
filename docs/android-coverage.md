@@ -961,6 +961,13 @@ This is a bounded data-plane path, not a measured throughput improvement.
 
 ### Host capability matrix
 
+The CLI separates the app-owned document READ grant and size APIs (19),
+native logical camera membership (29), framework camera pair and stream
+templates (30), and correlated audio output profiles (31). Each needs a
+live platform check even above its API floor. Camera template matching
+does not promise a particular session will open, and optional data may
+be absent.
+
 Run `lutinrs capabilities --api 35 --abi arm64-v8a` to plan an Android build
 without accessing a device. The stable output distinguishes the native
 window's color and rotation APIs, EGL driver-dependent damage/age/timing,
