@@ -7,6 +7,7 @@
 pub mod audio;
 pub mod binding;
 pub mod native;
+pub mod service_binding;
 mod dex;
 pub mod raw;
 pub mod telecom;

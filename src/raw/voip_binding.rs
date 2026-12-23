@@ -48,7 +48,7 @@ impl core::fmt::Display for VoipBindingCheckError {
 }
 impl std::error::Error for VoipBindingCheckError {}
 
-fn field(
+pub(super) fn field(
     env: &Env<'_>,
     class: &LocalClass<'_, '_>,
     name: &CStr,
@@ -65,10 +65,10 @@ fn field(
             sig.as_ptr(),
         )
     };
-    env.checked_pointer(raw, "VoIP binding ServiceInfo field")
+    env.checked_pointer(raw, "Android component metadata field")
 }
 
-unsafe fn object_field<'env, 'thread>(
+pub(super) unsafe fn object_field<'env, 'thread>(
     env: &'env Env<'thread>,
     receiver: NonNull<c_void>,
     field: NonNull<c_void>,
@@ -86,11 +86,11 @@ unsafe fn object_field<'env, 'thread>(
     if raw.is_null() && !env.exception_pending()? {
         return Ok(None);
     }
-    env.owned_ref(raw, delete, "VoIP binding ServiceInfo object field")
+    env.owned_ref(raw, delete, "Android component metadata object field")
         .map(Some)
 }
 
-unsafe fn boolean_field(
+pub(super) unsafe fn boolean_field(
     env: &Env<'_>,
     receiver: NonNull<c_void>,
     field: NonNull<c_void>,

@@ -156,6 +156,10 @@ pub struct AppIntent<'env, 'thread> {
 }
 
 impl<'env, 'thread> AppIntent<'env, 'thread> {
+    pub(super) fn intent_ptr(&self) -> NonNull<c_void> {
+        self.value.ptr
+    }
+
     pub fn put_string(&mut self, key: &str, text: &str) -> Result<(), Error> {
         let env = self.value.env;
         let text = new_key(env, text)?;

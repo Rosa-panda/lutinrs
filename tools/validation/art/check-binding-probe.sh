@@ -8,5 +8,6 @@ timeout 30 adb -s emulator-5554 install -r "$apk"
 result=$(timeout 30 adb -s emulator-5554 shell am instrument -w -r "$component" | tr -d '\r')
 printf '%s\n' "$result"
 test "$(grep -Fxc "$marker" <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_private_service=verified exact own non-exported service preflight without binding' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_own_account=verified absent prepared own Telecom account on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1

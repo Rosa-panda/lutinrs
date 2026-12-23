@@ -25,6 +25,8 @@ mod app_info;
 mod calls;
 #[path = "components.rs"]
 mod components;
+mod private_service;
+pub use private_service::PrivateServiceResolution;
 pub use app_info::AppInfo;
 pub use components::{AppActivityResultCode, AppIntent, ReceivedActivityResult};
 #[path = "intent.rs"]

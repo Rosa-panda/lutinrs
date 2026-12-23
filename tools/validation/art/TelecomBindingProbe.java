@@ -22,6 +22,7 @@ public final class TelecomBindingProbe extends Instrumentation {
             int status = checkProtectedBinding(getTargetContext());
             if (status == 0) {
                 output.putString("lutinrs_binding", "verified own protected Telecom service resolution on ART");
+                output.putString("lutinrs_private_service", "verified exact own non-exported service preflight without binding");
                 output.putString("lutinrs_own_account", "verified absent prepared own Telecom account on ART");
                 result = Activity.RESULT_OK;
             } else {

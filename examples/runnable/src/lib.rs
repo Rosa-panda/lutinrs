@@ -809,7 +809,8 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkProtectedB
     _class: *mut c_void,
     context: *mut c_void,
 ) -> i32 {
-    use lutin_android_bridge::raw::android::VoipBindingReadiness;
+    use lutin_android_bridge::raw::android::{PrivateServiceResolution, VoipBindingReadiness};
+    use lutin_android_bridge::raw::Error;
     let Ok(env) = (unsafe { Env::from_raw(env) }) else {
         return 1;
     };
@@ -821,6 +822,15 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkProtectedB
     } != Ok(VoipBindingReadiness::Ready)
     {
         return 3;
+    }
+    let private = "dev.lutinrs.bindingprobe.InertPrivateService";
+    let exported = "dev.lutinrs.bindingprobe.InertConnectionService";
+    if unsafe { env.resolve_private_service(context, private) } != Ok(PrivateServiceResolution::Ready)
+        || unsafe { env.resolve_private_service(context, exported) } != Ok(PrivateServiceResolution::Exported)
+        || unsafe { env.resolve_private_service(context, "dev.lutinrs.bindingprobe.MissingService") } != Ok(PrivateServiceResolution::Unavailable)
+        || unsafe { env.resolve_private_service(context, "dev.notourpackage.Worker") } != Err(Error::InvalidComponentName)
+    {
+        return 6;
     }
     let Ok(account) = (unsafe { env.prepare_voip_account(context, "not-registered", "CI probe") }) else {
         return 4;
