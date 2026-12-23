@@ -16,3 +16,10 @@ This uses the Linux eventfd semaphore flag directly, using the public
 and [eventfd contract](https://man7.org/linux/man-pages/man2/eventfd.2.html).
 The API 35 fixture checks readiness before every claim and no readiness
 after the last claim, including permits supplied by another Rust thread.
+
+A worker that needs a bounded wait instead of Looper integration can call
+`wait_acquire_cancellable` with a distinct coalescing cancellation counter.
+When the same `poll` observation contains both signals, the cancellation
+leaves both counters alone. Drain cancellation explicitly to resume. The
+wait uses one monotonic time budget across interrupted polls; it does not
+promise to retroactively cancel a permit already observed as ready.

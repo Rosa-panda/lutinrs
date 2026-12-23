@@ -5586,6 +5586,40 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
         }
         owner.remove(permit_token).map_err(|e| e.to_string())?;
         log::info!("LutinRS verified native Looper keeps remaining semaphore permits pollable");
+        use lutin_android_bridge::native::NativePermitWait;
+        let mut permit_cancel = NativeEventCounter::new().map_err(|e| e.to_string())?;
+        let two = std::num::NonZeroU64::new(2).unwrap();
+        let one = std::num::NonZeroU64::MIN;
+        if permits.sender().and_then(|sender| sender.notify(two)).map_err(|e| e.to_string())?
+            != EventNotify::Added
+            || permit_cancel.sender().and_then(|sender| sender.notify(one)).map_err(|e| e.to_string())?
+                != EventNotify::Added
+        {
+            return Err("native cancellable permit fixture could not queue both signals".into());
+        }
+        for _ in 0..2 {
+            if permits.wait_acquire_cancellable(Duration::ZERO, &permit_cancel).map_err(|e| e.to_string())?
+                != NativePermitWait::Cancelled
+            {
+                return Err("native permit wait consumed a simultaneously pending cancellation".into());
+            }
+        }
+        if permit_cancel.try_take().map_err(|e| e.to_string())? != Some(one) {
+            return Err("native permit wait consumed cancellation instead of preserving it".into());
+        }
+        for _ in 0..2 {
+            if permits.wait_acquire_cancellable(Duration::ZERO, &permit_cancel).map_err(|e| e.to_string())?
+                != NativePermitWait::Acquired
+            {
+                return Err("native permit wait lost work on cancellation".into());
+            }
+        }
+        if permits.wait_acquire_cancellable(Duration::ZERO, &permit_cancel).map_err(|e| e.to_string())?
+            != NativePermitWait::TimedOut
+        {
+            return Err("native permit wait did not report an empty zero-timeout wait".into());
+        }
+        log::info!("LutinRS verified native permit cancellation preserves both fd signals and pending work");
         use lutin_android_bridge::native::{
             current_worker_cpu_mask, with_narrowed_worker_affinity, WorkerCpuMask, WorkerResourceUsage,
         };

@@ -31,6 +31,13 @@ pub struct NativeEventCounter(OwnedFd);
 /// Successful reads claim one permit; other permits remain ready.
 pub struct NativeEventSemaphore(OwnedFd);
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativePermitWait {
+    Acquired,
+    Cancelled,
+    TimedOut,
+}
+
 /// An independently owned producer for the same counter. Can move to a
 /// different Rust thread and never blocks on a full counter.
 pub struct NativeEventSender(OwnedFd);
@@ -97,6 +104,32 @@ impl NativeEventSemaphore {
             Some(count) if count.get() == 1 => Ok(true),
             Some(_) => Err(io::Error::other("eventfd semaphore returned more than one permit")),
         }
+    }
+
+    /// Wait for and claim one permit on an app worker. If both descriptors
+    /// are ready in the same observation, cancellation wins and consumes
+    /// neither signal. The caller explicitly drains the cancellation counter
+    /// before resuming. Cancellation arriving after a permit was observed
+    /// ready may instead affect the next wait.
+    pub fn wait_acquire_cancellable(
+        &mut self,
+        timeout: std::time::Duration,
+        cancellation: &NativeEventCounter,
+    ) -> io::Result<NativePermitWait> {
+        use super::fence_wait::{read_or_cancel_once, wait_until_ready, CancellableReadiness};
+        use std::time::Instant;
+
+        let mut outcome = NativePermitWait::TimedOut;
+        let cancel_fd = cancellation.borrowed_poll_fd();
+        wait_until_ready(timeout, Instant::now, |millis| {
+            match read_or_cancel_once(self.0.as_fd(), cancel_fd, millis)? {
+                CancellableReadiness::Cancelled => outcome = NativePermitWait::Cancelled,
+                CancellableReadiness::Ready if self.try_acquire()? => outcome = NativePermitWait::Acquired,
+                _ => return Ok(false),
+            }
+            Ok(true)
+        })?;
+        Ok(outcome)
     }
 }
 
@@ -185,6 +218,21 @@ mod tests {
         }
         assert!(!semaphore.try_acquire().unwrap());
         assert!(!semaphore.try_acquire().unwrap());
+    }
+
+    #[test]
+    fn cancellation_wins_without_claiming_any_waiting_permits() {
+        use std::time::Duration;
+        let mut semaphore = NativeEventSemaphore::new(2).unwrap();
+        let mut cancel = NativeEventCounter::new().unwrap();
+        assert_eq!(cancel.sender().unwrap().notify(count(1)).unwrap(), EventNotify::Added);
+        assert_eq!(semaphore.wait_acquire_cancellable(Duration::ZERO, &cancel).unwrap(), NativePermitWait::Cancelled);
+        assert_eq!(semaphore.wait_acquire_cancellable(Duration::ZERO, &cancel).unwrap(), NativePermitWait::Cancelled);
+        assert_eq!(cancel.try_take().unwrap(), Some(count(1)));
+        for _ in 0..2 {
+            assert_eq!(semaphore.wait_acquire_cancellable(Duration::ZERO, &cancel).unwrap(), NativePermitWait::Acquired);
+        }
+        assert_eq!(semaphore.wait_acquire_cancellable(Duration::ZERO, &cancel).unwrap(), NativePermitWait::TimedOut);
     }
 
     #[test]

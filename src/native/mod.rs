@@ -25,7 +25,9 @@ mod event;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 mod event_counter;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
-pub use event_counter::{EventNotify, NativeEventCounter, NativeEventSemaphore, NativeEventSender};
+pub use event_counter::{
+    EventNotify, NativeEventCounter, NativeEventSemaphore, NativeEventSender, NativePermitWait,
+};
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 mod directory_watch;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
