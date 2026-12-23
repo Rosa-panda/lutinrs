@@ -4,6 +4,13 @@ package android.hardware.camera2;
 public final class CameraManager {
     public boolean overflow;
     public int reads;
+    public int catalogMode;
+    public int catalogReads;
+    public CameraCharacteristics getCameraCharacteristics(String id) {
+        if (!id.equals("front")) throw new IllegalArgumentException("unknown test camera");
+        catalogReads++;
+        return new CameraCharacteristics(catalogMode);
+    }
     public java.util.Set<java.util.Set<String>> getConcurrentCameraIds() {
         reads++;
         if (overflow) {

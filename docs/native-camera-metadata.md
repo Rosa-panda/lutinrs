@@ -374,3 +374,22 @@ camera membership. It is only a current advertisement: exact streams,
 device availability and concurrent use by different apps are separate
 concerns. See [Android CameraManager](https://developer.android.com/reference/android/hardware/camera2/CameraManager#getConcurrentCameraIds())
 and [Android 15 CameraManager source](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/hardware/camera2/CameraManager.java#L320-L359).
+
+### Mandatory concurrent stream templates
+
+`Env::mandatory_concurrent_camera_streams` queries only the public API 30
+`SCALER_MANDATORY_CONCURRENT_STREAM_COMBINATIONS` characteristic of one
+selected camera. Null, an empty array, missing service and pre-API 30
+remain distinct. The owned Rust snapshot preserves row boundaries,
+input/output role, repeated stream slots and each slot's ordered sizes.
+
+`find_listed_output_row` matches the complete output multiset in one
+output-only row, assigning each request to a different slot. It does
+not combine rows or treat a repeated format as one reusable slot. It
+does not start a camera, create a session, or decide that two cameras'
+particular configurations are simultaneously supported. Even a smaller
+listed size may need a platform session check; no runtime guarantee is
+inferred. Missing or unmatched data does not prove lack of support.
+
+See [the concurrent characteristic](https://developer.android.com/reference/android/hardware/camera2/CameraCharacteristics#SCALER_MANDATORY_CONCURRENT_STREAM_COMBINATIONS)
+and [Android 15 size-list semantics](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/hardware/camera2/params/MandatoryStreamCombination.java#L240-L253).

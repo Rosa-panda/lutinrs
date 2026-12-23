@@ -352,3 +352,18 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         _ => 89,
     }
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyMandatoryCameraStreams(
+    ptr: *mut c_void, _: *mut c_void, context: *mut c_void, camera_id: i32, row_count: i32,
+) -> i32 {
+    use core::ptr::NonNull;
+    use lutin_android_bridge::raw::{android::ConcurrentStreamCatalogQuery as Q, Env};
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 91 };
+    let Some(context) = NonNull::new(context) else { return 92 };
+    match unsafe { env.mandatory_concurrent_camera_streams(context, &camera_id.to_string()) } {
+        Ok(Q::NotListed) if row_count == -1 => 0,
+        Ok(Q::Listed(catalog)) if i32::try_from(catalog.rows().len()) == Ok(row_count) => 0,
+        _ => 93,
+    }
+}

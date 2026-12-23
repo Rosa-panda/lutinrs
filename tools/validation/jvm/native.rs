@@ -2659,3 +2659,49 @@ extern "system" fn Java_JniSmoke_cameraPair(
     }
     0
 }
+
+#[no_mangle]
+extern "system" fn Java_JniSmoke_cameraConcurrentStreams(
+    ptr: *mut c_void, _: *mut c_void, context: *mut c_void, scenario: i32,
+) -> i32 {
+    use raw::android::{
+        ConcurrentOutputRequest as Output, ConcurrentStreamCatalogQuery as Q,
+        ConcurrentStreamQueryError as E, ConcurrentStreamSize as Size,
+    };
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let context = NonNull::new(context).unwrap();
+    let result = unsafe { env.mandatory_concurrent_camera_streams(context, "front") };
+    match scenario {
+        0 => assert_eq!(result, Ok(Q::NotListed)),
+        1 => {
+            let Ok(Q::Listed(catalog)) = result else { return 1 };
+            assert_eq!(catalog.rows().len(), 2);
+            let small = Size { width: 640, height: 480 };
+            let large = Size { width: 1920, height: 1080 };
+            assert_eq!(catalog.rows()[0].slots()[0].listed_sizes(), &[small, large]);
+            assert_eq!(catalog.rows()[0].slots()[1].format(), 35);
+            assert!(catalog.rows()[1].slots()[0].is_input());
+            assert_eq!(catalog.find_listed_output_row(&[
+                Output { format: 35, size: small },
+                Output { format: 35, size: large },
+            ]), Some(0));
+            assert_eq!(catalog.find_listed_output_row(&[Output { format: 34, size: large }]), None);
+        }
+        2 | 4 | 8 => assert_eq!(result, Err(E::CatalogLimitExceeded)),
+        3 | 7 => assert_eq!(result, Err(E::InvalidCatalog)),
+        5 => {
+            let Ok(Q::Listed(catalog)) = result else { return 2 };
+            assert!(catalog.rows().is_empty());
+        }
+        6 => assert_eq!(result, Err(E::Bridge(Error::NullResult("concurrent stream row")))),
+        9 => assert_eq!(result, Ok(Q::UnsupportedApi)),
+        10 => assert_eq!(result, Ok(Q::ServiceUnavailable)),
+        11 => {
+            assert!(matches!(unsafe { env.mandatory_concurrent_camera_streams(context, "missing") },
+                Err(E::Bridge(Error::PendingException))));
+            assert!(env.discard_pending_exception().unwrap());
+        }
+        _ => return 3,
+    }
+    0
+}

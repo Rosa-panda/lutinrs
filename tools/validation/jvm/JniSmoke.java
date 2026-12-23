@@ -93,6 +93,7 @@ public final class JniSmoke {
     private static native int permissionResults(String[] names, int[] results, int mode);
     private static native int activityThread(android.app.Activity activity);
     private static native int clipboard(android.app.Activity activity, boolean nonText);
+    private static native int cameraConcurrentStreams(android.content.Context context, int scenario);
     private static native int cameraPair(android.content.Context context, int scenario);
     private static native int documentRequest(android.app.Activity activity, boolean create);
     private static native int makeSyntheticFd();
@@ -415,6 +416,24 @@ public final class JniSmoke {
         pairFixture.camera.overflow = true;
         if (cameraPair(pairFixture, 3) != 0 || pairFixture.camera.reads != 5)
             throw new AssertionError("camera pair scan unbounded");
+        var catalogFixture = new android.content.Context();
+        for (int scenario = 0; scenario <= 8; ++scenario) {
+            catalogFixture.camera.catalogMode = scenario;
+            if (cameraConcurrentStreams(catalogFixture, scenario) != 0)
+                throw new AssertionError("invalid concurrent stream catalog resolution " + scenario);
+        }
+        catalogFixture.camera.catalogMode = 0;
+        int originalCatalogSdk = android.os.Build.VERSION.SDK_INT;
+        android.os.Build.VERSION.SDK_INT = 29;
+        if (cameraConcurrentStreams(catalogFixture, 9) != 0 || catalogFixture.camera.catalogReads != 9)
+            throw new AssertionError("unexpected pre-30 catalog lookup");
+        android.os.Build.VERSION.SDK_INT = originalCatalogSdk;
+        catalogFixture.provideCamera = false;
+        if (cameraConcurrentStreams(catalogFixture, 10) != 0 || catalogFixture.camera.catalogReads != 9)
+            throw new AssertionError("unexpected missing camera service access");
+        catalogFixture.provideCamera = true;
+        if (cameraConcurrentStreams(catalogFixture, 11) != 0)
+            throw new AssertionError("catalog query did not preserve the platform error");
         android.app.Activity document = new android.app.Activity();
         if (documentRequest(document, false) != 0 || document.requestCode != 31
                 || !document.lastStarted.getAction().equals("android.intent.action.OPEN_DOCUMENT")

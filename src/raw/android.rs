@@ -131,6 +131,12 @@ pub use dialer_role::AppDialerRoleState;
 mod telecom_features;
 #[path = "camera_concurrency.rs"]
 mod camera_concurrency;
+#[path = "camera_concurrent_streams.rs"]
+mod camera_concurrent_streams;
+pub use camera_concurrent_streams::{
+    ConcurrentOutputRequest, ConcurrentStreamCatalog, ConcurrentStreamCatalogQuery,
+    ConcurrentStreamQueryError, ConcurrentStreamRow, ConcurrentStreamSize, ConcurrentStreamSlot,
+};
 pub use camera_concurrency::{CameraPairAdvertisement, CameraPairQueryError};
 pub use telecom_features::{DeviceTelecomFeatures, TelecomFeatureState};
 #[path = "documents.rs"]

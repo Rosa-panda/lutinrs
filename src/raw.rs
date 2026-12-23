@@ -174,7 +174,8 @@ struct NativeInterface {
     call_static_float_method_a: Option<CallStaticFloatMethodAFn>,
     _before_get_static_field_id: [Slot; 6],
     get_static_field_id: Option<GetStaticFieldIdFn>,
-    _before_get_static_int_field: [Slot; 5],
+    get_static_object_field: Option<GetObjectFieldFn>,
+    _before_get_static_int_field: [Slot; 4],
     get_static_int_field: Option<GetStaticIntFieldFn>,
     _before_new_string: [Slot; 12],
     new_string: Option<NewStringFn>,
@@ -1645,6 +1646,10 @@ mod tests {
             144 * size
         );
         assert_eq!(
+            core::mem::offset_of!(NativeInterface, get_static_object_field),
+            145 * core::mem::size_of::<Slot>()
+        );
+        assert_eq!(
             core::mem::offset_of!(NativeInterface, get_static_int_field),
             150 * size
         );
@@ -1751,7 +1756,8 @@ mod tests {
             call_static_float_method_a: None,
             _before_get_static_field_id: [None; 6],
             get_static_field_id: None,
-            _before_get_static_int_field: [None; 5],
+            get_static_object_field: None,
+            _before_get_static_int_field: [None; 4],
             get_static_int_field: None,
             _before_new_string: [None; 12],
             new_string: None,
@@ -1871,7 +1877,8 @@ mod tests {
             call_static_float_method_a: None,
             _before_get_static_field_id: [None; 6],
             get_static_field_id: None,
-            _before_get_static_int_field: [None; 5],
+            get_static_object_field: None,
+            _before_get_static_int_field: [None; 4],
             get_static_int_field: None,
             _before_new_string: [None; 12],
             new_string: None,

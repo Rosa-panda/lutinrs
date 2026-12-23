@@ -10,6 +10,9 @@ rustc --edition=2021 --crate-type=cdylib -C panic=abort \
 set -- "$root/tools/validation/jvm/android/content/SharedPreferences.java" \
     "$root/tools/validation/jvm/android/content/Context.java" \
     "$root/tools/validation/jvm/android/hardware/camera2/CameraManager.java" \
+    "$root/tools/validation/jvm/android/hardware/camera2/CameraCharacteristics.java" \
+    "$root/tools/validation/jvm/android/hardware/camera2/params/MandatoryStreamCombination.java" \
+    "$root/tools/validation/jvm/android/util/Size.java" \
     "$root/tools/validation/jvm/android/content/ServiceConnection.java" \
     "$root/tools/validation/jvm/android/content/ContentResolver.java" \
     "$root/tools/validation/jvm/android/database/Cursor.java" \
