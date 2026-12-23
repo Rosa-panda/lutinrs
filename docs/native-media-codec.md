@@ -440,4 +440,7 @@ stride padding unchanged. It is not HDR tone mapping or profile
 conversion. The local test checks HDR rejection without mutating the
 output. The Android fixture decodes the synthetic blue AVC clip into
 the app's private offscreen image reader, observes the same frame's
-codec output format, converts, and checks the pixel and padding.
+codec output format, converts, and compares three pixels to independently
+scaled BT.709 equations using the acquired YUV samples. It also checks
+blue dominance and exact padding preservation, not exact pure blue as
+an incidental property of the synthetic input.

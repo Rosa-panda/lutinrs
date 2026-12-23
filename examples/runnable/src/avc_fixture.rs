@@ -1483,11 +1483,33 @@ fn check_decoded_codec_sdr() -> Result<(), i32> {
     {
         return Err(7);
     }
-    let (r, g, b, a) = (rgba[0], rgba[1], rgba[2], rgba[3]);
-    if r > 12 || g > 12 || b < 230 || a != 255
-        || rgba.as_chunks::<STRIDE>().0.iter().any(|row| row[64..] != [0xa5; 4])
-    {
+    if rgba.as_chunks::<STRIDE>().0.iter().any(|row| row[64..] != [0xa5; 4]) {
         return Err(8);
+    }
+    // Compare against independently scaled BT.709 equations for samples
+    // from the actual decoded blue frame. The compressed fixture's
+    // (41,240,110) YUV codes are not exact pure-blue R'G'B' after BT.709.
+    for (x, y) in [(0, 0), (7, 8), (15, 15)] {
+        let [luma, cb, cr] = view.sample(x, y).ok_or(8)?;
+        let y_scaled = (f64::from(luma) - 16.0) * 255.0 / 219.0;
+        let cb_scaled = (f64::from(cb) - 128.0) * 255.0 / 224.0;
+        let cr_scaled = (f64::from(cr) - 128.0) * 255.0 / 224.0;
+        let reference = [
+            y_scaled + 1.5748 * cr_scaled,
+            y_scaled - (0.0722 * 1.8556 * cb_scaled + 0.2126 * 1.5748 * cr_scaled) / 0.7152,
+            y_scaled + 1.8556 * cb_scaled,
+        ];
+        let offset = y * STRIDE + x * 4;
+        let [r, g, b, alpha]: [u8; 4] = rgba[offset..offset + 4].try_into().map_err(|_| 8)?;
+        if alpha != 255 || b < 230 || b.saturating_sub(r.max(g)) < 180
+            || [r, g, b].into_iter().zip(reference).any(|(value, expected)| {
+                value.abs_diff(expected.round().clamp(0.0, 255.0) as u8) > 2
+            })
+        {
+            // These are fixture-generated pixels, not app or screen content.
+            log::warn!("SDR blue fixture at {x},{y}: YUV={luma},{cb},{cr}; RGBA={r},{g},{b},{alpha}");
+            return Err(8);
+        }
     }
     drop(image);
     decoder.close().map_err(|_| 9)?;
