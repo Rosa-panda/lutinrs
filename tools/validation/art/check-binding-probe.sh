@@ -4,6 +4,18 @@ set -euo pipefail
 apk=${1:?Pass the sandbox binding probe APK}
 readonly component=dev.lutinrs.bindingprobe/dev.lutinrs.runnable.TelecomBindingProbe
 readonly marker='INSTRUMENTATION_RESULT: lutinrs_binding=verified own protected Telecom service resolution on ART'
+on_probe_failure() {
+    local status=$?
+    if [[ "$status" != 0 ]]; then
+        # Restrict diagnostics to this disposable app and its tests.
+        timeout 8 adb -s emulator-5554 logcat -d -t 100 -s 'lutinrs-bp:I' '*:S' || true
+        timeout 8 adb -s emulator-5554 logcat -b crash -d -t 220 |
+            awk '/(Cmdline:|Process:) dev[.]lutinrs[.]bindingprobe([, ]|$)/ { show=1 }
+                 show { print; if (++lines >= 100) exit }' || true
+    fi
+    return "$status"
+}
+trap on_probe_failure EXIT
 timeout 30 adb -s emulator-5554 install -r "$apk"
 result=$(timeout 30 adb -s emulator-5554 shell am instrument -w -r "$component" | tr -d '\r')
 printf '%s\n' "$result"

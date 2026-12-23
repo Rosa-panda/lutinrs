@@ -8,6 +8,7 @@ import android.content.ServiceConnection;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.SystemClock;
+import android.util.Log;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -71,8 +72,10 @@ public final class TelecomBindingProbe extends Instrumentation {
         }
 
         @Override public void run() {
+            Log.i("lutinrs-bp", "entering native private service finish");
             result = finishPrivateService(connection, connection.lastName,
                     connection.lastBinder, requireConnected);
+            Log.i("lutinrs-bp", "returned from native private service finish");
         }
     }
 

@@ -147,7 +147,9 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_finishPrivateSe
             Ok(true)
         )
     });
+    probe_stage(c"before native Binder conversion");
     let exact_native = session.with_connected_native_binder(&main, |native| {
+        probe_stage(c"inside scoped native Binder before Java projection");
         let Ok(roundtrip) = native.java_local() else {
             return false;
         };
@@ -156,6 +158,7 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_finishPrivateSe
         else {
             return false;
         };
+        probe_stage(c"after Java Binder projection");
         // SAFETY: JNI references are both live app-local Binder identities.
         native.is_alive()
             && matches!(
@@ -163,6 +166,7 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_finishPrivateSe
                 Ok(true)
             )
     });
+    probe_stage(c"returned from scoped native Binder conversion");
     if session.unbind(&main).is_err() || session.state() != PrivateServiceBindingState::Closed {
         return 4;
     }
@@ -386,4 +390,14 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_generatedPrivat
     } else {
         16
     }
+}
+
+fn probe_stage(message: &'static core::ffi::CStr) {
+    use core::ffi::{c_char, c_int};
+    #[link(name = "log")]
+    unsafe extern "C" {
+        fn __android_log_write(priority: c_int, tag: *const c_char, text: *const c_char) -> c_int;
+    }
+    // SAFETY: stable liblog ABI, fixed tag and a live static diagnostic string.
+    let _ = unsafe { __android_log_write(4, c"lutinrs-bp".as_ptr(), message.as_ptr()) };
 }
