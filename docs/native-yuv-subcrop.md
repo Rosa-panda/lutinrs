@@ -12,9 +12,17 @@ CPU-write-locked RGBA hardware buffer.
 
 Sources: [NDK AImage crop and plane API](https://developer.android.com/ndk/reference/group/media),
 [Android YUV_420_888 plane contract](https://developer.android.com/reference/android/graphics/ImageFormat#YUV_420_888),
-and [libyuv crop-before-convert design](https://chromium.googlesource.com/libyuv/libyuv/+/879502a1f266049bb75e95220979be2d49ce9dda/docs/rotation.md).
+and [libyuv crop-before-convert design](https://chromium.googlesource.com/libyuv/libyuv/+/refs/heads/main/docs/rotation.md).
 The Linux fixture uses nonuniform, strided chroma to detect shifted phase
 across nested subviews. The API 35 fixture decodes synthetic AVC into an
 app image and compares a 5-by-4 directly converted hardware-buffer tile
 to the corresponding portion of independently converted whole-frame
 output; no device throughput or performance claim is made.
+
+The same absolute-coordinate containment is available on
+`P010View` and acquired `P010ImageView`. A cropped P010 image borrows the
+existing mapping without acquiring a second image or reducing bit depth.
+The Android fixture uses varying synthetic native P010 samples and checks
+every packed RGBA10 word in the same odd-origin tile against whole-frame
+reference words, including all ten color bits and both alpha bits.
+See [Android P010 image format](https://developer.android.com/reference/android/graphics/ImageFormat#YCBCR_P010).

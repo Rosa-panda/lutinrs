@@ -790,6 +790,37 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         {
             return 9;
         }
+        use lutin_android_bridge::native::{HardwareBuffer, HardwareBufferUsage, PixelFormat, YuvCrop};
+        let tile = match view.subcrop(YuvCrop { left: 3, top: 5, right: 8, bottom: 9 }) {
+            Ok(tile) => tile,
+            Err(_) => return 11,
+        };
+        let mut target = match HardwareBuffer::allocate(
+            5, 4, PixelFormat::Rgba1010102, HardwareBufferUsage::CpuReadWrite,
+        ) {
+            Ok(target) => target,
+            Err(_) => return 12,
+        };
+        // SAFETY: fresh app-owned allocation with exclusive access and no GPU work.
+        let Ok(mut write) = (unsafe { target.lock_write() }) else { return 13 };
+        if tile.to_hardware_rgba10(P010RgbaMatrix::Bt709Limited, &mut write).is_err()
+            || write.unlock_sync().is_err()
+        {
+            return 14;
+        }
+        // SAFETY: all visible packed pixels were written and unlocked synchronously.
+        let Ok(read) = (unsafe { target.lock_read() }) else { return 15 };
+        for row in 0..4 {
+            let Some(bytes) = read.row(row) else { return 16 };
+            let expected = &output[(row + 5) * 33 + 3..(row + 5) * 33 + 8];
+            if bytes.len() != 20 || bytes.as_chunks::<4>().0.iter().copied()
+                .map(u32::from_le_bytes).ne(expected.iter().copied())
+            {
+                return 16;
+            }
+        }
+        if read.unlock_sync().is_err() { return 17; }
+        log::info!("LutinRS verified native P010 odd tile writes exact RGBA10 hardware words");
         drop(frame);
         let empty = matches!(consumer.try_next(), Ok(None));
         if empty { 0 } else { 10 }

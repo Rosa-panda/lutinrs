@@ -83,6 +83,21 @@ impl<'a> P010View<'a> {
         )
     }
 
+    pub fn crop(self) -> YuvCrop {
+        self.crop
+    }
+
+    /// Borrow a smaller absolute luma rectangle without copying either
+    /// plane, resampling chroma, or converting through 8-bit pixels.
+    pub fn subcrop(self, crop: YuvCrop) -> Result<Self, P010Error> {
+        if !self.crop.contains_nonempty(crop) {
+            return Err(P010Error::InvalidCrop);
+        }
+        // The original validated planes are retained. Conversion translates
+        // from absolute luma coordinates to the original Cb/Cr cells.
+        Ok(Self { crop, ..self })
+    }
+
     fn read_at(self, x: usize, y: usize) -> [u16; 3] {
         let luma = y * self.y.stride_bytes + x * 2;
         let chroma = (y / 2) * self.uv.stride_bytes + (x / 2) * 4;
@@ -273,6 +288,45 @@ mod tests {
 
     fn write(bytes: &mut [u8], offset: usize, sample: u16) {
         bytes[offset..offset + 2].copy_from_slice(&((sample << 6) | 0x3f).to_le_bytes());
+    }
+
+    #[test]
+    fn p010_nested_subcrop_reads_original_nonuniform_chroma_without_padding() {
+        let mut y = [0; 56];
+        for row in 0..4 {
+            for col in 0..6 {
+                write(&mut y, row * 14 + col * 2, 200 + (row * 10 + col) as u16);
+            }
+        }
+        let mut uv = [0; 28];
+        for row in 0..2 {
+            for col in 0..3 {
+                write(&mut uv, row * 14 + col * 4, 510 + (row * 25 + col * 9) as u16);
+                write(&mut uv, row * 14 + col * 4 + 2, 480 + (row * 11 + col * 8) as u16);
+            }
+        }
+        let parent = P010View::new(6, 4, YuvCrop { left: 1, top: 0, right: 6, bottom: 4 },
+            P010Rows { bytes: &y, stride_bytes: 14 },
+            P010Rows { bytes: &uv, stride_bytes: 14 }).unwrap();
+        let middle = parent.subcrop(YuvCrop { left: 2, top: 1, right: 6, bottom: 4 }).unwrap();
+        let bounds = YuvCrop { left: 3, top: 1, right: 6, bottom: 4 };
+        let tile = middle.subcrop(bounds).unwrap();
+        assert_eq!(tile.crop(), bounds);
+        assert!(matches!(middle.subcrop(parent.crop()), Err(P010Error::InvalidCrop)));
+        for row in 0..3 {
+            for col in 0..3 {
+                assert_eq!(tile.sample(col, row), parent.sample(col + 2, row + 1));
+            }
+        }
+        let mut full = [0_u32; 20];
+        parent.to_rgba10(P010RgbaMatrix::Bt709Limited, &mut full, 5).unwrap();
+        let mut cropped = [0x5a; 12];
+        assert_eq!(tile.to_rgba10(P010RgbaMatrix::Bt709Limited, &mut cropped, 4), Ok(11));
+        for row in 0..3 {
+            let offset = (row + 1) * 5 + 2;
+            assert_eq!(&cropped[row * 4..row * 4 + 3], &full[offset..offset + 3]);
+            assert_eq!(cropped[row * 4 + 3], 0x5a);
+        }
     }
 
     #[test]

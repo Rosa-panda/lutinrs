@@ -55,6 +55,19 @@ impl P010ImageView<'_> {
         )
     }
 
+    pub fn crop(&self) -> YuvCrop {
+        self.crop
+    }
+
+    /// Borrow an absolute subrectangle from this acquired image. Active
+    /// samples remain inside the validated parent; no second mapping occurs.
+    pub fn subcrop(&self, crop: YuvCrop) -> Result<P010ImageView<'_>, P010ImageError> {
+        if !self.crop.contains_nonempty(crop) {
+            return Err(P010ImageError::InvalidCrop);
+        }
+        Ok(P010ImageView { crop, planes: self.planes, _frame: PhantomData })
+    }
+
     pub fn sample(&self, x: usize, y: usize) -> Option<[u16; 3]> {
         let (w, h) = self.dimensions();
         if x >= w || y >= h {

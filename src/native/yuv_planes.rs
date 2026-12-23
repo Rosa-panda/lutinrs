@@ -22,11 +22,14 @@ impl YuvCrop {
         }
     }
 
+    pub(super) fn contains_nonempty(self, crop: Self) -> bool {
+        crop.left < crop.right && crop.top < crop.bottom
+            && crop.left >= self.left && crop.top >= self.top
+            && crop.right <= self.right && crop.bottom <= self.bottom
+    }
+
     fn relative_to_within(self, parent: Self) -> Result<Self, YuvPlaneError> {
-        if self.left >= self.right || self.top >= self.bottom
-            || self.left < parent.left || self.top < parent.top
-            || self.right > parent.right || self.bottom > parent.bottom
-        {
+        if !parent.contains_nonempty(self) {
             return Err(YuvPlaneError::InvalidCrop);
         }
         Ok(Self {
