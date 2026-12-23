@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.Application;
 import android.app.Instrumentation;
 import android.app.NotificationChannel;
+import android.app.NotificationChannelGroup;
 import android.app.NotificationManager;
 import android.content.pm.PackageManager;
 import android.content.Context;
@@ -41,6 +42,7 @@ public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkPipeCapacityRequest();
     private static native int checkNativeNotificationChannel(Context context, boolean present,
                                                             int importance, boolean appEnabled);
+    private static native int checkNativeNotificationGroup(Context context, boolean present, boolean blocked);
     private static native int checkClockOffsetChange();
     private static native int audioOutputsStep(Context context, ClassLoader parent, int phase);
 
@@ -288,6 +290,49 @@ public final class TelecomBindingProbe extends Instrumentation {
         return status[0];
     }
 
+    private int checkOwnNotificationGroupPolicy(final Context context) {
+        final int[] status = { 70 };
+        runOnMainSync(new Runnable() {
+            @Override public void run() {
+                final String groupId = "lutinrs-native-channel-group-fixture";
+                final String channelId = "lutinrs-native-grouped-channel-fixture";
+                if (context.getApplicationInfo().targetSdkVersion < 33
+                    || context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                        == PackageManager.PERMISSION_GRANTED) {
+                    return;
+                }
+                final NotificationManager manager = context.getSystemService(NotificationManager.class);
+                if (manager == null || manager.getNotificationChannelGroup(groupId) != null
+                    || manager.getNotificationChannel(channelId) != null) {
+                    status[0] = 71;
+                    return;
+                }
+                status[0] = checkNativeNotificationGroup(context, false, false);
+                if (status[0] != 0) return;
+                try {
+                    manager.createNotificationChannelGroup(new NotificationChannelGroup(groupId, "Disposable group"));
+                    final NotificationChannel channel = new NotificationChannel(
+                        channelId, "Disposable grouped channel", NotificationManager.IMPORTANCE_LOW);
+                    channel.setGroup(groupId);
+                    manager.createNotificationChannel(channel);
+                    final NotificationChannelGroup group = manager.getNotificationChannelGroup(groupId);
+                    if (group == null) {
+                        status[0] = 72;
+                        return;
+                    }
+                    status[0] = checkNativeNotificationGroup(context, true, group.isBlocked());
+                } finally {
+                    manager.deleteNotificationChannel(channelId);
+                    manager.deleteNotificationChannelGroup(groupId);
+                }
+                if (status[0] == 0) {
+                    status[0] = checkNativeNotificationGroup(context, false, false);
+                }
+            }
+        });
+        return status[0];
+    }
+
     private boolean checkNativeResourceContracts(Bundle output, Context context) throws InterruptedException {
         // The snapshot runs on the instrumentation thread after the listener was retired.
         return reportStep(output, "lutinrs_audio_output_inventory",
@@ -325,6 +370,9 @@ public final class TelecomBindingProbe extends Instrumentation {
             && reportStep(output, "lutinrs_own_notification_channel",
                           "verified absent and existing own notification channel policy without posting on Android",
                           checkOwnNotificationChannelPolicy(context))
+            && reportStep(output, "lutinrs_own_notification_group",
+                          "verified own notification channel group state without posting or requesting permission on Android",
+                          checkOwnNotificationGroupPolicy(context))
             && reportStep(output, "lutinrs_elapsed_clock_offset",
                           "verified chronological native clock-offset bounds without forcing suspend on Android",
                           checkClockOffsetChange());

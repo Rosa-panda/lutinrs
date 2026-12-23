@@ -977,3 +977,13 @@ It verifies the native lookup before creation, while present against
 the independent framework getter, and after deletion. It never posts.
 See [NotificationManager channel lookup](https://developer.android.com/reference/android/app/NotificationManager#getNotificationChannel(java.lang.String))
 and [Android notification channel behavior](https://developer.android.com/develop/ui/views/notifications/channels).
+
+The same readback also reports whether the channel has no group,
+its group state is unavailable, or Android explicitly reports the
+group blocked or not blocked. Group state is read on API 28+ and is
+independent from the app permission and the channel importance. The
+bridge does not read any group identifiers into Rust, change user
+policy or infer that a notification would be delivered. The API 35
+fixture compares an ephemeral own group's state to the framework's
+readback without posting or granting permission; it does not attempt
+to set a protected group restriction. See [channel group blocking](https://developer.android.com/reference/android/app/NotificationChannelGroup#isBlocked()).

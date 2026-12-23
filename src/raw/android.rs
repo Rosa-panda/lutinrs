@@ -144,7 +144,7 @@ pub(crate) mod resources;
 pub use documents::{DocumentSelection, SelectedDocument};
 #[path = "sharing.rs"]
 mod sharing;
-pub use notifications::{AppNotificationChannelPolicy, NotificationImportance, ReportedChannelImportance, TextNotification};
+pub use notifications::{AppNotificationChannelPolicy, NotificationChannelGroupState, NotificationImportance, ReportedChannelImportance, TextNotification};
 #[path = "window_insets.rs"]
 mod window_insets;
 pub use window_insets::{AppSystemBarIcons, AppWindowInsets, Insets};

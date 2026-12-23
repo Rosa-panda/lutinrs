@@ -58,12 +58,24 @@ impl ReportedChannelImportance {
     }
 }
 
+/// Own notification group readback. A group being unblocked does not
+/// override app permission, the channel setting, or Do Not Disturb.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotificationChannelGroupState {
+    MissingChannel,
+    Ungrouped,
+    Unavailable,
+    Blocked,
+    NotBlocked,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AppNotificationChannelPolicy {
     /// App-level setting plus its ordinary notification permission gate.
     pub app_notifications_enabled: bool,
     /// An absent channel is distinct from an existing blocked channel.
     pub channel_importance: Option<ReportedChannelImportance>,
+    pub channel_group: NotificationChannelGroupState,
 }
 
 /// User-visible text for an app-owned local notification. Resource icon
@@ -201,7 +213,11 @@ impl Manager<'_, '_> {
             Ok(enabled)
         }
     }
-    fn channel_importance(&self, channel_id: &str) -> Result<Option<ReportedChannelImportance>, Error> {
+    fn channel_policy(
+        &self,
+        channel_id: &str,
+        sdk: i32,
+    ) -> Result<(Option<ReportedChannelImportance>, NotificationChannelGroupState), Error> {
         let env = self.value.env;
         let key = new_key(env, channel_id)?;
         let get_channel = method_id(
@@ -216,7 +232,9 @@ impl Manager<'_, '_> {
             object_call(env, self.value.ptr, get_channel, &args, "NotificationManager.getNotificationChannel")
         } {
             Ok(channel) => channel,
-            Err(Error::NullResult("NotificationManager.getNotificationChannel")) => return Ok(None),
+            Err(Error::NullResult("NotificationManager.getNotificationChannel")) => {
+                return Ok((None, NotificationChannelGroupState::MissingChannel));
+            }
             Err(error) => return Err(error),
         };
         let class = env.find_class(c"android/app/NotificationChannel")?;
@@ -230,9 +248,65 @@ impl Manager<'_, '_> {
         if env.exception_pending()? {
             return Err(Error::PendingException);
         }
-        Ok(Some(ReportedChannelImportance::from_raw(raw)))
+        let group_state = self.channel_group_state(&channel, &class, sdk)?;
+        Ok((Some(ReportedChannelImportance::from_raw(raw)), group_state))
     }
 
+    fn channel_group_state(
+        &self,
+        channel: &OwnedRef<'_, '_>,
+        channel_class: &LocalClass<'_, '_>,
+        sdk: i32,
+    ) -> Result<NotificationChannelGroupState, Error> {
+        let env = self.value.env;
+        let group_id = method_id(
+            env, channel_class, c"getGroup", c"()Ljava/lang/String;", "NotificationChannel.getGroup",
+        )?;
+        let key = match unsafe {
+            object_call(env, channel.ptr, group_id, &[], "NotificationChannel.getGroup")
+        } {
+            Ok(key) => key,
+            Err(Error::NullResult("NotificationChannel.getGroup")) => return Ok(NotificationChannelGroupState::Ungrouped),
+            Err(error) => return Err(error),
+        };
+        if sdk < 28 {
+            return Ok(NotificationChannelGroupState::Unavailable);
+        }
+        let lookup = method_id(
+            env, &self.class, c"getNotificationChannelGroup",
+            c"(Ljava/lang/String;)Landroid/app/NotificationChannelGroup;",
+            "NotificationManager.getNotificationChannelGroup",
+        )?;
+        // Keep the exact returned Java String local; no identifier
+        // is copied to Rust or included in the public readback.
+        let args = [JValue { object: key.ptr.as_ptr() }];
+        let group = match unsafe {
+            object_call(env, self.value.ptr, lookup, &args, "NotificationManager.getNotificationChannelGroup")
+        } {
+            Ok(group) => group,
+            Err(Error::NullResult("NotificationManager.getNotificationChannelGroup")) => {
+                return Ok(NotificationChannelGroupState::Unavailable);
+            }
+            Err(error) => return Err(error),
+        };
+        let group_class = env.find_class(c"android/app/NotificationChannelGroup")?;
+        let method = method_id(
+            env, &group_class, c"isBlocked", c"()Z", "NotificationChannelGroup.isBlocked",
+        )?;
+        let table = env.ready_table()?;
+        let call = unsafe { addr_of!((*table).call_boolean_method_a).read() }
+            .ok_or(Error::MissingFunction("CallBooleanMethodA"))?;
+        // SAFETY: typed local group and the exact boolean method.
+        let blocked = unsafe { call(env.ptr.as_ptr(), group.ptr.as_ptr(), method.as_ptr(), core::ptr::null()) };
+        if env.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        Ok(if blocked == 0 {
+            NotificationChannelGroupState::NotBlocked
+        } else {
+            NotificationChannelGroupState::Blocked
+        })
+    }
     /// Private callers select fixed matching void descriptors.
     fn call_void(&self, name: &CStr, signature: &CStr, args: &[JValue]) -> Result<(), Error> {
         let env = self.value.env;
@@ -280,9 +354,9 @@ impl MainThread<'_, '_> {
         unsafe { manager(env, context) }?.enabled()
     }
     /// Read app-level notification policy and the existing channel's
-    /// current importance, without creating a channel, posting a
-    /// notification or requesting permission. This says nothing about
-    /// DND, channel groups, or whether a particular notification displays.
+    /// current importance and group blocking without creating anything,
+    /// posting, or requesting permission. This says nothing about DND
+    /// or whether a particular notification displays.
     ///
     /// # Safety
     /// Context is this app's live ordinary Context in this JNI frame,
@@ -297,13 +371,13 @@ impl MainThread<'_, '_> {
         }
         let env = self.env();
         let manager = unsafe { manager(env, context) }?;
-        let permission = env.android_api_level()? < 33
+        let sdk = env.android_api_level()?;
+        let permission = sdk < 33
             || unsafe { env.self_permission(context, "android.permission.POST_NOTIFICATIONS") }?
                 == PermissionState::Granted;
-        Ok(AppNotificationChannelPolicy {
-            app_notifications_enabled: permission && manager.enabled()?,
-            channel_importance: manager.channel_importance(channel_id)?,
-        })
+        let app_notifications_enabled = permission && manager.enabled()?;
+        let (channel_importance, channel_group) = manager.channel_policy(channel_id, sdk)?;
+        Ok(AppNotificationChannelPolicy { app_notifications_enabled, channel_importance, channel_group })
     }
 
     /// Ensure a normal app-owned channel exists. Android preserves user
