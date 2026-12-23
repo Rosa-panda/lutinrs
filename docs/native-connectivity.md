@@ -215,3 +215,19 @@ failure detection latency.
 
 References: [Linux tcp(7)](https://man7.org/linux/man-pages/man7/tcp.7.html)
 and [Linux v6.6 TCP option limits](https://raw.githubusercontent.com/torvalds/linux/v6.6/include/net/tcp.h).
+
+### App TCP socket memory
+
+`tcp_socket_memory` reads only the supplied TCP descriptor, without
+sending traffic or changing kernel options. The parser reads only
+complete kernel-returned words, requires the four base buffer fields,
+and reports optional fields as absent rather than zero when the kernel
+returns a shorter prefix. These are local kernel accounting values,
+including overhead, not payload bytes or process RSS. The loopback
+fixture compares the configured limits with the independent SO_RCVBUF
+and SO_SNDBUF getters at both app endpoints. Those two getters are also
+available as `tcp_socket_buffer_limits` if SO_MEMINFO is unavailable. The
+fixture makes no throughput or latency claim.
+
+References: [Linux v6.6 socket memory index ABI](https://raw.githubusercontent.com/torvalds/linux/v6.6/include/uapi/linux/sock_diag.h)
+and [kernel SO_MEMINFO implementation](https://raw.githubusercontent.com/torvalds/linux/v6.6/net/core/sock.c).

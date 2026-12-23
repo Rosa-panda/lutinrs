@@ -3,7 +3,10 @@ use core::{ffi::c_void, num::NonZeroU32};
 use std::{io, net::TcpStream, os::fd::AsRawFd, time::Duration};
 
 const SOL_SOCKET: i32 = 1;
+const SO_SNDBUF: i32 = 7;
+const SO_RCVBUF: i32 = 8;
 const SO_KEEPALIVE: i32 = 9;
+const SO_MEMINFO: i32 = 55;
 const IPPROTO_TCP: i32 = 6;
 const TCP_KEEPIDLE: i32 = 4;
 const TCP_KEEPINTVL: i32 = 5;
@@ -71,6 +74,95 @@ pub fn tcp_transport_info(stream: &TcpStream) -> io::Result<TcpTransportInfo> {
     }
     let initialized = bytes.get(..size as usize).ok_or_else(bad_prefix)?;
     decode(initialized)
+}
+
+/// Kernel memory/accounting fields for the borrowed app-owned TCP socket.
+/// Queue allocations and backlog bytes are not wire payload sizes or RSS.
+/// None on a trailing field means the kernel did not report it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct TcpSocketMemory {
+    pub receive_allocated_bytes: u32,
+    pub receive_limit_bytes: u32,
+    pub write_allocated_bytes: u32,
+    pub send_limit_bytes: u32,
+    pub forward_allocated_bytes: Option<u32>,
+    pub write_queued_bytes: Option<u32>,
+    pub option_memory_bytes: Option<u32>,
+    pub backlog_bytes: Option<u32>,
+    pub socket_drops: Option<u32>,
+}
+
+/// Read the kernel's configured limits for the app stream. Linux's
+/// buffer limits are accounting budgets; this is not queued payload size.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TcpSocketBufferLimits {
+    pub receive_bytes: NonZeroU32,
+    pub send_bytes: NonZeroU32,
+}
+
+/// This uses the independent SO_RCVBUF and SO_SNDBUF getters and remains
+/// useful when the kernel does not offer SO_MEMINFO.
+pub fn tcp_socket_buffer_limits(stream: &TcpStream) -> io::Result<TcpSocketBufferLimits> {
+    let positive = |option| {
+        let value = read_tcp_c_int(stream, SOL_SOCKET, option)?;
+        u32::try_from(value)
+            .ok()
+            .and_then(NonZeroU32::new)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid TCP buffer limit"))
+    };
+    Ok(TcpSocketBufferLimits {
+        receive_bytes: positive(SO_RCVBUF)?,
+        send_bytes: positive(SO_SNDBUF)?,
+    })
+}
+
+/// Read Linux SO_MEMINFO on this stream only. No changes to buffer sizes,
+/// no traffic, and no other socket is queried. Unsupported kernels return
+/// their native socket error rather than a fabricated all-zero snapshot.
+pub fn tcp_socket_memory(stream: &TcpStream) -> io::Result<TcpSocketMemory> {
+    let mut record = [0_u8; 9 * size_of::<u32>()];
+    let mut length = record.len() as u32;
+    // SAFETY: writable size-limited record, exact Bionic socklen_t and
+    // borrowed app-owned stream retained across the native call.
+    if unsafe {
+        getsockopt(
+            stream.as_raw_fd(), SOL_SOCKET, SO_MEMINFO, record.as_mut_ptr().cast(), &mut length,
+        )
+    } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let returned = record.get(..length as usize).ok_or_else(invalid_socket_memory)?;
+    decode_socket_memory(returned)
+}
+
+fn invalid_socket_memory() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid SO_MEMINFO returned prefix")
+}
+
+fn decode_socket_memory(record: &[u8]) -> io::Result<TcpSocketMemory> {
+    if record.len() < 4 * size_of::<u32>()
+        || record.len() > 9 * size_of::<u32>()
+        || !record.len().is_multiple_of(size_of::<u32>())
+    {
+        return Err(invalid_socket_memory());
+    }
+    let field = |position: usize| {
+        let i = position * size_of::<u32>();
+        let word: [u8; 4] = record.get(i..i + 4)?.try_into().ok()?;
+        Some(u32::from_ne_bytes(word))
+    };
+    Ok(TcpSocketMemory {
+        receive_allocated_bytes: field(0).ok_or_else(invalid_socket_memory)?,
+        receive_limit_bytes: field(1).ok_or_else(invalid_socket_memory)?,
+        write_allocated_bytes: field(2).ok_or_else(invalid_socket_memory)?,
+        send_limit_bytes: field(3).ok_or_else(invalid_socket_memory)?,
+        forward_allocated_bytes: field(4),
+        write_queued_bytes: field(5),
+        option_memory_bytes: field(6),
+        backlog_bytes: field(7),
+        socket_drops: field(8),
+    })
 }
 
 /// Read this socket's configured transport timeout. None is the kernel
@@ -201,13 +293,13 @@ pub enum TcpKeepaliveOption {
 
 pub fn tcp_keepalive(stream: &TcpStream) -> io::Result<TcpKeepalive> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid TCP keepalive readback");
-    let enabled = match read_keepalive_int(stream, SOL_SOCKET, SO_KEEPALIVE)? {
+    let enabled = match read_tcp_c_int(stream, SOL_SOCKET, SO_KEEPALIVE)? {
         0 => false,
         1 => true,
         _ => return Err(invalid()),
     };
     let positive = |name| {
-        let value = read_keepalive_int(stream, IPPROTO_TCP, name)?;
+        let value = read_tcp_c_int(stream, IPPROTO_TCP, name)?;
         u32::try_from(value)
             .ok()
             .and_then(NonZeroU32::new)
@@ -266,7 +358,7 @@ fn keepalive_option(option: TcpKeepaliveOption) -> io::Result<(i32, i32, i32)> {
     }
 }
 
-fn read_keepalive_int(stream: &TcpStream, level: i32, name: i32) -> io::Result<i32> {
+fn read_tcp_c_int(stream: &TcpStream, level: i32, name: i32) -> io::Result<i32> {
     let mut value = 0_i32;
     let mut length = size_of::<i32>() as u32;
     // SAFETY: a writable fixed-size C int on a live app-owned socket.
@@ -278,7 +370,7 @@ fn read_keepalive_int(stream: &TcpStream, level: i32, name: i32) -> io::Result<i
         return Err(io::Error::last_os_error());
     }
     if length != size_of::<i32>() as u32 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid keepalive option width"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid TCP socket integer option width"));
     }
     Ok(value)
 }
@@ -412,6 +504,38 @@ mod tests {
         set_tcp_keepalive(&sender, TcpKeepaliveOption::Enabled(!initial.enabled)).unwrap();
         assert_eq!(tcp_keepalive(&alias).unwrap(), TcpKeepalive { enabled: !initial.enabled, ..tuned });
         assert_eq!(tcp_keepalive(&peer).unwrap(), initial_peer);
+    }
+
+    #[test]
+    fn socket_memory_uses_the_returned_prefix_and_keeps_zero_distinct_from_absent() {
+        let mut raw = Vec::new();
+        for value in [9_u32, 1024, u32::MAX, 4096, 0, 37, 0, 0, 0] {
+            raw.extend_from_slice(&value.to_ne_bytes());
+        }
+        assert!(decode_socket_memory(&raw[..15]).is_err());
+        assert!(decode_socket_memory(&raw[..17]).is_err());
+        let brief = decode_socket_memory(&raw[..16]).unwrap();
+        assert_eq!(brief.write_allocated_bytes, u32::MAX);
+        assert_eq!(brief.receive_limit_bytes, 1024);
+        assert_eq!(brief.send_limit_bytes, 4096);
+        assert_eq!(brief.forward_allocated_bytes, None);
+        let full = decode_socket_memory(&raw).unwrap();
+        assert_eq!(full.forward_allocated_bytes, Some(0));
+        assert_eq!(full.write_queued_bytes, Some(37));
+        assert_eq!(full.socket_drops, Some(0));
+    }
+
+    #[test]
+    fn socket_memory_is_readable_on_both_private_loopback_endpoints() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        for stream in [&sender, &peer] {
+            let stats = tcp_socket_memory(stream).unwrap();
+            let limits = tcp_socket_buffer_limits(stream).unwrap();
+            assert_eq!(stats.receive_limit_bytes, limits.receive_bytes.get());
+            assert_eq!(stats.send_limit_bytes, limits.send_bytes.get());
+        }
     }
 
     #[test]

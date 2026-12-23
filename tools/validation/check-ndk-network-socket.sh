@@ -15,6 +15,11 @@ cat > "$src" <<'C'
 static_assert(std::is_same_v<net_handle_t,uint64_t>);
 static_assert(std::is_same_v<decltype(&android_setsocknetwork),int(*)(uint64_t,int)>);
 static_assert(NETWORK_UNSPECIFIED == uint64_t{0});
+#include <linux/sock_diag.h>
+static_assert(SO_SNDBUF==7 && SO_RCVBUF==8 && SO_MEMINFO==55);
+static_assert(SK_MEMINFO_RMEM_ALLOC==0 && SK_MEMINFO_RCVBUF==1 && SK_MEMINFO_WMEM_ALLOC==2 &&
+              SK_MEMINFO_SNDBUF==3 && SK_MEMINFO_FWD_ALLOC==4 && SK_MEMINFO_WMEM_QUEUED==5 &&
+              SK_MEMINFO_OPTMEM==6 && SK_MEMINFO_BACKLOG==7 && SK_MEMINFO_DROPS==8 && SK_MEMINFO_VARS>=9);
 static_assert(SOL_SOCKET==1 && SO_RCVBUF==8 && SO_TIMESTAMPNS_NEW==64 && SO_RXQ_OVFL==40 && MSG_CTRUNC==8 && MSG_TRUNC==0x20 && MSG_DONTWAIT==0x40);
 static_assert(sizeof(socklen_t)==4 && sizeof(iovec)==2*sizeof(void*));
 static_assert(sizeof(msghdr)==7*sizeof(void*) && offsetof(msghdr,msg_iov)==2*sizeof(void*) && offsetof(msghdr,msg_control)==4*sizeof(void*) && offsetof(msghdr,msg_flags)==6*sizeof(void*));

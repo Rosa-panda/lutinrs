@@ -392,7 +392,8 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateT
 ) -> i32 {
     use lutin_android_bridge::native::{
         set_tcp_keepalive, set_tcp_notsent_low_watermark, set_tcp_user_timeout, tcp_keepalive,
-        tcp_notsent_low_watermark, tcp_transport_info, tcp_user_timeout, TcpKeepalive,
+        tcp_notsent_low_watermark, tcp_socket_buffer_limits, tcp_socket_memory, tcp_transport_info,
+        tcp_user_timeout, TcpKeepalive,
         TcpKeepaliveOption,
     };
     use std::num::NonZeroU32;
@@ -460,6 +461,16 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateT
             return Err(43);
         }
         set_tcp_keepalive(&sender, TcpKeepaliveOption::Enabled(before.enabled)).map_err(|_| 44)?;
+        for stream in [&sender, &receiver] {
+            let memory = tcp_socket_memory(stream).map_err(|_| 45)?;
+            let limits = tcp_socket_buffer_limits(stream).map_err(|_| 46)?;
+            if memory.receive_limit_bytes != limits.receive_bytes.get()
+                || memory.send_limit_bytes != limits.send_bytes.get()
+            {
+                return Err(47);
+            }
+        }
+
 
 
         Ok(())
