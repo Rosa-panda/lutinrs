@@ -186,6 +186,10 @@ mod p010_image;
 pub use p010_image::{P010ImageError, P010ImageView};
 pub use yuv_planes::{ConvertedYuvRgba, Yuv420View, YuvCrop, YuvPlane, YuvPlaneBytes, YuvPlaneError, YuvRgbaError, YuvRgbaMatrix};
 #[cfg(any(target_os = "android", test))]
+mod camera_dynamic_range;
+#[cfg(any(target_os = "android", test))]
+pub use camera_dynamic_range::{CameraDynamicRangeCatalog, CameraDynamicRangeCheck, CameraDynamicRangeProfile};
+#[cfg(any(target_os = "android", test))]
 mod camera_metadata;
 #[cfg(any(target_os = "android", test))]
 pub use camera_metadata::{

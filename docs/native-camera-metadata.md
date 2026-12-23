@@ -276,3 +276,25 @@ exercise nonzero skew, and check rounding at the exclusive edge. The
 Android fixture uses synthetic intrinsics with virtual-camera geometry;
 it neither claims native calibration availability nor opens a camera.
 See the [Android pixel-center and coordinate-origin contract](https://developer.android.com/reference/android/hardware/camera2/CameraCharacteristics#LENS_INTRINSIC_CALIBRATION).
+
+### Check HDR profiles before composing a capture request
+
+`dynamic_range_profiles()` validates Android's native triples without
+allocating and distinguishes a missing characteristic from a malformed
+map. The standard SDR profile has no explicit row: like Android 15's
+framework, the Rust view derives its peers from the advertised 10-bit
+profiles. A zero peer bitmap imposes no constraint for an advertised
+profile; unknown single-bit profiles remain readable when advertised.
+Conflicting or duplicate rows and references to unadvertised peers fail
+closed. A profile is always compatible with itself. The extra-latency
+field is a metadata hint, not a performance measurement.
+
+Call `check_request` to reject mixed-range requests that violate these
+static profile constraints. A fit does not guarantee a size, format,
+frame rate, or whole capture session is supported. The implementation
+does not open a camera or read any image. Host cases cover synthetic HDR
+mixtures; the software-camera fixture only compares what its own
+characteristics report before and after copying the metadata.
+
+References: [public NDK camera metadata](https://developer.android.com/ndk/reference/group/camera)
+and [AOSP Android 15 DynamicRangeProfiles](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/hardware/camera2/params/DynamicRangeProfiles.java).

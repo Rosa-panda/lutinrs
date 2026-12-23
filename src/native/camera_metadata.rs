@@ -53,6 +53,7 @@ pub enum CameraMetadataError {
     MalformedOutputTiming,
     MalformedAeRates,
     MalformedOutputCapacity,
+    MalformedDynamicRangeProfiles,
     MalformedPipelineMetadata,
     MalformedPlacement,
     MalformedSensorArrays,
@@ -1409,6 +1410,24 @@ mod android {
             match self.entry(REQUEST_MAX_NUM_OUTPUT_STREAMS)? {
                 Some(CameraMetadataValues::Int32(raw)) => output_capacity(raw).map(Some),
                 Some(_) => Err(CameraMetadataError::MalformedOutputCapacity),
+                None => Ok(None),
+            }
+        }
+
+        /// Advertised per-request HDR profile constraints of this camera.
+        /// None means the characteristic was not reported; no capture or
+        /// session configuration is performed.
+        pub fn dynamic_range_profiles(
+            &mut self,
+        ) -> Result<Option<super::super::CameraDynamicRangeCatalog<'_>>, CameraMetadataError> {
+            const AVAILABLE_DYNAMIC_RANGE_PROFILES_MAP: u32 = 0x000c_0013;
+            match self.entry(AVAILABLE_DYNAMIC_RANGE_PROFILES_MAP)? {
+                Some(CameraMetadataValues::Int64(raw)) => {
+                    super::super::CameraDynamicRangeCatalog::parse(raw)
+                        .map(Some)
+                        .ok_or(CameraMetadataError::MalformedDynamicRangeProfiles)
+                }
+                Some(_) => Err(CameraMetadataError::MalformedDynamicRangeProfiles),
                 None => Ok(None),
             }
         }

@@ -1,8 +1,26 @@
 //! CI fixture for static metadata from an explicitly configured virtual camera.
 use core::ffi::c_void;
 use lutin_android_bridge::native::{
-    CameraCharacteristicsSource, CameraLegacyBrownConrady, CameraLensIntrinsics, CameraManualPreflight, CameraManualSensorAssessment, CameraManualSensorTarget, CameraMetadataError, CameraSensorArrays, CameraStreamDirection, CameraStreamMode,
+    CameraCharacteristicsSource, CameraDynamicRangeCatalog, CameraDynamicRangeProfile, CameraLegacyBrownConrady, CameraLensIntrinsics, CameraManualPreflight, CameraManualSensorAssessment, CameraManualSensorTarget, CameraMetadataError, CameraSensorArrays, CameraStreamDirection, CameraStreamMode,
 };
+
+fn profile_summary(catalog: CameraDynamicRangeCatalog<'_>) -> (u64, u64) {
+    let mut supported = 0;
+    let mut latency = 0;
+    for bit in 0..63 {
+        let value = 1u64 << bit;
+        let Some(profile) = CameraDynamicRangeProfile::from_raw(value) else {
+            continue;
+        };
+        if catalog.supports(profile) {
+            supported |= value;
+        }
+        if catalog.has_extra_latency(profile) == Some(true) {
+            latency |= value;
+        }
+    }
+    (supported, latency)
+}
 
 #[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyStaticCameraMetadata(
@@ -115,6 +133,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         if !capacity.check_output_counts(capacity).within_counts() {
             return Ok(31);
         }
+        let profiles = view.dynamic_range_profiles()?.map(profile_summary);
         let pipeline = view.request_pipeline()?;
         if pipeline.maximum_depth.is_none() || pipeline.control_sync_latency.is_none() {
             return Ok(34);
@@ -189,6 +208,9 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         if second.output_capacity()? != Some(capacity) {
             return Ok(32);
         }
+        if second.dynamic_range_profiles()?.map(profile_summary) != profiles {
+            return Ok(60);
+        }
         if second.request_pipeline()? != pipeline {
             return Ok(35);
         }
@@ -230,6 +252,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         Err(CameraMetadataError::MalformedLegacyLensDistortion) => 58,
         Err(CameraMetadataError::MalformedAeRates) => 29,
         Err(CameraMetadataError::MalformedOutputCapacity) => 33,
+        Err(CameraMetadataError::MalformedDynamicRangeProfiles) => 61,
         Err(CameraMetadataError::MalformedPipelineMetadata) => 36,
         Err(CameraMetadataError::MalformedSensorArrays) => 40,
         Err(CameraMetadataError::MalformedManualSensorLimits) => 43,
