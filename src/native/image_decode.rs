@@ -519,57 +519,110 @@ mod android {
         encoded: &[u8],
         max_source_pixels: u64,
     ) -> Result<NativeImageSourceHeader, ImageDecodeError> {
-        if encoded.is_empty() || max_source_pixels == 0 {
-            return Err(ImageDecodeError::InvalidInput);
+        NativeImageSource::open(encoded, max_source_pixels).map(|source| source.header)
+    }
+
+    /// An Android decoder not yet configured for output, whose bytes stay
+    /// borrowed. Inspect its source header, then consume the same handle
+    /// to configure output without creating a second native decoder.
+    pub struct NativeImageSource<'encoded> {
+        decoder: DecoderHandle,
+        header: NativeImageSourceHeader,
+        _input: PhantomData<&'encoded [u8]>,
+        _thread: PhantomData<Rc<()>>,
+    }
+
+    impl<'encoded> NativeImageSource<'encoded> {
+        /// Read the header and reject source geometry over the caller's limit.
+        pub fn open(
+            encoded: &'encoded [u8],
+            max_source_pixels: u64,
+        ) -> Result<Self, ImageDecodeError> {
+            if encoded.is_empty() || max_source_pixels == 0 {
+                return Err(ImageDecodeError::InvalidInput);
+            }
+            let api = api()?;
+            let (mime, alpha, bitmap_format, data_space) = (
+                api.header_mime.ok_or(ImageDecodeError::Unavailable)?,
+                api.header_alpha.ok_or(ImageDecodeError::Unavailable)?,
+                api.header_bitmap_format.ok_or(ImageDecodeError::Unavailable)?,
+                api.header_data_space.ok_or(ImageDecodeError::Unavailable)?,
+            );
+            let mut raw = core::ptr::null_mut();
+            // SAFETY: the immutable source and out parameter live for this call,
+            // and the owner keeps its borrow until the handle is dropped.
+            check("AImageDecoder_createFromBuffer", unsafe {
+                (api.open)(encoded.as_ptr().cast(), encoded.len(), &mut raw)
+            })?;
+            let decoder = DecoderHandle {
+                api,
+                raw: NonNull::new(raw).ok_or(ImageDecodeError::InvalidInput)?,
+            };
+            // SAFETY: the native header is borrowed from this live decoder.
+            let header = unsafe { (api.header)(decoder.raw.as_ptr()) };
+            if header.is_null() {
+                return Err(ImageDecodeError::InvalidGeometry);
+            }
+            let (width, height) = header_size_within_limit(
+                unsafe { (api.width)(header) },
+                unsafe { (api.height)(header) },
+                max_source_pixels,
+            )?;
+            let mime = unsafe { mime(header) };
+            if mime.is_null() {
+                return Err(ImageDecodeError::InvalidSourceMime);
+            }
+            // SAFETY: the NDK returns a NUL-terminated MIME literal. Keep only
+            // an owned text copy here, not a decoder- or library-bound pointer.
+            let mime = unsafe { CStr::from_ptr(mime) }
+                .to_str()
+                .ok()
+                .filter(|mime| !mime.is_empty() && mime.len() <= 127 && mime.is_ascii())
+                .ok_or(ImageDecodeError::InvalidSourceMime)?;
+            let header = NativeImageSourceHeader {
+                width,
+                height,
+                mime: mime.into(),
+                first_frame_alpha: ImageHeaderAlpha::from_native_flags(unsafe { alpha(header) }),
+                default_bitmap_format: unsafe { bitmap_format(header) },
+                default_data_space: crate::native::AndroidDataSpace::from_raw(unsafe {
+                    data_space(header)
+                }),
+            };
+            Ok(Self {
+                decoder,
+                header,
+                _input: PhantomData,
+                _thread: PhantomData,
+            })
         }
-        let api = api()?;
-        let (mime, alpha, bitmap_format, data_space) = (
-            api.header_mime.ok_or(ImageDecodeError::Unavailable)?,
-            api.header_alpha.ok_or(ImageDecodeError::Unavailable)?,
-            api.header_bitmap_format.ok_or(ImageDecodeError::Unavailable)?,
-            api.header_data_space.ok_or(ImageDecodeError::Unavailable)?,
-        );
-        let mut raw = core::ptr::null_mut();
-        // SAFETY: the immutable source and out parameter live for this call,
-        // and the handle is dropped before the borrow can end.
-        check("AImageDecoder_createFromBuffer", unsafe {
-            (api.open)(encoded.as_ptr().cast(), encoded.len(), &mut raw)
-        })?;
-        let decoder = DecoderHandle {
-            api,
-            raw: NonNull::new(raw).ok_or(ImageDecodeError::InvalidInput)?,
-        };
-        // SAFETY: the native header is borrowed from this live decoder.
-        let header = unsafe { (api.header)(decoder.raw.as_ptr()) };
-        if header.is_null() {
-            return Err(ImageDecodeError::InvalidGeometry);
+
+        pub fn header(&self) -> &NativeImageSourceHeader {
+            &self.header
         }
-        let (width, height) = header_size_within_limit(
-            unsafe { (api.width)(header) },
-            unsafe { (api.height)(header) },
-            max_source_pixels,
-        )?;
-        let mime = unsafe { mime(header) };
-        if mime.is_null() {
-            return Err(ImageDecodeError::InvalidSourceMime);
+
+        /// Configure full-size premultiplied RGBA output on the same handle.
+        pub fn into_rgba(
+            self,
+            max_output_bytes: usize,
+        ) -> Result<NativeImageDecoder<'encoded>, ImageDecodeError> {
+            if max_output_bytes == 0 {
+                return Err(ImageDecodeError::InvalidInput);
+            }
+            NativeImageDecoder::configure(self.decoder, max_output_bytes, None)
         }
-        // SAFETY: the NDK returns a NUL-terminated MIME literal. Keep only
-        // an owned text copy here, not a decoder- or library-bound pointer.
-        let mime = unsafe { CStr::from_ptr(mime) }
-            .to_str()
-            .ok()
-            .filter(|mime| !mime.is_empty() && mime.len() <= 127 && mime.is_ascii())
-            .ok_or(ImageDecodeError::InvalidSourceMime)?;
-        Ok(NativeImageSourceHeader {
-            width,
-            height,
-            mime: mime.into(),
-            first_frame_alpha: ImageHeaderAlpha::from_native_flags(unsafe { alpha(header) }),
-            default_bitmap_format: unsafe { bitmap_format(header) },
-            default_data_space: crate::native::AndroidDataSpace::from_raw(unsafe {
-                data_space(header)
-            }),
-        })
+
+        /// Configure sampled and optionally cropped premultiplied RGBA
+        /// output on this handle. The options may impose a stricter source
+        /// cap than the one applied when opening.
+        pub fn into_sampled_rgba(
+            self,
+            options: SampledImageDecode,
+            crop: Option<ImageCrop>,
+        ) -> Result<NativeImageDecoder<'encoded>, ImageDecodeError> {
+            let plan = DecodePlan::new(options, crop)?;
+            NativeImageDecoder::configure(self.decoder, options.max_output_bytes, Some(plan))
+        }
     }
 
     /// First-frame Android NDK image decoder on API30+. The input bytes or
@@ -773,6 +826,15 @@ mod android {
                 api,
                 raw: NonNull::new(raw).ok_or(ImageDecodeError::InvalidInput)?,
             };
+            Self::configure(handle, max_output_bytes, sampled)
+        }
+
+        fn configure(
+            handle: DecoderHandle,
+            max_output_bytes: usize,
+            sampled: Option<DecodePlan>,
+        ) -> Result<Self, ImageDecodeError> {
+            let api = handle.api;
             let decoder = handle.raw.as_ptr();
             let header = unsafe { (api.header)(decoder) };
             if header.is_null() {
@@ -1471,7 +1533,7 @@ mod android {
 #[cfg(target_os = "android")]
 pub use android::{
     DecodedPackedRgba, DecodedRgba, DecodedRgbaF16, NativeAnimatedImageFrame,
-    NativeF16ImageDecoder, NativeImageAnimation, NativeImageDecoder, NativePackedImageDecoder,
+    NativeF16ImageDecoder, NativeImageAnimation, NativeImageDecoder, NativeImageSource, NativePackedImageDecoder,
     probe_native_image_source_header,
 };
 

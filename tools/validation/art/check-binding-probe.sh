@@ -47,6 +47,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_pipe_capacity_request=verifie
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_published_sparse_file=verified app-private sparse extent and stable old inode and reader cursor on Android' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_staged_clear=verified native range clearing preserves stage size cursor and old publication on Android' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_image_source_header=verified native PNG and JPEG source headers without decoding pixels on Android' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_image_source_reuse=verified native header-to-cropped pixel decode through one owned Android decoder' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_own_notification_channel=verified absent and existing own notification channel policy without posting on Android' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_own_notification_group=verified own notification channel group state without posting or requesting permission on Android' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_elapsed_clock_offset=verified chronological native clock-offset bounds without forcing suspend on Android' <<< "$result")" = 1

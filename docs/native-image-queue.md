@@ -433,7 +433,9 @@ public API 30 NDK parser and copies out the MIME, default output geometry,
 bitmap format, first-frame alpha classification and exact default Android
 dataspace. No pixel output is configured or decoded. The returned MIME is
 owned; no source borrow or decoder handle escapes. Dimensions are the
-decoder's default output dimensions, not raw file or preview coordinates.
+decoder's default output dimensions before scaling and cropping; Android
+[applies encoded EXIF orientation](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/libs/hwui/hwui/ImageDecoder.cpp#L197-L210),
+so the logical size is not necessarily the raw stored size.
 Possible alpha describes only the first frame; an unknown dataspace stays
 unknown, and an output-format code does not identify the encoded format.
 
@@ -443,3 +445,16 @@ header; it does not budget the native parser itself. See the
 and [AOSP's SkCodec-backed getters](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/native/graphics/jni/imagedecoder.cpp).
 The Android fixture checks a disposable transparent PNG and opaque JPEG
 with different output geometry, plus budget rejection without pixel output.
+
+
+When the next step is decoding, use `NativeImageSource::open`, consult
+`header()`, then move it into `into_rgba` or `into_sampled_rgba`. This
+avoids creating a second decoder just to inspect the first. The same
+thread-affine handle retains its input borrow until it is dropped; any
+failed configuration consumes and releases it. A source inspection does
+not guarantee output space: the RGBA layout checks its separate byte budget,
+and sampled output can impose a stricter full-source pixel limit. The
+Android fixture decodes one exact cropped pixel after header inspection
+and separately checks both budget-refusal paths. The same non-square JPEG
+with EXIF orientation 1 vs. 6 checks the logical header and output sizes.
+A successful header read does not guarantee a complete pixel decode.

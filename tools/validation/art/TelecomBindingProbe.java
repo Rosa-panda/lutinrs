@@ -43,6 +43,7 @@ public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkPublishedSparseFile(Context context);
     private static native int checkStagedClear(Context context);
     private static native int checkImageSourceHeader();
+    private static native int checkImageSourceReuse();
     private static native int checkNativeNotificationChannel(Context context, boolean present,
                                                             int importance, boolean appEnabled);
     private static native int checkNativeNotificationGroup(Context context, boolean present, boolean blocked);
@@ -379,6 +380,9 @@ public final class TelecomBindingProbe extends Instrumentation {
             && reportStep(output, "lutinrs_image_source_header",
                           "verified native PNG and JPEG source headers without decoding pixels on Android",
                           checkImageSourceHeader())
+            && reportStep(output, "lutinrs_image_source_reuse",
+                          "verified native header-to-cropped pixel decode through one owned Android decoder",
+                          checkImageSourceReuse())
             && reportStep(output, "lutinrs_own_notification_channel",
                           "verified absent and existing own notification channel policy without posting on Android",
                           checkOwnNotificationChannelPolicy(context))

@@ -98,3 +98,95 @@ fn check_image_source_header() -> Result<(), i32> {
     }
     Ok(())
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkImageSourceReuse(
+    _: *mut core::ffi::c_void,
+    _: *mut core::ffi::c_void,
+) -> i32 {
+    check_image_source_reuse().err().unwrap_or_default()
+}
+
+fn check_image_source_reuse() -> Result<(), i32> {
+    use lutin_android_bridge::native::{
+        encode_native_image, encode_native_png, ImageCompressionLevel, ImageCrop, ImageDecodeError,
+        NativeImageEncoding, NativeImageSource, SampledImageDecode,
+    };
+    let mut png = Vec::new();
+    encode_native_png(&[255, 0, 0, 255, 0, 0, 255, 255], 2, 1, 8, 4096, &mut png)
+        .map_err(|_| 1)?;
+    let source = NativeImageSource::open(&png, 2).map_err(|_| 2)?;
+    if source.header().width != 2 || source.header().height != 1 {
+        return Err(2);
+    }
+    let crop = ImageCrop {
+        left: 1,
+        top: 0,
+        right: 2,
+        bottom: 1,
+    };
+    let plan = SampledImageDecode {
+        sample_size: 1,
+        max_source_pixels: 2,
+        max_output_bytes: 4,
+    };
+    let mut decoder = source.into_sampled_rgba(plan, Some(crop)).map_err(|_| 3)?;
+    let mut pixel = [0; 4];
+    let pixels = decoder.decode_into(&mut pixel, 4).map_err(|_| 4)?;
+    if pixels.row(0) != Some(&[0, 0, 255, 255]) {
+        return Err(4);
+    }
+    drop(decoder);
+
+    let full = NativeImageSource::open(&png, 2).map_err(|_| 5)?;
+    if !matches!(full.into_rgba(4), Err(ImageDecodeError::ExceedsOutputBudget)) {
+        return Err(5);
+    }
+    let source = NativeImageSource::open(&png, 2).map_err(|_| 6)?;
+    let strict = SampledImageDecode { max_source_pixels: 1, ..plan };
+    if !matches!(
+        source.into_sampled_rgba(strict, Some(crop)),
+        Err(ImageDecodeError::ExceedsSourcePixelBudget)
+    ) {
+        return Err(6);
+    }
+    // Same 3x2 content, only EXIF IFD0 Orientation differs. The NDK
+    // exposes logical output dimensions, which swap for orientation 6.
+    let mut jpeg = Vec::new();
+    encode_native_image(
+        NativeImageEncoding::Jpeg(ImageCompressionLevel::new(90).ok_or(7)?),
+        &[255; 24],
+        3,
+        2,
+        12,
+        4096,
+        &mut jpeg,
+    )
+    .map_err(|_| 7)?;
+    if !jpeg.starts_with(&[0xff, 0xd8]) {
+        return Err(7);
+    }
+    for (orientation, expected) in [(1, (3, 2)), (6, (2, 3))] {
+        let app1 = [
+            0xff, 0xe1, 0, 34, b'E', b'x', b'i', b'f', 0, 0, // marker and EXIF identifier
+            b'I', b'I', 42, 0, 8, 0, 0, 0, // little-endian TIFF and IFD0 offset
+            1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, orientation, 0, 0, 0, // one SHORT
+            0, 0, 0, 0, // no next IFD
+        ];
+        let mut tagged = Vec::with_capacity(jpeg.len() + app1.len());
+        tagged.extend_from_slice(&jpeg[..2]);
+        tagged.extend_from_slice(&app1);
+        tagged.extend_from_slice(&jpeg[2..]);
+        let source = NativeImageSource::open(&tagged, 6).map_err(|_| 8)?;
+        if (source.header().width, source.header().height) != expected {
+            return Err(8);
+        }
+        let output = source.into_rgba(24).map_err(|_| 9)?;
+        if (output.layout().width(), output.layout().height())
+            != (expected.0 as usize, expected.1 as usize)
+        {
+            return Err(9);
+        }
+    }
+    Ok(())
+}
