@@ -160,6 +160,11 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             sample.addBatch(2020L, new MotionEvent.PointerCoords[] {
                 pointerCoords(3.5f, 4.25f, 0.75f), pointerCoords(13.5f, 14.25f, 0.625f)
             }, 0);
+            // Only the local transform changes. Do not inject the fixture.
+            sample.offsetLocation(32.0f, -4.0f);
+            if (sample.getRawX(0) != 3.5f || sample.getRawY(0) != 4.25f
+                    || sample.getRawX(1) != 13.5f || sample.getRawY(1) != 14.25f
+                    || sample.getX(1) != 45.5f || sample.getY(1) != 10.25f) return 18;
             int copied = copyOwnMotionEvent(sample, new Object());
             if (copied != 0) return copied;
         } finally {
@@ -474,7 +479,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             if (motion == 0) result.putString("lutinrs_java_motion", "verified native app MotionEvent copy and batched axes after recycle on ART");
             else result.putInt("lutinrs_java_motion_failure", motion);
             int multiMotion = checkMultiMotionEventCopy();
-            if (multiMotion == 0) result.putString("lutinrs_java_multi_motion", "verified two reordered app pointers and historical axes on ART");
+            if (multiMotion == 0) result.putString("lutinrs_java_multi_motion", "verified two reordered app pointers, historical axes and distinct current coordinate spaces on ART");
             else result.putInt("lutinrs_java_multi_motion_error", multiMotion);
             if (hardware == 0) {
                 result.putString("lutinrs_java_hardware_buffer", "verified independent app HardwareBuffer owners across JNI on ART");

@@ -115,6 +115,16 @@ impl PointerTool {
         }
     }
 }
+/// Current coordinates for one pointer on the same app-delivered event.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MotionCoordinateSpaces {
+    /// Android's coordinates after the event's local transform.
+    pub local: [f32; 2],
+    /// Android's raw display-space coordinates. Not physical panel pixels,
+    /// and not coordinates inferred from a presumed view offset.
+    pub display: [f32; 2],
+}
+
 /// Metadata accompanying a caller-selected set of axis values. Button
 /// and source masks describe the event, not a separately sampled past state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

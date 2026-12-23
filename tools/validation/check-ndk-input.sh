@@ -32,6 +32,8 @@ _Static_assert(AMOTION_EVENT_AXIS_HAT_X==15&&AMOTION_EVENT_AXIS_HAT_Y==16&&AMOTI
 _Static_assert(AMOTION_EVENT_AXIS_DISTANCE==24&&AMOTION_EVENT_AXIS_TILT==25&&AMOTION_EVENT_AXIS_SCROLL==26&&AMOTION_EVENT_AXIS_RELATIVE_X==27&&AMOTION_EVENT_AXIS_RELATIVE_Y==28,"stylus and relative axes");
 TYPE(AMotionEvent_getX,float(*)(const AInputEvent*,size_t));
 TYPE(AMotionEvent_getY,float(*)(const AInputEvent*,size_t));
+TYPE(AMotionEvent_getRawX,float(*)(const AInputEvent*,size_t));
+TYPE(AMotionEvent_getRawY,float(*)(const AInputEvent*,size_t));
 TYPE(AMotionEvent_getPressure,float(*)(const AInputEvent*,size_t));
 TYPE(AMotionEvent_getEventTime,int64_t(*)(const AInputEvent*));
 TYPE(AMotionEvent_getHistorySize,size_t(*)(const AInputEvent*));

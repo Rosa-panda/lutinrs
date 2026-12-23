@@ -2,7 +2,8 @@
 //! event injection, key logging or other-window access.
 use super::{
     FdToken, InputError, KeyDetails, LoopError, MotionAction, MotionAxesSample, MotionAxis,
-    MotionBatchPointer, MotionSampleTime, NativeLooper, PointerSample, PointerTool, PollOutcome,
+    MotionBatchPointer, MotionCoordinateSpaces, MotionSampleTime, NativeLooper, PointerSample,
+    PointerTool, PollOutcome,
 };
 use core::{
     ffi::c_void,
@@ -43,6 +44,8 @@ unsafe extern "C" {
     ) -> f32;
     fn AMotionEvent_getX(event: *const Event, index: usize) -> f32;
     fn AMotionEvent_getY(event: *const Event, index: usize) -> f32;
+    fn AMotionEvent_getRawX(event: *const Event, index: usize) -> f32;
+    fn AMotionEvent_getRawY(event: *const Event, index: usize) -> f32;
     fn AMotionEvent_getPressure(event: *const Event, index: usize) -> f32;
     fn AMotionEvent_getEventTime(event: *const Event) -> i64;
     fn AMotionEvent_getHistorySize(event: *const Event) -> usize;
@@ -181,6 +184,27 @@ impl MotionEvent<'_> {
             }
         })
     }
+    /// Project both coordinate spaces for a current pointer. This reads
+    /// only the app's existing event, does not sample the global pointer,
+    /// and makes no claim about historical raw coordinates.
+    pub fn coordinate_spaces(&self, index: usize) -> Option<MotionCoordinateSpaces> {
+        if index >= self.pointer_count() {
+            return None;
+        }
+        let event = self.ptr.as_ptr();
+        // SAFETY: this immutable borrowed motion event and the checked
+        // pointer index remain valid for all four direct NDK reads.
+        Some(unsafe {
+            MotionCoordinateSpaces {
+                local: [AMotionEvent_getX(event, index), AMotionEvent_getY(event, index)],
+                display: [
+                    AMotionEvent_getRawX(event, index),
+                    AMotionEvent_getRawY(event, index),
+                ],
+            }
+        })
+    }
+
     /// Copy the requested current or historical axes into caller storage.
     /// All indices and lengths are checked before writing. The native
     /// event remains borrowed, no pointer/axis staging buffer is allocated,

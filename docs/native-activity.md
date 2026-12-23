@@ -137,3 +137,19 @@ requested switching strategy.
 The independent NativeActivity applies and clears a seamless hint on its
 own settled window only. It checks Android's return status, not display
 timing. See [Android's native window reference](https://developer.android.com/ndk/reference/group/a-native-window#ANativeWindow_setFrameRateWithChangeStrategy).
+
+### Local and display-space motion coordinates
+
+`MotionEvent::coordinate_spaces(pointer)` reads the current coordinates in
+both Android spaces for a single bounded pointer index. Use `local` for
+ordinary app hit-testing; `display` is the NDK's raw display-coordinate
+value for an event already delivered to the app, not physical panel
+pixels or a global pointer sample. No history or alternate coordinate
+space is inferred. Out-of-range indices are rejected before any getter.
+
+The signatures follow [NDK input](https://developer.android.com/ndk/reference/group/input).
+[Android 15 Input.cpp](https://android.googlesource.com/platform/frameworks/native/+/refs/heads/android15-release/libs/input/Input.cpp)
+keeps the raw transform separate from local offset. The Android fixture
+constructs its own two-pointer event, offsets the local transform, checks
+the public Java coordinate reads, then compares Rust's direct NDK reads
+after recycling the Java input object. No event is injected or intercepted.

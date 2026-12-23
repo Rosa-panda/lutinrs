@@ -579,7 +579,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspec
         return 4;
     }
     if event.axes_for_pointers_into(&[1, 0], &samples, &axes, &mut values, &mut times, &mut pointers).is_err()
-        || values != [11.5, 12.25, 0.5, 1.5, 2.25, 0.25, 13.5, 14.25, 0.625, 3.5, 4.25, 0.75]
+        || values != [43.5, 8.25, 0.5, 33.5, -1.75, 0.25, 45.5, 10.25, 0.625, 35.5, 0.25, 0.75]
         || times != [2_010_000_000, 2_020_000_000]
     {
         return 5;
@@ -589,6 +589,17 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspec
         || second.tool != PointerTool::Finger || first.tool != PointerTool::Finger
         || second.source != first.source || second.button_state != first.button_state {
         return 7;
+    }
+    use lutin_android_bridge::native::MotionCoordinateSpaces;
+    if event.coordinate_spaces(0) != Some(MotionCoordinateSpaces {
+            local: [35.5, 0.25], display: [3.5, 4.25]
+        })
+        || event.coordinate_spaces(1) != Some(MotionCoordinateSpaces {
+            local: [45.5, 10.25], display: [13.5, 14.25]
+        })
+        || event.coordinate_spaces(2).is_some()
+    {
+        return 19;
     }
     0
 }
