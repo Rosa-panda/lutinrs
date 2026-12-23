@@ -4251,6 +4251,9 @@ fn verify_native_codec(
             let mut decoded_eos = false;
             let mut decoded_bytes = 0usize;
             let (mut pcm, mut reader) = lutin_android_bridge::audio::pcm_ring::<i16>(64, 1)?;
+            let (mut retired_destination, retired_reader) = lutin_android_bridge::audio::pcm_ring::<i16>(64, 1)?;
+            drop(retired_reader);
+            let mut saw_retired_destination = false;
             let mut output = [0_i16; 64];
             let mut saw_backpressure = false;
             let mut saw_nonzero_pcm = false;
@@ -4281,6 +4284,14 @@ fn verify_native_codec(
                             }
                             let mut offset = 0;
                             while offset < bytes.len() / 2 {
+                                if offset > 0 && !saw_retired_destination {
+                                    if packet.feed_pcm16(&mut retired_destination, 48_000, offset)
+                                        != Err(MediaCodecError::PcmDestinationClosed)
+                                    {
+                                        return Err("native decoder did not distinguish a retired PCM destination".into());
+                                    }
+                                    saw_retired_destination = true;
+                                }
                                 let pushed = packet.feed_pcm16(&mut pcm, 48_000, offset)?;
                                 if pushed == 0 || pushed > output.len() {
                                     return Err(
@@ -4327,6 +4338,7 @@ fn verify_native_codec(
                 || !submitted_eos
                 || !saw_backpressure
                 || !saw_nonzero_pcm
+                || !saw_retired_destination
                 || !(PCM_BYTES..=65536).contains(&decoded_bytes)
             {
                 return Err("AAC decoder did not drain synthetic PCM".into());
@@ -4339,6 +4351,7 @@ fn verify_native_codec(
     .map_err(|_| "AAC fixture worker panicked")??;
     log::info!("LutinRS verified direct NDK synthetic AAC roundtrip");
     log::info!("LutinRS verified direct native AAC PCM ring feed and backpressure");
+    log::info!("LutinRS verified AAC packet resumes exact PCM cursor after a retired destination refusal");
     Ok(())
 }
 

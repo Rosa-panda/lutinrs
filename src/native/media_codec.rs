@@ -108,6 +108,7 @@ pub enum MediaCodecError {
     Poisoned,
     InvalidBuffer,
     PcmFormatMismatch,
+    PcmDestinationClosed,
     InputTooLarge {
         capacity: usize,
     },
@@ -700,6 +701,8 @@ impl CodecPacket<'_> {
     ///
     /// Keep this packet until all frames are accepted. Pass the total frames
     /// previously accepted as the next `start_frame` after backpressure.
+    /// A retired destination leaves this packet and cursor untouched; retry
+    /// with a fresh producer whose actual output format still matches.
     pub fn feed_pcm16(
         &self,
         producer: &mut crate::audio::PcmProducer<i16>,
@@ -720,7 +723,10 @@ impl CodecPacket<'_> {
             .ok_or(MediaCodecError::InvalidBuffer)?;
         producer
             .push_native_pcm16_bytes(bytes)
-            .map_err(|_| MediaCodecError::InvalidBuffer)
+            .map_err(|error| match error {
+                crate::audio::PcmRingError::InputClosed => MediaCodecError::PcmDestinationClosed,
+                _ => MediaCodecError::InvalidBuffer,
+            })
     }
     pub fn release(mut self) -> Result<(), MediaCodecError> {
         self.finish()
