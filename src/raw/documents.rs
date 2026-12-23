@@ -759,6 +759,59 @@ pub struct DocumentPipeReadControl<'counter> {
     pub cancellation: &'counter crate::native::NativeEventCounter,
 }
 
+/// Byte and readiness limits for a combined open-and-read session.
+#[cfg(target_os = "android")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DocumentPipeImportLimits {
+    pub byte_limit: u64,
+    pub readiness_budget: std::time::Duration,
+}
+
+/// Outcomes of sending a cancellation request through both mechanisms.
+/// Provider completion can race either request; neither promises undo.
+#[cfg(target_os = "android")]
+#[derive(Debug)]
+#[must_use]
+pub struct DocumentPipeCancelReceipt {
+    pub pipe: std::io::Result<crate::native::EventNotify>,
+    pub open: Result<DocumentOpenCancelRequest, Error>,
+}
+
+/// One explicit document operation, with cancellation covering the
+/// boundary between Android resolver open and Rust's reliable FIFO read.
+#[cfg(target_os = "android")]
+pub struct DocumentPipeImportSession<'owner, 'vm> {
+    open: DocumentOpenCancellation<'owner, 'vm>,
+    counter: crate::native::NativeEventCounter,
+    sender: crate::native::NativeEventSender,
+}
+
+#[cfg(target_os = "android")]
+impl<'owner, 'vm> DocumentPipeImportSession<'owner, 'vm> {
+    pub fn new(
+        env: &super::super::Env<'_>,
+        vm: &'owner super::super::Vm<'vm>,
+    ) -> Result<Self, DocumentImportError> {
+        let counter = crate::native::NativeEventCounter::new()?;
+        let sender = counter.sender()?;
+        let open = DocumentOpenCancellation::new(env, vm)?;
+        Ok(Self { open, counter, sender })
+    }
+
+    /// Latch the native read cancellation first, then ask Android to stop
+    /// the resolver open. If opening completes between requests, the
+    /// already-latched counter is still observed by the reader.
+    /// Android may call the provider here; use an app control thread.
+    pub fn request_cancel(&self) -> DocumentPipeCancelReceipt {
+        let mut pipe = self.sender.notify(core::num::NonZeroU64::MIN);
+        if pipe.as_ref().is_err_and(|error| error.kind() == std::io::ErrorKind::Interrupted) {
+            pipe = self.sender.notify(core::num::NonZeroU64::MIN);
+        }
+        let open = self.open.request_cancel();
+        DocumentPipeCancelReceipt { pipe, open }
+    }
+}
+
 #[cfg(target_os = "android")]
 enum DocumentReadPlan<'counter> {
     Blocking(u64),
@@ -835,6 +888,32 @@ impl super::super::Env<'_> {
         // SAFETY: forwards all app ownership constraints. Only the typed
         // private pipe path observes the caller-owned cancellation counter.
         unsafe { self.stage_selected_document_import_impl(context, document, directory, target, DocumentReadPlan::CancellablePipe(control), None) }
+    }
+
+    /// Stage the selected reliable FIFO using a single-use app session
+    /// that covers both resolver-open cancellation and pipe readiness.
+    /// The resulting stage still needs explicit no-replace publication.
+    /// A filesystem write already admitted by the kernel may block.
+    /// # Safety
+    /// Supply the app's live Context, an explicit picker result, a private
+    /// destination directory, and exclusive read access to this FIFO.
+    pub unsafe fn stage_selected_document_pipe_import_with_session<'directory>(
+        &self,
+        context: NonNull<c_void>,
+        document: &SelectedDocument,
+        directory: &'directory std::fs::File,
+        target: &std::ffi::OsStr,
+        limits: DocumentPipeImportLimits,
+        session: &DocumentPipeImportSession<'_, '_>,
+    ) -> Result<Option<StagedDocumentImport<'directory>>, DocumentImportError> {
+        let plan = DocumentReadPlan::CancellablePipe(DocumentPipeReadControl {
+            byte_limit: limits.byte_limit,
+            readiness_budget: limits.readiness_budget,
+            cancellation: &session.counter,
+        });
+        // SAFETY: same private directory and explicit picker ownership; the
+        // signal then remains associated with this single resolver call.
+        unsafe { self.stage_selected_document_import_impl(context, document, directory, target, plan, Some(&session.open)) }
     }
 
     unsafe fn stage_selected_document_import_impl<'directory>(

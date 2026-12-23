@@ -33,6 +33,7 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
         final String mode;
         final int importScenario;
         final java.util.concurrent.CountDownLatch releaseWriter = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.CountDownLatch payloadReady = new java.util.concurrent.CountDownLatch(1);
         volatile ParcelFileDescriptor workerSide;
         volatile FutureTask<Receipt> reader;
         volatile FutureTask<Boolean> importWriter;
@@ -114,7 +115,7 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
     }
 
     static void verifyPipeReads(Context context) {
-        for (int scenario = 7; scenario <= 11; scenario++) {
+        for (int scenario = 7; scenario <= 12; scenario++) {
             Probe probe = new Probe("r", scenario);
             if (!ACTIVE.compareAndSet(null, probe)) throw new IllegalStateException("fixture already active");
             try {
@@ -233,6 +234,7 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
                             throw new IOException("synthetic import provider could not write", error);
                         }
                         if (probe.importScenario >= 10) {
+                            probe.payloadReady.countDown();
                             try {
                                 if (!probe.releaseWriter.await(6, TimeUnit.SECONDS)) {
                                     pipe[1].closeWithError("fixture timed out waiting for the reader");
@@ -255,6 +257,23 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
                 Thread writer = new Thread(probe.importWriter, "lutinrs-import-fixture");
                 writer.setDaemon(true);
                 writer.start();
+                if (probe.importScenario >= 10) {
+                    // Tiny fixture bytes fit the pipe. Don't let a slow
+                    // scheduler test "nothing has arrived" instead of
+                    // the intended exact-limit stall.
+                    try {
+                        if (!probe.payloadReady.await(3, TimeUnit.SECONDS)) {
+                            probe.releaseWriter.countDown();
+                            pipe[0].close();
+                            throw new IOException("fixture payload was not ready");
+                        }
+                    } catch (InterruptedException error) {
+                        Thread.currentThread().interrupt();
+                        probe.releaseWriter.countDown();
+                        try { pipe[0].close(); } catch (IOException close) { error.addSuppressed(close); }
+                        throw new IOException("interrupted before fixture payload", error);
+                    }
+                }
                 return pipe[0];
             }
             probe.workerSide = pipe[0];

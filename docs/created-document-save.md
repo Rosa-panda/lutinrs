@@ -109,3 +109,16 @@ or physical device is needed for this test.
 References: [Android reliable pipes](https://developer.android.com/reference/android/os/ParcelFileDescriptor#createReliablePipe()),
 [Linux splice](https://man7.org/linux/man-pages/man2/splice.2.html), and
 the existing native staged-pipe readiness implementation.
+
+### One cancel control across both phases
+
+For a user-facing reliable-pipe import, use one
+`DocumentPipeImportSession` and `stage_selected_document_pipe_import_with_session`.
+Call `request_cancel` on a control worker. It latches the native pipe
+counter **before** calling the Java open signal. That ordering prevents
+a gap where resolver open has just returned but the worker has not yet
+started to wait on the pipe. The receipt distinguishes both requests;
+it does not claim that a provider obeyed them or annul a completed
+stage. One session is only for one selected resolver open and read.
+The ART fixture exercises the combined session during provider open
+and at the read-side exact-limit stall.

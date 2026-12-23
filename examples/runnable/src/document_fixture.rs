@@ -71,7 +71,8 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readFix
     scenario: i32,
 ) -> i32 {
     use lutin_android_bridge::{native::AtomicFileCommitError, raw::{
-        android::{DocumentImportError, DocumentOpenCancellation, DocumentOpenCancelRequest, DocumentPipeReadControl, DocumentSelection},
+        android::{DocumentImportError, DocumentOpenCancellation, DocumentOpenCancelRequest, DocumentPipeImportLimits,
+            DocumentPipeImportSession, DocumentPipeReadControl, DocumentSelection},
         Error,
     }};
     use std::{ffi::OsStr, fs, path::PathBuf, sync::atomic::AtomicUsize};
@@ -107,12 +108,16 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readFix
     let target = if scenario == 3 { "old" } else { "new" };
     let limit = if matches!(scenario, 2 | 8) { 5 } else { PAYLOAD.len() as u64 };
     let Ok(vm) = env.java_vm() else { return 23 };
-    let cancellation = if (4..=6).contains(&scenario) {
+    let cancellation = if (4..=5).contains(&scenario) {
         let Ok(signal) = DocumentOpenCancellation::new(&env, &vm) else { return 24 };
         Some(signal)
     } else {
         None
     };
+    let session = if matches!(scenario, 6 | 12) {
+        let Ok(session) = DocumentPipeImportSession::new(&env, &vm) else { return 33 };
+        Some(session)
+    } else { None };
     if scenario == 4 {
         // Real separate attached Rust thread targets this one signal.
         let signal = cancellation.as_ref().unwrap();
@@ -130,10 +135,32 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readFix
             None => env.stage_selected_document_import(context, &document, &directory, OsStr::new(target), limit),
         }
     };
+    let open_session = |owner: &DocumentPipeImportSession<'_, '_>| {
+        // SAFETY: this fixture uses the private provider and disjoint stage.
+        unsafe { env.stage_selected_document_pipe_import_with_session(
+            context, &document, &directory, OsStr::new(target),
+            DocumentPipeImportLimits { byte_limit: limit, readiness_budget: std::time::Duration::from_secs(4) }, owner,
+        ) }
+    };
+    fn wait_until_staged(root: &std::path::Path, limit: u64) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            let full = fs::read_dir(root).is_ok_and(|entries| entries.filter_map(Result::ok).any(|entry| {
+                entry.file_name().to_str().is_some_and(|name| name.starts_with(".lutinrs-stage-"))
+                    && entry.metadata().is_ok_and(|info| info.len() == limit)
+            }));
+            if full {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                return true;
+            }
+            if std::time::Instant::now() >= deadline { return false; }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
     let staged = if scenario == 6 {
         use std::time::{Duration, Instant};
         PROVIDER_OPEN_ENTERED.store(false, Ordering::Release);
-        let signal = cancellation.as_ref().unwrap();
+        let session = session.as_ref().unwrap();
         let (result, request) = std::thread::scope(|threads| {
             let control = threads.spawn(|| {
                 let deadline = Instant::now() + Duration::from_secs(4);
@@ -141,17 +168,30 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readFix
                     if Instant::now() >= deadline { return None; }
                     std::thread::sleep(Duration::from_millis(2));
                 }
-                Some(signal.request_cancel())
+                Some(session.request_cancel())
             });
-            (open(), control.join())
+            (open_session(session), control.join())
         });
-        if !matches!(request, Ok(Some(Ok(DocumentOpenCancelRequest::Requested)))) {
+        if !matches!(request, Ok(Some(receipt))
+                if receipt.pipe.is_ok() && receipt.open == Ok(DocumentOpenCancelRequest::Requested)) {
             let _ = env.discard_pending_exception();
             return 29;
         }
         result
+    } else if scenario == 12 {
+        let session = session.as_ref().unwrap();
+        let (result, request) = std::thread::scope(|threads| {
+            let control = threads.spawn(|| wait_until_staged(&root, limit).then(|| session.request_cancel()));
+            (open_session(session), control.join())
+        });
+        if !matches!(request, Ok(Some(receipt))
+                if receipt.pipe.is_ok() && receipt.open == Ok(DocumentOpenCancelRequest::OpenFinished)) {
+            let _ = env.discard_pending_exception();
+            return 34;
+        }
+        result
     } else if (7..=11).contains(&scenario) {
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
         let Ok(counter) = lutin_android_bridge::native::NativeEventCounter::new() else { return 30 };
         let read_pipe = || {
             // SAFETY: same private synthetic document and directory; only
@@ -168,25 +208,9 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readFix
             let Ok(sender) = counter.sender() else { return 31 };
             let (result, notified) = std::thread::scope(|threads| {
                 let control = threads.spawn(|| {
-                    let deadline = Instant::now() + Duration::from_secs(3);
-                    loop {
-                        // No fixture writes this file: it only observes that
-                        // the importer already staged exactly the limit.
-                        let full = fs::read_dir(&root).is_ok_and(|entries| entries.filter_map(Result::ok).any(|entry| {
-                            entry.file_name().to_str().is_some_and(|name| name.starts_with(".lutinrs-stage-"))
-                                && entry.metadata().is_ok_and(|info| info.len() == limit)
-                        }));
-                        if full {
-                            // The provider keeps the write end open until
-                            // this native call returns. Allow the exact-limit
-                            // EOF/overflow probe to enter its pending poll.
-                            std::thread::sleep(Duration::from_millis(25));
-                            return sender.notify(core::num::NonZeroU64::MIN).is_ok();
-                        }
-                        if Instant::now() >= deadline { return false; }
-                        std::thread::sleep(Duration::from_millis(2));
-                    }
-                });
+                    wait_until_staged(&root, limit)
+                    && sender.notify(core::num::NonZeroU64::MIN).is_ok()
+            });
                 (read_pipe(), control.join())
             });
             if !matches!(notified, Ok(true)) {
@@ -211,7 +235,7 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readFix
         (1 | 9, Err(DocumentImportError::ProviderReportedReadError))
         | (2 | 8, Err(DocumentImportError::ByteLimitExceeded))
         | (10, Err(DocumentImportError::PipeReadTimedOut))
-        | (11, Err(DocumentImportError::PipeReadCancelled)) => {
+        | (11 | 12, Err(DocumentImportError::PipeReadCancelled)) => {
             if root.join("new").exists() {
                 return 19;
             }
@@ -225,7 +249,11 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readFix
         (4 | 6, Err(DocumentImportError::Bridge(Error::PendingException))) => {
             // Preserve Android's OperationCanceledException for the
             // Java test to check. No JNI work for the completed signal.
-            if !matches!(cancellation.as_ref().unwrap().request_cancel(), Ok(DocumentOpenCancelRequest::OpenFinished))
+            let after = cancellation.as_ref().map_or_else(
+                || session.as_ref().unwrap().request_cancel().open,
+                DocumentOpenCancellation::request_cancel,
+            );
+            if after != Ok(DocumentOpenCancelRequest::OpenFinished)
                     || root.join("new").exists() || !env.exception_pending().unwrap_or(false) {
                 let _ = env.discard_pending_exception();
                 return 26;

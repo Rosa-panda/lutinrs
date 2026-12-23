@@ -149,7 +149,8 @@ pub(crate) mod resources;
 pub use documents::CreatedDocumentWriteError;
 #[cfg(target_os = "android")]
 pub use documents::{DocumentImportError, DocumentOpenCancellation, DocumentOpenCancelRequest,
-    DocumentPipeReadControl, StagedDocumentImport};
+    DocumentPipeCancelReceipt, DocumentPipeImportLimits, DocumentPipeImportSession, DocumentPipeReadControl,
+    StagedDocumentImport};
 pub use documents::{CreatedDocument, DocumentCreation, DocumentSelection, SelectedDocument};
 #[path = "sharing.rs"]
 mod sharing;

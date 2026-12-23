@@ -66,4 +66,5 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_reliable_document_save=verifi
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_reliable_document_import=verified exact bounded staged import, failed pipe and no replacement on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_open_cancel=verified pre-cancel, cancel during provider open and one-shot reuse rejection on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_pipe_cancel=verified exact-limit EOF, overflow, peer error, deadline and cancel before writer release on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_import_session=verified one Rust cancel session across provider open and FIFO read on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1

@@ -430,6 +430,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             result.putString("lutinrs_document_pipe_cancel", "verified exact-limit EOF, overflow, peer error, deadline and cancel before writer release on ART");
             DocumentSaveFixtureProvider.verifyPreCanceledOpen(getTargetContext());
             DocumentSaveFixtureProvider.verifyPendingOpenCancel(getTargetContext());
+            result.putString("lutinrs_document_import_session", "verified one Rust cancel session across provider open and FIFO read on ART");
             result.putString("lutinrs_document_open_cancel", "verified pre-cancel, cancel during provider open and one-shot reuse rejection on ART");
             result.putString("lutinrs_reliable_document_import", "verified exact bounded staged import, failed pipe and no replacement on ART");
             // A different object, label and ParcelUuid object with the same
