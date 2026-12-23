@@ -375,6 +375,25 @@ the synthetic AVC track. This avoids two Rust allocations at that check;
 it is not a codec-throughput benchmark.
 
 
+### Inspect or skip a positioned AVC/AAC sample
+
+After selecting one track, `peek_sample` returns its current validated
+length, actual timestamp and sync flag without consuming the sample, copying
+its payload into app storage, or acquiring a codec slot. A successful
+`skip_sample` returns the metadata of the one sample skipped, not the next
+one. Repeated peeks, capacity rejection and decoder backpressure preserve
+the same metadata until native advance or seek. Neither shortcut accepts
+encrypted samples. Native demuxing may still buffer source data internally,
+and the public NDK advance result does not distinguish EOF from native
+advance errors. Skipping a frame does not make later dependent frames
+decodable; use sync seek when restarting an AVC decoder. Keep the source
+generation immutable while an extractor is open.
+
+The disposable fixture checks a repeated preview, a short-buffer rejection,
+an exact two-sample AVC skip/seek sequence ending in EOF, and AAC preview
+and skip after replay on the same source. See [NDK extractor reference](https://developer.android.com/ndk/reference/group/media#amediaextractor_getsamplesize)
+and [AOSP extractor implementation](https://android.googlesource.com/platform/frameworks/av/+/android-cts-9.0_r2/media/ndk/NdkMediaExtractor.cpp).
+
 ### Inspect AVC timing before track selection
 
 `AvcMediaExtractor::track_format` returns an owned metadata snapshot

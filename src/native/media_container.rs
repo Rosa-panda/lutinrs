@@ -644,6 +644,21 @@ impl AacMediaExtractor {
         self.0.seek_native(std::time::Duration::ZERO, AvcSyncSeek::Closest)
     }
 
+    /// Inspect the positioned unencrypted sample without consuming it or
+    /// copying its payload into caller storage. Native demuxing may still read
+    /// data. Repeat calls reuse the validated metadata for this position.
+    pub fn peek_sample(&mut self) -> Result<Option<ExtractedSample>, MediaContainerError> {
+        self.0.current_sample()
+    }
+
+    /// Advance past exactly one positioned unencrypted sample without copying
+    /// its payload to the caller or using a decoder slot. The returned metadata
+    /// describes the skipped sample, not the next one. As with ordinary reads,
+    /// the NDK does not distinguish EOF from error when advancing returns false.
+    pub fn skip_sample(&mut self) -> Result<Option<ExtractedSample>, MediaContainerError> {
+        self.0.skip_sample()
+    }
+
     /// Read one complete sample into caller storage, without allocation.
     /// Capacity rejection leaves the current sample untouched.
     pub fn read_sample(
@@ -766,6 +781,21 @@ impl AvcMediaExtractor {
         Ok(sample)
     }
 
+    /// Inspect the positioned unencrypted sample without consuming it or
+    /// copying its payload into caller storage. Native demuxing may still read
+    /// data. Repeat calls reuse the validated metadata for this position.
+    pub fn peek_sample(&mut self) -> Result<Option<ExtractedSample>, MediaContainerError> {
+        self.0.current_sample()
+    }
+
+    /// Advance past exactly one positioned unencrypted sample without copying
+    /// its payload to the caller or using a decoder slot. The returned metadata
+    /// describes the skipped sample, not the next one. As with ordinary reads,
+    /// the NDK does not distinguish EOF from error when advancing returns false.
+    pub fn skip_sample(&mut self) -> Result<Option<ExtractedSample>, MediaContainerError> {
+        self.0.skip_sample()
+    }
+
     /// Read one complete unencrypted AVC sample into app-owned storage.
     /// Rejects insufficient capacity without consuming that sample.
     pub fn read_sample(
@@ -809,6 +839,7 @@ struct RegularMediaExtractor {
     file: File,
     get_size: SampleSize,
     selected: Option<usize>,
+    current: Option<ExtractedSample>,
     tracks: usize,
     ended: bool,
     poisoned: bool,
@@ -860,6 +891,7 @@ impl RegularMediaExtractor {
             file,
             get_size,
             selected: None,
+            current: None,
             tracks: 0,
             ended: false,
             poisoned: false,
@@ -950,6 +982,7 @@ impl RegularMediaExtractor {
             self.poisoned = true;
             return Err(error);
         }
+        self.current = None;
         self.ended = false;
         self.current_sample()
     }
@@ -962,6 +995,9 @@ impl RegularMediaExtractor {
         if self.ended {
             return Ok(None);
         }
+        if let Some(sample) = self.current {
+            return Ok(Some(sample));
+        }
         let index = unsafe { AMediaExtractor_getSampleTrackIndex(self.raw.as_ptr()) };
         if index == -1 {
             self.ended = true;
@@ -972,6 +1008,12 @@ impl RegularMediaExtractor {
             return Err(MediaContainerError::InvalidTrack);
         }
         let flags = unsafe { AMediaExtractor_getSampleFlags(self.raw.as_ptr()) };
+        // AOSP uses a wrapped -1 for unavailable metadata. This is not
+        // evidence that the sample is encrypted.
+        if flags == u32::MAX {
+            self.poisoned = true;
+            return Err(MediaContainerError::InvalidPacket);
+        }
         if flags & SAMPLE_ENCRYPTED != 0 {
             self.poisoned = true;
             return Err(MediaContainerError::EncryptedSample);
@@ -986,11 +1028,21 @@ impl RegularMediaExtractor {
             self.poisoned = true;
             return Err(MediaContainerError::InvalidPacket);
         }
-        Ok(Some(ExtractedSample {
+        let sample = ExtractedSample {
             len: size as usize,
             presentation_time_us: time,
             is_sync: flags & SAMPLE_SYNC != 0,
-        }))
+        };
+        self.current = Some(sample);
+        Ok(Some(sample))
+    }
+
+    fn skip_sample(&mut self) -> Result<Option<ExtractedSample>, MediaContainerError> {
+        let sample = self.current_sample()?;
+        if sample.is_some() {
+            self.advance_sample();
+        }
+        Ok(sample)
     }
 
     /// SAFETY: the current nonempty validated sample is unchanged and
@@ -1012,6 +1064,7 @@ impl RegularMediaExtractor {
     }
 
     fn advance_sample(&mut self) {
+        self.current = None;
         self.ended = !unsafe { AMediaExtractor_advance(self.raw.as_ptr()) };
     }
 }

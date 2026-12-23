@@ -209,7 +209,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified native EGL Surface AVC encoding and YUV roundtrip") { native_avc_encode++ }
             $3 == pid && index($0, "LutinRS verified native AVC timestamp from a synthetic audio anchor") { av_clock++ }
             $3 == pid && index($0, "LutinRS verified direct MP4 AVC extractor-to-surface transfer") { native_avc_mp4++ }
-            $3 == pid && index($0, "LutinRS verified sealed unaligned AVC extent with matching samples and seek") { sealed_avc++ }
+            $3 == pid && index($0, "LutinRS verified sealed AVC extent with matching sample bytes, preview, skip and seek") { sealed_avc++ }
             $3 == pid && index($0, "LutinRS verified exact Android-decoded F16 pixels through Vulkan foreign ownership and copy") { f16_gpu_pixels++ }
             $3 == pid && index($0, "LutinRS Vulkan decoder-backed F16 round trip unavailable") { f16_gpu_unavailable++ }
             $3 == pid && index($0, "LutinRS verified native AVC sync seek and clean output after flush") { native_avc_seek++ }
@@ -377,7 +377,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified native EGL Surface AVC encoding and YUV roundtrip") { native_avc_encode++ }
             $3 == pid && index($0, "LutinRS verified native AVC timestamp from a synthetic audio anchor") { av_clock++ }
             $3 == pid && index($0, "LutinRS verified direct MP4 AVC extractor-to-surface transfer") { native_avc_mp4++ }
-            $3 == pid && index($0, "LutinRS verified sealed unaligned AVC extent with matching samples and seek") { sealed_avc++ }
+            $3 == pid && index($0, "LutinRS verified sealed AVC extent with matching sample bytes, preview, skip and seek") { sealed_avc++ }
             $3 == pid && index($0, "LutinRS verified exact Android-decoded F16 pixels through Vulkan foreign ownership and copy") { f16_gpu_pixels++ }
             $3 == pid && index($0, "LutinRS Vulkan decoder-backed F16 round trip unavailable") { f16_gpu_unavailable++ }
             $3 == pid && index($0, "LutinRS verified native AVC sync seek and clean output after flush") { native_avc_seek++ }
@@ -611,7 +611,7 @@ check_activity_replacement() {
             $3 == pid && index($0, "LutinRS verified native EGL Surface AVC encoding and YUV roundtrip") { native_avc_encode++ }
             $3 == pid && index($0, "LutinRS verified native AVC timestamp from a synthetic audio anchor") { av_clock++ }
             $3 == pid && index($0, "LutinRS verified direct MP4 AVC extractor-to-surface transfer") { native_avc_mp4++ }
-            $3 == pid && index($0, "LutinRS verified sealed unaligned AVC extent with matching samples and seek") { sealed_avc++ }
+            $3 == pid && index($0, "LutinRS verified sealed AVC extent with matching sample bytes, preview, skip and seek") { sealed_avc++ }
             $3 == pid && index($0, "LutinRS verified exact Android-decoded F16 pixels through Vulkan foreign ownership and copy") { f16_gpu_pixels++ }
             $3 == pid && index($0, "LutinRS Vulkan decoder-backed F16 round trip unavailable") { f16_gpu_unavailable++ }
             $3 == pid && index($0, "LutinRS verified native AVC sync seek and clean output after flush") { native_avc_seek++ }
@@ -806,7 +806,7 @@ check_plain_cloud_launch() {
             $3 == pid && index($0, "LutinRS verified native EGL Surface AVC encoding and YUV roundtrip") { native_avc_encode++ }
             $3 == pid && index($0, "LutinRS verified native AVC timestamp from a synthetic audio anchor") { av_clock++ }
             $3 == pid && index($0, "LutinRS verified direct MP4 AVC extractor-to-surface transfer") { native_avc_mp4++ }
-            $3 == pid && index($0, "LutinRS verified sealed unaligned AVC extent with matching samples and seek") { sealed_avc++ }
+            $3 == pid && index($0, "LutinRS verified sealed AVC extent with matching sample bytes, preview, skip and seek") { sealed_avc++ }
             $3 == pid && index($0, "LutinRS verified exact Android-decoded F16 pixels through Vulkan foreign ownership and copy") { f16_gpu_pixels++ }
             $3 == pid && index($0, "LutinRS Vulkan decoder-backed F16 round trip unavailable") { f16_gpu_unavailable++ }
             $3 == pid && index($0, "LutinRS verified native AVC sync seek and clean output after flush") { native_avc_seek++ }

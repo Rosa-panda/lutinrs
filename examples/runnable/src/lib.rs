@@ -3946,8 +3946,15 @@ fn verify_aac_container(
     if replay != expected_samples {
         return Err("native AAC rewind changed or consumed the first or later sample".into());
     }
+    if extractor.rewind()? != expected_samples.first().copied()
+        || extractor.peek_sample()? != expected_samples.first().copied()
+        || extractor.skip_sample()? != expected_samples.first().copied()
+        || extractor.peek_sample()? != expected_samples.get(1).copied()
+    {
+        return Err("AAC preview and skip did not preserve native sample order".into());
+    }
     decoder.close()?;
-    log::info!("LutinRS verified native AAC rewind and direct replay without reopening extractor or codec");
+    log::info!("LutinRS verified native AAC rewind, preview and skip, and direct replay without reopening extractor or codec");
     log::info!("LutinRS verified direct AAC extractor-to-codec transfer");
     log::info!("LutinRS verified direct NDK own-file AAC MP4 container");
     verify_atomic_aac_container(cache, format, packets)?;

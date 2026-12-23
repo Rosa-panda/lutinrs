@@ -757,7 +757,22 @@ fn verify_sealed_avc(
         }
         Ok(())
     }
+    let first = actual.peek_sample()?.ok_or("missing AVC preview")?;
+    if first.presentation_time_us != 0 || actual.peek_sample()? != Some(first)
+        || !matches!(actual.read_sample(&mut []),
+            Err(lutin_android_bridge::native::MediaContainerError::BufferTooSmall { required })
+                if required == first.len)
+        || actual.peek_sample()? != Some(first)
+    {
+        return Err("AVC preview changed position after repeated read or small capacity".into());
+    }
     compare(&mut expected, &mut actual, 0)?;
+    if actual.seek_sync(Duration::ZERO, AvcSyncSeek::Previous)? != Some(first)
+        || actual.skip_sample()? != Some(first)
+        || actual.peek_sample()?.map(|sample| sample.presentation_time_us) != Some(200_000)
+    {
+        return Err("AVC skip did not advance exactly one sample".into());
+    }
     let midpoint = Duration::from_millis(100);
     let reference = expected.seek_sync(midpoint, AvcSyncSeek::Next)?
         .ok_or("missing next control sync sample")?;
@@ -771,7 +786,13 @@ fn verify_sealed_avc(
         || sentinel != [0xa1; 8] {
         return Err("sealed AVC extent did not end after the two synthetic samples".into());
     }
-    log::info!("LutinRS verified sealed unaligned AVC extent with matching samples and seek");
+    if actual.peek_sample()?.is_some() || actual.skip_sample()?.is_some()
+        || actual.seek_sync(midpoint, AvcSyncSeek::Next)? != Some(reference)
+        || actual.skip_sample()? != Some(reference) || actual.peek_sample()?.is_some()
+    {
+        return Err("AVC EOF or seek preserved stale sample metadata".into());
+    }
+    log::info!("LutinRS verified sealed AVC extent with matching sample bytes, preview, skip and seek");
     Ok(())
 }
 
