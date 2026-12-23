@@ -3,7 +3,11 @@
 set -euo pipefail
 apk=${1:?Pass the independent consumer APK}
 api=${2:?Pass the emulator API}
-package=dev.example.consumer
+package=${3:-dev.example.consumer}
+case "$package" in
+    dev.example.consumer|dev.example.consumer.direct) ;;
+    *) printf 'Unexpected isolated consumer package: %s\n' "$package" >&2; exit 2 ;;
+esac
 validator=$(dirname -- "${BASH_SOURCE[0]}")/consumer/check_device_log.py
 adb_cmd() { timeout 25 adb -s emulator-5554 "$@"; }
 test -f "$apk"

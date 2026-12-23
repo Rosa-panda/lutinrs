@@ -70,6 +70,28 @@ are not accepted. This checker does not distinguish an emulator from a
 physical device; retain the device provider's evidence separately. No real
 account, camera, or telephony data is read by the test App.
 
+## Generate the direct NativeActivity host
+
+`lutinrs new my-app --rev <full-commit> --direct-native` generates the
+same callback declaration and source pin but uses LutinRS's
+`rust_native_activity!` and scoped `NativeActivityHandler` instead of the
+`android-activity` crate. The default host remains available. The direct
+host uses Android's live Activity and main-thread JNI frame only during
+the lifecycle callback, with no stored environment or Activity reference.
+The shared DEX callback still goes through documented Android
+[Activity.runOnUiThread](https://developer.android.com/reference/android/app/Activity#runOnUiThread(java.lang.Runnable)).
+On the direct host this callback can run synchronously on the already-main
+thread; no worker JNI attachment or deferred ordering is implied.
+See the [NDK NativeActivity contract](https://developer.android.com/ndk/reference/struct/a-native-activity)
+and this repository's separate Rust-only NativeActivity example.
+
+On API 35 CI builds both profiles in independent directories. It checks the
+direct profile's lockfile has no `android-activity`, validates its signed
+x86-64 APK, then runs the same callback/AVC evidence checker under a
+separate test package. The downloaded ARM64 smoke artifact still comes
+from the default host unless its workflow explicitly specifies otherwise.
+This profile is not a physical-device or performance claim.
+
 ## Run from outside the repository
 
 Build the host CLI from the revision you intend to exercise, then generate

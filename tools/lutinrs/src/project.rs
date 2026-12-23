@@ -9,6 +9,15 @@ const MANIFEST: &str = include_str!("../../../examples/runnable/Cargo.toml");
 const BUILD: &str = include_str!("../templates/build.rs");
 const CALLBACK: &str = include_str!("../../../examples/runnable/callback.rs");
 const APP: &str = include_str!("../templates/app.rs");
+const EXISTING_HOST: &str = include_str!("../templates/host_android_activity.rs");
+const DIRECT_HOST: &str = include_str!("../templates/host_direct_native.rs");
+const ACTIVITY_DEP: &str = "android-activity = { version = \"0.6.2\", features = [\"native-activity\"] }\n";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActivityHost {
+    AndroidActivity,
+    DirectNative,
+}
 const ASSET: &[u8] = include_bytes!("../../../examples/runnable/assets/lutinrs-smoke.txt");
 const OLD_ID: &str = "dev.lutinrs.runnable";
 const OLD_CLASS: &str = "Ldev/lutinrs/runnable/Callback;";
@@ -35,6 +44,7 @@ pub fn create(
     name: &str,
     rev: &str,
     package_id: Option<&str>,
+    host: ActivityHost,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let valid_name = (1..=64).contains(&name.len())
         && name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
@@ -59,6 +69,7 @@ pub fn create(
         || CALLBACK.matches(OLD_CLASS).count() != 1
         || MANIFEST.matches(OLD_ID).count() != 1
         || APP.matches(OLD_ID).count() != 1
+        || MANIFEST.matches(ACTIVITY_DEP).count() != 1
     {
         return Err("starter template layout changed; update the generator".into());
     }
@@ -68,10 +79,18 @@ pub fn create(
         .replace("LutinRS callback demo", name)
         .replace(OLD_ID, id)
         .replace("path = \"../..\"", &pin);
+    let (manifest, host_source, host_name) = match host {
+        ActivityHost::AndroidActivity => (manifest, EXISTING_HOST, "android-activity host"),
+        ActivityHost::DirectNative => (
+            manifest.replace(ACTIVITY_DEP, ""),
+            DIRECT_HOST,
+            "LutinRS direct NativeActivity host",
+        ),
+    };
     let class = format!("L{}/Callback;", id.replace('.', "/"));
     let callback = CALLBACK.replace(OLD_CLASS, &class);
-    let app = APP.replace(OLD_ID, id);
-    let readme = format!("# {name}\n\nStandalone ARM64 Android Runnable smoke app. Bridge revision: `{rev}`.\n\nWith Android SDK/NDK and cargo-apk installed, run `cargo apk build`. On an API 26+ device start package `{id}` and check `adb logcat -s lutinrs-demo:I` for the callback line.\n");
+    let app = format!("{}\n{host_source}", APP.replace(OLD_ID, id));
+    let readme = format!("# {name}\n\nStandalone ARM64 Android Runnable smoke app ({host_name}). Bridge revision: `{rev}`.\n\nWith Android SDK/NDK and cargo-apk installed, run `cargo apk build`. On an API 26+ device start package `{id}` and check `adb logcat -s lutinrs-demo:I` for the callback line.\n");
 
     // Atomic refusal if the destination already exists, including empty directories.
     fs::create_dir(path)?;
@@ -89,4 +108,28 @@ pub fn create(
         write_new(&path.join(name), content.as_bytes())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_host_changes_only_lifecycle_dependency_and_entry() {
+        let root = tempfile::tempdir().unwrap();
+        let rev = "0123456789abcdef0123456789abcdef01234567";
+        let package = "dev.example.smoke";
+        for (name, host) in [("bridge", ActivityHost::AndroidActivity), ("direct", ActivityHost::DirectNative)] {
+            let dir = root.path().join(name);
+            create(&dir, name, rev, Some(package), host).unwrap();
+            let app = fs::read_to_string(dir.join("src/lib.rs")).unwrap();
+            let manifest = fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+            assert_eq!(manifest.matches(rev).count(), 2);
+            assert!(app.contains(package));
+            assert!(app.contains("Android delivered Runnable.run() to Rust"));
+            assert_eq!(manifest.contains("android-activity ="), host == ActivityHost::AndroidActivity);
+            assert_eq!(app.contains("rust_native_activity!(DirectConsumer)"), host == ActivityHost::DirectNative);
+            assert!(create(&dir, name, rev, Some(package), host).is_err());
+        }
+    }
 }

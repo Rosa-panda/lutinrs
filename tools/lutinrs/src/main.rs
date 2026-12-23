@@ -86,13 +86,16 @@ enum Command {
         #[arg(short, long)]
         output: PathBuf,
     },
-    /// Create a standalone Runnable app pinned to a public LutinRS Git commit.
+    /// Create a standalone Android app pinned to a public LutinRS Git commit.
     New {
         name: String,
         #[arg(long)]
         rev: String,
         #[arg(long)]
         package_id: Option<String>,
+        /// Use LutinRS's Rust-owned NativeActivity entry without android-activity.
+        #[arg(long)]
+        direct_native: bool,
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
@@ -149,10 +152,16 @@ fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             name,
             rev,
             package_id,
+            direct_native,
             output,
         } => {
             let output = output.unwrap_or_else(|| PathBuf::from(&name));
-            project::create(&output, &name, &rev, package_id.as_deref())?;
+            let host = if direct_native {
+                project::ActivityHost::DirectNative
+            } else {
+                project::ActivityHost::AndroidActivity
+            };
+            project::create(&output, &name, &rev, package_id.as_deref(), host)?;
             println!("Created {}", output.display());
             println!("From that directory: cargo apk build");
         }
