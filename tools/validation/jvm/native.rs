@@ -2770,7 +2770,7 @@ extern "system" fn Java_JniSmoke_appAudioFocusFixture(
             unsafe { request.observe(&main, token, receiver, -3) }.unwrap();
             assert_eq!(request.state(), S::Duck);
             assert_eq!(unsafe { request.observe(&main, token, receiver, 54) }, Ok(FocusChange::Unknown(54)));
-            assert_eq!(request.state(), S::Duck);
+            assert_eq!(request.state(), S::Suspended);
             unsafe { request.observe(&main, token, receiver, -1) }.unwrap();
             assert_eq!(request.state(), S::CleanupRequired);
             assert_eq!(unsafe { request.observe(&main, token, receiver, 1) }, Err(E::WrongOrInactiveCallback));

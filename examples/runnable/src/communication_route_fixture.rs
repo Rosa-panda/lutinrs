@@ -172,7 +172,19 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
             accept_delayed_gain: false, pause_when_ducked: true,
         },
     ) }) else { return 9; };
+    use lutin_android_bridge::audio::{
+        open_gated_output_with_options, AppOutputPermit, AudioOutputOptions, AudioUsage, OutputConfig,
+    };
     if request.state() != AppFocusState::Prepared { return 10; }
+    let Ok((output, control)) = open_gated_output_with_options::<i16>(
+        OutputConfig { sample_rate_hz: 48_000, channels: 2, ring_frames: 256, usage: AudioUsage::Media },
+        AudioOutputOptions::new(),
+    ) else { return 13; };
+    if request.attach_owned_output(&main, control).is_err()
+        || request.arm_owned_output(&main) != Ok(AppOutputPermit::Ineligible)
+        || request.owned_output_ready() {
+        return 14;
+    }
     let decision = request.request(&main);
     let granted = matches!(decision, Ok(FocusDecision::Granted))
         && request.state() == AppFocusState::Granted;
@@ -181,6 +193,15 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         // exception; clear it only to attempt exact fixture cleanup.
         let _ = env.discard_pending_exception();
     }
+    let armed_without_start = granted
+        && request.arm_owned_output(&main) == Ok(AppOutputPermit::AwaitingCallback)
+        && !request.owned_output_ready();
     if request.abandon(&main).is_err() || request.state() != AppFocusState::Closed { return 11; }
-    if granted { 0 } else { 12 }
+    if !granted { return 12; }
+    if !armed_without_start || request.owned_output_ready()
+        || request.arm_owned_output(&main) != Ok(AppOutputPermit::NotAttached) {
+        return 15;
+    }
+    if output.stream.close().is_err() { return 16; }
+    0
 }

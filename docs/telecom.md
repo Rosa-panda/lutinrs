@@ -629,3 +629,13 @@ with the same identity.
 The test does not open playback, touch a microphone, update the audio
 mode or route, or place a call. See [Android 15 foreground focus requirements](https://developer.android.com/media/optimize/audio-focus)
 and [Android AudioFocusRequest.Builder](https://developer.android.com/reference/android/media/AudioFocusRequest.Builder).
+
+The same focus-only owner can optionally attach its own native AAudio
+gate. A grant makes an explicit arm eligible, not automatically ready.
+The callback must acknowledge the new PCM era; stale audio is not
+silently revived. Transient loss, duck requests and unknown codes
+suspend this conservative gate, and a later gain still requires explicit
+re-arm. Permanent loss or abandon retires it even if abandonment fails.
+Apps implementing their own ducking need not attach the gate. The
+disposable test opens but never starts its AAudio stream, so it verifies
+request/gate state, not audible output or performance.

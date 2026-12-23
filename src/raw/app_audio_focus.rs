@@ -66,7 +66,7 @@ impl AppFocusState {
             FocusChange::Loss => Self::CleanupRequired,
             FocusChange::LossTransient => Self::Suspended,
             FocusChange::LossCanDuck => Self::Duck,
-            FocusChange::Unknown(_) => self,
+            FocusChange::Unknown(_) => Self::Suspended,
         }
     }
 }
@@ -78,6 +78,7 @@ pub enum AppFocusError {
     RequestAlreadyAttempted,
     WrongOrInactiveCallback,
     AbandonRejected(i32),
+    OutputUnavailable,
 }
 impl From<Error> for AppFocusError {
     fn from(error: Error) -> Self { Self::Bridge(error) }
@@ -90,6 +91,7 @@ impl core::fmt::Display for AppFocusError {
             Self::RequestAlreadyAttempted => f.write_str("audio focus request is one-shot"),
             Self::WrongOrInactiveCallback => f.write_str("audio focus callback is inactive or does not own this request"),
             Self::AbandonRejected(code) => write!(f, "Android did not abandon this focus request ({code})"),
+            Self::OutputUnavailable => f.write_str("app audio focus cannot attach this output"),
         }
     }
 }
@@ -104,6 +106,8 @@ pub struct AppAudioFocusRequest<'owner, 'vm> {
     listener: VmGlobalInstance<'owner, 'vm>,
     token: AppFocusCallbackToken,
     state: AppFocusState,
+    #[cfg(target_os = "android")]
+    output: crate::audio::SessionRenderGate,
 }
 
 impl MainThread<'_, '_> {
@@ -174,6 +178,8 @@ impl MainThread<'_, '_> {
             listener: vm.keep_instance(listener)?,
             token,
             state: AppFocusState::Prepared,
+            #[cfg(target_os = "android")]
+            output: crate::audio::SessionRenderGate::default(),
         }))
     }
 }
@@ -182,6 +188,45 @@ impl AppAudioFocusRequest<'_, '_> {
     pub const fn state(&self) -> AppFocusState { self.state }
     /// Capture when installing the app's listener, not after another request.
     pub const fn callback_token(&self) -> AppFocusCallbackToken { self.token }
+
+    /// Attach this app's own AAudio gate while its callback stays suspended.
+    /// This never starts a stream. The lease retires it on permanent focus
+    /// loss or abandon, including a failed Android cleanup.
+    #[cfg(target_os = "android")]
+    pub fn attach_owned_output(
+        &mut self, main: &MainThread<'_, '_>, control: crate::audio::AudioRenderControl,
+    ) -> Result<(), AppFocusError> {
+        self.vm.check_env(main.env())?;
+        if matches!(self.state, AppFocusState::CleanupRequired | AppFocusState::Closed)
+            || !self.output.attach(control)
+        {
+            return Err(AppFocusError::OutputUnavailable);
+        }
+        Ok(())
+    }
+
+    /// Admit fresh PCM only after focus grant and explicit application arm.
+    /// The real-time callback must acknowledge the new era before readiness.
+    #[cfg(target_os = "android")]
+    pub fn arm_owned_output(&mut self, main: &MainThread<'_, '_>)
+        -> Result<crate::audio::AppOutputPermit, AppFocusError>
+    {
+        self.vm.check_env(main.env())?;
+        Ok(self.output.arm(self.state == AppFocusState::Granted))
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn owned_output_ready(&self) -> bool {
+        self.state == AppFocusState::Granted && self.output.ready()
+    }
+
+    /// Explicitly close the PCM gate without setting a route or abandoning focus.
+    #[cfg(target_os = "android")]
+    pub fn suspend_owned_output(&mut self, main: &MainThread<'_, '_>) -> Result<(), AppFocusError> {
+        self.vm.check_env(main.env())?;
+        self.output.suspend();
+        Ok(())
+    }
 
     /// Explicitly ask Android for focus once. Android 15+ may require the
     /// top app or a foreground service. Even failure can leave local
@@ -224,6 +269,8 @@ impl AppAudioFocusRequest<'_, '_> {
         }
         let change = FocusChange::from(change);
         self.state = self.state.on_callback(change);
+        #[cfg(target_os = "android")]
+        self.output.on_focus_notice(change);
         Ok(change)
     }
 
@@ -235,6 +282,8 @@ impl AppAudioFocusRequest<'_, '_> {
 
     fn abandon_on_env(&mut self, env: &Env<'_>) -> Result<(), AppFocusError> {
         self.vm.check_env(env)?;
+        #[cfg(target_os = "android")]
+        self.output.retire();
         if matches!(self.state, AppFocusState::Prepared | AppFocusState::Closed) {
             self.state = AppFocusState::Closed;
             return Ok(());
@@ -264,6 +313,8 @@ impl AppAudioFocusRequest<'_, '_> {
 
 impl Drop for AppAudioFocusRequest<'_, '_> {
     fn drop(&mut self) {
+        #[cfg(target_os = "android")]
+        self.output.retire();
         // Explicit abandon is the reporting path. Best effort for an
         // unexpectedly dropped active request, with no mode/route changes.
         if !matches!(self.state, AppFocusState::Prepared | AppFocusState::Closed) {
