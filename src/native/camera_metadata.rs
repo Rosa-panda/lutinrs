@@ -50,7 +50,6 @@ pub enum CameraMetadataError {
     MissingOutput,
     InvalidCameraId,
     MalformedIdList,
-    MalformedLogicalCameraMembers,
     MalformedStreamCatalog,
     MalformedOutputTiming,
     MalformedAeRates,
@@ -1294,7 +1293,7 @@ mod android {
             // long as the static metadata, which remains alive for this copy.
             unsafe { copy_physical_ids(pointers, count) }
                 .map(T::Logical)
-                .map_err(|_| CameraMetadataError::MalformedLogicalCameraMembers)
+                .map_err(|_| CameraMetadataError::MalformedIdList)
         }
 
         /// Query one explicitly selected camera's static characteristics.
