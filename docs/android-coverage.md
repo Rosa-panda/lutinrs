@@ -788,8 +788,12 @@ optionally a simple suggested filename. The user chooses or dismisses it.
 The matching returned result is classified as unrelated, canceled,
 selected content URI or unsupported/missing URI. The picker/result helpers never open providers or access files automatically.
 A separate read-only function can consume an opaque user-selected
-document result with Android's current URI grant; no arbitrary URI,
-write permission, or persistent grant is accepted.
+document result with Android's current URI grant. Opening does not
+persist a grant or accept arbitrary text or write permissions. A separate
+opt-in [persisted READ flow](created-document-save.md#persist-read-access-to-an-explicitly-chosen-document)
+covers one returned, user-selected single document: take, check after
+process recreation, and explicitly release. It rejects offers with the
+prefix flag and never asks Android for WRITE.
 
 See [Activity result APIs](https://developer.android.com/reference/android/app/Activity)
 and [Android's Storage Access Framework guide](https://developer.android.com/training/data-storage/shared/documents-files).
@@ -798,14 +802,18 @@ is a starting point for the app-specific callback integration, not a
 reason to replace another Activity framework's lifecycle. The JVM tests
 exercise exact result dispatch, verified same-app caller restrictions,
 request codes, nullable data, MIME and filename validation, and synthetic
-picker results. Actual interactive picker and Activity result lifecycle
-remain separate device acceptance.
+picker results. The
+[API 35 two-package fixture](https://github.com/Rosa-panda/lutinrs/actions/runs/51308990893/job/158502929462)
+verifies persisted read before and after a client process restart and
+denial after release. This does not cover interactive DocumentsUI,
+device reboot, tree grants, persisted WRITE, or real user documents.
 
 
 ### Read-only selected document descriptor
 
-An opaque SelectedDocument is returned only by the matching picker result
-decoder. The separate read-only open routine requests "r" from Android's
+An opaque SelectedDocument comes from the matching picker result decoder
+or a verified record in Android's persisted READ grant list. The separate
+read-only open routine requests "r" from Android's
 ContentResolver and transfers the resulting ParcelFileDescriptor via
 detachFd exactly once into Rust OwnedFd. The OS enforces URI access; no
 permission persistence, raw path conversion, automatic transfer or write

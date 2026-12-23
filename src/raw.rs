@@ -96,6 +96,8 @@ type RawVm = *const InvokeInterface;
 type GetJavaVmFn = unsafe extern "system" fn(*mut RawEnv, *mut *mut RawVm) -> i32;
 type AttachFn = unsafe extern "system" fn(*mut RawVm, *mut *mut RawEnv, *mut c_void) -> i32;
 type DetachFn = unsafe extern "system" fn(*mut RawVm) -> i32;
+type ThrowFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void) -> i32;
+type ExceptionOccurredFn = unsafe extern "system" fn(*mut RawEnv) -> *mut c_void;
 type ExceptionClearFn = unsafe extern "system" fn(*mut RawEnv);
 type GetEnvFn = unsafe extern "system" fn(*mut RawVm, *mut *mut c_void, i32) -> i32;
 const JNI_VERSION_1_6: i32 = 0x0001_0006;
@@ -119,7 +121,11 @@ struct NativeInterface {
     get_version: Option<VersionFn>,
     _define_class: Slot,
     find_class: Option<FindClassFn>,
-    _before_exception_clear: [Slot; 10],
+    _before_throw: [Slot; 6],
+    throw: Option<ThrowFn>,
+    _throw_new: Slot,
+    exception_occurred: Option<ExceptionOccurredFn>,
+    _exception_describe: Slot,
     exception_clear: Option<ExceptionClearFn>,
     _before_global_refs: [Slot; 3],
     new_global_ref: Option<NewGlobalRefFn>,
@@ -1379,6 +1385,56 @@ impl<'thread> Env<'thread> {
         Ok(true)
     }
 
+    /// Call a known zero-arg cleanup method, retaining any original Java
+    /// exception. Resolve the cleanup method before the fallible read.
+    ///
+    /// # Safety
+    /// The receiver and method must belong to this frame and describe the
+    /// exact void JNI call. Cleanup must be valid after a failed read.
+    unsafe fn finish_void_preserving_exception(
+        &self,
+        receiver: NonNull<c_void>,
+        method: NonNull<c_void>,
+    ) -> Result<(), Error> {
+        let table = self.table()?;
+        let call = unsafe { core::ptr::addr_of!((*table).call_void_method_a).read() }
+            .ok_or(Error::MissingFunction("CallVoidMethodA"))?;
+        if !self.exception_pending()? {
+            unsafe { call(self.ptr.as_ptr(), receiver.as_ptr(), method.as_ptr(), core::ptr::null()) };
+            return if self.exception_pending()? { Err(Error::PendingException) } else { Ok(()) };
+        }
+
+        let (occurred, clear, throw, delete) = unsafe {
+            (
+                core::ptr::addr_of!((*table).exception_occurred).read(),
+                core::ptr::addr_of!((*table).exception_clear).read(),
+                core::ptr::addr_of!((*table).throw).read(),
+                core::ptr::addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let occurred = occurred.ok_or(Error::MissingFunction("ExceptionOccurred"))?;
+        let clear = clear.ok_or(Error::MissingFunction("ExceptionClear"))?;
+        let throw = throw.ok_or(Error::MissingFunction("Throw"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        // SAFETY: ExceptionOccurred is permitted with a pending throwable.
+        // Keep its local reference live while cleanup temporarily clears it.
+        let pending = NonNull::new(unsafe { occurred(self.ptr.as_ptr()) })
+            .ok_or(Error::NullResult("ExceptionOccurred"))?;
+        let saved = OwnedRef { env: self, ptr: pending, delete };
+        unsafe {
+            clear(self.ptr.as_ptr());
+            call(self.ptr.as_ptr(), receiver.as_ptr(), method.as_ptr(), core::ptr::null());
+            // A secondary close exception must not replace the primary read error.
+            clear(self.ptr.as_ptr());
+        }
+        let status = unsafe { throw(self.ptr.as_ptr(), saved.ptr.as_ptr()) };
+        if status == 0 {
+            Err(Error::PendingException)
+        } else {
+            Err(Error::VmStatus { function: "Throw", code: status })
+        }
+    }
+
     /// Check the pending-exception flag without creating a local reference.
     pub fn exception_pending(&self) -> Result<bool, Error> {
         let table = self.table()?;
@@ -1642,7 +1698,11 @@ mod tests {
             get_version: Some(fake_version),
             _define_class: None,
             find_class: None,
-            _before_exception_clear: [None; 10],
+            _before_throw: [None; 6],
+            throw: None,
+            _throw_new: None,
+            exception_occurred: None,
+            _exception_describe: None,
             exception_clear: None,
             _before_global_refs: [None; 3],
             new_global_ref: None,
@@ -1758,7 +1818,11 @@ mod tests {
             get_version: None,
             _define_class: None,
             find_class: None,
-            _before_exception_clear: [None; 10],
+            _before_throw: [None; 6],
+            throw: None,
+            _throw_new: None,
+            exception_occurred: None,
+            _exception_describe: None,
             exception_clear: None,
             _before_global_refs: [None; 3],
             new_global_ref: None,

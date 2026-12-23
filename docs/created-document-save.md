@@ -5,7 +5,7 @@ outstanding request code and only treat its matching successful result as a
 `DocumentCreation::Created` token. An ordinary read selection cannot be
 passed to `Env::write_created_document`, and there is no constructor that
 turns arbitrary URI text into a writable selection. Android remains the
-authority for the current URI permission. The bridge does not persist
+authority for the current URI permission. The save path does not persist write
 permissions or create a file independently of the system picker.
 
 Move the token to an app-owned worker. Attach that worker to the JVM and
@@ -152,5 +152,25 @@ for the same URI and does not expose a way to address them separately.
 References: [Android SAF persistence guide](https://developer.android.com/training/data-storage/shared/documents-files#persist-permissions),
 [Android 15 ContentResolver](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/content/ContentResolver.java#L2757-L2820)
 and [Android 15 URI grant service](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/services/core/java/com/android/server/uri/UriGrantsManagerService.java#L309-L439).
-The CheckJNI fixture is a synthetic resolver, not verification of the
-user-facing picker, OS policy, a reboot, or a real user's document.
+The CheckJNI fixture uses a synthetic resolver. In the
+[API 35 cross-package test](https://github.com/Rosa-panda/lutinrs/actions/runs/51308990893/job/158502929462),
+a disposable provider and client used different Android UIDs. Android
+refused access before any grant, delivered the READ grant via an Activity
+result, and let a fresh client process reopen and read the fixed bytes.
+After that process gave up the persisted grant, another open was denied.
+This did not drive DocumentsUI, reboot the device, or access a real file.
+
+### Optional preflight size
+
+`Env::selected_document_size` asks the selected provider for only the
+`OpenableColumns.SIZE` column. A null or missing value is unknown; zero
+is a known size, and no cursor/row is unavailable. It rejects a negative
+or non-integer size and multiple rows rather than silently coercing or
+choosing one. Keep streaming byte limits independent: this value is a
+snapshot, not proof of current contents or seekability. It never opens
+the data stream and should run off the UI thread. The cursor is closed
+after a success or error; if both a read and cleanup throw, the original
+Java error continues to the caller.
+
+See [OpenableColumns](https://developer.android.com/reference/android/provider/OpenableColumns)
+and the [Android document metadata guide](https://developer.android.com/training/data-storage/shared/documents-files#examine-document-metadata).

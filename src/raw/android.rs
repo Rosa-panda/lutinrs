@@ -154,7 +154,7 @@ pub use documents::{DocumentImportError, DocumentOpenCancellation, DocumentOpenC
     StagedDocumentImport};
 pub use documents::{
     CreatedDocument, DocumentCreation, DocumentSelection, PersistableDocumentRead,
-    PersistableDocumentSelection, PersistedDocumentRead, SelectedDocument,
+    PersistableDocumentSelection, PersistedDocumentRead, SelectedDocument, SelectedDocumentSize,
 };
 #[path = "sharing.rs"]
 mod sharing;

@@ -97,6 +97,7 @@ public final class JniSmoke {
     private static native int makeSyntheticFd();
     private static native int selectedFd(android.content.Context context, android.content.Intent result);
     private static native int audioOutputProfiles(android.content.Context context, int mode);
+    private static native int selectedDocumentSize(android.content.Context context, android.content.Intent data, int scenario);
     private static native int persistedDocumentRead(android.content.Context context, android.content.Intent data, int scenario);
     private static native int documentResult(android.content.Intent data, int mode);
     private static native int writeCreated(android.content.Context context, android.content.Intent data, int fd, int scenario);
@@ -426,6 +427,21 @@ public final class JniSmoke {
         }
         if (document.getContentResolver().takes != 1 || document.getContentResolver().releases != 1)
             throw new AssertionError("unexpected implicit grant mutation");
+        for (int scenario = 0; scenario <= 10; scenario++) {
+            var metadata = document.getContentResolver();
+            metadata.sizeScenario = scenario;
+            int before = metadata.cursorCloses;
+            try {
+                if (selectedDocumentSize(document, docResult, scenario) != 0 || scenario == 4 || scenario == 9)
+                    throw new AssertionError("unexpected selected document size outcome " + scenario);
+            } catch (IllegalStateException primary) {
+                if (scenario != 4 || !"primary size read".equals(primary.getMessage())) throw primary;
+            } catch (IllegalArgumentException close) {
+                if (scenario != 9 || !"cursor close".equals(close.getMessage())) throw close;
+            }
+            if (metadata.cursorCloses != before + (scenario == 8 ? 0 : 1))
+                throw new AssertionError("metadata cursor close count " + scenario);
+        }
         document.setSyntheticFd(makeSyntheticFd());
         if (selectedFd(document, docResult) != 0) throw new AssertionError("selected document fd mismatch");
         var saveResult = new android.content.Intent();

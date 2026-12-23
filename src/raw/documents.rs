@@ -2,6 +2,9 @@
 //! Descriptors are opened only after a matching picker result is accepted.
 #[path = "document_grants.rs"]
 mod document_grants;
+#[path = "document_metadata.rs"]
+mod document_metadata;
+pub use document_metadata::SelectedDocumentSize;
 pub use document_grants::{
     PersistableDocumentRead, PersistableDocumentSelection, PersistedDocumentRead,
 };

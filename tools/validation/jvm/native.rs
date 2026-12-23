@@ -2610,3 +2610,25 @@ extern "system" fn Java_JniSmoke_persistedDocumentRead(
     }
     0
 }
+
+#[no_mangle]
+extern "system" fn Java_JniSmoke_selectedDocumentSize(
+    ptr: *mut c_void, _: *mut c_void, context: *mut c_void, intent: *mut c_void, scenario: i32,
+) -> i32 {
+    use raw::android::{DocumentSelection, SelectedDocumentSize as S};
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let context = NonNull::new(context).unwrap();
+    let result = unsafe { env.borrow_activity_result(31, -1, NonNull::new(intent)) }.unwrap();
+    let DocumentSelection::SelectedContentUri(selected) = result.document_selection(31).unwrap() else { return 1 };
+    let size = unsafe { env.selected_document_size(context, &selected) };
+    match scenario {
+        0 => assert_eq!(size, Ok(S::Known(0))),
+        1 | 7 => assert_eq!(size, Ok(S::Unknown)),
+        2 => assert_eq!(size, Ok(S::Known(5_000_000_004))),
+        3 | 8 => assert_eq!(size, Ok(S::Unavailable)),
+        4 | 9 => assert_eq!(size, Err(Error::PendingException)), // Preserve class/message to Java.
+        5 | 6 | 10 => assert_eq!(size, Err(Error::InvalidDocumentDescriptor)),
+        _ => return 2,
+    }
+    0
+}

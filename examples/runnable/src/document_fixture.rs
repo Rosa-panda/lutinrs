@@ -338,6 +338,12 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_readAndR
     let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 1 };
     let Some(context) = NonNull::new(context) else { return 2 };
     let Ok(Some(token)) = (unsafe { env.find_persisted_document_read(context, PERSISTENCE_FIXTURE_URI) }) else { return 3 };
+    if !matches!(
+        unsafe { env.selected_document_size(context, token.selection()) },
+        Ok(lutin_android_bridge::raw::android::SelectedDocumentSize::Known(5))
+    ) {
+        return 8;
+    }
     let Ok(Some(fd)) = (unsafe { env.open_selected_document_read(context, token.selection()) }) else { return 4 };
     {
         let mut data = [0; 5];

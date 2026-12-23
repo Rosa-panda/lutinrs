@@ -121,7 +121,7 @@ impl Env<'_> {
         if !valid_recorded_uri(recorded_uri) {
             return Err(Error::InvalidDocumentRequest);
         }
-        let (resolver, expected) = unsafe { grant_objects(self, context, recorded_uri)? };
+        let (resolver, expected) = unsafe { document_resolver_uri(self, context, recorded_uri)? };
         let resolver_class = self.find_class(c"android/content/ContentResolver")?;
         let grants = unsafe {
             object_no_args(self, resolver.ptr, &resolver_class, c"getPersistedUriPermissions",
@@ -201,7 +201,7 @@ impl Env<'_> {
 }
 
 // Build local references only, before invoking the documented OS grant API.
-unsafe fn grant_objects<'a, 'thread>(
+pub(super) unsafe fn document_resolver_uri<'a, 'thread>(
     env: &'a Env<'thread>,
     context: NonNull<c_void>,
     uri_text: &str,
@@ -241,7 +241,7 @@ unsafe fn document_grant_change(
     uri_text: &str,
     method: &CStr,
 ) -> Result<(), Error> {
-    let (resolver, uri) = unsafe { grant_objects(env, context, uri_text)? };
+    let (resolver, uri) = unsafe { document_resolver_uri(env, context, uri_text)? };
     let resolver_class = env.find_class(c"android/content/ContentResolver")?;
     let method = method_id(env, &resolver_class, method, c"(Landroid/net/Uri;I)V", "persisted document READ")?;
     let table = env.ready_table()?;

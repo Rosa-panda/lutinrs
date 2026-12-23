@@ -3,6 +3,8 @@ package dev.lutinrs.document.fixture;
 import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.database.Cursor;
+import android.database.MatrixCursor;
+import android.provider.OpenableColumns;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import java.io.FileNotFoundException;
@@ -37,8 +39,13 @@ public final class SyntheticDocumentProvider extends ContentProvider {
         }
     }
 
-    @Override public Cursor query(Uri u, String[] a, String b, String[] c, String d) {
-        throw new UnsupportedOperationException("fixture does not enumerate");
+    @Override public Cursor query(Uri uri, String[] projection, String selection, String[] args, String sort) {
+        if (!OfferActivity.DOCUMENT.equals(uri) || projection == null || projection.length != 1
+                || !OpenableColumns.SIZE.equals(projection[0]) || selection != null || args != null || sort != null)
+            throw new UnsupportedOperationException("fixture only serves one exact size projection");
+        MatrixCursor result = new MatrixCursor(projection, 1);
+        result.addRow(new Object[] {Long.valueOf(PAYLOAD.length)});
+        return result;
     }
     @Override public Uri insert(Uri u, ContentValues v) { throw new UnsupportedOperationException(); }
     @Override public int delete(Uri u, String a, String[] b) { throw new UnsupportedOperationException(); }

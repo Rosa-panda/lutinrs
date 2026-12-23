@@ -24,6 +24,37 @@ public final class ContentResolver {
             list.add(new UriPermission(android.net.Uri.parse("content://fixture/doc/1"), true));
         return list;
     }
+    public int sizeScenario = -1;
+    public int cursorCloses;
+    public android.database.Cursor query(android.net.Uri uri, String[] projection,
+                                        String selection, String[] args, String order) {
+        if (!uri.text.equals("content://fixture/doc/1") || projection.length != 1
+                || !projection[0].equals("_size") || selection != null || args != null || order != null)
+            throw new AssertionError("unexpected metadata scope");
+        final int scenario = sizeScenario;
+        if (scenario == 8) return null;
+        return new android.database.Cursor() {
+            public boolean moveToFirst() { return scenario != 3; }
+            public boolean moveToNext() { return scenario == 5; }
+            public int getColumnIndex(String name) {
+                if (!name.equals("_size")) throw new AssertionError("unexpected cursor column");
+                return scenario == 7 ? -1 : 0;
+            }
+            public int getType(int column) {
+                if (column != 0) throw new AssertionError("invalid column");
+                return scenario == 6 ? 3 : scenario == 1 ? 0 : 1;
+            }
+            public long getLong(int column) {
+                if (column != 0) throw new AssertionError("invalid column");
+                if (scenario == 4) throw new IllegalStateException("primary size read");
+                return scenario == 10 ? -1L : scenario == 0 ? 0L : 5_000_000_004L;
+            }
+            public void close() {
+                cursorCloses++;
+                if (scenario == 4 || scenario == 9) throw new IllegalArgumentException("cursor close");
+            }
+        };
+    }
     public int fd = -1;
     public int writeScenario = -1;
     public android.os.ParcelFileDescriptor lastWrite;

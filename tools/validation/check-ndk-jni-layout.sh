@@ -25,6 +25,8 @@ _Static_assert(__builtin_types_compatible_p(__typeof__(((struct JNINativeInterfa
 #define JNI_SLOT(name, index) _Static_assert(offsetof(struct JNINativeInterface, name) == index * sizeof(void *), #name " slot")
 #define JNI_TYPE(name, type) _Static_assert(__builtin_types_compatible_p(__typeof__(((struct JNINativeInterface*)0)->name), type), #name " type")
 JNI_SLOT(FindClass, 6);
+JNI_SLOT(Throw, 13);
+JNI_SLOT(ExceptionOccurred, 15);
 JNI_SLOT(ExceptionClear, 17);
 JNI_SLOT(NewGlobalRef, 21);
 JNI_SLOT(DeleteGlobalRef, 22);
@@ -81,6 +83,8 @@ _Static_assert(__builtin_types_compatible_p(__typeof__(((struct JNIInvokeInterfa
 _Static_assert(offsetof(struct JNIInvokeInterface, GetEnv) == 6 * sizeof(void *), "GetEnv slot");
 _Static_assert(__builtin_types_compatible_p(__typeof__(((struct JNIInvokeInterface*)0)->GetEnv), jint (*)(JavaVM*, void**, jint)), "GetEnv type");
 JNI_TYPE(FindClass, jclass (*)(JNIEnv*, const char*));
+JNI_TYPE(Throw, jint (*)(JNIEnv*, jthrowable));
+JNI_TYPE(ExceptionOccurred, jthrowable (*)(JNIEnv*));
 JNI_TYPE(ExceptionClear, void (*)(JNIEnv*));
 JNI_TYPE(NewGlobalRef, jobject (*)(JNIEnv*, jobject));
 JNI_TYPE(DeleteGlobalRef, void (*)(JNIEnv*, jobject));
