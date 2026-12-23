@@ -424,3 +424,22 @@ It opens no camera and reads no third-party image.
 
 See the [Android NDK async acquisition and release contract](https://developer.android.com/ndk/reference/group/media#AImageReader_acquireNextImageAsync)
 and [Linux eventfd readiness](https://man7.org/linux/man-pages/man2/eventfd.2.html).
+
+
+### Inspect an encoded source before pixel decode
+
+`probe_native_image_source_header(bytes, max_source_pixels)` invokes the
+public API 30 NDK parser and copies out the MIME, default output geometry,
+bitmap format, first-frame alpha classification and exact default Android
+dataspace. No pixel output is configured or decoded. The returned MIME is
+owned; no source borrow or decoder handle escapes. Dimensions are the
+decoder's default output dimensions, not raw file or preview coordinates.
+Possible alpha describes only the first frame; an unknown dataspace stays
+unknown, and an output-format code does not identify the encoded format.
+
+The size bound rejects oversized declared geometry after Android parses the
+header; it does not budget the native parser itself. See the
+[public NDK header contract](https://developer.android.com/ndk/reference/group/image-decoder)
+and [AOSP's SkCodec-backed getters](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/native/graphics/jni/imagedecoder.cpp).
+The Android fixture checks a disposable transparent PNG and opaque JPEG
+with different output geometry, plus budget rejection without pixel output.

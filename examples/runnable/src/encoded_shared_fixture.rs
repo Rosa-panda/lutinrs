@@ -44,3 +44,57 @@ pub(super) fn verify() -> Result<(), Box<dyn std::error::Error>> {
     }
     Ok(())
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkImageSourceHeader(
+    _: *mut core::ffi::c_void,
+    _: *mut core::ffi::c_void,
+) -> i32 {
+    check_image_source_header().err().unwrap_or_default()
+}
+
+fn check_image_source_header() -> Result<(), i32> {
+    use lutin_android_bridge::native::{
+        encode_native_image, encode_native_png, probe_native_image_source_header,
+        ImageCompressionLevel, ImageDecodeError, ImageHeaderAlpha, NativeImageEncoding,
+    };
+    const LIMIT: usize = 4096;
+    // Two premultiplied red pixels, one with alpha.
+    let mut png = Vec::new();
+    encode_native_png(&[255, 0, 0, 255, 128, 0, 0, 128], 2, 1, 8, LIMIT, &mut png)
+        .map_err(|_| 1)?;
+    if probe_native_image_source_header(&png, 1) != Err(ImageDecodeError::ExceedsSourcePixelBudget)
+        || probe_native_image_source_header(&png, 0) != Err(ImageDecodeError::InvalidInput)
+    {
+        return Err(2);
+    }
+    let header = probe_native_image_source_header(&png, 2).map_err(|_| 3)?;
+    drop(png);
+    if (header.width, header.height) != (2, 1)
+        || &*header.mime != "image/png"
+        || header.first_frame_alpha != ImageHeaderAlpha::MayContainAlpha
+        || header.default_bitmap_format != 1
+        || header.default_data_space.raw() != 142_671_872
+    {
+        return Err(4);
+    }
+    let mut jpeg = Vec::new();
+    encode_native_image(
+        NativeImageEncoding::Jpeg(ImageCompressionLevel::new(90).ok_or(5)?),
+        &[0, 0, 255, 255, 0, 0, 255, 255],
+        1,
+        2,
+        4,
+        LIMIT,
+        &mut jpeg,
+    )
+    .map_err(|_| 5)?;
+    let header = probe_native_image_source_header(&jpeg, 2).map_err(|_| 6)?;
+    if (header.width, header.height) != (1, 2)
+        || &*header.mime != "image/jpeg"
+        || header.first_frame_alpha != ImageHeaderAlpha::Opaque
+    {
+        return Err(7);
+    }
+    Ok(())
+}

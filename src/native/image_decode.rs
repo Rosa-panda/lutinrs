@@ -7,6 +7,7 @@ pub enum ImageDecodeError {
     FileMetadataFailed(std::io::ErrorKind),
     FileSeekFailed(std::io::ErrorKind),
     InvalidGeometry,
+    InvalidSourceMime,
     InvalidCrop,
     IncompatibleHardwareDestination,
     NotAnimated,
@@ -97,6 +98,54 @@ impl RgbaDecodeLayout {
     }
 }
 
+/// The Android decoder's default alpha handling for its first frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageHeaderAlpha {
+    Opaque,
+    MayContainAlpha,
+    Other(i32),
+}
+
+impl ImageHeaderAlpha {
+    fn from_native_flags(flags: i32) -> Self {
+        match flags {
+            0 => Self::MayContainAlpha,
+            1 => Self::Opaque,
+            other => Self::Other(other),
+        }
+    }
+}
+
+/// Native decoder output defaults, before a target size, crop or color
+/// conversion is selected. This describes the header, not decoded pixels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeImageSourceHeader {
+    pub width: u32,
+    pub height: u32,
+    pub mime: Box<str>,
+    pub first_frame_alpha: ImageHeaderAlpha,
+    /// Exact AndroidBitmapFormat code for the default output, not the
+    /// encoded format or a guarantee about any configured decoder.
+    pub default_bitmap_format: i32,
+    /// Exact default output tag; UNKNOWN is meaningful and not sRGB.
+    pub default_data_space: super::AndroidDataSpace,
+}
+
+fn header_size_within_limit(
+    width: i32,
+    height: i32,
+    max_pixels: u64,
+) -> Result<(u32, u32), ImageDecodeError> {
+    if width <= 0 || height <= 0 {
+        return Err(ImageDecodeError::InvalidGeometry);
+    }
+    let (width, height) = (width as u32, height as u32);
+    if u64::from(width) * u64::from(height) > max_pixels {
+        return Err(ImageDecodeError::ExceedsSourcePixelBudget);
+    }
+    Ok((width, height))
+}
+
 /// Bounds and subsampling rate for a native first-frame thumbnail.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SampledImageDecode {
@@ -118,13 +167,7 @@ impl SampledImageDecode {
     }
 
     fn check_source(self, width: i32, height: i32) -> Result<(), ImageDecodeError> {
-        if width <= 0 || height <= 0 {
-            return Err(ImageDecodeError::InvalidGeometry);
-        }
-        if (width as u64) * (height as u64) > self.max_source_pixels {
-            return Err(ImageDecodeError::ExceedsSourcePixelBudget);
-        }
-        Ok(())
+        header_size_within_limit(width, height, self.max_source_pixels).map(|_| ())
     }
 
     fn layout(
@@ -275,12 +318,12 @@ mod android {
     use super::{
         AnimatedImageRepeat, DecodedAlphaMode, DecodedColorSpace, DecodedHardwareRgba, ImageCrop,
         ImageDecodeError, ImageDecodeTargetSpace, PackedRgba10, RgbaDecodeLayout,
-        SampledImageDecode,
+        SampledImageDecode, ImageHeaderAlpha, NativeImageSourceHeader, header_size_within_limit,
     };
     use crate::native::{HardwareWrite, PixelFormat};
     use crate::raw::android::AppAsset;
     use core::{
-        ffi::{c_char, c_void},
+        ffi::{c_char, c_void, CStr},
         marker::PhantomData,
         ptr::NonNull,
     };
@@ -299,6 +342,7 @@ mod android {
     type Delete = unsafe extern "C" fn(*mut c_void);
     type Header = unsafe extern "C" fn(*const c_void) -> *const c_void;
     type Dimension = unsafe extern "C" fn(*const c_void) -> i32;
+    type HeaderMime = unsafe extern "C" fn(*const c_void) -> *const c_char;
     type SetFormat = unsafe extern "C" fn(*mut c_void, i32) -> i32;
     type ComputeSample = unsafe extern "C" fn(*const c_void, i32, *mut i32, *mut i32) -> i32;
     type SetTarget = unsafe extern "C" fn(*mut c_void, i32, i32) -> i32;
@@ -337,6 +381,10 @@ mod android {
         header: Header,
         width: Dimension,
         height: Dimension,
+        header_mime: Option<HeaderMime>,
+        header_alpha: Option<Dimension>,
+        header_bitmap_format: Option<Dimension>,
+        header_data_space: Option<Dimension>,
         set_format: SetFormat,
         set_dataspace: Option<SetFormat>,
         set_alpha: Option<SetAlpha>,
@@ -404,6 +452,10 @@ mod android {
                 header: sym!(c"AImageDecoder_getHeaderInfo", Header),
                 width: sym!(c"AImageDecoderHeaderInfo_getWidth", Dimension),
                 height: sym!(c"AImageDecoderHeaderInfo_getHeight", Dimension),
+                header_mime: opt_sym!(c"AImageDecoderHeaderInfo_getMimeType", HeaderMime),
+                header_alpha: opt_sym!(c"AImageDecoderHeaderInfo_getAlphaFlags", Dimension),
+                header_bitmap_format: opt_sym!(c"AImageDecoderHeaderInfo_getAndroidBitmapFormat", Dimension),
+                header_data_space: opt_sym!(c"AImageDecoderHeaderInfo_getDataSpace", Dimension),
                 set_format: sym!(c"AImageDecoder_setAndroidBitmapFormat", SetFormat),
                 set_dataspace: opt_sym!(c"AImageDecoder_setDataSpace", SetFormat),
                 set_alpha: opt_sym!(c"AImageDecoder_setUnpremultipliedRequired", SetAlpha),
@@ -457,6 +509,67 @@ mod android {
                 crop,
             })
         }
+    }
+
+    /// Read Android image-header defaults without decoding a pixel buffer.
+    /// Available on API 30+. The input is borrowed only for this call.
+    /// `max_source_pixels` limits accepted dimensions, not work Android
+    /// may already have done to parse the encoded input.
+    pub fn probe_native_image_source_header(
+        encoded: &[u8],
+        max_source_pixels: u64,
+    ) -> Result<NativeImageSourceHeader, ImageDecodeError> {
+        if encoded.is_empty() || max_source_pixels == 0 {
+            return Err(ImageDecodeError::InvalidInput);
+        }
+        let api = api()?;
+        let (mime, alpha, bitmap_format, data_space) = (
+            api.header_mime.ok_or(ImageDecodeError::Unavailable)?,
+            api.header_alpha.ok_or(ImageDecodeError::Unavailable)?,
+            api.header_bitmap_format.ok_or(ImageDecodeError::Unavailable)?,
+            api.header_data_space.ok_or(ImageDecodeError::Unavailable)?,
+        );
+        let mut raw = core::ptr::null_mut();
+        // SAFETY: the immutable source and out parameter live for this call,
+        // and the handle is dropped before the borrow can end.
+        check("AImageDecoder_createFromBuffer", unsafe {
+            (api.open)(encoded.as_ptr().cast(), encoded.len(), &mut raw)
+        })?;
+        let decoder = DecoderHandle {
+            api,
+            raw: NonNull::new(raw).ok_or(ImageDecodeError::InvalidInput)?,
+        };
+        // SAFETY: the native header is borrowed from this live decoder.
+        let header = unsafe { (api.header)(decoder.raw.as_ptr()) };
+        if header.is_null() {
+            return Err(ImageDecodeError::InvalidGeometry);
+        }
+        let (width, height) = header_size_within_limit(
+            unsafe { (api.width)(header) },
+            unsafe { (api.height)(header) },
+            max_source_pixels,
+        )?;
+        let mime = unsafe { mime(header) };
+        if mime.is_null() {
+            return Err(ImageDecodeError::InvalidSourceMime);
+        }
+        // SAFETY: the NDK returns a NUL-terminated MIME literal. Keep only
+        // an owned text copy here, not a decoder- or library-bound pointer.
+        let mime = unsafe { CStr::from_ptr(mime) }
+            .to_str()
+            .ok()
+            .filter(|mime| !mime.is_empty() && mime.len() <= 127 && mime.is_ascii())
+            .ok_or(ImageDecodeError::InvalidSourceMime)?;
+        Ok(NativeImageSourceHeader {
+            width,
+            height,
+            mime: mime.into(),
+            first_frame_alpha: ImageHeaderAlpha::from_native_flags(unsafe { alpha(header) }),
+            default_bitmap_format: unsafe { bitmap_format(header) },
+            default_data_space: crate::native::AndroidDataSpace::from_raw(unsafe {
+                data_space(header)
+            }),
+        })
     }
 
     /// First-frame Android NDK image decoder on API30+. The input bytes or
@@ -1359,11 +1472,25 @@ mod android {
 pub use android::{
     DecodedPackedRgba, DecodedRgba, DecodedRgbaF16, NativeAnimatedImageFrame,
     NativeF16ImageDecoder, NativeImageAnimation, NativeImageDecoder, NativePackedImageDecoder,
+    probe_native_image_source_header,
 };
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_source_headers_preserve_alpha_and_bound_unsigned_area() {
+        assert_eq!(ImageHeaderAlpha::from_native_flags(0), ImageHeaderAlpha::MayContainAlpha);
+        assert_eq!(ImageHeaderAlpha::from_native_flags(1), ImageHeaderAlpha::Opaque);
+        assert_eq!(ImageHeaderAlpha::from_native_flags(2), ImageHeaderAlpha::Other(2));
+        assert_eq!(header_size_within_limit(3, 5, 15), Ok((3, 5)));
+        assert_eq!(header_size_within_limit(i32::MAX, i32::MAX, u32::MAX.into()),
+            Err(ImageDecodeError::ExceedsSourcePixelBudget));
+        assert_eq!(header_size_within_limit(0, -1, u64::MAX),
+            Err(ImageDecodeError::InvalidGeometry));
+    }
+
     #[test]
     fn rejects_empty_unordered_and_outside_crop_rectangles() {
         let crop = ImageCrop {

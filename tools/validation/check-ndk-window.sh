@@ -74,6 +74,12 @@ TYPE(AImageDecoder_delete,void(*)(AImageDecoder*));
 TYPE(AImageDecoder_getHeaderInfo,const AImageDecoderHeaderInfo*(*)(const AImageDecoder*));
 TYPE(AImageDecoderHeaderInfo_getWidth,int32_t(*)(const AImageDecoderHeaderInfo*));
 TYPE(AImageDecoderHeaderInfo_getHeight,int32_t(*)(const AImageDecoderHeaderInfo*));
+TYPE(AImageDecoderHeaderInfo_getMimeType,const char*(*)(const AImageDecoderHeaderInfo*));
+TYPE(AImageDecoderHeaderInfo_getAlphaFlags,int(*)(const AImageDecoderHeaderInfo*));
+TYPE(AImageDecoderHeaderInfo_getAndroidBitmapFormat,int32_t(*)(const AImageDecoderHeaderInfo*));
+TYPE(AImageDecoderHeaderInfo_getDataSpace,int32_t(*)(const AImageDecoderHeaderInfo*));
+_Static_assert(ANDROID_BITMAP_FLAGS_ALPHA_PREMUL==0 && ANDROID_BITMAP_FLAGS_ALPHA_OPAQUE==1,"header alpha flags");
+
 TYPE(AImageDecoder_setAndroidBitmapFormat,int(*)(AImageDecoder*,int32_t));
 TYPE(AImageDecoder_setUnpremultipliedRequired,int(*)(AImageDecoder*,bool));
 TYPE(AImageDecoder_setDataSpace,int(*)(AImageDecoder*,int32_t));
