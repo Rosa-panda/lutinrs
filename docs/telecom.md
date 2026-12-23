@@ -488,3 +488,21 @@ and [AOSP focus stack treatment](https://android.googlesource.com/platform/frame
 The synthetic CheckJNI audio manager exercises transient recovery, a
 late gain after permanent loss, a fresh generation, and cleanup refusal
 without opening a stream, microphone, or actual call.
+
+
+### Read this app's dialer role without requesting it
+
+`Env::app_dialer_role_state` reads the calling app's current
+`ROLE_DIALER` state from its own Context. It distinguishes pre-API-29,
+a missing RoleManager, an unavailable dialer role, an available role
+not held, and a held role. The calls are read-only, non-atomic
+observations. They do not assess dialer eligibility or permissions,
+identify any other role holder, change defaults, start role UI, or
+place a call. Use only the app's own Context for its current user.
+
+[Android RoleManager](https://developer.android.com/reference/android/app/role/RoleManager)
+defines role availability and whether the calling application holds
+the role. [Android 35 framework source](https://android.googlesource.com/platform/prebuilts/fullsdk/sources/+/refs/heads/androidx-xr-arcore-release/android-35/android/app/role/RoleManager.java)
+shows the call is scoped to the Context package. The disposable
+Android fixture compares Rust JNI with the public Java read, rejects
+a non-Context object, and verifies that the app was not made a dialer.

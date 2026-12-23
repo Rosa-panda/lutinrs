@@ -6,6 +6,7 @@ import android.app.Instrumentation;
 import android.app.NotificationChannel;
 import android.app.NotificationChannelGroup;
 import android.app.NotificationManager;
+import android.app.role.RoleManager;
 import android.content.pm.PackageManager;
 import android.content.Context;
 import android.content.ComponentName;
@@ -13,6 +14,7 @@ import android.content.ServiceConnection;
 import android.content.res.Configuration;
 import android.media.AudioManager;
 import android.os.LocaleList;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.SystemClock;
@@ -47,6 +49,7 @@ public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkCodecConfigLength();
     private static native int checkSparseStageCopy(Context context);
     private static native int checkAvcTrackDuration();
+    private static native int checkOwnDialerRole(Context context, Object wrong, int expected);
     private static native int checkNativeNotificationChannel(Context context, boolean present,
                                                             int importance, boolean appEnabled);
     private static native int checkNativeNotificationGroup(Context context, boolean present, boolean blocked);
@@ -395,6 +398,9 @@ public final class TelecomBindingProbe extends Instrumentation {
             && reportStep(output, "lutinrs_avc_track_duration",
                           "verified exact 64-bit AVC track duration without selecting or advancing on Android",
                           checkAvcTrackDuration())
+            && reportStep(output, "lutinrs_own_dialer_role",
+                          "verified read-only dialer role state for the calling app without requesting a role on Android",
+                          verifyOwnDialerRole(context))
             && reportStep(output, "lutinrs_own_notification_channel",
                           "verified absent and existing own notification channel policy without posting on Android",
                           checkOwnNotificationChannelPolicy(context))
@@ -404,6 +410,23 @@ public final class TelecomBindingProbe extends Instrumentation {
             && reportStep(output, "lutinrs_elapsed_clock_offset",
                           "verified chronological native clock-offset bounds without forcing suspend on Android",
                           checkClockOffsetChange());
+    }
+
+    private static int expectedOwnDialerRole(Context context) {
+        if (Build.VERSION.SDK_INT < 29) return 0;
+        RoleManager manager = context.getSystemService(RoleManager.class);
+        if (manager == null) return 1;
+        if (!manager.isRoleAvailable(RoleManager.ROLE_DIALER)) return 2;
+        return manager.isRoleHeld(RoleManager.ROLE_DIALER) ? 4 : 3;
+    }
+
+    private static int verifyOwnDialerRole(Context context) {
+        int expected = expectedOwnDialerRole(context);
+        // The disposable package must not acquire or be given this role.
+        if (expected == 4) return 5;
+        int result = checkOwnDialerRole(context, new Object(), expected);
+        if (result != 0) return result;
+        return expectedOwnDialerRole(context) == expected ? 0 : 6;
     }
 
     @Override public void onCreate(Bundle extras) {

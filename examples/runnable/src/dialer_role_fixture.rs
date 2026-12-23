@@ -1,0 +1,38 @@
+use core::{ffi::c_void, ptr::NonNull};
+use lutin_android_bridge::raw::{android::AppDialerRoleState, Env, Error};
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkOwnDialerRole(
+    raw: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+    wrong: *mut c_void,
+    expected: i32,
+) -> i32 {
+    let (Ok(env), Some(context), Some(wrong)) = (
+        unsafe { Env::from_raw(raw) },
+        NonNull::new(context),
+        NonNull::new(wrong),
+    ) else {
+        return 1;
+    };
+    if !matches!(
+        unsafe { env.app_dialer_role_state(wrong) },
+        Err(Error::UnexpectedJavaType("Context"))
+    ) {
+        return 2;
+    }
+    let observed = match unsafe { env.app_dialer_role_state(context) } {
+        Ok(AppDialerRoleState::UnsupportedApi) => 0,
+        Ok(AppDialerRoleState::ServiceUnavailable) => 1,
+        Ok(AppDialerRoleState::RoleUnavailable) => 2,
+        Ok(AppDialerRoleState::NotHeld) => 3,
+        Ok(AppDialerRoleState::Held) => 4,
+        Err(_) => return 3,
+    };
+    if observed == expected {
+        0
+    } else {
+        4
+    }
+}

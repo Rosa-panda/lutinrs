@@ -125,6 +125,8 @@ mod communication_audio;
 #[path = "dialer.rs"]
 mod dialer;
 pub use dialer::{DialNumber, InvalidDialNumber, PreparedSystemDialer};
+mod dialer_role;
+pub use dialer_role::AppDialerRoleState;
 #[path = "documents.rs"]
 mod documents;
 pub use communication_audio::{

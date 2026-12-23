@@ -24,6 +24,7 @@ use frames::{
 mod avc_encode_fixture;
 mod avc_fixture;
 mod encoded_shared_fixture;
+mod dialer_role_fixture;
 mod camera_metadata_fixture;
 mod network_fixture;
 mod network_delivery_fixture;
