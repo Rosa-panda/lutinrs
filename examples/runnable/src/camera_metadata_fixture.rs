@@ -37,8 +37,17 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         }
         let selected = std::ffi::CString::new(fixture_id.to_string())
             .map_err(|_| CameraMetadataError::InvalidCameraId)?;
+        let visible = source.visible_ids()?;
         let mut catalog = source.characteristics(&selected)?;
         drop(source);
+        // The virtual camera is known independently. Don't log its ID or
+        // assume an ordering; the native list must survive manager teardown.
+        if visible.iter().filter(|id| *id == selected.as_c_str()).count() != 1
+            || visible.get(visible.len()).is_some()
+        {
+            return Ok(62);
+        }
+        drop(visible);
         let mut view = catalog.view();
         let tags = view.tags()?;
         if tags.is_empty() {
@@ -253,6 +262,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         Err(CameraMetadataError::MalformedAeRates) => 29,
         Err(CameraMetadataError::MalformedOutputCapacity) => 33,
         Err(CameraMetadataError::MalformedDynamicRangeProfiles) => 61,
+        Err(CameraMetadataError::MalformedIdList) => 63,
         Err(CameraMetadataError::MalformedPipelineMetadata) => 36,
         Err(CameraMetadataError::MalformedSensorArrays) => 40,
         Err(CameraMetadataError::MalformedManualSensorLimits) => 43,

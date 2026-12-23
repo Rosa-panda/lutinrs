@@ -199,7 +199,7 @@ pub use camera_metadata::{
     CameraStreamDirection, CameraStreamMode,
 };
 #[cfg(target_os = "android")]
-pub use camera_metadata::{CameraCharacteristicsSource, CameraMetadataRef, CameraMetadataSnapshot};
+pub use camera_metadata::{CameraCharacteristicsSource, CameraMetadataRef, CameraMetadataSnapshot, VisibleCameraIds};
 #[cfg(any(target_os = "android", test))]
 mod image_decode;
 #[cfg(any(target_os = "android", test))]

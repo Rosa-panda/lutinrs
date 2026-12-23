@@ -10,6 +10,14 @@ cat > "$src" <<'C'
 #include <type_traits>
 
 static_assert(sizeof(camera_status_t) == sizeof(int32_t));
+static_assert(offsetof(ACameraIdList, numCameras) == 0);
+static_assert(offsetof(ACameraIdList, cameraIds) == (sizeof(void*) == 8 ? 8 : 4));
+static_assert(sizeof(ACameraIdList) == 2 * sizeof(void*));
+static_assert(std::is_same_v<decltype(ACameraIdList::cameraIds), const char**>);
+static_assert(std::is_same_v<decltype(&ACameraManager_getCameraIdList),
+                             camera_status_t (*)(ACameraManager*, ACameraIdList**)>);
+static_assert(std::is_same_v<decltype(&ACameraManager_deleteCameraIdList),
+                             void (*)(ACameraIdList*)>);
 static_assert(ACAMERA_OK == 0 && ACAMERA_ERROR_METADATA_NOT_FOUND == -10004);
 static_assert(ACAMERA_TYPE_BYTE == 0 && ACAMERA_TYPE_INT32 == 1 && ACAMERA_TYPE_FLOAT == 2);
 static_assert(ACAMERA_TYPE_INT64 == 3 && ACAMERA_TYPE_DOUBLE == 4 && ACAMERA_TYPE_RATIONAL == 5);

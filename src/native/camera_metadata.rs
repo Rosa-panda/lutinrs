@@ -2,7 +2,7 @@
 //! This module cannot open a camera, start capture, or access images.
 
 use core::{
-    ffi::c_void,
+    ffi::{c_char, c_int, c_void},
     mem::{align_of, size_of},
     ptr::NonNull,
 };
@@ -49,6 +49,7 @@ pub enum CameraMetadataError {
     ManagerUnavailable,
     MissingOutput,
     InvalidCameraId,
+    MalformedIdList,
     MalformedStreamCatalog,
     MalformedOutputTiming,
     MalformedAeRates,
@@ -1039,6 +1040,47 @@ unsafe fn borrowed_values<'a, T>(
     Ok(unsafe { core::slice::from_raw_parts(pointer, len) })
 }
 
+#[repr(C)]
+struct CameraIdListAbi {
+    count: c_int,
+    ids: *mut *const c_char,
+}
+
+// Bound the untrusted vendor count before borrowing the short pointer table.
+const MAX_LISTED_CAMERAS: usize = 256;
+
+// SAFETY: list and its pointer table must be produced by the public NDK and
+// remain alive/unchanged. String pointers are not dereferenced here.
+unsafe fn camera_id_pointers(list: &CameraIdListAbi) -> Result<&[*const c_char], CameraMetadataError> {
+    let count = usize::try_from(list.count).map_err(|_| CameraMetadataError::MalformedIdList)?;
+    if count > MAX_LISTED_CAMERAS {
+        return Err(CameraMetadataError::MalformedIdList);
+    }
+    let ids = unsafe { borrowed_values(list.ids.cast_const(), count) }
+        .map_err(|_| CameraMetadataError::MalformedIdList)?;
+    if ids.iter().any(|id| id.is_null()) {
+        return Err(CameraMetadataError::MalformedIdList);
+    }
+    Ok(ids)
+}
+
+#[cfg(test)]
+#[test]
+fn native_camera_id_table_refuses_malformed_pointer_shapes() {
+    let mut pointers = [c"rear".as_ptr(), c"front".as_ptr()];
+    let list = CameraIdListAbi { count: 2, ids: pointers.as_mut_ptr() };
+    assert_eq!(unsafe { camera_id_pointers(&list) }.unwrap(), &pointers);
+    for count in [-1, 1, (MAX_LISTED_CAMERAS + 1) as c_int] {
+        let invalid = CameraIdListAbi { count, ids: core::ptr::null_mut() };
+        assert_eq!(unsafe { camera_id_pointers(&invalid) }, Err(CameraMetadataError::MalformedIdList));
+    }
+    let empty = CameraIdListAbi { count: 0, ids: core::ptr::null_mut() };
+    assert!(unsafe { camera_id_pointers(&empty) }.unwrap().is_empty());
+    let mut missing = [core::ptr::null()];
+    let malformed = CameraIdListAbi { count: 1, ids: missing.as_mut_ptr() };
+    assert_eq!(unsafe { camera_id_pointers(&malformed) }, Err(CameraMetadataError::MalformedIdList));
+}
+
 impl EntryAbi {
     // Safety: a successful NDK lookup provided storage for the result and
     // keeps those bytes alive and unchanged for 'a.
@@ -1066,7 +1108,7 @@ impl EntryAbi {
 #[cfg(target_os = "android")]
 mod android {
     use super::*;
-    use core::{marker::PhantomData, mem::MaybeUninit};
+    use core::{ffi::CStr, marker::PhantomData, mem::MaybeUninit};
 
     const METADATA_NOT_FOUND: i32 = -10004;
     const STREAM_CONFIGURATIONS: u32 = 0x000d_000a;
@@ -1085,6 +1127,8 @@ mod android {
     extern "C" {
         fn ACameraManager_create() -> *mut c_void;
         fn ACameraManager_delete(manager: *mut c_void);
+        fn ACameraManager_getCameraIdList(manager: *mut c_void, ids: *mut *mut CameraIdListAbi) -> i32;
+        fn ACameraManager_deleteCameraIdList(ids: *mut CameraIdListAbi);
         fn ACameraManager_getCameraCharacteristics(
             manager: *mut c_void,
             camera_id: *const core::ffi::c_char,
@@ -1114,8 +1158,48 @@ mod android {
     /// Independent copy; frees only its own Android metadata on drop.
     pub struct CameraMetadataSnapshot(NonNull<c_void>);
 
-    /// Read-only app camera manager. Does not enumerate IDs, open devices or
-    /// create capture sessions. Caller supplies the ID from its own UI or policy.
+    /// Snapshot of public camera IDs currently visible to this app.
+    /// Strings borrow the NDK's native allocation. This does not open a camera,
+    /// request permissions, report attributes, or observe subsequent changes.
+    pub struct VisibleCameraIds {
+        raw: NonNull<CameraIdListAbi>,
+        count: usize,
+    }
+    impl VisibleCameraIds {
+        pub fn len(&self) -> usize {
+            self.count
+        }
+
+        pub fn is_empty(&self) -> bool {
+            self.count == 0
+        }
+
+        /// Return an opaque ID suitable for this app's characteristics query.
+        /// No inference about physical availability is made.
+        pub fn get(&self, index: usize) -> Option<&CStr> {
+            if index >= self.count {
+                return None;
+            }
+            // SAFETY: successful NDK output stays alive until our Drop. The
+            // table, all pointers and the bounded index have been checked.
+            let id = unsafe { self.raw.as_ref().ids.add(index).read() };
+            // SAFETY: the NDK defines each ID as a NUL-terminated C string
+            // in the allocation. This borrow cannot outlive the owned list.
+            Some(unsafe { CStr::from_ptr(id) })
+        }
+
+        pub fn iter(&self) -> impl ExactSizeIterator<Item = &CStr> + '_ {
+            (0..self.count).map(|index| self.get(index).expect("validated camera ID index"))
+        }
+    }
+    impl Drop for VisibleCameraIds {
+        fn drop(&mut self) {
+            // SAFETY: exactly one owned result of ACameraManager_getCameraIdList.
+            unsafe { ACameraManager_deleteCameraIdList(self.raw.as_ptr()) }
+        }
+    }
+
+    /// Read-only app camera manager. Does not open devices or create sessions.
     pub struct CameraCharacteristicsSource(NonNull<c_void>);
 
     impl CameraCharacteristicsSource {
@@ -1125,6 +1209,25 @@ mod android {
             NonNull::new(manager)
                 .map(Self)
                 .ok_or(CameraMetadataError::ManagerUnavailable)
+        }
+
+        /// Take one public, app-visible camera list snapshot without opening
+        /// a device. It includes cameras already in use and can outlive this
+        /// manager; refresh explicitly if current membership matters.
+        pub fn visible_ids(&self) -> Result<VisibleCameraIds, CameraMetadataError> {
+            let mut raw = core::ptr::null_mut();
+            // SAFETY: self is a live app-owned manager and raw is a writable
+            // out-parameter. Only a successful result transfers ownership.
+            let status = unsafe { ACameraManager_getCameraIdList(self.0.as_ptr(), &mut raw) };
+            if status != 0 {
+                return Err(CameraMetadataError::Platform(status));
+            }
+            let raw = NonNull::new(raw).ok_or(CameraMetadataError::MissingOutput)?;
+            let mut owned = VisibleCameraIds { raw, count: 0 };
+            // SAFETY: ownership is acquired before validation so malformed
+            // successful outputs still take the documented NDK deletion path.
+            owned.count = unsafe { camera_id_pointers(raw.as_ref()) }?.len();
+            Ok(owned)
         }
 
         /// Query one explicitly selected camera's static characteristics.

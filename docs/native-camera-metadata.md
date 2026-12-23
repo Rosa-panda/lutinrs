@@ -27,9 +27,10 @@ refusal of invalid sizes/address layouts, not camera runtime behavior.
 
 
 `CameraCharacteristicsSource` owns an NDK manager supporting read-only
-characteristics for a camera ID explicitly supplied by the app. It does
-not enumerate or monitor cameras. The owned metadata can outlive the
-manager. `stream_catalog` validates every 4-element static tuple before
+characteristics for an opaque camera ID explicitly supplied by the app.
+Call `visible_ids()` to obtain one snapshot through the public NDK if the
+caller doesn't already have an ID. The owned list and metadata can each
+outlive the manager; no monitoring or capture occurs. `stream_catalog` validates every 4-element static tuple before
 exposing an exact-size allocation-free iterator. Individual supported
 modes are not proof that a combination is accepted by the capture stack.
 The NDK prototypes and tag/direction constants are checked on all four
@@ -298,3 +299,17 @@ characteristics report before and after copying the metadata.
 
 References: [public NDK camera metadata](https://developer.android.com/ndk/reference/group/camera)
 and [AOSP Android 15 DynamicRangeProfiles](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/hardware/camera2/params/DynamicRangeProfiles.java).
+
+### Obtain one app-visible camera ID list
+
+`visible_ids()` calls the NDK camera manager once, then owns the returned
+allocation with its matching NDK destructor. The count is checked before
+the pointer table is borrowed (at most 256 entries); strings are only
+borrowed as opaque C strings and are never logged by the library. A
+successful non-null empty list is a valid snapshot. It is not an
+availability monitor, a permission request, a physical camera guarantee
+or an attempt to open a device. The virtual-camera fixture checks its
+independently selected ID remains in the list after destroying the manager.
+
+References: [public NDK manager](https://developer.android.com/ndk/reference/group/camera#acameramanager_getcameraidlist)
+and the [pinned AOSP native manager](https://android.googlesource.com/platform/frameworks/av/+/648703351fd78c1704fa413c0f375198e36039d1/camera/ndk/NdkCameraManager.cpp).
