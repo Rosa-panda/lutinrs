@@ -410,3 +410,22 @@ Host unit tests cover inclusive corners, partial/conflicting crops, and
 range rejection. The Android synthetic AVC decoder checks the actual
 dequeued slot's effective 32×32 output geometry and logs whether the
 crop was explicitly reported.
+
+
+### Choose a YUV matrix only from explicit codec color metadata
+
+`CodecFormat::video_color` reads the separately reported
+[MediaFormat](https://developer.android.com/reference/android/media/MediaFormat#KEY_COLOR_STANDARD)
+color standard, transfer and range. Each may be absent; unrecognized
+reported numbers remain distinct from absence. These integer codes are
+not packed Android dataspace flags. `limited_sdr_matrix` only selects
+the existing converter for explicit BT.601 or BT.709 limited SDR; it
+does not guess from image dimensions, apply a transfer conversion,
+or interpret unknown/HDR/full-range output as a supported matrix.
+
+The bundled synthetic 16×16 blue AVC sample is one encoded frame,
+BT.709 color primaries, transfer and matrix, TV/limited range. It was
+generated with FFmpeg from the `color` test source (no camera), setting
+matching FFmpeg color options and libx264 VUI fields and writing MP4
+`colr`. The Android fixture reads its actual extractable metadata rather
+than embedding an assumed matrix in the assertion path.

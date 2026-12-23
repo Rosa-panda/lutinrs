@@ -28,6 +28,16 @@ fn rect_api() -> Option<FormatRect> {
 }
 
 impl CodecFormat {
+    /// Read named Android integer color metadata without interpreting
+    /// ADataSpace flags or defaulting missing fields to SDR or limited range.
+    pub fn video_color(&self) -> crate::native::CodecVideoColor {
+        crate::native::CodecVideoColor::from_android(
+            self.int(c"color-standard"),
+            self.int(c"color-transfer"),
+            self.int(c"color-range"),
+        )
+    }
+
     /// Get declared pre-rotation frame and crop geometry. Never use this
     /// to infer stride, bytes, planes or allocation size of an output slot.
     /// Older systems can still supply complete individual crop keys.

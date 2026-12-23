@@ -1377,3 +1377,35 @@ fn check_avc_track_duration() -> Result<(), i32> {
     }
     Ok(())
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkAvcTrackColor(
+    _: *mut c_void,
+    _: *mut c_void,
+) -> i32 {
+    check_avc_track_color().err().unwrap_or_default()
+}
+
+fn check_avc_track_color() -> Result<(), i32> {
+    use lutin_android_bridge::native::{
+        CodecColorRange, CodecColorStandard, CodecColorTransfer, SealedAppMemory,
+    };
+    const MP4: &[u8] = &include!("avc_bt709_container.inc");
+    let sealed = SealedAppMemory::try_generate(c"lutinrs-avc-bt709", MP4.len(), |staging| {
+        staging[..MP4.len()].copy_from_slice(MP4);
+        Ok::<usize, core::convert::Infallible>(MP4.len())
+    })
+    .map_err(|_| 1)?;
+    let extractor =
+        AvcMediaExtractor::from_sealed_memory(&sealed, 0, MP4.len() as u64).map_err(|_| 2)?;
+    let format = extractor.track_format(0).map_err(|_| 3)?;
+    let color = format.video_color();
+    if color.standard != Some(CodecColorStandard::Bt709)
+        || color.transfer != Some(CodecColorTransfer::SdrVideo)
+        || color.range != Some(CodecColorRange::Limited)
+        || color.limited_sdr_matrix() != Some(YuvRgbaMatrix::Bt709Limited)
+    {
+        return Err(4);
+    }
+    Ok(())
+}

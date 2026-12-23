@@ -104,6 +104,10 @@ pub use egl_timestamp_value::EglFrameStageTime;
 #[cfg(target_os = "android")]
 pub use egl::{CurrentEgl, EglCompositorTiming, EglConfig, EglContext, EglDisplay, EglError, EglFrameTicket, EglFrameTimeReport, EglFrameTimes, EglSurface, EglSurfaceKind, EglSwapDamage};
 #[cfg(any(target_os = "android", test))]
+mod codec_color;
+#[cfg(any(target_os = "android", test))]
+pub use codec_color::{CodecColorRange, CodecColorStandard, CodecColorTransfer, CodecVideoColor};
+#[cfg(any(target_os = "android", test))]
 mod codec_geometry;
 #[cfg(any(target_os = "android", test))]
 pub use codec_geometry::{VideoCropBounds, VideoFrameGeometry, VideoFrameGeometryError};

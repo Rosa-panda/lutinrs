@@ -51,6 +51,7 @@ public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkAvcTrackDuration();
     private static native int checkOwnDialerRole(Context context, Object wrong, int expected);
     private static native int checkDeviceTelecomFeatures(Context context, Object wrong, int expected);
+    private static native int checkAvcTrackColor();
     private static native int checkNativeNotificationChannel(Context context, boolean present,
                                                             int importance, boolean appEnabled);
     private static native int checkNativeNotificationGroup(Context context, boolean present, boolean blocked);
@@ -405,6 +406,9 @@ public final class TelecomBindingProbe extends Instrumentation {
             && reportStep(output, "lutinrs_device_telecom_features",
                           "verified static Telecom and calling feature declarations without SIM or call access on Android",
                           checkDeviceTelecomFeatures(context, new Object(), expectedDeviceTelecomFeatures(context)))
+            && reportStep(output, "lutinrs_avc_track_color",
+                          "verified native AVC color metadata selects only its explicit limited BT709 SDR matrix on Android",
+                          checkAvcTrackColor())
             && reportStep(output, "lutinrs_own_notification_channel",
                           "verified absent and existing own notification channel policy without posting on Android",
                           checkOwnNotificationChannelPolicy(context))
