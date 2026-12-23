@@ -207,6 +207,14 @@ jobs:
             --abi x86_64 --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
             --socket-routing --output "$RUNNER_TEMP/socket-probe.apk"
+      - name: Build and test a separate physical-acceptance driver
+        if: env.ANDROID_TEST_API == '35'
+        run: |
+          python3 -m unittest discover -s tools/validation/consumer -p 'test_check_launch_driver.py'
+          python3 tools/validation/consumer/build_launch_driver.py \
+            --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
+            --output "$RUNNER_TEMP/lutinrs-consumer-launch-driver.apk"
       - name: Build independent generated consumer
         env:
           CONSUMER_REV: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -365,6 +373,26 @@ jobs:
               "$RUNNER_TEMP/direct-consumer/target/debug/apk/consumer-smoke.apk" "$ANDROID_TEST_API" dev.example.consumer.direct; then
               failed=1
             fi
+            if ! (
+              set -o pipefail
+              driver_apk="$RUNNER_TEMP/lutinrs-consumer-launch-driver.apk"
+              consume_apk="$RUNNER_TEMP/direct-consumer/target/debug/apk/consumer-smoke.apk"
+              original=$(sha256sum "$consume_apk") || exit 1
+              [[ $(timeout 25 adb -s emulator-5554 shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]] || exit 1
+              timeout 25 adb -s emulator-5554 install -r "$driver_apk" || exit 1
+              timeout 55 adb -s emulator-5554 shell am instrument -w -r \
+                dev.lutinrs.consumerdriver/dev.lutinrs.consumerdriver.ConsumerLaunchDriver \
+                > "$RUNNER_TEMP/lutinrs-launch-driver.log" || exit 1
+              [[ "$original" == "$(sha256sum "$consume_apk")" ]] || exit 1
+              if ! python3 tools/validation/consumer/check_launch_driver.py --api "$ANDROID_TEST_API" \
+                --arch x86_64 --page 4096 "$RUNNER_TEMP/lutinrs-launch-driver.log"; then
+                grep -E '^INSTRUMENTATION_(CODE|RESULT: lutinrs_driver_error|FAILED)' \
+                  "$RUNNER_TEMP/lutinrs-launch-driver.log" >&2 || true
+                exit 1
+              fi
+            ); then
+              failed=1
+            fi
           fi
           if ! bash tools/validation/check-native-core-emulator.sh \
             "$GITHUB_WORKSPACE/examples/native-activity/target/debug/apk/lutinrs-native-core.apk"; then
@@ -383,6 +411,15 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+
+      - name: Retain separate consumer launch driver
+        if: env.ANDROID_TEST_API == '35'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lutinrs-independent-consumer-launch-driver
+          path: ${{ runner.temp }}/lutinrs-consumer-launch-driver.apk
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Run the independent consumer with 16 KiB guest pages
         if: >-

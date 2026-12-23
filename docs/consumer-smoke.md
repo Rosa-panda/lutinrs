@@ -74,6 +74,30 @@ are not accepted. This checker does not distinguish an emulator from a
 physical device; retain the device provider's evidence separately. No real
 account, camera, or telephony data is read by the test App.
 
+### Separate instrumentation option for an unchanged APK
+
+The independent consumer is a pure NativeActivity package, with
+`android:hasCode="false"` per the
+[official NativeActivity example](https://developer.android.com/ndk/samples/sample_na).
+It contains no top-level `classes.dex`; do not repackage it for a test service.
+If supporting tools are available, prefer direct ADB on the original APK.
+An alternative is the independently signed, permission-free
+`lutinrs-independent-consumer-launch-driver` APK. It self-instruments and
+uses [standard UiAutomation](https://developer.android.com/reference/android/app/UiAutomation#executeShellCommand(java.lang.String))
+to launch only `dev.example.consumer.direct` twice on a disposable device.
+It never changes or signs the consumer. Each result bundles bounded raw
+logcat from the exact app PID, shell API, architecture and page size;
+`check_launch_driver.py` runs the same independent acceptance checker on both.
+
+The API 35 emulator runs this separate driver with the exact same installed
+consumer APK as its ordinary ADB smoke test. A provider that supports
+[additional APKs](https://docs.cloud.google.com/sdk/gcloud/reference/firebase/test/android/run#--additional-apks)
+could install that unchanged consumer alongside the self-target driver.
+This is not proof that Firebase will accept the pair, that a particular
+project has free quota, or that an ARM64 physical test has run. Preserve the
+provider device receipt, original APK hash and raw instrumentation output
+before drawing a physical-device conclusion.
+
 ### Optional 16 KiB x86-64 emulator
 
 Use the API 35 workflow's `test_16k` input or temporarily apply the
