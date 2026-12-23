@@ -14,7 +14,7 @@ pub use file_volume::AppFileVolume;
 #[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
 mod pipe_occupancy;
 #[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
-pub use pipe_occupancy::PipeOccupancy;
+pub use pipe_occupancy::{request_pipe_capacity, PipeOccupancy, MAX_APP_PIPE_CAPACITY_REQUEST};
 mod event;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 mod event_counter;

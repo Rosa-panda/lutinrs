@@ -6,6 +6,11 @@ use std::{
 };
 
 const F_GETPIPE_SZ: i32 = 1032;
+const F_SETPIPE_SZ: i32 = 1031;
+
+/// Maximum request accepted by this per-pipe API. The kernel decides
+/// the final rounded capacity and may apply a smaller system limit.
+pub const MAX_APP_PIPE_CAPACITY_REQUEST: usize = 1024 * 1024;
 #[cfg(target_os = "android")]
 type IoctlCommand = i32;
 #[cfg(target_os = "linux")]
@@ -37,6 +42,47 @@ impl PipeOccupancy {
     pub fn from_writer(writer: &PipeWriter) -> io::Result<Self> {
         measure(writer)
     }
+}
+
+/// Request capacity for this app-owned pipe, returning the exact bytes
+/// selected by the kernel. This applies to both endpoints and aliases;
+/// serialize capacity changes across aliases. It does not write, drain,
+/// change blocking flags, or set a system-wide limit. Native refusal
+/// (including EPERM or EBUSY) is returned without fallback.
+pub fn request_pipe_capacity(
+    writer: &mut PipeWriter,
+    requested_bytes: NonZeroUsize,
+) -> io::Result<NonZeroUsize> {
+    if requested_bytes.get() > MAX_APP_PIPE_CAPACITY_REQUEST {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "app pipe capacity request exceeds one MiB",
+        ));
+    }
+    // SAFETY: live owned endpoint, exact command and promoted C int.
+    let actual = unsafe {
+        fcntl(
+            writer.as_raw_fd(),
+            F_SETPIPE_SZ,
+            requested_bytes.get() as i32,
+        )
+    };
+    if actual < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let actual = usize::try_from(actual)
+        .ok()
+        .and_then(NonZeroUsize::new)
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "invalid native pipe capacity")
+        })?;
+    if actual < requested_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "native pipe capacity below request",
+        ));
+    }
+    Ok(actual)
 }
 
 fn measure(endpoint: &impl AsRawFd) -> io::Result<PipeOccupancy> {
@@ -79,6 +125,29 @@ fn decode(capacity: i32, queued: i32) -> io::Result<PipeOccupancy> {
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+
+    #[test]
+    fn bounded_capacity_request_preserves_an_already_queued_record() {
+        let (mut reader, mut writer) = io::pipe().unwrap();
+        let before = PipeOccupancy::from_writer(&writer).unwrap();
+        let oversized = NonZeroUsize::new(MAX_APP_PIPE_CAPACITY_REQUEST + 1).unwrap();
+        assert_eq!(
+            request_pipe_capacity(&mut writer, oversized)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(PipeOccupancy::from_writer(&writer).unwrap(), before);
+        writer.write_all(b"keep").unwrap();
+        let actual = request_pipe_capacity(&mut writer, NonZeroUsize::MIN).unwrap();
+        assert!(actual <= before.capacity_bytes);
+        let observed = PipeOccupancy::from_reader(&reader).unwrap();
+        assert_eq!(observed.capacity_bytes, actual);
+        assert_eq!(observed.queued_bytes, 4);
+        let mut payload = [0_u8; 4];
+        reader.read_exact(&mut payload).unwrap();
+        assert_eq!(&payload, b"keep");
+    }
 
     #[test]
     fn capacity_and_queued_bytes_are_distinct_and_do_not_consume() {

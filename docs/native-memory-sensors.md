@@ -375,3 +375,19 @@ or alter process-wide limits.
 
 Sources: [Linux pipe capacity and unread counts](https://man7.org/linux/man-pages/man7/pipe.7.html)
 and [Linux v6.12 pipe implementation](https://github.com/torvalds/linux/blob/v6.12/fs/pipe.c).
+
+### Request capacity for one app-owned pipe
+
+`request_pipe_capacity` is an opt-in native `F_SETPIPE_SZ` on the owned
+writer. It accepts positive requests of at most one MiB and returns the
+kernel-selected rounded capacity. The limit is on the request, not a
+claim about a device's actual pipe geometry. Both endpoints see the
+result; it neither consumes nor writes data. A kernel refusal is
+reported directly, including a busy shrink or a system quota. The
+helper does not change any global limit or retry with a different size.
+
+Host and Android fixtures request the smallest capacity on a disposable
+pipe with an already queued record. The test accepts either a smaller
+size or the existing minimum, checks the returned capacity against an
+independent read, and verifies the original payload. See
+[Linux F_SETPIPE_SZ rounding and refusal](https://man7.org/linux/man-pages/man2/F_GETPIPE_SZ.2const.html).

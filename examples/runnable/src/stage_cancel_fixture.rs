@@ -124,3 +124,44 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkPipeOccupa
     };
     check().err().unwrap_or_default()
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkPipeCapacityRequest(
+    _: *mut c_void,
+    _: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::native::{
+        request_pipe_capacity, PipeOccupancy, MAX_APP_PIPE_CAPACITY_REQUEST,
+    };
+    use std::{io::Read, num::NonZeroUsize};
+
+    let check = || -> Result<(), i32> {
+        let (mut reader, mut writer) = io::pipe().map_err(|_| 1)?;
+        let before = PipeOccupancy::from_writer(&writer).map_err(|_| 2)?;
+        let over = NonZeroUsize::new(MAX_APP_PIPE_CAPACITY_REQUEST + 1).ok_or(2)?;
+        if request_pipe_capacity(&mut writer, over)
+            .err()
+            .map(|e| e.kind())
+            != Some(io::ErrorKind::InvalidInput)
+            || PipeOccupancy::from_writer(&writer).map_err(|_| 2)? != before
+        {
+            return Err(2);
+        }
+        writer.write_all(b"keep").map_err(|_| 3)?;
+        let actual = request_pipe_capacity(&mut writer, NonZeroUsize::MIN).map_err(|_| 4)?;
+        let observed = PipeOccupancy::from_reader(&reader).map_err(|_| 5)?;
+        if observed.capacity_bytes != actual
+            || actual > before.capacity_bytes
+            || observed.queued_bytes != 4
+        {
+            return Err(5);
+        }
+        let mut bytes = [0_u8; 4];
+        reader.read_exact(&mut bytes).map_err(|_| 6)?;
+        if bytes != *b"keep" {
+            return Err(6);
+        }
+        Ok(())
+    };
+    check().err().unwrap_or_default()
+}
