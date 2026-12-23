@@ -79,6 +79,9 @@ pub enum NativeFacility {
     NativePngEncode,
     NativeJpegWebpEncode,
     AAudioOutput,
+    AAudioOutputPerformancePreference,
+    AAudioPlatformChosenSampleRate,
+    AAudioOutputSpatialization,
     AAudioStartupObservation,
     AAudioControlNotices,
     AAudioFixedCallbackQuantum,
@@ -230,6 +233,9 @@ impl NativeFacility {
         Self::NativePngEncode,
         Self::NativeJpegWebpEncode,
         Self::AAudioOutput,
+        Self::AAudioOutputPerformancePreference,
+        Self::AAudioPlatformChosenSampleRate,
+        Self::AAudioOutputSpatialization,
         Self::AAudioStartupObservation,
         Self::AAudioControlNotices,
         Self::AAudioFixedCallbackQuantum,
@@ -366,6 +372,9 @@ impl NativeFacility {
             Self::NativePngEncode => "native-png-encode",
             Self::NativeJpegWebpEncode => "native-jpeg-webp-encode",
             Self::AAudioOutput => "aaudio-output",
+            Self::AAudioOutputPerformancePreference => "aaudio-output-performance-preference",
+            Self::AAudioPlatformChosenSampleRate => "aaudio-platform-chosen-sample-rate",
+            Self::AAudioOutputSpatialization => "aaudio-output-spatialization",
             Self::AAudioStartupObservation => "aaudio-startup-observation",
             Self::AAudioControlNotices => "aaudio-control-notices",
             Self::AAudioFixedCallbackQuantum => "aaudio-fixed-callback-quantum",
@@ -471,12 +480,14 @@ impl NativeFacility {
             NativeP010HardwarePlanes => (33, true),
             RgbaConsumerDefaultDataSpace | AAudioHardwareOutputFormat | NativeP010ImageQueue => (34, true),
             AAudioOutput
+            | AAudioOutputPerformancePreference
+            | AAudioPlatformChosenSampleRate
             | AAudioPlaybackTimestamp
             | AAudioExactOutputDevice
             | AAudioBootTimePlaybackTimestamp
             | AAudioStartupObservation
             | AAudioControlNotices | AAudioFixedCallbackQuantum => (26, true),
-            AAudioPositionalOutput => (32, true),
+            AAudioPositionalOutput | AAudioOutputSpatialization => (32, true),
             AAudioOutputCaptureRestriction => (29, true),
             NativeImageDecode
             | NativeImageCrop
@@ -590,6 +601,9 @@ mod tests {
     #[test]
     fn new_native_seams_keep_separate_minimums_and_runtime_checks() {
         for (facility, floor) in [
+            (NativeFacility::AAudioOutputPerformancePreference, 26),
+            (NativeFacility::AAudioPlatformChosenSampleRate, 26),
+            (NativeFacility::AAudioOutputSpatialization, 32),
             (NativeFacility::AAudioEffectSessionAllocation, 28),
             (NativeFacility::LocalBinderWeakOwnership, 29),
             (NativeFacility::AAudioResourceRelease, 30),

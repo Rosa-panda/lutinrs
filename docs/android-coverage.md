@@ -13,7 +13,7 @@ System-provided JVM/Android and SDK/NDK tooling remain prerequisites.
 | App filesystem and IPC | Atomic publication and preallocation on the private stage, file watches, direct regular-file range copy, app-local FD channel, sealed memory and per-process native Binder | Batch stream export through app-owned descriptors; no public peer discovery |
 | Graphics and media | Own hardware buffers, EGL, Vulkan private-queue transfer and image readback, native media extraction from bounded app storage or sealed memory | Explicit Android-to-Vulkan image ownership and content-preserving transfer |
 | Native image and camera metadata | Bounded NDK PNG/JPEG/WebP streams, caller-owned RGBA decode, native crop/alpha/animation, read-only camera sensor geometry and stream timing, HDR profiles, selected readiness and optional Looper wake | Expand producer interop; no capture in the fixture |
-| Native audio | AAudio output callbacks, bounded PCM ring, separate hardware geometry, monotonic and boot playback timestamps, requested device readback, two-phase release, xrun tuning, decoder PCM ring feed and opt-in app focus-owned render gate | Longer synthetic pipeline tests; do not infer device latency from the emulator |
+| Native audio | AAudio output callbacks, bounded PCM ring, separate hardware geometry, monotonic and boot playback timestamps, requested device readback, two-phase release, xrun tuning, decoder PCM ring feed, opt-in app focus-owned render gate, separate performance preference and actual mode, opt-in platform sample rate, and opt-in API 32 stream spatialization policy | Longer synthetic pipeline tests; do not infer device latency from the emulator |
 | App-owned Telecom | Direct JNI account/attributes, read-only prepared account observation, user-mediated dialer handoff, one-shot platform acknowledgements, typed own-call disconnect requests, exact endpoint identities and app-origin activation/hold bookkeeping | Finish scoped creation and route-selection adapters; no carrier/private call access |
 | App networking | Default-network lifecycle and policy, binding an own idle socket, time64 and queue losses on connected UDP, bounded native scatter/gather send and receive, typed TCP statistics and user timeout | Examples for app-owned event-loop integration; no peer discovery or global observation |
 | Device and workload signals | Public sensor queue, thermal and performance-hint lifecycle | Expand public, explicitly app-scoped observation and release contracts |
@@ -1002,3 +1002,8 @@ policy or infer that a notification would be delivered. The API 35
 fixture compares an ephemeral own group's state to the framework's
 readback without posting or granting permission; it does not attempt
 to set a protected group restriction. See [channel group blocking](https://developer.android.com/reference/android/app/NotificationChannelGroup#isBlocked()).
+
+The native-audio inventory separates performance preference and platform-chosen
+sample rate (AAudio API 26) from optional per-stream spatialization (API 32).
+The CLI clears only the platform-version check; results still depend on an
+app-owned stream opening and the native readback. See [native audio](native-audio.md).
