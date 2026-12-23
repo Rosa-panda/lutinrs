@@ -116,7 +116,8 @@ pub enum AudioUsage {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OutputConfig {
-    /// Exact requested sample rate. Fail rather than silently resample in the real-time path.
+    /// Exact requested rate unless the app explicitly selects a platform-chosen rate.
+    /// The real-time path never resamples.
     pub sample_rate_hz: u32,
     pub channels: usize,
     /// Power-of-two software queue capacity in interleaved frames.
@@ -1123,6 +1124,7 @@ fn open_output_options_inner<T: PcmSample>(
         fixed_callback_frames: options.fixed_callback_frames,
         required_output_device: options.required_output_device,
         performance: options.performance,
+        platform_sample_rate: options.platform_sample_rate,
     })?;
     Ok(OpenedAudioOutput { producer, stream, notices })
 }
@@ -1138,13 +1140,14 @@ struct OpenExtensions {
     fixed_callback_frames: Option<core::num::NonZeroU32>,
     required_output_device: Option<OutputDeviceId>,
     performance: OutputPerformancePreference,
+    platform_sample_rate: bool,
 }
 fn open_output_inner<T: PcmSample>(
     config: OutputConfig,
     extensions: OpenExtensions,
 ) -> Result<(PcmProducer<T>, AudioOutputStream<T>), AudioError> {
     let OpenExtensions {
-        effects: effect_api, gate, notices, layout, capture_restriction, native_buffer_capacity, fixed_callback_frames, required_output_device, performance,
+        effects: effect_api, gate, notices, layout, capture_restriction, native_buffer_capacity, fixed_callback_frames, required_output_device, performance, platform_sample_rate,
     } = extensions;
     let fixed_frames = fixed_callback_frames
         .map(|frames| {
@@ -1157,9 +1160,13 @@ fn open_output_inner<T: PcmSample>(
     let requested_capacity = native_buffer_capacity
         .map(|frames| i32::try_from(frames.get()).map_err(|_| AudioError::InvalidConfig))
         .transpose()?;
-    if config.sample_rate_hz == 0 || config.sample_rate_hz > i32::MAX as u32 {
-        return Err(AudioError::InvalidConfig);
-    }
+    let requested_rate = if platform_sample_rate {
+        None
+    } else {
+        let rate = i32::try_from(config.sample_rate_hz)
+            .ok().filter(|&rate| rate > 0).ok_or(AudioError::InvalidConfig)?;
+        Some(rate)
+    };
     let (producer, consumer) = pcm_ring::<T>(config.ring_frames, config.channels)?;
     let mut callback = Box::new(CallbackState {
         consumer: UnsafeCell::new(consumer),
@@ -1193,7 +1200,9 @@ fn open_output_inner<T: PcmSample>(
         } else {
             AAudioStreamBuilder_setChannelCount(ptr, config.channels as i32);
         }
-        AAudioStreamBuilder_setSampleRate(ptr, config.sample_rate_hz as i32);
+        if let Some(rate) = requested_rate {
+            AAudioStreamBuilder_setSampleRate(ptr, rate);
+        }
         if let Some(frames) = fixed_frames {
             AAudioStreamBuilder_setFramesPerDataCallback(ptr, frames);
         }
@@ -1254,7 +1263,8 @@ fn open_output_inner<T: PcmSample>(
         native_buffer_capacity_request: native_buffer_capacity,
         required_output_device,
     };
-    if owned.format.sample_rate_hz != config.sample_rate_hz as i32
+    if owned.format.sample_rate_hz <= 0
+        || requested_rate.is_some_and(|rate| rate != owned.format.sample_rate_hz)
         || owned.format.channels != config.channels as i32
         || owned.format.aaudio_format != T::FORMAT
         || unsafe { AAudioStream_getDirection(raw) } != OUTPUT

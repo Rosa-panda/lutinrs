@@ -434,3 +434,21 @@ against public Java without playing or recording.
 References: [AudioDeviceInfo.getAudioProfiles](https://developer.android.com/reference/android/media/AudioDeviceInfo#getAudioProfiles()),
 [AudioProfile](https://developer.android.com/reference/android/media/AudioProfile)
 and [pinned Android 15 AudioProfile](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/media/java/android/media/AudioProfile.java).
+
+### Let Android choose the output sample rate
+
+By default `OutputConfig::sample_rate_hz` remains exact, including for
+fixed-rate decoder output. Only `AudioOutputOptions::with_platform_sample_rate`
+omits the NDK builder's sample-rate setter; in this mode the numeric
+configuration field is ignored. Read `stream.format().sample_rate_hz` on
+the opened stream before producing samples. The library refuses a nonpositive
+rate and never relabels or resamples PCM. Generators can use the negotiated
+rate; applications with fixed-rate content must use the exact rate request
+or explicitly convert before writing samples. The readback describes the
+callback stream, not necessarily the physical audio hardware.
+
+The isolated API 35 fixture opens an unstarted platform-rate stream, closes
+it, then verifies that Android can open an exact request for that returned
+rate. The test does not assume a particular rate, play audio, or measure
+sample-rate-conversion cost or latency. See the [AAudio stream creation
+contract](https://developer.android.com/ndk/guides/audio/aaudio/aaudio#creating-an-audio-stream).

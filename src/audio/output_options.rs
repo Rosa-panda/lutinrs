@@ -43,6 +43,7 @@ pub struct AudioOutputOptions {
     pub(super) allocate_effect_session: bool,
     pub(super) notices: bool,
     pub(super) performance: OutputPerformancePreference,
+    pub(super) platform_sample_rate: bool,
     pub(super) required_output_device: Option<OutputDeviceId>,
     pub(super) fixed_callback_frames: Option<NonZeroU32>,
     pub(super) native_buffer_capacity: Option<NonZeroU32>,
@@ -55,6 +56,7 @@ impl AudioOutputOptions {
             allocate_effect_session: false,
             notices: false,
             performance: OutputPerformancePreference::LowLatency,
+            platform_sample_rate: false,
             native_buffer_capacity: None,
             fixed_callback_frames: None,
             required_output_device: None,
@@ -106,6 +108,14 @@ impl AudioOutputOptions {
         self
     }
 
+    /// Omit the native sample-rate request and let Android choose.
+    /// In this mode the configured rate is ignored. Read the opened
+    /// report before generating PCM; this library does not resample.
+    pub const fn with_platform_sample_rate(mut self) -> Self {
+        self.platform_sample_rate = true;
+        self
+    }
+
     pub const fn with_control_notices(mut self) -> Self {
         self.notices = true;
         self
@@ -118,6 +128,8 @@ fn options_are_independent_and_only_explicitly_enabled() {
     let default = AudioOutputOptions::new();
     assert_eq!(default, AudioOutputOptions::default());
     assert!(!default.allocate_effect_session && !default.notices);
+    assert!(!default.platform_sample_rate);
+    assert!(default.with_platform_sample_rate().platform_sample_rate);
     assert_eq!(default.channel_layout, None);
     assert_eq!(default.capture_restriction, None);
     assert_eq!(default.native_buffer_capacity, None);
