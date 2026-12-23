@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.ComponentName;
 import android.content.ServiceConnection;
 import android.content.res.Configuration;
+import android.media.AudioManager;
 import android.os.LocaleList;
 import android.os.Bundle;
 import android.os.IBinder;
@@ -26,6 +27,7 @@ public final class TelecomBindingProbe extends Instrumentation {
     private static native int generatedPrivateServiceStep(Context context, ClassLoader parent, int step, int serviceKind);
     private static native int trimStep(Context context, ClassLoader parent, int phase);
     private static native int checkAudioOutputSnapshot(Context context);
+    private static native int checkAudioOutputHints(Context context, int rate, int frames);
     private static native int audioOutputsStep(Context context, ClassLoader parent, int phase);
 
     private static final class PrivateConnection implements ServiceConnection {
@@ -195,6 +197,17 @@ public final class TelecomBindingProbe extends Instrumentation {
         return status[0];
     }
 
+    private static int checkFrameworkAudioOutputHints(Context context) {
+        final AudioManager manager = context.getSystemService(AudioManager.class);
+        if (manager == null) return 90;
+        final String rate = manager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE);
+        final String frames = manager.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER);
+        final int rateValue = rate == null ? 0 : Integer.parseInt(rate);
+        final int frameValue = frames == null ? 0 : Integer.parseInt(frames);
+        if (rateValue < 0 || frameValue < 0 || (rateValue == 0 && frameValue == 0)) return 91;
+        return checkAudioOutputHints(context, rateValue, frameValue);
+    }
+
     private int checkAudioOutputs(Context context) throws InterruptedException {
         int start = runAudioOutputsStep(context, 0);
         try {
@@ -260,7 +273,13 @@ public final class TelecomBindingProbe extends Instrumentation {
                                             final int snapshot = checkAudioOutputSnapshot(getTargetContext());
                                             if (snapshot == 0) {
                                                 output.putString("lutinrs_audio_output_snapshot", "verified connected output snapshot without listener on ART");
-                                                result = Activity.RESULT_OK;
+                                                final int hints = checkFrameworkAudioOutputHints(getTargetContext());
+                                                if (hints == 0) {
+                                                    output.putString("lutinrs_audio_output_hints", "verified typed output hints match Android framework on ART");
+                                                    result = Activity.RESULT_OK;
+                                                } else {
+                                                    output.putInt("lutinrs_audio_output_hints_failure", hints);
+                                                }
                                             } else {
                                                 output.putInt("lutinrs_audio_output_snapshot_failure", snapshot);
                                             }

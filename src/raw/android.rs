@@ -62,6 +62,8 @@ mod memory;
 pub use memory::AppMemoryInfo;
 mod memory_callbacks;
 mod audio_output_inventory;
+mod audio_output_hints;
+pub use audio_output_hints::AppAudioOutputHints;
 pub use audio_output_inventory::{
     AppAudioOutputClose, AppAudioOutputRegistration, AppAudioOutputSubscription, AudioOutputType,
 };

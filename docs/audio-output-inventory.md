@@ -42,3 +42,19 @@ and [Android 15 initial dispatch](https://github.com/aosp-mirror/platform_framew
 Snapshot references: [public getDevices(int)](https://developer.android.com/reference/android/media/AudioManager#getDevices(int)),
 [Android 15 role filter](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/media/java/android/media/AudioManager.java#L7862-L7874)
 and [Android 15 port enumeration](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/media/java/android/media/AudioManager.java#L8013-L8021).
+
+## Advisory output configuration
+
+`Env::app_audio_output_hints` reads Android's two public low-latency
+output hints: sample rate in Hz and suggested buffer size in PCM frames.
+These are independently optional, positive signed-32-bit decimal values
+from `AudioManager.getProperty`. Rust copies at most ten UTF-16 units
+into stack storage, preserving missing properties and rejecting malformed
+values rather than inventing defaults. The JNI call is setup work, not
+suitable for the AAudio real-time callback. Use the negotiated AAudio
+sample rate and burst size once a stream is open; the hints are not a
+measurement or the active route. The emulator fixture compares to the
+independent Java public API without opening a stream.
+
+Sources: [Android audio latency guide](https://developer.android.com/ndk/guides/audio/audio-latency)
+and [Android 15 AudioManager.getProperty](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/media/java/android/media/AudioManager.java#L6820-L6837).

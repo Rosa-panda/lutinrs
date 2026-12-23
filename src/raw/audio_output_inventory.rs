@@ -120,7 +120,7 @@ impl Env<'_> {
     }
 }
 
-unsafe fn audio_manager_from_context<'env, 'thread>(
+pub(super) unsafe fn audio_manager_from_context<'env, 'thread>(
     env: &'env Env<'thread>,
     context: NonNull<c_void>,
 ) -> Result<LocalInstance<'env, 'thread>, Error> {
@@ -143,7 +143,7 @@ unsafe fn audio_manager_from_context<'env, 'thread>(
     Ok(manager)
 }
 
-fn object_calls(env: &Env<'_>) -> Result<(CallObjectMethodAFn, DeleteRefFn), Error> {
+pub(super) fn object_calls(env: &Env<'_>) -> Result<(CallObjectMethodAFn, DeleteRefFn), Error> {
     let table = env.ready_table()?;
     let (call, delete) = unsafe {
         (addr_of!((*table).call_object_method_a).read(),

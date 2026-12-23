@@ -241,6 +241,7 @@ pub enum Error {
     ArrayTooLarge,
     ArrayAllocationFailed,
     InvalidMemoryInfo,
+    InvalidAudioOutputHint,
     InvalidClockValue,
     InvalidCallbackDelay,
     CommunicationAudioBusy,
@@ -273,6 +274,7 @@ impl core::fmt::Display for Error {
             Self::NullResult(name) => write!(f, "{name} returned null without a Java exception"),
             Self::UnexpectedJavaType(expected) => write!(f, "expected Java type {expected}"),
             Self::StringTooLong => f.write_str("Java string length is outside the supported range"),
+            Self::InvalidAudioOutputHint => f.write_str("Android returned a malformed low-latency output hint"),
             Self::InvalidPermissionResult => f.write_str("invalid or mismatched Android permission result data"),
             Self::InvalidPermissionRequest => f.write_str(
                 "expected non-empty, distinct permission names and a nonnegative request code",

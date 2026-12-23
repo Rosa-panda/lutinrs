@@ -175,3 +175,25 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkAudioOutpu
         Err(_) => 5,
     }
 }
+
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkAudioOutputHints(
+    raw: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+    expected_rate: i32,
+    expected_frames: i32,
+) -> i32 {
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 1 };
+    let Some(context) = NonNull::new(context) else { return 2 };
+    let Ok(hints) = (unsafe { env.app_audio_output_hints(context) }) else { return 3 };
+    let from_java = |value| u32::try_from(value).ok().and_then(std::num::NonZeroU32::new);
+    if hints.sample_rate_hz != from_java(expected_rate) {
+        return 4;
+    }
+    if hints.frames_per_buffer != from_java(expected_frames) {
+        return 5;
+    }
+    0
+}
