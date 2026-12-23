@@ -4246,6 +4246,9 @@ fn verify_native_codec(
             }
             let csd = csd.ok_or("AAC configuration missing")?;
             let mut decoder = NativeAudioCodec::aac_decoder(config, &csd)?;
+            if !matches!(decoder.restart_drained_aac(), Err(MediaCodecError::FlushNotReady)) {
+                return Err("AAC decoder accepted restart before its first drain".into());
+            }
             let mut index = 0;
             let mut submitted_eos = false;
             let mut decoded_eos = false;
@@ -4333,7 +4336,6 @@ fn verify_native_codec(
                     }
                 }
             }
-            decoder.close()?;
             if !decoded_eos
                 || !submitted_eos
                 || !saw_backpressure
@@ -4342,6 +4344,58 @@ fn verify_native_codec(
                 || !(PCM_BYTES..=65536).contains(&decoded_bytes)
             {
                 return Err("AAC decoder did not drain synthetic PCM".into());
+            }
+            decoder.restart_drained_aac()?;
+            if !matches!(decoder.restart_drained_aac(), Err(MediaCodecError::FlushNotReady)) {
+                return Err("AAC decoder accepted a second restart without a new drain".into());
+            }
+            const REPLAY_BASE_US: u64 = 1_000_000;
+            let mut replay_index = 0;
+            let mut replay_input_eos = false;
+            let mut replay_output_eos = false;
+            let mut replay_bytes = 0usize;
+            let mut replay_has_signal = false;
+            for _ in 0..150 {
+                if let Some((bytes, time_us)) = packets.get(replay_index) {
+                    if decoder.queue(bytes, REPLAY_BASE_US + *time_us, false, wait)?
+                        == InputResult::Queued
+                    {
+                        replay_index += 1;
+                    }
+                } else if !replay_input_eos
+                    && decoder.queue(&[], REPLAY_BASE_US + 200_000, true, wait)?
+                        == InputResult::Queued
+                {
+                    replay_input_eos = true;
+                }
+                if let CodecOutput::Packet(packet) = decoder.output(wait)? {
+                    let info = packet.info();
+                    let bytes = packet.bytes();
+                    if !info.is_config() && !bytes.is_empty() {
+                        if info.presentation_time_us < REPLAY_BASE_US as i64 {
+                            return Err("AAC restart leaked first-segment output".into());
+                        }
+                        replay_bytes = replay_bytes
+                            .checked_add(bytes.len())
+                            .ok_or("AAC replay byte count overflow")?;
+                        replay_has_signal |= bytes.iter().any(|&byte| byte != 0);
+                        let n = packet.feed_pcm16(&mut pcm, 48_000, 0)?;
+                        if n == 0 || reader.render(&mut output[..n])? != n {
+                            return Err("AAC restart lost its PCM format or ring delivery".into());
+                        }
+                    }
+                    replay_output_eos = info.is_eos();
+                    packet.release()?;
+                    if replay_output_eos {
+                        break;
+                    }
+                }
+            }
+            decoder.close()?;
+            if !replay_input_eos || !replay_output_eos || !replay_has_signal
+                || replay_bytes != decoded_bytes
+            {
+                return Err("AAC restart did not independently drain its second segment".into());
             }
             Ok(())
         })();
@@ -4352,6 +4406,7 @@ fn verify_native_codec(
     log::info!("LutinRS verified direct NDK synthetic AAC roundtrip");
     log::info!("LutinRS verified direct native AAC PCM ring feed and backpressure");
     log::info!("LutinRS verified AAC packet resumes exact PCM cursor after a retired destination refusal");
+    log::info!("LutinRS verified drained native AAC decoder replays same-format input without stale PCM");
     Ok(())
 }
 

@@ -71,6 +71,7 @@ unsafe extern "C" {
     ) -> i32;
     fn AMediaCodec_start(codec: *mut Codec) -> i32;
     fn AMediaCodec_stop(codec: *mut Codec) -> i32;
+    fn AMediaCodec_flush(codec: *mut Codec) -> i32;
     fn AMediaCodec_dequeueInputBuffer(codec: *mut Codec, timeout_us: i64) -> isize;
     fn AMediaCodec_getInputBuffer(codec: *mut Codec, index: usize, size: *mut usize) -> *mut u8;
     fn AMediaCodec_queueInputBuffer(
@@ -643,6 +644,34 @@ impl NativeAudioCodec {
         }
         result
     }
+    /// Restart a drained synchronous AAC decoder with the same configuration.
+    ///
+    /// Both EOS markers must have been submitted/observed and the terminal
+    /// packet released. This avoids the early-flush codec-specific-data case.
+    /// Feed a new AAC access unit after success; no second `start` is needed.
+    /// Leave the previous negotiated PCM format in place until Android reports
+    /// a change, since a same-format flush need not emit a new format event.
+    /// Use a new decoder for different configuration or Android components on
+    /// which EOS flush fails. This does not reset downstream PCM consumers.
+    pub fn restart_drained_aac(&mut self) -> Result<(), MediaCodecError> {
+        self.ready()?;
+        if !self.aac_decoder || !self.input_eos || !self.output_eos || self.pcm16.is_none() {
+            return Err(MediaCodecError::FlushNotReady);
+        }
+        // SAFETY: this synchronous decoder is owned by the current thread.
+        // ready() and &mut self exclude any outstanding output packet.
+        if let Err(error) = check("AMediaCodec_flush", unsafe {
+            AMediaCodec_flush(self.raw.as_ptr())
+        }) {
+            self.poisoned = true;
+            return Err(error);
+        }
+        self.pending_input = None; // Native flush invalidates all buffer indices.
+        self.input_eos = false;
+        self.output_eos = false;
+        Ok(())
+    }
+
     pub fn close(mut self) -> Result<(), MediaCodecError> {
         self.stop()
     }
