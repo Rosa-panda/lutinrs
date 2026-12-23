@@ -490,20 +490,30 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateT
         if byte != *b"q" || tcp_queue_depth(&receiver).map_err(|_| 56)?.readable_payload_bytes != 0 {
             return Err(57);
         }
-        sender.write_all(b"inq!").map_err(|_| 58)?;
-        let mut peeked = [0; 4];
+        sender.write_all(b"inq!?").map_err(|_| 58)?;
+        let mut peeked = [0; 5];
         let deadline = std::time::Instant::now() + timeout;
         while receiver.peek(&mut peeked).map_err(|_| 59)? < peeked.len() {
             if std::time::Instant::now() >= deadline { return Err(60); }
             std::thread::yield_now();
         }
         let mut receive = TcpInqReader::new(receiver).map_err(|_| 61)?;
+        use std::io::IoSliceMut;
         let mut data = [0_u8; 4];
+        if !matches!(receive.try_read_vectored(&mut [IoSliceMut::new(&mut [])]), Err(error) if error.kind() == std::io::ErrorKind::InvalidInput) {
+            return Err(69);
+        }
         let first = receive.try_read(&mut data[..1]).map_err(|_| 62)?;
-        let second = receive.try_read(&mut data[1..]).map_err(|_| 63)?;
-        if !matches!(first, TcpInqRead::Data { copied, hint: TcpReceiveQueueHint::Kernel(3) } if copied.get() == 1)
-            || !matches!(second, TcpInqRead::Data { copied, hint: TcpReceiveQueueHint::Kernel(0) } if copied.get() == 3)
-            || data != *b"inq!"
+        let mut left = [0; 2];
+        let mut right = [0, 0, 0x89];
+        let second = receive.try_read_vectored(&mut [
+            IoSliceMut::new(&mut left),
+            IoSliceMut::new(&mut []),
+            IoSliceMut::new(&mut right),
+        ]).map_err(|_| 63)?;
+        if !matches!(first, TcpInqRead::Data { copied, hint: TcpReceiveQueueHint::Kernel(4) } if copied.get() == 1)
+            || !matches!(second, TcpInqRead::Data { copied, hint: TcpReceiveQueueHint::Kernel(0) } if copied.get() == 4)
+            || data[0] != b'i' || left != *b"nq" || right != [b'!', b'?', 0x89]
             || receive.try_read(&mut data).map_err(|_| 64)? != TcpInqRead::WouldBlock
         {
             return Err(65);
@@ -519,7 +529,7 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateT
                 _ => return Err(68),
             }
         }
-        log::info!("LutinRS verified private TCP INQ yields exact remaining hint and separate EOF");
+        log::info!("LutinRS verified scatter TCP INQ preserves trailing destination and separate EOF");
         Ok(())
     })();
     result.err().map_or(0, i32::from)

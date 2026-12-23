@@ -8,7 +8,7 @@ use std::{
 
 #[path = "tcp_inq.rs"]
 mod tcp_inq;
-pub use tcp_inq::{TcpInqRead, TcpInqReader, TcpReceiveQueueHint};
+pub use tcp_inq::{TcpInqRead, TcpInqReader, TcpReceiveQueueHint, MAX_TCP_INQ_READ_VECTORS};
 
 const SOL_SOCKET: i32 = 1;
 const SO_TIMESTAMPNS_NEW: i32 = 64;

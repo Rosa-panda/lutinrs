@@ -298,3 +298,10 @@ or EOF indication. Only a zero-byte native read into a nonempty buffer
 reports EOF. Malformed, missing or truncated control does not discard
 successfully read bytes. See [Linux 6.6 TCP UAPI](https://github.com/torvalds/linux/blob/v6.6/include/uapi/linux/tcp.h)
 and [kernel self-test](https://github.com/torvalds/linux/blob/v6.6/tools/testing/selftests/net/tcp_inq.c).
+
+`try_read_vectored` provides the same hint while scattering into at most
+eight caller-owned slices, including the two writable spans of a wrapped
+buffer. Empty spans are skipped, and unused bytes after the returned
+prefix remain unchanged. This is the same public
+[Bionic socket ABI](https://android.googlesource.com/platform/bionic/+/34c599a/libc/include/sys/socket.h)
+and [recvmsg scatter read contract](https://man7.org/linux/man-pages/man2/recvmsg.2.html).

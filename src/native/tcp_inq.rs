@@ -6,6 +6,8 @@ use std::{io, net::TcpStream, os::fd::AsRawFd};
 const IPPROTO_TCP: i32 = 6;
 const TCP_INQ: i32 = 36;
 const CONTROL_WORDS: usize = 16;
+/// Maximum number of caller slices accepted by one TCP INQ read.
+pub const MAX_TCP_INQ_READ_VECTORS: usize = 8;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TcpReceiveQueueHint {
@@ -52,20 +54,40 @@ impl TcpInqReader {
     /// Use one per-call nonblocking native read, without changing descriptor mode.
     /// A control error never hides bytes already delivered to the caller.
     pub fn try_read(&mut self, dest: &mut [u8]) -> io::Result<TcpInqRead> {
-        if dest.is_empty() {
+        self.try_read_vectored(&mut [io::IoSliceMut::new(dest)])
+    }
+
+    /// Read directly into up to eight caller slices in order. Use the
+    /// returned byte count to identify the written prefix across them.
+    /// Empty slices are skipped; an entirely empty destination is invalid.
+    /// No Rust allocation, intermediate copy or separate ioctl is needed.
+    pub fn try_read_vectored(&mut self, dest: &mut [io::IoSliceMut<'_>]) -> io::Result<TcpInqRead> {
+        if dest.len() > MAX_TCP_INQ_READ_VECTORS {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "too many TCP INQ destination slices"));
+        }
+        let mut vectors = [Iovec { base: ptr::null_mut(), len: 0 }; MAX_TCP_INQ_READ_VECTORS];
+        let mut vector_count = 0;
+        let mut capacity = 0_usize;
+        for slice in dest.iter_mut().filter(|slice| !slice.is_empty()) {
+            capacity = capacity.checked_add(slice.len())
+                .filter(|&n| n <= isize::MAX as usize)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "TCP INQ destination too large"))?;
+            vectors[vector_count] = Iovec { base: slice.as_mut_ptr().cast(), len: slice.len() };
+            vector_count += 1;
+        }
+        if vector_count == 0 {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "TCP INQ needs a nonempty destination"));
         }
         let mut control = [0_usize; CONTROL_WORDS];
-        let mut iov = Iovec { base: dest.as_mut_ptr().cast(), len: dest.len() };
         let mut message = Message {
-            iov: &mut iov,
-            iov_len: 1,
+            iov: vectors.as_mut_ptr(),
+            iov_len: vector_count,
             ancillary: control.as_mut_ptr().cast(),
             ancillary_len: size_of_val(&control),
             ..Message::EMPTY
         };
-        // SAFETY: owns the live connected socket; both writes are bounded
-        // by the caller's writable slice and initialized aligned control array.
+        // SAFETY: the bounded native iov entries borrow distinct live mutable
+        // slices for this call; the separately initialized control is aligned.
         let count = unsafe { recvmsg(self.0.as_raw_fd(), &mut message, MSG_DONTWAIT) };
         if count < 0 {
             let error = io::Error::last_os_error();
@@ -78,7 +100,7 @@ impl TcpInqReader {
         let Some(copied) = NonZeroUsize::new(count as usize) else {
             return Ok(TcpInqRead::EndOfStream);
         };
-        if copied.get() > dest.len() {
+        if copied.get() > capacity {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "native TCP payload exceeded destination"));
         }
         let hint = if message.flags & MSG_CTRUNC != 0 {
