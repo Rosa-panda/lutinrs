@@ -87,6 +87,20 @@ image. This remains emulated; it is not evidence for a physical ARM64
 kernel, performance, or a production build. Remove the PR label after a
 batch if you don't need it to repeat on subsequent commits.
 
+Recorded validation: [API 35 x86-64 emulator job](https://github.com/Rosa-panda/lutinrs/actions/runs/51305198101/job/158489981923)
+at commit `e3b3ea75422eacd0200ad72f68d93657743aa2ef`. The ordinary guest reported 4096 bytes; the
+experimental guest reported 16384 bytes in both independent launches.
+The latter exercised the unaligned sealed clip mapping, exact-region AVC
+decode, RGBA and hardware-buffer equivalence. Before starting the extra
+guest, the workflow restores the current runner user's KVM access and
+checks acceleration, because the first guest's working KVM access did
+not guarantee that the second launch could open KVM.
+
+The [separate ARM64 debug artifact](https://github.com/Rosa-panda/lutinrs/actions/runs/51305198101/artifacts/17650459409)
+from this job passed package checks, not physical runtime testing. The
+download expires on December 30, 2026; use a newer artifact or rebuild
+the pinned commit after expiry.
+
 ## Generate the direct NativeActivity host
 
 `lutinrs new my-app --rev <full-commit> --direct-native` generates the
