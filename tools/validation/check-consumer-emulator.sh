@@ -17,16 +17,22 @@ test -f "$apk"
 adb_cmd install -r "$apk"
 
 verify_cold_start() {
-    local start output="" pid attempt rc evidence resolved
+    local start output="" pid attempt rc evidence resolved component
     adb_cmd shell am force-stop "$package"
     if [[ "$package" == dev.example.consumer.direct ]]; then
         # Explicit launch alone does not prove the launcher can find the test app.
         resolved=$(adb_cmd shell cmd package resolve-activity --brief \
             -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$package" | tr -d '\r')
-        tail -n 1 <<< "$resolved" | grep -Fx "$package/android.app.NativeActivity"
+        component=$(tail -n 1 <<< "$resolved")
+        if [[ "$component" != "$package/android.app.NativeActivity" ]]; then
+            printf 'Unexpected launcher resolution: %s\n' "$resolved" >&2
+            return 1
+        fi
+        printf 'Resolved MAIN/LAUNCHER: %s\n' "$component"
+        # Launch the resolved component with the launcher action/category,
+        # instead of relying on the shell's implicit Intent routing.
         start=$(adb_cmd shell am start -W -a android.intent.action.MAIN \
-            -c android.intent.category.LAUNCHER -p "$package" | tr -d '\r')
-        grep -Fx "Activity: $package/android.app.NativeActivity" <<< "$start"
+            -c android.intent.category.LAUNCHER -n "$component" | tr -d '\r')
     else
         start=$(adb_cmd shell am start -W -n "$package/android.app.NativeActivity" | tr -d '\r')
     fi

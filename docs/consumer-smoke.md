@@ -90,9 +90,9 @@ direct profile's lockfile has no `android-activity`, validates its signed
 x86-64 APK, then runs the same callback/AVC evidence checker under a
 separate test package. The ARM64 artifact is now the direct-host
 `dev.example.consumer.direct` project, using exactly the x86-64 direct
-profile's source and dependency lock. The emulator resolves and launches
-the direct project through MAIN/LAUNCHER; ARM64 archive metadata must
-also declare that launcher. This does not prove that any cloud test
+profile's source and dependency lock. The emulator resolves the direct project's
+MAIN/LAUNCHER, then starts that component with the launcher action and
+category. ARM64 archive metadata must also declare that launcher. This does not prove that any cloud test
 provider will launch it. Older default-host artifacts are distinct.
 This profile is not a physical-device or performance claim.
 
