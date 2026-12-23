@@ -29,6 +29,7 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
 
     private static final class Probe {
         final AtomicBoolean opened = new AtomicBoolean();
+        final AtomicBoolean pending = new AtomicBoolean();
         final String mode;
         final int importScenario;
         volatile ParcelFileDescriptor workerSide;
@@ -48,6 +49,7 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
 
     private static native int writeFixture(Context context, Intent result, boolean fail);
     private static native int readFixture(Context context, Intent result, int scenario);
+    private static native void announcePendingOpen();
 
     static void verify(Context context, boolean fail) {
         Probe probe = new Probe("wt", -1);
@@ -122,6 +124,50 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
             }
         } finally {
             ACTIVE.compareAndSet(probe, null);
+        }
+    }
+
+    static void verifyPendingOpenCancel(Context context) {
+        Probe probe = new Probe("r", 6);
+        if (!ACTIVE.compareAndSet(null, probe)) throw new IllegalStateException("fixture already active");
+        try {
+            int status = readFixture(context, new Intent().setData(URI), 6);
+            throw new IllegalStateException("pending provider open did not cancel: " + status);
+        } catch (android.os.OperationCanceledException expected) {
+            if (!probe.pending.get() || probe.opened.get() || probe.importWriter != null) {
+                throw new IllegalStateException("cancel must reach the waiting provider before any fd is created");
+            }
+        } finally {
+            ACTIVE.compareAndSet(probe, null);
+        }
+    }
+
+    @Override public android.content.res.AssetFileDescriptor openTypedAssetFile(
+            Uri uri, String mime, android.os.Bundle opts, android.os.CancellationSignal signal)
+            throws FileNotFoundException {
+        Probe probe = ACTIVE.get();
+        if (probe == null || probe.importScenario != 6) {
+            return super.openTypedAssetFile(uri, mime, opts, signal);
+        }
+        if (!URI.equals(uri) || signal == null || !probe.pending.compareAndSet(false, true)) {
+            throw new IllegalStateException("invalid waiting provider open");
+        }
+        java.util.concurrent.CountDownLatch canceled = new java.util.concurrent.CountDownLatch(1);
+        signal.setOnCancelListener(new android.os.CancellationSignal.OnCancelListener() {
+            @Override public void onCancel() { canceled.countDown(); }
+        });
+        try {
+            announcePendingOpen(); // Signal is installed before the Rust control thread can cancel.
+            if (!canceled.await(5, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("provider never received cancellation");
+            }
+            signal.throwIfCanceled();
+            throw new IllegalStateException("provider cancellation callback without canceled signal");
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("pending provider fixture was interrupted", error);
+        } finally {
+            signal.setOnCancelListener(null);
         }
     }
 

@@ -5,6 +5,18 @@ use lutin_android_bridge::raw::{
     Env,
 };
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static PROVIDER_OPEN_ENTERED: AtomicBool = AtomicBool::new(false);
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_announcePendingOpen(
+    _: *mut c_void,
+    _: *mut c_void,
+) {
+    // Only this process's private test provider calls the fixture symbol.
+    PROVIDER_OPEN_ENTERED.store(true, Ordering::Release);
+}
 
 #[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_writeFixture(
@@ -62,7 +74,7 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readFix
         android::{DocumentImportError, DocumentOpenCancellation, DocumentOpenCancelRequest, DocumentSelection},
         Error,
     }};
-    use std::{ffi::OsStr, fs, path::PathBuf, sync::atomic::{AtomicUsize, Ordering}};
+    use std::{ffi::OsStr, fs, path::PathBuf, sync::atomic::AtomicUsize};
     const PAYLOAD: &[u8] = b"LutinRS import fixture";
     const SENTINEL: &[u8] = b"keep existing";
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -110,13 +122,36 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readFix
         }
     }
     // SAFETY: ephemeral private directory and app's synthetic picker result.
-    let staged = unsafe {
+    let open = || unsafe {
         match cancellation.as_ref() {
             Some(signal) => env.stage_selected_document_import_with_open_cancel(
                 context, &document, &directory, OsStr::new(target), limit, signal,
             ),
             None => env.stage_selected_document_import(context, &document, &directory, OsStr::new(target), limit),
         }
+    };
+    let staged = if scenario == 6 {
+        use std::time::{Duration, Instant};
+        PROVIDER_OPEN_ENTERED.store(false, Ordering::Release);
+        let signal = cancellation.as_ref().unwrap();
+        let (result, request) = std::thread::scope(|threads| {
+            let control = threads.spawn(|| {
+                let deadline = Instant::now() + Duration::from_secs(4);
+                while !PROVIDER_OPEN_ENTERED.load(Ordering::Acquire) {
+                    if Instant::now() >= deadline { return None; }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Some(signal.request_cancel())
+            });
+            (open(), control.join())
+        });
+        if !matches!(request, Ok(Some(Ok(DocumentOpenCancelRequest::Requested)))) {
+            let _ = env.discard_pending_exception();
+            return 29;
+        }
+        result
+    } else {
+        open()
     };
     match (scenario, staged) {
         (0 | 5, Ok(Some(import))) => {
@@ -138,7 +173,7 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readFix
                 return 20;
             }
         }
-        (4, Err(DocumentImportError::Bridge(Error::PendingException))) => {
+        (4 | 6, Err(DocumentImportError::Bridge(Error::PendingException))) => {
             // Preserve Android's OperationCanceledException for the
             // Java test to check. No JNI work for the completed signal.
             if !matches!(cancellation.as_ref().unwrap().request_cancel(), Ok(DocumentOpenCancelRequest::OpenFinished))

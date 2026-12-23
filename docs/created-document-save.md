@@ -77,6 +77,7 @@ The signal cannot be reused for another open. Once opening finishes,
 cancellation does not target the file descriptor or the following copy.
 The API 35 synthetic fixture checks pre-cancellation from another
 attached Rust thread, rejection before the private provider opens,
+cancellation while the same-app provider waits in a real resolver open,
 ordinary completion, and one-shot reuse rejection. It does not test a
 third-party provider or access real documents.
 
