@@ -151,3 +151,27 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_audioOutputsSte
     CURRENT.with(|slot| *slot.borrow_mut() = Some(current));
     0
 }
+
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkAudioOutputSnapshot(
+    raw: *mut c_void,
+    class: *mut c_void,
+    context: *mut c_void,
+) -> i32 {
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 1 };
+    let (Some(class), Some(context)) = (NonNull::new(class), NonNull::new(context)) else {
+        return 2;
+    };
+    if !matches!(
+        unsafe { env.app_audio_output_snapshot(class) },
+        Err(lutin_android_bridge::raw::Error::UnexpectedJavaType("Context"))
+    ) {
+        return 3;
+    }
+    match unsafe { env.app_audio_output_snapshot(context) } {
+        Ok(types) if !types.is_empty() => 0,
+        Ok(_) => 4,
+        Err(_) => 5,
+    }
+}

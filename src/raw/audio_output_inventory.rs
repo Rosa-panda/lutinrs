@@ -1,6 +1,6 @@
 //! Connected output categories only; not active, communication-eligible,
 //! routed, or playing devices. No input observations or device identifiers.
-use super::super::{CallVoidMethodAFn, Env, Error, JValue, LocalInstance, Vm, VmGlobalInstance};
+use super::super::{CallObjectMethodAFn, CallVoidMethodAFn, DeleteRefFn, Env, Error, JValue, LocalInstance, Vm, VmGlobalInstance};
 use super::{calls::method_id, MainThread};
 use core::{ffi::{c_void, CStr}, ptr::{self, addr_of, NonNull}};
 
@@ -8,7 +8,8 @@ const CALLBACK: &CStr = c"android/media/AudioDeviceCallback";
 const MANAGER: &CStr = c"android/media/AudioManager";
 const DEVICE: &CStr = c"android/media/AudioDeviceInfo";
 const DEVICE_ARRAY: &CStr = c"[Landroid/media/AudioDeviceInfo;";
-const MAX_AUDIO_DEVICE_EVENT: i32 = 64;
+const MAX_AUDIO_DEVICES: i32 = 64;
+const GET_DEVICES_OUTPUTS: i32 = 0x0002;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(transparent)]
@@ -69,28 +70,7 @@ impl<'vm> Vm<'vm> {
         if !unsafe { env.find_class(CALLBACK)?.is_instance(callback.0.ptr) }? {
             return Err(Error::UnexpectedJavaType("AudioDeviceCallback"));
         }
-        let manager_class = env.find_class(MANAGER)?;
-        let context_class = env.find_class(c"android/content/Context")?;
-        if !unsafe { context_class.is_instance(context) }? {
-            return Err(Error::UnexpectedJavaType("Context"));
-        }
-        let lookup = method_id(
-            env, &context_class, c"getSystemService", c"(Ljava/lang/Class;)Ljava/lang/Object;",
-            "Context.getSystemService(Class)",
-        )?;
-        let table = env.ready_table()?;
-        let (call, delete) = unsafe {
-            (addr_of!((*table).call_object_method_a).read(),
-             addr_of!((*table).delete_local_ref).read())
-        };
-        let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
-        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
-        let args = [JValue { object: manager_class.0.ptr.as_ptr() }];
-        let raw = unsafe { call(env.ptr.as_ptr(), context.as_ptr(), lookup.as_ptr(), args.as_ptr()) };
-        let manager = LocalInstance(env.owned_ref(raw, delete, "AudioManager service")?);
-        if !unsafe { manager_class.is_instance(manager.0.ptr) }? {
-            return Err(Error::UnexpectedJavaType("AudioManager"));
-        }
+        let manager = unsafe { audio_manager_from_context(env, context) }?;
         let (register, method) = listener_action(
             env, c"registerAudioDeviceCallback", c"(Landroid/media/AudioDeviceCallback;Landroid/os/Handler;)V",
         )?;
@@ -111,6 +91,68 @@ impl<'vm> Vm<'vm> {
             },
         })
     }
+}
+
+impl Env<'_> {
+    /// Read the currently connected output categories without registering a
+    /// listener. An empty vector is valid: Android may also return an empty
+    /// array when it cannot enumerate its audio ports. This is not the active
+    /// or communication-eligible route, and is not synchronized with callbacks.
+    ///
+    /// # Safety
+    /// Context must be a live strong JNI reference from this environment's VM.
+    pub unsafe fn app_audio_output_snapshot(
+        &self,
+        context: NonNull<c_void>,
+    ) -> Result<Vec<AudioOutputType>, Error> {
+        let manager = unsafe { audio_manager_from_context(self, context) }?;
+        let class = self.find_class(MANAGER)?;
+        let get_devices = method_id(
+            self, &class, c"getDevices", c"(I)[Landroid/media/AudioDeviceInfo;",
+            "AudioManager.getDevices",
+        )?;
+        let (call, delete) = object_calls(self)?;
+        let flags = [JValue { int: GET_DEVICES_OUTPUTS }];
+        // SAFETY: checked AudioManager receiver and exact public method.
+        let raw = unsafe { call(self.ptr.as_ptr(), manager.0.ptr.as_ptr(), get_devices.as_ptr(), flags.as_ptr()) };
+        let devices = self.owned_ref(raw, delete, "AudioManager.getDevices")?;
+        unsafe { decode_output_categories(self, devices.ptr) }
+    }
+}
+
+unsafe fn audio_manager_from_context<'env, 'thread>(
+    env: &'env Env<'thread>,
+    context: NonNull<c_void>,
+) -> Result<LocalInstance<'env, 'thread>, Error> {
+    let context_class = env.find_class(c"android/content/Context")?;
+    if !unsafe { context_class.is_instance(context) }? {
+        return Err(Error::UnexpectedJavaType("Context"));
+    }
+    let manager_class = env.find_class(MANAGER)?;
+    let lookup = method_id(
+        env, &context_class, c"getSystemService", c"(Ljava/lang/Class;)Ljava/lang/Object;",
+        "Context.getSystemService(Class)",
+    )?;
+    let (call, delete) = object_calls(env)?;
+    let args = [JValue { object: manager_class.0.ptr.as_ptr() }];
+    let raw = unsafe { call(env.ptr.as_ptr(), context.as_ptr(), lookup.as_ptr(), args.as_ptr()) };
+    let manager = LocalInstance(env.owned_ref(raw, delete, "AudioManager service")?);
+    if !unsafe { manager_class.is_instance(manager.0.ptr) }? {
+        return Err(Error::UnexpectedJavaType("AudioManager"));
+    }
+    Ok(manager)
+}
+
+fn object_calls(env: &Env<'_>) -> Result<(CallObjectMethodAFn, DeleteRefFn), Error> {
+    let table = env.ready_table()?;
+    let (call, delete) = unsafe {
+        (addr_of!((*table).call_object_method_a).read(),
+         addr_of!((*table).delete_local_ref).read())
+    };
+    Ok((
+        call.ok_or(Error::MissingFunction("CallObjectMethodA"))?,
+        delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?,
+    ))
 }
 
 impl AppAudioOutputSubscription<'_, '_> {
@@ -199,7 +241,7 @@ unsafe fn decode_output_categories(env: &Env<'_>, devices: NonNull<c_void>) -> R
     if env.exception_pending()? {
         return Err(Error::PendingException);
     }
-    if !(0..=MAX_AUDIO_DEVICE_EVENT).contains(&len) {
+    if !(0..=MAX_AUDIO_DEVICES).contains(&len) {
         return Err(Error::ArrayTooLarge);
     }
     let mut output = Vec::with_capacity(len as usize);

@@ -25,6 +25,7 @@ public final class TelecomBindingProbe extends Instrumentation {
                                                    IBinder binder, boolean requireConnected);
     private static native int generatedPrivateServiceStep(Context context, ClassLoader parent, int step, int serviceKind);
     private static native int trimStep(Context context, ClassLoader parent, int phase);
+    private static native int checkAudioOutputSnapshot(Context context);
     private static native int audioOutputsStep(Context context, ClassLoader parent, int phase);
 
     private static final class PrivateConnection implements ServiceConnection {
@@ -255,7 +256,14 @@ public final class TelecomBindingProbe extends Instrumentation {
                                         int audioOutputs = checkAudioOutputs(getTargetContext());
                                         if (audioOutputs == 0) {
                                             output.putString("lutinrs_audio_output_inventory", "verified Android-delivered output categories and retired listener suppression on ART");
-                                            result = Activity.RESULT_OK;
+                                            // Runs on the instrumentation thread after the exact listener was retired.
+                                            final int snapshot = checkAudioOutputSnapshot(getTargetContext());
+                                            if (snapshot == 0) {
+                                                output.putString("lutinrs_audio_output_snapshot", "verified connected output snapshot without listener on ART");
+                                                result = Activity.RESULT_OK;
+                                            } else {
+                                                output.putInt("lutinrs_audio_output_snapshot_failure", snapshot);
+                                            }
                                         } else {
                                             output.putInt("lutinrs_audio_output_inventory_failure", audioOutputs);
                                         }

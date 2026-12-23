@@ -16,6 +16,15 @@ product names, Bluetooth addresses or stable device IDs. The API does
 not say what routes are eligible or currently active. Route selection
 and the app's communication route listener remain separate interfaces.
 
+Use `Env::app_audio_output_snapshot` for a one-time list without a listener.
+It queries Android's public `getDevices(GET_DEVICES_OUTPUTS)` and reuses
+the same sink-only decoder. It may return an empty list when Android's
+port enumeration is unavailable; no current or eligible route is implied.
+The result is a point-in-time observation, not an atomic baseline for
+subsequent listener events. The API 35 fixture queries on the
+instrumentation thread after unregistering and verifies a nonempty
+virtual output list and rejection of a wrong-type context.
+
 The disposable API 35 fixture relies on Android 15's implementation
 queueing its current devices when registration succeeds, not on a
 cross-version guarantee. One registration is retired immediately;
@@ -29,3 +38,7 @@ References: [Android AudioManager registration](https://developer.android.com/re
 [AudioDeviceInfo](https://developer.android.com/reference/android/media/AudioDeviceInfo),
 [Android 15 registration](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/media/java/android/media/AudioManager.java#L7575-L7605)
 and [Android 15 initial dispatch](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/media/java/android/media/AudioManager.java#L7775-L7788).
+
+Snapshot references: [public getDevices(int)](https://developer.android.com/reference/android/media/AudioManager#getDevices(int)),
+[Android 15 role filter](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/media/java/android/media/AudioManager.java#L7862-L7874)
+and [Android 15 port enumeration](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/media/java/android/media/AudioManager.java#L8013-L8021).
