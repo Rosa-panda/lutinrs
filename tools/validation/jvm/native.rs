@@ -2632,3 +2632,30 @@ extern "system" fn Java_JniSmoke_selectedDocumentSize(
     }
     0
 }
+
+#[no_mangle]
+extern "system" fn Java_JniSmoke_cameraPair(
+    ptr: *mut c_void, _: *mut c_void, context: *mut c_void, scenario: i32,
+) -> i32 {
+    use raw::android::{CameraPairAdvertisement as A, CameraPairQueryError as Q};
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let context = NonNull::new(context).unwrap();
+    let check = |first, second| unsafe { env.camera_pair_advertisement(context, first, second) };
+    match scenario {
+        0 => {
+            assert_eq!(check("front", "aux"), Ok(A::AdvertisedTogether));
+            assert_eq!(check("aux", "rear"), Ok(A::AdvertisedTogether));
+            assert_eq!(check("front", "rear"), Ok(A::NotAdvertisedTogether));
+            assert_eq!(check("rear", "absent"), Ok(A::NotAdvertisedTogether));
+            assert_eq!(check("rear", "rear"), Err(Q::InvalidPair));
+            assert_eq!(check("rear", ""), Err(Q::InvalidPair));
+            assert_eq!(check("rear", "control\n"), Err(Q::InvalidPair));
+            assert_eq!(check("rear", &"x".repeat(257)), Err(Q::InvalidPair));
+        }
+        1 => assert_eq!(check("front", "rear"), Ok(A::UnsupportedApi)),
+        2 => assert_eq!(check("front", "rear"), Ok(A::ServiceUnavailable)),
+        3 => assert_eq!(check("front", "rear"), Err(Q::TooManyGroups)),
+        _ => return 1,
+    }
+    0
+}

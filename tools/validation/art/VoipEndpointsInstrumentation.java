@@ -75,6 +75,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native ConnectivityManager.NetworkCallback newNetworkFixture(ClassLoader loader);
     private static native int networkFixtureCount();
     private static native int verifyStaticCameraMetadata(int fixtureId);
+    private static native int verifyNativeCameraPair(Context context, int fixtureId, boolean advertised);
     private static native int verifyLogicalCamera(int fixtureId, int sdkMembers);
     private static native int verifyOutputProfiles(android.content.Context context, int sinks, int profiles,
             int pcm16, int pcmFloat, int noEncapsulation, int stereo, int back51, int side51);
@@ -366,7 +367,13 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         if (!fixture.matches("0|[1-9][0-9]{0,4}")) return 24;
         int id = Integer.parseInt(fixture);
         int topology = verifyLogicalCamera(id, manager.getCameraCharacteristics(fixture).getPhysicalCameraIds().size());
-        return topology == 0 ? verifyStaticCameraMetadata(id) : topology;
+        if (topology != 0) return topology;
+        boolean advertised = false;
+        for (java.util.Set<String> group : manager.getConcurrentCameraIds()) {
+            if (group.contains(fixture) && group.contains("lutinrs-absent-camera")) advertised = true;
+        }
+        int pair = verifyNativeCameraPair(getTargetContext(), id, advertised);
+        return pair == 0 ? verifyStaticCameraMetadata(id) : pair;
     }
 
     private String documentGrantPhase;
@@ -614,6 +621,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 result.putString("lutinrs_camera_timestamp_domain", "verified native sensor timestamp source survived metadata copy");
                 result.putString("lutinrs_camera_metadata", "verified native virtual camera static metadata copy and stream tuples without capture");
                 result.putString("lutinrs_camera_availability", "verified selected virtual camera readiness after native unsubscribe and resubscribe");
+                result.putString("lutinrs_camera_concurrent_pair", "verified public concurrent camera pair advertisement against the API 35 virtual device without opening cameras");
                 result.putString("lutinrs_camera_logical_topology", "verified native and SDK virtual camera logical membership count without opening it");
                 result.putString("lutinrs_camera_wake", "verified selected virtual camera readiness woke the owned native Looper");
                 result.putString("lutinrs_camera_intrinsics", hasIntrinsics

@@ -14,6 +14,8 @@ public class Context {
     public boolean allowOwnCalls;
     public boolean allowAudioSettings;
     public java.util.concurrent.Executor getMainExecutor() { return Runnable::run; }
+    public boolean provideCamera = true;
+    public final android.hardware.camera2.CameraManager camera = new android.hardware.camera2.CameraManager();
     public final android.media.AudioManager audio = new android.media.AudioManager();
     public boolean allowNotifications;
     public final android.app.UiModeManager uiMode = new android.app.UiModeManager();
@@ -22,6 +24,7 @@ public class Context {
     public final android.net.ConnectivityManager connectivity = new android.net.ConnectivityManager();
     public final android.telecom.TelecomManager ownTelecom = new android.telecom.TelecomManager();
     public <T> T getSystemService(Class<T> type) {
+        if (provideCamera && type == android.hardware.camera2.CameraManager.class) return type.cast(camera);
         return type == android.media.AudioManager.class ? type.cast(audio) : null;
     }
     public Object getSystemService(String name) {

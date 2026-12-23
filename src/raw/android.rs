@@ -129,6 +129,9 @@ pub use dialer::{DialNumber, InvalidDialNumber, PreparedSystemDialer};
 mod dialer_role;
 pub use dialer_role::AppDialerRoleState;
 mod telecom_features;
+#[path = "camera_concurrency.rs"]
+mod camera_concurrency;
+pub use camera_concurrency::{CameraPairAdvertisement, CameraPairQueryError};
 pub use telecom_features::{DeviceTelecomFeatures, TelecomFeatureState};
 #[path = "documents.rs"]
 mod documents;

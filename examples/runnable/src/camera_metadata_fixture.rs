@@ -337,3 +337,18 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         _ => 86,
     }
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyNativeCameraPair(
+    ptr: *mut c_void, _: *mut c_void, context: *mut c_void, first_id: i32, advertised: u8,
+) -> i32 {
+    use core::ptr::NonNull;
+    use lutin_android_bridge::raw::{android::CameraPairAdvertisement as A, Env};
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 87 };
+    let Some(context) = NonNull::new(context) else { return 88 };
+    let expected = if advertised != 0 { A::AdvertisedTogether } else { A::NotAdvertisedTogether };
+    match unsafe { env.camera_pair_advertisement(context, &first_id.to_string(), "lutinrs-absent-camera") } {
+        Ok(status) if status == expected => 0,
+        _ => 89,
+    }
+}

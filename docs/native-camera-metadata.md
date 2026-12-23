@@ -363,3 +363,14 @@ does not promise simultaneous streaming, and does not open a sensor.
 
 References: [NDK camera metadata header](https://android.googlesource.com/platform/frameworks/av/+/754a4310b132681592fa9ed8d449b9953795056b/camera/ndk/include/camera/NdkCameraMetadata.h#246)
 and [AOSP static metadata implementation](https://android.googlesource.com/platform/frameworks/av/+/f2932a0f98939eda48a429e8a29c2c82025e8527/camera/ndk/impl/ACameraMetadata.cpp#481).
+
+### Concurrent camera pair preflight
+
+`Env::camera_pair_advertisement` uses the public API 30
+`CameraManager.getConcurrentCameraIds` list. Both requested IDs have to
+occur in the same advertised set. It does not combine entries, disclose
+unrelated camera IDs or touch either device. This differs from logical
+camera membership. It is only a current advertisement: exact streams,
+device availability and concurrent use by different apps are separate
+concerns. See [Android CameraManager](https://developer.android.com/reference/android/hardware/camera2/CameraManager#getConcurrentCameraIds())
+and [Android 15 CameraManager source](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/hardware/camera2/CameraManager.java#L320-L359).

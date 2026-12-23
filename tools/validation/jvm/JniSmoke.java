@@ -93,6 +93,7 @@ public final class JniSmoke {
     private static native int permissionResults(String[] names, int[] results, int mode);
     private static native int activityThread(android.app.Activity activity);
     private static native int clipboard(android.app.Activity activity, boolean nonText);
+    private static native int cameraPair(android.content.Context context, int scenario);
     private static native int documentRequest(android.app.Activity activity, boolean create);
     private static native int makeSyntheticFd();
     private static native int selectedFd(android.content.Context context, android.content.Intent result);
@@ -399,6 +400,21 @@ public final class JniSmoke {
         } finally {
             android.os.Build.VERSION.SDK_INT = savedSdk;
         }
+        android.content.Context pairFixture = new android.content.Context();
+        if (cameraPair(pairFixture, 0) != 0 || pairFixture.camera.reads != 4)
+            throw new AssertionError("camera membership crossed group boundaries");
+        int originalSdkForPair = android.os.Build.VERSION.SDK_INT;
+        android.os.Build.VERSION.SDK_INT = 29;
+        if (cameraPair(pairFixture, 1) != 0 || pairFixture.camera.reads != 4)
+            throw new AssertionError("pre-30 pair queried service");
+        android.os.Build.VERSION.SDK_INT = originalSdkForPair;
+        pairFixture.provideCamera = false;
+        if (cameraPair(pairFixture, 2) != 0 || pairFixture.camera.reads != 4)
+            throw new AssertionError("missing camera service read");
+        pairFixture.provideCamera = true;
+        pairFixture.camera.overflow = true;
+        if (cameraPair(pairFixture, 3) != 0 || pairFixture.camera.reads != 5)
+            throw new AssertionError("camera pair scan unbounded");
         android.app.Activity document = new android.app.Activity();
         if (documentRequest(document, false) != 0 || document.requestCode != 31
                 || !document.lastStarted.getAction().equals("android.intent.action.OPEN_DOCUMENT")
