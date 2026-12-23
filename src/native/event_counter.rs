@@ -5,6 +5,7 @@ use std::{
     os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
 };
 
+const EFD_SEMAPHORE: i32 = 1;
 const EFD_NONBLOCK: i32 = 0x800;
 const EFD_CLOEXEC: i32 = 0x80000;
 #[link(name = "c")]
@@ -26,20 +27,28 @@ pub enum EventNotify {
 /// No worker thread or callback is created by opening it.
 pub struct NativeEventCounter(OwnedFd);
 
+/// One app-owned permit reader for a pollable eventfd semaphore.
+/// Successful reads claim one permit; other permits remain ready.
+pub struct NativeEventSemaphore(OwnedFd);
+
 /// An independently owned producer for the same counter. Can move to a
 /// different Rust thread and never blocks on a full counter.
 pub struct NativeEventSender(OwnedFd);
 
+fn open_eventfd(initial: u32, mode: i32) -> io::Result<OwnedFd> {
+    // SAFETY: exact Bionic/Linux prototype and private fixed public flags.
+    let fd = unsafe { eventfd(initial, EFD_NONBLOCK | EFD_CLOEXEC | mode) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: successful eventfd transfers a new owned descriptor.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
 impl NativeEventCounter {
     /// Create an empty, nonblocking counter with close-on-exec set atomically.
     pub fn new() -> io::Result<Self> {
-        // SAFETY: exact Bionic/Linux prototype, constant public flags.
-        let fd = unsafe { eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: successful eventfd transfers a new owned descriptor.
-        Ok(Self(unsafe { OwnedFd::from_raw_fd(fd) }))
+        open_eventfd(0, 0).map(Self)
     }
 
     /// Duplicate only for poll registration; consume via the owning counter.
@@ -58,21 +67,55 @@ impl NativeEventCounter {
     /// Drain the accumulated count in one native read. None means empty.
     /// Dropping all senders does not generate EOF; use a separate shutdown signal.
     pub fn try_take(&mut self) -> io::Result<Option<NonZeroU64>> {
-        let mut value = 0;
-        // SAFETY: owned live fd, initialized writable eventfd_t slot.
-        if unsafe { eventfd_read(self.0.as_raw_fd(), &mut value) } == 0 {
-            return NonZeroU64::new(value)
-                .map(Some)
-                .ok_or_else(|| io::Error::other("eventfd returned an empty count"));
-        }
-        let err = io::Error::last_os_error();
-        if err.kind() == io::ErrorKind::WouldBlock {
-            Ok(None)
-        } else {
-            Err(err)
+        read_count(&self.0)
+    }
+}
+
+impl NativeEventSemaphore {
+    /// Create a nonblocking native semaphore with an initial permit count.
+    /// Process shutdown and worker payload ownership are separate concerns;
+    /// use ordinary Rust synchronization for the data associated with permits.
+    pub fn new(initial_permits: u32) -> io::Result<Self> {
+        open_eventfd(initial_permits, EFD_SEMAPHORE).map(Self)
+    }
+
+    /// Duplicate only for poll registration; acquire via the owning reader.
+    pub fn try_clone_poll_fd(&self) -> io::Result<OwnedFd> {
+        self.0.try_clone()
+    }
+
+    /// A producer can release one or more permits with `notify`.
+    pub fn sender(&self) -> io::Result<NativeEventSender> {
+        self.0.try_clone().map(NativeEventSender)
+    }
+
+    /// Claim exactly one permit without blocking. False means none remain.
+    /// Dropping all producers is not an EOF signal.
+    pub fn try_acquire(&mut self) -> io::Result<bool> {
+        match read_count(&self.0)? {
+            None => Ok(false),
+            Some(count) if count.get() == 1 => Ok(true),
+            Some(_) => Err(io::Error::other("eventfd semaphore returned more than one permit")),
         }
     }
 }
+
+fn read_count(fd: &OwnedFd) -> io::Result<Option<NonZeroU64>> {
+    let mut value = 0;
+    // SAFETY: owned live fd, initialized writable eventfd_t slot.
+    if unsafe { eventfd_read(fd.as_raw_fd(), &mut value) } == 0 {
+        return NonZeroU64::new(value)
+            .map(Some)
+            .ok_or_else(|| io::Error::other("eventfd returned an empty count"));
+    }
+    let err = io::Error::last_os_error();
+    if err.kind() == io::ErrorKind::WouldBlock {
+        Ok(None)
+    } else {
+        Err(err)
+    }
+}
+
 impl NativeEventSender {
     pub fn try_clone(&self) -> io::Result<Self> {
         self.0.try_clone().map(Self)
@@ -126,6 +169,22 @@ mod tests {
         }
         assert_eq!(counter.try_take().unwrap(), Some(count(700)));
         assert_eq!(counter.try_take().unwrap(), None);
+    }
+
+    #[test]
+    fn semaphore_claims_one_permit_at_a_time_and_does_not_affect_another_counter() {
+        let mut semaphore = NativeEventSemaphore::new(2).unwrap();
+        let mut independent = NativeEventCounter::new().unwrap();
+        let sender = semaphore.sender().unwrap();
+        assert!(semaphore.try_acquire().unwrap());
+        assert_eq!(sender.notify(count(2)).unwrap(), EventNotify::Added);
+        assert_eq!(independent.try_take().unwrap(), None);
+        drop(sender);
+        for _ in 0..3 {
+            assert!(semaphore.try_acquire().unwrap());
+        }
+        assert!(!semaphore.try_acquire().unwrap());
+        assert!(!semaphore.try_acquire().unwrap());
     }
 
     #[test]

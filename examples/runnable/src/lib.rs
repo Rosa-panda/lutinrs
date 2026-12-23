@@ -5548,6 +5548,44 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
         }
         owner.remove(counter_token).map_err(|e| e.to_string())?;
         log::info!("LutinRS verified native Looper eventfd worker counts");
+
+        let mut permits = lutin_android_bridge::native::NativeEventSemaphore::new(1)
+            .map_err(|e| e.to_string())?;
+        let permit_token = owner
+            .register(permits.try_clone_poll_fd().map_err(|e| e.to_string())?, FdInterest::Read)
+            .map_err(|e| e.to_string())?;
+        let release = permits.sender().map_err(|e| e.to_string())?;
+        if std::thread::spawn(move || release.notify(std::num::NonZeroU64::new(2).unwrap()))
+            .join()
+            .map_err(|_| "native permit producer panicked")?
+            .map_err(|e| e.to_string())?
+            != EventNotify::Added
+        {
+            return Err("native permit producer did not add its two permits".into());
+        }
+        for _ in 0..3 {
+            let mut available = false;
+            for _ in 0..5 {
+                let event = owner.poll_once(Duration::from_millis(100)).map_err(|e| e.to_string())?;
+                if matches!(event.event, PollEvent::Ready { token, events }
+                    if token == permit_token && events.readable() && !events.error())
+                {
+                    available = true;
+                    break;
+                }
+            }
+            if !available || !permits.try_acquire().map_err(|e| e.to_string())? {
+                return Err("one native permit read cleared remaining Looper readiness".into());
+            }
+        }
+        let empty = owner.poll_once(Duration::ZERO).map_err(|e| e.to_string())?;
+        if matches!(empty.event, PollEvent::Ready { token, .. } if token == permit_token)
+            || permits.try_acquire().map_err(|e| e.to_string())?
+        {
+            return Err("native exhausted permit counter remained readable".into());
+        }
+        owner.remove(permit_token).map_err(|e| e.to_string())?;
+        log::info!("LutinRS verified native Looper keeps remaining semaphore permits pollable");
         use lutin_android_bridge::native::{
             current_worker_cpu_mask, with_narrowed_worker_affinity, WorkerCpuMask, WorkerResourceUsage,
         };
