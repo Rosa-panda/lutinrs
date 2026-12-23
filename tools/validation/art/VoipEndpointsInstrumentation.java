@@ -517,6 +517,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 result.putString("lutinrs_camera_timestamp_domain", "verified native sensor timestamp source survived metadata copy");
                 result.putString("lutinrs_camera_metadata", "verified native virtual camera static metadata copy and stream tuples without capture");
                 result.putString("lutinrs_camera_availability", "verified selected virtual camera readiness after native unsubscribe and resubscribe");
+                result.putString("lutinrs_camera_wake", "verified selected virtual camera readiness woke the owned native Looper");
                 result.putString("lutinrs_camera_intrinsics", hasIntrinsics
                     ? "verified copied virtual camera intrinsics and pinhole projection without capture"
                     : "verified pinhole projection; calibration not visible to the permission-free test app");

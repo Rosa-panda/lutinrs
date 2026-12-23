@@ -1218,7 +1218,18 @@ mod android {
             id: &CStr,
         ) -> Result<super::super::CameraAvailability<'_>, super::super::CameraAvailabilityError> {
             // SAFETY: the subscription borrows this live NDK manager.
-            unsafe { super::super::CameraAvailability::register(self, self.0, id) }
+            unsafe { super::super::CameraAvailability::register(self, self.0, id, false) }
+        }
+
+        /// Observe one selected camera and additionally signal changes on
+        /// a private nonblocking counter usable by an app-owned Looper.
+        /// Initial readiness is included if Android reports it.
+        pub fn subscribe_availability_with_events(
+            &self,
+            id: &CStr,
+        ) -> Result<super::super::CameraAvailability<'_>, super::super::CameraAvailabilityError> {
+            // SAFETY: the subscription borrows this live NDK manager.
+            unsafe { super::super::CameraAvailability::register(self, self.0, id, true) }
         }
 
         /// Take one public, app-visible camera list snapshot without opening

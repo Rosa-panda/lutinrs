@@ -4,6 +4,33 @@ use lutin_android_bridge::native::{
     CameraCharacteristicsSource, CameraDynamicRangeCatalog, CameraDynamicRangeProfile, CameraLegacyBrownConrady, CameraLensIntrinsics, CameraManualPreflight, CameraManualSensorAssessment, CameraManualSensorTarget, CameraMetadataError, CameraSensorArrays, CameraStreamDirection, CameraStreamMode,
 };
 
+fn check_readiness_fd(id: std::ffi::CString) -> Result<(), i32> {
+    use lutin_android_bridge::native::{CameraAvailabilityStatus, FdInterest, NativeLooper, PollEvent};
+    use std::time::Duration;
+
+    // Never poll an existing Android or instrumentation thread's Looper.
+    std::thread::spawn(move || -> Result<(), i32> {
+        let source = CameraCharacteristicsSource::new().map_err(|_| 66)?;
+        let mut availability = source.subscribe_availability_with_events(id.as_c_str()).map_err(|_| 67)?;
+        let mut looper = NativeLooper::prepare().map_err(|_| 68)?;
+        let fd = availability.try_clone_poll_fd().map_err(|_| 69)?.ok_or(69)?;
+        let token = looper.register(fd, FdInterest::Read).map_err(|_| 70)?;
+        let mut delivered = false;
+        for _ in 0..20 {
+            if matches!(looper.poll_once(Duration::from_millis(100)).map_err(|_| 71)?.event,
+                PollEvent::Ready { token: actual, events } if actual == token && events.readable())
+            {
+                delivered = availability.take_status_change().map_err(|_| 72)?
+                    == Some(CameraAvailabilityStatus::Available);
+                break;
+            }
+        }
+        looper.remove(token).map_err(|_| 73)?;
+        availability.close().map_err(|_| 74)?;
+        if delivered { Ok(()) } else { Err(75) }
+    }).join().map_err(|_| 76)?
+}
+
 fn profile_summary(catalog: CameraDynamicRangeCatalog<'_>) -> (u64, u64) {
     let mut supported = 0;
     let mut latency = 0;
@@ -52,6 +79,9 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
             {
                 return Ok(65);
             }
+        }
+        if let Err(status) = check_readiness_fd(selected.clone()) {
+            return Ok(status);
         }
         let visible = source.visible_ids()?;
         let mut catalog = source.characteristics(&selected)?;

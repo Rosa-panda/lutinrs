@@ -333,3 +333,20 @@ camera without opening it.
 
 References: [NDK availability callbacks](https://developer.android.com/ndk/reference/group/camera#acameramanager_registeravailabilitycallback)
 and [pinned AOSP queuing and unregister semantics](https://android.googlesource.com/platform/frameworks/av/+/648703351fd78c1704fa413c0f375198e36039d1/camera/ndk/impl/ACameraManager.cpp).
+
+### Wake an app-owned Looper without polling the camera
+
+Opt in with `subscribe_availability_with_events`. The selected state is
+updated before signaling a private nonblocking eventfd. Duplicate its
+FD into an app-owned native Looper and use `take_status_change` on the
+original subscription to drain wakeups and read the latest hint. Unrelated
+IDs and consecutive identical states do not add notifications. Full
+counters are already readable; callbacks never wait for a receiver.
+No event channel is created by the original snapshot-only subscription.
+
+The counter can coalesce changes and does not indicate exact callback
+counts. Remove the duplicate FD from the Looper before closing the
+subscription; eventfd does not signal EOF when a sender is dropped.
+The virtual camera fixture verifies an actual readiness wake on a new
+Rust worker's [Android NDK Looper](https://developer.android.com/ndk/reference/group/looper)
+and detaches it, without opening a camera or measuring hardware latency.
