@@ -60,3 +60,11 @@ and a pending exception after synthetic dispatcher registration. In the
 last case it verifies that no unbind is issued while the exception is
 pending, then explicitly handles that test exception before unbinding.
 This is JNI lifecycle evidence, not an Android scheduler or service test.
+
+The terminal-callback fixture uses a separate non-exported Service whose
+`onBind` always returns null. It requires a true submission result, an
+actual main-thread `onNullBinding` through a new generated connection,
+no Connected state, and explicit unbind. It is not the false-return
+case or a simulated service death. A separate Service keeps the expected
+result independent of Android caching the ordinary Service's Binder per
+[bound-service lifecycle documentation](https://developer.android.com/develop/background-work/services/bound-services).

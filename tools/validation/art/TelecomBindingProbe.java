@@ -19,7 +19,7 @@ public final class TelecomBindingProbe extends Instrumentation {
                                                    IBinder binder, int event);
     private static native int finishPrivateService(ServiceConnection connection, ComponentName name,
                                                    IBinder binder, boolean requireConnected);
-    private static native int generatedPrivateServiceStep(Context context, ClassLoader parent, int step);
+    private static native int generatedPrivateServiceStep(Context context, ClassLoader parent, int step, boolean expectNull);
 
     private static final class PrivateConnection implements ServiceConnection {
         final CountDownLatch delivered = new CountDownLatch(1);
@@ -95,22 +95,24 @@ public final class TelecomBindingProbe extends Instrumentation {
     private static final class GeneratedStepOnMain implements Runnable {
         final Context context;
         final int step;
+        final boolean expectNull;
         int result = -1;
 
-        GeneratedStepOnMain(Context context, int step) {
+        GeneratedStepOnMain(Context context, int step, boolean expectNull) {
             this.context = context;
             this.step = step;
+            this.expectNull = expectNull;
         }
 
         @Override public void run() {
-            result = generatedPrivateServiceStep(context, context.getClassLoader(), step);
+            result = generatedPrivateServiceStep(context, context.getClassLoader(), step, expectNull);
         }
     }
 
-    private int checkGeneratedConnection(Context context) {
-        final GeneratedStepOnMain begin = new GeneratedStepOnMain(context, 0);
-        final GeneratedStepOnMain poll = new GeneratedStepOnMain(context, 1);
-        final GeneratedStepOnMain finish = new GeneratedStepOnMain(context, 2);
+    private int checkGeneratedConnection(Context context, boolean expectNull) {
+        final GeneratedStepOnMain begin = new GeneratedStepOnMain(context, 0, expectNull);
+        final GeneratedStepOnMain poll = new GeneratedStepOnMain(context, 1, expectNull);
+        final GeneratedStepOnMain finish = new GeneratedStepOnMain(context, 2, expectNull);
         try {
             runOnMainSync(begin);
             if (begin.result != 0) return 40 + begin.result;
@@ -146,10 +148,16 @@ public final class TelecomBindingProbe extends Instrumentation {
                 int privateStatus = checkPrivateBinding(getTargetContext());
                 if (privateStatus == 0) {
                     output.putString("lutinrs_private_bind", "verified same-app bind delivery and one-shot unbind on ART");
-                    int generatedStatus = checkGeneratedConnection(getTargetContext());
+                    int generatedStatus = checkGeneratedConnection(getTargetContext(), false);
                     if (generatedStatus == 0) {
                         output.putString("lutinrs_generated_private_bind", "verified Rust-generated ServiceConnection binder delivery and release on ART");
-                        result = Activity.RESULT_OK;
+                        int nullStatus = checkGeneratedConnection(getTargetContext(), true);
+                        if (nullStatus == 0) {
+                            output.putString("lutinrs_null_private_bind", "verified accepted private bind with terminal onNullBinding and release on ART");
+                            result = Activity.RESULT_OK;
+                        } else {
+                            output.putInt("lutinrs_null_private_bind_failure", nullStatus);
+                        }
                     } else {
                         output.putInt("lutinrs_generated_private_bind_failure", generatedStatus);
                     }

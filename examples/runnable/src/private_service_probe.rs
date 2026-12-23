@@ -3,13 +3,21 @@ use lutin_android_bridge::{
         android::{PrivateServiceSession, PrivateServiceSessionError},
         Env, Vm,
     },
-    service_binding::{PrivateServiceBindingState, PrivateServiceEvent},
+    service_binding::{PrivateServiceBindingId, PrivateServiceBindingState, PrivateServiceEvent},
 };
-use std::{cell::RefCell, ffi::c_void, ptr::NonNull, rc::Rc, sync::OnceLock};
+use std::{
+    cell::{Cell, RefCell},
+    ffi::c_void,
+    ptr::NonNull,
+    rc::Rc,
+    sync::OnceLock,
+};
 
 static FIXTURE_VM: OnceLock<Vm<'static>> = OnceLock::new();
 thread_local! {
     static ACTIVE: RefCell<Option<Rc<PrivateServiceSession<'static, 'static>>>> = const { RefCell::new(None) };
+    static GENERATED_ID: Cell<Option<PrivateServiceBindingId>> = const { Cell::new(None) };
+    static GENERATED_SAW_BINDER: Cell<bool> = const { Cell::new(false) };
 }
 
 #[no_mangle]
@@ -168,7 +176,7 @@ unsafe extern "system" fn generated_connected(
     component: *mut c_void,
     binder: *mut c_void,
 ) {
-    let _ = Java_dev_lutinrs_runnable_TelecomBindingProbe_recordPrivateService(
+    let status = Java_dev_lutinrs_runnable_TelecomBindingProbe_recordPrivateService(
         env,
         ptr_null(),
         receiver,
@@ -176,6 +184,9 @@ unsafe extern "system" fn generated_connected(
         binder,
         1,
     );
+    if status == 0 {
+        GENERATED_SAW_BINDER.with(|seen| seen.set(true));
+    }
 }
 unsafe extern "system" fn generated_disconnected(
     env: *mut c_void,
@@ -231,6 +242,7 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_generatedPrivat
     context: *mut c_void,
     parent: *mut c_void,
     step: i32,
+    expect_null: u8,
 ) -> i32 {
     use lutin_android_bridge::{
         private_service_connection_spec, PrivateServiceConnectionCallbacks,
@@ -244,8 +256,12 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_generatedPrivat
     // Poll and release are separate main-thread calls. The instrumentation
     // thread never blocks the delivery thread waiting for the callback.
     if step == 1 {
+        if expect_null != 0 && GENERATED_SAW_BINDER.with(Cell::get) {
+            return 3;
+        }
         return match ACTIVE.with(|slot| slot.borrow().as_ref().map(|session| session.state())) {
-            Some(PrivateServiceBindingState::Connected) => 0,
+            Some(PrivateServiceBindingState::Connected) if expect_null == 0 => 0,
+            Some(PrivateServiceBindingState::NullNeedsUnbind) if expect_null != 0 => 0,
             Some(PrivateServiceBindingState::Waiting) => 1,
             _ => 2,
         };
@@ -254,7 +270,20 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_generatedPrivat
         let Some(session) = ACTIVE.with(|slot| slot.borrow_mut().take()) else {
             return 6;
         };
-        if session.unbind(&main).is_ok() && session.state() == PrivateServiceBindingState::Closed {
+        let before = session.state();
+        let expected = if expect_null == 0 {
+            PrivateServiceBindingState::Connected
+        } else {
+            PrivateServiceBindingState::NullNeedsUnbind
+        };
+        if session.unbind(&main).is_ok()
+            && before == expected
+            && session.state() == PrivateServiceBindingState::Closed
+            && matches!(
+                session.unbind(&main),
+                Err(PrivateServiceSessionError::UnbindNotPending)
+            )
+        {
             return 0;
         }
         return 7;
@@ -291,17 +320,21 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_generatedPrivat
     let Some(connection_handle) = NonNull::new(connection.as_raw()) else {
         return 14;
     };
-    let Ok(session) = (unsafe {
-        main.prepare_private_service_session(
-            vm,
-            context,
-            "dev.lutinrs.bindingprobe.InertPrivateService",
-            connection_handle,
-        )
-    }) else {
+    let target = if expect_null == 0 {
+        "dev.lutinrs.bindingprobe.InertPrivateService"
+    } else {
+        "dev.lutinrs.bindingprobe.InertNullService"
+    };
+    let Ok(session) =
+        (unsafe { main.prepare_private_service_session(vm, context, target, connection_handle) })
+    else {
         return 15;
     };
     let session = Rc::new(session);
+    if GENERATED_ID.with(|previous| previous.replace(Some(session.id()))) == Some(session.id()) {
+        return 17;
+    }
+    GENERATED_SAW_BINDER.with(|seen| seen.set(false));
     ACTIVE.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&session)));
     if matches!(session.submit(&main), Ok(true)) {
         0

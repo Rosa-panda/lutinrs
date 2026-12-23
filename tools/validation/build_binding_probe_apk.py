@@ -15,6 +15,7 @@ from check_callback_apk import check_manifest, LIMIT_APK
 PACKAGE = "dev.lutinrs.bindingprobe"
 SERVICE = f"{PACKAGE}.InertConnectionService"
 PRIVATE_SERVICE = f"{PACKAGE}.InertPrivateService"
+NULL_SERVICE = f"{PACKAGE}.InertNullService"
 PROBE = "dev.lutinrs.runnable.TelecomBindingProbe"
 OWN_CALLS = "android.permission.MANAGE_OWN_CALLS"
 BIND_TELECOM = "android.permission.BIND_TELECOM_CONNECTION_SERVICE"
@@ -28,7 +29,8 @@ def manifest_from_overlay(overlay, output):
     attr = lambda name: f"{{{ANDROID}}}{name}"
     app = root.find("application")
     app.attrib.update({attr("extractNativeLibs"): "true", attr("usesCleartextTraffic"): "false"})
-    ET.SubElement(app, "service", {attr("name"): PRIVATE_SERVICE, attr("exported"): "false"})
+    for name in (PRIVATE_SERVICE, NULL_SERVICE):
+        ET.SubElement(app, "service", {attr("name"): name, attr("exported"): "false"})
     version = ET.Element("uses-sdk", {attr("minSdkVersion"): "34", attr("targetSdkVersion"): "35"})
     permission = ET.Element("uses-permission", {attr("name"): OWN_CALLS})
     root.insert(0, version)
@@ -47,14 +49,17 @@ def verify_manifest(tree, badging, abi):
     def has_attribute(block, name, value):
         return bool(re.search(r'android:' + name + r'[^=]*="' + re.escape(value) + r'"(?:\s|$)', block))
     protected = [block for block in services if has_attribute(block, "name", SERVICE)]
-    private = [block for block in services if has_attribute(block, "name", PRIVATE_SERVICE)]
-    if (len(services) != 2 or len(protected) != 1 or len(private) != 1
+    if (len(services) != 3 or len(protected) != 1
             or not has_attribute(protected[0], "permission", BIND_TELECOM)
             or not re.search(r"android:exported[^=]*=\(type 0x12\)0xffffffff(?:\s|$)", protected[0])
-            or not re.search(r"android:exported[^=]*=\(type 0x12\)0x0(?:\s|$)", private[0])
-            or "android:permission" in private[0]
             or not has_attribute(tree, "name", "android.telecom.ConnectionService")):
-        raise ValueError("binding probe lacks the exact protected and non-exported services")
+        raise ValueError("binding probe lacks the exact protected service")
+    for name in (PRIVATE_SERVICE, NULL_SERVICE):
+        private = [block for block in services if has_attribute(block, "name", name)]
+        if (len(private) != 1
+                or not re.search(r"android:exported[^=]*=\(type 0x12\)0x0(?:\s|$)", private[0])
+                or "android:permission" in private[0]):
+            raise ValueError("binding probe lacks an exact non-exported fixture service")
     if (len(instruments) != 1 or not has_attribute(instruments[0], "name", PROBE)
             or not has_attribute(instruments[0], "targetPackage", PACKAGE)):
         raise ValueError("binding probe lacks exact self-target instrumentation")
@@ -79,12 +84,14 @@ def build(source, out, cli, sdk, platform, abi):
         sources.mkdir()
         java_source = Path(__file__).with_name("art") / "TelecomBindingProbe.java"
         run("javac", "-source", "8", "-target", "8", "-bootclasspath", platform,
-            "-d", sources, java_source, java_source.with_name("InertPrivateService.java"))
+            "-d", sources, java_source, java_source.with_name("InertPrivateService.java"),
+            java_source.with_name("InertNullService.java"))
         compiled = sources / Path(*PROBE.split(".")).with_suffix(".class")
         private = sources / Path(*PRIVATE_SERVICE.split(".")).with_suffix(".class")
         helpers = [compiled.with_name(f"TelecomBindingProbe${name}.class")
                    for name in ("PrivateConnection", "BeginOnMain", "FinishOnMain", "GeneratedStepOnMain")]
-        run(sdk / "d8", "--min-api", "34", "--lib", platform, "--output", sources, compiled, private, *helpers)
+        null = sources / Path(*NULL_SERVICE.split(".")).with_suffix(".class")
+        run(sdk / "d8", "--min-api", "34", "--lib", platform, "--output", sources, compiled, private, null, *helpers)
         unsigned = root / "unaligned.apk"
         run(sdk / "aapt", "package", "-f", "-M", manifest, "-I", platform, "-F", unsigned)
         path = f"lib/{abi}/{LIBRARY}"
