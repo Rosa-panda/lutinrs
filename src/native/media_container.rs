@@ -175,11 +175,11 @@ fn valid_avc_format(format: &CodecFormat) -> Result<(), MediaContainerError> {
             .int(c"height")
             .is_some_and(|height| (1..=4096).contains(&height))
         || !format
-            .buffer(c"csd-0", 65_536)?
-            .is_some_and(|bytes| !bytes.is_empty())
+            .buffer_len(c"csd-0", 65_536)?
+            .is_some_and(|length| length != 0)
         || !format
-            .buffer(c"csd-1", 65_536)?
-            .is_some_and(|bytes| !bytes.is_empty())
+            .buffer_len(c"csd-1", 65_536)?
+            .is_some_and(|length| length != 0)
     {
         return Err(MediaContainerError::InvalidFormat);
     }

@@ -354,3 +354,22 @@ private same-process Binder endpoint before creating the AAC extractor.
 The test checks that the relayed descriptor names the same anonymous
 inode, drops the earlier owners, then compares access units to the stored
 APK control. The parcel carries a descriptor, not the media payload.
+
+
+### Check native codec metadata sizes without copying
+
+`CodecFormat::buffer_len(key, limit)` reads only the length reported by
+[Android's AMediaFormat_getBuffer](https://developer.android.com/ndk/reference/group/media)
+and issues no Rust-side allocation or payload copy. Absent or wrong type
+is `None`, an existing empty entry is `Some(0)`, and a reported size
+above the caller's limit is an error. No native pointer is exposed.
+Use `buffer` if you need an independently owned byte copy.
+
+The AVC MP4 writer's preflight checks both configuration entry lengths
+instead of copying both just to discard their contents. Existing decoder
+configuration still obtains bytes when it actually needs them. See
+[AOSP's format getter](https://android.googlesource.com/platform/frameworks/av/+/master/media/ndk/NdkMediaFormat.cpp)
+for the typed entry and length behavior. The Android fixture compares
+limits, absent/wrong types, and actual lengths against owned copies from
+the synthetic AVC track. This avoids two Rust allocations at that check;
+it is not a codec-throughput benchmark.

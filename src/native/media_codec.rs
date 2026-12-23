@@ -188,10 +188,14 @@ impl CodecFormat {
             );
         }
     }
-    /// Copy bounded codec-specific metadata while the format owns its storage.
-    pub fn buffer(&self, key: &CStr, max_bytes: usize) -> Result<Option<Vec<u8>>, MediaCodecError> {
+    fn checked_buffer(
+        &self,
+        key: &CStr,
+        max_bytes: usize,
+    ) -> Result<Option<(*const u8, usize)>, MediaCodecError> {
         let mut data = ptr::null_mut();
         let mut size = 0;
+        // SAFETY: the live format receives a C string and valid output slots.
         if !unsafe { AMediaFormat_getBuffer(self.raw.as_ptr(), key.as_ptr(), &mut data, &mut size) }
         {
             return Ok(None);
@@ -199,13 +203,32 @@ impl CodecFormat {
         if size > max_bytes || size > isize::MAX as usize || (size != 0 && data.is_null()) {
             return Err(MediaCodecError::InvalidBuffer);
         }
-        if size == 0 {
-            return Ok(Some(Vec::new()));
+        Ok(Some((data.cast(), size)))
+    }
+
+    /// Read a bounded codec-specific entry size without copying its payload.
+    /// `None` means absent or not a buffer; `Some(0)` means an empty buffer.
+    /// No reference to the native entry escapes the format.
+    pub fn buffer_len(
+        &self,
+        key: &CStr,
+        max_bytes: usize,
+    ) -> Result<Option<usize>, MediaCodecError> {
+        self.checked_buffer(key, max_bytes)
+            .map(|view| view.map(|(_, size)| size))
+    }
+
+    /// Copy bounded codec-specific metadata while the format owns its storage.
+    pub fn buffer(&self, key: &CStr, max_bytes: usize) -> Result<Option<Vec<u8>>, MediaCodecError> {
+        match self.checked_buffer(key, max_bytes)? {
+            None => Ok(None),
+            Some((_, 0)) => Ok(Some(Vec::new())),
+            // SAFETY: the format holds the live readable entry; it is
+            // copied in this scope, not exposed as a borrowed native slice.
+            Some((data, size)) => Ok(Some(
+                unsafe { core::slice::from_raw_parts(data, size) }.to_vec(),
+            )),
         }
-        // SAFETY: format owns the readable buffer, copied before returning.
-        Ok(Some(
-            unsafe { core::slice::from_raw_parts(data.cast::<u8>(), size) }.to_vec(),
-        ))
     }
     pub fn int(&self, key: &CStr) -> Option<i32> {
         let mut value = 0;

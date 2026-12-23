@@ -1288,3 +1288,48 @@ fn verify_p010_reader_preflight() -> Result<(), String> {
     log::info!("LutinRS verified native P010 image-reader construction and empty acquisition");
     Ok(())
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkCodecConfigLength(
+    _: *mut c_void,
+    _: *mut c_void,
+) -> i32 {
+    check_codec_config_length().err().unwrap_or_default()
+}
+
+fn check_codec_config_length() -> Result<(), i32> {
+    use lutin_android_bridge::native::SealedAppMemory;
+    const MP4: &[u8] = &include!("avc_container.inc");
+    let sealed = SealedAppMemory::try_generate(c"lutinrs-codec-length", MP4.len(), |staging| {
+        staging[..MP4.len()].copy_from_slice(MP4);
+        Ok::<usize, core::convert::Infallible>(MP4.len())
+    })
+    .map_err(|_| 1)?;
+    let mut extractor =
+        AvcMediaExtractor::from_sealed_memory(&sealed, 0, MP4.len() as u64).map_err(|_| 2)?;
+    let format = extractor.select_avc_track(0).map_err(|_| 3)?;
+    // Width exists as an integer; neither it nor an absent key is a buffer.
+    if format.buffer_len(c"width", 0).map_err(|_| 4)?.is_some()
+        || format
+            .buffer_len(c"lutinrs-missing-key", 0)
+            .map_err(|_| 4)?
+            .is_some()
+    {
+        return Err(4);
+    }
+    for key in [c"csd-0", c"csd-1"] {
+        let length = format
+            .buffer_len(key, 65_536)
+            .map_err(|_| 5)?
+            .filter(|&length| length > 0)
+            .ok_or(5)?;
+        if format.buffer_len(key, length).map_err(|_| 6)? != Some(length)
+            || format.buffer_len(key, length - 1) != Err(MediaCodecError::InvalidBuffer)
+            || format.buffer(key, length - 1) != Err(MediaCodecError::InvalidBuffer)
+            || format.buffer(key, length).map_err(|_| 6)?.map(|value| value.len()) != Some(length)
+        {
+            return Err(6);
+        }
+    }
+    Ok(())
+}
