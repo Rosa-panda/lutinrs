@@ -747,6 +747,28 @@ impl HardwareWriteRegion<'_> {
         })
     }
 
+    /// Copy visible bytes from region-relative rows with a byte stride.
+    /// Validate the entire source extent before touching the buffer. Padding
+    /// is never copied; the final row need not include trailing padding.
+    pub fn write_strided(&mut self, source: &[u8], source_stride: usize) -> Result<(), HardwareBufferError> {
+        let layout = self.write.owner.layout;
+        let row_bytes = layout.visible_region_row(self.region, 0)
+            .ok_or(HardwareBufferError::InvalidRegion)?.len();
+        let rows = self.region.y().len();
+        let required = super::surface_layout::required_strided_span(row_bytes, rows, source_stride)?;
+        if source.len() < required {
+            return Err(LayoutError::InvalidDataLength.into());
+        }
+        for y in 0..rows {
+            let start = y * source_stride;
+            let output = self.row_mut(y).ok_or(HardwareBufferError::InvalidRow)?;
+            // SAFETY: checked source span, exact visible destination and the
+            // caller's exclusive lock prohibit overlapping the source.
+            unsafe { ptr::copy_nonoverlapping(source.as_ptr().add(start), output.as_mut_ptr().cast(), row_bytes) };
+        }
+        Ok(())
+    }
+
     pub fn unlock_sync(self) -> Result<(), HardwareBufferError> {
         self.write.unlock_sync()
     }

@@ -38,7 +38,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     _: *mut core::ffi::c_void, _: *mut core::ffi::c_void,
 ) -> i32 {
     use lutin_android_bridge::native::{
-        HardwareBuffer, HardwareBufferError, HardwareBufferUsage, PixelFormat, PixelRect,
+        HardwareBuffer, HardwareBufferError, HardwareBufferUsage, LayoutError, PixelFormat, PixelRect,
     };
     let Ok(mut buffer) = HardwareBuffer::allocate(7, 5, PixelFormat::Rgba8888, HardwareBufferUsage::CpuReadWrite)
         else { return 1; };
@@ -51,12 +51,26 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     let Some(rect) = PixelRect::new(2, 1, 5, 3) else { return 6; };
     let Ok(mut region) = (unsafe { buffer.lock_write_region(rect) }) else { return 7; };
     if region.region() != rect || region.row_mut(2).is_some() { return 8; }
-    for row in 0..2 {
-        let Some(bytes) = region.row_mut(row) else { return 9; };
-        if bytes.len() != 12 { return 10; }
-        for byte in bytes { byte.write(93); }
+    if region.row_mut(0).is_none_or(|bytes| bytes.len() != 12) { return 9; }
+    if !matches!(region.write_strided(&[71; 27], 16),
+        Err(HardwareBufferError::Layout(LayoutError::InvalidDataLength)))
+    {
+        return 10;
     }
     if region.unlock_sync().is_err() { return 11; }
+    // The rejected source has one full row but is truncated in the second.
+    // Observe the first row before any successful region write can hide it.
+    let Ok(before) = (unsafe { buffer.lock_read() }) else { return 17; };
+    if before.row(1).is_none_or(|row| row.iter().any(|&byte| byte != 17))
+        || before.unlock_sync().is_err()
+    {
+        return 18;
+    }
+    let mut source = [240; 28];
+    source[..12].fill(93);
+    source[16..].fill(101);
+    let Ok(mut region) = (unsafe { buffer.lock_write_region(rect) }) else { return 19; };
+    if region.write_strided(&source, 16).is_err() || region.unlock_sync().is_err() { return 20; }
     // SAFETY: whole visible data was initialized, and both writes completed synchronously.
     let Ok(read) = (unsafe { buffer.lock_read() }) else { return 12; };
     for y in 0usize..5 {
@@ -64,7 +78,9 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         let (pixels, extra) = row.as_chunks::<4>();
         if pixels.len() != 7 || !extra.is_empty() { return 16; }
         for (x, pixel) in pixels.iter().enumerate() {
-            let expected = if (1..3).contains(&y) && (2..5).contains(&x) { 93 } else { 17 };
+            let expected = if (2..5).contains(&x) {
+                match y { 1 => 93, 2 => 101, _ => 17 }
+            } else { 17 };
             if *pixel != [expected; 4] { return 14; }
         }
     }

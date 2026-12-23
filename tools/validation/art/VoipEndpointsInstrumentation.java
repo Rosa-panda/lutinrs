@@ -842,9 +842,12 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 result.putString("lutinrs_hardware_buffer_identity", "same allocation across JNI handoffs with different identity for a separate allocation");
             } else result.putInt("lutinrs_java_hardware_buffer_failure", hardware);
             int hardwareRegion = verifyHardwareWriteRegion();
-            if (hardwareRegion == 0) result.putString("lutinrs_native_hardware_write_region",
-                    "verified packed app buffer region writes and unchanged outside pixels");
-            else result.putInt("lutinrs_native_hardware_write_region_failure", hardwareRegion);
+            if (hardwareRegion == 0) {
+                result.putString("lutinrs_native_hardware_write_region",
+                        "verified packed app buffer region writes and unchanged outside pixels");
+                result.putString("lutinrs_native_hardware_strided_region",
+                        "verified strided row copy without padding and no writes from truncated input");
+            } else result.putInt("lutinrs_native_hardware_write_region_failure", hardwareRegion);
             if (memory == 0) result.putString("lutinrs_java_shared_memory", "verified independent native duplicate of app-owned Java SharedMemory on ART");
             else result.putInt("lutinrs_java_shared_memory_failure", memory);
             if (cameraVerified) {

@@ -650,3 +650,27 @@ fn region_rows_never_include_margin_or_stride_padding() {
     assert_eq!(layout.visible_region_row(PixelRect::new(2, 1, 8, 3).unwrap(), 0), None);
     assert_eq!(layout.visible_region_row(PixelRect::new(6, 4, 7, 5).unwrap(), 0), Some(216..220));
 }
+
+#[cfg(any(target_os = "android", test))]
+pub(super) fn required_strided_span(
+    row_bytes: usize, rows: usize, source_stride: usize,
+) -> Result<usize, LayoutError> {
+    if row_bytes == 0 || rows == 0 || source_stride < row_bytes {
+        return Err(LayoutError::InvalidDataLength);
+    }
+    (rows - 1)
+        .checked_mul(source_stride)
+        .and_then(|prefix| prefix.checked_add(row_bytes))
+        .ok_or(LayoutError::Overflow)
+}
+
+#[cfg(test)]
+#[test]
+fn strided_source_checks_whole_span_without_requiring_final_padding() {
+    assert_eq!(required_strided_span(12, 2, 16), Ok(28));
+    assert_eq!(required_strided_span(12, 1, usize::MAX), Ok(12));
+    assert_eq!(required_strided_span(12, 2, 11), Err(LayoutError::InvalidDataLength));
+    assert_eq!(required_strided_span(0, 2, 16), Err(LayoutError::InvalidDataLength));
+    assert_eq!(required_strided_span(12, 0, 16), Err(LayoutError::InvalidDataLength));
+    assert_eq!(required_strided_span(12, 2, usize::MAX), Err(LayoutError::Overflow));
+}

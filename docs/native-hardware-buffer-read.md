@@ -181,3 +181,12 @@ allocation. The API 35 EGL test reads a private buffer, obtains a real
 completion fence, writes a rectangle with that fence, then reimports and
 samples one point inside and one outside. This checks the synchronization
 and data path, not GPU/CPU throughput or contention.
+
+A region guard can also `write_strided` from a borrowed producer buffer
+whose first byte is the top-left of the patch. The stride is in bytes.
+The whole source extent is checked up front, so a later truncated row
+does not partially paint earlier rows. Source and destination row
+padding are not copied. The last row only requires its visible bytes.
+The API 35 CPU fixture compares distinct source rows, a sentinel outside
+the destination region, and rejection before writing any row of a
+truncated source. It does not claim a measured speedup.
