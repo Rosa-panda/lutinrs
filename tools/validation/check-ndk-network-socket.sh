@@ -29,6 +29,7 @@ static_assert(SOL_SOCKET==1 && SO_RCVBUF==8 && SO_TIMESTAMPNS_NEW==64 && SO_RXQ_
 static_assert(sizeof(socklen_t)==4 && sizeof(iovec)==2*sizeof(void*));
 static_assert(sizeof(msghdr)==7*sizeof(void*) && offsetof(msghdr,msg_iov)==2*sizeof(void*) && offsetof(msghdr,msg_control)==4*sizeof(void*) && offsetof(msghdr,msg_flags)==6*sizeof(void*));
 static_assert(sizeof(cmsghdr)==sizeof(void*)+8 && offsetof(cmsghdr,cmsg_level)==sizeof(void*) && CMSG_LEN(16)==sizeof(void*)+24);
+static_assert(CMSG_LEN(8*sizeof(int))==sizeof(void*)+40 && CMSG_SPACE(8*sizeof(int))==sizeof(void*)+40);
 static_assert(sizeof(__kernel_timespec)==16 && offsetof(__kernel_timespec,tv_nsec)==8);
 static_assert(std::is_same_v<decltype(&recvmsg),ssize_t(*)(int,msghdr*,int)>);
 static_assert(MSG_PEEK==2 && MSG_TRUNC==0x20 && MSG_DONTWAIT==0x40);

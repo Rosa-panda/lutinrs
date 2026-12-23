@@ -1,4 +1,4 @@
-//! Unnamed app-owned Unix channel for one descriptor per message.
+//! Unnamed app-owned Unix channel for one descriptor or one bounded batch.
 //! No public address, foreign peer discovery, or implicit blocking.
 use super::fence_wait::{read_or_terminal_once, wait_until_ready};
 use core::{ffi::c_void, mem::size_of, ptr};
@@ -20,6 +20,9 @@ const MSG_CMSG_CLOEXEC: i32 = 0x4000_0000;
 const MSG_TRUNC: i32 = 0x20;
 const MSG_CTRUNC: i32 = 0x08;
 const MARKER: u8 = b'F';
+const BATCH_MARKER: u8 = b'B';
+/// Maximum number of app-owned descriptors in one atomic record.
+pub const MAX_APP_FD_BATCH: usize = 8;
 
 #[repr(C)]
 struct IoVec {
@@ -48,8 +51,7 @@ const fn align(len: usize) -> usize {
     (len + mask) & !mask
 }
 const HEADER: usize = align(size_of::<CMsgHdr>());
-const RIGHTS_LEN: usize = HEADER + size_of::<i32>();
-const RIGHTS_SPACE: usize = align(RIGHTS_LEN);
+const RIGHTS_SPACE: usize = align(HEADER + MAX_APP_FD_BATCH * size_of::<i32>());
 
 #[link(name = "c")]
 unsafe extern "C" {
@@ -100,51 +102,89 @@ pub(super) fn owned_packet_pair() -> io::Result<(OwnedFd, OwnedFd)> {
     {
         return Err(io::Error::last_os_error());
     }
-    Ok(unsafe {
-        (
-            OwnedFd::from_raw_fd(fds[0]),
-            OwnedFd::from_raw_fd(fds[1]),
-        )
-    })
+    Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
+}
+
+#[derive(Clone, Copy)]
+enum Wire {
+    Single,
+    Batch,
+}
+
+impl Wire {
+    fn payload(self, count: u8) -> ([u8; 2], usize) {
+        match self {
+            Self::Single => ([MARKER, 0], 1),
+            Self::Batch => ([BATCH_MARKER, count], 2),
+        }
+    }
+
+    fn expected_count(self, bytes: [u8; 2], len: isize) -> Option<usize> {
+        match (self, bytes, len) {
+            (Self::Single, [MARKER, _], 1) => Some(1),
+            (Self::Batch, [BATCH_MARKER, n], 2)
+                if (1..=MAX_APP_FD_BATCH).contains(&usize::from(n)) =>
+            {
+                Some(usize::from(n))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// One nonempty batch of owned descriptors in sender order.
+#[derive(Debug)]
+pub struct AppFdBatch {
+    fds: [Option<OwnedFd>; MAX_APP_FD_BATCH],
+    len: usize,
+}
+
+impl AppFdBatch {
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Moving one item out transfers its ownership to the caller. Any
+    /// descriptors left in the iterator are closed when it is dropped.
+    pub fn into_descriptors(self) -> impl ExactSizeIterator<Item = OwnedFd> {
+        self.fds.into_iter().take(self.len).map(Option::unwrap)
+    }
+}
+
+pub struct AppFdBatchSender(OwnedFd);
+pub struct AppFdBatchReceiver(OwnedFd);
+
+#[derive(Debug)]
+pub enum ReceivedAppFdBatch {
+    WouldBlock,
+    Closed,
+    Batch(AppFdBatch),
+}
+
+/// Create a separate app-private, nonblocking, close-on-exec batch pair.
+/// No pathname is bound and no peers can be discovered or accepted.
+pub fn app_fd_batch_channel() -> io::Result<(AppFdBatchSender, AppFdBatchReceiver)> {
+    let (send, receive) = owned_packet_pair()?;
+    Ok((AppFdBatchSender(send), AppFdBatchReceiver(receive)))
 }
 
 impl AppFdSender {
-    /// Transfer a duplicate of one already-owned application capability.
-    /// The sender's FD is not consumed; the peer receives the same open
-    /// file description (including shared offsets/status). WouldBlock is
-    /// returned as an ordinary io::Error without queuing a partial record.
+    /// Send one duplicate; the original descriptor is not consumed.
     pub fn send(&self, fd: BorrowedFd<'_>) -> io::Result<()> {
-        let mut byte = [MARKER];
-        let mut iov = IoVec {
-            base: byte.as_mut_ptr().cast(),
-            len: 1,
-        };
-        let mut control = [0_usize; RIGHTS_SPACE / size_of::<usize>()];
-        let msg = message(&mut iov, &mut control, RIGHTS_SPACE);
-        // SAFETY: alignment matches CMSG_ALIGN and the exact header plus
-        // single fd are fully contained in the stack control storage.
-        unsafe {
-            msg.control.cast::<CMsgHdr>().write(CMsgHdr {
-                len: RIGHTS_LEN,
-                level: SOL_SOCKET,
-                kind: SCM_RIGHTS,
-            });
-            msg.control
-                .cast::<u8>()
-                .add(HEADER)
-                .cast::<i32>()
-                .write(fd.as_raw_fd());
-        }
-        // SAFETY: message/iov/control are live for the synchronous call.
-        let sent = unsafe { sendmsg(self.0.as_raw_fd(), &msg, MSG_NOSIGNAL | MSG_DONTWAIT) };
-        match sent {
-            1 => Ok(()),
-            n if n < 0 => Err(io::Error::last_os_error()),
-            _ => Err(io::Error::new(
-                io::ErrorKind::WriteZero,
-                "incomplete app fd record",
-            )),
-        }
+        send_rights(self.0.as_fd(), Wire::Single, &[fd])
+    }
+}
+
+impl AppFdBatchSender {
+    /// Send 1 through MAX_APP_FD_BATCH live capabilities as one record.
+    /// Originals are not consumed; open-file offsets/status may be shared.
+    /// WouldBlock means no partial record was queued.
+    pub fn send(&self, fds: &[BorrowedFd<'_>]) -> io::Result<()> {
+        send_rights(self.0.as_fd(), Wire::Batch, fds)
     }
 }
 
@@ -154,124 +194,214 @@ impl AppFdReceiver {
         self.0.as_fd().try_clone_to_owned()
     }
 
-    /// Wait on this private channel for a single owned descriptor.
-    /// The deadline uses monotonic time and is not extended by EINTR.
-    /// A timeout is WouldBlock, and a drained peer closure is Closed
-    /// even if POLLIN and POLLHUP arrived together for the last record.
-    /// Use positive timeouts only on a worker, not on Android's main
-    /// or real-time audio callback thread.
+    /// Wait for one descriptor with an EINTR-safe monotonic deadline.
+    /// A live timeout is WouldBlock. Queued data wins over peer closure.
+    /// Use positive timeouts on a worker, not a main or real-time thread.
     pub fn receive_with_timeout(&mut self, timeout: Duration) -> io::Result<ReceivedAppFd> {
-        let mut received = None;
-        wait_until_ready(timeout, Instant::now, |timeout_ms| {
-            if !read_or_terminal_once(self.0.as_fd(), timeout_ms)? {
-                return Ok(false);
-            }
-            match self.receive()? {
-                ReceivedAppFd::WouldBlock => Ok(false),
-                event => {
-                    received = Some(event);
-                    Ok(true)
-                }
-            }
-        })?;
-        Ok(received.unwrap_or(ReceivedAppFd::WouldBlock))
+        receive_rights_with_timeout(self.0.as_fd(), Wire::Single, timeout).map(single_result)
     }
 
-    /// Receive exactly one capability. Returned descriptors are atomically
-    /// close-on-exec; malformed/truncated records never publish a descriptor.
+    /// Receive one close-on-exec descriptor. Invalid records publish none.
     pub fn receive(&mut self) -> io::Result<ReceivedAppFd> {
-        let mut byte = [0_u8];
-        let mut iov = IoVec {
-            base: byte.as_mut_ptr().cast(),
-            len: 1,
-        };
-        // Bounded control storage. On truncation Linux closes the excess;
-        // we still consume and close any descriptor that did fit.
-        let mut control = [0_usize; 8];
-        let cap = size_of::<[usize; 8]>();
-        let mut msg = message(&mut iov, &mut control, cap);
-        // SAFETY: writable message, one byte and aligned control storage
-        // stay live for this synchronous, nonblocking receive.
-        // The poll duplicate shares status flags. Request nonblocking for
-        // this call even if those flags were changed through a duplicate.
-        let len = unsafe {
-            recvmsg(
-                self.0.as_raw_fd(),
-                &mut msg,
-                MSG_CMSG_CLOEXEC | MSG_DONTWAIT,
-            )
-        };
-        if len < 0 {
-            let error = io::Error::last_os_error();
-            return if error.kind() == io::ErrorKind::WouldBlock {
-                Ok(ReceivedAppFd::WouldBlock)
-            } else {
-                Err(error)
-            };
-        }
-        if len == 0 && msg.control_len == 0 && msg.flags & (MSG_CTRUNC | MSG_TRUNC) == 0 {
-            return Ok(ReceivedAppFd::Closed);
-        }
+        receive_rights(self.0.as_fd(), Wire::Single).map(single_result)
+    }
+}
 
-        let mut received = None;
-        let mut valid = len == 1
-            && byte == [MARKER]
-            && msg.control_len <= cap
-            && msg.flags & (MSG_CTRUNC | MSG_TRUNC) == 0;
-        let limit = msg.control_len.min(cap);
-        let mut i = 0;
-        while limit - i >= HEADER {
-            // SAFETY: offset is aligned and enough bytes remain. The kernel
-            // produces these headers in the app's own ancillary buffer.
-            let head = unsafe { msg.control.cast::<u8>().add(i).cast::<CMsgHdr>().read() };
-            if head.len < HEADER || head.len > limit - i {
-                valid = false;
-                break;
-            }
-            if head.level == SOL_SOCKET && head.kind == SCM_RIGHTS {
-                let payload = head.len - HEADER;
-                valid &= payload == size_of::<i32>() && received.is_none();
-                for j in (0..payload / size_of::<i32>()).map(|n| n * size_of::<i32>()) {
-                    // SAFETY: kernel installed each delivered rights fd and
-                    // transferred its ownership, within validated bounds.
-                    let fd = unsafe {
-                        msg.control
-                            .cast::<u8>()
-                            .add(i + HEADER + j)
-                            .cast::<i32>()
-                            .read()
-                    };
-                    if fd < 0 {
-                        valid = false;
-                        continue;
-                    }
-                    let owned = unsafe { OwnedFd::from_raw_fd(fd) };
-                    if received.is_none() {
-                        received = Some(owned);
-                    }
-                }
-            } else {
-                valid = false;
-            }
-            let next = i + align(head.len);
-            if next > limit {
-                if i + head.len != limit {
-                    valid = false;
-                }
-                break;
-            }
-            i = next;
+impl AppFdBatchReceiver {
+    /// A duplicate for readiness registration only. Use receive on the owner.
+    pub fn try_clone_poll_fd(&self) -> io::Result<OwnedFd> {
+        self.0.as_fd().try_clone_to_owned()
+    }
+
+    /// Wait for one batch, with the same timeout and close semantics as
+    /// the single-descriptor channel. Positive timeouts are for workers.
+    pub fn receive_with_timeout(&mut self, timeout: Duration) -> io::Result<ReceivedAppFdBatch> {
+        receive_rights_with_timeout(self.0.as_fd(), Wire::Batch, timeout)
+    }
+
+    /// Receive an entire record or none. Each received descriptor is
+    /// installed close-on-exec by the kernel, not patched after receipt.
+    pub fn receive(&mut self) -> io::Result<ReceivedAppFdBatch> {
+        receive_rights(self.0.as_fd(), Wire::Batch)
+    }
+}
+
+fn single_result(result: ReceivedAppFdBatch) -> ReceivedAppFd {
+    match result {
+        ReceivedAppFdBatch::WouldBlock => ReceivedAppFd::WouldBlock,
+        ReceivedAppFdBatch::Closed => ReceivedAppFd::Closed,
+        ReceivedAppFdBatch::Batch(batch) => ReceivedAppFd::Descriptor(
+            batch
+                .into_descriptors()
+                .next()
+                .expect("validated single record"),
+        ),
+    }
+}
+
+fn send_rights(socket: BorrowedFd<'_>, wire: Wire, fds: &[BorrowedFd<'_>]) -> io::Result<()> {
+    if !(1..=MAX_APP_FD_BATCH).contains(&fds.len()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid app fd batch count",
+        ));
+    }
+    let (mut bytes, n) = wire.payload(fds.len() as u8);
+    let mut iov = IoVec {
+        base: bytes.as_mut_ptr().cast(),
+        len: n,
+    };
+    let mut control = [0_usize; RIGHTS_SPACE / size_of::<usize>()];
+    let length = HEADER + size_of::<i32>() * fds.len();
+    let msg = message(&mut iov, &mut control, align(length));
+    // SAFETY: the aligned header and n descriptors fit the stack storage.
+    // Borrowed handles remain live throughout the synchronous send.
+    unsafe {
+        msg.control.cast::<CMsgHdr>().write(CMsgHdr {
+            len: length,
+            level: SOL_SOCKET,
+            kind: SCM_RIGHTS,
+        });
+        let payload = msg.control.cast::<u8>().add(HEADER).cast::<i32>();
+        for (index, fd) in fds.iter().enumerate() {
+            payload.add(index).write(fd.as_raw_fd());
         }
-        if valid {
-            if let Some(fd) = received {
-                return Ok(ReceivedAppFd::Descriptor(fd));
-            }
-        }
+    }
+    let sent = unsafe { sendmsg(socket.as_raw_fd(), &msg, MSG_NOSIGNAL | MSG_DONTWAIT) };
+    if sent == n as isize {
+        Ok(())
+    } else if sent < 0 {
+        Err(io::Error::last_os_error())
+    } else {
         Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid app fd record",
+            io::ErrorKind::WriteZero,
+            "incomplete app fd record",
         ))
     }
+}
+
+fn receive_rights_with_timeout(
+    socket: BorrowedFd<'_>,
+    wire: Wire,
+    timeout: Duration,
+) -> io::Result<ReceivedAppFdBatch> {
+    let mut received = None;
+    wait_until_ready(timeout, Instant::now, |timeout_ms| {
+        if !read_or_terminal_once(socket, timeout_ms)? {
+            return Ok(false);
+        }
+        match receive_rights(socket, wire)? {
+            ReceivedAppFdBatch::WouldBlock => Ok(false),
+            event => {
+                received = Some(event);
+                Ok(true)
+            }
+        }
+    })?;
+    Ok(received.unwrap_or(ReceivedAppFdBatch::WouldBlock))
+}
+
+fn receive_rights(socket: BorrowedFd<'_>, wire: Wire) -> io::Result<ReceivedAppFdBatch> {
+    let mut bytes = [0_u8; 2];
+    let mut iov = IoVec {
+        base: bytes.as_mut_ptr().cast(),
+        len: wire.payload(0).1,
+    };
+    // On truncation Linux closes excess FDs; we own and close every one
+    // that fit, before returning the invalid-record error.
+    let mut control = [0_usize; RIGHTS_SPACE / size_of::<usize>()];
+    let mut msg = message(&mut iov, &mut control, RIGHTS_SPACE);
+    // SAFETY: all buffers remain live. MSG_DONTWAIT is independent of
+    // status flags potentially changed via the polling duplicate.
+    let len = unsafe {
+        recvmsg(
+            socket.as_raw_fd(),
+            &mut msg,
+            MSG_CMSG_CLOEXEC | MSG_DONTWAIT,
+        )
+    };
+    if len < 0 {
+        let error = io::Error::last_os_error();
+        return if error.kind() == io::ErrorKind::WouldBlock {
+            Ok(ReceivedAppFdBatch::WouldBlock)
+        } else {
+            Err(error)
+        };
+    }
+    let truncated = msg.flags & (MSG_CTRUNC | MSG_TRUNC) != 0;
+    if len == 0 && msg.control_len == 0 && !truncated {
+        return Ok(ReceivedAppFdBatch::Closed);
+    }
+
+    let expected = wire.expected_count(bytes, len);
+    let mut batch = AppFdBatch {
+        fds: core::array::from_fn(|_| None),
+        len: 0,
+    };
+    let mut valid = expected.is_some() && msg.control_len <= RIGHTS_SPACE && !truncated;
+    let limit = msg.control_len.min(RIGHTS_SPACE);
+    let mut position = 0;
+    let mut headers = 0;
+    while limit - position >= HEADER {
+        // SAFETY: CMSG_ALIGN determines position. A complete kernel
+        // header fits in the remaining initialized control buffer.
+        let head = unsafe {
+            msg.control
+                .cast::<u8>()
+                .add(position)
+                .cast::<CMsgHdr>()
+                .read()
+        };
+        if head.len < HEADER || head.len > limit - position {
+            valid = false;
+            break;
+        }
+        headers += 1;
+        if head.level == SOL_SOCKET && head.kind == SCM_RIGHTS {
+            let payload = head.len - HEADER;
+            let count = payload / size_of::<i32>();
+            valid &= payload.is_multiple_of(size_of::<i32>()) && expected == Some(count);
+            for index in 0..count {
+                // SAFETY: the checked payload contains this complete
+                // kernel-installed FD at its native CMSG alignment.
+                let fd = unsafe {
+                    msg.control
+                        .cast::<u8>()
+                        .add(position + HEADER)
+                        .cast::<i32>()
+                        .add(index)
+                        .read()
+                };
+                if fd < 0 {
+                    valid = false;
+                    continue;
+                }
+                let owner = unsafe { OwnedFd::from_raw_fd(fd) };
+                if batch.len < MAX_APP_FD_BATCH {
+                    batch.fds[batch.len] = Some(owner);
+                    batch.len += 1;
+                } else {
+                    valid = false;
+                }
+            }
+        } else {
+            valid = false;
+        }
+        let next = position + align(head.len);
+        if next > limit {
+            valid &= position + head.len == limit;
+            position = limit;
+            break;
+        }
+        position = next;
+    }
+    if valid && headers == 1 && position == limit && expected == Some(batch.len) {
+        return Ok(ReceivedAppFdBatch::Batch(batch));
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "invalid app fd record",
+    ))
 }
 
 #[cfg(test)]
@@ -281,6 +411,10 @@ mod tests {
         io::{Read, Write},
         os::unix::net::UnixStream,
     };
+
+    unsafe extern "C" {
+        fn fcntl(fd: i32, command: i32, ...) -> i32;
+    }
 
     #[test]
     fn bounded_receive_drains_one_record_before_reporting_peer_closure() {
@@ -292,7 +426,9 @@ mod tests {
         // The sender stays live and cannot queue a record until this
         // call returns, so positive timeout is distinct from closed.
         assert!(matches!(
-            receiver.receive_with_timeout(Duration::from_millis(15)).unwrap(),
+            receiver
+                .receive_with_timeout(Duration::from_millis(15))
+                .unwrap(),
             ReceivedAppFd::WouldBlock
         ));
         let (offered, mut peer) = UnixStream::pair().unwrap();
@@ -306,7 +442,9 @@ mod tests {
             panic!("queued fd was mistaken for EOF");
         };
         let mut imported = UnixStream::from(fd);
-        imported.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        imported
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
         peer.write_all(b"ready").unwrap();
         let mut bytes = [0; 5];
         imported.read_exact(&mut bytes).unwrap();
@@ -314,6 +452,115 @@ mod tests {
         assert!(matches!(
             receiver.receive_with_timeout(Duration::ZERO).unwrap(),
             ReceivedAppFd::Closed
+        ));
+    }
+
+    #[test]
+    fn batch_is_in_sender_order_and_queued_data_survives_sender_drop() {
+        let (sender, mut receiver) = app_fd_batch_channel().unwrap();
+        assert_eq!(
+            sender.send(&[]).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert!(matches!(
+            receiver.receive().unwrap(),
+            ReceivedAppFdBatch::WouldBlock
+        ));
+        let sockets: Vec<_> = (0..MAX_APP_FD_BATCH)
+            .map(|_| UnixStream::pair().unwrap())
+            .collect();
+        let offered: Vec<_> = sockets.iter().map(|(fd, _)| fd.as_fd()).collect();
+        let mut oversized = offered.clone();
+        oversized.push(offered[0]);
+        assert_eq!(
+            sender.send(&oversized).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        sender.send(&offered).unwrap();
+        drop(sender);
+        let ReceivedAppFdBatch::Batch(batch) = receiver
+            .receive_with_timeout(Duration::from_millis(200))
+            .unwrap()
+        else {
+            panic!("queued batch lost");
+        };
+        assert_eq!(batch.len(), MAX_APP_FD_BATCH);
+        for (i, ((offered, mut peer), received)) in sockets
+            .into_iter()
+            .zip(batch.into_descriptors())
+            .enumerate()
+        {
+            drop(offered);
+            // F_GETFD takes no variadic payload; the receiver requests
+            // atomic installation using MSG_CMSG_CLOEXEC.
+            let flags = unsafe { fcntl(received.as_raw_fd(), 1) };
+            assert!(
+                flags >= 0 && flags & 1 != 0,
+                "received fd is not close-on-exec"
+            );
+            let mut received = UnixStream::from(received);
+            received
+                .set_read_timeout(Some(Duration::from_millis(200)))
+                .unwrap();
+            peer.write_all(&[i as u8]).unwrap();
+            let mut label = [0_u8];
+            received.read_exact(&mut label).unwrap();
+            assert_eq!(label, [i as u8]);
+        }
+        assert!(matches!(
+            receiver.receive().unwrap(),
+            ReceivedAppFdBatch::Closed
+        ));
+    }
+
+    #[test]
+    fn batch_wrong_count_or_excess_rights_never_retain_a_partial_batch() {
+        let (sender, mut receiver) = app_fd_batch_channel().unwrap();
+        for (declared, sent) in [(2, 1), (MAX_APP_FD_BATCH as u8, MAX_APP_FD_BATCH + 1)] {
+            let (offered, mut peer) = UnixStream::pair().unwrap();
+            peer.set_nonblocking(true).unwrap();
+            let mut bytes = [BATCH_MARKER, declared];
+            let mut iov = IoVec {
+                base: bytes.as_mut_ptr().cast(),
+                len: bytes.len(),
+            };
+            let mut control = [0_usize; 24];
+            let len = HEADER + sent * size_of::<i32>();
+            let msg = message(&mut iov, &mut control, align(len));
+            // SAFETY: bounded aligned test message, repeating a live
+            // descriptor to verify every received duplicate is closed.
+            let wrote = unsafe {
+                msg.control.cast::<CMsgHdr>().write(CMsgHdr {
+                    len,
+                    level: SOL_SOCKET,
+                    kind: SCM_RIGHTS,
+                });
+                let rights = msg.control.cast::<u8>().add(HEADER).cast::<i32>();
+                for i in 0..sent {
+                    rights.add(i).write(offered.as_raw_fd());
+                }
+                sendmsg(sender.0.as_raw_fd(), &msg, MSG_DONTWAIT | MSG_NOSIGNAL)
+            };
+            assert_eq!(wrote, 2);
+            drop(offered);
+            let mut byte = [0_u8];
+            assert_eq!(
+                peer.read(&mut byte).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+            assert_eq!(
+                receiver.receive().unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert_eq!(
+                peer.read(&mut byte).unwrap(),
+                0,
+                "partial batch descriptor leaked"
+            );
+        }
+        assert!(matches!(
+            receiver.receive().unwrap(),
+            ReceivedAppFdBatch::WouldBlock
         ));
     }
 

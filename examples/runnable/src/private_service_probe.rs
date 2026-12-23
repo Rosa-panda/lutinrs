@@ -17,6 +17,9 @@ use std::{
     },
 };
 
+#[path = "fd_batch_fixture.rs"]
+mod fd_batch_fixture;
+
 #[path = "../private_service_spec.rs"]
 mod private_service_spec;
 const PRIVATE_CONNECTION_DEX: &[u8] =

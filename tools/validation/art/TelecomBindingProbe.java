@@ -28,6 +28,7 @@ public final class TelecomBindingProbe extends Instrumentation {
     private static native int trimStep(Context context, ClassLoader parent, int phase);
     private static native int checkAudioOutputSnapshot(Context context);
     private static native int checkAudioOutputHints(Context context, int rate, int frames);
+    private static native int checkAppFdBatch();
     private static native int audioOutputsStep(Context context, ClassLoader parent, int phase);
 
     private static final class PrivateConnection implements ServiceConnection {
@@ -276,7 +277,13 @@ public final class TelecomBindingProbe extends Instrumentation {
                                                 final int hints = checkFrameworkAudioOutputHints(getTargetContext());
                                                 if (hints == 0) {
                                                     output.putString("lutinrs_audio_output_hints", "verified typed output hints match Android framework on ART");
-                                                    result = Activity.RESULT_OK;
+                                                    final int batch = checkAppFdBatch();
+                                                    if (batch == 0) {
+                                                        output.putString("lutinrs_app_fd_batch", "verified ordered native FD batch and Looper readiness on Android");
+                                                        result = Activity.RESULT_OK;
+                                                    } else {
+                                                        output.putInt("lutinrs_app_fd_batch_failure", batch);
+                                                    }
                                                 } else {
                                                     output.putInt("lutinrs_audio_output_hints_failure", hints);
                                                 }

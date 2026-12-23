@@ -36,4 +36,5 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_app_config_payload=verified e
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_audio_output_inventory=verified Android-delivered output categories and retired listener suppression on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_audio_output_snapshot=verified connected output snapshot without listener on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_audio_output_hints=verified typed output hints match Android framework on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_app_fd_batch=verified ordered native FD batch and Looper readiness on Android' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1

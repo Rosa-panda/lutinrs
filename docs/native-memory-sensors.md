@@ -305,3 +305,27 @@ See [Bionic Android 15 sendfile ABI](https://github.com/aosp-mirror/platform_bio
 and [Linux sendfile(2) explicit offset semantics](https://man7.org/linux/man-pages/man2/sendfile.2.html).
 The fixtures assert exact file contents and unchanged cursor without
 trying to exhaust app or system storage.
+
+
+### Transfer an app-private batch in one message
+
+`app_fd_batch_channel` sends one through eight already-owned descriptors
+as a single nonblocking Unix `SOCK_SEQPACKET` record. It uses one counted
+`SCM_RIGHTS` payload and keeps sender order. The unnamed pair has no peer
+discovery or public address. It duplicates capabilities without copying
+their file contents or consuming the originals. Status and offsets may
+remain shared through the underlying open-file descriptions. A rejected
+or truncated record exposes no partial batch: the kernel closes excess
+rights and Rust closes every installed descriptor it received. The
+kernel applies close-on-exec during receipt. Use the duplicate poll FD
+only for readiness; keep the batch receiver as the sole reader.
+
+Unlike eight independent sends, the receiver sees one complete record
+or none. This is a message-count reduction, not a measured throughput
+or cross-process security claim. The worker fixture queues two app-owned
+socket endpoints, closes the sender, observes NDK Looper readiness,
+checks both byte labels in order, and only then sees channel closure.
+
+References: [Linux SCM_RIGHTS contract, man-pages 6.13](https://kernel.googlesource.com/pub/scm/docs/man-pages/man-pages/+/refs/tags/man-pages-6.13/man/man7/unix.7),
+[recvmsg and MSG_CMSG_CLOEXEC](https://www.man7.org/linux/man-pages/man2/recvmsg.2.html)
+and [nix 0.29 sendmsg/cmsg implementation](https://fuchsia.googlesource.com/fuchsia/+/9619ca99dd1cc5ada4ca8b1cf0f857939e50feb4/third_party/rust_crates/vendor/nix-0.29.0/src/sys/socket/mod.rs).
