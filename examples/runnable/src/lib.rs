@@ -5885,6 +5885,15 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
     let (mut generated, mut consume) = lutin_android_bridge::audio::pcm_ring::<i16>(4, 2)?;
     generated.push(&[1, -1, 2, -2, 3, -3])?;
     consume.render(&mut [0; 4])?;
+    use lutin_android_bridge::audio::PcmGenerateError;
+    if generated.try_push_generated(3, |frame, channel| {
+        if (frame, channel) == (1, 1) { Err("synthetic source ended") } else { Ok(99) }
+    }) != Err(PcmGenerateError::Generate("synthetic source ended"))
+        || generated.free_frames() != 3
+    {
+        return Err("native smoke PCM generation published a failed wrapped batch".into());
+    }
+    log::info!("LutinRS verified failed PCM generation does not publish either wrapped region");
     if generated.push_generated(9, |frame, channel| 10 + (frame * 2 + channel) as i16)? != 3 {
         return Err("native smoke PCM generation did not accept exactly the free prefix".into());
     }

@@ -55,6 +55,34 @@ impl core::fmt::Display for PcmRingError {
 }
 impl std::error::Error for PcmRingError {}
 
+/// A direct generation batch did not become visible to the consumer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PcmGenerateError<E> {
+    Ring(PcmRingError),
+    Generate(E),
+}
+impl<E> From<PcmRingError> for PcmGenerateError<E> {
+    fn from(error: PcmRingError) -> Self {
+        Self::Ring(error)
+    }
+}
+impl<E: core::fmt::Display> core::fmt::Display for PcmGenerateError<E> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Ring(error) => core::fmt::Display::fmt(error, f),
+            Self::Generate(error) => write!(f, "PCM generator failed: {error}"),
+        }
+    }
+}
+impl<E: std::error::Error + 'static> std::error::Error for PcmGenerateError<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Ring(error) => Some(error),
+            Self::Generate(error) => Some(error),
+        }
+    }
+}
+
 #[repr(align(64))]
 struct Cursor(AtomicUsize);
 struct Ring<T: PcmSample> {
@@ -154,6 +182,7 @@ impl<T: PcmSample> PcmProducer<T> {
             // SAFETY: source length and destination slots were checked;
             // private ring storage cannot alias the input slice.
             unsafe { ptr::copy_nonoverlapping(data.as_ptr().add(start), dest, samples) };
+            Ok(())
         })
     }
 
@@ -169,27 +198,45 @@ impl<T: PcmSample> PcmProducer<T> {
         frames: usize,
         mut sample: impl FnMut(usize, usize) -> T,
     ) -> Result<usize, PcmRingError> {
+        self.try_push_generated(frames, |frame, channel| {
+            Ok::<_, core::convert::Infallible>(sample(frame, channel))
+        }).map_err(|error| match error {
+            PcmGenerateError::Ring(error) => error,
+            PcmGenerateError::Generate(never) => match never {},
+        })
+    }
+
+    /// Fallible direct generation. If any requested sample fails, neither
+    /// part of the accepted prefix becomes visible, even after wrap.
+    /// External generator state is not rolled back; resume from the
+    /// appropriate caller-owned cursor after handling the error.
+    pub fn try_push_generated<E>(
+        &mut self,
+        frames: usize,
+        mut sample: impl FnMut(usize, usize) -> Result<T, E>,
+    ) -> Result<usize, PcmGenerateError<E>> {
         let channels = self.0.channels;
         self.push_frames(frames, |dest, start, samples| {
             let frame_base = start / channels;
             for frame in 0..samples / channels {
                 for channel in 0..channels {
-                    let value = sample(frame_base + frame, channel);
+                    let value = sample(frame_base + frame, channel).map_err(PcmGenerateError::Generate)?;
                     // SAFETY: push_frames owns this contiguous write range.
                     // The offset is inside it and every T is initialized.
                     unsafe { dest.add(frame * channels + channel).write(value) };
                 }
             }
+            Ok(())
         })
     }
 
-    fn push_frames(
+    fn push_frames<E: From<PcmRingError>>(
         &mut self,
         frames: usize,
-        mut write_samples: impl FnMut(*mut T, usize, usize),
-    ) -> Result<usize, PcmRingError> {
+        mut write_samples: impl FnMut(*mut T, usize, usize) -> Result<(), E>,
+    ) -> Result<usize, E> {
         if self.is_input_closed() {
-            return Err(PcmRingError::InputClosed);
+            return Err(PcmRingError::InputClosed.into());
         }
         let ring = &self.0;
         let head = ring.head.0.load(Ordering::Relaxed);
@@ -204,9 +251,9 @@ impl<T: PcmSample> PcmProducer<T> {
         let base = ring.data.as_ptr().cast::<T>().cast_mut();
         // SAFETY: both slot ranges lie in the allocation, and tail Acquire
         // establishes that the consumer no longer reads them.
-        write_samples(unsafe { base.add(index * ring.channels) }, 0, first);
+        write_samples(unsafe { base.add(index * ring.channels) }, 0, first)?;
         if second != 0 {
-            write_samples(base, first, second);
+            write_samples(base, first, second)?;
         }
         ring.head
             .0
@@ -235,6 +282,7 @@ impl PcmProducer<i16> {
                     samples * size,
                 );
             }
+            Ok(())
         })
     }
 }
@@ -339,6 +387,23 @@ mod tests {
             producer.push_generated(1, |_, _| panic!("retired ring ran generator")),
             Err(PcmRingError::InputClosed)
         );
+    }
+
+    #[test]
+    fn failed_second_span_does_not_publish_the_first_span() {
+        let (mut producer, mut read) = pcm_ring::<i16>(4, 2).unwrap();
+        assert_eq!(producer.push(&[1, -1, 2, -2, 3, -3]), Ok(3));
+        assert_eq!(read.render(&mut [0; 4]), Ok(2));
+        assert_eq!(producer.try_push_generated(3, |frame, ch| {
+            if (frame, ch) == (1, 1) { Err("source ended") } else { Ok(99) }
+        }), Err(PcmGenerateError::Generate("source ended")));
+        assert_eq!(producer.free_frames(), 3);
+        assert_eq!(producer.try_push_generated(3, |frame, ch| Ok::<_, &str>(10 + (frame * 2 + ch) as i16)), Ok(3));
+        let mut result = [0; 8];
+        assert_eq!(read.render(&mut result), Ok(4));
+        assert_eq!(result, [3, -3, 10, 11, 12, 13, 14, 15]);
+        drop(read);
+        assert_eq!(producer.try_push_generated(1, |_, _| Ok::<_, &str>(0)), Err(PcmGenerateError::Ring(PcmRingError::InputClosed)));
     }
 
     #[test]

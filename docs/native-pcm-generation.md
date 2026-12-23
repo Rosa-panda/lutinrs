@@ -16,3 +16,9 @@ write-then-publish SPSC chunk ownership, as also used by
 The API 35 example uses the producer with AAudio silence, and separately
 checks patterned stereo in software only. No audible media or timing
 improvement is claimed.
+
+For sources that can fail mid-frame, `try_push_generated` returns the
+source error separately from ring closure. The entire attempted prefix
+is discarded on failure even when one contiguous span had already been
+written. Existing published data remains available; the caller owns any
+external generator cursor or side effects.
