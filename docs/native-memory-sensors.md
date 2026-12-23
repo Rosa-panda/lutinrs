@@ -290,3 +290,17 @@ On Bionic 32-bit, block counters are native 32-bit fields even in the
 suffixed statvfs64 structure; this interface does not invent missing bits.
 The Linux fixture verifies the same open file after a rename; the API 35
 fixture compares an open app cache directory and its file descriptor.
+
+`AtomicAppFile::begin_reserved_from_range` composes capacity reservation
+and the existing native direct range copy before an explicit commit.
+It validates source bounds before creating the unpublished stage, reserves
+only the required nonempty output, and then copies through Bionic
+`sendfile64` with a separate input offset. A failure drops the stage; the
+source cursor and published name remain untouched. Zero-length ranges do
+not attempt native reservation. A volume snapshot is informational and
+does not replace attempting the actual reservation.
+
+See [Bionic Android 15 sendfile ABI](https://github.com/aosp-mirror/platform_bionic/blob/android-15.0.0_r1/libc/include/sys/sendfile.h)
+and [Linux sendfile(2) explicit offset semantics](https://man7.org/linux/man-pages/man2/sendfile.2.html).
+The fixtures assert exact file contents and unchanged cursor without
+trying to exhaust app or system storage.

@@ -401,6 +401,35 @@ impl<'directory> AtomicAppFile<'directory> {
         offset: u64,
         len: u64,
     ) -> io::Result<Self> {
+        Self::begin_range_inner(directory, target, source, offset, len, false)
+    }
+
+    /// Like `begin_from_range`, but reserve the nonempty destination
+    /// range before any source bytes move. A failed reservation drops the
+    /// private stage and never changes the published name.
+    ///
+    /// This does not guarantee other allocations or make the source
+    /// immutable. Source cursor and explicit commit semantics are unchanged.
+    #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+    pub fn begin_reserved_from_range(
+        directory: &'directory File,
+        target: &OsStr,
+        source: &File,
+        offset: u64,
+        len: u64,
+    ) -> io::Result<Self> {
+        Self::begin_range_inner(directory, target, source, offset, len, true)
+    }
+
+    #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+    fn begin_range_inner(
+        directory: &'directory File,
+        target: &OsStr,
+        source: &File,
+        offset: u64,
+        len: u64,
+        preallocate: bool,
+    ) -> io::Result<Self> {
         const MAX_TRANSFER: u64 = 0x7fff_f000;
         let metadata = source.metadata()?;
         if !metadata.is_file() {
@@ -419,7 +448,10 @@ impl<'directory> AtomicAppFile<'directory> {
                 "source range past EOF",
             ));
         }
-        let stage = Self::begin(directory, target)?;
+        let mut stage = Self::begin(directory, target)?;
+        if preallocate && len != 0 {
+            stage.reserve_range(0, len)?;
+        }
         let mut cursor = offset as i64;
         let mut left = len;
         while left != 0 {
@@ -536,6 +568,44 @@ mod tests {
 
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn reserved_copy_keeps_offsets_and_publishes_only_exact_requested_range() {
+        use std::io::{Seek, SeekFrom};
+        let path =
+            std::env::temp_dir().join(format!("lutinrs-reserved-copy-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let dir = File::open(&path).unwrap();
+        let name = OsStr::new("record");
+        fs::write(path.join(name), b"already published").unwrap();
+        fs::write(path.join("source"), b"headerBODYtail").unwrap();
+        let mut source = File::open(path.join("source")).unwrap();
+        source.seek(SeekFrom::Start(2)).unwrap();
+        assert!(AtomicAppFile::begin_reserved_from_range(&dir, name, &source, 6, 99).is_err());
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 2);
+        {
+            let empty =
+                AtomicAppFile::begin_reserved_from_range(&dir, name, &source, 14, 0).unwrap();
+            assert_eq!(empty.file.metadata().unwrap().len(), 0);
+        }
+        let mut exact =
+            AtomicAppFile::begin_reserved_from_range(&dir, name, &source, 6, 4).unwrap();
+        assert_eq!(exact.file.metadata().unwrap().len(), 4);
+        assert_eq!(source.stream_position().unwrap(), 2);
+        assert_eq!(fs::read(path.join(name)).unwrap(), b"already published");
+        exact.write_all(b"!").unwrap();
+        exact.commit().unwrap();
+        assert_eq!(fs::read(path.join(name)).unwrap(), b"BODY!");
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 2);
+    }
+
     #[test]
     fn private_file_lease_contends_across_host_processes() {
         const CHILD_PID: &str = "LUTINRS_PRIVATE_LEASE_HOST_FIXTURE_PARENT_PID";

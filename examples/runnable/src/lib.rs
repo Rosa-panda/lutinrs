@@ -4859,8 +4859,9 @@ fn verify_native_directory_watch(
                     {
                         return Err("native range beyond EOF was not rejected".into());
                     }
-                    let mut range =
-                        AtomicAppFile::begin_from_range(&root, OsStr::new(AFTER), &source, 7, 11)?;
+                    let mut range = AtomicAppFile::begin_reserved_from_range(
+                        &root, OsStr::new(AFTER), &source, 7, 11,
+                    )?;
                     range.write_all(b"!")?;
                     if source.stream_position()? != 2 || fs::read(&target)? != b"atomic replacement"
                     {
@@ -4890,6 +4891,7 @@ fn verify_native_directory_watch(
                     }
                     log::info!("LutinRS verified private file lease contention and stable anchor");
                     log::info!("LutinRS verified direct native app-file range publication");
+                    log::info!("LutinRS verified reserved native source range before exact publication");
                     log::info!("LutinRS verified atomic app-file replacement and abort");
                     log::info!("LutinRS verified app-stage reservation preserves cursor and published bytes");
                     log::info!("LutinRS verified native app pipe staging distinguishes partial progress and EOF");

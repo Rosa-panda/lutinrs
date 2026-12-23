@@ -11,6 +11,7 @@ cat > "$src" <<'C'
 #include <sys/mman.h>
 #include <sys/file.h>
 #include <sys/statvfs.h>
+#include <sys/sendfile.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <linux/memfd.h>
@@ -22,6 +23,7 @@ _Static_assert(sizeof(off_t)==sizeof(void*),"native mmap offset width");
 TYPE(ASharedMemory_create,int(*)(const char*,size_t));
 _Static_assert(sizeof(off64_t)==8 && FALLOC_FL_KEEP_SIZE==1,"staging allocation ABI");
 TYPE(fallocate64,int(*)(int,int,off64_t,off64_t));
+TYPE(sendfile64,ssize_t(*)(int,int,off64_t*,size_t));
 _Static_assert(LOCK_EX==2 && LOCK_NB==4,"local advisory file lease");
 TYPE(flock,int(*)(int,int));
 TYPE(fstatvfs,int(*)(int,struct statvfs*));
