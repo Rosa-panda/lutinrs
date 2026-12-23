@@ -7,7 +7,7 @@ use super::ring::{pcm_ring, PcmConsumer, PcmProducer, PcmRingError, PcmSample};
 use super::{
     stream_notices::{self, Publisher},
     AudioCallbackFault, AudioOutputNotices, AudioOutputOptions, HardwareOutputFormat, OutputCaptureRestriction,
-    OutputChannelLayout, OutputPerformanceMode, OutputPerformancePreference, OutputSpatialization, PlaybackTimestamp,
+    OutputChannelLayout, OutputContentType, OutputPerformanceMode, OutputPerformancePreference, OutputSpatialization, PlaybackTimestamp,
 };
 use core::{
     cell::UnsafeCell,
@@ -225,6 +225,8 @@ pub enum AudioError {
     UnsupportedChannelLayout,
     UnsupportedCaptureRestriction,
     UnsupportedSpatialization,
+    UnsupportedOutputContentType,
+    OutputContentTypeMismatch { requested: OutputContentType, actual: i32 },
     SpatializationMismatch { requested: OutputSpatialization, actual: i32 },
     InvalidEffectSession(i32),
     NullBuilder,
@@ -393,6 +395,30 @@ impl SpatializationApi {
             return Err(AudioError::UnsupportedSpatialization);
         }
         // SAFETY: exact public API-32 NDK signatures and a live library.
+        Ok(unsafe {
+            Self {
+                _library: library,
+                set: core::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut Builder, i32)>(set),
+                get: core::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut Stream) -> i32>(get),
+            }
+        })
+    }
+}
+
+struct OutputContentTypeApi {
+    _library: AudioLibrary,
+    set: unsafe extern "C" fn(*mut Builder, i32),
+    get: unsafe extern "C" fn(*mut Stream) -> i32,
+}
+impl OutputContentTypeApi {
+    fn load() -> Result<Self, AudioError> {
+        let library = AudioLibrary::open().ok_or(AudioError::UnsupportedOutputContentType)?;
+        let set = library.symbol(c"AAudioStreamBuilder_setContentType");
+        let get = library.symbol(c"AAudioStream_getContentType");
+        if set.is_null() || get.is_null() {
+            return Err(AudioError::UnsupportedOutputContentType);
+        }
+        // SAFETY: exact public API-28 NDK signatures and a live library.
         Ok(unsafe {
             Self {
                 _library: library,
@@ -641,6 +667,7 @@ pub struct AudioOutputStream<T: PcmSample> {
     layout: Option<OutputChannelLayout>,
     capture_restriction: Option<OutputCaptureRestriction>,
     spatialization: Option<OutputSpatialization>,
+    content_type: Option<OutputContentType>,
     native_buffer_capacity_request: Option<core::num::NonZeroU32>,
     required_output_device: Option<OutputDeviceId>,
 }
@@ -710,6 +737,11 @@ impl<T: PcmSample> AudioOutputStream<T> {
     /// This does not report whether spatialization hardware is active.
     pub fn spatialization(&self) -> Option<OutputSpatialization> {
         self.spatialization
+    }
+
+    /// The exact explicit content metadata confirmed at open, if requested.
+    pub fn content_type(&self) -> Option<OutputContentType> {
+        self.content_type
     }
 
     /// Native capacity requested at open, in frames. This is not the actual
@@ -1142,6 +1174,14 @@ fn open_output_options_inner<T: PcmSample>(
     let spatialization = options.spatialization
         .map(|behavior| SpatializationApi::load().map(|api| (behavior, api)))
         .transpose()?;
+    if config.usage == AudioUsage::VoiceCommunication
+        && options.content_type.is_some_and(|content| content != OutputContentType::Speech)
+    {
+        return Err(AudioError::InvalidConfig);
+    }
+    let content_type = options.content_type
+        .map(|content| OutputContentTypeApi::load().map(|api| (content, api)))
+        .transpose()?;
     let effects = options.allocate_effect_session.then(EffectSessionApi::load).transpose()?;
     let (publisher, notices) = if options.notices {
         let (send, receive) = stream_notices::channel()
@@ -1157,6 +1197,7 @@ fn open_output_options_inner<T: PcmSample>(
         layout,
         capture_restriction,
         spatialization,
+        content_type,
         native_buffer_capacity: options.native_buffer_capacity,
         fixed_callback_frames: options.fixed_callback_frames,
         required_output_device: options.required_output_device,
@@ -1174,6 +1215,7 @@ struct OpenExtensions {
     layout: Option<(OutputChannelLayout, ChannelLayoutApi)>,
     capture_restriction: Option<(OutputCaptureRestriction, CaptureRestrictionApi)>,
     spatialization: Option<(OutputSpatialization, SpatializationApi)>,
+    content_type: Option<(OutputContentType, OutputContentTypeApi)>,
     native_buffer_capacity: Option<core::num::NonZeroU32>,
     fixed_callback_frames: Option<core::num::NonZeroU32>,
     required_output_device: Option<OutputDeviceId>,
@@ -1185,7 +1227,7 @@ fn open_output_inner<T: PcmSample>(
     extensions: OpenExtensions,
 ) -> Result<(PcmProducer<T>, AudioOutputStream<T>), AudioError> {
     let OpenExtensions {
-        effects: effect_api, gate, notices, layout, capture_restriction, spatialization, native_buffer_capacity, fixed_callback_frames, required_output_device, performance, platform_sample_rate,
+        effects: effect_api, gate, notices, layout, capture_restriction, spatialization, content_type, native_buffer_capacity, fixed_callback_frames, required_output_device, performance, platform_sample_rate,
     } = extensions;
     let fixed_frames = fixed_callback_frames
         .map(|frames| {
@@ -1252,6 +1294,9 @@ fn open_output_inner<T: PcmSample>(
     }
     if config.usage == AudioUsage::VoiceCommunication {
         voice_usage(builder.0)?;
+    } else if let Some((content, api)) = &content_type {
+        // SAFETY: exact public API-28 setter on the unopened app builder.
+        unsafe { (api.set)(ptr, *content as i32) };
     }
     if let Some(api) = &effect_api {
         // SAFETY: this builder is exclusively owned and not yet opened.
@@ -1303,6 +1348,7 @@ fn open_output_inner<T: PcmSample>(
         layout: None,
         capture_restriction: None,
         spatialization: None,
+        content_type: None,
         native_buffer_capacity_request: native_buffer_capacity,
         required_output_device,
     };
@@ -1339,6 +1385,14 @@ fn open_output_inner<T: PcmSample>(
             return Err(AudioError::SpatializationMismatch { requested, actual });
         }
         owned.spatialization = Some(requested);
+    }
+    if let Some((requested, api)) = content_type {
+        // SAFETY: matching API-28 getter on the owned unstarted output.
+        let actual = unsafe { (api.get)(raw) };
+        if !requested.confirms(actual) {
+            return Err(AudioError::OutputContentTypeMismatch { requested, actual });
+        }
+        owned.content_type = Some(requested);
     }
     if let Some(api) = &effect_api {
         // SAFETY: only query the exact newly opened stream. A failed result

@@ -185,7 +185,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     ) else { return 13; };
     let Ok(selected_rate) = u32::try_from(output.stream.format().sample_rate_hz) else { return 18; };
     if selected_rate == 0 { return 18; }
-    if output.stream.spatialization().is_some() { return 22; }
+    if output.stream.spatialization().is_some() || output.stream.content_type().is_some() { return 22; }
     if output.stream.format().negotiated_performance() != OutputPerformanceMode::None { return 17; }
     if request.attach_owned_output(&main, control).is_err()
         || request.arm_owned_output(&main) != Ok(AppOutputPermit::Ineligible)
@@ -210,15 +210,20 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         return 15;
     }
     if output.stream.close().is_err() { return 16; }
-    use lutin_android_bridge::audio::{open_output_with_options, AudioError, OutputSpatialization};
+    use lutin_android_bridge::audio::{open_output_with_options, AudioError, OutputContentType, OutputSpatialization};
     if !matches!(open_output_with_options::<i16>(config, options), Err(AudioError::InvalidConfig)) {
         return 19;
     }
+    if !matches!(open_output_with_options::<i16>(
+        OutputConfig { sample_rate_hz: selected_rate, usage: AudioUsage::VoiceCommunication, ..config },
+        options.with_content_type(OutputContentType::Music),
+    ), Err(AudioError::InvalidConfig)) { return 24; }
     let Ok(exact) = open_output_with_options::<i16>(
         OutputConfig { sample_rate_hz: selected_rate, ..config },
-        options.with_spatialization(OutputSpatialization::Never),
+        options.with_spatialization(OutputSpatialization::Never).with_content_type(OutputContentType::Speech),
     ) else { return 20; };
     if exact.stream.spatialization() != Some(OutputSpatialization::Never) { return 23; }
+    if exact.stream.content_type() != Some(OutputContentType::Speech) { return 25; }
     if u32::try_from(exact.stream.format().sample_rate_hz) != Ok(selected_rate)
         || exact.stream.close().is_err() {
         return 21;

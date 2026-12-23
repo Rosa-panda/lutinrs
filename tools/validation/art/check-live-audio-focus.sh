@@ -14,4 +14,5 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_live_audio_focus_permanent=ve
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_output_performance=verified native none preference and negotiated none for an unstarted output' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_output_sample_rate=verified platform-chosen positive rate and exact reopen before playback' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_output_spatialization=verified unstarted stream-specific never policy and untouched default' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_output_content_type=verified unstarted media speech readback and refusal to change voice preset to music' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1

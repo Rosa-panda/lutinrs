@@ -34,6 +34,21 @@ impl OutputPerformanceMode {
     }
 }
 
+/// Public app-output content categories from the Android API 28 AAudio ABI.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(i32)]
+pub enum OutputContentType {
+    Speech = 1,
+    Music = 2,
+    Movie = 3,
+    Sonification = 4,
+}
+impl OutputContentType {
+    pub(super) const fn confirms(self, actual: i32) -> bool {
+        self as i32 == actual
+    }
+}
+
 /// Independent opt-ins for one app-owned AAudio output. Unspecified options
 /// do not request Android policy or route changes.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -45,6 +60,7 @@ pub struct AudioOutputOptions {
     pub(super) performance: OutputPerformancePreference,
     pub(super) platform_sample_rate: bool,
     pub(super) spatialization: Option<OutputSpatialization>,
+    pub(super) content_type: Option<OutputContentType>,
     pub(super) required_output_device: Option<OutputDeviceId>,
     pub(super) fixed_callback_frames: Option<NonZeroU32>,
     pub(super) native_buffer_capacity: Option<NonZeroU32>,
@@ -59,6 +75,7 @@ impl AudioOutputOptions {
             performance: OutputPerformancePreference::LowLatency,
             platform_sample_rate: false,
             spatialization: None,
+            content_type: None,
             native_buffer_capacity: None,
             fixed_callback_frames: None,
             required_output_device: None,
@@ -125,6 +142,13 @@ impl AudioOutputOptions {
         self
     }
 
+    /// Require an Android content type on this app's output. The voice
+    /// communication preset only accepts Speech; absence leaves presets intact.
+    pub const fn with_content_type(mut self, content: OutputContentType) -> Self {
+        self.content_type = Some(content);
+        self
+    }
+
     pub const fn with_control_notices(mut self) -> Self {
         self.notices = true;
         self
@@ -139,6 +163,8 @@ fn options_are_independent_and_only_explicitly_enabled() {
     assert!(!default.allocate_effect_session && !default.notices);
     assert!(!default.platform_sample_rate);
     assert_eq!(default.spatialization, None);
+    assert_eq!(default.content_type, None);
+    assert_eq!(default.with_content_type(OutputContentType::Speech).content_type, Some(OutputContentType::Speech));
     assert_eq!(default.with_spatialization(OutputSpatialization::Never).spatialization, Some(OutputSpatialization::Never));
     assert!(default.with_platform_sample_rate().platform_sample_rate);
     assert_eq!(default.channel_layout, None);
@@ -181,4 +207,13 @@ fn performance_preference_abi_and_readback_are_distinct() {
     assert_eq!(OutputPerformanceMode::from_ndk(11), OutputPerformanceMode::PowerSaving);
     assert_eq!(OutputPerformanceMode::from_ndk(12), OutputPerformanceMode::LowLatency);
     assert_eq!(OutputPerformanceMode::from_ndk(99), OutputPerformanceMode::Unknown(99));
+}
+
+#[cfg(test)]
+#[test]
+fn content_type_readback_uses_exact_android_api_codes() {
+    use OutputContentType::{Movie, Music, Sonification, Speech};
+    assert_eq!([Speech as i32, Music as i32, Movie as i32, Sonification as i32], [1, 2, 3, 4]);
+    assert!(Speech.confirms(1) && Music.confirms(2) && Movie.confirms(3) && Sonification.confirms(4));
+    assert!(!Speech.confirms(2) && !Movie.confirms(0) && !Music.confirms(-1));
 }

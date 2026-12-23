@@ -469,3 +469,17 @@ The API 35 fixture checks policy readback and the untouched option
 default on unstarted streams; it does not play audio or measure a
 physical spatializer. See the [public AAudio contract](https://developer.android.com/ndk/reference/group/audio#AAudioStreamBuilder_setSpatializationBehavior)
 and [AOSP builder/getter forwarding](https://android.googlesource.com/platform/frameworks/av/%2B/refs/heads/main/media/libaaudio/src/core/AAudioAudio.cpp).
+
+### Describe media speech and other output content
+
+On API 28 and newer an app can set `AudioOutputOptions::with_content_type`
+to Speech, Music, Movie or Sonification. This describes one stream to
+AAudio; it does not set a communication mode, choose an output device or
+start playback. Speech can be media (for example, a podcast); the separate
+voice communication preset keeps its Speech attribute and rejects a
+contradictory explicit content type. The default options do not add a
+content request. An explicit option reports the exact native getter
+value via `stream.content_type()`; unavailable symbols or a different
+reported value fail before returning the stream. The smoke test reads
+back media Speech without playback and refuses a voice-plus-Music pair.
+See [AAudio content types and stream builder](https://developer.android.com/ndk/reference/group/audio#AAudioStreamBuilder_setContentType).
