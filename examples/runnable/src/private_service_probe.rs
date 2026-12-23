@@ -579,6 +579,7 @@ type TrimSub = lutin_android_bridge::raw::android::AppTrimSubscription<'static, 
 thread_local! {
     static TRIM_SUBSCRIPTION: RefCell<Option<TrimSub>> = const { RefCell::new(None) };
     static TRIM_OBSERVED: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
+    static CONFIG_OBSERVED: Cell<(u32, bool)> = const { Cell::new((0, false)) };
 }
 
 extern "system" fn trim_memory(raw: *mut c_void, _: *mut c_void, value: i32) {
@@ -600,7 +601,27 @@ extern "system" fn trim_memory(raw: *mut c_void, _: *mut c_void, value: i32) {
 }
 
 extern "system" fn trim_low_memory(_: *mut c_void, _: *mut c_void) {}
-extern "system" fn trim_configuration(_: *mut c_void, _: *mut c_void, _: *mut c_void) {}
+extern "system" fn trim_configuration(raw: *mut c_void, _: *mut c_void, config: *mut c_void) {
+    use lutin_android_bridge::raw::android::{NightMode, Orientation};
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return };
+    let Some(config) = NonNull::new(config) else { return };
+    // SAFETY: actual live payload delivered by the own Application.
+    let Ok(config) = (unsafe { env.configuration_from_resource_callback(config) }) else {
+        return;
+    };
+    if config.screen_width_dp == 689 {
+        CONFIG_OBSERVED.with(|seen| {
+            let (count, _) = seen.get();
+            seen.set((
+                count.saturating_add(1),
+                config.screen_height_dp == 417
+                    && config.orientation == Orientation::Landscape
+                    && config.night_mode == NightMode::Dark
+                    && config.language_tags == ["en-CA", "ja-JP"],
+            ));
+        });
+    }
+}
 
 #[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_trimStep(
@@ -617,7 +638,8 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_trimStep(
     let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 1 };
     let Ok(Some(main)) = env.android_main_thread() else { return 2 };
     if phase == 2 {
-        return i32::from(TRIM_OBSERVED.with(Cell::get) != (1, 0));
+        return i32::from(TRIM_OBSERVED.with(Cell::get) != (1, 0)
+            || CONFIG_OBSERVED.with(Cell::get) != (1, true));
     }
     if phase == 1 {
         let Some(mut subscription) = TRIM_SUBSCRIPTION.with(|slot| slot.take()) else { return 4 };
@@ -653,6 +675,13 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_trimStep(
     }
     let Ok(callback) = (unsafe { class.alloc_instance() }) else { return 11 };
     TRIM_OBSERVED.with(|seen| seen.set((0, 0)));
+    CONFIG_OBSERVED.with(|seen| seen.set((0, false)));
+    if !matches!(
+        unsafe { env.configuration_from_resource_callback(context) },
+        Err(lutin_android_bridge::raw::Error::UnexpectedJavaType("Configuration"))
+    ) {
+        return 13;
+    }
     // SAFETY: own disposable Context, exact live ComponentCallbacks2.
     match unsafe { vm.register_app_trim_callbacks(&main, context, &callback) } {
         Ok(AppTrimRegistration::Registered(guard)) => {

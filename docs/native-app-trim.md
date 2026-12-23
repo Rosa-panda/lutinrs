@@ -34,3 +34,15 @@ being borrowed across the call. Empty views are no-ops; native errors
 are preserved. This is not file truncation or a global cache flush. The
 same immutable bytes can be read again, potentially with page faults;
 no reduction in memory usage or latency is asserted.
+
+Configuration callbacks can snapshot the actual event payload with
+`Env::configuration_from_resource_callback`. Rust checks assignability
+before reading fields and copies the ordered locales, layout, orientation,
+font scale and theme flags to an owned value. The same decoder serves
+`app_configuration` after its Resources lookup; the event path does not
+perform that lookup or retain a Java object. The fixture dispatches a
+distinct synthetic configuration through the disposable Application and
+checks width, height, orientation, night and locale order, then checks
+wrong-type refusal. No system preferences or Activity configuration are
+changed. See [ComponentCallbacks](https://developer.android.com/reference/android/content/ComponentCallbacks)
+and [Configuration](https://developer.android.com/reference/android/content/res/Configuration).

@@ -1,5 +1,5 @@
 //! Current configuration of the supplied app's resources.
-use super::super::{Env, Error};
+use super::super::{Env, Error, LocalClass};
 use super::{
     app_info::int_field,
     calls::{copy_string, method_id, object_no_args},
@@ -34,8 +34,8 @@ pub enum LayoutDirection {
     Other(i32),
 }
 
-/// Resource configuration read from the given Context (not global defaults).
-/// Each value is a separate read; refresh when the app configuration changes.
+/// Owned resource metadata copied from the supplied Context or callback.
+/// Each value is a separate read, not a synchronized multi-field snapshot.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResourceConfiguration {
     /// Ordered BCP-47 resource locale tags, including app-specific overrides.
@@ -86,6 +86,33 @@ impl Env<'_> {
             )
         }?;
         let class = self.find_class(c"android/content/res/Configuration")?;
+        // SAFETY: Resources returned the Configuration from its exact getter.
+        unsafe { self.read_resource_configuration(&class, config.ptr) }
+    }
+
+    /// Copy the actual onConfigurationChanged payload without looking up
+    /// this Context's possibly newer configuration or retaining the object.
+    ///
+    /// # Safety
+    /// payload must be a live strong JNI reference usable in this VM and
+    /// frame. The reference's Java type is checked before reading fields.
+    pub unsafe fn configuration_from_resource_callback(
+        &self,
+        payload: NonNull<c_void>,
+    ) -> Result<ResourceConfiguration, Error> {
+        let class = self.find_class(c"android/content/res/Configuration")?;
+        if !unsafe { class.is_instance(payload) }? {
+            return Err(Error::UnexpectedJavaType("Configuration"));
+        }
+        // SAFETY: the exact Configuration instance was checked above.
+        unsafe { self.read_resource_configuration(&class, payload) }
+    }
+
+    unsafe fn read_resource_configuration(
+        &self,
+        class: &LocalClass<'_, '_>,
+        payload: NonNull<c_void>,
+    ) -> Result<ResourceConfiguration, Error> {
         // SAFETY: the exact Configuration instance and field declarations.
         let (
             orientation,
@@ -96,12 +123,12 @@ impl Env<'_> {
             font_scale,
         ) = unsafe {
             (
-                int_field(self, config.ptr, &class, c"orientation")?,
-                int_field(self, config.ptr, &class, c"uiMode")?,
-                int_field(self, config.ptr, &class, c"screenWidthDp")?,
-                int_field(self, config.ptr, &class, c"screenHeightDp")?,
-                int_field(self, config.ptr, &class, c"smallestScreenWidthDp")?,
-                float_field(self, config.ptr, &class, c"fontScale")?,
+                int_field(self, payload, class, c"orientation")?,
+                int_field(self, payload, class, c"uiMode")?,
+                int_field(self, payload, class, c"screenWidthDp")?,
+                int_field(self, payload, class, c"screenHeightDp")?,
+                int_field(self, payload, class, c"smallestScreenWidthDp")?,
+                float_field(self, payload, class, c"fontScale")?,
             )
         };
         let orientation = match orientation {
@@ -119,7 +146,7 @@ impl Env<'_> {
         };
         let id = method_id(
             self,
-            &class,
+            class,
             c"getLayoutDirection",
             c"()I",
             "Configuration.getLayoutDirection",
@@ -132,7 +159,7 @@ impl Env<'_> {
         let direction = unsafe {
             call(
                 self.ptr.as_ptr(),
-                config.ptr.as_ptr(),
+                payload.as_ptr(),
                 id.as_ptr(),
                 core::ptr::null(),
             )
@@ -149,8 +176,8 @@ impl Env<'_> {
         let locales = unsafe {
             object_no_args(
                 self,
-                config.ptr,
-                &class,
+                payload,
+                class,
                 c"getLocales",
                 c"()Landroid/os/LocaleList;",
                 "Configuration.getLocales",

@@ -6,6 +6,8 @@ import android.app.Instrumentation;
 import android.content.Context;
 import android.content.ComponentName;
 import android.content.ServiceConnection;
+import android.content.res.Configuration;
+import android.os.LocaleList;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.SystemClock;
@@ -155,17 +157,26 @@ public final class TelecomBindingProbe extends Instrumentation {
             @Override public void run() {
                 final Application app = (Application) context.getApplicationContext();
                 final ClassLoader loader = context.getClassLoader();
+                Configuration payload = new Configuration(app.getResources().getConfiguration());
+                payload.screenWidthDp = 689;
+                payload.screenHeightDp = 417;
+                payload.orientation = Configuration.ORIENTATION_LANDSCAPE;
+                payload.uiMode = (payload.uiMode & ~Configuration.UI_MODE_NIGHT_MASK)
+                    | Configuration.UI_MODE_NIGHT_YES;
+                payload.setLocales(LocaleList.forLanguageTags("en-CA,ja-JP"));
                 status[0] = trimStep(context, loader, 0);
                 if (status[0] != 0) return;
                 try {
                     // Explicit synthetic callback for our own application,
                     // not induced system pressure or a claim about the OS.
                     app.onTrimMemory(97);
+                    app.onConfigurationChanged(payload);
                 } finally {
                     status[0] = trimStep(context, loader, 1);
                 }
                 if (status[0] != 0) return;
                 app.onTrimMemory(98);
+                app.onConfigurationChanged(payload);
                 status[0] = trimStep(context, loader, 2);
             }
         });
@@ -211,6 +222,7 @@ public final class TelecomBindingProbe extends Instrumentation {
                                     int trimStatus = checkApplicationTrim(getTargetContext());
                                     if (trimStatus == 0) {
                                         output.putString("lutinrs_app_trim", "verified own Application synthetic trim callback and exact removal on ART");
+                                        output.putString("lutinrs_app_config_payload", "verified exact synthetic Application configuration payload on ART");
                                         result = Activity.RESULT_OK;
                                     } else {
                                         output.putInt("lutinrs_app_trim_failure", trimStatus);
