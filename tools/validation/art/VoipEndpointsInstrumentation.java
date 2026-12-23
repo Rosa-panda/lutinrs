@@ -461,6 +461,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             } else result.putInt("lutinrs_native_p010_queue_failure", p010);
             if (producerFence == 0) {
                 result.putString("lutinrs_yuv_producer_fence", "received a real producer sync-file before accessing the app YUV frame");
+                result.putString("lutinrs_yuv_cancel_wait", "verified cancelled YUV wait retains the same producer fence and exact frame bytes");
             } else result.putInt("lutinrs_yuv_producer_fence_failure", producerFence);
 
             if (texture == 0) result.putString("lutinrs_surface_texture", "verified retained app SurfaceTexture producer and Java lifetime on ART");

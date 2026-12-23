@@ -658,14 +658,14 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     _: *mut c_void,
     _: *mut c_void,
 ) -> i32 {
-    use lutin_android_bridge::native::YuvFrameWaitError;
-    use std::time::{Duration, Instant};
+    use lutin_android_bridge::native::{NativeEventCounter, YuvFrameWaitError};
+    use std::{num::NonZeroU64, os::fd::AsRawFd, time::{Duration, Instant}};
     SURFACE_READER.with(|slot| {
         let mut slot = slot.borrow_mut();
         let Some(reader) = slot.as_mut() else { return 1 };
         let (_, mut consumer) = reader.split();
         let expires = Instant::now() + Duration::from_millis(900);
-        let mut pending = loop {
+        let pending = loop {
             match consumer.try_next_async() {
                 Ok(Some(frame)) => break frame,
                 Ok(None) if Instant::now() < expires => std::thread::sleep(Duration::from_millis(2)),
@@ -673,19 +673,27 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
                 Err(_) => return 3,
             }
         };
-        if pending.acquire_fence_fd().is_none() {
+        let Some(original_fence) = pending.acquire_fence_fd().map(|fd| fd.as_raw_fd()) else {
             return 4;
+        };
+        let Ok(mut cancel) = NativeEventCounter::new() else { return 5 };
+        if cancel.sender().and_then(|sender| sender.notify(NonZeroU64::MIN)).is_err() {
+            return 5;
         }
-        let mut frame = loop {
-            match pending.try_into_ready() {
-                Ok(frame) => break frame,
-                Err((owner, YuvFrameWaitError::Pending)) if Instant::now() < expires => {
-                    pending = owner;
-                    std::thread::sleep(Duration::from_millis(2));
-                }
-                Err((_, YuvFrameWaitError::Pending)) => return 5,
-                Err(_) => return 6,
-            }
+        let Err((pending, YuvFrameWaitError::Cancelled)) =
+            pending.wait_into_ready_cancellable(Duration::ZERO, &cancel)
+        else {
+            return 6;
+        };
+        if pending.acquire_fence_fd().map(|fd| fd.as_raw_fd()) != Some(original_fence)
+            || cancel.try_take().ok().flatten() != Some(NonZeroU64::MIN)
+        {
+            return 10;
+        }
+        let remaining = expires.saturating_duration_since(Instant::now());
+        let mut frame = match pending.wait_into_ready_cancellable(remaining, &cancel) {
+            Ok(frame) => frame,
+            Err(_) => return 11,
         };
         match frame.view() {
             Ok(view) if view.sample(2, 2) == Some([41, 119, 173]) => 0,

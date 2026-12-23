@@ -8,7 +8,7 @@ use super::{
         AImageReader_delete, AImageReader_getWindow, AImageReader_newWithUsage, AImage_delete,
         AImage_deleteAsync, AImage_getHardwareBuffer, AImage_getTimestamp, Image, Reader,
     },
-    positive_fd, AndroidDataSpace, NativeSyncFence, NativeWindow, SyncFenceStatus, Yuv420View, YuvPlaneError,
+    positive_fd, AndroidDataSpace, CancellableSyncFenceWait, NativeEventCounter, NativeSyncFence, NativeWindow, SyncFenceStatus, Yuv420View, YuvPlaneError,
 };
 use core::{ffi::c_void, marker::PhantomData, mem::ManuallyDrop, ptr::NonNull};
 use std::{
@@ -312,6 +312,7 @@ pub struct PendingYuvFrame<'reader> {
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum YuvFrameWaitError {
     Pending,
+    Cancelled,
     Fence(SyncFenceStatus),
     Io(Option<i32>),
 }
@@ -339,9 +340,40 @@ impl<'reader> PendingYuvFrame<'reader> {
                 Err(error) => return Err((self, YuvFrameWaitError::Io(error.raw_os_error()))),
             }
         }
-        // Private construction keeps an owned frame until this first promotion.
-        Ok(self.frame.take().expect("pending frame owns its image"))
+        Ok(self.take_ready())
     }
+
+    /// Wait on a worker for the producer fence or an app cancellation
+    /// counter. A fence-less frame is already ready, so it does not wait.
+    /// With a fence, cancellation wins if both are ready in one poll.
+    /// Any non-success returns the original slot with the same dependency;
+    /// no pixels become readable, and cancellation does not drain the eventfd.
+    pub fn wait_into_ready_cancellable(
+        mut self,
+        timeout: Duration,
+        cancellation: &NativeEventCounter,
+    ) -> Result<AppYuvFrame<'reader>, (Self, YuvFrameWaitError)> {
+        if let Some(fence) = &self.fence {
+            let outcome = match fence.wait_cancellable(timeout, cancellation) {
+                Ok(CancellableSyncFenceWait::Observed(SyncFenceStatus::Signaled)) => None,
+                Ok(CancellableSyncFenceWait::Cancelled) => Some(YuvFrameWaitError::Cancelled),
+                Ok(CancellableSyncFenceWait::TimedOut
+                    | CancellableSyncFenceWait::Observed(SyncFenceStatus::Pending)) => Some(YuvFrameWaitError::Pending),
+                Ok(CancellableSyncFenceWait::Observed(status)) => Some(YuvFrameWaitError::Fence(status)),
+                Err(error) => Some(YuvFrameWaitError::Io(error.raw_os_error())),
+            };
+            if let Some(error) = outcome {
+                return Err((self, error));
+            }
+        }
+        Ok(self.take_ready())
+    }
+
+    fn take_ready(&mut self) -> AppYuvFrame<'reader> {
+        // Private construction keeps an owned frame until this first promotion.
+        self.frame.take().expect("pending frame owns its image")
+    }
+
 }
 
 impl Drop for PendingYuvFrame<'_> {

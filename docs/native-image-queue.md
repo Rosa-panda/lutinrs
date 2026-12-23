@@ -404,3 +404,23 @@ lock, so converting a borrowed app YUV frame does not require an
 intermediate RGBA allocation or a copy into the gralloc buffer. The app
 owns unlock and fence handling. The virtual AVC fixture compares rows
 in the actual converted and CPU-unlocked hardware buffer.
+
+### Stop waiting for an app YUV frame without losing its producer dependency
+
+`PendingYuvFrame::wait_into_ready_cancellable` waits on a worker for
+the acquired producer sync file alongside an app-owned cancellation
+counter. A fence-less frame is already ready and needs no wait. When
+both descriptors are ready in the same poll, cancellation wins. It
+returns the original pending slot, with the same fence; it does not
+drain the event counter or expose planes. A timeout or fence error also
+returns the unpromoted slot. The app may retry or release the untouched
+slot with its original dependency. Only the exact successful native
+status promotes a fenced frame; readiness itself is not success.
+
+The API 35 fixture queues a synthetic image with a real producer fence,
+cancels once, checks the original descriptor is still owned, clears
+the event counter, and validates the original YUV samples after signal.
+It opens no camera and reads no third-party image.
+
+See the [Android NDK async acquisition and release contract](https://developer.android.com/ndk/reference/group/media#AImageReader_acquireNextImageAsync)
+and [Linux eventfd readiness](https://man7.org/linux/man-pages/man2/eventfd.2.html).

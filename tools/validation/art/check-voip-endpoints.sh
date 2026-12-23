@@ -58,4 +58,5 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_surface=verified indepen
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_buffer_rotation=applied and cleared native rotation on a private producer' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_surface_texture=verified retained app SurfaceTexture producer and Java lifetime on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_yuv_producer_fence=received a real producer sync-file before accessing the app YUV frame' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_yuv_cancel_wait=verified cancelled YUV wait retains the same producer fence and exact frame bytes' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1
