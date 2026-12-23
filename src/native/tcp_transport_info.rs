@@ -14,6 +14,14 @@ const TCP_KEEPCNT: i32 = 6;
 const TCP_INFO: i32 = 11;
 const TCP_USER_TIMEOUT: i32 = 18;
 const TCP_NOTSENT_LOWAT: i32 = 25;
+// Linux this module is built for the four Android ABI-compatible
+// architectures. Android uses a C int command while glibc uses c_ulong.
+#[cfg(target_os = "android")]
+type IoctlCommand = i32;
+#[cfg(target_os = "linux")]
+type IoctlCommand = core::ffi::c_ulong;
+const SIOCINQ: IoctlCommand = 0x541b;
+const SIOCOUTQ: IoctlCommand = 0x5411;
 const LEGACY_PREFIX: usize = 104;
 const REQUESTED_PREFIX: usize = 152;
 
@@ -21,6 +29,7 @@ const REQUESTED_PREFIX: usize = 152;
 unsafe extern "C" {
     fn setsockopt(fd: i32, level: i32, option: i32, value: *const c_void, len: u32) -> i32;
     fn getsockopt(fd: i32, level: i32, option: i32, value: *mut c_void, len: *mut u32) -> i32;
+    fn ioctl(fd: i32, command: IoctlCommand, ...) -> i32;
 }
 
 /// One kernel snapshot of an application-owned TCP stream. Estimates and
@@ -162,6 +171,38 @@ fn decode_socket_memory(record: &[u8]) -> io::Result<TcpSocketMemory> {
         option_memory_bytes: field(6),
         backlog_bytes: field(7),
         socket_drops: field(8),
+    })
+}
+
+/// Point-in-time data queued for this app's TCP stream. Each side is
+/// sampled separately, not atomically; use for observation, not admission.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TcpQueueDepth {
+    /// Payload currently readable without consuming it. Zero is not EOF.
+    pub readable_payload_bytes: u32,
+    /// Local TCP send sequence bytes outstanding (including unsent bytes).
+    /// This is not just unsent payload and is not a delivery receipt.
+    pub outstanding_send_bytes: u32,
+}
+
+/// Read the app's own TCP queue counters without receiving or sending a
+/// byte. SIOCINQ/SIOCOUTQ are fixed operations, not caller-supplied ioctls.
+pub fn tcp_queue_depth(stream: &TcpStream) -> io::Result<TcpQueueDepth> {
+    Ok(TcpQueueDepth {
+        readable_payload_bytes: read_queue_count(stream, SIOCINQ)?,
+        outstanding_send_bytes: read_queue_count(stream, SIOCOUTQ)?,
+    })
+}
+
+fn read_queue_count(stream: &TcpStream, command: IoctlCommand) -> io::Result<u32> {
+    let mut count = 0_i32;
+    // SAFETY: only the two fixed TCP queue operations are passed, both
+    // writing one signed C int to the exact argument slot.
+    if unsafe { ioctl(stream.as_raw_fd(), command, &mut count as *mut i32) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    u32::try_from(count).map_err(|_| {
+        io::Error::new(io::ErrorKind::InvalidData, "negative kernel TCP queue counter")
     })
 }
 
@@ -536,6 +577,23 @@ mod tests {
             assert_eq!(stats.receive_limit_bytes, limits.receive_bytes.get());
             assert_eq!(stats.send_limit_bytes, limits.send_bytes.get());
         }
+    }
+
+    #[test]
+    fn observing_a_local_tcp_queue_does_not_consume_its_byte() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        assert_eq!(tcp_queue_depth(&peer).unwrap().readable_payload_bytes, 0);
+        sender.write_all(b"q").unwrap();
+        let mut byte = [0];
+        assert_eq!(peer.peek(&mut byte).unwrap(), 1);
+        assert_eq!(tcp_queue_depth(&peer).unwrap().readable_payload_bytes, 1);
+        assert!(tcp_queue_depth(&sender).unwrap().outstanding_send_bytes <= 1);
+        peer.read_exact(&mut byte).unwrap();
+        assert_eq!(&byte, b"q");
+        assert_eq!(tcp_queue_depth(&peer).unwrap().readable_payload_bytes, 0);
     }
 
     #[test]

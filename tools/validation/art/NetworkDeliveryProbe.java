@@ -84,6 +84,7 @@ public final class NetworkDeliveryProbe extends Instrumentation {
                     output.putString("lutinrs_tcp_lowat", "verified unsigned TCP_NOTSENT_LOWAT and inheritance on private loopback only");
                     output.putString("lutinrs_tcp_keepalive", "verified isolated TCP keepalive policy and nonimplicit enabling on private loopback only");
                     output.putString("lutinrs_tcp_memory", "verified kernel SO_MEMINFO for both app-owned TCP loopback endpoints");
+                    output.putString("lutinrs_tcp_queue_depth", "verified nonconsuming TCP receive queue observation on private loopback only");
 
                 }
                 result = Activity.RESULT_OK;

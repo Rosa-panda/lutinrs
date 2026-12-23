@@ -31,6 +31,7 @@ pub enum NativeFacility {
     AppTcpSendQueuePolicy,
     AppTcpKeepalivePolicy,
     AppTcpSocketMemory,
+    AppTcpQueueDepth,
     SealedAppMemory,
     MotionSensors,
     MotionInactiveDirectChannel,
@@ -162,6 +163,7 @@ impl NativeFacility {
         Self::AppTcpSendQueuePolicy,
         Self::AppTcpKeepalivePolicy,
         Self::AppTcpSocketMemory,
+        Self::AppTcpQueueDepth,
         Self::SealedAppMemory,
         Self::MotionSensors,
         Self::MotionInactiveDirectChannel,
@@ -278,6 +280,7 @@ impl NativeFacility {
             Self::AppTcpSendQueuePolicy => "app-tcp-send-queue-policy",
             Self::AppTcpKeepalivePolicy => "app-tcp-keepalive-policy",
             Self::AppTcpSocketMemory => "app-tcp-socket-memory",
+            Self::AppTcpQueueDepth => "app-tcp-queue-depth",
             Self::SealedAppMemory => "sealed-app-memory",
             Self::MotionSensors => "motion-sensors",
             Self::MotionInactiveDirectChannel => "motion-inactive-direct-channel",
@@ -441,7 +444,8 @@ impl NativeFacility {
             // allocations and sockopts still need their actual runtime checks.
             AppDescriptorBoundedReceive | AppResourceConfigurationPayload => (26, false),
             AppHardwareBufferChannel | AppMemoryTrimCallbacks
-            | AppTcpSendQueuePolicy | AppTcpKeepalivePolicy | AppTcpSocketMemory => (26, true),
+            | AppTcpSendQueuePolicy | AppTcpKeepalivePolicy | AppTcpSocketMemory
+            | AppTcpQueueDepth => (26, true),
             SealedMappingPageAdvice => (30, true),
             ThermalMonitor | SealedAppMemory | SealedMemoryMediaExtractor => (30, true),
             ThermalHeadroom | JavaMotionEventCopy | HardwareBufferIdentity | NativeImageAnimation => {
@@ -491,6 +495,7 @@ mod tests {
             (AppTcpSendQueuePolicy, "app-tcp-send-queue-policy", 26, true),
             (AppTcpKeepalivePolicy, "app-tcp-keepalive-policy", 26, true),
             (AppTcpSocketMemory, "app-tcp-socket-memory", 26, true),
+            (AppTcpQueueDepth, "app-tcp-queue-depth", 26, true),
         ] {
             assert!(NativeFacility::ALL.contains(&facility));
             assert_eq!(facility.key(), key);

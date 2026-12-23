@@ -392,7 +392,7 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateT
 ) -> i32 {
     use lutin_android_bridge::native::{
         set_tcp_keepalive, set_tcp_notsent_low_watermark, set_tcp_user_timeout, tcp_keepalive,
-        tcp_notsent_low_watermark, tcp_socket_buffer_limits, tcp_socket_memory, tcp_transport_info,
+        tcp_notsent_low_watermark, tcp_queue_depth, tcp_socket_buffer_limits, tcp_socket_memory, tcp_transport_info,
         tcp_user_timeout, TcpKeepalive,
         TcpKeepaliveOption,
     };
@@ -473,6 +473,23 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateT
 
 
 
+        if tcp_queue_depth(&receiver).map_err(|_| 48)?.readable_payload_bytes != 0 {
+            return Err(49);
+        }
+        sender.write_all(b"q").map_err(|_| 50)?;
+        let mut byte = [0];
+        if receiver.peek(&mut byte).map_err(|_| 51)? != 1
+            || tcp_queue_depth(&receiver).map_err(|_| 52)?.readable_payload_bytes != 1
+        {
+            return Err(54);
+        }
+        // Prior fixture bytes can still be awaiting ACK. Verify the ABI
+        // query itself, not asynchronous TCP acknowledgement timing.
+        let _sender_observation = tcp_queue_depth(&sender).map_err(|_| 53)?;
+        receiver.read_exact(&mut byte).map_err(|_| 55)?;
+        if byte != *b"q" || tcp_queue_depth(&receiver).map_err(|_| 56)?.readable_payload_bytes != 0 {
+            return Err(57);
+        }
         Ok(())
     })();
     result.err().map_or(0, i32::from)

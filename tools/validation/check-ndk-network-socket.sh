@@ -16,6 +16,11 @@ static_assert(std::is_same_v<net_handle_t,uint64_t>);
 static_assert(std::is_same_v<decltype(&android_setsocknetwork),int(*)(uint64_t,int)>);
 static_assert(NETWORK_UNSPECIFIED == uint64_t{0});
 #include <linux/sock_diag.h>
+#include <linux/sockios.h>
+#define BIONIC_IOCTL_NO_SIGNEDNESS_OVERLOAD 1
+#include <sys/ioctl.h>
+static_assert(std::is_same_v<decltype(&ioctl),int(*)(int,int,...)>);
+static_assert(SIOCINQ==FIONREAD && SIOCINQ==0x541b && SIOCOUTQ==0x5411);
 static_assert(SO_SNDBUF==7 && SO_RCVBUF==8 && SO_MEMINFO==55);
 static_assert(SK_MEMINFO_RMEM_ALLOC==0 && SK_MEMINFO_RCVBUF==1 && SK_MEMINFO_WMEM_ALLOC==2 &&
               SK_MEMINFO_SNDBUF==3 && SK_MEMINFO_FWD_ALLOC==4 && SK_MEMINFO_WMEM_QUEUED==5 &&

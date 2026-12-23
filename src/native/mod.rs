@@ -245,8 +245,10 @@ mod tcp_transport_info;
 #[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
 pub use tcp_transport_info::{
     set_tcp_keepalive, set_tcp_notsent_low_watermark, set_tcp_user_timeout, tcp_keepalive,
-    tcp_notsent_low_watermark, tcp_socket_buffer_limits, tcp_socket_memory, tcp_transport_info,
-    tcp_user_timeout, TcpKeepalive, TcpKeepaliveOption, TcpSocketBufferLimits, TcpSocketMemory,
+    tcp_notsent_low_watermark, tcp_queue_depth, tcp_socket_buffer_limits, tcp_socket_memory,
+    tcp_transport_info,
+    tcp_user_timeout, TcpKeepalive, TcpKeepaliveOption, TcpQueueDepth, TcpSocketBufferLimits,
+    TcpSocketMemory,
     TcpTransportInfo,
 };
 #[cfg(any(target_os = "android", target_os = "linux"))]

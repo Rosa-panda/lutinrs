@@ -231,3 +231,14 @@ fixture makes no throughput or latency claim.
 
 References: [Linux v6.6 socket memory index ABI](https://raw.githubusercontent.com/torvalds/linux/v6.6/include/uapi/linux/sock_diag.h)
 and [kernel SO_MEMINFO implementation](https://raw.githubusercontent.com/torvalds/linux/v6.6/net/core/sock.c).
+
+### App TCP queue bytes without a read
+
+`tcp_queue_depth` uses fixed socket ioctls on the supplied app-owned TCP
+stream. Readable queue bytes are separate from SO_MEMINFO's kernel memory
+accounting. Zero does not establish EOF. The send field reports
+outstanding local sequence bytes, including unsent data, not remote
+application acknowledgement. The two counters are read separately and
+are only observations. The loopback fixture peeks at an arrived byte,
+checks the queue without consuming it, then reads the same byte and
+checks the queue again. It never connects to a third-party endpoint.
