@@ -15,6 +15,8 @@ import android.media.Image;
 import android.media.ImageWriter;
 import android.media.AudioManager;
 import android.media.AudioDeviceInfo;
+import android.media.AudioFormat;
+import android.media.AudioProfile;
 import android.opengl.EGL14;
 import android.opengl.EGL15;
 import android.opengl.EGLConfig;
@@ -73,7 +75,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native ConnectivityManager.NetworkCallback newNetworkFixture(ClassLoader loader);
     private static native int networkFixtureCount();
     private static native int verifyStaticCameraMetadata(int fixtureId);
-    private static native int verifyOutputProfiles(android.content.Context context, int sinks, int profiles);
+    private static native int verifyOutputProfiles(android.content.Context context, int sinks, int profiles,
+            int pcm16, int pcmFloat, int noEncapsulation, int stereo, int back51, int side51);
     private static native int verifySharedMemory(Object memory, Object wrong);
 
     private static int checkSharedMemoryHandoff() throws ErrnoException {
@@ -432,9 +435,16 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                     profiles += output.getAudioProfiles().size();
                 }
             }
-            int outputProfileStatus = verifyOutputProfiles(getTargetContext(), sinks, profiles);
+            int side51 = AudioFormat.CHANNEL_OUT_STEREO | AudioFormat.CHANNEL_OUT_FRONT_CENTER
+                    | AudioFormat.CHANNEL_OUT_LOW_FREQUENCY
+                    | AudioFormat.CHANNEL_OUT_SIDE_LEFT | AudioFormat.CHANNEL_OUT_SIDE_RIGHT;
+            int outputProfileStatus = verifyOutputProfiles(getTargetContext(), sinks, profiles,
+                    AudioFormat.ENCODING_PCM_16BIT, AudioFormat.ENCODING_PCM_FLOAT,
+                    AudioProfile.AUDIO_ENCAPSULATION_TYPE_NONE, AudioFormat.CHANNEL_OUT_STEREO,
+                    AudioFormat.CHANNEL_OUT_5POINT1, side51);
             if (outputProfileStatus != 0) throw new IllegalStateException("audio output profile snapshot: " + outputProfileStatus);
             result.putString("lutinrs_audio_output_profiles", "verified connected output profile snapshot without capture or routing on ART");
+            result.putString("lutinrs_pcm_output_profile_request", "verified Rust PCM encoding and stereo/back/side positions against Android SDK without playback");
             DocumentSaveFixtureProvider.verify(getTargetContext(), false);
             DocumentSaveFixtureProvider.verify(getTargetContext(), true);
             result.putString("lutinrs_reliable_document_save", "verified exact synthetic write and provider error on ART");
