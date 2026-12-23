@@ -74,6 +74,12 @@ impl AssetRegion {
         (self.file, self.start, self.length)
     }
 
+    /// Keep the actual APK descriptor private to in-crate native staging.
+    #[cfg(target_os = "android")]
+    pub(crate) fn borrow_file_extent(&self) -> (&File, u64, u64) {
+        (&self.file, self.start, self.length)
+    }
+
     pub fn len(&self) -> u64 {
         self.length
     }

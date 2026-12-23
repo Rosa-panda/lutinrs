@@ -6534,6 +6534,9 @@ fn verify_app_assets(
             return Err("nested Android asset window read outside its exact range".into());
         }
         log::info!("LutinRS verified native nested APK asset windows bound reads and preserve parent cursor");
+        // SAFETY: this is the live app-owned Activity's private cache.
+        let cache = unsafe { env.app_cache_dir(activity) }?;
+        verify_packaged_asset_stage(&cache, &mut nested, &FIXTURE[FIXTURE.len() - 5..FIXTURE.len() - 2])?;
         region.rewind()?;
         let mut region_bytes = Vec::new();
         region.read_to_end(&mut region_bytes)?;
@@ -6550,6 +6553,56 @@ fn verify_app_assets(
         log::info!("LutinRS verified bounded APK asset descriptor");
     }
     log::info!("LutinRS verified APK asset read, seek and directory");
+    Ok(())
+}
+
+fn verify_packaged_asset_stage(
+    cache: &std::path::Path,
+    window: &mut lutin_android_bridge::raw::android::AssetRegion,
+    expected: &[u8],
+) -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::AtomicAppFile;
+    use std::{ffi::OsStr, fs, io::Seek};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let folder = cache.join(format!("lutinrs-apk-stage-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    fs::create_dir(&folder)?;
+    const ENTRY: &str = "selected";
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(self.0.join(ENTRY));
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(folder.clone());
+    let root = fs::File::open(&folder)?;
+    let name = OsStr::new(ENTRY);
+    let target = folder.join(name);
+    let before = window.stream_position()?;
+    let length = window.len();
+    if length != expected.len() as u64
+        || !matches!(
+            AtomicAppFile::begin_from_asset_region(&root, name, window, length - 1),
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidInput
+        )
+        || fs::read_dir(&folder)?.count() != 0
+    {
+        return Err("native APK stage ignored its preflight byte limit".into());
+    }
+    fs::write(&target, b"previous generation")?;
+    drop(AtomicAppFile::begin_from_asset_region(&root, name, window, length)?);
+    if fs::read_dir(&folder)?.count() != 1 || fs::read(&target)? != b"previous generation" {
+        return Err("aborted APK asset stage changed published content".into());
+    }
+    let staged = AtomicAppFile::begin_from_asset_region(&root, name, window, length)?;
+    if fs::read(&target)? != b"previous generation" {
+        return Err("native APK asset stage published before commit".into());
+    }
+    staged.commit()?;
+    if window.stream_position()? != before || fs::read(&target)? != expected {
+        return Err("native APK asset stage changed the cursor or copied adjacent bytes".into());
+    }
+    log::info!("LutinRS verified exact APK asset window staged by native transfer and atomically published");
     Ok(())
 }
 

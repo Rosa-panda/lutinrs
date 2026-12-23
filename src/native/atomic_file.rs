@@ -706,6 +706,25 @@ impl<'directory> AtomicAppFile<'directory> {
         Self::begin_range_inner(directory, target, source, offset, len, false)
     }
 
+    /// Copy one exact stored APK asset window into a private app file
+    /// using a native file-to-file transfer, without a Rust payload buffer.
+    /// The caller supplies the byte budget before any stage is created.
+    /// The asset's cursor is unchanged, and publication is still explicit.
+    /// No compressed asset stream or raw APK descriptor is exposed.
+    #[cfg(target_os = "android")]
+    pub fn begin_from_asset_region(
+        directory: &'directory File,
+        target: &OsStr,
+        source: &crate::raw::android::AssetRegion,
+        max_bytes: u64,
+    ) -> io::Result<Self> {
+        let (file, start, length) = source.borrow_file_extent();
+        if length > max_bytes {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "stored APK window exceeds stage byte budget"));
+        }
+        Self::begin_from_range(directory, target, file, start, length)
+    }
+
     /// Like `begin_from_range`, but reserve the nonempty destination
     /// range before any source bytes move. A failed reservation drops the
     /// private stage and never changes the published name.
