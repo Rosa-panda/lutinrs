@@ -1,4 +1,5 @@
 //! App-owned immutable data through kernel-enforced memfd seals.
+use super::NativePageSize;
 use core::{
     ffi::{c_char, c_void},
     ptr::{self, NonNull},
@@ -32,7 +33,6 @@ const REQUIRED_SEALS: i32 = IMMUTABLE_SEALS | NOEXEC_SEAL;
 #[link(name = "c")]
 unsafe extern "C" {
     fn fcntl(fd: i32, command: i32, ...) -> i32;
-    fn getpagesize() -> i32;
     fn mmap(
         addr: *mut c_void,
         len: usize,
@@ -328,11 +328,8 @@ impl SealedAppMemory {
                 size: 0,
             });
         }
-        let page = usize::try_from(unsafe { getpagesize() })
-            .ok()
-            .filter(|n| *n > 0)
-            .ok_or_else(|| io::Error::other("invalid native page size"))?;
-        let prefix = offset % page;
+        let page = NativePageSize::current()?;
+        let prefix = page.offset_in_page(offset);
         // Caller range is already contained by the sealed valid file size.
         let mapping_size = prefix.checked_add(length).ok_or_else(size_error)?;
         let mapping_offset = isize::try_from(offset - prefix).map_err(|_| size_error())?;
@@ -419,7 +416,7 @@ mod tests {
 
     #[test]
     fn advice_on_unaligned_two_page_view_preserves_sealed_bytes_and_other_views() {
-        let page = usize::try_from(unsafe { getpagesize() }).unwrap();
+        let page = NativePageSize::current().unwrap().bytes();
         let data = SealedAppMemory::try_generate(c"page-advice", page + 16, |bytes| {
             bytes[page - 2..page + 3].copy_from_slice(b"cache");
             Ok::<_, io::Error>(page + 8)
@@ -439,7 +436,7 @@ mod tests {
 
     #[test]
     fn maps_exact_ranges_on_both_sides_of_the_native_page_boundary() {
-        let page = usize::try_from(unsafe { getpagesize() }).unwrap();
+        let page = NativePageSize::current().unwrap().bytes();
         let data = SealedAppMemory::try_generate(c"page-boundary", page + 5, |bytes| {
             bytes[page - 1..page + 3].copy_from_slice(b"wide");
             Ok::<_, io::Error>(page + 3)

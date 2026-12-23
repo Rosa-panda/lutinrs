@@ -381,6 +381,13 @@ jobs:
           sdkmanager --sdk_root="$ANDROID_HOME" --install "$image"
           printf 'no\n' | avdmanager create avd -n lutinrs-16k \
             --path "$ANDROID_AVD_HOME/lutinrs-16k.avd" -k "$image" --force
+          # The runner can recreate /dev/kvm after the ordinary guest exits.
+          # Restore only this ephemeral runner user's ACL for this launch.
+          test -c /dev/kvm
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          test -r /dev/kvm
+          test -w /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -accel-check
           adb start-server
           "$ANDROID_HOME/emulator/emulator" -avd lutinrs-16k -port 5556 -verbose \
             -camera-back none -camera-front none -no-window -no-audio -no-boot-anim \

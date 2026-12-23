@@ -35,6 +35,10 @@ pub use directory_watch::{
 };
 mod sensor_types;
 #[cfg(any(target_os = "android", all(target_os = "linux", test)))]
+mod page_size;
+#[cfg(any(target_os = "android", all(target_os = "linux", test)))]
+pub use page_size::NativePageSize;
+#[cfg(any(target_os = "android", all(target_os = "linux", test)))]
 mod sealed_memory;
 #[cfg(any(target_os = "android", all(target_os = "linux", test)))]
 pub use sealed_memory::{SealedAppMemory, SealedAppMemoryView, SealedMemoryGenerationError};
