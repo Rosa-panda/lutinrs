@@ -5360,6 +5360,17 @@ fn verify_native_work_timing() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("native process resource accounting lost CPU or peak residency".into());
     }
+    use lutin_android_bridge::native::{NativePageSize, ProcessMemorySnapshot};
+    let residency = ProcessMemorySnapshot::snapshot()?;
+    let page = NativePageSize::current()?.bytes() as u64;
+    if residency.resident_bytes == 0 || residency.resident_bytes % page != 0
+        || residency.proportional_resident_bytes == 0
+        || residency.proportional_resident_bytes > residency.resident_bytes
+        || residency.private_clean_bytes.saturating_add(residency.private_dirty_bytes) > residency.resident_bytes
+    {
+        return Err("native process memory rollup returned inconsistent live counts".into());
+    }
+    log::info!("LutinRS verified own-process RSS and proportional residency from native rollup");
     log::info!("LutinRS verified native thread CPU and bracketed process resource accounting");
     use lutin_android_bridge::native::{NativeClockCorrelation, TimerClock};
     let before = TimerClock::Monotonic.now()?;

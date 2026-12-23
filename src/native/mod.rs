@@ -330,6 +330,10 @@ pub use timer::{measure_native_work, NativeTimer, NativeWorkTiming, PeriodicTime
 #[cfg(any(target_os = "android", all(target_os = "linux", test)))]
 mod process_usage;
 #[cfg(any(target_os = "android", all(target_os = "linux", test)))]
+mod process_memory;
+#[cfg(any(target_os = "android", all(target_os = "linux", test)))]
+pub use process_memory::ProcessMemorySnapshot;
+#[cfg(any(target_os = "android", all(target_os = "linux", test)))]
 pub use process_usage::{ProcessResourceDelta, ProcessResourceUsage, WorkerResourceDelta, WorkerResourceUsage};
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_pointer_width = "64")))]
 mod clock_correlation;

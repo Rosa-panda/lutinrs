@@ -58,3 +58,19 @@ kernel support. The fixture checks native success and exact immutable bytes,
 not subsequent latency or memory-residency guarantees.
 See [Linux 6.6 UAPI](https://github.com/torvalds/linux/blob/v6.6/include/uapi/asm-generic/mman-common.h)
 and [madvise(2)](https://man7.org/linux/man-pages/man2/madvise.2.html).
+
+### Current process memory versus historical peak
+
+`ProcessMemorySnapshot::snapshot` reads only `/proc/self/smaps_rollup` with
+a fixed size bound. It reports current RSS, the process's proportional
+share of resident pages (PSS), private clean/dirty bytes, and swap
+separately. `ProcessResourceUsage::peak_resident_bytes` remains the
+historical high-water mark and cannot measure the immediate effect of a
+trim. The rollup samples the kernel's accounting, not managed heap size,
+and can take time in a process with many mappings. There is no fallback
+to another PID, another process, or an unbounded smaps scan.
+
+Sources: [Linux 6.6 procfs accounting](https://docs.kernel.org/6.6/filesystems/proc.html)
+and [AOSP Android 15 libmeminfo rollup fixture](https://android.googlesource.com/platform/system/memory/libmeminfo/+/refs/heads/android15-prebuilt-test/libmeminfo_test.cpp).
+The emulator checks real own-process values without attempting to create
+system memory pressure or assert memory savings.
