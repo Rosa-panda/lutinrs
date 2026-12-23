@@ -6,6 +6,10 @@ use std::{
     os::fd::{AsFd, AsRawFd, BorrowedFd},
 };
 
+#[path = "tcp_inq.rs"]
+mod tcp_inq;
+pub use tcp_inq::{TcpInqRead, TcpInqReader, TcpReceiveQueueHint};
+
 const SOL_SOCKET: i32 = 1;
 const SO_TIMESTAMPNS_NEW: i32 = 64;
 const SO_RXQ_OVFL: i32 = 40;
@@ -451,24 +455,32 @@ fn set_socket_int(socket: &UdpSocket, option: i32, value: i32) -> io::Result<()>
     }
 }
 
-fn parse_ancillary(mut bytes: &[u8]) -> (DatagramStamp, DatagramQueueDrops) {
+fn take_control_record<'a>(bytes: &mut &'a [u8]) -> Option<(i32, i32, &'a [u8])> {
     let word = size_of::<usize>();
+    let current = *bytes;
+    let header = current.get(..CMSG_HEADER)?;
+    let len = usize::from_ne_bytes(header[..word].try_into().ok()?);
+    if len < CMSG_HEADER || len > current.len() {
+        return None;
+    }
+    let level = i32::from_ne_bytes(header[word..word + 4].try_into().ok()?);
+    let kind = i32::from_ne_bytes(header[word + 4..word + 8].try_into().ok()?);
+    let payload = &current[CMSG_HEADER..len];
+    let aligned = len.checked_add(word - 1)? & !(word - 1);
+    *bytes = &current[aligned.min(current.len())..];
+    Some((level, kind, payload))
+}
+
+fn parse_ancillary(mut bytes: &[u8]) -> (DatagramStamp, DatagramQueueDrops) {
     let invalid = (
         DatagramStamp::InvalidControl,
         DatagramQueueDrops::InvalidControl,
     );
     let (mut stamp, mut drops) = (None, None);
     while !bytes.is_empty() {
-        let Some(header) = bytes.get(..CMSG_HEADER) else {
+        let Some((level, kind, payload)) = take_control_record(&mut bytes) else {
             return invalid;
         };
-        let len = usize::from_ne_bytes(header[..word].try_into().unwrap());
-        if len < CMSG_HEADER || len > bytes.len() {
-            return invalid;
-        }
-        let level = i32::from_ne_bytes(header[word..word + 4].try_into().unwrap());
-        let kind = i32::from_ne_bytes(header[word + 4..word + 8].try_into().unwrap());
-        let payload = &bytes[CMSG_HEADER..len];
         match (level, kind) {
             (SOL_SOCKET, SO_TIMESTAMPNS_NEW) => {
                 if stamp.is_some() || payload.len() != 16 {
@@ -494,8 +506,6 @@ fn parse_ancillary(mut bytes: &[u8]) -> (DatagramStamp, DatagramQueueDrops) {
             }
             _ => {}
         }
-        let aligned = (len + word - 1) & !(word - 1);
-        bytes = &bytes[aligned.min(bytes.len())..];
     }
     (
         stamp.map_or(DatagramStamp::Absent, DatagramStamp::Realtime),

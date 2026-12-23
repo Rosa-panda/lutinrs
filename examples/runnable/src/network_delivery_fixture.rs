@@ -393,8 +393,8 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateT
     use lutin_android_bridge::native::{
         set_tcp_keepalive, set_tcp_notsent_low_watermark, set_tcp_user_timeout, tcp_keepalive,
         tcp_notsent_low_watermark, tcp_queue_depth, tcp_socket_buffer_limits, tcp_socket_memory, tcp_transport_info,
-        tcp_user_timeout, TcpKeepalive,
-        TcpKeepaliveOption,
+        tcp_user_timeout, TcpInqRead, TcpInqReader, TcpKeepalive,
+        TcpKeepaliveOption, TcpReceiveQueueHint,
     };
     use std::num::NonZeroU32;
     use std::{io::{Read, Write}, net::{Ipv4Addr, TcpListener, TcpStream}, time::Duration};
@@ -490,6 +490,36 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateT
         if byte != *b"q" || tcp_queue_depth(&receiver).map_err(|_| 56)?.readable_payload_bytes != 0 {
             return Err(57);
         }
+        sender.write_all(b"inq!").map_err(|_| 58)?;
+        let mut peeked = [0; 4];
+        let deadline = std::time::Instant::now() + timeout;
+        while receiver.peek(&mut peeked).map_err(|_| 59)? < peeked.len() {
+            if std::time::Instant::now() >= deadline { return Err(60); }
+            std::thread::yield_now();
+        }
+        let mut receive = TcpInqReader::new(receiver).map_err(|_| 61)?;
+        let mut data = [0_u8; 4];
+        let first = receive.try_read(&mut data[..1]).map_err(|_| 62)?;
+        let second = receive.try_read(&mut data[1..]).map_err(|_| 63)?;
+        if !matches!(first, TcpInqRead::Data { copied, hint: TcpReceiveQueueHint::Kernel(3) } if copied.get() == 1)
+            || !matches!(second, TcpInqRead::Data { copied, hint: TcpReceiveQueueHint::Kernel(0) } if copied.get() == 3)
+            || data != *b"inq!"
+            || receive.try_read(&mut data).map_err(|_| 64)? != TcpInqRead::WouldBlock
+        {
+            return Err(65);
+        }
+        sender.shutdown(std::net::Shutdown::Write).map_err(|_| 66)?;
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            match receive.try_read(&mut data).map_err(|_| 67)? {
+                TcpInqRead::EndOfStream => break,
+                TcpInqRead::WouldBlock if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                _ => return Err(68),
+            }
+        }
+        log::info!("LutinRS verified private TCP INQ yields exact remaining hint and separate EOF");
         Ok(())
     })();
     result.err().map_or(0, i32::from)

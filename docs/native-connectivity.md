@@ -285,3 +285,16 @@ mapped IPv4 loopback peer. They compare its cached MTU against an
 independent IPv4 socket to the same listener and verify ordinary UDP
 delivery. No active PMTU probing is performed. See [Linux IPv6 mapped
 address semantics](https://man7.org/linux/man-pages/man7/ipv6.7.html).
+
+### TCP queue hint on the same read
+
+`TcpInqReader` reads an app-owned connected TCP stream into caller memory
+and returns the Linux `TCP_CM_INQ` control value on that same receive.
+It is a nonblocking read and does not change descriptor blocking flags.
+Unlike a separate queue-depth ioctl, the hint accompanies the consumed
+data; it is not an atomic promise about the next read. The kernel may
+count FIN as one additional unit, so the hint is not a payload length
+or EOF indication. Only a zero-byte native read into a nonempty buffer
+reports EOF. Malformed, missing or truncated control does not discard
+successfully read bytes. See [Linux 6.6 TCP UAPI](https://github.com/torvalds/linux/blob/v6.6/include/uapi/linux/tcp.h)
+and [kernel self-test](https://github.com/torvalds/linux/blob/v6.6/tools/testing/selftests/net/tcp_inq.c).
