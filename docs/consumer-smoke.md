@@ -4,6 +4,25 @@ This checks a fresh Android Cargo project consuming LutinRS as a **public
 Git dependency**, not as a path into this repository. It does not publish
 anything to crates.io.
 
+## API 35 end-to-end media smoke
+
+The emulator workflow extends its generated app **outside** the checkout
+with `tools/validation/consumer/prepare.py`, using the exact same public
+Git revision for its Android and build dependencies. It adds a small
+synthetic BT.709 AVC fixture, not the in-tree media harness. The app uses
+public Rust bridge APIs to feed the extractor into a decoder and its own
+YUV reader. It reads the color format of the specific decoder output
+before submitting that frame, then checks every visible RGBA pixel
+against the FFmpeg-decoded reference and verifies untouched row padding.
+See the [NDK media contract](https://developer.android.com/ndk/reference/group/media)
+and [AOSP's per-buffer format forwarding](https://android.googlesource.com/platform/frameworks/av/+/android-cts-9.0_r2/media/ndk/NdkMediaCodec.cpp).
+
+The API 35 gate requires the Rust main-thread callback and a successful
+media worker in the *same process* on two cold launches. The API 26
+on-demand workflow retains the callback-only check. This gate does not
+verify a physical device, media performance, or the optional hardware
+buffer output of an external application.
+
 ## Run from outside the repository
 
 Build the host CLI from the revision you intend to exercise, then generate

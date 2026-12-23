@@ -46,6 +46,7 @@ on:
       - 'tools/lutinrs/src/**'
       - 'tools/lutinrs/templates/**'
       - 'tools/validation/check-consumer-emulator.sh'
+      - 'tools/validation/consumer/**'
       - 'tools/validation/test_check_callback_apk.py'
       - '.github/workflows/android-emulator.yml'
   workflow_dispatch:
@@ -201,6 +202,9 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
           target/debug/lutinrs new consumer-smoke --rev "$CONSUMER_REV" \
             --package-id dev.example.consumer -o "$RUNNER_TEMP/consumer-smoke"
+          if (( ANDROID_TEST_API >= 35 )); then
+            python3 tools/validation/consumer/prepare.py "$RUNNER_TEMP/consumer-smoke"
+          fi
           cd "$RUNNER_TEMP/consumer-smoke"
           cargo generate-lockfile
           cargo fetch --locked --target x86_64-linux-android
@@ -279,7 +283,7 @@ jobs:
             fi
           fi
           if ! bash tools/validation/check-consumer-emulator.sh \
-            "$RUNNER_TEMP/consumer-smoke/target/debug/apk/consumer-smoke.apk"; then
+            "$RUNNER_TEMP/consumer-smoke/target/debug/apk/consumer-smoke.apk" "$ANDROID_TEST_API"; then
             failed=1
           fi
           if ! bash tools/validation/check-native-core-emulator.sh \

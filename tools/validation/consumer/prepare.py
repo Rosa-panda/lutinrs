@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""Add the media acceptance path to a newly generated external consumer."""
+from pathlib import Path
+import shutil
+import sys
+
+root = Path(__file__).resolve().parents[3]
+app = Path(sys.argv[1]) / "src" / "lib.rs"
+source = app.read_text(encoding="utf-8")
+
+def replace_once(old, new):
+    global source
+    if source.count(old) != 1:
+        raise ValueError(f"expected one generated starter anchor: {old!r}")
+    source = source.replace(old, new)
+
+replace_once("use android_activity::", "mod media;\n\nuse android_activity::")
+replace_once(
+    "Ok(()) => submitted = true,",
+    """Ok(()) => {
+                    submitted = true;
+                    // The independent fixture owns its native resources on one worker.
+                    // It holds no Activity or JVM references.
+                    if let Err(error) = std::thread::Builder::new()
+                        .name("consumer-media".into())
+                        .spawn(|| match media::verify() {
+                            Ok(()) => log::info!("Independent consumer verified limited BT.709 RGBA"),
+                            Err(error) => log::error!("Independent consumer media failed: {error}"),
+                        })
+                    {
+                        log::error!("Independent consumer media failed to start: {error}");
+                    }
+                },""",
+)
+shutil.copyfile(Path(__file__).with_name("media.rs"), app.with_name("media.rs"))
+shutil.copyfile(root / "examples/runnable/src/avc_bt709_container.inc",
+                app.with_name("avc_bt709_container.inc"))
+app.write_text(source, encoding="utf-8")
