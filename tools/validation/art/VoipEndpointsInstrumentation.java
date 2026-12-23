@@ -532,7 +532,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                     }
                     if (visible != null) {
                         final AudioFocusFixtureActivity window = visible;
-                        runOnMainSync(window::finish);
+                        runOnMainSync(new Runnable() {
+                            @Override public void run() { window.finish(); }
+                        });
                     }
                 }
             }
