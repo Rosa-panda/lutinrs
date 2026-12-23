@@ -40,7 +40,7 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
 
     private static native int writeFixture(Context context, Intent result, boolean fail);
 
-    static void verify(Context context, boolean fail) throws Exception {
+    static void verify(Context context, boolean fail) {
         Probe probe = new Probe();
         if (!ACTIVE.compareAndSet(null, probe)) throw new IllegalStateException("fixture already active");
         try {
@@ -61,6 +61,11 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
             } else if (receipt.error != null) {
                 throw new IllegalStateException("successful save produced a pipe error", receipt.error);
             }
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("document reader interrupted", error);
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException error) {
+            throw new IllegalStateException("document reader did not finish", error);
         } finally {
             ACTIVE.compareAndSet(probe, null);
             FutureTask<Receipt> reader = probe.reader;
