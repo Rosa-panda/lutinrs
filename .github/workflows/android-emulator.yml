@@ -381,22 +381,37 @@ jobs:
           sdkmanager --sdk_root="$ANDROID_HOME" --install "$image"
           printf 'no\n' | avdmanager create avd -n lutinrs-16k \
             --path "$ANDROID_AVD_HOME/lutinrs-16k.avd" -k "$image" --force
-          "$ANDROID_HOME/emulator/emulator" -avd lutinrs-16k -port 5556 \
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -avd lutinrs-16k -port 5556 -verbose \
             -camera-back none -camera-front none -no-window -no-audio -no-boot-anim \
             -no-snapshot -gpu swiftshader -accel on > emulator-16k.log 2>&1 &
           emulator_pid=$!
-          trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
+          cleanup() {
+            local rc=$?
+            if (( rc != 0 )); then
+              tail -150 emulator-16k.log >&2 || true
+              timeout 10 adb devices -l >&2 || true
+            fi
+            kill "$emulator_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
           export LUTINRS_TEST_EMULATOR=emulator-5556
-          timeout 120 adb -s "$LUTINRS_TEST_EMULATOR" wait-for-device
-          for attempt in {1..90}; do
+          boot=0
+          boot_deadline=$((SECONDS + 180))
+          while (( SECONDS < boot_deadline )); do
+            if ! kill -0 "$emulator_pid" 2>/dev/null; then
+              wait "$emulator_pid" || true
+              echo '16 KiB emulator exited before Android boot.' >&2
+              exit 1
+            fi
             boot=$(timeout 5 adb -s "$LUTINRS_TEST_EMULATOR" shell getprop sys.boot_completed | tr -d '\r' || true)
             if [[ $boot == 1 ]]; then break; fi
-            sleep 1
+            sleep 2
           done
-          test "$boot" = 1
-          if ! bash tools/validation/check-consumer-emulator.sh \
-            "$RUNNER_TEMP/direct-consumer/target/debug/apk/consumer-smoke.apk" \
-            35 dev.example.consumer.direct 16384; then
-            tail -60 emulator-16k.log
+          if [[ $boot != 1 ]]; then
+            echo '16 KiB Android guest did not finish booting within 180 seconds.' >&2
             exit 1
           fi
+          bash tools/validation/check-consumer-emulator.sh \
+            "$RUNNER_TEMP/direct-consumer/target/debug/apk/consumer-smoke.apk" \
+            35 dev.example.consumer.direct 16384
