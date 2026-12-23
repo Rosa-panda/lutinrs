@@ -102,6 +102,9 @@ extern "system" fn Java_dev_lutinrs_bindingprobe_RustPrivateService_onRebind(
     GENERATED_SERVICE_REBINDS.fetch_add(1, Ordering::Relaxed);
 }
 
+#[path = "audio_output_fixture.rs"]
+mod audio_output_fixture;
+
 static FIXTURE_VM: OnceLock<Vm<'static>> = OnceLock::new();
 thread_local! {
     static ACTIVE: RefCell<Option<Rc<PrivateServiceSession<'static, 'static>>>> = const { RefCell::new(None) };

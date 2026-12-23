@@ -61,4 +61,10 @@ fn main() {
     std::fs::write(out.join("app-trim-callback.dex"), trim)
         .expect("write app memory callback fixture");
 
+    let audio_inventory = lutin_android_bridge::audio_output_callback_class(
+        "Ldev/lutinrs/runnable/AudioOutputInventory;",
+    ).expect("emit app audio output inventory callback");
+    std::fs::write(out.join("audio-output-inventory.dex"), audio_inventory)
+        .expect("write audio output inventory fixture");
+
 }

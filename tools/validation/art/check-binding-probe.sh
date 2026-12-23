@@ -33,4 +33,5 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_rust_service_sealed=verified 
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_rust_service_unbind=verified Android main-thread Rust Service onUnbind exactly once on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_app_trim=verified own Application synthetic trim callback and exact removal on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_app_config_payload=verified exact synthetic Application configuration payload on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_audio_output_inventory=verified Android-delivered output categories and retired listener suppression on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1

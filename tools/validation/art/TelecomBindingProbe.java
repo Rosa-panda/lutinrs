@@ -25,6 +25,7 @@ public final class TelecomBindingProbe extends Instrumentation {
                                                    IBinder binder, boolean requireConnected);
     private static native int generatedPrivateServiceStep(Context context, ClassLoader parent, int step, int serviceKind);
     private static native int trimStep(Context context, ClassLoader parent, int phase);
+    private static native int audioOutputsStep(Context context, ClassLoader parent, int phase);
 
     private static final class PrivateConnection implements ServiceConnection {
         final CountDownLatch delivered = new CountDownLatch(1);
@@ -183,6 +184,34 @@ public final class TelecomBindingProbe extends Instrumentation {
         return status[0];
     }
 
+    private int runAudioOutputsStep(final Context context, final int phase) {
+        final int[] status = { -1 };
+        runOnMainSync(new Runnable() {
+            @Override public void run() {
+                status[0] = audioOutputsStep(context, context.getClassLoader(), phase);
+            }
+        });
+        return status[0];
+    }
+
+    private int checkAudioOutputs(Context context) throws InterruptedException {
+        int start = runAudioOutputsStep(context, 0);
+        try {
+            if (start != 0) return 100 + start;
+            final long deadline = SystemClock.elapsedRealtime() + 3500;
+            do {
+                final int status = runAudioOutputsStep(context, 1);
+                if (status == 0) return 0;
+                if (status != 1) return 120 + status;
+                Thread.sleep(20);
+            } while (SystemClock.elapsedRealtime() < deadline);
+            return 140;
+        } finally {
+            int ended = runAudioOutputsStep(context, 2);
+            if (ended != 0) throw new IllegalStateException("audio callback removal failed");
+        }
+    }
+
     @Override public void onCreate(Bundle extras) {
         super.onCreate(extras);
         start();
@@ -223,7 +252,13 @@ public final class TelecomBindingProbe extends Instrumentation {
                                     if (trimStatus == 0) {
                                         output.putString("lutinrs_app_trim", "verified own Application synthetic trim callback and exact removal on ART");
                                         output.putString("lutinrs_app_config_payload", "verified exact synthetic Application configuration payload on ART");
-                                        result = Activity.RESULT_OK;
+                                        int audioOutputs = checkAudioOutputs(getTargetContext());
+                                        if (audioOutputs == 0) {
+                                            output.putString("lutinrs_audio_output_inventory", "verified Android-delivered output categories and retired listener suppression on ART");
+                                            result = Activity.RESULT_OK;
+                                        } else {
+                                            output.putInt("lutinrs_audio_output_inventory_failure", audioOutputs);
+                                        }
                                     } else {
                                         output.putInt("lutinrs_app_trim_failure", trimStatus);
                                     }

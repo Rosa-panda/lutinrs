@@ -173,6 +173,19 @@ fn emit_default_network_callback(class: &str, include_policy: bool) -> Result<Ve
     Ok(dex::registered_subclass(class, PARENT, &methods[..count]))
 }
 
+/// Build a Rust-owned subclass for Android's public AudioDeviceCallback.
+/// Register the exact callbacks with JNI before constructing the object.
+pub fn audio_output_callback_class(class: &str) -> Result<Vec<u8>, Error> {
+    const PARENT: &str = "Landroid/media/AudioDeviceCallback;";
+    const INFO: &str = "[Landroid/media/AudioDeviceInfo;";
+    validate_app_subclass(class, PARENT)?;
+    let methods = [
+        Method { name: "onAudioDevicesAdded", ret: "V", params: &[INFO] },
+        Method { name: "onAudioDevicesRemoved", ret: "V", params: &[INFO] },
+    ];
+    Ok(dex::registered_subclass(class, PARENT, &methods))
+}
+
 fn validate_app_subclass(class: &str, parent: &str) -> Result<(), Error> {
     validate_classes(class, parent)?;
     if !class.contains('/')
@@ -298,6 +311,25 @@ mod tests {
             interface(CLASS, RUNNABLE, &[m]),
             Err(Error::InvalidMethodName)
         );
+    }
+
+    #[test]
+    fn audio_device_callback_dex_signatures_are_fixed_and_app_owned() {
+        let class = "Ldev/example/Outputs;";
+        let first = audio_output_callback_class(class).unwrap();
+        assert_eq!(first, audio_output_callback_class(class).unwrap());
+        assert_eq!(
+            audio_output_callback_class("Landroid/media/Outputs;"),
+            Err(Error::InvalidClass)
+        );
+        for value in [
+            "Landroid/media/AudioDeviceCallback;",
+            "[Landroid/media/AudioDeviceInfo;",
+            "onAudioDevicesAdded",
+            "onAudioDevicesRemoved",
+        ] {
+            assert!(first.windows(value.len()).any(|part| part == value.as_bytes()));
+        }
     }
 
     #[test]

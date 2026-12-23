@@ -113,6 +113,7 @@ pub enum NativeFacility {
     AppOwnedVoipDisconnectReason,
     AppOwnedVoipCallbackBudget,
     CommunicationOutputGate,
+    AppAudioOutputInventory,
     DefaultNetworkCallback,
     AppSocketRouting,
     DefaultNetworkPolicyCallback,
@@ -247,6 +248,7 @@ impl NativeFacility {
         Self::AppOwnedVoipDisconnectReason,
         Self::AppOwnedVoipCallbackBudget,
         Self::CommunicationOutputGate,
+        Self::AppAudioOutputInventory,
         Self::DefaultNetworkCallback,
         Self::AppSocketRouting,
         Self::DefaultNetworkPolicyCallback,
@@ -366,6 +368,7 @@ impl NativeFacility {
             Self::AppOwnedVoipDisconnectReason => "app-owned-voip-disconnect-reason",
             Self::AppOwnedVoipCallbackBudget => "app-owned-voip-callback-budget",
             Self::CommunicationOutputGate => "communication-output-gate",
+            Self::AppAudioOutputInventory => "app-audio-output-inventory",
             Self::DefaultNetworkCallback => "default-network-callback",
             Self::AppSocketRouting => "app-socket-routing",
             Self::DefaultNetworkPolicyCallback => "default-network-policy-callback",
@@ -460,7 +463,7 @@ impl NativeFacility {
             }
             PerformanceHint | AdpfScopedWorkers => (33, true),
             AdpfWorkerReplacement => (34, true),
-            CommunicationOutputGate => (26, true),
+            CommunicationOutputGate | AppAudioOutputInventory => (26, true),
             AppOwnedVoipAccount
             | AppOwnedVoipRegistrationObservation
             | AppOwnedVoipMuteObservation
@@ -593,6 +596,7 @@ mod tests {
             ),
             (NativeFacility::AppSocketRouting, "app-socket-routing", 23),
             (NativeFacility::CommunicationOutputGate, "communication-output-gate", 26),
+            (NativeFacility::AppAudioOutputInventory, "app-audio-output-inventory", 26),
             (NativeFacility::VulkanCoherentReadback, "vulkan-coherent-readback", 24),
             (NativeFacility::VulkanRgba8ImageReadback, "vulkan-rgba8-image-readback", 24),
             (NativeFacility::VulkanAndroidF16Readback, "vulkan-android-f16-readback", 30),

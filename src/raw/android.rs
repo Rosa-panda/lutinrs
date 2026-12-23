@@ -61,6 +61,10 @@ pub use clock::AndroidClockSnapshot;
 mod memory;
 pub use memory::AppMemoryInfo;
 mod memory_callbacks;
+mod audio_output_inventory;
+pub use audio_output_inventory::{
+    AppAudioOutputClose, AppAudioOutputRegistration, AppAudioOutputSubscription, AudioOutputType,
+};
 pub use memory_callbacks::{AppTrimClose, AppTrimRegistration, AppTrimSignal, AppTrimSubscription};
 #[path = "connectivity.rs"]
 mod connectivity;
