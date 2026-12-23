@@ -3,7 +3,7 @@ use super::super::{Env, Error, LocalInstance};
 use super::{MainThread, PrivateServiceSession, PrivateServiceSessionError};
 use core::{
     ffi::c_void,
-    ptr::{addr_of, NonNull},
+    ptr::NonNull,
 };
 use std::sync::OnceLock;
 
@@ -87,17 +87,11 @@ impl<'thread> ScopedLocalServiceBinder<'_, 'thread> {
         if self.env.exception_pending()? {
             return Err(Error::PendingException.into());
         }
-        let table = self.env.ready_table()?;
-        let delete = unsafe { addr_of!((*table).delete_local_ref).read() }
-            .ok_or(Error::MissingFunction("DeleteLocalRef"))?;
-        // SAFETY: exact public NDK converter; env and native strong ref are live.
-        let java =
-            unsafe { (self.api.to_java)(self.env.ptr.as_ptr().cast(), self.handle.as_ptr()) };
-        Ok(LocalInstance(self.env.owned_ref(
-            java,
-            delete,
-            "AIBinder_toJavaBinder",
-        )?))
+        // The public NDK docs describe a local result. Android 15's
+        // JavaBBinder path can instead return its preexisting strong global.
+        // Our native strong owner keeps it live while JNI normalizes it.
+        let java = unsafe { (self.api.to_java)(self.env.ptr.as_ptr().cast(), self.handle.as_ptr()) };
+        Ok(unsafe { self.env.own_platform_object_ref(java, "AIBinder_toJavaBinder")? })
     }
 }
 impl Drop for ScopedLocalServiceBinder<'_, '_> {

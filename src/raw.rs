@@ -16,6 +16,7 @@ type VersionFn = unsafe extern "system" fn(*mut RawEnv) -> i32;
 type FindClassFn = unsafe extern "system" fn(*mut RawEnv, *const c_char) -> *mut c_void;
 type NewGlobalRefFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void) -> *mut c_void;
 type DeleteRefFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void);
+type GetObjectRefTypeFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void) -> i32;
 type RegisterNativesFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, *const NativeMethod, i32) -> i32;
 type IsSameObjectFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, *mut c_void) -> u8;
@@ -201,6 +202,8 @@ struct NativeInterface {
     get_string_region: Option<GetStringRegionFn>,
     _before_exception_check: [Slot; 7],
     exception_check: Option<ExceptionCheckFn>,
+    _before_get_object_ref_type: [Slot; 3],
+    get_object_ref_type: Option<GetObjectRefTypeFn>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,6 +211,7 @@ pub enum Error {
     NullEnv,
     NullVm,
     WrongVm,
+    UnexpectedReferenceKind(i32),
     VmStatus { function: &'static str, code: i32 },
     NullTable,
     PendingException,
@@ -254,6 +258,9 @@ impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::NullVm => f.write_str("JavaVM pointer is null"),
+            Self::UnexpectedReferenceKind(kind) => {
+                write!(f, "unexpected platform JNI reference kind {kind}")
+            }
             Self::WrongVm => f.write_str("JNI reference belongs to a different JavaVM"),
             Self::VmStatus { function, code } => write!(f, "{function} returned JNI status {code}"),
             Self::NullEnv => f.write_str("JNIEnv pointer is null"),
@@ -989,6 +996,44 @@ impl<'thread> Env<'thread> {
         self.table()
     }
 
+    /// Own a platform-produced local reference or copy its still-live borrowed
+    /// global reference. Never delete a platform-owned global handle.
+    ///
+    /// # Safety
+    /// The argument is null or is a live reference returned by a platform API
+    /// whose ownership is either a transferred local or a borrowed strong
+    /// global. Any borrowed reference must outlive this normalization call.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub(crate) unsafe fn own_platform_object_ref(
+        &self,
+        object: *mut c_void,
+        operation: &'static str,
+    ) -> Result<LocalInstance<'_, 'thread>, Error> {
+        let object = self.checked_pointer(object, operation)?;
+        let table = self.ready_table()?;
+        // SAFETY: known stable JNI interface entries, including slot 232.
+        let (kind, new, delete) = unsafe {
+            (
+                core::ptr::addr_of!((*table).get_object_ref_type).read(),
+                core::ptr::addr_of!((*table).new_local_ref).read(),
+                core::ptr::addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let kind = kind.ok_or(Error::MissingFunction("GetObjectRefType"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        // SAFETY: caller promises the handle is alive in this VM.
+        let local = match unsafe { kind(self.ptr.as_ptr(), object.as_ptr()) } {
+            1 => object.as_ptr(),
+            2 => {
+                let new = new.ok_or(Error::MissingFunction("NewLocalRef"))?;
+                // The original global stays owned by the platform.
+                unsafe { new(self.ptr.as_ptr(), object.as_ptr()) }
+            }
+            unexpected => return Err(Error::UnexpectedReferenceKind(unexpected)),
+        };
+        self.owned_ref(local, delete, operation).map(LocalInstance)
+    }
+
     /// Compare two live strong references in this VM without resolving
     /// identifiers or invoking Java equality methods.
     ///
@@ -1579,6 +1624,10 @@ mod tests {
         assert_eq!(core::mem::offset_of!(NativeMethod<'_>, descriptor), size);
         assert_eq!(core::mem::offset_of!(NativeMethod<'_>, function), 2 * size);
         assert_eq!(
+            core::mem::offset_of!(NativeInterface, get_object_ref_type),
+            232 * size
+        );
+        assert_eq!(
             core::mem::offset_of!(NativeInterface, exception_check),
             228 * size
         );
@@ -1674,6 +1723,8 @@ mod tests {
             get_string_region: None,
             _before_exception_check: [None; 7],
             exception_check: Some(fake_exception),
+            _before_get_object_ref_type: [None; 3],
+            get_object_ref_type: None,
         };
         let mut ptr: RawEnv = &table;
         let env = unsafe { Env::from_raw(core::ptr::addr_of_mut!(ptr).cast()) }.unwrap();
@@ -1788,6 +1839,8 @@ mod tests {
             get_string_region: None,
             _before_exception_check: [None; 7],
             exception_check: None,
+            _before_get_object_ref_type: [None; 3],
+            get_object_ref_type: None,
         };
         ptr = &table;
         let env = unsafe { Env::from_raw(core::ptr::addr_of_mut!(ptr).cast()) }.unwrap();

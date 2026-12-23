@@ -2442,3 +2442,24 @@ extern "system" fn Java_JniSmoke_privateServiceContract(
         Err(error) => { eprintln!("private service CheckJNI: {error}"); 1 }
     }
 }
+
+#[no_mangle]
+extern "system" fn Java_JniSmoke_normalizePlatformRefs(ptr: *mut c_void, _: *mut c_void) -> i32 {
+    let result = || -> Result<bool, Error> {
+        let env = unsafe { Env::from_raw(ptr)? };
+        let class = env.find_class(c"java/lang/Object")?;
+        let global = class.to_global()?;
+        let original = NonNull::new(global.as_raw()).ok_or(Error::NullResult("global fixture"))?;
+        let copied = unsafe { env.own_platform_object_ref(global.as_raw(), "borrowed global fixture")? };
+        let cloned = NonNull::new(copied.as_raw()).ok_or(Error::NullResult("local copy fixture"))?;
+        if !unsafe { env.is_same_object(original, cloned)? } { return Ok(false); }
+        drop(copied);
+        // The original global must still work after the owned local is dropped.
+        let again = unsafe { env.own_platform_object_ref(global.as_raw(), "second borrowed global fixture")? };
+        drop(again);
+        let local = unsafe { class.alloc_instance()? }.into_raw();
+        let owned = unsafe { env.own_platform_object_ref(local, "transferred local fixture")? };
+        Ok(!owned.as_raw().is_null())
+    };
+    if matches!(result(), Ok(true)) { 0 } else { 1 }
+}

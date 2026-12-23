@@ -102,3 +102,14 @@ fixture verifies an actual local Binder identity after the Java–NDK–Java
 round trip and confirms it is no longer available via the session after
 unbind. See [public NDK Binder JNI and ownership APIs](https://developer.android.com/ndk/reference/group/ndk-binder)
 and [AOSP Android 15 native binder implementation](https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-15.0.0_r1/libs/binder/ndk/).
+
+Android 15 can return its existing **borrowed global** JNI reference when
+projecting an originally Java-owned local Binder, despite the general
+NDK description of a local result. Rust checks the actual
+[JNI reference kind](https://docs.oracle.com/en/java/javase/25/docs/specs/jni/functions.html#getobjectreftype),
+takes ownership only of transferred locals, and duplicates borrowed
+globals with NewLocalRef while the NDK strong owner is alive. It never
+deletes a platform-owned global. See
+[Android 15 JavaBBinder projection](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/jni/android_util_Binder.cpp#L757-L770).
+Desktop CheckJNI verifies both ownership paths and that the borrowed
+global remains valid after dropping the Rust-owned copy.

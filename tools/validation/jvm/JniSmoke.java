@@ -2,6 +2,7 @@
 public final class JniSmoke {
     private static native int bind(ClassLoader loader);
     private static native int missingClass();
+    private static native int normalizePlatformRefs();
     private static native int privateServiceContract(android.content.Context context,
             android.content.ServiceConnection connection, int mode);
     private static native int loadClass(ClassLoader loader, int mode) throws ClassNotFoundException;
@@ -692,6 +693,7 @@ public final class JniSmoke {
                 throw new AssertionError("private Service submission/cleanup mismatch: " + mode);
             }
         }
+        if (normalizePlatformRefs() != 0) throw new AssertionError("JNI returned reference ownership mismatch");
         System.out.println("Direct JNI smoke passed");
     }
 }

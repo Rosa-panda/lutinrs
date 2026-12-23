@@ -8,6 +8,14 @@ trap 'rm -f "$src"' EXIT
 cat > "$src" <<'C'
 #include <stddef.h>
 #include <jni.h>
+#include <stddef.h>
+_Static_assert(offsetof(struct JNINativeInterface, GetObjectRefType)==232*sizeof(void*),
+               "JNI reference-kind slot");
+_Static_assert(sizeof(jobjectRefType)==4 && JNILocalRefType==1 && JNIGlobalRefType==2,
+               "JNI reference-kind ABI");
+_Static_assert(__builtin_types_compatible_p(
+                   __typeof__(((struct JNINativeInterface*)0)->GetObjectRefType),
+                   jobjectRefType (*)(JNIEnv*, jobject)), "JNI GetObjectRefType prototype");
 _Static_assert(sizeof(jint) == 4, "JNI integer width");
 _Static_assert(sizeof(jboolean) == 1, "JNI boolean width");
 _Static_assert(offsetof(struct JNINativeInterface, GetVersion) == 4 * sizeof(void *), "GetVersion slot");
