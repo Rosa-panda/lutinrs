@@ -1,6 +1,11 @@
 //! Unnamed app-owned Unix channel for one descriptor or one bounded batch.
 //! No public address, foreign peer discovery, or implicit blocking.
-use super::fence_wait::{read_or_terminal_once, wait_until_ready};
+use super::{
+    event_counter::NativeEventCounter,
+    fence_wait::{
+        read_or_cancel_once, read_or_terminal_once, wait_until_ready, CancellableReadiness,
+    },
+};
 use core::{ffi::c_void, mem::size_of, ptr};
 use std::{
     io,
@@ -165,6 +170,15 @@ pub enum ReceivedAppFdBatch {
     Batch(AppFdBatch),
 }
 
+/// Outcome of an explicitly cancellable worker wait.
+#[derive(Debug)]
+pub enum AppFdBatchWait {
+    TimedOut,
+    Closed,
+    Cancelled,
+    Batch(AppFdBatch),
+}
+
 /// Create a separate app-private, nonblocking, close-on-exec batch pair.
 /// No pathname is bound and no peers can be discovered or accepted.
 pub fn app_fd_batch_channel() -> io::Result<(AppFdBatchSender, AppFdBatchReceiver)> {
@@ -217,6 +231,34 @@ impl AppFdBatchReceiver {
     /// the single-descriptor channel. Positive timeouts are for workers.
     pub fn receive_with_timeout(&mut self, timeout: Duration) -> io::Result<ReceivedAppFdBatch> {
         receive_rights_with_timeout(self.0.as_fd(), Wire::Batch, timeout)
+    }
+
+    /// Wait on an app-owned cancellation counter and the channel together.
+    /// If both are ready in the same poll, cancellation wins without
+    /// dequeueing the batch. The caller owns clearing the counter. A signal
+    /// arriving after that poll cannot recall an already admitted receive.
+    /// Use positive timeouts on workers, not main or real-time threads.
+    pub fn receive_cancellable(
+        &mut self,
+        timeout: Duration,
+        cancellation: &NativeEventCounter,
+    ) -> io::Result<AppFdBatchWait> {
+        let fd = self.0.as_fd();
+        let cancel = cancellation.borrowed_poll_fd();
+        let mut received = None;
+        wait_until_ready(timeout, Instant::now, |millis| {
+            received = match read_or_cancel_once(fd, cancel, millis)? {
+                CancellableReadiness::Pending => None,
+                CancellableReadiness::Cancelled => Some(AppFdBatchWait::Cancelled),
+                CancellableReadiness::Ready => match receive_rights(fd, Wire::Batch)? {
+                    ReceivedAppFdBatch::WouldBlock => None,
+                    ReceivedAppFdBatch::Closed => Some(AppFdBatchWait::Closed),
+                    ReceivedAppFdBatch::Batch(batch) => Some(AppFdBatchWait::Batch(batch)),
+                },
+            };
+            Ok(received.is_some())
+        })?;
+        Ok(received.unwrap_or(AppFdBatchWait::TimedOut))
     }
 
     /// Receive an entire record or none. Each received descriptor is
@@ -450,7 +492,9 @@ mod tests {
         imported.read_exact(&mut bytes).unwrap();
         assert_eq!(&bytes, b"ready");
         assert!(matches!(
-            receiver.receive_with_timeout(Duration::ZERO).unwrap(),
+            receiver
+                .receive_with_timeout(Duration::from_millis(200))
+                .unwrap(),
             ReceivedAppFd::Closed
         ));
     }
@@ -508,8 +552,76 @@ mod tests {
             assert_eq!(label, [i as u8]);
         }
         assert!(matches!(
-            receiver.receive().unwrap(),
+            receiver
+                .receive_with_timeout(Duration::from_millis(200))
+                .unwrap(),
             ReceivedAppFdBatch::Closed
+        ));
+    }
+
+    #[test]
+    fn pending_batch_is_not_dequeued_by_cancellation() {
+        use core::num::NonZeroU64;
+        let (sender, mut receiver) = app_fd_batch_channel().unwrap();
+        let mut cancellation = NativeEventCounter::new().unwrap();
+        let notify = cancellation.sender().unwrap();
+        assert!(matches!(
+            receiver
+                .receive_cancellable(Duration::ZERO, &cancellation)
+                .unwrap(),
+            AppFdBatchWait::TimedOut
+        ));
+        let (fd, _peer) = UnixStream::pair().unwrap();
+        sender.send(&[fd.as_fd()]).unwrap();
+        drop(sender);
+        notify.notify(NonZeroU64::MIN).unwrap();
+        for _ in 0..2 {
+            assert!(matches!(
+                receiver
+                    .receive_cancellable(Duration::ZERO, &cancellation)
+                    .unwrap(),
+                AppFdBatchWait::Cancelled
+            ));
+        }
+        assert_eq!(cancellation.try_take().unwrap(), Some(NonZeroU64::MIN));
+        let AppFdBatchWait::Batch(delivered) = receiver
+            .receive_cancellable(Duration::ZERO, &cancellation)
+            .unwrap()
+        else {
+            panic!("cancellation consumed the queued batch");
+        };
+        assert_eq!(delivered.len(), 1);
+        assert!(matches!(
+            receiver
+                .receive_cancellable(Duration::from_millis(200), &cancellation)
+                .unwrap(),
+            AppFdBatchWait::Closed
+        ));
+    }
+
+    #[test]
+    fn cancellation_from_worker_wakes_live_empty_channel() {
+        use core::num::NonZeroU64;
+        let (_sender, mut receiver) = app_fd_batch_channel().unwrap();
+        let mut cancellation = NativeEventCounter::new().unwrap();
+        let notify = cancellation.sender().unwrap();
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(5));
+            notify.notify(NonZeroU64::MIN).unwrap();
+        });
+        assert!(matches!(
+            receiver
+                .receive_cancellable(Duration::from_secs(1), &cancellation)
+                .unwrap(),
+            AppFdBatchWait::Cancelled
+        ));
+        worker.join().unwrap();
+        assert_eq!(cancellation.try_take().unwrap(), Some(NonZeroU64::MIN));
+        assert!(matches!(
+            receiver
+                .receive_cancellable(Duration::ZERO, &cancellation)
+                .unwrap(),
+            AppFdBatchWait::TimedOut
         ));
     }
 
@@ -645,6 +757,11 @@ mod tests {
         imported.read_exact(&mut bytes).unwrap();
         assert_eq!(&bytes, b"own");
         drop(sender);
-        assert!(matches!(receiver.receive().unwrap(), ReceivedAppFd::Closed));
+        assert!(matches!(
+            receiver
+                .receive_with_timeout(Duration::from_millis(200))
+                .unwrap(),
+            ReceivedAppFd::Closed
+        ));
     }
 }

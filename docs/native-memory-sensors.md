@@ -329,3 +329,16 @@ checks both byte labels in order, and only then sees channel closure.
 References: [Linux SCM_RIGHTS contract, man-pages 6.13](https://kernel.googlesource.com/pub/scm/docs/man-pages/man-pages/+/refs/tags/man-pages-6.13/man/man7/unix.7),
 [recvmsg and MSG_CMSG_CLOEXEC](https://www.man7.org/linux/man-pages/man2/recvmsg.2.html)
 and [nix 0.29 sendmsg/cmsg implementation](https://fuchsia.googlesource.com/fuchsia/+/9619ca99dd1cc5ada4ca8b1cf0f857939e50feb4/third_party/rust_crates/vendor/nix-0.29.0/src/sys/socket/mod.rs).
+
+A worker may use `AppFdBatchReceiver::receive_cancellable` with a dedicated
+`NativeEventCounter`. One `poll` observes the channel and eventfd. If both
+are readable in the same observation, cancellation wins and leaves the
+batch queued. The caller may acknowledge cancellation by draining the
+counter; receipt itself does not clear it. A later notification cannot
+recall a receive already admitted by poll. Timeout, peer closure, and
+cancellation remain distinct and the existing monotonic deadline is not
+extended by an interrupted poll.
+
+Sources: [poll(2)](https://man7.org/linux/man-pages/man2/poll.2.html),
+[eventfd(2)](https://man7.org/linux/man-pages/man2/eventfd.2.html),
+and [AOSP Android 15 Looper's eventfd wake](https://github.com/aosp-mirror/platform_system_core/blob/android-15.0.0_r1/libutils/Looper.cpp#L410-L429).

@@ -305,6 +305,6 @@ pub use trace::{
 mod descriptor_channel;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 pub use descriptor_channel::{
-    app_fd_batch_channel, app_fd_channel, AppFdBatch, AppFdBatchReceiver, AppFdBatchSender,
+    app_fd_batch_channel, app_fd_channel, AppFdBatch, AppFdBatchReceiver, AppFdBatchSender, AppFdBatchWait,
     AppFdReceiver, AppFdSender, ReceivedAppFd, ReceivedAppFdBatch, MAX_APP_FD_BATCH,
 };

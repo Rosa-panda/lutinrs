@@ -78,3 +78,51 @@ fn check_batch() -> Result<(), i32> {
     }
     Ok(())
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkAppFdBatchCancellation(
+    _: *mut c_void,
+    _: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::native::{AppFdBatchWait, NativeEventCounter};
+    use std::num::NonZeroU64;
+    let result = (|| -> Result<(), i32> {
+        let (sender, mut receiver) = app_fd_batch_channel().map_err(|_| 1)?;
+        let mut signal = NativeEventCounter::new().map_err(|_| 2)?;
+        let writer = signal.sender().map_err(|_| 2)?;
+        let (first, _peer_a) = UnixStream::pair().map_err(|_| 3)?;
+        let (second, _peer_b) = UnixStream::pair().map_err(|_| 3)?;
+        sender
+            .send(&[first.as_fd(), second.as_fd()])
+            .map_err(|_| 4)?;
+        writer.notify(NonZeroU64::MIN).map_err(|_| 5)?;
+        drop((first, second, sender));
+        if !matches!(
+            receiver
+                .receive_cancellable(Duration::ZERO, &signal)
+                .map_err(|_| 6)?,
+            AppFdBatchWait::Cancelled
+        ) || signal.try_take().map_err(|_| 6)? != Some(NonZeroU64::MIN)
+        {
+            return Err(6);
+        }
+        let AppFdBatchWait::Batch(batch) = receiver
+            .receive_cancellable(Duration::ZERO, &signal)
+            .map_err(|_| 7)?
+        else {
+            return Err(7);
+        };
+        if batch.len() != 2
+            || !matches!(
+                receiver
+                    .receive_cancellable(Duration::ZERO, &signal)
+                    .map_err(|_| 8)?,
+                AppFdBatchWait::Closed
+            )
+        {
+            return Err(8);
+        }
+        Ok(())
+    })();
+    result.err().unwrap_or_default()
+}

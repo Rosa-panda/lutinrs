@@ -69,35 +69,83 @@ mod owned_read_poll {
     const POLLHUP: i16 = 16;
     const POLLNVAL: i16 = 32;
 
+    fn readable(fd: BorrowedFd<'_>) -> PollFd {
+        PollFd {
+            fd: fd.as_raw_fd(),
+            events: POLLIN,
+            revents: 0,
+        }
+    }
+
+    fn poll_live(descriptors: &mut [PollFd], timeout_ms: i32) -> io::Result<()> {
+        // SAFETY: private callers supply one or two live borrowed FDs
+        // and one writable pollfd per descriptor, within both nfds_t widths.
+        let result = unsafe {
+            poll(
+                descriptors.as_mut_ptr(),
+                descriptors.len() as Nfds,
+                timeout_ms,
+            )
+        };
+        if result < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if descriptors.iter().any(|fd| fd.revents & POLLNVAL != 0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid native descriptor",
+            ));
+        }
+        Ok(())
+    }
+
+    fn read_or_terminal(events: i16) -> io::Result<bool> {
+        if events == 0 {
+            Ok(false)
+        } else if events & (POLLIN | POLLERR | POLLHUP) != 0 {
+            Ok(true)
+        } else {
+            Err(io::Error::other("unexpected native descriptor readiness"))
+        }
+    }
+
     pub(in crate::native) fn read_or_terminal_once(
         fd: BorrowedFd<'_>,
         timeout_ms: i32,
     ) -> io::Result<bool> {
-        let mut descriptor = PollFd {
-            fd: fd.as_raw_fd(),
-            events: POLLIN,
-            revents: 0,
-        };
-        // SAFETY: one live borrowed descriptor and one writable pollfd.
-        let result = unsafe { poll(&mut descriptor, 1, timeout_ms) };
-        if result < 0 {
-            return Err(io::Error::last_os_error());
+        let mut descriptor = [readable(fd)];
+        poll_live(&mut descriptor, timeout_ms)?;
+        read_or_terminal(descriptor[0].revents)
+    }
+
+    pub(in crate::native) enum CancellableReadiness {
+        Pending,
+        Ready,
+        Cancelled,
+    }
+
+    pub(in crate::native) fn read_or_cancel_once(
+        fd: BorrowedFd<'_>,
+        cancellation: BorrowedFd<'_>,
+        timeout_ms: i32,
+    ) -> io::Result<CancellableReadiness> {
+        let mut descriptors = [readable(fd), readable(cancellation)];
+        poll_live(&mut descriptors, timeout_ms)?;
+        match descriptors[1].revents {
+            events if events & POLLIN != 0 => Ok(CancellableReadiness::Cancelled),
+            0 if read_or_terminal(descriptors[0].revents)? => Ok(CancellableReadiness::Ready),
+            0 => Ok(CancellableReadiness::Pending),
+            _ => Err(io::Error::other(
+                "unexpected cancellation eventfd readiness",
+            )),
         }
-        if result == 0 {
-            return Ok(false);
-        }
-        if descriptor.revents & POLLNVAL != 0 {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid native descriptor"));
-        }
-        if descriptor.revents & (POLLIN | POLLERR | POLLHUP) != 0 {
-            return Ok(true);
-        }
-        Err(io::Error::other("unexpected native descriptor readiness"))
     }
 }
 
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
-pub(super) use owned_read_poll::read_or_terminal_once;
+pub(super) use owned_read_poll::{
+    read_or_cancel_once, read_or_terminal_once, CancellableReadiness,
+};
 
 #[cfg(test)]
 mod tests {

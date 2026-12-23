@@ -2,7 +2,7 @@
 use core::num::NonZeroU64;
 use std::{
     io,
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
 };
 
 const EFD_NONBLOCK: i32 = 0x800;
@@ -45,6 +45,10 @@ impl NativeEventCounter {
     /// Duplicate only for poll registration; consume via the owning counter.
     pub fn try_clone_poll_fd(&self) -> io::Result<OwnedFd> {
         self.0.try_clone()
+    }
+
+    pub(super) fn borrowed_poll_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
     }
 
     pub fn sender(&self) -> io::Result<NativeEventSender> {
