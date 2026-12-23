@@ -77,3 +77,16 @@ Unbinding retires this reference; it cannot revoke independent aliases
 or make a liveness guarantee. The API does not issue a transaction or
 access an external service. The Android fixture checks object identity
 against the framework-delivered Binder and verifies absence after release.
+
+To generate the app's callback ahead of launch:
+
+```sh
+lutinrs private-service-callback --package-id dev.example.app --output private-service-connection.dex
+```
+
+The default class is `dev.example.app.LutinRsPrivateServiceConnection`.
+Use the matching DEX descriptor and four typed Rust callbacks when calling
+`Env::bind_private_service_connection_class`. The CLI writes only a new
+DEX, never edits a manifest or grants a permission. A Cargo `build.rs` can
+use `private_service_connection_spec` directly, as the runnable fixture
+does; class loading and native registration still occur only at runtime.

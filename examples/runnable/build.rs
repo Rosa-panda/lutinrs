@@ -1,5 +1,6 @@
 mod callback;
 mod frames;
+mod private_service_spec;
 use callback::CALLBACK_SPEC;
 
 fn main() {
@@ -48,4 +49,10 @@ fn main() {
     .expect("emit default-network delivery callback");
     std::fs::write(out.join("network-delivery.dex"), delivery)
         .expect("write default-network delivery fixture");
+    println!("cargo:rerun-if-changed=private_service_spec.rs");
+    let private_service = lutin_android_bridge::private_service_connection_spec(
+        private_service_spec::PRIVATE_CONNECTION_CLASS,
+    ).emit_dex().expect("emit app-private ServiceConnection callback");
+    std::fs::write(out.join("private-service-connection.dex"), private_service)
+        .expect("write app-private ServiceConnection fixture");
 }

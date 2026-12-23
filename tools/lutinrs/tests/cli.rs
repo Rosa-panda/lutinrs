@@ -192,3 +192,35 @@ fn capabilities_reports_explicit_android_api_and_abi_without_acting_on_a_device(
     ));
     assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn private_service_callback_cli_emits_exact_app_dex_without_overwriting() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = "service.dex";
+    passing(invoke(tmp.path(), &[
+        "private-service-callback", "--package-id", "dev.example.owned", "--output", file,
+    ]));
+    let expected = lutin_android_bridge::private_service_connection_spec(
+        "Ldev/example/owned/LutinRsPrivateServiceConnection;"
+    ).emit_dex().unwrap();
+    assert_eq!(fs::read(tmp.path().join(file)).unwrap(), expected);
+    failing(invoke(tmp.path(), &[
+        "private-service-callback", "--package-id", "dev.example.owned", "--output", file,
+    ]));
+    assert_eq!(fs::read(tmp.path().join(file)).unwrap(), expected);
+    for wrong in ["dev.example.ownedX.Other", "dev.other.Other", "dev.example.owned.Bad/Name"] {
+        failing(invoke(tmp.path(), &[
+            "private-service-callback", "--package-id", "dev.example.owned",
+            "--class", wrong, "--output", "refused.dex",
+        ]));
+        assert!(!tmp.path().join("refused.dex").exists());
+    }
+    passing(invoke(tmp.path(), &[
+        "private-service-callback", "--package-id", "dev.example.owned",
+        "--class", "dev.example.owned.Custom", "--output", "custom.dex",
+    ]));
+    let custom = lutin_android_bridge::private_service_connection_spec("Ldev/example/owned/Custom;")
+        .emit_dex().unwrap();
+    assert_eq!(fs::read(tmp.path().join("custom.dex")).unwrap(), custom);
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
+}

@@ -8,6 +8,7 @@ use std::{
     process::ExitCode,
 };
 
+mod private_service_callback;
 mod project;
 mod spec;
 mod telecom_binding;
@@ -49,6 +50,15 @@ enum Command {
     /// Generate DEX from a declaration; refuse to overwrite an existing file.
     Emit {
         spec: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+    },
+    /// Emit the app-owned ServiceConnection callback class as a single DEX.
+    PrivateServiceCallback {
+        #[arg(long)]
+        package_id: String,
+        #[arg(long)]
+        class: Option<String>,
         #[arg(short, long)]
         output: PathBuf,
     },
@@ -96,6 +106,10 @@ fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             let bytes = spec::emit(&path)?;
             project::write_new(&output, &bytes)?;
             println!("Wrote {} DEX bytes to {}", bytes.len(), output.display());
+        }
+        Command::PrivateServiceCallback { package_id, class, output } => {
+            let name = private_service_callback::emit(&output, &package_id, class.as_deref())?;
+            println!("Wrote private ServiceConnection DEX for {name} to {}", output.display());
         }
         Command::TelecomBinding {
             package_id,
