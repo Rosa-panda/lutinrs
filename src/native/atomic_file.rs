@@ -779,9 +779,15 @@ mod tests {
             StagedPipeProgress::WouldBlock
         );
         drop(writer);
+        // In the parallel suite a subprocess may briefly hold an
+        // inherited writer until exec closes its close-on-exec descriptor.
+        // Require EOF, but allow the kernel to publish that readiness.
+        let cancellation = crate::native::NativeEventCounter::new().unwrap();
         assert_eq!(
-            stage.try_stage_pipe(&mut reader, 8).unwrap(),
-            StagedPipeProgress::EndOfStream
+            stage.stage_pipe_cancellable(
+                &mut reader, 8, std::time::Duration::from_millis(250), &cancellation,
+            ).unwrap(),
+            CancellableStagedPipe::EndOfStream
         );
         stage.write_all(b"]").unwrap();
         assert_eq!(fs::read(path.join(target)).unwrap(), b"published");

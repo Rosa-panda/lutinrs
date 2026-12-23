@@ -531,3 +531,35 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateU
     };
     check().err().map_or(0, i32::from)
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateUdpPathMtu(
+    _: *mut c_void,
+    _: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::native::{connected_udp_path_mtu, UdpPathFamily};
+    use std::net::UdpSocket;
+    let check = || -> Result<(), i32> {
+        for (address, family) in [("127.0.0.1:0", UdpPathFamily::Ipv4), ("[::1]:0", UdpPathFamily::Ipv6)] {
+            let sender = UdpSocket::bind(address).map_err(|_| 1)?;
+            let receiver = UdpSocket::bind(address).map_err(|_| 2)?;
+            if connected_udp_path_mtu(&sender).is_ok() { return Err(3); }
+            sender.connect(receiver.local_addr().map_err(|_| 4)?).map_err(|_| 4)?;
+            let mtu = connected_udp_path_mtu(&sender).map_err(|_| 5)?;
+            if mtu.family() != family || !mtu.base_header_payload_ceiling().is_some_and(|n| n >= 3) {
+                return Err(6);
+            }
+            receiver.set_read_timeout(Some(Duration::from_millis(350))).map_err(|_| 7)?;
+            let mut label = [0_u8; 3];
+            if sender.send(b"mtu").map_err(|_| 7)? != 3
+                || receiver.recv(&mut label).map_err(|_| 7)? != 3
+                || label != *b"mtu"
+                || connected_udp_path_mtu(&sender).map_err(|_| 8)? != mtu
+            {
+                return Err(8);
+            }
+        }
+        Ok(())
+    };
+    check().err().unwrap_or_default()
+}

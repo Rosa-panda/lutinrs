@@ -494,10 +494,10 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 result.putString("lutinrs_camera_metadata", "verified native virtual camera static metadata copy and stream tuples without capture");
                 result.putString("lutinrs_camera_intrinsics", hasIntrinsics
                     ? "verified copied virtual camera intrinsics and pinhole projection without capture"
-                    : "verified pinhole projection; virtual camera did not report optional intrinsics");
+                    : "verified pinhole projection; calibration not visible to the permission-free test app");
                 result.putString("lutinrs_camera_legacy_fit", hasLegacyLensFit
                     ? "verified copied virtual legacy lens fit and corrected-to-source mapping"
-                    : "verified legacy mapping; virtual camera did not report optional legacy lens fit");
+                    : "verified legacy mapping; fit not visible to the permission-free test app");
             } else {
                 result.putInt("camera_metadata_verification_status", camera);
             }

@@ -161,6 +161,11 @@ impl TimestampedUdp {
         Ok(Self(socket))
     }
 
+    /// Read the same socket's cached path MTU without changing its timestamp or queue options.
+    pub fn path_mtu(&self) -> io::Result<super::ConnectedUdpPathMtu> {
+        super::connected_udp_path_mtu(&self.0)
+    }
+
     /// Opt in to kernel SO_RXQ_OVFL records on this socket. Changing this
     /// option does not read, drain, resize, or otherwise alter its queue.
     pub fn enable_queue_drop_count(&mut self) -> io::Result<()> {
@@ -315,6 +320,11 @@ impl ConnectedUdpBatchSender {
             return Err((socket, error));
         }
         Ok(Self(socket))
+    }
+
+    /// Read the cached path MTU for this sender's existing connection.
+    pub fn path_mtu(&self) -> io::Result<super::ConnectedUdpPathMtu> {
+        super::connected_udp_path_mtu(&self.0)
     }
 
     /// Offer one to eight datagrams to the kernel with one nonblocking call.

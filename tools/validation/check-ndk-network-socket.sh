@@ -11,6 +11,8 @@ cat > "$src" <<'C'
 #include <linux/time_types.h>
 #include <linux/tcp.h>
 #include <netinet/in.h>
+#include <linux/in.h>
+#include <linux/in6.h>
 #include <stddef.h>
 static_assert(std::is_same_v<net_handle_t,uint64_t>);
 static_assert(std::is_same_v<decltype(&android_setsocknetwork),int(*)(uint64_t,int)>);
@@ -40,6 +42,7 @@ static_assert(std::is_same_v<decltype(&recvmmsg),int(*)(int,mmsghdr*,unsigned in
 static_assert(std::is_same_v<decltype(&setsockopt),int(*)(int,int,int,const void*,socklen_t)>);
 
 static_assert(SOL_SOCKET==1 && SO_KEEPALIVE==9 && TCP_KEEPIDLE==4 && TCP_KEEPINTVL==5 && TCP_KEEPCNT==6);
+static_assert(IPPROTO_IP==0 && IP_MTU==14 && IPPROTO_IPV6==41 && IPV6_MTU==24);
 static_assert(IPPROTO_TCP==6 && TCP_INFO==11 && TCP_USER_TIMEOUT==18 && TCP_NOTSENT_LOWAT==25);
 static_assert(std::is_same_v<decltype(&getsockopt),int(*)(int,int,int,void*,socklen_t*)>);
 static_assert(offsetof(tcp_info,tcpi_state)==0 && offsetof(tcp_info,tcpi_unacked)==24);

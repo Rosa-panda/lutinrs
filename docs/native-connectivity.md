@@ -256,3 +256,24 @@ The private loopback fixture verifies both cases and the original data.
 References: [recv(2)](https://man7.org/linux/man-pages/man2/recv.2.html),
 [Linux v6.6 UDP receive path](https://raw.githubusercontent.com/torvalds/linux/v6.6/net/ipv4/udp.c),
 and [Android 15 Bionic socket flags](https://raw.githubusercontent.com/aosp-mirror/platform_bionic/android-15.0.0_r1/libc/include/sys/socket.h).
+
+### Read a connected UDP path's current packet ceiling
+
+`connected_udp_path_mtu` reads the kernel's cached IP-layer MTU from
+an app-owned connected IPv4 or IPv6 UDP socket. It sends no traffic,
+changes no socket settings, and never exposes the peer address. The
+caller must serialize reconnects. The timestamped and batch-send owners
+can query the same socket through their `path_mtu` methods. IPv4-mapped IPv6 is left explicitly
+unsupported rather than guessing an effective option or header size.
+Results can change after routing changes; callers still handle send
+errors independently. The optional base-header payload calculation
+does not account for IP options, extension headers, encapsulation,
+or IPv6 jumbograms. It is not a path probe, rate test, or delivery
+guarantee.
+
+Sources: [IPv4 IP_MTU](https://man7.org/linux/man-pages/man7/ip.7.html),
+[IPv6 connected MTU convention, RFC 3542 §11.3](https://datatracker.ietf.org/doc/html/rfc3542#section-11.3)
+and the [Linux v6.12 IPv4](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/ip_sockglue.c) /
+[IPv6 socket options](https://github.com/torvalds/linux/blob/v6.12/net/ipv6/ipv6_sockglue.c).
+The dual-family fixture uses only private loopback, including an
+unconnected rejection and a small ordinary datagram after observation.

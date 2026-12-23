@@ -16,6 +16,7 @@ public final class NetworkDeliveryProbe extends Instrumentation {
     private static native int verifyPrivateDatagramTimestamp();
     private static native int verifyPrivateTcpInfo();
     private static native int verifyPrivateUdpPeek();
+    private static native int verifyPrivateUdpPathMtu();
 
     @Override public void onCreate(Bundle extras) {
         super.onCreate(extras);
@@ -81,6 +82,13 @@ public final class NetworkDeliveryProbe extends Instrumentation {
                         return;
                     }
                     output.putString("lutinrs_udp_datagram_size", "verified nonconsuming UDP datagram length including zero-length packet on private loopback only");
+                    final int mtu = verifyPrivateUdpPathMtu();
+                    if (mtu != 0) {
+                        output.putInt("lutinrs_udp_path_mtu_failure", mtu);
+                        finish(result, output);
+                        return;
+                    }
+                    output.putString("lutinrs_udp_path_mtu", "verified connected IPv4 and IPv6 UDP MTU on private loopback only");
                     int tcp = verifyPrivateTcpInfo();
                     if (tcp != 0) {
                         output.putInt("lutinrs_tcp_info_failure", tcp);
