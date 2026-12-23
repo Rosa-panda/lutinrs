@@ -506,3 +506,16 @@ the role. [Android 35 framework source](https://android.googlesource.com/platfor
 shows the call is scoped to the Context package. The disposable
 Android fixture compares Rust JNI with the public Java read, rejects
 a non-Context object, and verifies that the app was not made a dialer.
+
+
+`Env::device_telecom_features` reads three static public system
+feature declarations from PackageManager. Legacy `FEATURE_TELEPHONY`
+only indicates support for telephony radio/data; it does not stand in
+for the API 33 split `FEATURE_TELECOM` and
+`FEATURE_TELEPHONY_CALLING`, which are each reported independently.
+Before API 33 those two names are marked not defined, not falsely
+absent. These declarations are not the app's role, permissions, or a
+live account, SIM, network, or call status. See the official
+[PackageManager feature reference](https://developer.android.com/reference/android/content/pm/PackageManager#FEATURE_TELEPHONY_CALLING).
+The Android disposable fixture compares the result to the SDK read
+without opening Telecom or Telephony services.

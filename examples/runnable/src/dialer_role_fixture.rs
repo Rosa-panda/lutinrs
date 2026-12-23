@@ -36,3 +36,43 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkOwnDialerR
         4
     }
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkDeviceTelecomFeatures(
+    raw: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+    wrong: *mut c_void,
+    expected: i32,
+) -> i32 {
+    use lutin_android_bridge::raw::android::TelecomFeatureState;
+    let (Ok(env), Some(context), Some(wrong)) = (
+        unsafe { Env::from_raw(raw) },
+        NonNull::new(context),
+        NonNull::new(wrong),
+    ) else {
+        return 1;
+    };
+    if !matches!(
+        unsafe { env.device_telecom_features(wrong) },
+        Err(Error::UnexpectedJavaType("Context"))
+    ) {
+        return 2;
+    }
+    let Ok(features) = (unsafe { env.device_telecom_features(context) }) else {
+        return 3;
+    };
+    let state = |flag| match flag {
+        TelecomFeatureState::NotDefinedOnApi => 0,
+        TelecomFeatureState::NotAdvertised => 1,
+        TelecomFeatureState::Advertised => 2,
+    };
+    let observed = state(features.telecom_api)
+        | (state(features.telephony_calling_api) << 2)
+        | (i32::from(features.telephony_radio) << 4);
+    if observed == expected {
+        0
+    } else {
+        4
+    }
+}

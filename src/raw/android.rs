@@ -127,6 +127,8 @@ mod dialer;
 pub use dialer::{DialNumber, InvalidDialNumber, PreparedSystemDialer};
 mod dialer_role;
 pub use dialer_role::AppDialerRoleState;
+mod telecom_features;
+pub use telecom_features::{DeviceTelecomFeatures, TelecomFeatureState};
 #[path = "documents.rs"]
 mod documents;
 pub use communication_audio::{

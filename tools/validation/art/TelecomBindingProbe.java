@@ -50,6 +50,7 @@ public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkSparseStageCopy(Context context);
     private static native int checkAvcTrackDuration();
     private static native int checkOwnDialerRole(Context context, Object wrong, int expected);
+    private static native int checkDeviceTelecomFeatures(Context context, Object wrong, int expected);
     private static native int checkNativeNotificationChannel(Context context, boolean present,
                                                             int importance, boolean appEnabled);
     private static native int checkNativeNotificationGroup(Context context, boolean present, boolean blocked);
@@ -401,6 +402,9 @@ public final class TelecomBindingProbe extends Instrumentation {
             && reportStep(output, "lutinrs_own_dialer_role",
                           "verified read-only dialer role state for the calling app without requesting a role on Android",
                           verifyOwnDialerRole(context))
+            && reportStep(output, "lutinrs_device_telecom_features",
+                          "verified static Telecom and calling feature declarations without SIM or call access on Android",
+                          checkDeviceTelecomFeatures(context, new Object(), expectedDeviceTelecomFeatures(context)))
             && reportStep(output, "lutinrs_own_notification_channel",
                           "verified absent and existing own notification channel policy without posting on Android",
                           checkOwnNotificationChannelPolicy(context))
@@ -410,6 +414,15 @@ public final class TelecomBindingProbe extends Instrumentation {
             && reportStep(output, "lutinrs_elapsed_clock_offset",
                           "verified chronological native clock-offset bounds without forcing suspend on Android",
                           checkClockOffsetChange());
+    }
+
+    private static int expectedDeviceTelecomFeatures(Context context) {
+        PackageManager pm = context.getPackageManager();
+        int radio = pm.hasSystemFeature(PackageManager.FEATURE_TELEPHONY) ? (1 << 4) : 0;
+        if (Build.VERSION.SDK_INT < 33) return radio;
+        int telecom = pm.hasSystemFeature(PackageManager.FEATURE_TELECOM) ? 2 : 1;
+        int calling = pm.hasSystemFeature(PackageManager.FEATURE_TELEPHONY_CALLING) ? 2 : 1;
+        return radio | (calling << 2) | telecom;
     }
 
     private static int expectedOwnDialerRole(Context context) {
