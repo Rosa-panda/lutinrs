@@ -14,6 +14,8 @@ mod capture_restriction;
 #[cfg(any(target_os = "android", test))]
 pub use capture_restriction::OutputCaptureRestriction;
 mod channel_layout;
+#[cfg(any(target_os = "android", test))]
+mod profile_request;
 pub use channel_layout::OutputChannelLayout;
 pub use media_clock::{AudioMediaClock, ClockedPlaybackTimestamp, MediaClockError, PlaybackClock, PlaybackTimestamp};
 mod queue_depth;
