@@ -17,9 +17,9 @@ still applies: the successful receiver owns one native reference, even
 if the original owner has gone away.
 
 The emulator fixture is designed to observe an empty queue, transfer one
-app-owned RGBA allocation, drop its source, verify the independent native
-allocation identity and contents, and reject a send once its paired
-receiver has been retired. No capture, third-party handles or performance
+app-owned RGBA allocation, drop its source, move the receiving endpoint to a Rust worker, verify
+the independent native allocation identity and contents there, and
+reject a send once the worker has retired its paired receiver. No capture, third-party handles or performance
 claims.
 
 References: [public NDK HardwareBuffer APIs](https://developer.android.com/ndk/reference/group/a-hardware-buffer)

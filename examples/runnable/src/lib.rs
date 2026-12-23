@@ -4556,21 +4556,32 @@ fn verify_hardware_buffer_channel(expect_identity: bool) -> Result<(), Box<dyn s
     tx.send(&source)?;
     let layout = source.layout();
     drop(source);
-    let mut received = rx.try_receive()?.ok_or("native hardware handle not received")?;
-    if received.layout() != layout || received.allocation_id()? != identity {
-        return Err("native hardware handle did not identify the app allocation".into());
-    }
-    // SAFETY: the sender's owner is dropped, no outstanding GPU work or CPU lock.
-    let read = unsafe { received.lock_read()? };
-    if read.row(0) != Some(pixels.as_slice()) || read.row(2) != Some(pixels.as_slice()) {
-        return Err("native hardware data changed on handle exchange".into());
-    }
-    read.unlock_sync()?;
-    drop(rx);
-    if !matches!(tx.send(&received), Err(HardwareBufferError::Native { code: -32, .. })) {
+    let worker = std::thread::spawn(move || -> Result<(), String> {
+        let mut received = rx
+            .try_receive()
+            .map_err(|error| error.to_string())?
+            .ok_or("native hardware handle not received")?;
+        if received.layout() != layout
+            || received.allocation_id().map_err(|error| error.to_string())? != identity
+        {
+            return Err("native hardware handle did not identify the app allocation".into());
+        }
+        // SAFETY: sender owner dropped before thread start; no other
+        // allocation handle, outstanding GPU work, or CPU lock exists.
+        let read = unsafe { received.lock_read() }.map_err(|error| error.to_string())?;
+        if read.row(0) != Some(pixels.as_slice()) || read.row(2) != Some(pixels.as_slice()) {
+            return Err("native hardware data changed on handle exchange".into());
+        }
+        read.unlock_sync().map_err(|error| error.to_string())
+    });
+    worker.join().map_err(|_| "hardware-buffer receiver worker panicked")??;
+    let second = HardwareBuffer::allocate(
+        1, 1, PixelFormat::Rgba8888, HardwareBufferUsage::CpuReadWriteGpuSampled,
+    )?;
+    if !matches!(tx.send(&second), Err(HardwareBufferError::Native { code: -32, .. })) {
         return Err("closed local hardware-buffer receiver was not rejected".into());
     }
-    log::info!("LutinRS verified app-private NDK hardware-buffer handle transfer after source release");
+    log::info!("LutinRS verified app-private NDK hardware-buffer handle transfer after source release on a Rust worker");
     Ok(())
 }
 
