@@ -4761,6 +4761,20 @@ fn verify_sealed_app_memory() -> Result<(), Box<dyn std::error::Error>> {
         return Err("madvise modified sealed private mapping or sibling bytes".into());
     }
     log::info!("LutinRS verified sealed memfd private Binder handoff and native range mapping; MADV_DONTNEED preserved contents");
+    advised.advise_pages_not_needed()?;
+    windowed.map_range(windowed.len(), 0)?.prefault_readable()?;
+    match advised.prefault_readable() {
+        Ok(()) => {
+            if advised.bytes() != b"edge" || sibling.bytes() != b"ge" {
+                return Err("native sealed prefault changed view bounds or contents".into());
+            }
+            log::info!("LutinRS verified native read-prefault of an unaligned sealed window");
+        }
+        Err(error) if error.raw_os_error() == Some(22) => {
+            log::info!("LutinRS read-prefault unavailable or rejected on this kernel");
+        }
+        Err(error) => return Err(error.into()),
+    }
     Ok(())
 }
 

@@ -46,3 +46,15 @@ checks width, height, orientation, night and locale order, then checks
 wrong-type refusal. No system preferences or Activity configuration are
 changed. See [ComponentCallbacks](https://developer.android.com/reference/android/content/ComponentCallbacks)
 and [Configuration](https://developer.android.com/reference/android/content/res/Configuration).
+
+Use `SealedAppMemoryView::prefault_readable` to move the initial read faults
+for a known small window into a non-latency-sensitive phase. It uses
+`MADV_POPULATE_READ` on that view's page-aligned mapped span, not the whole
+backing descriptor. Unlike a best-effort read-ahead hint, this operation
+returns the kernel's actual status. It can block, it does not pin pages,
+and a failure can leave some pages prefaulted, so use a bounded window.
+Linux 5.14 introduced this advice; Android SDK/API level is not proof of
+kernel support. The fixture checks native success and exact immutable bytes,
+not subsequent latency or memory-residency guarantees.
+See [Linux 6.6 UAPI](https://github.com/torvalds/linux/blob/v6.6/include/uapi/asm-generic/mman-common.h)
+and [madvise(2)](https://man7.org/linux/man-pages/man2/madvise.2.html).

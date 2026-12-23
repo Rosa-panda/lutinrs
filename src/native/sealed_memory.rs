@@ -26,6 +26,8 @@ const PROT_WRITE: i32 = 2;
 const MAP_SHARED: i32 = 1;
 const MAP_PRIVATE: i32 = 2;
 const MADV_DONTNEED: i32 = 4;
+// Linux UAPI, available on kernels supporting MADV_POPULATE_READ.
+const MADV_POPULATE_READ: i32 = 22;
 const NOEXEC_SEAL: i32 = 0x20;
 const IMMUTABLE_SEALS: i32 = 0x0f; // SEAL, SHRINK, GROW, WRITE; not just FUTURE_WRITE.
 const REQUIRED_SEALS: i32 = IMMUTABLE_SEALS | NOEXEC_SEAL;
@@ -375,15 +377,30 @@ impl SealedAppMemoryView<'_> {
     /// The next read may fault the same immutable bytes back into the map.
     /// Requires an exclusive view so no byte slice from it is borrowed.
     pub fn advise_pages_not_needed(&mut self) -> io::Result<()> {
+        self.advise(MADV_DONTNEED)
+    }
+
+    /// Populate readable page tables for this bounded immutable mapping.
+    ///
+    /// This is synchronous; use a worker or a non-latency-sensitive phase,
+    /// and map only the bytes the app expects to read. Pages are not pinned,
+    /// and an error may leave part of the range populated. Native errors
+    /// are preserved, including EINVAL if the kernel lacks this operation.
+    /// Empty views are a no-op; the backing bytes and view bounds do not change.
+    pub fn prefault_readable(&self) -> io::Result<()> {
+        self.advise(MADV_POPULATE_READ)
+    }
+
+    fn advise(&self, kind: i32) -> io::Result<()> {
         let Some(mapping) = self.pointer else {
             // Empty windows were never mapped.
             return Ok(());
         };
-        // SAFETY: mmap returned a page-aligned address and owns all pages
-        // covering mapping_size, including the final partially used page.
-        // We use the mapping origin, never the caller's unaligned slice
-        // pointer, and this map is private, read-only, fully sealed.
-        if unsafe { madvise(mapping.as_ptr().cast(), self.mapping_size, MADV_DONTNEED) } == 0 {
+        // SAFETY: mmap returned the page-aligned origin of this private,
+        // sealed read-only mapping. Its exact length covers the entire view.
+        // Only the two private, byte-preserving advice constants above are
+        // supplied; neither changes permissions or unmaps this address.
+        if unsafe { madvise(mapping.as_ptr().cast(), self.mapping_size, kind) } == 0 {
             Ok(())
         } else {
             Err(io::Error::last_os_error())
@@ -432,6 +449,26 @@ mod tests {
             assert_eq!(peer.bytes(), b"che");
         }
         data.map_range(data.len(), 0).unwrap().advise_pages_not_needed().unwrap();
+    }
+
+    #[test]
+    fn prefaults_a_window_spanning_two_pages_without_changing_view_bounds() {
+        let page = NativePageSize::current().unwrap().bytes();
+        let data = SealedAppMemory::try_generate(c"prefault", page + 3, |bytes| {
+            bytes[page - 2..page + 3].copy_from_slice(b"pages");
+            Ok::<_, io::Error>(page + 3)
+        })
+        .unwrap();
+        let mut view = data.map_range(page - 2, 5).unwrap();
+        let sibling = data.map_range(page + 1, 2).unwrap();
+        view.advise_pages_not_needed().unwrap();
+        view.prefault_readable().unwrap();
+        let bytes = view.bytes();
+        // Read prefaulting does not invalidate an existing immutable byte view.
+        view.prefault_readable().unwrap();
+        assert_eq!(bytes, b"pages");
+        assert_eq!(sibling.bytes(), b"es");
+        data.map_range(data.len(), 0).unwrap().prefault_readable().unwrap();
     }
 
     #[test]
