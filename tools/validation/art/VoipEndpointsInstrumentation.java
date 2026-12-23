@@ -491,6 +491,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 result.putString("lutinrs_camera_manual_preflight", "verified native manual capability and exact stream preflight without capture");
                 result.putString("lutinrs_camera_manual_limits", "verified native manual sensor limits survived metadata copy without capture");
                 result.putString("lutinrs_camera_sensor_arrays", "verified native sensor array bounds survived metadata copy without capture");
+                result.putString("lutinrs_camera_sensor_origin", "verified synthetic pinhole pixel centers with virtual sensor bounds without capture");
                 result.putString("lutinrs_camera_timestamp_domain", "verified native sensor timestamp source survived metadata copy");
                 result.putString("lutinrs_camera_metadata", "verified native virtual camera static metadata copy and stream tuples without capture");
                 result.putString("lutinrs_camera_intrinsics", hasIntrinsics

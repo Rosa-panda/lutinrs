@@ -1,7 +1,7 @@
 //! CI fixture for static metadata from an explicitly configured virtual camera.
 use core::ffi::c_void;
 use lutin_android_bridge::native::{
-    CameraCharacteristicsSource, CameraLegacyBrownConrady, CameraLensIntrinsics, CameraManualPreflight, CameraManualSensorAssessment, CameraManualSensorTarget, CameraMetadataError, CameraStreamDirection, CameraStreamMode,
+    CameraCharacteristicsSource, CameraLegacyBrownConrady, CameraLensIntrinsics, CameraManualPreflight, CameraManualSensorAssessment, CameraManualSensorTarget, CameraMetadataError, CameraSensorArrays, CameraStreamDirection, CameraStreamMode,
 };
 
 #[no_mangle]
@@ -83,6 +83,18 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
             || active.to_local(width, height).is_some()
         {
             return Ok(38);
+        }
+        // Combine known virtual sensor bounds with synthetic intrinsics.
+        // This is not a claim that the permission-free app can read a real lens.
+        let geometry = CameraSensorArrays { pre_correction_active: Some(active), ..arrays };
+        let intrinsics = CameraLensIntrinsics::from_parameters([4.0, 4.0, 0.5, 0.5, 2.0])
+            .expect("fixed fixture intrinsics");
+        if geometry.unproject_pre_correction_pixel_center(intrinsics, (left, top)) != Some([0.0, 0.0])
+            || geometry.project_pre_correction_sensor(intrinsics, [0.0, 0.0])
+                != Some([f64::from(left) + 0.5, f64::from(top) + 0.5])
+            || geometry.unproject_pre_correction_pixel_center(intrinsics, (left + active_width, top)).is_some()
+        {
+            return Ok(59);
         }
         let limits = view.manual_sensor_limits()?;
         if limits.exposure.is_none() && limits.sensitivity_iso.is_none()

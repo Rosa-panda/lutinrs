@@ -245,6 +245,46 @@ pub struct CameraSensorArrays {
     pub pre_correction_active: Option<CameraSensorRegion>,
 }
 
+impl CameraSensorArrays {
+    /// Use the pre-correction rectangle, not the processed active array.
+    /// Returns normalized coordinates for the center of the specified
+    /// full-sensor pixel index, without assuming distortion or crop.
+    pub fn unproject_pre_correction_pixel_center(
+        self,
+        calibration: CameraLensIntrinsics,
+        sensor_pixel: (u32, u32),
+    ) -> Option<[f64; 2]> {
+        let region = self.pre_correction_active?;
+        let (x, y) = region.to_local(sensor_pixel.0, sensor_pixel.1)?;
+        calibration.unproject_pixel([f64::from(x) + 0.5, f64::from(y) + 0.5])
+    }
+
+    /// Project normalized pinhole coordinates into the full-sensor pixel
+    /// coordinate system using the pre-correction origin. Results are
+    /// continuous and must land in the half-open pre-correction bounds.
+    /// This is not a coordinate in a processed frame or preview Surface.
+    pub fn project_pre_correction_sensor(
+        self,
+        calibration: CameraLensIntrinsics,
+        normalized: [f64; 2],
+    ) -> Option<[f64; 2]> {
+        let region = self.pre_correction_active?;
+        let local = calibration.project_normalized(normalized)?;
+        let (width, height) = region.size();
+        if !(0.0..f64::from(width)).contains(&local[0])
+            || !(0.0..f64::from(height)).contains(&local[1])
+        {
+            return None;
+        }
+        let (left, top) = region.origin();
+        let x = local[0] + f64::from(left);
+        let y = local[1] + f64::from(top);
+        // Addition at a nonzero origin can round a near-edge fractional
+        // coordinate up to the exclusive edge. Never publish that as inside.
+        (x < f64::from(region.right) && y < f64::from(region.bottom)).then_some([x, y])
+    }
+}
+
 fn sensor_arrays(
     pixels: Option<CameraMetadataValues<'_>>,
     corrected: Option<CameraMetadataValues<'_>>,
@@ -1466,6 +1506,36 @@ pub use android::{CameraCharacteristicsSource, CameraMetadataRef, CameraMetadata
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pixel_centers_use_the_nonzero_pre_correction_origin_not_the_processed_crop() {
+        use CameraMetadataValues::Int32;
+        let arrays = sensor_arrays(
+            Some(Int32(&[20, 20])), Some(Int32(&[3, 4, 4, 4])),
+            Some(Int32(&[2, 3, 6, 6])),
+        ).unwrap();
+        let intrinsics = CameraLensIntrinsics::from_parameters([4.0, 4.0, 0.5, 0.5, 2.0]).unwrap();
+        assert_eq!(arrays.unproject_pre_correction_pixel_center(intrinsics, (2, 3)), Some([0.0, 0.0]));
+        assert_eq!(arrays.unproject_pre_correction_pixel_center(intrinsics, (3, 4)), Some([0.125, 0.25]));
+        assert_eq!(arrays.project_pre_correction_sensor(intrinsics, [0.0, 0.0]), Some([2.5, 3.5]));
+        assert_eq!(arrays.project_pre_correction_sensor(intrinsics, [0.125, 0.25]), Some([3.5, 4.5]));
+        assert_eq!(arrays.unproject_pre_correction_pixel_center(intrinsics, (8, 3)), None);
+        assert_eq!(arrays.unproject_pre_correction_pixel_center(intrinsics, (2, 9)), None);
+        assert_eq!(arrays.project_pre_correction_sensor(intrinsics, [1.375, 0.0]), None);
+        assert_eq!(arrays.project_pre_correction_sensor(intrinsics, [-0.25, 0.0]), None);
+        let missing = CameraSensorArrays { pre_correction_active: None, ..arrays };
+        assert_eq!(missing.project_pre_correction_sensor(intrinsics, [0.0, 0.0]), None);
+        assert_eq!(missing.unproject_pre_correction_pixel_center(intrinsics, (3, 4)), None);
+    }
+
+    #[test]
+    fn projection_rejects_rounding_up_to_the_full_sensor_exclusive_edge() {
+        use CameraMetadataValues::Int32;
+        let arrays = sensor_arrays(None, None, Some(Int32(&[1_000_000_000, 3, 8, 8]))).unwrap();
+        let intrinsics = CameraLensIntrinsics::from_parameters([1.0, 1.0, 0.0, 0.0, 0.0]).unwrap();
+        let just_inside = f64::from_bits(8.0_f64.to_bits() - 1);
+        assert_eq!(arrays.project_pre_correction_sensor(intrinsics, [just_inside, 0.5]), None);
+    }
 
     #[test]
     fn legacy_camera_lens_fit_samples_source_with_android_coefficient_order() {

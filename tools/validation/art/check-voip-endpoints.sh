@@ -43,6 +43,7 @@ test "$(grep -Fxc "$camera_timestamp_domain_marker" <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_manual_preflight=verified native manual capability and exact stream preflight without capture' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_manual_limits=verified native manual sensor limits survived metadata copy without capture' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_sensor_arrays=verified native sensor array bounds survived metadata copy without capture' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_sensor_origin=verified synthetic pinhole pixel centers with virtual sensor bounds without capture' <<< "$result")" = 1
 test "$(grep -Fxc "$camera_marker" <<< "$result")" = 1
 test "$(grep -Ecx 'INSTRUMENTATION_RESULT: lutinrs_camera_intrinsics=(verified copied virtual camera intrinsics and pinhole projection without capture|verified pinhole projection; calibration not visible to the permission-free test app)' <<< "$result")" = 1
 test "$(grep -Ecx 'INSTRUMENTATION_RESULT: lutinrs_camera_legacy_fit=(verified copied virtual legacy lens fit and corrected-to-source mapping|verified legacy mapping; fit not visible to the permission-free test app)' <<< "$result")" = 1

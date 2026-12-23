@@ -258,3 +258,21 @@ app after metadata copy, without opening the camera.
 References: [Android legacy lens distortion](https://developer.android.com/reference/android/hardware/camera2/CameraCharacteristics#LENS_DISTORTION),
 [OpenCV 4.13 calibration parameter ordering](https://docs.opencv.org/4.13.0/d9/d0c/group__calib3d.html),
 and the NDK r27c tag `ACAMERA_LENS_DISTORTION`.
+
+### Compose pinhole intrinsics with the pre-correction sensor origin
+
+`CameraSensorArrays::unproject_pre_correction_pixel_center` converts a
+full-sensor integer pixel index to its continuous center within the
+pre-correction rectangle before applying the inverse pinhole matrix.
+Coordinates outside that half-open rectangle are refused. The reverse
+`project_pre_correction_sensor` returns full-sensor continuous pixel
+coordinates without rounding to an index. Both methods require the
+pre-correction region and deliberately ignore the separate corrected
+crop. They do not apply distortion, a physical camera pose, preview
+rotation, or a processed output buffer transform.
+
+Host tests keep the corrected and pre-correction origins distinct,
+exercise nonzero skew, and check rounding at the exclusive edge. The
+Android fixture uses synthetic intrinsics with virtual-camera geometry;
+it neither claims native calibration availability nor opens a camera.
+See the [Android pixel-center and coordinate-origin contract](https://developer.android.com/reference/android/hardware/camera2/CameraCharacteristics#LENS_INTRINSIC_CALIBRATION).
