@@ -15,6 +15,7 @@ public final class NetworkDeliveryProbe extends Instrumentation {
     private static native int verifySocketBinding(Network network);
     private static native int verifyPrivateDatagramTimestamp();
     private static native int verifyPrivateTcpInfo();
+    private static native int verifyPrivateUdpPeek();
 
     @Override public void onCreate(Bundle extras) {
         super.onCreate(extras);
@@ -73,6 +74,13 @@ public final class NetworkDeliveryProbe extends Instrumentation {
                     output.putString("lutinrs_udp_receive_batch", "verified bounded recvmmsg on private loopback only");
                     output.putString("lutinrs_udp_send_batch", "verified scatter-gather datagrams and accepted prefix on private loopback only");
                     output.putString("lutinrs_udp_same_socket", "verified timestamped receive and scatter-gather reply on the same app socket");
+                    int udpSize = verifyPrivateUdpPeek();
+                    if (udpSize != 0) {
+                        output.putInt("lutinrs_udp_datagram_size_failure", udpSize);
+                        finish(result, output);
+                        return;
+                    }
+                    output.putString("lutinrs_udp_datagram_size", "verified nonconsuming UDP datagram length including zero-length packet on private loopback only");
                     int tcp = verifyPrivateTcpInfo();
                     if (tcp != 0) {
                         output.putInt("lutinrs_tcp_info_failure", tcp);

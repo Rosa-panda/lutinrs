@@ -31,6 +31,8 @@ static_assert(sizeof(msghdr)==7*sizeof(void*) && offsetof(msghdr,msg_iov)==2*siz
 static_assert(sizeof(cmsghdr)==sizeof(void*)+8 && offsetof(cmsghdr,cmsg_level)==sizeof(void*) && CMSG_LEN(16)==sizeof(void*)+24);
 static_assert(sizeof(__kernel_timespec)==16 && offsetof(__kernel_timespec,tv_nsec)==8);
 static_assert(std::is_same_v<decltype(&recvmsg),ssize_t(*)(int,msghdr*,int)>);
+static_assert(MSG_PEEK==2 && MSG_TRUNC==0x20 && MSG_DONTWAIT==0x40);
+static_assert(std::is_same_v<decltype(&recv),ssize_t(*)(int,void*,size_t,int)>);
 static_assert(sizeof(mmsghdr)==8*sizeof(void*) && offsetof(mmsghdr,msg_len)==7*sizeof(void*));
 static_assert(std::is_same_v<decltype(&sendmmsg),int(*)(int,const mmsghdr*,unsigned int,int)>);
 static_assert(std::is_same_v<decltype(&recvmmsg),int(*)(int,mmsghdr*,unsigned int,int,const timespec*)>);

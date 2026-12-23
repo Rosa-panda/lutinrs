@@ -9,6 +9,7 @@ use std::{
 const SOL_SOCKET: i32 = 1;
 const SO_TIMESTAMPNS_NEW: i32 = 64;
 const SO_RXQ_OVFL: i32 = 40;
+const MSG_PEEK: i32 = 2;
 const MSG_CTRUNC: i32 = 8;
 const MSG_TRUNC: i32 = 0x20;
 const MSG_DONTWAIT: i32 = 0x40;
@@ -67,6 +68,7 @@ unsafe extern "C" {
     fn setsockopt(fd: i32, level: i32, option: i32, value: *const c_void, length: u32) -> i32;
     fn sendmmsg(fd: i32, messages: *const MultiMessage, count: u32, flags: i32) -> i32;
     fn recvmsg(fd: i32, message: *mut Message, flags: i32) -> isize;
+    fn recv(fd: i32, buffer: *mut c_void, size: usize, flags: i32) -> isize;
     // Only a null timeout is used: no platform time_t layout is assumed.
     fn recvmmsg(
         fd: i32,
@@ -75,6 +77,35 @@ unsafe extern "C" {
         flags: i32,
         timeout: *mut c_void,
     ) -> i32;
+}
+
+/// Observe the full payload length of the next datagram on an app-owned
+/// UDP socket. None means no packet was immediately available, distinct
+/// from Some(0), a queued zero-byte datagram. Does not consume the packet,
+/// return the sender address, allocate, or change the socket's mode.
+/// The result is a hint if another receiver uses this socket concurrently.
+pub fn next_udp_datagram_size(socket: &UdpSocket) -> io::Result<Option<usize>> {
+    let mut byte = 0_u8;
+    // SAFETY: Linux/Bionic will write at most this one-byte buffer.
+    // MSG_TRUNC supplies the complete UDP payload length as a return
+    // value, MSG_PEEK keeps the record queued, and DONTWAIT is per call.
+    let result = unsafe {
+        recv(
+            socket.as_raw_fd(),
+            (&mut byte as *mut u8).cast(),
+            1,
+            MSG_PEEK | MSG_TRUNC | MSG_DONTWAIT,
+        )
+    };
+    if result >= 0 {
+        return Ok(Some(result as usize));
+    }
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::WouldBlock {
+        Ok(None)
+    } else {
+        Err(error)
+    }
 }
 
 /// Software ingress timestamp in the kernel's realtime clock domain. It
@@ -465,6 +496,28 @@ fn parse_ancillary(mut bytes: &[u8]) -> (DatagramStamp, DatagramQueueDrops) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn udp_peek_distinguishes_empty_queue_and_empty_packet_without_consuming_either() {
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+        receiver.set_read_timeout(Some(std::time::Duration::from_secs(1))).unwrap();
+        sender.connect(receiver.local_addr().unwrap()).unwrap();
+        receiver.connect(sender.local_addr().unwrap()).unwrap();
+        let mut storage = [0_u8; 8];
+        assert_eq!(next_udp_datagram_size(&receiver).unwrap(), None);
+        sender.send(&[]).unwrap();
+        assert_eq!(receiver.peek(&mut storage).unwrap(), 0);
+        assert_eq!(next_udp_datagram_size(&receiver).unwrap(), Some(0));
+        assert_eq!(next_udp_datagram_size(&receiver).unwrap(), Some(0));
+        assert_eq!(receiver.recv(&mut storage).unwrap(), 0);
+        sender.send(b"peek").unwrap();
+        assert_eq!(receiver.peek(&mut storage[..1]).unwrap(), 1);
+        assert_eq!(next_udp_datagram_size(&receiver).unwrap(), Some(4));
+        assert_eq!(receiver.recv(&mut storage).unwrap(), 4);
+        assert_eq!(&storage[..4], b"peek");
+        assert_eq!(next_udp_datagram_size(&receiver).unwrap(), None);
+    }
 
     #[test]
     fn same_timestamped_socket_sends_and_receives_without_a_clone() {

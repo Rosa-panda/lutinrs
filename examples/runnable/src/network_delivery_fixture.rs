@@ -494,3 +494,40 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateT
     })();
     result.err().map_or(0, i32::from)
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateUdpPeek(
+    _: *mut core::ffi::c_void,
+    _: *mut core::ffi::c_void,
+) -> i32 {
+    use lutin_android_bridge::native::next_udp_datagram_size;
+    use std::{net::{Ipv4Addr, UdpSocket}, time::Duration};
+    let check = || -> Result<(), u8> {
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| 1)?;
+        let receiver = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| 2)?;
+        sender.connect(receiver.local_addr().map_err(|_| 3)?).map_err(|_| 4)?;
+        receiver.connect(sender.local_addr().map_err(|_| 5)?).map_err(|_| 6)?;
+        receiver.set_read_timeout(Some(Duration::from_secs(1))).map_err(|_| 7)?;
+        let mut bytes = [0_u8; 8];
+        if next_udp_datagram_size(&receiver).map_err(|_| 8)?.is_some() { return Err(9); }
+        sender.send(&[]).map_err(|_| 10)?;
+        if receiver.peek(&mut bytes).map_err(|_| 11)? != 0
+            || next_udp_datagram_size(&receiver).map_err(|_| 12)? != Some(0)
+            || receiver.recv(&mut bytes).map_err(|_| 13)? != 0
+        {
+            return Err(14);
+        }
+        sender.send(b"size").map_err(|_| 15)?;
+        if receiver.peek(&mut bytes[..1]).map_err(|_| 16)? != 1
+            || next_udp_datagram_size(&receiver).map_err(|_| 17)? != Some(4)
+            || next_udp_datagram_size(&receiver).map_err(|_| 18)? != Some(4)
+            || receiver.recv(&mut bytes).map_err(|_| 19)? != 4
+            || &bytes[..4] != b"size"
+            || next_udp_datagram_size(&receiver).map_err(|_| 20)?.is_some()
+        {
+            return Err(21);
+        }
+        Ok(())
+    };
+    check().err().map_or(0, i32::from)
+}

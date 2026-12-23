@@ -32,6 +32,7 @@ pub enum NativeFacility {
     AppTcpKeepalivePolicy,
     AppTcpSocketMemory,
     AppTcpQueueDepth,
+    AppUdpDatagramSize,
     SealedAppMemory,
     MotionSensors,
     MotionInactiveDirectChannel,
@@ -164,6 +165,7 @@ impl NativeFacility {
         Self::AppTcpKeepalivePolicy,
         Self::AppTcpSocketMemory,
         Self::AppTcpQueueDepth,
+        Self::AppUdpDatagramSize,
         Self::SealedAppMemory,
         Self::MotionSensors,
         Self::MotionInactiveDirectChannel,
@@ -281,6 +283,7 @@ impl NativeFacility {
             Self::AppTcpKeepalivePolicy => "app-tcp-keepalive-policy",
             Self::AppTcpSocketMemory => "app-tcp-socket-memory",
             Self::AppTcpQueueDepth => "app-tcp-queue-depth",
+            Self::AppUdpDatagramSize => "app-udp-datagram-size",
             Self::SealedAppMemory => "sealed-app-memory",
             Self::MotionSensors => "motion-sensors",
             Self::MotionInactiveDirectChannel => "motion-inactive-direct-channel",
@@ -445,7 +448,7 @@ impl NativeFacility {
             AppDescriptorBoundedReceive | AppResourceConfigurationPayload => (26, false),
             AppHardwareBufferChannel | AppMemoryTrimCallbacks
             | AppTcpSendQueuePolicy | AppTcpKeepalivePolicy | AppTcpSocketMemory
-            | AppTcpQueueDepth => (26, true),
+            | AppTcpQueueDepth | AppUdpDatagramSize => (26, true),
             SealedMappingPageAdvice => (30, true),
             ThermalMonitor | SealedAppMemory | SealedMemoryMediaExtractor => (30, true),
             ThermalHeadroom | JavaMotionEventCopy | HardwareBufferIdentity | NativeImageAnimation => {
@@ -496,6 +499,7 @@ mod tests {
             (AppTcpKeepalivePolicy, "app-tcp-keepalive-policy", 26, true),
             (AppTcpSocketMemory, "app-tcp-socket-memory", 26, true),
             (AppTcpQueueDepth, "app-tcp-queue-depth", 26, true),
+            (AppUdpDatagramSize, "app-udp-datagram-size", 26, true),
         ] {
             assert!(NativeFacility::ALL.contains(&facility));
             assert_eq!(facility.key(), key);

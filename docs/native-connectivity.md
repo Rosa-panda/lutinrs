@@ -242,3 +242,17 @@ application acknowledgement. The two counters are read separately and
 are only observations. The loopback fixture peeks at an arrived byte,
 checks the queue without consuming it, then reads the same byte and
 checks the queue again. It never connects to a third-party endpoint.
+
+### Observe the next UDP payload length
+
+`next_udp_datagram_size` uses Linux/Bionic `MSG_PEEK | MSG_TRUNC |
+MSG_DONTWAIT` on an app-owned socket. It reads into one stack byte while
+the kernel returns the complete datagram length. None is a currently
+empty queue; Some(0) is a real queued zero-byte packet. The call does not
+consume the datagram, return the sender address, or change blocking mode.
+Serialize competing consumers if the size must describe the next read.
+The private loopback fixture verifies both cases and the original data.
+
+References: [recv(2)](https://man7.org/linux/man-pages/man2/recv.2.html),
+[Linux v6.6 UDP receive path](https://raw.githubusercontent.com/torvalds/linux/v6.6/net/ipv4/udp.c),
+and [Android 15 Bionic socket flags](https://raw.githubusercontent.com/aosp-mirror/platform_bionic/android-15.0.0_r1/libc/include/sys/socket.h).
