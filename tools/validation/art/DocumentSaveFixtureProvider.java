@@ -86,7 +86,13 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
         try {
             ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createReliablePipe();
             probe.readSide = pipe[0];
-            probe.reader = new FutureTask<>(() -> readFixture(pipe[0]));
+            // android.jar is the Java 8 bootclasspath for this test; use an
+            // explicit Callable so javac doesn't require LambdaMetafactory.
+            probe.reader = new FutureTask<>(new java.util.concurrent.Callable<Receipt>() {
+                @Override public Receipt call() throws IOException {
+                    return readFixture(pipe[0]);
+                }
+            });
             Thread thread = new Thread(probe.reader, "lutinrs-save-fixture");
             thread.setDaemon(true);
             thread.start();
