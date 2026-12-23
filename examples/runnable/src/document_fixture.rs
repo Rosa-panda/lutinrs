@@ -71,7 +71,7 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readFix
     scenario: i32,
 ) -> i32 {
     use lutin_android_bridge::{native::AtomicFileCommitError, raw::{
-        android::{DocumentImportError, DocumentOpenCancellation, DocumentOpenCancelRequest, DocumentSelection},
+        android::{DocumentImportError, DocumentOpenCancellation, DocumentOpenCancelRequest, DocumentPipeReadControl, DocumentSelection},
         Error,
     }};
     use std::{ffi::OsStr, fs, path::PathBuf, sync::atomic::AtomicUsize};
@@ -105,9 +105,9 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readFix
         return 17;
     }
     let target = if scenario == 3 { "old" } else { "new" };
-    let limit = if scenario == 2 { 5 } else { PAYLOAD.len() as u64 };
+    let limit = if matches!(scenario, 2 | 8) { 5 } else { PAYLOAD.len() as u64 };
     let Ok(vm) = env.java_vm() else { return 23 };
-    let cancellation = if scenario >= 4 {
+    let cancellation = if (4..=6).contains(&scenario) {
         let Ok(signal) = DocumentOpenCancellation::new(&env, &vm) else { return 24 };
         Some(signal)
     } else {
@@ -150,19 +150,68 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readFix
             return 29;
         }
         result
+    } else if (7..=11).contains(&scenario) {
+        use std::time::{Duration, Instant};
+        let Ok(counter) = lutin_android_bridge::native::NativeEventCounter::new() else { return 30 };
+        let read_pipe = || {
+            // SAFETY: same private synthetic document and directory; only
+            // this fixture drains the read end of the reliable pipe.
+            unsafe { env.stage_selected_document_pipe_import(context, &document, &directory,
+                OsStr::new(target), DocumentPipeReadControl {
+                    byte_limit: limit,
+                    readiness_budget: Duration::from_millis(if scenario == 10 { 300 } else { 4_000 }),
+                    cancellation: &counter,
+                })
+            }
+        };
+        if scenario == 11 {
+            let Ok(sender) = counter.sender() else { return 31 };
+            let (result, notified) = std::thread::scope(|threads| {
+                let control = threads.spawn(|| {
+                    let deadline = Instant::now() + Duration::from_secs(3);
+                    loop {
+                        // No fixture writes this file: it only observes that
+                        // the importer already staged exactly the limit.
+                        let full = fs::read_dir(&root).is_ok_and(|entries| entries.filter_map(Result::ok).any(|entry| {
+                            entry.file_name().to_str().is_some_and(|name| name.starts_with(".lutinrs-stage-"))
+                                && entry.metadata().is_ok_and(|info| info.len() == limit)
+                        }));
+                        if full {
+                            // The provider keeps the write end open until
+                            // this native call returns. Allow the exact-limit
+                            // EOF/overflow probe to enter its pending poll.
+                            std::thread::sleep(Duration::from_millis(25));
+                            return sender.notify(core::num::NonZeroU64::MIN).is_ok();
+                        }
+                        if Instant::now() >= deadline { return false; }
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                });
+                (read_pipe(), control.join())
+            });
+            if !matches!(notified, Ok(true)) {
+                let _ = env.discard_pending_exception();
+                return 32;
+            }
+            result
+        } else {
+            read_pipe()
+        }
     } else {
         open()
     };
     match (scenario, staged) {
-        (0 | 5, Ok(Some(import))) => {
+        (0 | 5 | 7, Ok(Some(import))) => {
             if root.join("new").exists() || import.bytes() != PAYLOAD.len() as u64
                     || !import.reliable_provider_status() || import.commit_if_absent().is_err()
                     || !fs::read(root.join("new")).is_ok_and(|bytes| bytes == PAYLOAD) {
                 return 18;
             }
         }
-        (1, Err(DocumentImportError::ProviderReportedReadError))
-        | (2, Err(DocumentImportError::ByteLimitExceeded)) => {
+        (1 | 9, Err(DocumentImportError::ProviderReportedReadError))
+        | (2 | 8, Err(DocumentImportError::ByteLimitExceeded))
+        | (10, Err(DocumentImportError::PipeReadTimedOut))
+        | (11, Err(DocumentImportError::PipeReadCancelled)) => {
             if root.join("new").exists() {
                 return 19;
             }
@@ -202,7 +251,7 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readFix
     }
     // New publication leaves two files; failure must clean up staging.
     if !fs::read(root.join("old")).is_ok_and(|bytes| bytes == SENTINEL)
-            || !fs::read_dir(&root).is_ok_and(|entries| entries.count() == if matches!(scenario, 0 | 5) { 2 } else { 1 }) {
+            || !fs::read_dir(&root).is_ok_and(|entries| entries.count() == if matches!(scenario, 0 | 5 | 7) { 2 } else { 1 }) {
         // Do not hide an actual assertion failure behind an expected Java exception.
         let _ = env.discard_pending_exception();
         return 22;

@@ -689,6 +689,9 @@ pub enum DocumentImportError {
     ByteLimitExceeded,
     OpenSignalAlreadyUsed,
     UnreliableNonRegularSource,
+    ExpectedReliablePipe,
+    PipeReadCancelled,
+    PipeReadTimedOut,
     ProviderDescriptorFailure,
     ProviderReportedReadError,
 }
@@ -712,6 +715,9 @@ impl core::fmt::Display for DocumentImportError {
             Self::ByteLimitExceeded => f.write_str("selected document exceeds the byte limit"),
             Self::OpenSignalAlreadyUsed => f.write_str("document open signal has already been used"),
             Self::UnreliableNonRegularSource => f.write_str("provider stream does not expose a readable error channel"),
+            Self::ExpectedReliablePipe => f.write_str("cancellable input requires an Android reliable FIFO"),
+            Self::PipeReadCancelled => f.write_str("selected document pipe read cancelled"),
+            Self::PipeReadTimedOut => f.write_str("selected document pipe readiness budget elapsed"),
             Self::ProviderDescriptorFailure => f.write_str("provider could not expose the input descriptor"),
             Self::ProviderReportedReadError => f.write_str("provider reported a read error at EOF"),
         }
@@ -745,6 +751,20 @@ impl StagedDocumentImport<'_> {
     }
 }
 
+/// Limits for the pipe transport after a selected document has opened.
+#[cfg(target_os = "android")]
+pub struct DocumentPipeReadControl<'counter> {
+    pub byte_limit: u64,
+    pub readiness_budget: std::time::Duration,
+    pub cancellation: &'counter crate::native::NativeEventCounter,
+}
+
+#[cfg(target_os = "android")]
+enum DocumentReadPlan<'counter> {
+    Blocking(u64),
+    CancellablePipe(DocumentPipeReadControl<'counter>),
+}
+
 #[cfg(target_os = "android")]
 impl super::super::Env<'_> {
     /// Stage a user-selected document in the application's private directory.
@@ -770,7 +790,7 @@ impl super::super::Env<'_> {
         byte_limit: u64,
     ) -> Result<Option<StagedDocumentImport<'directory>>, DocumentImportError> {
         // SAFETY: forwards the same app-owned context, selected document and directory.
-        unsafe { self.stage_selected_document_import_impl(context, document, directory, target, byte_limit, None) }
+        unsafe { self.stage_selected_document_import_impl(context, document, directory, target, DocumentReadPlan::Blocking(byte_limit), None) }
     }
 
     /// As above, but route one resolver open through a caller-owned
@@ -790,7 +810,31 @@ impl super::super::Env<'_> {
         cancellation: &DocumentOpenCancellation<'_, '_>,
     ) -> Result<Option<StagedDocumentImport<'directory>>, DocumentImportError> {
         // SAFETY: identical app ownership, plus the one app-owned signal.
-        unsafe { self.stage_selected_document_import_impl(context, document, directory, target, byte_limit, Some(cancellation)) }
+        unsafe { self.stage_selected_document_import_impl(context, document, directory, target, DocumentReadPlan::Blocking(byte_limit), Some(cancellation)) }
+    }
+
+    /// Stage one reliable FIFO using bounded native pipe transfers.
+    /// This does not interrupt resolver open; no stage is returned on
+    /// cancellation, overflow, expiry or a reported provider error.
+    /// Cancellation wins if both input and cancel FDs are ready together.
+    /// The budget starts after open and bounds pipe readiness waits; an
+    /// admitted filesystem write can still block. Use a worker. A cancel
+    /// after successful EOF still requires the app to decide whether to
+    /// publish the returned stage.
+    /// # Safety
+    /// Supply this app's live Context, explicit picker result and private
+    /// destination directory. App must not concurrently read the same FIFO.
+    pub unsafe fn stage_selected_document_pipe_import<'directory>(
+        &self,
+        context: NonNull<c_void>,
+        document: &SelectedDocument,
+        directory: &'directory std::fs::File,
+        target: &std::ffi::OsStr,
+        control: DocumentPipeReadControl<'_>,
+    ) -> Result<Option<StagedDocumentImport<'directory>>, DocumentImportError> {
+        // SAFETY: forwards all app ownership constraints. Only the typed
+        // private pipe path observes the caller-owned cancellation counter.
+        unsafe { self.stage_selected_document_import_impl(context, document, directory, target, DocumentReadPlan::CancellablePipe(control), None) }
     }
 
     unsafe fn stage_selected_document_import_impl<'directory>(
@@ -799,7 +843,7 @@ impl super::super::Env<'_> {
         document: &SelectedDocument,
         directory: &'directory std::fs::File,
         target: &std::ffi::OsStr,
-        byte_limit: u64,
+        plan: DocumentReadPlan<'_>,
         cancellation: Option<&DocumentOpenCancellation<'_, '_>>,
     ) -> Result<Option<StagedDocumentImport<'directory>>, DocumentImportError> {
         use std::os::fd::BorrowedFd;
@@ -851,12 +895,31 @@ impl super::super::Env<'_> {
             // not close or detach the provider wrapper or status channel.
             let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
             let mut source = std::fs::File::from(borrowed.try_clone_to_owned()?);
-            if !reliable && !source.metadata()?.is_file() {
-                return Err(DocumentImportError::UnreliableNonRegularSource);
-            }
-            let bytes = copy_document_bytes(&mut source, &mut stage, byte_limit)?
-                .ok_or(DocumentImportError::ByteLimitExceeded)?;
-            drop(source);
+            let bytes = match plan {
+                DocumentReadPlan::Blocking(byte_limit) => {
+                    if !reliable && !source.metadata()?.is_file() {
+                        return Err(DocumentImportError::UnreliableNonRegularSource);
+                    }
+                    let bytes = copy_document_bytes(&mut source, &mut stage, byte_limit)?
+                        .ok_or(DocumentImportError::ByteLimitExceeded)?;
+                    drop(source);
+                    bytes
+                }
+                DocumentReadPlan::CancellablePipe(control) => {
+                    use crate::native::BoundedPipeCopy;
+                    use std::os::{fd::OwnedFd, unix::fs::FileTypeExt};
+                    if !reliable || !source.metadata()?.file_type().is_fifo() {
+                        return Err(DocumentImportError::ExpectedReliablePipe);
+                    }
+                    let mut pipe = std::io::PipeReader::from(OwnedFd::from(source));
+                    match stage.stage_bounded_pipe(&mut pipe, control.byte_limit, control.readiness_budget, control.cancellation)? {
+                        BoundedPipeCopy::Complete(bytes) => bytes,
+                        BoundedPipeCopy::ByteLimitExceeded => return Err(DocumentImportError::ByteLimitExceeded),
+                        BoundedPipeCopy::TimedOut => return Err(DocumentImportError::PipeReadTimedOut),
+                        BoundedPipeCopy::Cancelled => return Err(DocumentImportError::PipeReadCancelled),
+                    }
+                }
+            };
             // SAFETY: still-live wrapper; look for the provider's explicit
             // status only after reaching EOF, and before closing the channel.
             if reliable {

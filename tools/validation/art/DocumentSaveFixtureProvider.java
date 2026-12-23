@@ -32,6 +32,7 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
         final AtomicBoolean pending = new AtomicBoolean();
         final String mode;
         final int importScenario;
+        final java.util.concurrent.CountDownLatch releaseWriter = new java.util.concurrent.CountDownLatch(1);
         volatile ParcelFileDescriptor workerSide;
         volatile FutureTask<Receipt> reader;
         volatile FutureTask<Boolean> importWriter;
@@ -104,6 +105,37 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
             } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException error) {
                 throw new IllegalStateException("import fixture writer did not finish", error);
             } finally {
+                ACTIVE.compareAndSet(probe, null);
+                if (probe.workerSide != null && (probe.importWriter == null || !probe.importWriter.isDone())) {
+                    try { probe.workerSide.close(); } catch (IOException ignored) { }
+                }
+            }
+        }
+    }
+
+    static void verifyPipeReads(Context context) {
+        for (int scenario = 7; scenario <= 11; scenario++) {
+            Probe probe = new Probe("r", scenario);
+            if (!ACTIVE.compareAndSet(null, probe)) throw new IllegalStateException("fixture already active");
+            try {
+                int status = readFixture(context, new Intent().setData(URI), scenario);
+                if (status != 0 || !probe.opened.get() || probe.importWriter == null) {
+                    throw new IllegalStateException("reliable pipe fixture failed: case " + scenario + " code " + status);
+                }
+                if (scenario >= 10 && probe.importWriter.isDone()) {
+                    throw new IllegalStateException("reader must return while the exact-limit provider writer remains open");
+                }
+                probe.releaseWriter.countDown();
+                if (!probe.importWriter.get(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("provider could not complete synthetic pipe cleanup");
+                }
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("pipe fixture interrupted", error);
+            } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException error) {
+                throw new IllegalStateException("pipe fixture writer did not finish", error);
+            } finally {
+                probe.releaseWriter.countDown();
                 ACTIVE.compareAndSet(probe, null);
                 if (probe.workerSide != null && (probe.importWriter == null || !probe.importWriter.isDone())) {
                     try { probe.workerSide.close(); } catch (IOException ignored) { }
@@ -185,7 +217,8 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
                 probe.workerSide = pipe[1];
                 probe.importWriter = new FutureTask<>(new java.util.concurrent.Callable<Boolean>() {
                     @Override public Boolean call() throws IOException {
-                        int length = probe.importScenario == 1 ? 7 : IMPORT_BYTES.length;
+                        boolean fail = probe.importScenario == 1 || probe.importScenario == 9;
+                        int length = fail ? 7 : IMPORT_BYTES.length;
                         try {
                             int offset = 0;
                             while (offset < length) {
@@ -199,7 +232,19 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
                             catch (IOException close) { error.addSuppressed(close); }
                             throw new IOException("synthetic import provider could not write", error);
                         }
-                        if (probe.importScenario == 1) {
+                        if (probe.importScenario >= 10) {
+                            try {
+                                if (!probe.releaseWriter.await(6, TimeUnit.SECONDS)) {
+                                    pipe[1].closeWithError("fixture timed out waiting for the reader");
+                                    return Boolean.FALSE;
+                                }
+                            } catch (InterruptedException error) {
+                                Thread.currentThread().interrupt();
+                                pipe[1].closeWithError("fixture writer interrupted");
+                                throw new IOException("interrupted fixture writer", error);
+                            }
+                        }
+                        if (fail) {
                             pipe[1].closeWithError("synthetic import aborted after prefix");
                         } else {
                             pipe[1].close();

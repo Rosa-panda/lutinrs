@@ -84,3 +84,28 @@ third-party provider or access real documents.
 References: [Android CancellationSignal](https://developer.android.com/reference/android/os/CancellationSignal),
 [ContentResolver's cancellation-aware overload](https://developer.android.com/reference/android/content/ContentResolver#openFileDescriptor(android.net.Uri,java.lang.String,android.os.CancellationSignal)),
 and [pinned Android 15 source](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/os/CancellationSignal.java).
+
+## Cancel a reliable pipe read, including the final EOF probe
+
+`stage_selected_document_pipe_import` is an opt-in transport for a
+user-selected, reliable Android FIFO. It is separate from canceling the
+resolver open, and refuses regular files, sockets, or sources without
+the provider's reliable status channel. Give it a private eventfd
+counter and a post-open readiness budget. A worker can signal the
+counter without closing another thread's descriptor or changing shared
+descriptor flags. If cancellation and input are both ready, cancellation
+wins. Each admitted native splice is bounded, but a filesystem write
+can still block; this is not a hard deadline for all I/O.
+
+Exactly at the byte limit, a one-byte nonblocking probe goes into a
+separate scratch pipe, never the staging file. A clean EOF and provider
+status are still required. No unpublished result is returned on cancel,
+timeout, overflow or provider error; an existing app file is unchanged.
+The API 35 private-provider fixture checks normal EOF at the exact limit
+and cancellation after that many bytes are staged, with the provider
+holding its writer open until the Rust call returns. No real DocumentsUI
+or physical device is needed for this test.
+
+References: [Android reliable pipes](https://developer.android.com/reference/android/os/ParcelFileDescriptor#createReliablePipe()),
+[Linux splice](https://man7.org/linux/man-pages/man2/splice.2.html), and
+the existing native staged-pipe readiness implementation.

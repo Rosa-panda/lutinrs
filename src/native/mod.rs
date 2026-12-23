@@ -7,6 +7,8 @@ mod atomic_file;
 pub use atomic_file::{AppFileLease, AtomicAppFile, AtomicFileCommitError, open_published_app_file, try_app_file_lease};
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
 pub use atomic_file::{CancellableStagedPipe, StagedPipeProgress};
+#[cfg(target_os = "android")]
+pub(crate) use atomic_file::BoundedPipeCopy;
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
 mod sparse_file;
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]

@@ -279,6 +279,52 @@ fn validate_splice_limit(limit: usize) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BoundedPipeCopy {
+    Complete(u64),
+    ByteLimitExceeded,
+    TimedOut,
+    Cancelled,
+}
+
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+fn probe_pipe_after_limit(
+    source: &io::PipeReader,
+    timeout: std::time::Duration,
+    cancellation: &super::event_counter::NativeEventCounter,
+) -> io::Result<CancellableStagedPipe> {
+    use super::fence_wait::{read_or_cancel_once, wait_until_ready, CancellableReadiness};
+    use core::{num::NonZeroUsize, ptr};
+    use std::{os::fd::AsFd, time::Instant};
+    const SPLICE_F_NONBLOCK: u32 = 2;
+    // Keep both ends alive. The single-byte probe never touches the stage.
+    let (_readback, sink) = io::pipe()?;
+    let mut observed = None;
+    wait_until_ready(timeout, Instant::now, |millis| {
+        observed = match read_or_cancel_once(source.as_fd(), cancellation.borrowed_poll_fd(), millis)? {
+            CancellableReadiness::Pending => None,
+            CancellableReadiness::Cancelled => Some(CancellableStagedPipe::Cancelled),
+            CancellableReadiness::Ready => {
+                // SAFETY: two live pipes, live scratch read end, both implicit offsets.
+                let n = unsafe { splice(source.as_raw_fd(), ptr::null_mut(),
+                    sink.as_raw_fd(), ptr::null_mut(), 1, SPLICE_F_NONBLOCK) };
+                match n {
+                    0 => Some(CancellableStagedPipe::EndOfStream),
+                    1 => Some(CancellableStagedPipe::Bytes(NonZeroUsize::MIN)),
+                    -1 => {
+                        let error = io::Error::last_os_error();
+                        if error.kind() == io::ErrorKind::WouldBlock { None } else { return Err(error) }
+                    }
+                    _ => return Err(io::Error::other("invalid one-byte pipe probe result")),
+                }
+            }
+        };
+        Ok(observed.is_some())
+    })?;
+    Ok(observed.unwrap_or(CancellableStagedPipe::TimedOut))
+}
+
 impl<'directory> AtomicAppFile<'directory> {
     /// Stream to a new private file without opening the target for writing.
     /// Target is one relative entry, never a path or a followed symlink.
@@ -481,6 +527,41 @@ impl<'directory> AtomicAppFile<'directory> {
             Ok(outcome.is_some())
         })?;
         Ok(outcome.unwrap_or(CancellableStagedPipe::TimedOut))
+    }
+
+    #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+    pub(crate) fn stage_bounded_pipe(
+        &mut self,
+        source: &mut io::PipeReader,
+        max_bytes: u64,
+        readiness_budget: std::time::Duration,
+        cancellation: &super::event_counter::NativeEventCounter,
+    ) -> io::Result<BoundedPipeCopy> {
+        use std::time::Instant;
+        let started = Instant::now();
+        let mut copied = 0;
+        loop {
+            let Some(remaining) = readiness_budget.checked_sub(started.elapsed()) else {
+                return Ok(BoundedPipeCopy::TimedOut);
+            };
+            if remaining.is_zero() {
+                return Ok(BoundedPipeCopy::TimedOut);
+            }
+            let at_limit = copied == max_bytes;
+            let result = if at_limit {
+                probe_pipe_after_limit(source, remaining, cancellation)?
+            } else {
+                let bytes = (max_bytes - copied).min(1024 * 1024) as usize;
+                self.stage_pipe_cancellable(source, bytes, remaining, cancellation)?
+            };
+            match result {
+                CancellableStagedPipe::Bytes(_) if at_limit => return Ok(BoundedPipeCopy::ByteLimitExceeded),
+                CancellableStagedPipe::Bytes(n) => copied += n.get() as u64,
+                CancellableStagedPipe::EndOfStream => return Ok(BoundedPipeCopy::Complete(copied)),
+                CancellableStagedPipe::Cancelled => return Ok(BoundedPipeCopy::Cancelled),
+                CancellableStagedPipe::TimedOut => return Ok(BoundedPipeCopy::TimedOut),
+            }
+        }
     }
 
     /// Stage a sparse published generation in a new private file, using
@@ -752,6 +833,59 @@ impl Drop for AtomicAppFile<'_> {
 mod tests {
     use super::*;
     use std::{fs, io::Read, path::PathBuf};
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn bounded_pipe_preserves_staging_ceiling_and_cancellation_priority() {
+        use core::num::NonZeroU64;
+        use std::{io::Write, time::Duration};
+        let path = std::env::temp_dir().join(format!("lutinrs-bounded-pipe-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let dir = File::open(&path).unwrap();
+        let name = OsStr::new("untouched");
+        fs::write(path.join(name), b"original").unwrap();
+        for (bytes, limit, expected, staged) in [
+            (&b""[..], 0, BoundedPipeCopy::Complete(0), 0),
+            (&b"x"[..], 0, BoundedPipeCopy::ByteLimitExceeded, 0),
+            (&b"abc"[..], 3, BoundedPipeCopy::Complete(3), 3),
+            (&b"abcd"[..], 3, BoundedPipeCopy::ByteLimitExceeded, 3),
+        ] {
+            let cancel = crate::native::NativeEventCounter::new().unwrap();
+            let (mut read, mut write) = io::pipe().unwrap();
+            write.write_all(bytes).unwrap();
+            drop(write);
+            let mut file = AtomicAppFile::begin(&dir, name).unwrap();
+            assert_eq!(file.stage_bounded_pipe(&mut read, limit, Duration::from_secs(1), &cancel).unwrap(), expected);
+            assert_eq!(file.file.metadata().unwrap().len(), staged);
+        }
+        {
+            let cancel = crate::native::NativeEventCounter::new().unwrap();
+            let (mut read, mut write) = io::pipe().unwrap();
+            write.write_all(b"ready").unwrap();
+            cancel.sender().unwrap().notify(NonZeroU64::MIN).unwrap();
+            let mut file = AtomicAppFile::begin(&dir, name).unwrap();
+            assert_eq!(file.stage_bounded_pipe(&mut read, 0, Duration::from_secs(1), &cancel).unwrap(),
+                BoundedPipeCopy::Cancelled);
+            let mut bytes = [0; 5];
+            read.read_exact(&mut bytes).unwrap();
+            assert_eq!(&bytes, b"ready");
+            assert_eq!(file.file.metadata().unwrap().len(), 0);
+        }
+        {
+            let cancel = crate::native::NativeEventCounter::new().unwrap();
+            let (mut read, _idle_writer) = io::pipe().unwrap();
+            let mut file = AtomicAppFile::begin(&dir, name).unwrap();
+            assert_eq!(file.stage_bounded_pipe(&mut read, 1, Duration::from_millis(15), &cancel).unwrap(),
+                BoundedPipeCopy::TimedOut);
+        }
+        assert_eq!(fs::read(path.join(name)).unwrap(), b"original");
+        assert_eq!(fs::read_dir(path).unwrap().count(), 1);
+    }
 
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
