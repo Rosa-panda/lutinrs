@@ -4,7 +4,10 @@ mod activity;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 mod atomic_file;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
-pub use atomic_file::{AppFileLease, AtomicAppFile, AtomicFileCommitError, open_published_app_file, try_app_file_lease};
+pub use atomic_file::{
+    AppFileLease, AtomicAppFile, AtomicFileCommitError, PublishedAppFileUpdate,
+    open_published_app_file, refresh_published_app_file, try_app_file_lease,
+};
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
 pub use atomic_file::{CancellableStagedPipe, StagedPipeProgress};
 #[cfg(target_os = "android")]

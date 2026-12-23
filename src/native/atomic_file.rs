@@ -2,7 +2,7 @@
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::{
     ffi::{c_char, CString, OsStr},
-    fs::File,
+    fs::{File, Metadata},
     io::{self, Write},
     os::{
         fd::{AsRawFd, FromRawFd},
@@ -97,6 +97,48 @@ fn entry_name(target: &OsStr) -> io::Result<CString> {
 /// return the error rather than fall back to a second lookup of the name.
 pub fn open_published_app_file(directory: &File, name: &OsStr) -> io::Result<File> {
     let name = entry_name(name)?;
+    let (anchored, metadata) = anchor_regular_app_file(directory, &name)?;
+    reopen_anchored_app_file(anchored, &metadata)
+}
+
+#[derive(Debug)]
+pub enum PublishedAppFileUpdate {
+    /// The name still points to the same device/inode as the retained file.
+    Unchanged,
+    /// No entry was present at the anchored lookup.
+    Missing,
+    /// An independently opened, read-only snapshot of the observed new inode.
+    Replaced(File),
+}
+
+/// Recheck one atomically published entry against an open prior generation.
+/// Same-inode checks avoid opening contents again. On replacement, retain
+/// an exact path descriptor while opening the new snapshot and never look
+/// the entry up again by its name. Neither operation changes the prior
+/// file's offset. In-place modifications are not detected; use this only
+/// for entries whose publishers replace complete immutable generations.
+pub fn refresh_published_app_file(
+    directory: &File,
+    name: &OsStr,
+    previous: &File,
+) -> io::Result<PublishedAppFileUpdate> {
+    let name = entry_name(name)?;
+    let previous = previous.metadata()?;
+    if !previous.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected a regular prior file"));
+    }
+    let (anchored, metadata) = match anchor_regular_app_file(directory, &name) {
+        Ok(result) => result,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(PublishedAppFileUpdate::Missing),
+        Err(error) => return Err(error),
+    };
+    if (previous.dev(), previous.ino()) == (metadata.dev(), metadata.ino()) {
+        return Ok(PublishedAppFileUpdate::Unchanged);
+    }
+    reopen_anchored_app_file(anchored, &metadata).map(PublishedAppFileUpdate::Replaced)
+}
+
+fn anchor_regular_app_file(directory: &File, name: &std::ffi::CStr) -> io::Result<(File, Metadata)> {
     if !directory.metadata()?.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -124,6 +166,10 @@ pub fn open_published_app_file(directory: &File, name: &OsStr) -> io::Result<Fil
             "expected a regular published file",
         ));
     }
+    Ok((anchored, metadata))
+}
+
+fn reopen_anchored_app_file(anchored: File, metadata: &Metadata) -> io::Result<File> {
     // This fixed procfs name only describes the live descriptor we opened
     // above. Its descriptor slot cannot be reused while anchored is alive.
     // Linux still checks read access when reopening the file.
@@ -1279,10 +1325,18 @@ mod tests {
         assert!(open_published_app_file(&directory, OsStr::new("folder")).is_err());
         assert!(open_published_app_file(&directory, OsStr::new("../record")).is_err());
         let mut old = open_published_app_file(&directory, OsStr::new("record")).unwrap();
-        let mut stage = AtomicAppFile::begin(&directory, OsStr::new("record")).unwrap();
+        let record = OsStr::new("record");
+        assert!(matches!(refresh_published_app_file(&directory, record, &old).unwrap(), PublishedAppFileUpdate::Unchanged));
+        assert!(matches!(refresh_published_app_file(&directory, OsStr::new("missing"), &old).unwrap(), PublishedAppFileUpdate::Missing));
+        assert!(refresh_published_app_file(&directory, OsStr::new("pretend"), &old).is_err());
+        assert!(refresh_published_app_file(&directory, OsStr::new("folder"), &old).is_err());
+        let mut stage = AtomicAppFile::begin(&directory, record).unwrap();
         stage.write_all(b"after").unwrap();
         stage.commit().unwrap();
-        let mut new = open_published_app_file(&directory, OsStr::new("record")).unwrap();
+        let PublishedAppFileUpdate::Replaced(mut new) =
+            refresh_published_app_file(&directory, record, &old).unwrap()
+        else { panic!("new inode was not observed") };
+        assert!(matches!(refresh_published_app_file(&directory, record, &new).unwrap(), PublishedAppFileUpdate::Unchanged));
         let mut retained = Vec::new();
         old.read_to_end(&mut retained).unwrap();
         assert_eq!(&retained, b"before");

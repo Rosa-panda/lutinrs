@@ -5128,7 +5128,16 @@ fn verify_native_directory_watch(
                 if closed && from.is_some_and(|cookie| cookie != 0 && Some(cookie) == to) {
                     let target = path.join(AFTER);
                     let mut old_reader = fs::File::open(&target)?;
-                    use lutin_android_bridge::native::AppFileVolume;
+                    use lutin_android_bridge::native::{refresh_published_app_file, AppFileVolume, PublishedAppFileUpdate};
+                    if !matches!(
+                        refresh_published_app_file(&root, OsStr::new(AFTER), &old_reader)?,
+                        PublishedAppFileUpdate::Unchanged
+                    ) || !matches!(
+                        refresh_published_app_file(&root, OsStr::new("not-created"), &old_reader)?,
+                        PublishedAppFileUpdate::Missing
+                    ) {
+                        return Err("app publication refresh confused unchanged and missing entries".into());
+                    }
                     let root_volume = AppFileVolume::for_file(&root)?;
                     let live_volume = AppFileVolume::for_file(&old_reader)?;
                     if live_volume.fragment_bytes != root_volume.fragment_bytes
@@ -5214,14 +5223,22 @@ fn verify_native_directory_watch(
                         return Err("atomic app-file target move-in did not survive cancelled wait".into());
                     }
                     log::info!("LutinRS verified cancelled native directory wait preserves atomic target refresh");
+                    let PublishedAppFileUpdate::Replaced(mut latest_reader) =
+                        refresh_published_app_file(&root, OsStr::new(AFTER), &old_reader)?
+                    else {
+                        return Err("app publication refresh did not open the new generation".into());
+                    };
                     let mut old_bytes = Vec::new();
+                    let mut latest_bytes = Vec::new();
                     old_reader.read_to_end(&mut old_bytes)?;
+                    latest_reader.read_to_end(&mut latest_bytes)?;
                     if old_bytes != b"synthetic file event"
-                        || fs::read(&target)? != b"atomic replacement"
+                        || latest_bytes != b"atomic replacement"
                         || fs::read_dir(&path)?.count() != 1
                     {
                         return Err("app atomic replacement was not complete".into());
                     }
+                    log::info!("LutinRS verified app publication refresh identifies unchanged missing and replaced inodes");
                     looper.remove(token)?;
                     let mut source = fs::File::open(&target)?;
                     source.seek(SeekFrom::Start(2))?;

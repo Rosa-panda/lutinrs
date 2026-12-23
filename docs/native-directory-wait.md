@@ -20,3 +20,14 @@ and [Linux inotify contract](https://man7.org/linux/man-pages/man7/inotify.7.htm
 On API 35 the fixture publishes a new app-private inode, cancels while
 the move-in is pending, and verifies that the same notice and complete
 file generation remain available after resuming.
+
+After a refresh event, `refresh_published_app_file` compares the live name
+to a retained open generation by device and inode. It distinguishes the
+same inode, an absent name, and a newly opened read-only generation. Only
+the last case opens file contents; the previous descriptor and its offset
+are untouched. The lookup anchors the actual inode using `O_PATH`,
+rejects symlinks and nonregular entries, and reopens only the anchored
+descriptor. An outcome is a snapshot of the name at lookup, not a promise
+about later replacements or in-place writes.
+See [open(2), O_PATH and O_NOFOLLOW](https://man7.org/linux/man-pages/man2/open.2.html)
+and [rename(2)](https://man7.org/linux/man-pages/man2/rename.2.html).
