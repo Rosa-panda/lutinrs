@@ -182,7 +182,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         OutputConfig { sample_rate_hz: 48_000, channels: 2, ring_frames: 256, usage: AudioUsage::Media },
         AudioOutputOptions::new().with_performance_preference(OutputPerformancePreference::None),
     ) else { return 13; };
-    if output.format().negotiated_performance() != OutputPerformanceMode::None { return 16; }
+    if output.stream.format().negotiated_performance() != OutputPerformanceMode::None { return 17; }
     if request.attach_owned_output(&main, control).is_err()
         || request.arm_owned_output(&main) != Ok(AppOutputPermit::Ineligible)
         || request.owned_output_ready() {

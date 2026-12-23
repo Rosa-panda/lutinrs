@@ -7,7 +7,7 @@ use super::ring::{pcm_ring, PcmConsumer, PcmProducer, PcmRingError, PcmSample};
 use super::{
     stream_notices::{self, Publisher},
     AudioCallbackFault, AudioOutputNotices, AudioOutputOptions, HardwareOutputFormat, OutputCaptureRestriction,
-    OutputChannelLayout, OutputPerformanceMode, PlaybackTimestamp,
+    OutputChannelLayout, OutputPerformanceMode, OutputPerformancePreference, PlaybackTimestamp,
 };
 use core::{
     cell::UnsafeCell,
@@ -1122,6 +1122,7 @@ fn open_output_options_inner<T: PcmSample>(
         native_buffer_capacity: options.native_buffer_capacity,
         fixed_callback_frames: options.fixed_callback_frames,
         required_output_device: options.required_output_device,
+        performance: options.performance,
     })?;
     Ok(OpenedAudioOutput { producer, stream, notices })
 }
@@ -1136,13 +1137,14 @@ struct OpenExtensions {
     native_buffer_capacity: Option<core::num::NonZeroU32>,
     fixed_callback_frames: Option<core::num::NonZeroU32>,
     required_output_device: Option<OutputDeviceId>,
+    performance: OutputPerformancePreference,
 }
 fn open_output_inner<T: PcmSample>(
     config: OutputConfig,
     extensions: OpenExtensions,
 ) -> Result<(PcmProducer<T>, AudioOutputStream<T>), AudioError> {
     let OpenExtensions {
-        effects: effect_api, gate, notices, layout, capture_restriction, native_buffer_capacity, fixed_callback_frames, required_output_device,
+        effects: effect_api, gate, notices, layout, capture_restriction, native_buffer_capacity, fixed_callback_frames, required_output_device, performance,
     } = extensions;
     let fixed_frames = fixed_callback_frames
         .map(|frames| {
@@ -1199,7 +1201,7 @@ fn open_output_inner<T: PcmSample>(
             AAudioStreamBuilder_setBufferCapacityInFrames(ptr, frames);
         }
         AAudioStreamBuilder_setSharingMode(ptr, SHARED);
-        AAudioStreamBuilder_setPerformanceMode(ptr, options.performance as i32);
+        AAudioStreamBuilder_setPerformanceMode(ptr, performance as i32);
     }
     if config.usage == AudioUsage::VoiceCommunication {
         voice_usage(builder.0)?;
