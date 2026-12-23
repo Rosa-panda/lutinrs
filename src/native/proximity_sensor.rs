@@ -2,25 +2,43 @@
 use super::{
     addr_of, get_handle_api, status, AppMotionSensors, ASensorEventQueue_disableSensor,
     ASensorEventQueue_enableSensor, ASensorEventQueue_getEvents, ASensorManager_destroyEventQueue,
-    ASensorManager_getDefaultSensor, ASensor_getReportingMode, ASensor_getResolution,
+    ASensorManager_getDefaultSensor, ASensorManager_getDefaultSensorEx, ASensor_getReportingMode,
+    ASensor_getResolution,
     ASensor_isWakeUpSensor, Duration, FdToken, LoopError, Manager, MaybeUninit, NativeLooper,
     NonNull, PollOutcome, Queue, RawEvent, Sensor, SensorBatch, SensorEpoch, SensorError, TimerClock,
 };
 use crate::native::sensor_types::accept_proximity_sample;
-use crate::native::{MotionReportingMode, ProximityProperties, ProximitySample};
+use crate::native::{MotionReportingMode, ProximityProperties, ProximitySample, ProximityWakePolicy};
 
 const PROXIMITY: i32 = 8;
 const MAX_READ: usize = 32;
 
-fn default_sensor(manager: NonNull<Manager>) -> Option<NonNull<Sensor>> {
-    // SAFETY: system-owned manager, fixed public ASENSOR_TYPE_PROXIMITY.
-    NonNull::new(unsafe { ASensorManager_getDefaultSensor(manager.as_ptr(), PROXIMITY) }.cast_mut())
+fn select_sensor(manager: NonNull<Manager>, policy: ProximityWakePolicy) -> Option<NonNull<Sensor>> {
+    // SAFETY: system-owned manager, fixed public ASENSOR_TYPE_PROXIMITY,
+    // public API 21+ exact wake-up selection, with no fallback.
+    let sensor = unsafe {
+        match policy {
+            ProximityWakePolicy::PlatformDefault => ASensorManager_getDefaultSensor(manager.as_ptr(), PROXIMITY),
+            ProximityWakePolicy::WakeUpOnly => ASensorManager_getDefaultSensorEx(manager.as_ptr(), PROXIMITY, true),
+            ProximityWakePolicy::NonWakeUpOnly => ASensorManager_getDefaultSensorEx(manager.as_ptr(), PROXIMITY, false),
+        }
+    };
+    NonNull::new(sensor.cast_mut())
 }
 
 impl AppMotionSensors {
     /// Inspect the app's default proximity sensor without enabling or reading it.
     pub fn proximity_properties(&self) -> Result<Option<ProximityProperties>, SensorError> {
-        let Some(sensor) = default_sensor(self.app_manager()?) else { return Ok(None) };
+        self.proximity_properties_for(ProximityWakePolicy::PlatformDefault)
+    }
+
+    /// Inspect the exact Android wake-up class without enabling either sensor.
+    /// Returns None if the requested class is not present on this device.
+    pub fn proximity_properties_for(
+        &self,
+        policy: ProximityWakePolicy,
+    ) -> Result<Option<ProximityProperties>, SensorError> {
+        let Some(sensor) = select_sensor(self.app_manager()?, policy) else { return Ok(None) };
         let sensor = sensor.as_ptr();
         // SAFETY: the live app manager owns the borrowed default sensor.
         let (resolution, reporting, wake) = unsafe {
@@ -69,9 +87,16 @@ impl ProximitySensorQueue<'_> {
     /// Enable ordinary Android on-change delivery, without requesting a
     /// periodic sampling rate. An old cached sample is not a fresh event.
     pub fn enable(&mut self) -> Result<(), SensorError> {
+        self.enable_with_wake_policy(ProximityWakePolicy::PlatformDefault)
+    }
+
+    /// Enable only the requested class. A missing variant returns
+    /// `SensorError::Unavailable` without starting a different sensor.
+    /// This changes neither Activity lifecycle nor app wake-lock ownership.
+    pub fn enable_with_wake_policy(&mut self, policy: ProximityWakePolicy) -> Result<(), SensorError> {
         let queue = self.pointer()?;
         if self.enabled.is_some() { return Err(SensorError::AlreadyEnabled) }
-        let sensor = default_sensor(self.manager).ok_or(SensorError::Unavailable)?;
+        let sensor = select_sensor(self.manager, policy).ok_or(SensorError::Unavailable)?;
         let handle = get_handle_api().map(|get| unsafe { get(sensor.as_ptr()) });
         let start = TimerClock::BootTime.now()
             .map_err(|error| SensorError::EpochClockUnavailable(error.raw_os_error()))?;

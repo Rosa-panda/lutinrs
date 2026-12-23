@@ -47,7 +47,7 @@ mod shared_memory;
 pub use sensor_types::{
     MotionAccuracy, MotionDirectRate, MotionReportingMode, MotionSample, MotionSampleWithAccuracy,
     MotionSampling, MotionSensor, MotionSensorCapabilities, MotionSensorProperties, SensorBatch,
-    ProximityProperties, ProximitySample, SensorError,
+    ProximityProperties, ProximitySample, ProximityWakePolicy, SensorError,
 };
 #[cfg(target_os = "android")]
 pub use shared_memory::{

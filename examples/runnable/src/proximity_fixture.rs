@@ -1,7 +1,7 @@
 //! Emulator-only display proximity fixture; never samples a physical device.
 use core::{ffi::c_void, ptr::NonNull};
 use lutin_android_bridge::native::{
-    MotionReportingMode, NativeLooper, PollEvent, ProximitySample, SensorError,
+    MotionReportingMode, NativeLooper, PollEvent, ProximitySample, ProximityWakePolicy, SensorError,
 };
 use lutin_android_bridge::raw::Env;
 use std::time::{Duration, Instant};
@@ -19,12 +19,41 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     match std::thread::spawn(move || -> Result<(), i32> {
         let properties = sensors.proximity_properties().map_err(|_| 5)?.ok_or(6)?;
         if properties.reporting_mode != MotionReportingMode::OnChange { return Err(7) }
+        if sensors.proximity_properties_for(ProximityWakePolicy::PlatformDefault).map_err(|_| 24)?
+            != Some(properties)
+        {
+            return Err(25);
+        }
+        let wake = sensors.proximity_properties_for(ProximityWakePolicy::WakeUpOnly).map_err(|_| 26)?;
+        let nonwake = sensors.proximity_properties_for(ProximityWakePolicy::NonWakeUpOnly).map_err(|_| 27)?;
+        if wake.is_some_and(|sensor| !sensor.wake_up_sensor)
+            || nonwake.is_some_and(|sensor| sensor.wake_up_sensor)
+        {
+            return Err(28);
+        }
+        let actual = if properties.wake_up_sensor {
+            if wake.is_none() { return Err(29) }
+            ProximityWakePolicy::WakeUpOnly
+        } else {
+            if nonwake.is_none() { return Err(30) }
+            ProximityWakePolicy::NonWakeUpOnly
+        };
         let mut owner = NativeLooper::prepare().map_err(|_| 8)?;
         let mut queue = sensors.open_proximity(&mut owner).map_err(|_| 9)?;
         let sentinel = ProximitySample { timestamp_nanos: -1, distance_cm: -1.0 };
         let mut samples = [sentinel; 4];
         if !matches!(queue.read(&mut samples), Err(SensorError::InactiveSensor)) { return Err(10) }
-        queue.enable().map_err(|_| 11)?;
+        for (policy, available) in [
+            (ProximityWakePolicy::WakeUpOnly, wake.is_some()),
+            (ProximityWakePolicy::NonWakeUpOnly, nonwake.is_some()),
+        ] {
+            if !available
+                && !matches!(queue.enable_with_wake_policy(policy), Err(SensorError::Unavailable))
+            {
+                return Err(31);
+            }
+        }
+        queue.enable_with_wake_policy(actual).map_err(|_| 11)?;
         if !matches!(queue.enable(), Err(SensorError::AlreadyEnabled)) { return Err(12) }
 
         log::info!("LutinRS proximity CI queue ready");
@@ -50,6 +79,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
             }
         }
         if !finished { return Err(16); }
+        log::info!("LutinRS verified explicitly selected proximity wake class with virtual sensor delivery");
         if !queue.disable().map_err(|_| 17)? || queue.disable().map_err(|_| 18)? {
             return Err(19);
         }

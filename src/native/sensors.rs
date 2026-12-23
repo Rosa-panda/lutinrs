@@ -68,6 +68,8 @@ const _: () = {
 unsafe extern "C" {
     fn ASensorManager_getInstanceForPackage(package: *const c_char) -> *mut Manager;
     fn ASensorManager_getDefaultSensor(manager: *mut Manager, kind: i32) -> *const Sensor;
+    fn ASensorManager_getDefaultSensorEx(manager: *mut Manager, kind: i32, wake_up: bool)
+        -> *const Sensor;
     fn ASensorManager_createSharedMemoryDirectChannel(
         manager: *mut Manager, fd: i32, size: usize,
     ) -> i32;

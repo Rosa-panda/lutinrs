@@ -116,6 +116,18 @@ impl MotionSampling {
         Ok((period, latency))
     }
 }
+/// Select an app-local proximity sensor by its Android wake-up class.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ProximityWakePolicy {
+    /// Preserve Android's ordinary default-sensor selection.
+    #[default]
+    PlatformDefault,
+    /// Do not fall back to a non-wake-up sensor when this variant is absent.
+    WakeUpOnly,
+    /// Do not fall back to a wake-up sensor when this variant is absent.
+    NonWakeUpOnly,
+}
+
 /// Public proximity metadata. Binary sensors are common; resolution is
 /// not a near/far threshold and does not prove active sampling.
 #[derive(Debug, Clone, Copy, PartialEq)]
