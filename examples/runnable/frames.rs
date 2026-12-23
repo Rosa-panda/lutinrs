@@ -61,9 +61,11 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     let Ok(read) = (unsafe { buffer.lock_read() }) else { return 12; };
     for y in 0usize..5 {
         let Some(row) = read.row(y) else { return 13; };
-        for (x, pixel) in row.chunks_exact(4).enumerate() {
+        let (pixels, extra) = row.as_chunks::<4>();
+        if pixels.len() != 7 || !extra.is_empty() { return 16; }
+        for (x, pixel) in pixels.iter().enumerate() {
             let expected = if (1..3).contains(&y) && (2..5).contains(&x) { 93 } else { 17 };
-            if pixel != [expected; 4] { return 14; }
+            if *pixel != [expected; 4] { return 14; }
         }
     }
     if read.unlock_sync().is_err() { return 15; }
