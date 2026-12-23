@@ -1,10 +1,68 @@
 //! Optional diagnostics on the exact app-owned codec or dequeued output slot.
 use super::{Codec, CodecFormat, Format, MediaCodecError, NativeAudioCodec};
-use core::{ffi::c_void, mem::transmute};
+use core::{
+    ffi::{c_char, c_void},
+    mem::transmute,
+};
 use std::sync::OnceLock;
 
 type InputFormat = unsafe extern "C" fn(*mut Codec) -> *mut Format;
 type BufferFormat = unsafe extern "C" fn(*mut Codec, usize) -> *mut Format;
+
+type FormatRect = unsafe extern "C" fn(
+    *mut Format,
+    *const c_char,
+    *mut i32,
+    *mut i32,
+    *mut i32,
+    *mut i32,
+) -> bool;
+
+fn rect_api() -> Option<FormatRect> {
+    static API: OnceLock<Option<FormatRect>> = OnceLock::new();
+    *API.get_or_init(|| {
+        crate::native::image_reader::lookup_optional(c"libmediandk.so", c"AMediaFormat_getRect")
+            // SAFETY: fixed public API 28 symbol and exact checked ABI.
+            .map(|p| unsafe { transmute::<*mut c_void, FormatRect>(p.as_ptr()) })
+    })
+}
+
+impl CodecFormat {
+    /// Get declared pre-rotation frame and crop geometry. Never use this
+    /// to infer stride, bytes, planes or allocation size of an output slot.
+    /// Older systems can still supply complete individual crop keys.
+    pub fn video_frame_geometry(
+        &self,
+    ) -> Result<crate::native::VideoFrameGeometry, crate::native::VideoFrameGeometryError> {
+        let packed = rect_api().and_then(|get| {
+            let (mut left, mut top, mut right, mut bottom) = (0, 0, 0, 0);
+            // SAFETY: four independent out parameters stay live throughout
+            // the call, along with this owned format and the static key.
+            unsafe {
+                get(
+                    self.raw.as_ptr(),
+                    c"crop".as_ptr(),
+                    &mut left,
+                    &mut top,
+                    &mut right,
+                    &mut bottom,
+                )
+            }
+            .then_some([left, top, right, bottom])
+        });
+        crate::native::VideoFrameGeometry::from_android(
+            self.int(c"width"),
+            self.int(c"height"),
+            packed,
+            [
+                self.int(c"crop-left"),
+                self.int(c"crop-top"),
+                self.int(c"crop-right"),
+                self.int(c"crop-bottom"),
+            ],
+        )
+    }
+}
 
 fn input_api() -> Option<InputFormat> {
     static API: OnceLock<Option<InputFormat>> = OnceLock::new();

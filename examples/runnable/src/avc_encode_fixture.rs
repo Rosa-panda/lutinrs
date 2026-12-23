@@ -256,9 +256,18 @@ fn verify_encoded_colors(
                     let Some(format) = output_format else {
                         return Err("AVC decoded slot format unavailable".into());
                     };
-                    if !has_fixture_geometry(&format) {
+                    let geometry = format.video_frame_geometry()?;
+                    let visible = geometry.visible_bounds();
+                    if (geometry.width, geometry.height) != (32, 32)
+                        || (visible.left, visible.top, visible.right_exclusive, visible.bottom_exclusive)
+                            != (0, 0, 32, 32)
+                    {
                         return Err("AVC decoded slot format has unexpected geometry".into());
                     }
+                    log::info!(
+                        "LutinRS verified typed native AVC slot geometry (reported crop: {})",
+                        geometry.reported_crop.is_some()
+                    );
                     log::info!(
                         "LutinRS verified native accepted input and exact output slot formats"
                     );

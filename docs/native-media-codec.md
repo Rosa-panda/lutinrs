@@ -391,3 +391,22 @@ and [AOSP media format lookup](https://android.googlesource.com/platform/framewo
 The Android fixture inspects a 400 ms synthetic AVC track, verifies that
 no selection was made as a side effect, then checks that both metadata
 snapshots outlive the extractor and sealed source.
+
+
+### Interpret the declared visible output crop
+
+`CodecFormat::video_frame_geometry` reads the declared output frame size
+and, when present, its crop. It checks the native API 28 `crop` rectangle
+and accepts complete individual crop keys on systems exposing those.
+An incomplete individual-only crop, conflicting forms, or out-of-frame
+bounds are rejected. The result converts inclusive Android right/bottom
+coordinates to a half-open rectangle; a one-pixel crop is valid. With
+no reported crop, `visible_bounds` returns the declared frame.
+
+The result is before rotation and is not a stride, plane, or buffer
+allocation contract. See [MediaCodec crop semantics](https://developer.android.com/reference/android/media/MediaCodec)
+and [NDK media format](https://developer.android.com/ndk/reference/group/media).
+Host unit tests cover inclusive corners, partial/conflicting crops, and
+range rejection. The Android synthetic AVC decoder checks the actual
+dequeued slot's effective 32×32 output geometry and logs whether the
+crop was explicitly reported.
