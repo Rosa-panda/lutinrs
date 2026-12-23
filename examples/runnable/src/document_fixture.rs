@@ -58,7 +58,10 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readFix
     intent: *mut c_void,
     scenario: i32,
 ) -> i32 {
-    use lutin_android_bridge::{native::AtomicFileCommitError, raw::android::{DocumentImportError, DocumentSelection}};
+    use lutin_android_bridge::{native::AtomicFileCommitError, raw::{
+        android::{DocumentImportError, DocumentOpenCancellation, DocumentOpenCancelRequest, DocumentSelection},
+        Error,
+    }};
     use std::{ffi::OsStr, fs, path::PathBuf, sync::atomic::{AtomicUsize, Ordering}};
     const PAYLOAD: &[u8] = b"LutinRS import fixture";
     const SENTINEL: &[u8] = b"keep existing";
@@ -91,11 +94,32 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readFix
     }
     let target = if scenario == 3 { "old" } else { "new" };
     let limit = if scenario == 2 { 5 } else { PAYLOAD.len() as u64 };
-    // SAFETY: ephemeral valid private directory and synthetic app-owned picker result.
-    let staged = unsafe { env.stage_selected_document_import(context, &document, &directory,
-        OsStr::new(target), limit) };
+    let Ok(vm) = env.java_vm() else { return 23 };
+    let cancellation = if scenario >= 4 {
+        let Ok(signal) = DocumentOpenCancellation::new(&env, &vm) else { return 24 };
+        Some(signal)
+    } else {
+        None
+    };
+    if scenario == 4 {
+        // Real separate attached Rust thread targets this one signal.
+        let signal = cancellation.as_ref().unwrap();
+        let status = std::thread::scope(|threads| threads.spawn(|| signal.request_cancel()).join());
+        if !matches!(status, Ok(Ok(DocumentOpenCancelRequest::Requested))) {
+            return 25;
+        }
+    }
+    // SAFETY: ephemeral private directory and app's synthetic picker result.
+    let staged = unsafe {
+        match cancellation.as_ref() {
+            Some(signal) => env.stage_selected_document_import_with_open_cancel(
+                context, &document, &directory, OsStr::new(target), limit, signal,
+            ),
+            None => env.stage_selected_document_import(context, &document, &directory, OsStr::new(target), limit),
+        }
+    };
     match (scenario, staged) {
-        (0, Ok(Some(import))) => {
+        (0 | 5, Ok(Some(import))) => {
             if root.join("new").exists() || import.bytes() != PAYLOAD.len() as u64
                     || !import.reliable_provider_status() || import.commit_if_absent().is_err()
                     || !fs::read(root.join("new")).is_ok_and(|bytes| bytes == PAYLOAD) {
@@ -114,14 +138,38 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readFix
                 return 20;
             }
         }
+        (4, Err(DocumentImportError::Bridge(Error::PendingException))) => {
+            // Preserve Android's OperationCanceledException for the
+            // Java test to check. No JNI work for the completed signal.
+            if !matches!(cancellation.as_ref().unwrap().request_cancel(), Ok(DocumentOpenCancelRequest::OpenFinished))
+                    || root.join("new").exists() || !env.exception_pending().unwrap_or(false) {
+                let _ = env.discard_pending_exception();
+                return 26;
+            }
+        }
         _ => {
             let _ = env.discard_pending_exception();
             return 21;
         }
     }
-    // Success with a new name leaves two files; failure must also clean up staging.
+    if scenario == 5 {
+        let signal = cancellation.as_ref().unwrap();
+        if !matches!(signal.request_cancel(), Ok(DocumentOpenCancelRequest::OpenFinished)) {
+            return 27;
+        }
+        // SAFETY: same disposable test input; production code must use a new signal.
+        if !matches!(unsafe { env.stage_selected_document_import_with_open_cancel(
+                context, &document, &directory, OsStr::new("unused"), limit, signal) },
+                Err(DocumentImportError::OpenSignalAlreadyUsed)) {
+            let _ = env.discard_pending_exception();
+            return 28;
+        }
+    }
+    // New publication leaves two files; failure must clean up staging.
     if !fs::read(root.join("old")).is_ok_and(|bytes| bytes == SENTINEL)
-            || !fs::read_dir(&root).is_ok_and(|entries| entries.count() == if scenario == 0 { 2 } else { 1 }) {
+            || !fs::read_dir(&root).is_ok_and(|entries| entries.count() == if matches!(scenario, 0 | 5) { 2 } else { 1 }) {
+        // Do not hide an actual assertion failure behind an expected Java exception.
+        let _ = env.discard_pending_exception();
         return 22;
     }
     0

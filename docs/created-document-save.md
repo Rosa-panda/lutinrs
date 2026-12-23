@@ -58,3 +58,28 @@ rename, the commit error records that the file was already published.
 The ART fixture uses a private synthetic provider and a fresh app cache
 directory to verify normal publication, remote error after partial bytes,
 exact limit rules and no replacement of a preexisting synthetic file.
+
+## Cancel just the provider open
+
+Construct one `DocumentOpenCancellation` using the current JNI frame and
+its owning Java VM. Pass it to
+`stage_selected_document_import_with_open_cancel`. An app control thread
+can call `request_cancel` before or during the resolver open. The exact
+Java CancellationSignal is retained for that one open and localized on
+each attached caller; no thread ever shares another thread's JNIEnv.
+This operation can call the provider over Binder and is not a UI-thread
+nonblocking promise. The returned `Requested` is not evidence the
+provider honored the request; provider completion can win the race.
+A canceled open can raise Android's `OperationCanceledException` through
+the existing JNI error boundary.
+
+The signal cannot be reused for another open. Once opening finishes,
+cancellation does not target the file descriptor or the following copy.
+The API 35 synthetic fixture checks pre-cancellation from another
+attached Rust thread, rejection before the private provider opens,
+ordinary completion, and one-shot reuse rejection. It does not test a
+third-party provider or access real documents.
+
+References: [Android CancellationSignal](https://developer.android.com/reference/android/os/CancellationSignal),
+[ContentResolver's cancellation-aware overload](https://developer.android.com/reference/android/content/ContentResolver#openFileDescriptor(android.net.Uri,java.lang.String,android.os.CancellationSignal)),
+and [pinned Android 15 source](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/os/CancellationSignal.java).

@@ -86,7 +86,8 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
     }
 
     static void verifyImports(Context context) {
-        for (int scenario = 0; scenario < 4; scenario++) {
+        for (int scenario = 0; scenario <= 5; scenario++) {
+            if (scenario == 4) continue; // Pre-cancel is checked separately below.
             Probe probe = new Probe("r", scenario);
             if (!ACTIVE.compareAndSet(null, probe)) throw new IllegalStateException("fixture already active");
             try {
@@ -106,6 +107,21 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
                     try { probe.workerSide.close(); } catch (IOException ignored) { }
                 }
             }
+        }
+    }
+
+    static void verifyPreCanceledOpen(Context context) {
+        Probe probe = new Probe("r", 4);
+        if (!ACTIVE.compareAndSet(null, probe)) throw new IllegalStateException("fixture already active");
+        try {
+            int status = readFixture(context, new Intent().setData(URI), 4);
+            throw new IllegalStateException("pre-canceled provider open did not throw: " + status);
+        } catch (android.os.OperationCanceledException expected) {
+            if (probe.opened.get() || probe.importWriter != null) {
+                throw new IllegalStateException("pre-canceled request reached provider");
+            }
+        } finally {
+            ACTIVE.compareAndSet(probe, null);
         }
     }
 

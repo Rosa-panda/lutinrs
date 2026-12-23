@@ -390,7 +390,7 @@ impl<'thread> super::super::Env<'thread> {
         let int = unsafe { addr_of!((*table).call_int_method_a).read() }
             .ok_or(Error::MissingFunction("CallIntMethodA"))?;
         // SAFETY: caller's live Context, explicit user selection and fixed read-only mode.
-        let Some(fd) = (unsafe { self.open_picker_descriptor(context, selection.as_uri(), "r") })? else {
+        let Some(fd) = (unsafe { self.open_picker_descriptor(context, selection.as_uri(), "r", None) })? else {
             return Ok(None);
         };
         // SAFETY: successful detachFd transfers sole Unix descriptor ownership.
@@ -444,7 +444,7 @@ impl<'thread> super::super::Env<'thread> {
         let void = void.ok_or(Error::MissingFunction("CallVoidMethodA"))?;
         // SAFETY: caller supplies its live Context; fixed write mode, only the
         // consumed Create Document token, and Android still checks the grant.
-        let Some(fd) = (unsafe { self.open_picker_descriptor(context, document.0.as_uri(), "wt") })? else {
+        let Some(fd) = (unsafe { self.open_picker_descriptor(context, document.0.as_uri(), "wt", None) })? else {
             return Ok(None);
         };
         let finish = |failed| -> Result<(), Error> {
@@ -498,6 +498,7 @@ impl<'thread> super::super::Env<'thread> {
         context: NonNull<c_void>,
         uri_text: &str,
         mode: &str,
+        signal: Option<&super::super::LocalInstance<'_, '_>>,
     ) -> Result<Option<super::super::OwnedRef<'_, 'thread>>, Error> {
         use super::calls::object_no_args;
         let context_class = self.find_class(c"android/content/Context")?;
@@ -508,9 +509,13 @@ impl<'thread> super::super::Env<'thread> {
         }?;
         let resolver_class = self.find_class(c"android/content/ContentResolver")?;
         let uri_class = self.find_class(c"android/net/Uri")?;
+        let descriptor = if signal.is_some() {
+            c"(Landroid/net/Uri;Ljava/lang/String;Landroid/os/CancellationSignal;)Landroid/os/ParcelFileDescriptor;"
+        } else {
+            c"(Landroid/net/Uri;Ljava/lang/String;)Landroid/os/ParcelFileDescriptor;"
+        };
         let open = method_id(self, &resolver_class, c"openFileDescriptor",
-            c"(Landroid/net/Uri;Ljava/lang/String;)Landroid/os/ParcelFileDescriptor;",
-            "ContentResolver.openFileDescriptor")?;
+            descriptor, "ContentResolver.openFileDescriptor")?;
         let text = new_key(self, uri_text)?;
         let mode = new_key(self, mode)?;
         let table = self.ready_table()?;
@@ -534,8 +539,14 @@ impl<'thread> super::super::Env<'thread> {
             unsafe { static_call(self.ptr.as_ptr(), uri_class.0.ptr.as_ptr(), parse.as_ptr(), args.as_ptr()) },
             delete, "Uri.parse",
         )?;
-        let args = [JValue { object: uri.ptr.as_ptr() }, JValue { object: mode.ptr.as_ptr() }];
-        // SAFETY: exact resolver signature; platform checks live URI access.
+        let args = [
+            JValue { object: uri.ptr.as_ptr() },
+            JValue { object: mode.ptr.as_ptr() },
+            JValue { object: signal.map_or(core::ptr::null_mut(), super::super::LocalInstance::as_raw) },
+        ];
+        let args = if signal.is_some() { &args[..] } else { &args[..2] };
+        // SAFETY: exact resolver overload and arguments, with a live local
+        // CancellationSignal when present. Android checks live URI access.
         match self.owned_ref(
             unsafe { call(self.ptr.as_ptr(), resolver.ptr.as_ptr(), open.as_ptr(), args.as_ptr()) },
             delete, "ContentResolver.openFileDescriptor",
@@ -572,12 +583,111 @@ fn copy_document_bytes(
     Ok(Some(copied))
 }
 
+#[cfg(any(target_os = "android", test))]
+mod open_claim {
+    use core::sync::atomic::{AtomicU8, Ordering};
+
+    pub(super) struct Phase(AtomicU8);
+
+    impl Phase {
+        pub(super) const fn new() -> Self { Self(AtomicU8::new(0)) }
+
+        pub(super) fn claim(&self) -> Option<Claim<'_>> {
+            self.0.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).ok()?;
+            Some(Claim(self))
+        }
+
+        pub(super) fn finished(&self) -> bool { self.0.load(Ordering::Acquire) == 2 }
+    }
+
+    pub(super) struct Claim<'signal>(&'signal Phase);
+    impl Drop for Claim<'_> {
+        fn drop(&mut self) { self.0.0.store(2, Ordering::Release); }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn one_open_is_claimed_and_never_rearmed() {
+        let phase = Phase::new();
+        assert!(!phase.finished());
+        let lease = phase.claim().unwrap();
+        assert!(phase.claim().is_none());
+        assert!(!phase.finished());
+        drop(lease);
+        assert!(phase.finished());
+        assert!(phase.claim().is_none());
+    }
+}
+
+/// Result of asking Android to cancel a single resolver open. Requested
+/// is not proof of cancellation: provider completion can win the race.
+#[cfg(target_os = "android")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocumentOpenCancelRequest { Requested, OpenFinished }
+
+/// A new app-owned Java CancellationSignal, reusable by multiple threads
+/// only to request cancellation of one selected document open.
+#[cfg(target_os = "android")]
+pub struct DocumentOpenCancellation<'owner, 'vm> {
+    vm: &'owner super::super::Vm<'vm>,
+    signal: super::super::VmGlobalInstance<'owner, 'vm>,
+    phase: open_claim::Phase,
+}
+
+#[cfg(target_os = "android")]
+impl<'owner, 'vm> DocumentOpenCancellation<'owner, 'vm> {
+    pub fn new(env: &super::super::Env<'_>, vm: &'owner super::super::Vm<'vm>) -> Result<Self, Error> {
+        vm.check_env(env)?;
+        let class = env.find_class(c"android/os/CancellationSignal")?;
+        let ctor = method_id(env, &class, c"<init>", c"()V", "CancellationSignal constructor")?;
+        let table = env.ready_table()?;
+        // SAFETY: exact constructor and local deletion slots.
+        let (new, delete) = unsafe { (
+            addr_of!((*table).new_object_a).read(),
+            addr_of!((*table).delete_local_ref).read(),
+        ) };
+        let new = new.ok_or(Error::MissingFunction("NewObjectA"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        // SAFETY: exact public no-argument constructor of the resolved class.
+        let ptr = unsafe { new(env.ptr.as_ptr(), class.0.ptr.as_ptr(), ctor.as_ptr(), core::ptr::null()) };
+        let local = super::super::LocalInstance(env.owned_ref(ptr, delete, "CancellationSignal constructor")?);
+        Ok(Self { vm, signal: vm.keep_instance(&local)?, phase: open_claim::Phase::new() })
+    }
+
+    /// Request cancellation from an app-owned control thread. Calling this
+    /// before the open is supported. It may call the provider's Binder remote;
+    /// it is not advertised as nonblocking or suitable for the UI thread.
+    /// It does not interrupt I/O on an already-returned file descriptor.
+    pub fn request_cancel(&self) -> Result<DocumentOpenCancelRequest, Error> {
+        if self.phase.finished() {
+            return Ok(DocumentOpenCancelRequest::OpenFinished);
+        }
+        self.vm.with_attached_env(|env| {
+            let signal = self.signal.local(env)?;
+            let class = env.find_class(c"android/os/CancellationSignal")?;
+            let id = method_id(env, &class, c"cancel", c"()V", "CancellationSignal.cancel")?;
+            let table = env.ready_table()?;
+            // SAFETY: exact JNI CallVoidMethodA slot.
+            let call = unsafe { addr_of!((*table).call_void_method_a).read() }
+                .ok_or(Error::MissingFunction("CallVoidMethodA"))?;
+            // SAFETY: this local reference belongs to the exact global
+            // CancellationSignal retained for the one app-owned operation.
+            unsafe { call(env.ptr.as_ptr(), signal.as_raw(), id.as_ptr(), core::ptr::null()) };
+            if env.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+            Ok(DocumentOpenCancelRequest::Requested)
+        })?
+    }
+}
+
 #[cfg(target_os = "android")]
 #[derive(Debug)]
 pub enum DocumentImportError {
     Bridge(Error),
     LocalIo(std::io::Error),
     ByteLimitExceeded,
+    OpenSignalAlreadyUsed,
     UnreliableNonRegularSource,
     ProviderDescriptorFailure,
     ProviderReportedReadError,
@@ -600,6 +710,7 @@ impl core::fmt::Display for DocumentImportError {
             Self::Bridge(error) => core::fmt::Display::fmt(error, f),
             Self::LocalIo(error) => core::fmt::Display::fmt(error, f),
             Self::ByteLimitExceeded => f.write_str("selected document exceeds the byte limit"),
+            Self::OpenSignalAlreadyUsed => f.write_str("document open signal has already been used"),
             Self::UnreliableNonRegularSource => f.write_str("provider stream does not expose a readable error channel"),
             Self::ProviderDescriptorFailure => f.write_str("provider could not expose the input descriptor"),
             Self::ProviderReportedReadError => f.write_str("provider reported a read error at EOF"),
@@ -658,6 +769,39 @@ impl super::super::Env<'_> {
         target: &std::ffi::OsStr,
         byte_limit: u64,
     ) -> Result<Option<StagedDocumentImport<'directory>>, DocumentImportError> {
+        // SAFETY: forwards the same app-owned context, selected document and directory.
+        unsafe { self.stage_selected_document_import_impl(context, document, directory, target, byte_limit, None) }
+    }
+
+    /// As above, but route one resolver open through a caller-owned
+    /// CancellationSignal. This does not cancel subsequent fd reads. A
+    /// cancellation reported as a Java exception follows the normal JNI
+    /// exception boundary. No bytes are staged if the resolver open fails.
+    /// # Safety
+    /// Provide this app's live Context, explicit picker selection and
+    /// private destination directory, as for stage_selected_document_import.
+    pub unsafe fn stage_selected_document_import_with_open_cancel<'directory>(
+        &self,
+        context: NonNull<c_void>,
+        document: &SelectedDocument,
+        directory: &'directory std::fs::File,
+        target: &std::ffi::OsStr,
+        byte_limit: u64,
+        cancellation: &DocumentOpenCancellation<'_, '_>,
+    ) -> Result<Option<StagedDocumentImport<'directory>>, DocumentImportError> {
+        // SAFETY: identical app ownership, plus the one app-owned signal.
+        unsafe { self.stage_selected_document_import_impl(context, document, directory, target, byte_limit, Some(cancellation)) }
+    }
+
+    unsafe fn stage_selected_document_import_impl<'directory>(
+        &self,
+        context: NonNull<c_void>,
+        document: &SelectedDocument,
+        directory: &'directory std::fs::File,
+        target: &std::ffi::OsStr,
+        byte_limit: u64,
+        cancellation: Option<&DocumentOpenCancellation<'_, '_>>,
+    ) -> Result<Option<StagedDocumentImport<'directory>>, DocumentImportError> {
         use std::os::fd::BorrowedFd;
         let class = self.find_class(c"android/os/ParcelFileDescriptor")?;
         let get_fd = method_id(self, &class, c"getFd", c"()I", "ParcelFileDescriptor.getFd")?;
@@ -675,9 +819,21 @@ impl super::super::Env<'_> {
         let int = int.ok_or(Error::MissingFunction("CallIntMethodA"))?;
         let void = void.ok_or(Error::MissingFunction("CallVoidMethodA"))?;
         let mut stage = crate::native::AtomicAppFile::begin(directory, target)?;
+        let (local, claim) = match cancellation {
+            Some(value) => {
+                // Reject an incompatible JVM before claiming the one shot.
+                let local = value.signal.local(self)?;
+                let claim = value.phase.claim().ok_or(DocumentImportError::OpenSignalAlreadyUsed)?;
+                (Some(local), Some(claim))
+            }
+            None => (None, None),
+        };
         // SAFETY: live app Context and selected read token. Android checks
         // the current permission; no persistent grant is requested.
-        let Some(pfd) = (unsafe { self.open_picker_descriptor(context, document.as_uri(), "r") })? else {
+        let opened = unsafe { self.open_picker_descriptor(context, document.as_uri(), "r", local.as_ref()) };
+        drop(claim); // Ends the cancellation window before any read starts.
+        drop(local);
+        let Some(pfd) = opened? else {
             return Ok(None);
         };
         let outcome = (|| -> Result<(u64, bool), DocumentImportError> {

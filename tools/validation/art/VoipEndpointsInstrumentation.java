@@ -426,6 +426,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             DocumentSaveFixtureProvider.verify(getTargetContext(), true);
             result.putString("lutinrs_reliable_document_save", "verified exact synthetic write and provider error on ART");
             DocumentSaveFixtureProvider.verifyImports(getTargetContext());
+            DocumentSaveFixtureProvider.verifyPreCanceledOpen(getTargetContext());
+            result.putString("lutinrs_document_open_cancel", "verified cross-thread pre-cancel and one-shot provider open on ART");
             result.putString("lutinrs_reliable_document_import", "verified exact bounded staged import, failed pipe and no replacement on ART");
             // A different object, label and ParcelUuid object with the same
             // value models independently parceled callback metadata.
