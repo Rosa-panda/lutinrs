@@ -72,7 +72,7 @@ pub use sensors::{
     AppMotionSensors, DirectMotionChannel, DirectMotionChannelError, MotionSensorQueue, ProximitySensorQueue,
 };
 mod input_types;
-pub use input_types::{InputError, KeyDetails, MotionAction, MotionAxesSample, MotionAxis, MotionBatchPointer, MotionCoordinateSpaces, MotionSampleTime, PointerSample, PointerTool};
+pub use input_types::{AppKeySnapshot, InputError, KeyDetails, MotionAction, MotionAxesSample, MotionAxis, MotionBatchPointer, MotionCoordinateSpaces, MotionSampleTime, PointerSample, PointerTool};
 #[cfg(target_os = "android")]
 mod input;
 #[cfg(target_os = "android")]
@@ -80,6 +80,8 @@ pub use input::{
     AppInputQueue, BorrowedInputEvent, InputEventGuard, InputRegistration, MotionEvent, NextInput,
     AppMotionSnapshot,
 };
+#[cfg(target_os = "android")]
+pub(crate) use input::OwnedInputCopy;
 #[cfg(target_os = "android")]
 mod hardware_buffer;
 mod surface_layout;

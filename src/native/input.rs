@@ -67,17 +67,14 @@ unsafe extern "C" {
     );
     fn AInputQueue_detachLooper(queue: *mut Queue);
 }
-/// App-owned snapshot copied by Android from a Java MotionEvent. It is
-/// separate from a NativeActivity queue event: no pre-dispatch, finish, or
-/// injection is possible through this type.
-pub struct AppMotionSnapshot {
+pub(crate) struct OwnedInputCopy {
     event: NonNull<c_void>,
     release: unsafe extern "C" fn(*const c_void),
     _thread: PhantomData<Rc<()>>,
 }
-impl AppMotionSnapshot {
+impl OwnedInputCopy {
     /// # Safety
-    /// event is one owned AMotionEvent_fromJava copy and release is exactly
+    /// event is one owned NDK Java input-event copy and release is exactly
     /// AInputEvent_release, from the same persistent NDK library.
     pub(crate) unsafe fn from_copy(
         event: NonNull<c_void>,
@@ -86,16 +83,26 @@ impl AppMotionSnapshot {
         Self { event, release, _thread: PhantomData }
     }
 
-    pub fn event(&self) -> BorrowedInputEvent<'_> {
+    pub(crate) fn event(&self) -> BorrowedInputEvent<'_> {
         // SAFETY: the snapshot owns and keeps its native copy alive and
         // borrowing it prevents release before the view's final use.
         unsafe { BorrowedInputEvent::from_raw(self.event, self) }
     }
 }
-impl Drop for AppMotionSnapshot {
+impl Drop for OwnedInputCopy {
     fn drop(&mut self) {
         // SAFETY: independently owned copy, balanced exactly once.
         unsafe { (self.release)(self.event.as_ptr()) };
+    }
+}
+
+/// App-owned snapshot copied by Android from a Java MotionEvent. It is
+/// separate from a NativeActivity queue event: no pre-dispatch, finish, or
+/// injection is possible through this type.
+pub struct AppMotionSnapshot(pub(crate) OwnedInputCopy);
+impl AppMotionSnapshot {
+    pub fn event(&self) -> BorrowedInputEvent<'_> {
+        self.0.event()
     }
 }
 

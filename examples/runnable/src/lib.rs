@@ -487,6 +487,30 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspec
     }
 }
 
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyOwnKeyEvent(
+    raw: *mut c_void,
+    _: *mut c_void,
+    event: *mut c_void,
+    wrong: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::Error;
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 1 };
+    let (Some(event), Some(wrong)) = (NonNull::new(event), NonNull::new(wrong)) else { return 2 };
+    if !matches!(unsafe { env.copy_app_key_event(wrong) }, Err(Error::UnexpectedJavaType("KeyEvent"))) {
+        return 3;
+    }
+    let Ok(snapshot) = (unsafe { env.copy_app_key_event(event) }) else { return 4 };
+    let key = snapshot.key;
+    if snapshot.source != 0x101 || key.action != 0 || key.key_code != 23
+        || key.meta_state != 0x1001 || key.repeat_count != 2
+        || key.down_time_nanos != 1_100_000_000 || key.event_time_nanos != 1_125_000_000
+    {
+        return 5;
+    }
+    0
+}
+
 thread_local! {
     static RETAINED_JAVA_MOTION: std::cell::RefCell<Option<lutin_android_bridge::native::AppMotionSnapshot>> =
         const { std::cell::RefCell::new(None) };

@@ -47,6 +47,13 @@ pub struct KeyDetails {
     pub down_time_nanos: i64,
     pub event_time_nanos: i64,
 }
+/// An owned value copied from an app-supplied Android KeyEvent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppKeySnapshot {
+    pub source: i32,
+    pub key: KeyDetails,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PointerSample {
     pub id: i32,
