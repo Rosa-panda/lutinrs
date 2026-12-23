@@ -66,6 +66,7 @@ mod audio_output_hints;
 pub use audio_output_hints::AppAudioOutputHints;
 pub use audio_output_inventory::{
     AppAudioOutputClose, AppAudioOutputRegistration, AppAudioOutputSubscription, AudioOutputType,
+    AudioOutputProfile, AudioOutputProfiles, AudioProfileAssessment, AudioProfileChannels, AudioProfileRequest,
 };
 pub use memory_callbacks::{AppTrimClose, AppTrimRegistration, AppTrimSignal, AppTrimSubscription};
 #[path = "connectivity.rs"]

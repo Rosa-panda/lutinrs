@@ -96,6 +96,7 @@ public final class JniSmoke {
     private static native int documentRequest(android.app.Activity activity, boolean create);
     private static native int makeSyntheticFd();
     private static native int selectedFd(android.content.Context context, android.content.Intent result);
+    private static native int audioOutputProfiles(android.content.Context context, int mode);
     private static native int documentResult(android.content.Intent data, int mode);
     private static native int writeCreated(android.content.Context context, android.content.Intent data, int fd, int scenario);
     private static native int readAppResult(android.content.Intent result);
@@ -385,6 +386,17 @@ public final class JniSmoke {
                 || !resultActivity.resultData.getStringExtra("value").equals("app-only"))
             throw new AssertionError("own app Activity result mismatch");
         if (readAppResult(resultActivity.resultData) != 0) throw new AssertionError("Activity result borrow mismatch");
+        android.app.Activity audioProfiles = new android.app.Activity();
+        if (audioOutputProfiles(audioProfiles, 0) != 0) throw new AssertionError("output profile projection");
+        audioProfiles.audio.oversizeOutputProfile = true;
+        if (audioOutputProfiles(audioProfiles, 1) != 0) throw new AssertionError("output profile bound");
+        int savedSdk = android.os.Build.VERSION.SDK_INT;
+        try {
+            android.os.Build.VERSION.SDK_INT = 30;
+            if (audioOutputProfiles(audioProfiles, 2) != 0) throw new AssertionError("output profile API gate");
+        } finally {
+            android.os.Build.VERSION.SDK_INT = savedSdk;
+        }
         android.app.Activity document = new android.app.Activity();
         if (documentRequest(document, false) != 0 || document.requestCode != 31
                 || !document.lastStarted.getAction().equals("android.intent.action.OPEN_DOCUMENT")

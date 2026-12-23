@@ -1,6 +1,18 @@
 // Verification-only app audio ownership. No platform audio or telephony.
 package android.media;
 public final class AudioManager {
+    public boolean oversizeOutputProfile;
+    public AudioDeviceInfo[] getDevices(int flags) {
+        if (flags != 2) throw new AssertionError("expected outputs only");
+        var a = new AudioProfile(2, 0, oversizeOutputProfile ? new int[129] : new int[]{48000},
+                new int[]{12}, new int[0]);
+        var b = new AudioProfile(2, 0, new int[]{44100}, new int[]{4}, new int[]{7});
+        return new AudioDeviceInfo[]{
+            new AudioDeviceInfo(11, 2, true, java.util.List.of(a, b)),
+            new AudioDeviceInfo(12, 2, false, java.util.List.of()),
+            new AudioDeviceInfo(13, 8, true, java.util.List.of())
+        };
+    }
     public interface OnCommunicationDeviceChangedListener { void onCommunicationDeviceChanged(AudioDeviceInfo info); }
     public OnCommunicationDeviceChangedListener routeListener;
     public void addOnCommunicationDeviceChangedListener(java.util.concurrent.Executor executor, OnCommunicationDeviceChangedListener listener) { if (executor==null || routeListener!=null) throw new AssertionError("bad listener"); routeListener=listener; operations.add("listen"); }

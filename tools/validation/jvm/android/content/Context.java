@@ -21,6 +21,9 @@ public class Context {
     public final android.app.NotificationManager notifications = new android.app.NotificationManager();
     public final android.net.ConnectivityManager connectivity = new android.net.ConnectivityManager();
     public final android.telecom.TelecomManager ownTelecom = new android.telecom.TelecomManager();
+    public <T> T getSystemService(Class<T> type) {
+        return type == android.media.AudioManager.class ? type.cast(audio) : null;
+    }
     public Object getSystemService(String name) {
         if (name.equals("telecom")) return ownTelecom;
         return name.equals("clipboard") ? clipboard : name.equals("activity") ? new android.app.ActivityManager() : name.equals("power") ? new android.os.PowerManager() : name.equals("connectivity") ? connectivity : name.equals("notification") ? notifications : name.equals("locale") ? locale : name.equals("uimode") ? uiMode : name.equals("audio") ? audio : null;

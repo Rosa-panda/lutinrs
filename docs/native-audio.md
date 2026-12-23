@@ -411,3 +411,26 @@ its control thread; it can explicitly detach the old render control,
 dispose of the old stream, and attach a new one, initially suspended.
 The old callback cannot regain eligibility. See the [AAudio disconnect
 and close contract](https://developer.android.com/ndk/guides/audio/aaudio/aaudio#disconnected).
+
+### Keep connected output format profiles correlated
+
+`app_audio_output_profiles` reads public Android `AudioProfile` rows from
+connected **output** devices (API 31+). Only output category and numeric
+format, encapsulation, rate and positional/index channel-mask arrays are
+returned. Identity, address, product name, inputs and samples are not
+collected. Devices, profiles and arrays have independent bounds. A missing
+API is distinguished from an empty inventory.
+
+Use `AudioOutputProfiles::assess` to avoid mixing the sample rate of one
+profile with the channel mask of another. An empty dimension is unknown,
+not unconditional support; a position mask is never substituted for an
+index mask. An advertised tuple is not a guarantee of stream creation,
+actual routing, properties at a later callback, or AAudio support for
+encapsulated playback. No audio, focus, route or call is opened.
+Host CheckJNI uses disjoint synthetic profiles and rejects oversized
+arrays. API 35 reads and compares the disposable Android output snapshot
+against public Java without playing or recording.
+
+References: [AudioDeviceInfo.getAudioProfiles](https://developer.android.com/reference/android/media/AudioDeviceInfo#getAudioProfiles()),
+[AudioProfile](https://developer.android.com/reference/android/media/AudioProfile)
+and [pinned Android 15 AudioProfile](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/media/java/android/media/AudioProfile.java).

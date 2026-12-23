@@ -73,6 +73,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native ConnectivityManager.NetworkCallback newNetworkFixture(ClassLoader loader);
     private static native int networkFixtureCount();
     private static native int verifyStaticCameraMetadata(int fixtureId);
+    private static native int verifyOutputProfiles(android.content.Context context, int sinks, int profiles);
     private static native int verifySharedMemory(Object memory, Object wrong);
 
     private static int checkSharedMemoryHandoff() throws ErrnoException {
@@ -422,6 +423,18 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             }
             result.putString("lutinrs_document_writer", "verified platform resolver and reliable close ABI; no provider opened");
             System.loadLibrary("lutinrs_runnable_demo");
+            AudioManager profileManager = getTargetContext().getSystemService(AudioManager.class);
+            int sinks = 0;
+            int profiles = 0;
+            for (AudioDeviceInfo output : profileManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                if (output.isSink()) {
+                    sinks++;
+                    profiles += output.getAudioProfiles().size();
+                }
+            }
+            int outputProfileStatus = verifyOutputProfiles(getTargetContext(), sinks, profiles);
+            if (outputProfileStatus != 0) throw new IllegalStateException("audio output profile snapshot: " + outputProfileStatus);
+            result.putString("lutinrs_audio_output_profiles", "verified connected output profile snapshot without capture or routing on ART");
             DocumentSaveFixtureProvider.verify(getTargetContext(), false);
             DocumentSaveFixtureProvider.verify(getTargetContext(), true);
             result.putString("lutinrs_reliable_document_save", "verified exact synthetic write and provider error on ART");

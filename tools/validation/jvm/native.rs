@@ -565,6 +565,33 @@ extern "system" fn Java_JniSmoke_selectedFd(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_audioOutputProfiles(
+    ptr: *mut c_void, _: *mut c_void, context: *mut c_void, mode: i32,
+) -> i32 {
+    use raw::android::{AudioProfileAssessment as A, AudioProfileChannels as C, AudioProfileRequest as Q};
+    // SAFETY: actual JNI frame with the owned synthetic Context.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let result = unsafe { env.app_audio_output_profiles(NonNull::new(context).unwrap()) };
+    if mode == 1 {
+        assert!(matches!(result, Err(Error::ArrayTooLarge)));
+    } else if mode == 2 {
+        assert!(matches!(result, Ok(None)));
+    } else {
+        let outputs = result.unwrap().unwrap();
+        assert_eq!(outputs.len(), 2);
+        assert_eq!(outputs[0].category.raw(), 2);
+        assert_eq!(outputs[1].category.raw(), 8);
+        assert_eq!(outputs[0].profiles.len(), 2);
+        assert!(outputs[1].profiles.is_empty());
+        let q = Q { format: 2, encapsulation: 0, sample_rate_hz: 48_000, channels: C::PositionMask(12) };
+        assert_eq!(outputs[0].assess(q), A::AdvertisedTogether);
+        assert_eq!(outputs[0].assess(Q { channels: C::PositionMask(4), ..q }), A::NotAdvertised);
+        assert_eq!(outputs[0].assess(Q { channels: C::IndexMask(7), ..q }), A::NotFullyEnumerated);
+    }
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_writeCreated(
     ptr: *mut c_void,
     _: *mut c_void,

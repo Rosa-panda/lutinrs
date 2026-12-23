@@ -9,6 +9,9 @@ const MANAGER: &CStr = c"android/media/AudioManager";
 const DEVICE: &CStr = c"android/media/AudioDeviceInfo";
 const DEVICE_ARRAY: &CStr = c"[Landroid/media/AudioDeviceInfo;";
 const MAX_AUDIO_DEVICES: i32 = 64;
+const MAX_PROFILES_PER_DEVICE: i32 = 64;
+const MAX_PROFILES_TOTAL: usize = 256;
+const MAX_PROFILE_VALUES: i32 = 128;
 const GET_DEVICES_OUTPUTS: i32 = 0x0002;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -20,6 +23,80 @@ impl AudioOutputType {
     /// This is not a stable device or route identifier.
     pub const fn raw(self) -> i32 {
         self.0
+    }
+}
+
+/// Framework AudioProfile for one connected output. Values in different
+/// rows must never be combined to infer a supported output tuple.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioOutputProfile {
+    pub format: i32,
+    pub encapsulation: i32,
+    pub sample_rates_hz: Vec<i32>,
+    pub position_masks: Vec<i32>,
+    pub index_masks: Vec<i32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioOutputProfiles {
+    pub category: AudioOutputType,
+    /// Platform enumeration, not a proof of route selection or AAudio support.
+    pub profiles: Vec<AudioOutputProfile>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioProfileChannels {
+    PositionMask(i32),
+    IndexMask(i32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AudioProfileRequest {
+    pub format: i32,
+    pub encapsulation: i32,
+    pub sample_rate_hz: i32,
+    pub channels: AudioProfileChannels,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioProfileAssessment {
+    /// All dimensions were present in one exact-format profile.
+    AdvertisedTogether,
+    /// There were no rows, or a matching row didn't enumerate all dimensions.
+    NotFullyEnumerated,
+    /// The selected output didn't advertise this tuple.
+    NotAdvertised,
+}
+
+impl AudioOutputProfiles {
+    pub fn assess(&self, request: AudioProfileRequest) -> AudioProfileAssessment {
+        use AudioProfileAssessment::*;
+        let mask = match request.channels {
+            AudioProfileChannels::PositionMask(value) | AudioProfileChannels::IndexMask(value) => value,
+        };
+        if request.sample_rate_hz <= 0 || request.format <= 0 || mask == 0 {
+            return NotAdvertised;
+        }
+        let mut unspecified = self.profiles.is_empty();
+        for profile in &self.profiles {
+            if profile.format != request.format || profile.encapsulation != request.encapsulation {
+                continue;
+            }
+            let masks = match request.channels {
+                AudioProfileChannels::PositionMask(_) => &profile.position_masks,
+                AudioProfileChannels::IndexMask(_) => &profile.index_masks,
+            };
+            let rate_matches = profile.sample_rates_hz.contains(&request.sample_rate_hz);
+            let mask_matches = masks.contains(&mask);
+            if rate_matches && mask_matches {
+                return AdvertisedTogether;
+            }
+            // An unenumerated dimension is unknown, never a wildcard match.
+            let rate_unknown = !profile.sample_rates_hz.iter().any(|&value| value > 0);
+            let mask_unknown = !masks.iter().any(|&value| value != 0);
+            unspecified |= (rate_matches || rate_unknown) && (mask_matches || mask_unknown);
+        }
+        if unspecified { NotFullyEnumerated } else { NotAdvertised }
     }
 }
 
@@ -105,19 +182,54 @@ impl Env<'_> {
         &self,
         context: NonNull<c_void>,
     ) -> Result<Vec<AudioOutputType>, Error> {
-        let manager = unsafe { audio_manager_from_context(self, context) }?;
-        let class = self.find_class(MANAGER)?;
-        let get_devices = method_id(
-            self, &class, c"getDevices", c"(I)[Landroid/media/AudioDeviceInfo;",
-            "AudioManager.getDevices",
-        )?;
-        let (call, delete) = object_calls(self)?;
-        let flags = [JValue { int: GET_DEVICES_OUTPUTS }];
-        // SAFETY: checked AudioManager receiver and exact public method.
-        let raw = unsafe { call(self.ptr.as_ptr(), manager.0.ptr.as_ptr(), get_devices.as_ptr(), flags.as_ptr()) };
-        let devices = self.owned_ref(raw, delete, "AudioManager.getDevices")?;
+        // SAFETY: caller supplies its live app Context.
+        let devices = unsafe { output_devices(self, context) }?;
+        // SAFETY: exact array returned by the platform getDevices call.
         unsafe { decode_output_categories(self, devices.ptr) }
     }
+
+    /// Read Android's correlated output profiles (API 31+). Returns None
+    /// on older SDKs, not a claim that there are no devices. Empty lists
+    /// are preserved and no device IDs, names, inputs, routes or audio
+    /// samples are read. Actual stream/route participation still requires
+    /// Android's normal runtime checks.
+    /// # Safety
+    /// Context must be this app's live Context in the current JNI frame.
+    pub unsafe fn app_audio_output_profiles(
+        &self,
+        context: NonNull<c_void>,
+    ) -> Result<Option<Vec<AudioOutputProfiles>>, Error> {
+        if self.android_api_level()? < 31 { return Ok(None) }
+        // SAFETY: app-owned context and exact framework output flag.
+        let devices = unsafe { output_devices(self, context) }?;
+        let reader = OutputProfileReader::new(self)?;
+        let mut remaining = MAX_PROFILES_TOTAL;
+        // SAFETY: exact framework callback array, and typed output objects
+        // do not leave this JNI frame. Only copied descriptive rows escape.
+        unsafe {
+            decode_output_devices(self, devices.ptr, |value, category| {
+                reader.profiles(value, category, &mut remaining)
+            })
+        }.map(Some)
+    }
+}
+
+unsafe fn output_devices<'env, 'thread>(
+    env: &'env Env<'thread>,
+    context: NonNull<c_void>,
+) -> Result<super::super::OwnedRef<'env, 'thread>, Error> {
+        // SAFETY: caller supplies its live app Context.
+        let manager = unsafe { audio_manager_from_context(env, context) }?;
+        let class = env.find_class(MANAGER)?;
+        let get_devices = method_id(
+            env, &class, c"getDevices", c"(I)[Landroid/media/AudioDeviceInfo;",
+            "AudioManager.getDevices",
+        )?;
+        let (call, delete) = object_calls(env)?;
+        let flags = [JValue { int: GET_DEVICES_OUTPUTS }];
+        // SAFETY: checked AudioManager receiver and exact public method.
+        let raw = unsafe { call(env.ptr.as_ptr(), manager.0.ptr.as_ptr(), get_devices.as_ptr(), flags.as_ptr()) };
+        env.owned_ref(raw, delete, "AudioManager.getDevices")
 }
 
 pub(super) unsafe fn audio_manager_from_context<'env, 'thread>(
@@ -218,6 +330,14 @@ fn listener_action(
 }
 
 unsafe fn decode_output_categories(env: &Env<'_>, devices: NonNull<c_void>) -> Result<Vec<AudioOutputType>, Error> {
+    // SAFETY: preserves the same verified output-only array contract.
+    unsafe { decode_output_devices(env, devices, |_, category| Ok(category)) }
+}
+
+unsafe fn decode_output_devices<T>(
+    env: &Env<'_>, devices: NonNull<c_void>,
+    mut decode: impl FnMut(NonNull<c_void>, AudioOutputType) -> Result<T, Error>,
+) -> Result<Vec<T>, Error> {
     if !unsafe { env.find_class(DEVICE_ARRAY)?.is_instance(devices) }? {
         return Err(Error::UnexpectedJavaType("AudioDeviceInfo[]"));
     }
@@ -260,7 +380,130 @@ unsafe fn decode_output_categories(env: &Env<'_>, devices: NonNull<c_void>) -> R
         if env.exception_pending()? {
             return Err(Error::PendingException);
         }
-        output.push(AudioOutputType(kind));
+        output.push(decode(value.ptr, AudioOutputType(kind))?);
     }
     Ok(output)
+}
+
+struct OutputProfileReader<'env, 'thread> {
+    env: &'env Env<'thread>,
+    _device: super::super::LocalClass<'env, 'thread>,
+    list: super::super::LocalClass<'env, 'thread>,
+    profile: super::super::LocalClass<'env, 'thread>,
+    ints: super::super::LocalClass<'env, 'thread>,
+    ids: [NonNull<c_void>; 8],
+}
+impl<'env, 'thread> OutputProfileReader<'env, 'thread> {
+    fn new(env: &'env Env<'thread>) -> Result<Self, Error> {
+        let device = env.find_class(DEVICE)?;
+        let list = env.find_class(c"java/util/List")?;
+        let profile = env.find_class(c"android/media/AudioProfile")?;
+        let ints = env.find_class(c"[I")?;
+        let ids = [
+            method_id(env, &device, c"getAudioProfiles", c"()Ljava/util/List;", "AudioDeviceInfo.getAudioProfiles")?,
+            method_id(env, &list, c"size", c"()I", "List.size")?,
+            method_id(env, &list, c"get", c"(I)Ljava/lang/Object;", "List.get")?,
+            method_id(env, &profile, c"getFormat", c"()I", "AudioProfile.getFormat")?,
+            method_id(env, &profile, c"getEncapsulationType", c"()I", "AudioProfile.getEncapsulationType")?,
+            method_id(env, &profile, c"getSampleRates", c"()[I", "AudioProfile.getSampleRates")?,
+            method_id(env, &profile, c"getChannelMasks", c"()[I", "AudioProfile.getChannelMasks")?,
+            method_id(env, &profile, c"getChannelIndexMasks", c"()[I", "AudioProfile.getChannelIndexMasks")?,
+        ];
+        Ok(Self { env, _device: device, list, profile, ints, ids })
+    }
+
+    unsafe fn profiles(&self, device: NonNull<c_void>, category: AudioOutputType, remaining: &mut usize)
+        -> Result<AudioOutputProfiles, Error>
+    {
+        let env = self.env;
+        let [get_profiles, size, get, format, encapsulation, rates, positions, indexes] = self.ids;
+        let (object, delete) = object_calls(env)?;
+        let table = env.ready_table()?;
+        // SAFETY: exact JNI slots, checked before contacting the platform list.
+        let (int, length, region) = unsafe { (
+            addr_of!((*table).call_int_method_a).read(),
+            addr_of!((*table).get_array_length).read(),
+            addr_of!((*table).get_int_array_region).read(),
+        ) };
+        let int = int.ok_or(Error::MissingFunction("CallIntMethodA"))?;
+        let length = length.ok_or(Error::MissingFunction("GetArrayLength"))?;
+        let region = region.ok_or(Error::MissingFunction("GetIntArrayRegion"))?;
+        let native_env = env.ptr.as_ptr();
+        // SAFETY: caller validated the device as an AudioDeviceInfo array element.
+        let list = env.owned_ref(unsafe { object(native_env, device.as_ptr(), get_profiles.as_ptr(), ptr::null()) },
+            delete, "AudioDeviceInfo.getAudioProfiles")?;
+        // SAFETY: live JNI object reference; verify before using java.util.List methods.
+        if !unsafe { self.list.is_instance(list.ptr) }? {
+            return Err(Error::UnexpectedJavaType("AudioProfile List"));
+        }
+        let checked_int = |receiver: NonNull<c_void>, method: NonNull<c_void>| -> Result<i32, Error> {
+            let value = unsafe { int(native_env, receiver.as_ptr(), method.as_ptr(), ptr::null()) };
+            if env.exception_pending()? { Err(Error::PendingException) } else { Ok(value) }
+        };
+        let len = checked_int(list.ptr, size)?;
+        if !(0..=MAX_PROFILES_PER_DEVICE).contains(&len) || len as usize > *remaining {
+            return Err(Error::ArrayTooLarge);
+        }
+        *remaining -= len as usize;
+        let checked_array = |receiver: NonNull<c_void>, method: NonNull<c_void>| -> Result<Vec<i32>, Error> {
+            let array = env.owned_ref(unsafe { object(native_env, receiver.as_ptr(), method.as_ptr(), ptr::null()) },
+                delete, "AudioProfile int array")?;
+            if !unsafe { self.ints.is_instance(array.ptr) }? {
+                return Err(Error::UnexpectedJavaType("AudioProfile int[]"));
+            }
+            let count = unsafe { length(native_env, array.ptr.as_ptr()) };
+            if env.exception_pending()? { return Err(Error::PendingException); }
+            if !(0..=MAX_PROFILE_VALUES).contains(&count) { return Err(Error::ArrayTooLarge); }
+            let mut values = vec![0; count as usize];
+            if count != 0 {
+                // SAFETY: initialized output sized for the checked int[] range.
+                unsafe { region(native_env, array.ptr.as_ptr(), 0, count, values.as_mut_ptr()) };
+                if env.exception_pending()? { return Err(Error::PendingException); }
+            }
+            Ok(values)
+        };
+        let mut profiles = Vec::with_capacity(len as usize);
+        for index in 0..len {
+            let args = [JValue { int: index }];
+            let item = env.owned_ref(unsafe { object(native_env, list.ptr.as_ptr(), get.as_ptr(), args.as_ptr()) },
+                delete, "AudioProfile List element")?;
+            if !unsafe { self.profile.is_instance(item.ptr) }? {
+                return Err(Error::UnexpectedJavaType("AudioProfile"));
+            }
+            profiles.push(AudioOutputProfile {
+                format: checked_int(item.ptr, format)?,
+                encapsulation: checked_int(item.ptr, encapsulation)?,
+                sample_rates_hz: checked_array(item.ptr, rates)?,
+                position_masks: checked_array(item.ptr, positions)?,
+                index_masks: checked_array(item.ptr, indexes)?,
+            });
+        }
+        Ok(AudioOutputProfiles { category, profiles })
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    #[test]
+    fn profiles_never_cross_correlate_rows_or_position_and_index_masks() {
+        let info = AudioOutputProfiles {
+            category: AudioOutputType(2),
+            profiles: vec![
+                AudioOutputProfile { format: 2, encapsulation: 0, sample_rates_hz: vec![48_000],
+                    position_masks: vec![12], index_masks: vec![] },
+                AudioOutputProfile { format: 2, encapsulation: 0, sample_rates_hz: vec![44_100],
+                    position_masks: vec![4], index_masks: vec![7] },
+            ],
+        };
+        let request = AudioProfileRequest { format: 2, encapsulation: 0, sample_rate_hz: 48_000,
+            channels: AudioProfileChannels::PositionMask(12) };
+        assert_eq!(info.assess(request), AudioProfileAssessment::AdvertisedTogether);
+        assert_eq!(info.assess(AudioProfileRequest { channels: AudioProfileChannels::PositionMask(4), ..request }),
+            AudioProfileAssessment::NotAdvertised);
+        assert_eq!(info.assess(AudioProfileRequest { channels: AudioProfileChannels::IndexMask(7), ..request }),
+            AudioProfileAssessment::NotFullyEnumerated);
+        assert_eq!(info.assess(AudioProfileRequest { encapsulation: 1, ..request }), AudioProfileAssessment::NotAdvertised);
+    }
 }
