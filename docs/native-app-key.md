@@ -4,8 +4,12 @@
 `AInputEvent_release` on API 31 or later. It validates the JNI object
 against Android's KeyEvent class before invoking native code. A temporary
 NDK-owned copy is released on every path; the returned value carries no
-Java reference and is just source, key code, action, modifiers, repeat
-count and nanosecond event times. It does not subscribe to, route, log or
+Java reference and carries source, device ID, scan code, raw event flags,
+key code, action, modifiers, repeat count and nanosecond event times.
+The ordinary `BorrowedInputEvent::key_snapshot` projection offers the
+same value on a live native queue event without any Java bridge. Flags
+are descriptive, not proof that the input originated in hardware; an
+Android device ID is not a persistent identity. It does not subscribe to, route, log or
 inject input. The input must already have been delivered or supplied by
 the app. Prefer the separate borrowed native queue access for a
 NativeActivity event that does not need Java conversion.

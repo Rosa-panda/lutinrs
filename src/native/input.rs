@@ -1,7 +1,7 @@
 //! Own-app native input queue/event lifetimes. No system input interception,
 //! event injection, key logging or other-window access.
 use super::{
-    FdToken, InputError, KeyDetails, LoopError, MotionAction, MotionAxesSample, MotionAxis,
+    AppKeySnapshot, FdToken, InputError, KeyDetails, LoopError, MotionAction, MotionAxesSample, MotionAxis,
     MotionBatchPointer, MotionCoordinateSpaces, MotionSampleTime, NativeLooper, PointerSample,
     PointerTool, PollOutcome,
 };
@@ -24,8 +24,11 @@ struct Queue {
 unsafe extern "C" {
     fn AInputEvent_getType(event: *const Event) -> i32;
     fn AInputEvent_getSource(event: *const Event) -> i32;
+    fn AInputEvent_getDeviceId(event: *const Event) -> i32;
     fn AKeyEvent_getAction(event: *const Event) -> i32;
     fn AKeyEvent_getKeyCode(event: *const Event) -> i32;
+    fn AKeyEvent_getScanCode(event: *const Event) -> i32;
+    fn AKeyEvent_getFlags(event: *const Event) -> i32;
     fn AKeyEvent_getMetaState(event: *const Event) -> i32;
     fn AKeyEvent_getRepeatCount(event: *const Event) -> i32;
     fn AKeyEvent_getDownTime(event: *const Event) -> i64;
@@ -149,6 +152,24 @@ impl<'frame> BorrowedInputEvent<'frame> {
             }
         })
     }
+    /// Copy full key metadata while this app's native event is still live.
+    /// This reads neither Android services nor other input event sources.
+    pub fn key_snapshot(&self) -> Option<AppKeySnapshot> {
+        let key = self.key()?;
+        let event = self.ptr.as_ptr();
+        // SAFETY: key() checked the event type; the live immutable event
+        // stays valid for all of these direct native observations.
+        Some(unsafe {
+            AppKeySnapshot {
+                key,
+                source: AInputEvent_getSource(event),
+                device_id: AInputEvent_getDeviceId(event),
+                scan_code: AKeyEvent_getScanCode(event),
+                flags: AKeyEvent_getFlags(event),
+            }
+        })
+    }
+
     pub fn motion(&self) -> Option<MotionEvent<'_>> {
         (self.event_type() == 2).then_some(MotionEvent {
             ptr: self.ptr,

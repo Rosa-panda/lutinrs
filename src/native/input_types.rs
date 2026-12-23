@@ -47,10 +47,16 @@ pub struct KeyDetails {
     pub down_time_nanos: i64,
     pub event_time_nanos: i64,
 }
-/// An owned value copied from an app-supplied Android KeyEvent.
+/// An owned value copied from an input event already supplied to this app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AppKeySnapshot {
     pub source: i32,
+    /// Android's event device ID; it is not a globally stable device identity.
+    pub device_id: i32,
+    /// The device-dependent hardware scan code, not an Android key code.
+    pub scan_code: i32,
+    /// Raw Android event flags. They are not independent proof of provenance.
+    pub flags: i32,
     pub key: KeyDetails,
 }
 

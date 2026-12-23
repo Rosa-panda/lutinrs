@@ -502,7 +502,8 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     }
     let Ok(snapshot) = (unsafe { env.copy_app_key_event(event) }) else { return 4 };
     let key = snapshot.key;
-    if snapshot.source != 0x101 || key.action != 0 || key.key_code != 23
+    if snapshot.source != 0x101 || snapshot.device_id != 7 || snapshot.scan_code != 42
+        || snapshot.flags != 0x80 || key.action != 0 || key.key_code != 23
         || key.meta_state != 0x1001 || key.repeat_count != 2
         || key.down_time_nanos != 1_100_000_000 || key.event_time_nanos != 1_125_000_000
     {
@@ -543,6 +544,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspec
     // Java already recycled its own source event on this thread.
     let Some(owned) = RETAINED_JAVA_MOTION.with(|state| state.take()) else { return 1 };
     let borrowed = owned.event();
+    if borrowed.key_snapshot().is_some() { return 10; }
     let Some(event) = borrowed.motion() else { return 2 };
     let (Some(now), Some(prior)) = (event.pointer(0), event.historical_pointer(0, 0)) else { return 3 };
     if event.pointer_count() != 1 || event.history_count() != 1

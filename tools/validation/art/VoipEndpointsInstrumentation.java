@@ -138,7 +138,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         android.view.KeyEvent event = new android.view.KeyEvent(1100L, 1125L,
                 android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_CENTER,
                 2, android.view.KeyEvent.META_SHIFT_ON | android.view.KeyEvent.META_CTRL_ON,
-                0, 0, 0, android.view.InputDevice.SOURCE_KEYBOARD);
+                7, 42, android.view.KeyEvent.FLAG_LONG_PRESS, android.view.InputDevice.SOURCE_KEYBOARD);
         return verifyOwnKeyEvent(event, new Object());
     }
 
@@ -847,7 +847,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             if (motion == 0) result.putString("lutinrs_java_motion", "verified native app MotionEvent copy and batched axes after recycle on ART");
             else result.putInt("lutinrs_java_motion_failure", motion);
             int ownKey = checkOwnKeyEventCopy();
-            if (ownKey == 0) result.putString("lutinrs_java_key", "verified exact app key details and wrong Java type refusal on ART");
+            if (ownKey == 0) result.putString("lutinrs_java_key", "verified app key metadata including device scan and flags with wrong Java type refusal on ART");
             else result.putInt("lutinrs_java_key_failure", ownKey);
             int multiMotion = checkMultiMotionEventCopy();
             if (multiMotion == 0) result.putString("lutinrs_java_multi_motion", "verified two reordered app pointers, historical axes and distinct current coordinate spaces on ART");

@@ -62,9 +62,7 @@ impl Env<'_> {
         let owner = unsafe {
             self.copy_app_input(event, c"android/view/KeyEvent", "KeyEvent", "AKeyEvent_fromJava", copy, release)
         }?;
-        let borrowed = owner.event();
-        let key = borrowed.key().ok_or(Error::UnexpectedJavaType("native KeyEvent copy"))?;
-        Ok(AppKeySnapshot { source: borrowed.source(), key })
+        owner.event().key_snapshot().ok_or(Error::UnexpectedJavaType("native KeyEvent copy"))
     }
 
     unsafe fn copy_app_input(
