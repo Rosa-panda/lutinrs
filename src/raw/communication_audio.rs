@@ -1,7 +1,10 @@
 //! App-owned voice communication audio policy and resource lifecycle.
 //! No carrier call access, capture, telephony monitoring, or network signaling.
 use super::super::{Env, Error, JValue, LocalClass, LocalInstance, OwnedRef, Vm, VmGlobalInstance};
-use super::{calls::method_id, intent::new_key, MainThread, PermissionState};
+use super::{
+    audio_output_inventory::{communication_output_profiles, AudioOutputProfiles},
+    calls::method_id, intent::new_key, MainThread, PermissionState,
+};
 use core::{
     ffi::{c_void, CStr},
     ptr::{addr_of, NonNull},
@@ -779,6 +782,31 @@ impl CommunicationAudioSession<'_, '_> {
                 .collect(),
         ))
     }
+    /// Read the profiles of one route from this same app audio session's
+    /// current communication list. It matches the generation, ephemeral
+    /// Android ID and category, not merely another device of the same kind.
+    /// None means unavailable or below API 31. This neither selects the
+    /// route nor requests focus, changes audio mode, or starts a call.
+    pub fn route_output_profiles(
+        &self,
+        main: &MainThread<'_, '_>,
+        route: CommunicationRoute,
+    ) -> Result<Option<AudioOutputProfiles>, Error> {
+        let env = main.env();
+        self.check(env)?;
+        if self.lease.as_ref().map(|lease| lease.generation) != Some(route.generation) {
+            return Err(Error::CommunicationRouteUnavailable);
+        }
+        if env.android_api_level()? < 31 {
+            return Ok(None);
+        }
+        let Some((_, device)) = self.route_objects(env)?.into_iter().find(|(choice, _)| *choice == route) else {
+            return Ok(None);
+        };
+        // SAFETY: exact fresh route object retained in this JNI frame.
+        unsafe { communication_output_profiles(env, device.ptr, route.raw_kind) }
+    }
+
     /// Select only a fresh route token obtained by this same live session,
     /// after granted focus and successfully requested communication mode.
     /// Android decides routing; no direct hardware access or system bypass.

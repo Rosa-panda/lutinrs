@@ -466,6 +466,13 @@ public final class JniSmoke {
         if (communicationAudio(audioContext, 2) != 0 || audioContext.audio.active != null || audioContext.audio.mode != 0 || audioContext.audio.selected != -1 || audioContext.audio.routeListener != null
                 || !audioContext.audio.operations.equals(java.util.List.of("focus","focus","mode3","listen","route","unlisten","clear","mode0","abandon","focus","mode3","listen","unlisten","mode0","abandon")))
             throw new AssertionError("communication lifecycle order mismatch: "+audioContext.audio.operations);
+        android.content.Context routeProfileContext = new android.content.Context();
+        routeProfileContext.allowAudioSettings = true;
+        routeProfileContext.audio.sameKindProfileRoutes = true;
+        if (communicationAudio(routeProfileContext, 99) != 0
+                || routeProfileContext.audio.requests != 0 || routeProfileContext.audio.selected != -1
+                || routeProfileContext.audio.mode != 0)
+            throw new AssertionError("exact route profiles must be read-only");
         android.content.Context retryContext = new android.content.Context();
         retryContext.allowAudioSettings = true;
         retryContext.audio.failFirstAbandon = true;

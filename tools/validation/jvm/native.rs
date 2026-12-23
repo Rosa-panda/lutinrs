@@ -944,6 +944,24 @@ extern "system" fn Java_JniSmoke_communicationAudioFixture(
         return 0;
     }
     let mut session: CommunicationAudioSession<'_, '_> = result.unwrap();
+    if mode == 99 {
+        use raw::android::{AudioProfileAssessment as A, AudioProfileChannels as C, AudioProfileRequest as Q};
+        let routes = session.available_routes(&main).unwrap().unwrap();
+        assert_eq!(routes.len(), 2);
+        assert_eq!(routes[0].kind(), routes[1].kind());
+        let first = session.route_output_profiles(&main, routes[0]).unwrap().unwrap();
+        let second = session.route_output_profiles(&main, routes[1]).unwrap().unwrap();
+        let q = Q { format: 2, encapsulation: 0, sample_rate_hz: 48000, channels: C::PositionMask(12) };
+        assert_eq!(first.assess(q), A::AdvertisedTogether);
+        assert_eq!(second.assess(q), A::NotAdvertised);
+        session.close(&main).unwrap();
+        assert!(matches!(session.route_output_profiles(&main, routes[0]), Err(Error::CommunicationAudioClosed)));
+        let next_listener = unsafe { listener_class.alloc_instance() }.unwrap();
+        let mut next = unsafe { main.prepare_communication_audio(&vm, context, &next_listener) }.unwrap();
+        assert!(matches!(next.route_output_profiles(&main, routes[0]), Err(Error::CommunicationRouteUnavailable)));
+        next.close(&main).unwrap();
+        return 0;
+    }
     let focus_token = session.focus_callback_token().unwrap();
     let focus_receiver = NonNull::new(listener.as_raw()).unwrap();
     assert_eq!(

@@ -385,9 +385,34 @@ unsafe fn decode_output_devices<T>(
     Ok(output)
 }
 
+/// Resolve profiles of one fresh communication output already checked by
+/// the owning app session. Never inspect an input or expose a device ID.
+pub(super) unsafe fn communication_output_profiles(
+    env: &Env<'_>,
+    device: NonNull<c_void>,
+    category: i32,
+) -> Result<Option<AudioOutputProfiles>, Error> {
+    let reader = OutputProfileReader::new(env)?;
+    // SAFETY: caller has an owned local ref, then we check exact class.
+    if !unsafe { reader.device.is_instance(device) }? {
+        return Err(Error::UnexpectedJavaType("communication AudioDeviceInfo"));
+    }
+    let sink = method_id(env, &reader.device, c"isSink", c"()Z", "AudioDeviceInfo.isSink")?;
+    let table = env.ready_table()?;
+    // SAFETY: exact BooleanMethodA JNI slot and exact checked class.
+    let boolean = unsafe { addr_of!((*table).call_boolean_method_a).read() }
+        .ok_or(Error::MissingFunction("CallBooleanMethodA"))?;
+    let is_sink = unsafe { boolean(env.ptr.as_ptr(), device.as_ptr(), sink.as_ptr(), ptr::null()) };
+    if env.exception_pending()? { return Err(Error::PendingException); }
+    if is_sink == 0 { return Ok(None); }
+    let mut remaining = MAX_PROFILES_TOTAL;
+    // SAFETY: verified live output instance with exact framework class.
+    unsafe { reader.profiles(device, AudioOutputType(category), &mut remaining) }.map(Some)
+}
+
 struct OutputProfileReader<'env, 'thread> {
     env: &'env Env<'thread>,
-    _device: super::super::LocalClass<'env, 'thread>,
+    device: super::super::LocalClass<'env, 'thread>,
     list: super::super::LocalClass<'env, 'thread>,
     profile: super::super::LocalClass<'env, 'thread>,
     ints: super::super::LocalClass<'env, 'thread>,
@@ -409,7 +434,7 @@ impl<'env, 'thread> OutputProfileReader<'env, 'thread> {
             method_id(env, &profile, c"getChannelMasks", c"()[I", "AudioProfile.getChannelMasks")?,
             method_id(env, &profile, c"getChannelIndexMasks", c"()[I", "AudioProfile.getChannelIndexMasks")?,
         ];
-        Ok(Self { env, _device: device, list, profile, ints, ids })
+        Ok(Self { env, device, list, profile, ints, ids })
     }
 
     unsafe fn profiles(&self, device: NonNull<c_void>, category: AudioOutputType, remaining: &mut usize)

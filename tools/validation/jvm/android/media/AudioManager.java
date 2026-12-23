@@ -2,6 +2,7 @@
 package android.media;
 public final class AudioManager {
     public boolean oversizeOutputProfile;
+    public boolean sameKindProfileRoutes;
     public AudioDeviceInfo[] getDevices(int flags) {
         if (flags != 2) throw new AssertionError("expected outputs only");
         var a = new AudioProfile(2, 0, oversizeOutputProfile ? new int[129] : new int[]{48000},
@@ -44,6 +45,14 @@ public final class AudioManager {
         this.mode=mode; operations.add("mode"+mode);
     }
     public java.util.List<AudioDeviceInfo> getAvailableCommunicationDevices() {
+        if (sameKindProfileRoutes) {
+            return java.util.List.of(
+                new AudioDeviceInfo(11, 2, true, java.util.List.of(
+                    new AudioProfile(2, 0, new int[]{48000}, new int[]{12}, new int[0]))),
+                new AudioDeviceInfo(12, 2, true, java.util.List.of(
+                    new AudioProfile(2, 0, new int[]{44100}, new int[]{4}, new int[0])))
+            );
+        }
         return java.util.List.of(new AudioDeviceInfo(11, 1), new AudioDeviceInfo(12, 2));
     }
     public boolean setCommunicationDevice(AudioDeviceInfo route) {

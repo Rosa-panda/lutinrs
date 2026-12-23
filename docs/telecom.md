@@ -519,3 +519,19 @@ live account, SIM, network, or call status. See the official
 [PackageManager feature reference](https://developer.android.com/reference/android/content/pm/PackageManager#FEATURE_TELEPHONY_CALLING).
 The Android disposable fixture compares the result to the SDK read
 without opening Telecom or Telephony services.
+
+### Inspect the format profiles of one own communication route
+
+`CommunicationAudioSession::route_output_profiles` accepts only a token
+from this app's current session generation and matches it against the
+platform's current route list by ephemeral device ID and category.
+Two outputs with the same category can report different profiles.
+Old-session tokens cannot inspect a newer session. A route may disappear
+or change after lookup; the result is advisory, not route selection or
+hardware configuration.
+
+The API 31+ lookup reuses the same bounded connected-output profile
+decoder. It does not request focus, change mode, choose a route,
+register a call, or start playback or capture. The CheckJNI fixture
+uses two same-kind synthetic choices with disjoint rates and checks the
+old token is rejected without making these other audio changes.
