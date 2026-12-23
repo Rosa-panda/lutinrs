@@ -23,7 +23,7 @@ type IoctlCommand = core::ffi::c_ulong;
 const SIOCINQ: IoctlCommand = 0x541b;
 const SIOCOUTQ: IoctlCommand = 0x5411;
 const LEGACY_PREFIX: usize = 104;
-const REQUESTED_PREFIX: usize = 152;
+const REQUESTED_PREFIX: usize = 192;
 
 #[link(name = "c")]
 unsafe extern "C" {
@@ -58,6 +58,13 @@ pub struct TcpTransportInfo {
     pub unsent_bytes: Option<u32>,
     /// None if the field is absent or the kernel has no minimum RTT sample.
     pub minimum_rtt: Option<Duration>,
+    /// Total kernel send-busy time, including the two limited categories.
+    /// None means the field was not returned, not that the socket was idle.
+    pub busy_sending: Option<Duration>,
+    /// Time sending was limited by the peer's advertised receive window.
+    pub receive_window_limited: Option<Duration>,
+    /// Time sending was limited by the local send buffer.
+    pub send_buffer_limited: Option<Duration>,
 }
 
 /// Read the kernel's TCP_INFO for this app-owned stream. No traffic is sent,
@@ -465,6 +472,9 @@ fn decode(bytes: &[u8]) -> io::Result<TcpTransportInfo> {
         minimum_rtt: read_u32(bytes, 148)
             .filter(|value| *value != u32::MAX)
             .map(micros),
+        busy_sending: read_u64(bytes, 168).map(Duration::from_micros),
+        receive_window_limited: read_u64(bytes, 176).map(Duration::from_micros),
+        send_buffer_limited: read_u64(bytes, 184).map(Duration::from_micros),
     })
 }
 
@@ -618,6 +628,22 @@ mod tests {
         assert_eq!(extended.bytes_acknowledged, Some(0x0000_0102_0304_0506));
         assert_eq!(extended.bytes_received, None);
         assert_eq!(decode(&raw).unwrap().unsent_bytes, Some(0));
+    }
+
+    #[test]
+    fn send_timers_preserve_truncation_zero_and_64_bit_microseconds() {
+        let mut raw = [0_u8; REQUESTED_PREFIX];
+        let busy = 0x1_0000_0017_u64;
+        raw[168..176].copy_from_slice(&busy.to_ne_bytes());
+        raw[184..192].copy_from_slice(&19_u64.to_ne_bytes());
+        assert_eq!(decode(&raw[..175]).unwrap().busy_sending, None);
+        let partial = decode(&raw[..176]).unwrap();
+        assert_eq!(partial.busy_sending, Some(Duration::from_micros(busy)));
+        assert_eq!(partial.receive_window_limited, None);
+        let with_receive = decode(&raw[..184]).unwrap();
+        assert_eq!(with_receive.receive_window_limited, Some(Duration::ZERO));
+        assert_eq!(decode(&raw[..191]).unwrap().send_buffer_limited, None);
+        assert_eq!(decode(&raw).unwrap().send_buffer_limited, Some(Duration::from_micros(19)));
     }
 
     #[test]

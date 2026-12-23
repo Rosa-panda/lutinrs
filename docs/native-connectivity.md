@@ -156,6 +156,20 @@ and the [Linux v6.12 native send loop](https://github.com/torvalds/linux/blob/v6
 
 ### App-owned TCP transport snapshot
 
+The same `tcp_transport_info` read also exposes `busy_sending`,
+`receive_window_limited`, and `send_buffer_limited`. These are Linux
+TCP elapsed-time counters in microseconds, not bytes, latency, or network
+throughput. The busy timer includes both limited categories. A field
+missing from an older kernel's returned prefix stays `None`; a present
+zero stays zero. Compare observations of the same connection, not raw
+lifetime totals across different sockets. The disposable Android probe
+checks an initially idle private sender and an actual nonzero
+receive-window-limited counter after bounded writes to a small-window
+loopback peer. It does not induce a link fault or assert a transfer rate.
+
+References: [Android Common Kernel 6.6 TCP UAPI](https://android.googlesource.com/kernel/common/+/refs/tags/android15-6.6-2026-01_r44/include/uapi/linux/tcp.h)
+and [Android Common Kernel TCP timer accounting](https://android.googlesource.com/kernel/common/+/refs/tags/PSTEST-2026-01-27-android15-6.6/net/ipv4/tcp.c).
+
 `tcp_transport_info` borrows an existing `TcpStream` and reads its
 kernel counters with one `getsockopt(TCP_INFO)`. It sends no traffic
 and does not alter the socket. The fixed-width UAPI prefix exposes

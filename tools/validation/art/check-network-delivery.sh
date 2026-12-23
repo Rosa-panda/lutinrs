@@ -22,7 +22,7 @@ timestamp='INSTRUMENTATION_RESULT: lutinrs_udp_ingress_clock=verified time64 ing
 overflow='INSTRUMENTATION_RESULT: lutinrs_udp_queue_overflow=verified cumulative overflow on private loopback only'
 batch='INSTRUMENTATION_RESULT: lutinrs_udp_receive_batch=verified bounded recvmmsg on private loopback only'
 send_batch='INSTRUMENTATION_RESULT: lutinrs_udp_send_batch=verified scatter-gather datagrams and accepted prefix on private loopback only'
-tcp='INSTRUMENTATION_RESULT: lutinrs_tcp_info=verified TCP_INFO byte delta on private loopback only'
+tcp='INSTRUMENTATION_RESULT: lutinrs_tcp_info=verified TCP_INFO byte delta and send limitation times on private loopback only'
 tcp_timeout='INSTRUMENTATION_RESULT: lutinrs_tcp_timeout=verified TCP_USER_TIMEOUT readback and reset on private loopback only'
 tcp_lowat='INSTRUMENTATION_RESULT: lutinrs_tcp_lowat=verified unsigned TCP_NOTSENT_LOWAT and inheritance on private loopback only'
 tcp_keepalive='INSTRUMENTATION_RESULT: lutinrs_tcp_keepalive=verified isolated TCP keepalive policy and nonimplicit enabling on private loopback only'

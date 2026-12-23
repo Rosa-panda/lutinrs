@@ -49,6 +49,8 @@ static_assert(offsetof(tcp_info,tcpi_state)==0 && offsetof(tcp_info,tcpi_unacked
 static_assert(offsetof(tcp_info,tcpi_rtt)==68 && offsetof(tcp_info,tcpi_rttvar)==72 && offsetof(tcp_info,tcpi_snd_cwnd)==80);
 static_assert(offsetof(tcp_info,tcpi_total_retrans)==100 && offsetof(tcp_info,tcpi_bytes_acked)==120 && offsetof(tcp_info,tcpi_bytes_received)==128);
 static_assert(offsetof(tcp_info,tcpi_notsent_bytes)==144 && offsetof(tcp_info,tcpi_min_rtt)==148);
+static_assert(offsetof(tcp_info,tcpi_busy_time)==168 && offsetof(tcp_info,tcpi_rwnd_limited)==176 && offsetof(tcp_info,tcpi_sndbuf_limited)==184);
+static_assert(sizeof(tcp_info::tcpi_busy_time)==8 && sizeof(tcp_info::tcpi_rwnd_limited)==8 && sizeof(tcp_info::tcpi_sndbuf_limited)==8);
 
 C
 for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26; do

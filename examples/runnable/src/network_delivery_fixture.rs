@@ -385,6 +385,59 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateD
     result.err().map_or(0, i32::from)
 }
 
+// Force a small receive window on a separate private test connection. The
+// listener supplies that limit before the TCP handshake; never set defaults.
+fn verify_private_send_timers() -> std::io::Result<()> {
+    use lutin_android_bridge::native::tcp_transport_info;
+    use std::{
+        io::{self, Write},
+        net::{Ipv4Addr, TcpListener, TcpStream},
+        os::fd::AsRawFd,
+        time::{Duration, Instant},
+    };
+    unsafe extern "C" {
+        fn setsockopt(
+            fd: i32, level: i32, option: i32, value: *const core::ffi::c_void, length: u32,
+        ) -> i32;
+    }
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let receive_bytes = 4096_i32;
+    // SAFETY: the private listener is live; Bionic reads one int-sized SO_RCVBUF value.
+    if unsafe { setsockopt(listener.as_raw_fd(), 1, 8, (&receive_bytes as *const i32).cast(), 4) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut sender =
+        TcpStream::connect_timeout(&listener.local_addr()?, Duration::from_secs(1))?;
+    let (_receiver, _) = listener.accept()?;
+    sender.set_nonblocking(true)?;
+    let before = tcp_transport_info(&sender)?;
+    if before.receive_window_limited != Some(Duration::ZERO) {
+        return Err(io::Error::other("idle sender already has receive-window time"));
+    }
+    let mut accepted = 0;
+    let burst = [0x51; 16 * 1024];
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        if accepted < 512 * 1024 {
+            match sender.write(&burst[..burst.len().min(512 * 1024 - accepted)]) {
+                Ok(n) => accepted += n,
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => (),
+                Err(e) => return Err(e),
+            }
+        }
+        let now = tcp_transport_info(&sender)?;
+        if let (Some(busy), Some(receive), Some(send)) = (
+            now.busy_sending, now.receive_window_limited, now.send_buffer_limited,
+        ) {
+            if accepted != 0 && !receive.is_zero() && busy >= receive.saturating_add(send) {
+                return Ok(());
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Err(io::Error::other("no bounded receive-window time observed"))
+}
+
 #[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateTcpInfo(
     _: *mut core::ffi::c_void,
@@ -530,6 +583,10 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateT
             }
         }
         log::info!("LutinRS verified scatter TCP INQ preserves trailing destination and separate EOF");
+        verify_private_send_timers().map_err(|error| {
+            log::warn!("LutinRS private TCP send timer validation failed: {error}");
+            70
+        })?;
         Ok(())
     })();
     result.err().map_or(0, i32::from)
