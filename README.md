@@ -18,10 +18,10 @@ foundation, not a claim of complete Android API or device coverage.
 | Descriptor/core library | Interface declarations, JNI signatures and deterministic DEX |
 | Rust system-ABI layer | Direct JNI references, class loading, registration, VM attachment and Activity dispatch |
 | Native events / graphics | Direct ALooper, app input queue, ANativeWindow, AHardwareBuffer, EGL contexts, app-owned EGLImage and completion fence, private RGBA queue, native frame timing |
-| Native resource / workload | Shared memory, motion sensor queues, optional thermal event and performance-hint ownership, app-local NDK trace sections |
+| Native resource / workload | App memory/configuration callbacks, sealed shared memory, motion/thermal signals and app-local NDK trace sections |
 | Native audio / media | Direct AAudio output and SPSC PCM, AAC MediaCodec, app-owned MP4 mux/extract |
 | App-owned call core | Public Telecom account and audio-call descriptor preparation, Rust transaction state, exact DEX callback declarations, one-shot Consumer acknowledgement; no carrier call access |
-| Private app IPC | Direct NDK local Binder ownership and fixed-schema scalar parcels; no global service discovery |
+| Private app IPC | Non-exported app Services, local Binder parcels, and owned descriptor channels; no global service discovery |
 | Transitional runtime adapter | Optional jni-rs comparison path; not used by the current starter |
 | Packaging | Installable Runnable/receiver smoke app and independent Rust-only NativeActivity example |
 | Verification | Host CheckJNI, Rust tests/lint, four-ABI NDK header comparisons, disposable Android emulator; physical-device acceptance separate |
@@ -72,6 +72,23 @@ implied by a successful host or Android-target compilation.
 
 See the [stand-alone consumer smoke test](docs/consumer-smoke.md) for pinned
 Git dependencies and the reproducible build and device-acceptance commands.
+
+### Find the right boundary
+
+| If your app needs… | Start here | Ownership contract |
+| --- | --- | --- |
+| A Rust endpoint behind an Android Service | [App-private Services and Binder](docs/native-app-service.md) | Exact non-exported component; no ServiceManager publication; retain independent parcels and descriptors explicitly |
+| Graphics data on another Rust worker | [Native hardware-buffer channel](docs/native-hardware-channel.md) | Owned handles on an unnamed same-app socket; pixel data is not copied by the handoff and CPU/GPU synchronization is separate |
+| Memory and configuration notifications | [Application callbacks and memory hints](docs/native-app-trim.md) | Exact Application, explicit unregister, and copied configuration values; callback and memory-hint acceptance are not RAM measurements |
+| Local stream policy and readiness | [Native app-owned networking](docs/native-connectivity.md) | Only the supplied app socket changes; the option is not an application timeout or a performance guarantee |
+
+Pin a known verified commit rather than the moving development branch.
+The [development PR's validation record](https://github.com/Rosa-panda/lutinrs/pull/1)
+separates host/ABI/build results, synthetic Android emulator results, and
+physical-device tests. Emulator success does not certify all Android
+devices, protocols, or API levels.
+
+### Wire the generated class
 
 Add `lutin-android-bridge` to build-dependencies to generate one class
 from validated class and method descriptors. Add it again as an Android
