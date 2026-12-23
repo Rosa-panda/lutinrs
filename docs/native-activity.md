@@ -109,8 +109,9 @@ against the last retained native snapshot, then publishes the newest snapshot
 to `current()` even when the mask is empty. Two native snapshot allocations
 are reused. The manifest must opt in to handling each selected configuration
 change, and the app must still redraw or reload resources when appropriate.
-The disposable emulator check switches day → night → day and requires the
-UI-mode bit and both typed transitions on the same Activity main thread.
+The disposable emulator check changes display density and restores the original,
+requiring the density bit and the exact old/new DPI on the same Activity main
+thread in each direction. It does not treat shell setting output as app evidence.
 
 References: [NativeActivity configuration callback](https://developer.android.com/reference/android/app/NativeActivity#onConfigurationChanged(android.content.res.Configuration)),
 [NDK callback contract](https://android.googlesource.com/platform/frameworks/base/+/9e836a7/native/include/android/native_activity.h),

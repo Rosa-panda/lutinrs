@@ -9,8 +9,8 @@ use lutin_android_bridge::native::{
     NativeActivityHandler, NativeWindow, PixelFormat, SurfaceEvent,
 };
 use lutin_android_bridge::raw::android::{
-    ConfigurationChanges, NativeConfiguration, NativeConfigurationTracker, ResourceNightMode,
-    ResourceOrientation,
+    ConfigurationChanges, NativeConfiguration, NativeConfigurationTracker, ResourceDensity,
+    ResourceNightMode, ResourceOrientation,
 };
 use lutin_android_bridge::rust_native_activity;
 use std::{
@@ -207,21 +207,17 @@ impl NativeActivityHandler for Demo {
             }
             ActivityEvent::ConfigurationChanged => {
                 if let Ok(assets) = ctx.assets() {
-                    let previous = self.configuration.current().layout_metrics().night;
+                    let previous = self.configuration.current().layout_metrics().density;
                     let changes = assets.refresh_configuration_tracker(&mut self.configuration);
-                    let current = self.configuration.current().layout_metrics().night;
-                    if changes.contains(ConfigurationChanges::UI_MODE) {
-                        let event = match (previous, current) {
-                            (ResourceNightMode::Day, ResourceNightMode::Night) => {
-                                Some("resource day-to-night")
+                    let current = self.configuration.current().layout_metrics().density;
+                    log_instance(self.id, "resource configuration callback");
+                    if changes.contains(ConfigurationChanges::DENSITY) {
+                        if let (ResourceDensity::Dpi(from), ResourceDensity::Dpi(to)) =
+                            (previous, current)
+                        {
+                            if from != to {
+                                log_instance(self.id, &format!("resource density {from}->{to}"));
                             }
-                            (ResourceNightMode::Night, ResourceNightMode::Day) => {
-                                Some("resource night-to-day")
-                            }
-                            _ => None,
-                        };
-                        if let Some(event) = event {
-                            log_instance(self.id, event);
                         }
                     }
                 }

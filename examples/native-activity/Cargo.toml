@@ -25,6 +25,6 @@ label = "LutinRS Native Core"
 uses_cleartext_traffic = false
 
 [package.metadata.android.application.activity]
-config_changes = "orientation|keyboardHidden|screenSize|uiMode"
+config_changes = "orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density"
 
 [workspace]
