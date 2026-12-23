@@ -4530,6 +4530,50 @@ fn verify_sealed_app_memory() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn verify_hardware_buffer_channel(expect_identity: bool) -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{
+        app_hardware_buffer_channel, HardwareBuffer, HardwareBufferError, HardwareBufferUsage,
+        PixelFormat,
+    };
+    let (mut tx, mut rx) = app_hardware_buffer_channel()?;
+    if rx.try_receive()?.is_some() {
+        return Err("empty private hardware-buffer channel was readable".into());
+    }
+    let mut source = HardwareBuffer::allocate(
+        7, 3, PixelFormat::Rgba8888, HardwareBufferUsage::CpuReadWriteGpuSampled,
+    )?;
+    let identity = source.allocation_id()?;
+    if expect_identity && identity.is_none() {
+        return Err("expected native hardware-buffer allocation identity".into());
+    }
+    let pixels = [0xa9; 7 * 4];
+    // SAFETY: a newly allocated, app-owned buffer, no GPU use or other alias.
+    let mut view = unsafe { source.lock_write()? };
+    for row in 0..3 {
+        view.write_row(row, &pixels)?;
+    }
+    view.unlock_sync()?;
+    tx.send(&source)?;
+    let layout = source.layout();
+    drop(source);
+    let mut received = rx.try_receive()?.ok_or("native hardware handle not received")?;
+    if received.layout() != layout || received.allocation_id()? != identity {
+        return Err("native hardware handle did not identify the app allocation".into());
+    }
+    // SAFETY: the sender's owner is dropped, no outstanding GPU work or CPU lock.
+    let read = unsafe { received.lock_read()? };
+    if read.row(0) != Some(pixels.as_slice()) || read.row(2) != Some(pixels.as_slice()) {
+        return Err("native hardware data changed on handle exchange".into());
+    }
+    read.unlock_sync()?;
+    drop(rx);
+    if !matches!(tx.send(&received), Err(HardwareBufferError::Native { code: -32, .. })) {
+        return Err("closed local hardware-buffer receiver was not rejected".into());
+    }
+    log::info!("LutinRS verified app-private NDK hardware-buffer handle transfer after source release");
+    Ok(())
+}
+
 fn verify_hardware_buffer() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{HardwareBuffer, HardwareBufferUsage, PixelFormat};
     let buffer = HardwareBuffer::allocate(
@@ -6279,6 +6323,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 verify_app_fd_channel()?;
                 verify_native_work_timing()?;
                 verify_hardware_buffer()?;
+                verify_hardware_buffer_channel(env.android_api_level()? >= 31)?;
                 verify_native_shared_memory()?;
                 if env.android_api_level()? >= 30 {
                     verify_sealed_app_memory()?;

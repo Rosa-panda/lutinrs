@@ -80,6 +80,11 @@ pub enum ReceivedAppFd {
 
 /// Create a close-on-exec, nonblocking, unnamed Unix descriptor pair.
 pub fn app_fd_channel() -> io::Result<(AppFdSender, AppFdReceiver)> {
+    let (send, receive) = owned_packet_pair()?;
+    Ok((AppFdSender(send), AppFdReceiver(receive)))
+}
+
+pub(super) fn owned_packet_pair() -> io::Result<(OwnedFd, OwnedFd)> {
     let mut fds = [-1_i32; 2];
     // SAFETY: two writable descriptor slots; success transfers both owners.
     if unsafe {
@@ -95,8 +100,8 @@ pub fn app_fd_channel() -> io::Result<(AppFdSender, AppFdReceiver)> {
     }
     Ok(unsafe {
         (
-            AppFdSender(OwnedFd::from_raw_fd(fds[0])),
-            AppFdReceiver(OwnedFd::from_raw_fd(fds[1])),
+            OwnedFd::from_raw_fd(fds[0]),
+            OwnedFd::from_raw_fd(fds[1]),
         )
     })
 }

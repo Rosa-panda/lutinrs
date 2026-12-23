@@ -1,5 +1,7 @@
 //! App-allocated AHardwareBuffer ownership and CPU-write/GPU interop seam.
 //! Does not import other apps' buffers, capture a screen or bypass policy.
+mod channel;
+pub use channel::{app_hardware_buffer_channel, AppHardwareBufferReceiver, AppHardwareBufferSender};
 mod p010;
 pub use p010::{P010HardwareBuffer, P010HardwareError, P010HardwareRead};
 

@@ -1,0 +1,26 @@
+# Same-app native hardware-buffer channel
+
+A pair of Rust endpoints owns a private, nonblocking, close-on-exec Unix
+packet socket. Only this library can access the sockets. The sender
+passes an already-owned, unlocked packed AHardwareBuffer through
+Android's public NDK handle transport. The receiver validates one-layer
+CPU geometry before returning a separate native owner. This transfers
+the allocation handle, not pixels, and does not expose a system service,
+named socket or foreign import path. Synchronize CPU/GPU use separately.
+
+The sending endpoint keeps the actual peer fd open through the NDK call
+because the platform sends the packet without per-call signal suppression.
+If the receiving endpoint is already retired, Rust rejects the send.
+Success means queued, not taken. Capacity and native errors are explicit;
+there is no automatic unbounded wait. Android's C ownership contract
+still applies: the successful receiver owns one native reference, even
+if the original owner has gone away.
+
+The emulator fixture is designed to observe an empty queue, transfer one
+app-owned RGBA allocation, drop its source, verify the independent native
+allocation identity and contents, and reject a send once its paired
+receiver has been retired. No capture, third-party handles or performance
+claims.
+
+References: [public NDK HardwareBuffer APIs](https://developer.android.com/ndk/reference/group/a-hardware-buffer)
+and [AOSP's nativewindow HardwareBuffer transfer implementation](https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-15.0.0_r1/libs/nativewindow/AHardwareBuffer.cpp).
