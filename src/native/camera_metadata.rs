@@ -1623,7 +1623,7 @@ mod android {
 }
 
 #[cfg(target_os = "android")]
-pub use android::{CameraCharacteristicsSource, CameraMetadataRef, CameraMetadataSnapshot};
+pub use android::{CameraCharacteristicsSource, CameraMetadataRef, CameraMetadataSnapshot, VisibleCameraIds};
 
 #[cfg(test)]
 mod tests {
