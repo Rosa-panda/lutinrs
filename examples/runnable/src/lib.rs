@@ -5195,20 +5195,25 @@ fn verify_native_directory_watch(
                         return Err("app opened destination changed before publication".into());
                     }
                     stage.commit()?;
-                    let mut saw_publish = false;
-                    for _ in 0..10 {
-                        let event = looper.poll_once(Duration::from_millis(100))?;
-                        if matches!(event.event, PollEvent::Ready { token: found, events }
-                            if found == token && events.readable() && !events.error())
-                            && target_published(&mut watch, &mut scratch, OsStr::new(AFTER))?
-                        {
-                            saw_publish = true;
-                            break;
-                        }
+                    use lutin_android_bridge::native::{DirectoryTargetWait, NativeEventCounter};
+                    let mut cancel = NativeEventCounter::new()?;
+                    let one = std::num::NonZeroU64::MIN;
+                    cancel.sender()?.notify(one)?;
+                    if watch.wait_target_cancellable(OsStr::new(AFTER), &mut scratch, Duration::ZERO, &cancel)?
+                        != DirectoryTargetWait::Cancelled || cancel.try_take()? != Some(one)
+                    {
+                        return Err("directory wait consumed or ignored an observed cancellation".into());
                     }
-                    if !saw_publish {
-                        return Err("atomic app-file target move-in event missing".into());
+                    let publish = watch.wait_target_cancellable(
+                        OsStr::new(AFTER), &mut scratch, Duration::from_millis(500), &cancel,
+                    )?;
+                    if !matches!(publish, DirectoryTargetWait::Refresh(batch)
+                        if !batch.rescan_required && !batch.directory_changed
+                        && batch.flags.is_some_and(|flags| flags.raw() & DirectoryChangeFlags::MOVED_TO != 0))
+                    {
+                        return Err("atomic app-file target move-in did not survive cancelled wait".into());
                     }
+                    log::info!("LutinRS verified cancelled native directory wait preserves atomic target refresh");
                     let mut old_bytes = Vec::new();
                     old_reader.read_to_end(&mut old_bytes)?;
                     if old_bytes != b"synthetic file event"

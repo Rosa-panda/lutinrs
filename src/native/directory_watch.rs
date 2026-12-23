@@ -4,7 +4,7 @@ use std::{
     fs::File,
     io::{self, Read},
     os::{
-        fd::{AsRawFd, FromRawFd, OwnedFd},
+        fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
         unix::ffi::OsStrExt,
     },
 };
@@ -78,6 +78,13 @@ impl DirectoryTargetBatch {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DirectoryTargetWait {
+    Refresh(DirectoryTargetBatch),
+    Cancelled,
+    TimedOut,
+}
+
 /// One watch over a caller-owned directory. Nonrecursive, and only watches
 /// the inode already opened by the caller; no scan or background thread.
 pub struct NativeDirectoryWatch {
@@ -134,12 +141,7 @@ impl NativeDirectoryWatch {
         &mut self,
         buffer: &'buffer mut [u8],
     ) -> io::Result<DirectoryChanges<'buffer>> {
-        if buffer.len() < MIN_DIRECTORY_EVENT_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "inotify scratch too small",
-            ));
-        }
+        validate_scratch(buffer)?;
         let n = match self.fd.read(buffer) {
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => 0,
@@ -160,20 +162,70 @@ impl NativeDirectoryWatch {
         target: &OsStr,
         buffer: &mut [u8],
     ) -> io::Result<DirectoryTargetBatch> {
-        let bytes = target.as_bytes();
-        if bytes.is_empty()
-            || bytes.len() > 255
-            || matches!(bytes, b"." | b"..")
-            || bytes.contains(&b'/')
-            || bytes.contains(&0)
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "expected one app directory entry name",
-            ));
-        }
+        validate_target(target)?;
         summarize_target(target, self.read_batch(buffer)?)
     }
+
+    /// Wait for the named entry or a directory lifecycle/overflow notice.
+    /// Unrelated records are consumed, so dedicate the watch to this target.
+    /// Cancellation wins if both descriptors are ready in the same poll
+    /// and consumes neither descriptor then. Past batches may already have
+    /// been read. Drain cancellation explicitly before trying again.
+    /// A zero timeout performs one poll and at most one batch read. No
+    /// reopening or rescan happens automatically.
+    pub fn wait_target_cancellable(
+        &mut self,
+        target: &OsStr,
+        buffer: &mut [u8],
+        timeout: std::time::Duration,
+        cancellation: &super::event_counter::NativeEventCounter,
+    ) -> io::Result<DirectoryTargetWait> {
+        use super::fence_wait::{read_or_cancel_once, wait_until_ready, CancellableReadiness};
+        use std::time::Instant;
+
+        validate_target(target)?;
+        validate_scratch(buffer)?;
+        let mut result = DirectoryTargetWait::TimedOut;
+        let cancel = cancellation.borrowed_poll_fd();
+        wait_until_ready(timeout, Instant::now, |millis| {
+            result = match read_or_cancel_once(self.fd.as_fd(), cancel, millis)? {
+                CancellableReadiness::Pending => return Ok(false),
+                CancellableReadiness::Cancelled => DirectoryTargetWait::Cancelled,
+                CancellableReadiness::Ready => {
+                    let batch = summarize_target(target, self.read_batch(buffer)?)?;
+                    if !batch.needs_refresh() {
+                        return Ok(false);
+                    }
+                    DirectoryTargetWait::Refresh(batch)
+                }
+            };
+            Ok(true)
+        })?;
+        Ok(result)
+    }
+}
+
+fn validate_scratch(buffer: &[u8]) -> io::Result<()> {
+    if buffer.len() < MIN_DIRECTORY_EVENT_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "inotify scratch too small"));
+    }
+    Ok(())
+}
+
+fn validate_target(target: &OsStr) -> io::Result<()> {
+    let bytes = target.as_bytes();
+    if bytes.is_empty()
+        || bytes.len() > 255
+        || matches!(bytes, b"." | b"..")
+        || bytes.contains(&b'/')
+        || bytes.contains(&0)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected one app directory entry name",
+        ));
+    }
+    Ok(())
 }
 
 pub struct DirectoryChanges<'buffer> {
@@ -373,6 +425,7 @@ mod tests {
         impl Drop for Cleanup {
             fn drop(&mut self) {
                 let _ = std::fs::remove_file(self.0.join("only-fixture"));
+                let _ = std::fs::remove_file(self.0.join("unrelated"));
                 let _ = std::fs::remove_dir(&self.0);
             }
         }
@@ -390,5 +443,27 @@ mod tests {
         assert!(entries.iter().any(|event| matches!(event, DirectoryChange::Entry { name, flags, .. }
             if *name == "only-fixture" && flags.raw() & DirectoryChangeFlags::CLOSED_AFTER_WRITE != 0)));
         assert!(watcher.read_batch(&mut scratch).unwrap().next().is_none());
+
+        use crate::native::NativeEventCounter;
+        use std::{num::NonZeroU64, time::Duration};
+        let mut cancel = NativeEventCounter::new().unwrap();
+        let name = OsStr::new("only-fixture");
+        std::fs::write(path.join("unrelated"), b"noise").unwrap();
+        assert_eq!(
+            watcher.wait_target_cancellable(name, &mut scratch, Duration::from_millis(5), &cancel).unwrap(),
+            DirectoryTargetWait::TimedOut,
+        );
+        std::fs::write(path.join(name), b"update").unwrap();
+        cancel.sender().unwrap().notify(NonZeroU64::MIN).unwrap();
+        assert_eq!(
+            watcher.wait_target_cancellable(name, &mut scratch, Duration::ZERO, &cancel).unwrap(),
+            DirectoryTargetWait::Cancelled,
+        );
+        assert_eq!(cancel.try_take().unwrap(), Some(NonZeroU64::MIN));
+        assert!(matches!(
+            watcher.wait_target_cancellable(name, &mut scratch, Duration::ZERO, &cancel).unwrap(),
+            DirectoryTargetWait::Refresh(batch)
+                if batch.flags.is_some_and(|flags| flags.raw() & DirectoryChangeFlags::CLOSED_AFTER_WRITE != 0)
+        ));
     }
 }
