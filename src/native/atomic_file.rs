@@ -259,6 +259,26 @@ pub enum StagedPipeProgress {
     EndOfStream,
 }
 
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancellableStagedPipe {
+    Bytes(core::num::NonZeroUsize),
+    EndOfStream,
+    TimedOut,
+    Cancelled,
+}
+
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+fn validate_splice_limit(limit: usize) -> io::Result<()> {
+    if !(1..=1024 * 1024).contains(&limit) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected one byte to one MiB",
+        ));
+    }
+    Ok(())
+}
+
 impl<'directory> AtomicAppFile<'directory> {
     /// Stream to a new private file without opening the target for writing.
     /// Target is one relative entry, never a path or a followed symlink.
@@ -358,13 +378,7 @@ impl<'directory> AtomicAppFile<'directory> {
     ) -> io::Result<StagedPipeProgress> {
         use core::{num::NonZeroUsize, ptr};
         const SPLICE_F_NONBLOCK: u32 = 2;
-        const MAX_PIPE_TRANSFER: usize = 1024 * 1024;
-        if limit == 0 || limit > MAX_PIPE_TRANSFER {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "expected one byte to one MiB",
-            ));
-        }
+        validate_splice_limit(limit)?;
         // SAFETY: valid live pipe and stage fds; null offsets specify
         // consumption from the pipe and use the stage's current cursor.
         let moved = unsafe {
@@ -393,6 +407,40 @@ impl<'directory> AtomicAppFile<'directory> {
         }
         Ok(NonZeroUsize::new(moved as usize)
             .map_or(StagedPipeProgress::EndOfStream, StagedPipeProgress::Bytes))
+    }
+
+    /// Wait for one bounded pipe splice or app cancellation on a worker.
+    /// Cancellation wins if both FDs are ready in the same poll: it
+    /// consumes neither pipe bytes nor the event counter. Already staged
+    /// bytes remain private. The timeout bounds only readiness waiting;
+    /// an admitted filesystem write cannot be recalled and may block.
+    #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+    pub fn stage_pipe_cancellable(
+        &mut self,
+        source: &mut io::PipeReader,
+        limit: usize,
+        timeout: std::time::Duration,
+        cancellation: &super::event_counter::NativeEventCounter,
+    ) -> io::Result<CancellableStagedPipe> {
+        use super::fence_wait::{read_or_cancel_once, wait_until_ready, CancellableReadiness};
+        use std::{os::fd::AsFd, time::Instant};
+
+        validate_splice_limit(limit)?;
+        let cancel = cancellation.borrowed_poll_fd();
+        let mut outcome = None;
+        wait_until_ready(timeout, Instant::now, |millis| {
+            outcome = match read_or_cancel_once(source.as_fd(), cancel, millis)? {
+                CancellableReadiness::Pending => None,
+                CancellableReadiness::Cancelled => Some(CancellableStagedPipe::Cancelled),
+                CancellableReadiness::Ready => match self.try_stage_pipe(source, limit)? {
+                    StagedPipeProgress::WouldBlock => None,
+                    StagedPipeProgress::EndOfStream => Some(CancellableStagedPipe::EndOfStream),
+                    StagedPipeProgress::Bytes(bytes) => Some(CancellableStagedPipe::Bytes(bytes)),
+                },
+            };
+            Ok(outcome.is_some())
+        })?;
+        Ok(outcome.unwrap_or(CancellableStagedPipe::TimedOut))
     }
 
     /// Stage exactly a byte range from a stable app-owned regular file via
@@ -739,6 +787,66 @@ mod tests {
         assert_eq!(fs::read(path.join(target)).unwrap(), b"published");
         stage.commit().unwrap();
         assert_eq!(fs::read(path.join(target)).unwrap(), b"[rust]");
+    }
+
+    #[test]
+    fn cancelled_pipe_splice_preserves_visible_file_and_resumes_exact_bytes() {
+        use crate::native::NativeEventCounter;
+        use core::num::NonZeroU64;
+        use std::time::Duration;
+        let path = std::env::temp_dir().join(format!("lutinrs-pipe-cancel-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let directory = File::open(&path).unwrap();
+        let name = OsStr::new("published");
+        fs::write(path.join(name), b"old").unwrap();
+        let (mut reader, mut writer) = io::pipe().unwrap();
+        let mut cancel = NativeEventCounter::new().unwrap();
+        let notify = cancel.sender().unwrap();
+        let mut stage = AtomicAppFile::begin(&directory, name).unwrap();
+        stage.write_all(b"prefix:").unwrap();
+        assert_eq!(
+            stage
+                .stage_pipe_cancellable(&mut reader, 8, Duration::ZERO, &cancel)
+                .unwrap(),
+            CancellableStagedPipe::TimedOut
+        );
+        writer.write_all(b"body").unwrap();
+        drop(writer);
+        notify.notify(NonZeroU64::MIN).unwrap();
+        assert_eq!(
+            stage
+                .stage_pipe_cancellable(&mut reader, 0, Duration::ZERO, &cancel)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            stage
+                .stage_pipe_cancellable(&mut reader, 8, Duration::ZERO, &cancel)
+                .unwrap(),
+            CancellableStagedPipe::Cancelled
+        );
+        assert_eq!(fs::read(path.join(name)).unwrap(), b"old");
+        assert_eq!(cancel.try_take().unwrap(), Some(NonZeroU64::MIN));
+        assert!(
+            matches!(stage.stage_pipe_cancellable(&mut reader, 8, Duration::from_millis(200), &cancel).unwrap(),
+            CancellableStagedPipe::Bytes(n) if n.get() == 4)
+        );
+        assert_eq!(
+            stage
+                .stage_pipe_cancellable(&mut reader, 8, Duration::from_millis(200), &cancel)
+                .unwrap(),
+            CancellableStagedPipe::EndOfStream
+        );
+        stage.commit().unwrap();
+        assert_eq!(fs::read(path.join(name)).unwrap(), b"prefix:body");
     }
 
     #[test]

@@ -342,3 +342,18 @@ extended by an interrupted poll.
 Sources: [poll(2)](https://man7.org/linux/man-pages/man2/poll.2.html),
 [eventfd(2)](https://man7.org/linux/man-pages/man2/eventfd.2.html),
 and [AOSP Android 15 Looper's eventfd wake](https://github.com/aosp-mirror/platform_system_core/blob/android-15.0.0_r1/libutils/Looper.cpp#L410-L429).
+
+### Cancel a pipe wait before the next private file chunk
+
+`AtomicAppFile::stage_pipe_cancellable` waits for one bounded native
+pipe-to-stage splice or an app-owned event counter. Cancellation wins if
+both FDs are ready in the same poll. It consumes neither queued pipe
+bytes nor the event counter, leaves the staged prefix private, and does
+not publish or roll back the stage. After clearing the event, the same
+pipe and stage can continue. The timeout only bounds readiness waiting:
+once admitted, a filesystem write may block and cannot be recalled.
+Use a worker thread and an app-owned pipe, not the UI or audio callback.
+
+Sources: [Linux v6.12 splice implementation](https://github.com/torvalds/linux/blob/v6.12/fs/splice.c),
+[splice(2) nonblocking scope](https://man7.org/linux/man-pages/man2/splice.2.html)
+and [Bionic Android 15 fcntl declarations](https://github.com/aosp-mirror/platform_bionic/blob/android-15.0.0_r1/libc/include/fcntl.h).

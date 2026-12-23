@@ -31,6 +31,7 @@ public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkAppFdBatch();
     private static native int checkAppFdBatchCancellation();
     private static native int checkNativeFenceCancellation();
+    private static native int checkCancellableStage(Context context);
     private static native int audioOutputsStep(Context context, ClassLoader parent, int phase);
 
     private static final class PrivateConnection implements ServiceConnection {
@@ -229,6 +230,39 @@ public final class TelecomBindingProbe extends Instrumentation {
         }
     }
 
+    private static boolean reportStep(Bundle output, String key, String success, int status) {
+        if (status != 0) {
+            output.putInt(key + "_failure", status);
+            return false;
+        }
+        output.putString(key, success);
+        return true;
+    }
+
+    private boolean checkNativeResourceContracts(Bundle output, Context context) throws InterruptedException {
+        // The snapshot runs on the instrumentation thread after the listener was retired.
+        return reportStep(output, "lutinrs_audio_output_inventory",
+                          "verified Android-delivered output categories and retired listener suppression on ART",
+                          checkAudioOutputs(context))
+            && reportStep(output, "lutinrs_audio_output_snapshot",
+                          "verified connected output snapshot without listener on ART",
+                          checkAudioOutputSnapshot(context))
+            && reportStep(output, "lutinrs_audio_output_hints",
+                          "verified typed output hints match Android framework on ART",
+                          checkFrameworkAudioOutputHints(context))
+            && reportStep(output, "lutinrs_app_fd_batch",
+                          "verified ordered native FD batch and Looper readiness on Android", checkAppFdBatch())
+            && reportStep(output, "lutinrs_app_fd_cancel",
+                          "verified eventfd cancellation preserves a queued descriptor batch on Android",
+                          checkAppFdBatchCancellation())
+            && reportStep(output, "lutinrs_native_fence_cancel",
+                          "verified eventfd cancellation leaves a real GPU sync file usable on Android",
+                          checkNativeFenceCancellation())
+            && reportStep(output, "lutinrs_app_stage_cancel",
+                          "verified cancelled pipe wait preserves private staged bytes and publication on Android",
+                          checkCancellableStage(context));
+    }
+
     @Override public void onCreate(Bundle extras) {
         super.onCreate(extras);
         start();
@@ -269,43 +303,8 @@ public final class TelecomBindingProbe extends Instrumentation {
                                     if (trimStatus == 0) {
                                         output.putString("lutinrs_app_trim", "verified own Application synthetic trim callback and exact removal on ART");
                                         output.putString("lutinrs_app_config_payload", "verified exact synthetic Application configuration payload on ART");
-                                        int audioOutputs = checkAudioOutputs(getTargetContext());
-                                        if (audioOutputs == 0) {
-                                            output.putString("lutinrs_audio_output_inventory", "verified Android-delivered output categories and retired listener suppression on ART");
-                                            // Runs on the instrumentation thread after the exact listener was retired.
-                                            final int snapshot = checkAudioOutputSnapshot(getTargetContext());
-                                            if (snapshot == 0) {
-                                                output.putString("lutinrs_audio_output_snapshot", "verified connected output snapshot without listener on ART");
-                                                final int hints = checkFrameworkAudioOutputHints(getTargetContext());
-                                                if (hints == 0) {
-                                                    output.putString("lutinrs_audio_output_hints", "verified typed output hints match Android framework on ART");
-                                                    final int batch = checkAppFdBatch();
-                                                    if (batch == 0) {
-                                                        output.putString("lutinrs_app_fd_batch", "verified ordered native FD batch and Looper readiness on Android");
-                                                        final int cancelled = checkAppFdBatchCancellation();
-                                                        if (cancelled == 0) {
-                                                            output.putString("lutinrs_app_fd_cancel", "verified eventfd cancellation preserves a queued descriptor batch on Android");
-                                                            final int fence = checkNativeFenceCancellation();
-                                                            if (fence == 0) {
-                                                                output.putString("lutinrs_native_fence_cancel", "verified eventfd cancellation leaves a real GPU sync file usable on Android");
-                                                                result = Activity.RESULT_OK;
-                                                            } else {
-                                                                output.putInt("lutinrs_native_fence_cancel_failure", fence);
-                                                            }
-                                                        } else {
-                                                            output.putInt("lutinrs_app_fd_cancel_failure", cancelled);
-                                                        }
-                                                    } else {
-                                                        output.putInt("lutinrs_app_fd_batch_failure", batch);
-                                                    }
-                                                } else {
-                                                    output.putInt("lutinrs_audio_output_hints_failure", hints);
-                                                }
-                                            } else {
-                                                output.putInt("lutinrs_audio_output_snapshot_failure", snapshot);
-                                            }
-                                        } else {
-                                            output.putInt("lutinrs_audio_output_inventory_failure", audioOutputs);
+                                        if (checkNativeResourceContracts(output, getTargetContext())) {
+                                            result = Activity.RESULT_OK;
                                         }
                                     } else {
                                         output.putInt("lutinrs_app_trim_failure", trimStatus);
