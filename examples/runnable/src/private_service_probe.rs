@@ -1,4 +1,5 @@
 use lutin_android_bridge::{
+    native::{LocalBinderError, SealedAppMemory},
     raw::{
         android::{PrivateServiceSession, PrivateServiceSessionError},
         Env, Vm,
@@ -38,13 +39,31 @@ extern "system" fn Java_dev_lutinrs_bindingprobe_RustPrivateService_onBind(
     };
     // The fixture exports only its own process-local Rust Binder. The
     // handler has no operations beyond this synthetic scalar echo.
-    let Ok(binder) = AppLocalBinder::new(|operation, value| {
+    let Ok(binder) = AppLocalBinder::builder(|operation, value| {
         if operation == 7 {
             Ok(value.wrapping_add(11))
         } else {
             Err(std::num::NonZeroI32::new(-23).expect("nonzero fixture code"))
         }
-    }) else {
+    })
+    .with_sealed_reply_handler(4, |operation, request| {
+        let rejection = std::num::NonZeroI32::new(-24).expect("fixture status");
+        if operation != 9 {
+            return Err(rejection);
+        }
+        let source = request.map().map_err(|_| rejection)?;
+        if source.bytes() != [7, 0, 0xff, 2] {
+            return Err(rejection);
+        }
+        SealedAppMemory::try_generate(c"lutinrs-service-reply", source.bytes().len(), |target| {
+            for (dest, item) in target.iter_mut().zip(source.bytes().iter().rev()) {
+                *dest = *item;
+            }
+            Ok::<_, std::io::Error>(target.len())
+        })
+        .map_err(|_| rejection)
+    })
+    .and_then(|builder| builder.build()) else {
         return ptr_null();
     };
     let Ok(java) = (unsafe { env.return_private_service_binder(service, &binder) }) else {
@@ -61,6 +80,7 @@ thread_local! {
     static GENERATED_ID: Cell<Option<PrivateServiceBindingId>> = const { Cell::new(None) };
     static GENERATED_SAW_BINDER: Cell<bool> = const { Cell::new(false) };
     static GENERATED_SERVICE_BASELINE: Cell<u32> = const { Cell::new(0) };
+    static GENERATED_SEALED_REPLY: RefCell<Option<SealedAppMemory>> = const { RefCell::new(None) };
 }
 
 #[no_mangle]
@@ -360,13 +380,37 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_generatedPrivat
                 != Some(1)
                 || !matches!(
                     session.with_connected_native_binder(&main, |binder| {
-                        binder.is_alive()
-                            && matches!(binder.call_app_local_scalar(7, 31), Ok(42))
-                            && matches!(
+                        if !binder.is_alive()
+                            || !matches!(binder.call_app_local_scalar(7, 31), Ok(42))
+                            || !matches!(
                                 binder.call_app_local_scalar(8, 31),
-                                Err(lutin_android_bridge::native::LocalBinderError::Rejected(code))
-                                    if code.get() == -23
+                                Err(LocalBinderError::Rejected(code)) if code.get() == -23
                             )
+                        {
+                            return false;
+                        }
+                        let Ok(oversize) = SealedAppMemory::from_bytes(
+                            c"lutinrs-service-oversize", &[0; 5], 5
+                        ) else { return false };
+                        if !matches!(
+                            binder.exchange_app_local_sealed_memory(9, &oversize),
+                            Err(LocalBinderError::SealedPayloadTooLarge { maximum: 4 })
+                        ) {
+                            return false;
+                        }
+                        let Ok(request) = SealedAppMemory::from_bytes(
+                            c"lutinrs-service-request", &[7, 0, 0xff, 2], 4
+                        ) else { return false };
+                        if !matches!(
+                            binder.exchange_app_local_sealed_memory(10, &request),
+                            Err(LocalBinderError::Rejected(code)) if code.get() == -24
+                        ) {
+                            return false;
+                        }
+                        let Ok(reply) = binder.exchange_app_local_sealed_memory(9, &request)
+                        else { return false };
+                        GENERATED_SEALED_REPLY.with(|slot| slot.replace(Some(reply)));
+                        true
                     }),
                     Ok(Some(true))
                 )
@@ -400,8 +444,17 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_generatedPrivat
                 Err(PrivateServiceSessionError::UnbindNotPending)
             )
         {
+            if service_kind == 2 {
+                let reply = GENERATED_SEALED_REPLY.with(|slot| slot.take());
+                if !reply.as_ref().and_then(|value| value.map().ok())
+                    .is_some_and(|mapping| mapping.bytes() == [2, 0xff, 0, 7])
+                {
+                    return 20;
+                }
+            }
             return 0;
         }
+        GENERATED_SEALED_REPLY.with(|slot| slot.take());
         return 7;
     }
     if step != 0 || ACTIVE.with(|slot| slot.borrow().is_some()) {

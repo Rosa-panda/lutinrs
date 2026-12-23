@@ -946,38 +946,7 @@ impl AppLocalBinder {
     ) -> Result<SealedAppMemory, LocalBinderError> {
         let handler = self.state.sealed_reply_handler.as_ref()
             .ok_or(LocalBinderError::SealedReplyHandlerNotConfigured)?;
-        if memory.len() > handler.maximum {
-            return Err(LocalBinderError::SealedPayloadTooLarge { maximum: handler.maximum });
-        }
-        let (write, read) = self.api.fd.ok_or(LocalBinderError::Unsupported)?;
-        let transport = self.transport();
-        let input = transport.prepare(operation)?;
-        check("AParcel_writeParcelFileDescriptor sealed request", unsafe {
-            write(input.raw, memory.as_fd().as_raw_fd())
-        })?;
-        let output = transport.transact_parcel(input, CALL_SEALED_REPLY)?;
-        let mut envelope = 0;
-        check("AParcel_readInt32 sealed reply envelope", unsafe {
-            (self.api.read32)(output.raw, &mut envelope)
-        })?;
-        match envelope {
-            REPLY_OK => read_sealed_descriptor(output.raw, read, handler.maximum)
-                .map_err(|_| LocalBinderError::InvalidSealedReply),
-            REPLY_REJECTED => {
-                let mut code = 0;
-                check("AParcel_readInt32 sealed application status", unsafe {
-                    (self.api.read32)(output.raw, &mut code)
-                })?;
-                Err(NonZeroI32::new(code).map_or(
-                    LocalBinderError::InvalidSealedReply,
-                    LocalBinderError::Rejected,
-                ))
-            }
-            REPLY_OVER_BUDGET => Err(LocalBinderError::SealedPayloadTooLarge {
-                maximum: handler.maximum,
-            }),
-            _ => Err(LocalBinderError::InvalidSealedReply),
-        }
+        self.transport().sealed_memory(operation, memory, handler.maximum)
     }
 
     fn transport(&self) -> LocalParcelTransport {
@@ -1003,6 +972,45 @@ impl LocalParcelTransport {
         })?;
         self.transact(input, CALL)
     }
+    fn sealed_memory(
+        &self,
+        operation: u16,
+        memory: &SealedAppMemory,
+        maximum: usize,
+    ) -> Result<SealedAppMemory, LocalBinderError> {
+        if memory.len() > maximum {
+            return Err(LocalBinderError::SealedPayloadTooLarge { maximum });
+        }
+        let (write, read) = self.api.fd.ok_or(LocalBinderError::Unsupported)?;
+        let input = self.prepare(operation)?;
+        check("AParcel_writeParcelFileDescriptor sealed request", unsafe {
+            write(input.raw, memory.as_fd().as_raw_fd())
+        })?;
+        let output = self.transact_parcel(input, CALL_SEALED_REPLY)?;
+        let mut envelope = 0;
+        check("AParcel_readInt32 sealed reply envelope", unsafe {
+            (self.api.read32)(output.raw, &mut envelope)
+        })?;
+        match envelope {
+            REPLY_OK => read_sealed_descriptor(output.raw, read, maximum)
+                .map_err(|_| LocalBinderError::InvalidSealedReply),
+            REPLY_REJECTED => {
+                let mut code = 0;
+                check("AParcel_readInt32 sealed application status", unsafe {
+                    (self.api.read32)(output.raw, &mut code)
+                })?;
+                Err(NonZeroI32::new(code).map_or(
+                    LocalBinderError::InvalidSealedReply,
+                    LocalBinderError::Rejected,
+                ))
+            }
+            REPLY_OVER_BUDGET => Err(LocalBinderError::SealedPayloadTooLarge {
+                maximum,
+            }),
+            _ => Err(LocalBinderError::InvalidSealedReply),
+        }
+    }
+
     fn prepare(&self, operation: u16) -> Result<OwnedParcel<'_>, LocalBinderError> {
         let mut input = OwnedParcel {
             api: self.api,
@@ -1063,14 +1071,13 @@ impl LocalParcelTransport {
         Ok(value)
     }
 }
-// SAFETY: caller retains a live strong reference and already verified
-// the native endpoint is same-process. Compare the exact class object,
-// not a descriptor string, and never associate a foreign endpoint.
-pub(crate) unsafe fn call_scoped_app_binder(
+// SAFETY: callers retain a live strong reference and have already verified
+// the native endpoint is same-process. Never associate a foreign endpoint:
+// only compare with the exact existing native class object.
+unsafe fn with_checked_app_transport<R>(
     binder: NonNull<c_void>,
-    operation: u16,
-    value: i64,
-) -> Result<i64, LocalBinderError> {
+    call: impl FnOnce(&LocalParcelTransport) -> Result<R, LocalBinderError>,
+) -> Result<R, LocalBinderError> {
     let api = api()?;
     let binder = binder.cast();
     let Some(Some(expected)) = CLASS.get() else {
@@ -1079,7 +1086,39 @@ pub(crate) unsafe fn call_scoped_app_binder(
     if !ptr::eq(unsafe { (api.get_class)(binder.as_ptr()) }, expected.0.as_ptr()) {
         return Err(LocalBinderError::UnexpectedEndpointClass);
     }
-    LocalParcelTransport { api, binder }.scalar(operation, value)
+    call(&LocalParcelTransport { api, binder })
+}
+
+pub(crate) unsafe fn call_scoped_app_binder(
+    binder: NonNull<c_void>,
+    operation: u16,
+    value: i64,
+) -> Result<i64, LocalBinderError> {
+    unsafe { with_checked_app_transport(binder, |transport| transport.scalar(operation, value)) }
+}
+
+pub(crate) unsafe fn exchange_scoped_app_binder_memory(
+    binder: NonNull<c_void>,
+    operation: u16,
+    memory: &SealedAppMemory,
+) -> Result<SealedAppMemory, LocalBinderError> {
+    unsafe {
+        with_checked_app_transport(binder, |transport| {
+            // The precise native class was checked above. Its immutable
+            // user data belongs to on_create, and our strong native owner
+            // prevents on_destroy. Read only the handler limit, not the
+            // handler itself, so the call still traverses the NDK Parcel.
+            let data = (transport.api.userdata)(transport.binder.as_ptr());
+            let state = NonNull::new(data.cast::<Arc<State>>()).ok_or(LocalBinderError::NullResult)?;
+            let maximum = state
+                .as_ref()
+                .sealed_reply_handler
+                .as_ref()
+                .ok_or(LocalBinderError::SealedReplyHandlerNotConfigured)?
+                .maximum;
+            transport.sealed_memory(operation, memory, maximum)
+        })
+    }
 }
 
 impl Drop for AppLocalBinder {

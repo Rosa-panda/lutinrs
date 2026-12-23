@@ -167,6 +167,7 @@ public final class TelecomBindingProbe extends Instrumentation {
                                 int foreignStatus = checkPrivateBinding(getTargetContext());
                                 if (foreignStatus == 0) {
                                     output.putString("lutinrs_rust_service_scalar", "verified NDK Parcel scalar reply, typed rejection, and wrong-class refusal on ART");
+                                    output.putString("lutinrs_rust_service_sealed", "verified bounded sealed FD request and reply surviving unbind on ART");
                                     result = Activity.RESULT_OK;
                                 } else {
                                     output.putInt("lutinrs_rust_service_scalar_failure", foreignStatus);

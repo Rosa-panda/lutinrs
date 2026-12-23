@@ -95,6 +95,19 @@ impl<'thread> ScopedLocalServiceBinder<'_, 'thread> {
         unsafe { crate::native::call_scoped_app_binder(self.handle, operation, value) }
     }
 
+    /// Exchange an immutable descriptor with the app's own connected Rust
+    /// Service. The returned descriptor is independently owned and can
+    /// outlive the binding. The endpoint's configured bound applies to
+    /// both directions, and writes and resizing remain disallowed.
+    pub fn exchange_app_local_sealed_memory(
+        &self,
+        operation: u16,
+        memory: &crate::native::SealedAppMemory,
+    ) -> Result<crate::native::SealedAppMemory, crate::native::LocalBinderError> {
+        // SAFETY: this scope holds the verified process-local strong owner.
+        unsafe { crate::native::exchange_scoped_app_binder_memory(self.handle, operation, memory) }
+    }
+
     /// Reproject this scoped native Binder into a JNI local reference in
     /// the same frame. The caller owns only the returned local handle.
     pub fn java_local(&self) -> Result<LocalInstance<'_, 'thread>, PrivateNdkBinderError> {

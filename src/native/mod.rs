@@ -212,7 +212,7 @@ pub use media_container::{
 #[cfg(target_os = "android")]
 mod local_binder;
 #[cfg(target_os = "android")]
-pub(crate) use local_binder::call_scoped_app_binder;
+pub(crate) use local_binder::{call_scoped_app_binder, exchange_scoped_app_binder_memory};
 #[cfg(target_os = "android")]
 pub use local_binder::{AppLocalBinder, AppLocalBinderBuilder, LocalBinderError, WeakAppLocalBinder};
 #[cfg(any(target_os = "android", test))]

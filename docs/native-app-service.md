@@ -156,3 +156,13 @@ preserves the original NDK Binder when that Binder is re-imported.
 The ART fixture expects a native scalar reply, a typed application
 rejection, and rejection of the separate Java-owned Binder without
 sending it a transaction.
+
+The same checked scope can exchange app-owned sealed memory over the
+fixed NDK Parcel descriptor protocol. The Rust endpoint's configured
+length bound applies both ways; the receiver validates the descriptor's
+immutable and non-executable seals before returning it. The returned
+descriptor is independent of the JNI and Binder lifetimes. The fixture
+requires an oversized request to fail before parcel allocation and a
+successful reply to remain readable after unbinding.
+See [public NDK Parcel descriptor ownership](https://developer.android.com/ndk/reference/group/ndk-binder#aparcel_readparcelfiledescriptor)
+and the [pinned AOSP Parcel implementation](https://android.googlesource.com/platform/frameworks/native/+/cc2ff7f0976ad91ef6135b89e0e9721c427ae295/libs/binder/ndk/parcel.cpp).
