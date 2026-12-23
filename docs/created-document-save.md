@@ -26,7 +26,11 @@ publication, a specific provider's durability, or rollback on error.
 The host CheckJNI fixture uses an unlinked disposable file and a fake
 resolver to check fixed mode, read/write separation, no detach, close
 after success, failure notification, null result, invalid descriptor and
-close exceptions. It does not perform writes to an Android provider.
+close exceptions. The separate API 35 ART test uses a non-exported provider
+in the fixture APK, a reliable pipe, and fixed synthetic data. Its reader
+checks complete bytes on success and only the partial prefix on abort.
+Only the aborted save must carry the provider error. It does not open a real
+document, show a picker or request permissions.
 References: [Android's Storage Access Framework](https://developer.android.com/training/data-storage/shared/documents-files),
 [ContentResolver](https://developer.android.com/reference/android/content/ContentResolver#openFileDescriptor(android.net.Uri,java.lang.String)),
 and [Android 15 ParcelFileDescriptor](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/os/ParcelFileDescriptor.java).

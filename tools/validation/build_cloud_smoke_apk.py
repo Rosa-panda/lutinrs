@@ -25,6 +25,8 @@ CLASS = f"{PACKAGE}.CloudActivity"
 RECEIVER = f"{PACKAGE}.CloudReceiver"
 VOIP_INSTRUMENTATION = f"{PACKAGE}.VoipEndpointsInstrumentation"
 VOIP_INERT_SERVICE = f"{PACKAGE}.InertTelecomBindingService"
+DOCUMENT_PROVIDER = f"{PACKAGE}.DocumentSaveFixtureProvider"
+DOCUMENT_AUTHORITY = f"{PACKAGE}.fixture.save"
 MANIFEST = f'''<manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="{PACKAGE}" android:versionCode="1" android:versionName="1">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
@@ -39,6 +41,7 @@ MANIFEST = f'''<manifest xmlns:android="http://schemas.android.com/apk/res/andro
             </intent-filter>
         </activity>
         <receiver android:name="{RECEIVER}" android:exported="false" />
+        <!--private-provider-fixture-->
     </application>
     <!--instrumentation-fixtures-->
 </manifest>
@@ -61,6 +64,22 @@ def check_receiver_manifest(tree, badging):
         raise ValueError("unexpected permission in disposable smoke APK")
 
 
+def check_document_provider(tree, expected):
+    matches = re.findall(r"(?m)^ *E: provider[^\n]*\n((?: +A:[^\n]*\n)*)", tree)
+    if not expected and not matches:
+        return
+    if not expected or len(matches) != 1:
+        raise ValueError("unexpected document fixture provider")
+    element = matches[0]
+    for key, value in (("name", DOCUMENT_PROVIDER), ("authorities", DOCUMENT_AUTHORITY)):
+        pattern = rf'android:{key}[^=]*="{re.escape(value)}"(?:\s|$)'
+        if not re.search(pattern, element):
+            raise ValueError(f"incorrect test provider {key}")
+    for flag in ("exported", "grantUriPermissions"):
+        if not re.search(rf"android:{flag}[^=]*=\(type 0x12\)0x0(?:\s|$)", element):
+            raise ValueError(f"test provider must disable {flag}")
+
+
 def check_voip_instrumentation(tree, expected):
     matches = re.findall(r"(?m)^ *E: instrumentation[^\n]*\n((?: +A:[^\n]*\n)*)", tree)
     if not expected and not matches:
@@ -77,14 +96,18 @@ def add_voip_fixture(root, sdk, platform):
     source = Path(__file__).with_name("art") / "VoipEndpointsInstrumentation.java"
     compiled = root / "voip-fixture"
     compiled.mkdir()
-    run("javac", "-source", "8", "-target", "8", "-bootclasspath", platform, "-d", compiled, source)
-    cls = compiled / Path(*VOIP_INSTRUMENTATION.split(".")).with_suffix(".class")
-    run(sdk / "d8", "--min-api", "26", "--lib", platform, "--output", compiled, cls)
+    provider = source.with_name("DocumentSaveFixtureProvider.java")
+    run("javac", "-source", "8", "-target", "8", "-bootclasspath", platform,
+        "-d", compiled, source, provider)
+    classes = sorted(compiled.rglob("*.class"))
+    run(sdk / "d8", "--min-api", "26", "--lib", platform, "--output", compiled, *classes)
     dex = compiled / "classes.dex"
     description = run(sdk / "dexdump", dex, capture=True)
     if (not 0x70 <= dex.stat().st_size <= LIMIT_DEX
             or f"L{VOIP_INSTRUMENTATION.replace('.', '/')};" not in description
-            or "Landroid/app/Instrumentation;" not in description):
+            or "Landroid/app/Instrumentation;" not in description
+            or f"L{DOCUMENT_PROVIDER.replace('.', '/')};" not in description
+            or "Landroid/content/ContentProvider;" not in description):
         raise ValueError("unexpected VoIP instrumentation DEX")
     shutil.copyfile(dex, root / "classes3.dex")
     return (
@@ -205,8 +228,13 @@ def build(source, callback, cli, sdk, platform, abi, output, voip_art=False):
             verify_binding_bundle(root, cli, sdk, platform)
             components.append("classes3.dex")
         components.sort()
-        manifest.write_text(MANIFEST.replace("<!--instrumentation-fixtures-->", instruments),
-                            encoding="utf-8")
+        provider = (
+            f'<provider android:name="{DOCUMENT_PROVIDER}" android:authorities="{DOCUMENT_AUTHORITY}" '
+            'android:exported="false" android:grantUriPermissions="false" />'
+            if voip_art else ""
+        )
+        manifest.write_text(MANIFEST.replace("<!--instrumentation-fixtures-->", instruments)
+                            .replace("<!--private-provider-fixture-->", provider), encoding="utf-8")
         unsigned = root / "unsigned.apk"
         run(sdk / "aapt", "package", "-f", "-M", manifest, "-I", platform,
             "-F", unsigned)
@@ -253,6 +281,7 @@ def build(source, callback, cli, sdk, platform, abi, output, voip_art=False):
             raise ValueError("signed APK lacks the generated launcher")
         tree = run(sdk / "aapt", "dump", "xmltree", signed, "AndroidManifest.xml", capture=True)
         check_receiver_manifest(tree, badging)
+        check_document_provider(tree, voip_art)
         check_voip_instrumentation(tree, voip_art)
         if re.search(r"(?m)^ *E: service(?:\s|$)", tree):
             raise ValueError("disposable inert Telecom fixture must never declare a service")

@@ -422,6 +422,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             }
             result.putString("lutinrs_document_writer", "verified platform resolver and reliable close ABI; no provider opened");
             System.loadLibrary("lutinrs_runnable_demo");
+            DocumentSaveFixtureProvider.verify(getTargetContext(), false);
+            DocumentSaveFixtureProvider.verify(getTargetContext(), true);
+            result.putString("lutinrs_reliable_document_save", "verified exact synthetic write and provider error on ART");
             // A different object, label and ParcelUuid object with the same
             // value models independently parceled callback metadata.
             CallEndpoint reported = new CallEndpoint("reported speaker", CallEndpoint.TYPE_SPEAKER,
