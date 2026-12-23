@@ -165,3 +165,85 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkPipeCapaci
     };
     check().err().unwrap_or_default()
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkPublishedSparseFile(
+    raw: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+) -> i32 {
+    let (Ok(env), Some(context)) = (unsafe { Env::from_raw(raw) }, NonNull::new(context)) else {
+        return 1;
+    };
+    let Ok(path) = (unsafe { env.app_cache_dir(context) }) else {
+        return 2;
+    };
+    std::thread::Builder::new()
+        .spawn(move || run_sparse_fixture(path))
+        .ok()
+        .and_then(|worker| worker.join().ok())
+        .map_or(3, |result| result.err().unwrap_or_default())
+}
+
+fn run_sparse_fixture(cache: PathBuf) -> Result<(), i32> {
+    use lutin_android_bridge::native::{AppFileDataRange, PublishedSparseFile};
+    use std::{
+        io::{Seek, SeekFrom},
+        os::unix::fs::FileExt,
+    };
+
+    const NAME: &str = "extent";
+    const DATA: u64 = 4 * 1024 * 1024;
+    const LENGTH: u64 = 8 * 1024 * 1024;
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(self.0.join(NAME));
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+    let path = cache.join(format!("lutinrs-sparse-file-{}", std::process::id()));
+    fs::create_dir(&path).map_err(|_| 4)?;
+    let _cleanup = Cleanup(path.clone());
+    let dir = File::open(&path).map_err(|_| 4)?;
+    let file_path = path.join(NAME);
+    let file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&file_path)
+        .map_err(|_| 4)?;
+    file.set_len(LENGTH).map_err(|_| 4)?;
+    file.write_all_at(b"extent", DATA).map_err(|_| 4)?;
+    file.sync_data().map_err(|_| 4)?;
+    drop(file);
+    let name = OsStr::new(NAME);
+    let mut reader = File::open(file_path).map_err(|_| 5)?;
+    reader.seek(SeekFrom::Start(11)).map_err(|_| 5)?;
+    let mut ranges = PublishedSparseFile::open(&dir, name).map_err(|_| 5)?;
+    let AppFileDataRange::Data(span) = ranges.next_data_range(0).map_err(|_| 6)? else {
+        return Err(6);
+    };
+    if span.start == 0
+        || span.end >= LENGTH
+        || !span.contains(&DATA)
+        || ranges.len() != LENGTH
+        || ranges.next_data_range(span.end).map_err(|_| 6)? != AppFileDataRange::End
+        || ranges.next_data_range(LENGTH).map_err(|_| 6)? != AppFileDataRange::End
+    {
+        return Err(6);
+    }
+
+    let mut stage = AtomicAppFile::begin(&dir, name).map_err(|_| 7)?;
+    stage.write_all(b"new").map_err(|_| 7)?;
+    stage.commit().map_err(|_| 7)?;
+    let mut contents = [0; 6];
+    if ranges.read_at(DATA, &mut contents).map_err(|_| 8)? != 6
+        || &contents != b"extent"
+        || PublishedSparseFile::open(&dir, name).map_err(|_| 8)?.len() != 3
+        || ranges.next_data_range(0).map_err(|_| 8)? != AppFileDataRange::Data(span)
+        || reader.stream_position().map_err(|_| 8)? != 11
+    {
+        return Err(8);
+    }
+    Ok(())
+}

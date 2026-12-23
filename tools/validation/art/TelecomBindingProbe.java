@@ -40,6 +40,7 @@ public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkPhaseTimerCancellation();
     private static native int checkPipeOccupancy();
     private static native int checkPipeCapacityRequest();
+    private static native int checkPublishedSparseFile(Context context);
     private static native int checkNativeNotificationChannel(Context context, boolean present,
                                                             int importance, boolean appEnabled);
     private static native int checkNativeNotificationGroup(Context context, boolean present, boolean blocked);
@@ -367,6 +368,9 @@ public final class TelecomBindingProbe extends Instrumentation {
             && reportStep(output, "lutinrs_pipe_capacity_request",
                           "verified bounded private pipe capacity request preserves queued bytes on Android",
                           checkPipeCapacityRequest())
+            && reportStep(output, "lutinrs_published_sparse_file",
+                          "verified app-private sparse extent and stable old inode and reader cursor on Android",
+                          checkPublishedSparseFile(context))
             && reportStep(output, "lutinrs_own_notification_channel",
                           "verified absent and existing own notification channel policy without posting on Android",
                           checkOwnNotificationChannelPolicy(context))

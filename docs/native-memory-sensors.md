@@ -391,3 +391,27 @@ pipe with an already queued record. The test accepts either a smaller
 size or the existing minimum, checks the returned capacity against an
 independent read, and verifies the original payload. See
 [Linux F_SETPIPE_SZ rounding and refusal](https://man7.org/linux/man-pages/man2/F_GETPIPE_SZ.2const.html).
+
+
+### Data ranges of a published app-private sparse file
+
+`PublishedSparseFile::open(directory, name)` keeps a separately opened
+regular-file descriptor, with no caller cursor to disturb. Use immutable
+generations and publish replacements atomically; an open descriptor retains
+the old inode, not an immutable snapshot of in-place writes. Each
+`next_data_range(offset)` makes at most one `SEEK_DATA` and one `SEEK_HOLE`
+query and returns a half-open logical range, end of data, or unsupported.
+Resume from the returned end. Unsupported is not end of file: process the
+bytes normally. A filesystem may conservatively classify holes as data,
+so do not use these results as physical allocation or savings estimates.
+The extent query does not read, rewrite, or pad contents. To consume the
+range without a path lookup race, call positional `read_at` on the same
+object; it reads the original inode and does not move either cursor.
+
+The direct ABI follows [Bionic Android 15 `lseek64`](https://github.com/aosp-mirror/platform_bionic/blob/android-15.0.0_r1/libc/include/unistd.h)
+and [Linux `lseek(2)`](https://man7.org/linux/man-pages/man2/lseek.2.html).
+[Linux ext4 v6.12](https://github.com/torvalds/linux/blob/v6.12/fs/ext4/file.c)
+illustrates why exact reported boundaries are filesystem-specific. The
+host fixture exercises a sparse offset above 4 GiB. The Android fixture
+uses a disposable cache file with leading and trailing holes, and checks
+the original range and a separate reader after an atomic replacement.

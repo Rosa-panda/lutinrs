@@ -14,7 +14,13 @@ cat > "$src" <<'C'
 #include <fcntl.h>
 #include <sys/sendfile.h>
 #include <sys/uio.h>
+#include <unistd.h>
+#include <errno.h>
+#include <linux/fs.h>
 static_assert(sizeof(off64_t)==8);
+static_assert(SEEK_DATA==3 && SEEK_HOLE==4);
+static_assert(ENXIO==6 && EINVAL==22 && EOPNOTSUPP==95);
+static_assert(std::is_same_v<decltype(&lseek64),off64_t(*)(int,off64_t,int)>);
 static_assert(O_PATH==0x200000 && O_CLOEXEC==0x80000);
 #if defined(__aarch64__) || defined(__arm__)
 static_assert(O_NOFOLLOW==0x8000);
@@ -38,5 +44,5 @@ static_assert(std::is_same_v<decltype(&renameat2),int(*)(int,const char*,int,con
 C
 for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26; do
  "$bin/$triple-clang++" -x c++ -std=c++17 -fsyntax-only "$src"
- printf 'Asset descriptor and sendfile64 ABI matched: %s\n' "$triple"
+ printf 'Asset descriptor, sendfile64 and lseek64 ABI matched: %s\n' "$triple"
 done
