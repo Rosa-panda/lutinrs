@@ -26,7 +26,7 @@ static_assert(std::is_same_v<decltype(&sendmmsg),int(*)(int,const mmsghdr*,unsig
 static_assert(std::is_same_v<decltype(&recvmmsg),int(*)(int,mmsghdr*,unsigned int,int,const timespec*)>);
 static_assert(std::is_same_v<decltype(&setsockopt),int(*)(int,int,int,const void*,socklen_t)>);
 
-static_assert(IPPROTO_TCP==6 && TCP_INFO==11 && TCP_USER_TIMEOUT==18);
+static_assert(IPPROTO_TCP==6 && TCP_INFO==11 && TCP_USER_TIMEOUT==18 && TCP_NOTSENT_LOWAT==25);
 static_assert(std::is_same_v<decltype(&getsockopt),int(*)(int,int,int,void*,socklen_t*)>);
 static_assert(offsetof(tcp_info,tcpi_state)==0 && offsetof(tcp_info,tcpi_unacked)==24);
 static_assert(offsetof(tcp_info,tcpi_rtt)==68 && offsetof(tcp_info,tcpi_rttvar)==72 && offsetof(tcp_info,tcpi_snd_cwnd)==80);

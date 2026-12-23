@@ -390,7 +390,11 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateT
     _: *mut core::ffi::c_void,
     _: *mut core::ffi::c_void,
 ) -> i32 {
-    use lutin_android_bridge::native::{set_tcp_user_timeout, tcp_transport_info, tcp_user_timeout};
+    use lutin_android_bridge::native::{
+        set_tcp_notsent_low_watermark, set_tcp_user_timeout, tcp_notsent_low_watermark,
+        tcp_transport_info, tcp_user_timeout,
+    };
+    use std::num::NonZeroU32;
     use std::{io::{Read, Write}, net::{Ipv4Addr, TcpListener, TcpStream}, time::Duration};
     let result = (|| -> Result<(), u8> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| 1)?;
@@ -423,6 +427,19 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateT
         }
         set_tcp_user_timeout(&sender, None).map_err(|_| 20)?;
         if tcp_user_timeout(&alias).map_err(|_| 21)?.is_some() { return Err(22); }
+        if tcp_notsent_low_watermark(&sender).map_err(|_| 23)?.is_some() { return Err(24); }
+        for bytes in [4096, 0x8000_0000] {
+            let override_bytes = NonZeroU32::new(bytes);
+            set_tcp_notsent_low_watermark(&sender, override_bytes).map_err(|_| 25)?;
+            if tcp_notsent_low_watermark(&alias).map_err(|_| 26)? != override_bytes
+                || tcp_notsent_low_watermark(&receiver).map_err(|_| 27)?.is_some()
+            {
+                return Err(28);
+            }
+        }
+        set_tcp_notsent_low_watermark(&sender, None).map_err(|_| 29)?;
+        if tcp_notsent_low_watermark(&alias).map_err(|_| 30)?.is_some() { return Err(31); }
+
         Ok(())
     })();
     result.err().map_or(0, i32::from)

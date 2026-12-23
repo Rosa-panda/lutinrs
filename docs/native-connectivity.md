@@ -184,3 +184,19 @@ neither an app request deadline nor a connect/idle timer. See
 [Linux v6.12 option dispatch](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/tcp.c).
 Tests confirm readback and reset; they do not induce packet loss or claim
 deadline accuracy.
+
+### App TCP unsent-bytes readiness policy
+
+The typed `TCP_NOTSENT_LOWAT` getter and setter are limited to the
+supplied app-owned TCP stream. A nonzero value overrides unsent-byte
+write-readiness policy for that socket; `None` writes zero and restores
+kernel inheritance. The getter reports the per-socket override and
+preserves all 32 bits, not the inherited global value. The kernel
+still considers queue space; this is neither a hard buffer cap nor an
+assertion about application performance. Socket clones share the setting.
+The isolated fixture verifies an ordinary value, the unsigned high bit,
+independent peer and reset; it does not generate remote traffic or
+measure backpressure or latency.
+
+References: [Linux TCP readiness contract](https://www.kernel.org/doc/html/latest/networking/ip-sysctl.html#tcp-notsent-lowat)
+and [Linux v6.6 TCP option ABI](https://raw.githubusercontent.com/torvalds/linux/v6.6/net/ipv4/tcp.c).

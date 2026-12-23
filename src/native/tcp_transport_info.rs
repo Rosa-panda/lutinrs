@@ -1,10 +1,11 @@
 //! Length-checked Linux/Bionic TCP_INFO on a borrowed, application-owned stream.
-use core::ffi::c_void;
+use core::{ffi::c_void, num::NonZeroU32};
 use std::{io, net::TcpStream, os::fd::AsRawFd, time::Duration};
 
 const IPPROTO_TCP: i32 = 6;
 const TCP_INFO: i32 = 11;
 const TCP_USER_TIMEOUT: i32 = 18;
+const TCP_NOTSENT_LOWAT: i32 = 25;
 const LEGACY_PREFIX: usize = 104;
 const REQUESTED_PREFIX: usize = 152;
 
@@ -119,6 +120,60 @@ pub fn set_tcp_user_timeout(stream: &TcpStream, timeout: Option<Duration>) -> io
     Ok(())
 }
 
+/// Read the stream-specific TCP_NOTSENT_LOWAT override in bytes. None
+/// means the socket inherits the kernel setting, not a zero byte limit.
+pub fn tcp_notsent_low_watermark(stream: &TcpStream) -> io::Result<Option<NonZeroU32>> {
+    let mut value: i32 = 0;
+    let mut size = size_of::<i32>() as u32;
+    // SAFETY: Linux/Bionic copies one C int from this live stream.
+    if unsafe {
+        getsockopt(
+            stream.as_raw_fd(),
+            IPPROTO_TCP,
+            TCP_NOTSENT_LOWAT,
+            (&mut value as *mut i32).cast(),
+            &mut size,
+        )
+    } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if size != size_of::<i32>() as u32 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid TCP_NOTSENT_LOWAT option width",
+        ));
+    }
+    // The socket's internal threshold is u32; preserve all 32 bits of
+    // the kernel's signed C-int transport, unlike TCP_USER_TIMEOUT.
+    Ok(NonZeroU32::new(u32::from_ne_bytes(value.to_ne_bytes())))
+}
+
+/// Set this app's stream-specific unsent-data low-water mark. None
+/// removes the per-socket override. Affects all clones of this socket,
+/// but does not change sysctls, buffer sizes or congestion control.
+/// This influences writable readiness; it is not a hard byte cap or an
+/// application deadline. Serialize policy changes on a shared socket.
+pub fn set_tcp_notsent_low_watermark(
+    stream: &TcpStream,
+    threshold: Option<NonZeroU32>,
+) -> io::Result<()> {
+    let bits = threshold.map_or(0, NonZeroU32::get);
+    let value = i32::from_ne_bytes(bits.to_ne_bytes());
+    // SAFETY: exact C-int option on this app's live TcpStream.
+    if unsafe {
+        setsockopt(
+            stream.as_raw_fd(),
+            IPPROTO_TCP,
+            TCP_NOTSENT_LOWAT,
+            (&value as *const i32).cast(),
+            size_of::<i32>() as u32,
+        )
+    } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 fn user_timeout_milliseconds(timeout: Option<Duration>) -> io::Result<i32> {
     let Some(timeout) = timeout else {
         return Ok(0);
@@ -203,6 +258,23 @@ mod tests {
         assert_eq!(tcp_user_timeout(&alias).unwrap(), Some(custom));
         set_tcp_user_timeout(&sender, None).unwrap();
         assert_eq!(tcp_user_timeout(&alias).unwrap(), None);
+    }
+
+    #[test]
+    fn notsent_override_is_inherited_on_zero_and_unsigned_bits_survive_readback() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let alias = sender.try_clone().unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        assert_eq!(tcp_notsent_low_watermark(&sender).unwrap(), None);
+        for width in [1, 4096, 0x8000_0000, u32::MAX] {
+            let limit = NonZeroU32::new(width);
+            set_tcp_notsent_low_watermark(&sender, limit).unwrap();
+            assert_eq!(tcp_notsent_low_watermark(&alias).unwrap(), limit);
+            assert_eq!(tcp_notsent_low_watermark(&peer).unwrap(), None);
+        }
+        set_tcp_notsent_low_watermark(&sender, None).unwrap();
+        assert_eq!(tcp_notsent_low_watermark(&alias).unwrap(), None);
     }
 
     #[test]
