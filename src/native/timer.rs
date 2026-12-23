@@ -397,6 +397,15 @@ pub struct PeriodicTimerBatch {
     pub next_due: TimerDeadline,
 }
 
+/// Outcome of one explicitly cancellable worker wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeriodicTimerWait {
+    Batch(PeriodicTimerBatch),
+    TimedOut,
+    Cancelled,
+    Stopped,
+}
+
 /// An app-owned fixed-phase timerfd. The initial absolute timestamp and
 /// interval never change; a new owner is used for a different cadence.
 pub struct PhaseAlignedTimer {
@@ -442,6 +451,35 @@ impl PhaseAlignedTimer {
         }
     }
 
+    /// Wait for one batch or for this app's event counter. Positive
+    /// timeouts are for workers, not the UI or real-time callbacks.
+    /// Cancellation wins if both are ready in the same poll; it
+    /// consumes neither the timer count nor the cancellation count.
+    /// Resuming after an explicit drain keeps the original phase.
+    pub fn wait_due_cancellable(
+        &mut self,
+        timeout: Duration,
+        cancellation: &super::event_counter::NativeEventCounter,
+    ) -> io::Result<PeriodicTimerWait> {
+        use super::fence_wait::{read_or_cancel_once, wait_until_ready, CancellableReadiness};
+        use std::time::Instant;
+
+        if self.first_unread.is_none() {
+            return Ok(PeriodicTimerWait::Stopped);
+        }
+        let cancel = cancellation.borrowed_poll_fd();
+        let mut outcome = None;
+        wait_until_ready(timeout, Instant::now, |millis| {
+            outcome = match read_or_cancel_once(self.timer.as_fd(), cancel, millis)? {
+                CancellableReadiness::Pending => None,
+                CancellableReadiness::Ready => self.read_due()?.map(PeriodicTimerWait::Batch),
+                CancellableReadiness::Cancelled => Some(PeriodicTimerWait::Cancelled),
+            };
+            Ok(outcome.is_some())
+        })?;
+        Ok(outcome.unwrap_or(PeriodicTimerWait::TimedOut))
+    }
+
     /// Stop and clear old readiness. A stopped owner cannot be restarted.
     pub fn stop(&mut self) -> io::Result<()> {
         self.first_unread = None;
@@ -484,6 +522,47 @@ fn period_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn periodic_cancelled_wait_preserves_pending_count_and_original_phase() {
+        use crate::native::NativeEventCounter;
+        let clock = TimerClock::Monotonic;
+        let interval = Duration::from_millis(10);
+        let first = TimerDeadline::at(clock, clock.now().unwrap() - Duration::from_millis(55)).unwrap();
+        let mut timer = PhaseAlignedTimer::new(first, interval).unwrap();
+        let timeout = Duration::from_millis(200);
+        assert!(super::super::fence_wait::wait_until_ready(
+            timeout, std::time::Instant::now,
+            |ms| super::super::fence_wait::read_or_terminal_once(timer.timer.as_fd(), ms),
+        ).unwrap());
+        let mut cancel = NativeEventCounter::new().unwrap();
+        let signal = cancel.sender().unwrap();
+        signal.notify(NonZeroU64::MIN).unwrap();
+        for _ in 0..2 {
+            assert_eq!(timer.wait_due_cancellable(Duration::ZERO, &cancel).unwrap(), PeriodicTimerWait::Cancelled);
+        }
+        assert_eq!(cancel.try_take().unwrap(), Some(NonZeroU64::MIN));
+        let PeriodicTimerWait::Batch(after) = timer.wait_due_cancellable(timeout, &cancel).unwrap() else {
+            panic!("pending timer count lost");
+        };
+        let count = u32::try_from(after.expirations.get()).unwrap();
+        assert!(count >= 5);
+        assert_eq!(after.latest_due.elapsed_timestamp(), first.elapsed_timestamp() + interval * (count - 1));
+        assert_eq!(after.next_due.elapsed_timestamp(), first.elapsed_timestamp() + interval * count);
+        timer.stop().unwrap();
+        signal.notify(NonZeroU64::MIN).unwrap();
+        assert_eq!(timer.wait_due_cancellable(Duration::ZERO, &cancel).unwrap(), PeriodicTimerWait::Stopped);
+    }
+
+    #[test]
+    fn periodic_live_timer_can_time_out_without_moving_the_phase() {
+        let clock = TimerClock::Monotonic;
+        let first = TimerDeadline::after(clock, Duration::from_secs(60)).unwrap();
+        let mut timer = PhaseAlignedTimer::new(first, Duration::from_secs(1)).unwrap();
+        let cancel = super::super::event_counter::NativeEventCounter::new().unwrap();
+        assert_eq!(timer.wait_due_cancellable(Duration::ZERO, &cancel).unwrap(), PeriodicTimerWait::TimedOut);
+        assert_eq!(timer.first_unread, Some(first));
+    }
 
     #[test]
     fn periodic_phase_jumps_to_last_due_without_replaying_or_drifting() {

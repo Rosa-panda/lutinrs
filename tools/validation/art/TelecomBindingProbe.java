@@ -33,6 +33,7 @@ public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkNativeFenceCancellation();
     private static native int checkCancellableStage(Context context);
     private static native int checkPhaseAlignedTimer();
+    private static native int checkPhaseTimerCancellation();
     private static native int audioOutputsStep(Context context, ClassLoader parent, int phase);
 
     private static final class PrivateConnection implements ServiceConnection {
@@ -264,7 +265,10 @@ public final class TelecomBindingProbe extends Instrumentation {
                           checkCancellableStage(context))
             && reportStep(output, "lutinrs_phase_timer",
                           "verified coalesced absolute timer ticks stay on their native phase on Android",
-                          checkPhaseAlignedTimer());
+                          checkPhaseAlignedTimer())
+            && reportStep(output, "lutinrs_phase_timer_cancel",
+                          "verified cancelling a timer wait preserves pending ticks and native phase on Android",
+                          checkPhaseTimerCancellation());
     }
 
     @Override public void onCreate(Bundle extras) {

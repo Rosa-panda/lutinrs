@@ -283,7 +283,7 @@ pub use sync_fence::{CancellableSyncFenceWait, NativeSyncFence};
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_pointer_width = "64")))]
 mod timer;
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_pointer_width = "64")))]
-pub use timer::{measure_native_work, NativeTimer, NativeWorkTiming, PeriodicTimerBatch, PhaseAlignedTimer, ProcessCpuInterval, ProcessCpuSample, TimerClock, TimerDeadline, TimerSchedule};
+pub use timer::{measure_native_work, NativeTimer, NativeWorkTiming, PeriodicTimerBatch, PeriodicTimerWait, PhaseAlignedTimer, ProcessCpuInterval, ProcessCpuSample, TimerClock, TimerDeadline, TimerSchedule};
 #[cfg(any(target_os = "android", all(target_os = "linux", test)))]
 mod process_usage;
 #[cfg(any(target_os = "android", all(target_os = "linux", test)))]

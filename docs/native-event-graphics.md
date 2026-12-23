@@ -531,3 +531,18 @@ jitter, power, or throughput measurement.
 Sources: [timerfd expiration counts](https://man7.org/linux/man-pages/man2/timerfd_create.2.html),
 [Linux stable 6.12.27 timerfd scheduling](https://kernel.googlesource.com/pub/scm/linux/kernel/git/stable/linux-stable.git/+/refs/tags/v6.12.27/fs/timerfd.c)
 and [Tokio 1.48 skip policy comparison](https://docs.rs/tokio/1.48.0/tokio/time/enum.MissedTickBehavior.html#variant.Skip).
+
+A worker can also wait for a phase-aligned batch with a dedicated
+`NativeEventCounter`. If both FDs are ready in one poll, cancelling
+this wait consumes neither pending ticks nor the event count. Draining
+the app's counter and waiting again retains the original cadence.
+Stopping the timer itself is separate and clears its unread count.
+Timeout, cancellation and an already stopped timer are distinguishable.
+An event arriving after readiness has been admitted does not recall
+a batch already read. The app owns clearing its event counter.
+
+The Android fixture independently observes timer readability on the
+private Looper, signals cancellation, then confirms the same timer still
+delivers its pending batch on the original phase after the app drains
+the event counter. See [poll(2)](https://man7.org/linux/man-pages/man2/poll.2.html)
+and [eventfd(2)](https://man7.org/linux/man-pages/man2/eventfd.2.html).
