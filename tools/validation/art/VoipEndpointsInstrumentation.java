@@ -80,6 +80,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int verifyLogicalCamera(int fixtureId, int sdkMembers);
     private static native AudioManager.OnCommunicationDeviceChangedListener newCommunicationRouteFixture(ClassLoader loader);
     private static native int communicationRouteFixtureCount();
+    private static native AudioManager.OnAudioFocusChangeListener newAudioFocusFixture(ClassLoader loader);
+    private static native int audioFocusFixtureCount();
     private static native int verifyOutputProfiles(android.content.Context context, int sinks, int profiles,
             int pcm16, int pcmFloat, int noEncapsulation, int stereo, int back51, int side51);
     private static native int verifyMissingDocumentGrant(Context context, android.content.Intent intent);
@@ -522,6 +524,18 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             profileManager.removeOnCommunicationDeviceChangedListener(routeListener);
             result.putString("lutinrs_generated_communication_listener",
                     "verified Rust-generated route callback ABI and exact SDK add/remove without route changes");
+
+            AudioManager.OnAudioFocusChangeListener focusListener = newAudioFocusFixture(getClass().getClassLoader());
+            if (focusListener == null) throw new IllegalStateException("generated focus listener not loaded");
+            android.media.AudioFocusRequest focusRequest = new android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setOnAudioFocusChangeListener(focusListener).build();
+            if (focusRequest == null) throw new IllegalStateException("SDK rejected listener in AudioFocusRequest");
+            focusListener.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN);
+            focusListener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT);
+            focusListener.onAudioFocusChange(Integer.MIN_VALUE);
+            if (audioFocusFixtureCount() != 3) throw new IllegalStateException("wrong signed focus callback values");
+            result.putString("lutinrs_generated_audio_focus_listener",
+                    "verified Rust-generated signed focus callback and SDK request construction without requesting focus");
 
             int outputProfileStatus = verifyOutputProfiles(getTargetContext(), sinks, profiles,
                     AudioFormat.ENCODING_PCM_16BIT, AudioFormat.ENCODING_PCM_FLOAT,

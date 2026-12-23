@@ -564,3 +564,16 @@ and [Android 15 AudioManager](https://github.com/aosp-mirror/platform_frameworks
 The ART fixture tests callback argument shapes by direct invocation and
 verifies that Android accepts listener registration/removal on the same
 object. It does not generate a route change or test real phone audio.
+
+The matching `audio_focus_listener_spec` and
+`Env::bind_audio_focus_listener_class` remove the handwritten class from
+the other half of an app-owned focus session. The single native callback
+receives the exact Java receiver and the signed focus value unchanged.
+Use the session's saved token and receiver rather than attaching a stale
+callback to a newer focus request. Binding does not request or abandon
+audio focus. The disposable ART fixture builds, but never submits, an
+AudioFocusRequest containing the generated object, and verifies positive,
+negative, and unrecognized signed callback values by direct invocation.
+
+See [AudioManager focus callback](https://developer.android.com/reference/android/media/AudioManager.OnAudioFocusChangeListener)
+and [Android 15 AudioFocusRequest](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/media/java/android/media/AudioFocusRequest.java#L405-L412).

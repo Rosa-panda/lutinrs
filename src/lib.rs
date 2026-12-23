@@ -21,7 +21,10 @@ pub use dex::Method;
 mod spec;
 pub use spec::InterfaceSpec;
 mod communication_route_dex;
-pub use communication_route_dex::{communication_route_listener_spec, CommunicationRouteChangedCallback};
+pub use communication_route_dex::{
+    audio_focus_listener_spec, communication_route_listener_spec, AppAudioFocusChangeCallback,
+    CommunicationRouteChangedCallback,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {

@@ -68,6 +68,13 @@ fn main() {
     std::fs::write(out.join("communication-route-listener.dex"), route_listener)
         .expect("write communication route listener fixture");
 
+    let focus_listener = lutin_android_bridge::audio_focus_listener_spec(
+        "Ldev/lutinrs/runnable/OwnAudioFocusListener;",
+    ).expect("declare app-owned focus listener")
+        .emit_dex().expect("emit app-owned focus listener");
+    std::fs::write(out.join("audio-focus-listener.dex"), focus_listener)
+        .expect("write audio focus listener fixture");
+
     let audio_inventory = lutin_android_bridge::audio_output_callback_class(
         "Ldev/lutinrs/runnable/AudioOutputInventory;",
     ).expect("emit app audio output inventory callback");

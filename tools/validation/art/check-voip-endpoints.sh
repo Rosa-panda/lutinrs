@@ -71,6 +71,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_reliable_document_import=veri
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_open_cancel=verified pre-cancel, cancel during provider open and one-shot reuse rejection on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_pipe_cancel=verified exact-limit EOF, overflow, peer error, deadline and cancel before writer release on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_import_session=verified one Rust cancel session across provider open and FIFO read on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_generated_audio_focus_listener=verified Rust-generated signed focus callback and SDK request construction without requesting focus' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_generated_communication_listener=verified Rust-generated route callback ABI and exact SDK add/remove without route changes' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_audio_output_profiles=verified connected output profile snapshot without capture or routing on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_persist_refusal=verified ART refuses unoffered document READ even when an Intent advertises flags' <<< "$result")" = 1

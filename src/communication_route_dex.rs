@@ -66,3 +66,59 @@ mod tests {
         assert!(matches!(communication_route_listener_spec("Landroid/media/Fake;"), Err(crate::Error::InvalidClass)));
     }
 }
+
+const FOCUS_INTERFACE: &str = "Landroid/media/AudioManager$OnAudioFocusChangeListener;";
+const FOCUS_METHOD: Method<'static> = Method {
+    name: "onAudioFocusChange",
+    params: &["I"],
+    ret: "V",
+};
+const FOCUS_METHODS: [Method<'static>; 1] = [FOCUS_METHOD];
+
+/// Build-time specification for the app's AudioFocusRequest listener.
+/// The generated class requires the bridge's Android 26+ DEX loader.
+pub fn audio_focus_listener_spec(class: &str) -> Result<InterfaceSpec<'_>, crate::Error> {
+    crate::validate_app_subclass(class, FOCUS_INTERFACE)?;
+    Ok(InterfaceSpec::new(class, FOCUS_INTERFACE, &FOCUS_METHODS))
+}
+
+/// JNI instance callback: environment, exact listener receiver, signed
+/// Android focus-change value. Unknown values are passed through unchanged.
+pub type AppAudioFocusChangeCallback =
+    unsafe extern "system" fn(*mut c_void, *mut c_void, i32);
+
+impl<'thread> raw::Env<'thread> {
+    /// Bind the generated focus listener without building or requesting audio
+    /// focus. None means the bridge DEX loader's API floor was not met.
+    ///
+    /// # Safety
+    /// Parent, DEX and callback must satisfy the embedded binding contract.
+    /// Match the receiver and the original focus token when passing the event
+    /// into the existing app-owned audio session.
+    pub unsafe fn bind_audio_focus_listener_class<'a>(
+        &'a self,
+        parent: Option<NonNull<c_void>>,
+        class: &str,
+        dex: &[u8],
+        callback: AppAudioFocusChangeCallback,
+    ) -> Result<Option<raw::LocalClass<'a, 'thread>>, binding::Error> {
+        if self.android_api_level().map_err(binding::Error::Jni)? < 26 {
+            return Ok(None);
+        }
+        let spec = audio_focus_listener_spec(class).map_err(binding::Error::Spec)?;
+        let function = NonNull::new((callback as *const ()).cast_mut().cast())
+            .expect("a Rust function pointer is nonnull");
+        let methods = [NativeBinding { method: FOCUS_METHOD, function }];
+        unsafe { binding::bind_embedded(self, parent, &spec, dex, &methods) }.map(Some)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn audio_focus_listener_uses_signed_jni_int() {
+    let name = "Ldev/example/OwnFocusListener;";
+    let spec = audio_focus_listener_spec(name).unwrap();
+    assert_eq!(spec.methods()[0].jni_signature().unwrap(), "(I)V");
+    assert_eq!(spec.emit_dex().unwrap(), audio_focus_listener_spec(name).unwrap().emit_dex().unwrap());
+    assert!(matches!(audio_focus_listener_spec("Landroid/media/FakeFocus;"), Err(crate::Error::InvalidClass)));
+}
