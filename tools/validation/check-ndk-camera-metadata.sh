@@ -93,8 +93,12 @@ EXPECT(ACameraMetadata_getConstEntry,camera_status_t(*)(const ACameraMetadata*,u
 EXPECT(ACameraMetadata_getAllTags,camera_status_t(*)(const ACameraMetadata*,int32_t*,const uint32_t**));
 EXPECT(ACameraMetadata_copy,ACameraMetadata*(*)(const ACameraMetadata*));
 EXPECT(ACameraMetadata_free,void(*)(ACameraMetadata*));
+#if __ANDROID_API__ >= 29
+EXPECT(ACameraMetadata_isLogicalMultiCamera,
+       bool(*)(const ACameraMetadata*, size_t*, const char* const**));
+#endif
 C
-for triple in aarch64-linux-android24 armv7a-linux-androideabi24 i686-linux-android24 x86_64-linux-android24; do
+for triple in aarch64-linux-android24 armv7a-linux-androideabi24 i686-linux-android24 x86_64-linux-android24 aarch64-linux-android29 armv7a-linux-androideabi29 i686-linux-android29 x86_64-linux-android29; do
  "$bin/$triple-clang++" -x c++ -std=c++17 -Wall -Werror -fsyntax-only "$src"
  printf 'Read-only camera metadata ABI matched: %s\n' "$triple"
 done

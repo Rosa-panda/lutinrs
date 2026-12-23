@@ -50,6 +50,7 @@ pub enum CameraMetadataError {
     MissingOutput,
     InvalidCameraId,
     MalformedIdList,
+    MalformedLogicalCameraMembers,
     MalformedStreamCatalog,
     MalformedOutputTiming,
     MalformedAeRates,
@@ -1110,6 +1111,22 @@ mod android {
     use super::*;
     use core::{ffi::CStr, marker::PhantomData, mem::MaybeUninit};
 
+    type LogicalMultiCamera = unsafe extern "C" fn(
+        *const c_void, *mut usize, *mut *const *const c_char,
+    ) -> bool;
+
+    fn logical_multi_camera() -> Option<LogicalMultiCamera> {
+        use std::sync::OnceLock;
+        static SYMBOL: OnceLock<Option<LogicalMultiCamera>> = OnceLock::new();
+        *SYMBOL.get_or_init(|| {
+            super::super::ndk_symbols::resolve_ndk_table(c"libcamera2ndk.so", |lookup| {
+                let symbol = lookup(c"ACameraMetadata_isLogicalMultiCamera")?;
+                // SAFETY: public API 29 signature checked against NDK headers.
+                Some(unsafe { core::mem::transmute::<*mut c_void, LogicalMultiCamera>(symbol.as_ptr()) })
+            })
+        })
+    }
+
     const METADATA_NOT_FOUND: i32 = -10004;
     const STREAM_CONFIGURATIONS: u32 = 0x000d_000a;
     const MIN_FRAME_DURATIONS: u32 = 0x000d_000b;
@@ -1249,6 +1266,35 @@ mod android {
             // successful outputs still take the documented NDK deletion path.
             owned.count = unsafe { camera_id_pointers(raw.as_ref()) }?.len();
             Ok(owned)
+        }
+
+        /// Query this selected camera's reported logical multi-camera
+        /// membership, without opening it. Copies just the opaque member IDs
+        /// while the static metadata (and its native pointers) is live.
+        pub fn logical_topology(
+            &mut self,
+            camera_id: &CStr,
+        ) -> Result<super::super::CameraLogicalTopology, CameraMetadataError> {
+            use super::super::{camera_topology::copy_physical_ids, CameraLogicalTopology as T};
+            if camera_id.is_empty() {
+                return Err(CameraMetadataError::InvalidCameraId);
+            }
+            let Some(query) = logical_multi_camera() else {
+                return Ok(T::Unsupported);
+            };
+            let metadata = self.characteristics(camera_id)?;
+            let mut count = 0;
+            let mut pointers = core::ptr::null();
+            // SAFETY: this is owned static metadata, not a capture result.
+            // Both output slots are writable and used only on success.
+            if !unsafe { query(metadata.0.as_ptr(), &mut count, &mut pointers) } {
+                return Ok(T::NotLogical);
+            }
+            // SAFETY: the NDK owns and keeps the exact ID storage live as
+            // long as the static metadata, which remains alive for this copy.
+            unsafe { copy_physical_ids(pointers, count) }
+                .map(T::Logical)
+                .map_err(|_| CameraMetadataError::MalformedLogicalCameraMembers)
         }
 
         /// Query one explicitly selected camera's static characteristics.

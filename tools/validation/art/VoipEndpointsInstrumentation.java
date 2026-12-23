@@ -75,6 +75,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native ConnectivityManager.NetworkCallback newNetworkFixture(ClassLoader loader);
     private static native int networkFixtureCount();
     private static native int verifyStaticCameraMetadata(int fixtureId);
+    private static native int verifyLogicalCamera(int fixtureId, int sdkMembers);
     private static native int verifyOutputProfiles(android.content.Context context, int sinks, int profiles,
             int pcm16, int pcmFloat, int noEncapsulation, int stereo, int back51, int side51);
     private static native int verifyMissingDocumentGrant(Context context, android.content.Intent intent);
@@ -363,7 +364,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         // Test-only selection; the library never enumerates devices.
         String fixture = fixtures[0];
         if (!fixture.matches("0|[1-9][0-9]{0,4}")) return 24;
-        return verifyStaticCameraMetadata(Integer.parseInt(fixture));
+        int id = Integer.parseInt(fixture);
+        int topology = verifyLogicalCamera(id, manager.getCameraCharacteristics(fixture).getPhysicalCameraIds().size());
+        return topology == 0 ? verifyStaticCameraMetadata(id) : topology;
     }
 
     private String documentGrantPhase;
@@ -611,6 +614,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 result.putString("lutinrs_camera_timestamp_domain", "verified native sensor timestamp source survived metadata copy");
                 result.putString("lutinrs_camera_metadata", "verified native virtual camera static metadata copy and stream tuples without capture");
                 result.putString("lutinrs_camera_availability", "verified selected virtual camera readiness after native unsubscribe and resubscribe");
+                result.putString("lutinrs_camera_logical_topology", "verified native and SDK virtual camera logical membership count without opening it");
                 result.putString("lutinrs_camera_wake", "verified selected virtual camera readiness woke the owned native Looper");
                 result.putString("lutinrs_camera_intrinsics", hasIntrinsics
                     ? "verified copied virtual camera intrinsics and pinhole projection without capture"

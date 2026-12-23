@@ -350,3 +350,16 @@ subscription; eventfd does not signal EOF when a sender is dropped.
 The virtual camera fixture verifies an actual readiness wake on a new
 Rust worker's [Android NDK Looper](https://developer.android.com/ndk/reference/group/looper)
 and detaches it, without opening a camera or measuring hardware latency.
+
+### Static logical multi-camera membership
+
+`CameraCharacteristicsSource::logical_topology` asks the Android 29+
+public NDK symbol for one selected camera. An unavailable symbol is
+distinct from Android reporting no logical multi-camera. Android retains
+the backing ID array only for the static metadata lifetime; Rust validates
+the bounded output and owns copies of the opaque IDs before releasing the
+metadata. The result is not a list of independently openable cameras,
+does not promise simultaneous streaming, and does not open a sensor.
+
+References: [NDK camera metadata header](https://android.googlesource.com/platform/frameworks/av/+/754a4310b132681592fa9ed8d449b9953795056b/camera/ndk/include/camera/NdkCameraMetadata.h#246)
+and [AOSP static metadata implementation](https://android.googlesource.com/platform/frameworks/av/+/f2932a0f98939eda48a429e8a29c2c82025e8527/camera/ndk/impl/ACameraMetadata.cpp#481).

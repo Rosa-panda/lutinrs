@@ -202,6 +202,10 @@ pub use camera_availability::{CameraAvailability, CameraAvailabilityError, Camer
 #[cfg(any(target_os = "android", test))]
 mod camera_metadata;
 #[cfg(any(target_os = "android", test))]
+mod camera_topology;
+#[cfg(any(target_os = "android", test))]
+pub use camera_topology::{CameraLogicalTopology, PhysicalCameraIds};
+#[cfg(any(target_os = "android", test))]
 pub use camera_metadata::{
     CameraAeRateRange, CameraAeRateRanges, CameraAeTargetAssessment, CameraCaptureProgress, CameraCaptureSync, CameraControlSyncLatency, CameraHardwareLevel, CameraLegacyBrownConrady, CameraLensFacing, CameraLensIntrinsics, CameraManualPreflight, CameraManualSensorAssessment, CameraManualSensorLimits, CameraManualSensorTarget, CameraMetadataError, CameraMetadataValues,
     CameraOutputCapacityCheck, CameraOutputCounts, CameraOutputTiming, CameraPlacement, CameraRational, CameraRequestPipeline, CameraSensorArrays, CameraSensorOrientation, CameraSensorRegion, CameraStreamCatalog,

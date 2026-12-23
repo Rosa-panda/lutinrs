@@ -315,3 +315,25 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         Err(CameraMetadataError::MalformedRequestCapabilities) => 47,
     }
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyLogicalCamera(
+    _: *mut c_void, _: *mut c_void, camera: i32, sdk_members: i32,
+) -> i32 {
+    use lutin_android_bridge::native::CameraLogicalTopology as T;
+    let Ok(expected) = usize::try_from(sdk_members) else { return 81 };
+    let Ok(id) = std::ffi::CString::new(camera.to_string()) else { return 82 };
+    let Ok(mut source) = CameraCharacteristicsSource::new() else { return 83 };
+    if !matches!(source.logical_topology(c""), Err(CameraMetadataError::InvalidCameraId)) {
+        return 84;
+    }
+    match source.logical_topology(id.as_c_str()) {
+        Ok(T::NotLogical) if expected == 0 => 0,
+        Ok(T::Logical(members)) if members.len() == expected => {
+            // Rust already owns the ID copies when the manager is released.
+            drop(source);
+            if members.iter().all(|id| !id.is_empty()) { 0 } else { 85 }
+        }
+        _ => 86,
+    }
+}
