@@ -204,6 +204,23 @@ impl SystemFontMatcher {
         }
     }
 
+    /// Match Rust UTF-8 text with caller-owned UTF-16 scratch. Both byte
+    /// and UTF-16 ranges are relative to the original submitted string.
+    pub fn match_utf8_runs<'matcher, 'text, 'scratch>(
+        &'matcher self,
+        family: GenericFontFamily,
+        text: &'text str,
+        scratch: &'scratch mut [u16],
+    ) -> Result<SystemUtf8FontRuns<'matcher, 'text, 'scratch>, FontMatchError> {
+        let encoded = FontText::encode_utf8(text, scratch).map_err(FontMatchError::Text)?;
+        Ok(SystemUtf8FontRuns {
+            inner: self.match_runs(family, encoded),
+            remaining: text,
+            offset: 0,
+            failed: false,
+        })
+    }
+
     /// Match and advance without copying, accepting only a checked scalar
     /// boundary in the original UTF-16. A returned face can be the platform
     /// placeholder font; this does not promise glyph coverage or shaping.
@@ -317,6 +334,71 @@ impl<'text> Iterator for SystemFontRuns<'_, 'text> {
     }
 }
 impl FusedIterator for SystemFontRuns<'_, '_> {}
+
+/// Native fallback metadata with both Rust string and Android text offsets.
+pub struct SystemUtf8FontRun<'text> {
+    pub face: SystemFontFace,
+    pub byte_range: Range<usize>,
+    pub utf16_range: Range<usize>,
+    pub text: &'text str,
+}
+
+pub struct SystemUtf8FontRuns<'matcher, 'text, 'scratch> {
+    inner: SystemFontRuns<'matcher, 'scratch>,
+    remaining: &'text str,
+    offset: usize,
+    failed: bool,
+}
+impl<'text> SystemUtf8FontRuns<'_, 'text, '_> {
+    pub fn remaining(&self) -> &'text str {
+        self.remaining
+    }
+}
+impl<'text> Iterator for SystemUtf8FontRuns<'_, 'text, '_> {
+    type Item = Result<SystemUtf8FontRun<'text>, FontMatchError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.failed {
+            return None;
+        }
+        let run = match self.inner.next()? {
+            Ok(run) => run,
+            Err(error) => {
+                self.failed = true;
+                return Some(Err(error));
+            }
+        };
+        // Walk only the new source scalars; this stays linear across runs.
+        let required = run.utf16.len();
+        let (mut units, mut length) = (0, 0);
+        for ch in self.remaining.chars() {
+            units += ch.len_utf16();
+            length += ch.len_utf8();
+            if units >= required {
+                break;
+            }
+        }
+        if units != required {
+            self.failed = true;
+            return Some(Err(FontMatchError::Text(FontTextError::InvalidNativeRun)));
+        }
+        let start = self.offset;
+        self.offset += length;
+        let (text, remainder) = self.remaining.split_at(length);
+        self.remaining = remainder;
+        Some(Ok(SystemUtf8FontRun {
+            face: run.face,
+            byte_range: start..self.offset,
+            utf16_range: run.range,
+            text,
+        }))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        if self.failed { (0, Some(0)) } else { self.inner.size_hint() }
+    }
+}
+impl FusedIterator for SystemUtf8FontRuns<'_, '_, '_> {}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FontVariationAxis {

@@ -15,3 +15,11 @@ and an emoji, compares the first result to a direct platform prefix
 match, and verifies exact ranges, scalar boundaries and owned font
 lifetime. See [NDK font matching](https://developer.android.com/ndk/reference/group/font)
 and [AOSP Android 14 native Minikin integration](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android14-mainline-mediaprovider-release/native/android/system_fonts.cpp).
+
+For Rust strings, `match_utf8_runs` encodes UTF-16 into caller scratch
+before asking Android to match. A short buffer returns the required
+number of UTF-16 units and leaves scratch untouched. Each result maps
+the native range back to a checked byte range and borrowed original
+`&str`; mapping walks each consumed scalar once and does not allocate
+an offset table. This follows Rust's
+[UTF-16 encoding contract](https://doc.rust-lang.org/std/primitive.str.html#method.encode_utf16).

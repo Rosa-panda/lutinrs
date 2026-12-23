@@ -12,6 +12,7 @@ pub enum FontTextError {
     TooLong,
     InvalidUtf16,
     InvalidNativeRun,
+    OutputTooSmall { required_units: usize },
 }
 
 impl<'text> FontText<'text> {
@@ -26,6 +27,29 @@ impl<'text> FontText<'text> {
             return Err(FontTextError::InvalidUtf16);
         }
         Ok(Self(units))
+    }
+
+    /// Encode Rust text into caller-owned scratch. A short buffer or
+    /// invalid input length leaves every destination unit unchanged.
+    pub fn encode_utf8(text: &str, buffer: &'text mut [u16]) -> Result<Self, FontTextError> {
+        if text.is_empty() {
+            return Err(FontTextError::Empty);
+        }
+        // An input longer than the allowed extension can be rejected
+        // without walking arbitrarily large strings: UTF-8 uses at most
+        // three bytes per UTF-16 unit for valid Unicode scalar values.
+        if text.len() > MAX_UTF16_UNITS * 3 {
+            return Err(FontTextError::TooLong);
+        }
+        let required = text.chars().map(char::len_utf16).sum::<usize>();
+        if required > MAX_UTF16_UNITS {
+            return Err(FontTextError::TooLong);
+        }
+        let active = buffer.get_mut(..required).ok_or(FontTextError::OutputTooSmall { required_units: required })?;
+        for (target, unit) in active.iter_mut().zip(text.encode_utf16()) {
+            *target = unit;
+        }
+        Ok(Self(active))
     }
 
     pub fn as_utf16(self) -> &'text [u16] {
@@ -59,6 +83,18 @@ impl std::error::Error for FontTextError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn utf8_input_checks_size_before_writing_caller_scratch() {
+        let mut scratch = [0xabcd; 5];
+        assert_eq!(FontText::encode_utf8("中😀", &mut scratch[..2]),
+            Err(FontTextError::OutputTooSmall { required_units: 3 }));
+        assert_eq!(scratch, [0xabcd; 5]);
+        let encoded = FontText::encode_utf8("中😀", &mut scratch).unwrap();
+        assert_eq!(encoded.as_utf16(), [0x4e2d, 0xd83d, 0xde00]);
+        assert_eq!(scratch[3..], [0xabcd; 2]);
+        assert_eq!(FontText::encode_utf8("", &mut scratch), Err(FontTextError::Empty));
+    }
 
     #[test]
     fn validated_remainders_never_split_surrogate_pairs() {

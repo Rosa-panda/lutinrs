@@ -1753,7 +1753,8 @@ fn verify_native_system_fonts() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
         FontFamilyVariant, FontText, GenericFontFamily, SystemFontMatcher,
     };
-    let units: Vec<u16> = "A中文日本語😀B".encode_utf16().collect();
+    let source = "A中文日本語😀B";
+    let units: Vec<u16> = source.encode_utf16().collect();
     let mut advanced = 0;
     let mut first_face = None;
     let matcher = SystemFontMatcher::new(400, false, FontFamilyVariant::Default, Some(c"zh-CN,ja,en"))?;
@@ -1788,6 +1789,33 @@ fn verify_native_system_fonts() -> Result<(), Box<dyn std::error::Error>> {
             return Err("completed system font iterator resumed unexpectedly".into());
         }
     }
+    let mut scratch = [0x1234_u16; 32];
+    {
+        let mut runs = matcher.match_utf8_runs(GenericFontFamily::SansSerif, source, &mut scratch)?;
+        let mut byte_end = 0;
+        let mut unit_end = 0;
+        while let Some(run) = runs.next() {
+            let run = run?;
+            if run.byte_range.start != byte_end || run.utf16_range.start != unit_end
+                || source.get(run.byte_range.clone()) != Some(run.text)
+                || !run.text.encode_utf16().eq(units[run.utf16_range.clone()].iter().copied())
+            {
+                return Err("native font UTF-8 range did not map to its original scalars".into());
+            }
+            byte_end = run.byte_range.end;
+            unit_end = run.utf16_range.end;
+            if runs.remaining() != &source[byte_end..] {
+                return Err("native font UTF-8 iterator exposed wrong remainder".into());
+            }
+        }
+        if byte_end != source.len() || unit_end != units.len() {
+            return Err("native font UTF-8 and UTF-16 intervals did not exhaust input".into());
+        }
+    }
+    if scratch[units.len()..].iter().any(|&unit| unit != 0x1234) {
+        return Err("native font UTF-8 encoder overwrote scratch beyond active length".into());
+    }
+    log::info!("LutinRS verified native font run UTF-16 offsets map to exact Rust UTF-8 slices");
     drop(matcher);
     if advanced != units.len() {
         return Err("system font runs did not partition the validated UTF-16".into());
