@@ -444,7 +444,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             }
             int network = verifyNetworkRefusal(getTargetContext(), callback);
             int camera = verifyConfiguredCamera();
-            final boolean cameraVerified = camera == 0 || camera == 52;
+            final boolean hasIntrinsics = camera == 0 || camera == 53;
+            final boolean hasLegacyLensFit = camera == 0 || camera == 52;
+            final boolean cameraVerified = hasIntrinsics || hasLegacyLensFit || camera == 54;
             int memory = checkSharedMemoryHandoff();
             int hardware = checkHardwareBufferHandoff();
             int motion = checkMotionEventCopy();
@@ -490,9 +492,12 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 result.putString("lutinrs_camera_sensor_arrays", "verified native sensor array bounds survived metadata copy without capture");
                 result.putString("lutinrs_camera_timestamp_domain", "verified native sensor timestamp source survived metadata copy");
                 result.putString("lutinrs_camera_metadata", "verified native virtual camera static metadata copy and stream tuples without capture");
-                result.putString("lutinrs_camera_intrinsics", camera == 0
+                result.putString("lutinrs_camera_intrinsics", hasIntrinsics
                     ? "verified copied virtual camera intrinsics and pinhole projection without capture"
                     : "verified pinhole projection; virtual camera did not report optional intrinsics");
+                result.putString("lutinrs_camera_legacy_fit", hasLegacyLensFit
+                    ? "verified copied virtual legacy lens fit and corrected-to-source mapping"
+                    : "verified legacy mapping; virtual camera did not report optional legacy lens fit");
             } else {
                 result.putInt("camera_metadata_verification_status", camera);
             }

@@ -61,6 +61,7 @@ pub enum CameraMetadataError {
     MalformedOrientationMap,
     MalformedTimestampSource,
     MalformedLensIntrinsics,
+    MalformedLegacyLensDistortion,
     InconsistentTag,
     UnknownType(u8),
     InvalidStorage,
@@ -134,6 +135,60 @@ fn lens_intrinsics(
     CameraLensIntrinsics::from_parameters(parameters)
         .map(Some)
         .ok_or(CameraMetadataError::MalformedLensIntrinsics)
+}
+
+/// Historical Android `ACAMERA_LENS_DISTORTION` five-coefficient fit.
+/// Its presence does not identify the lens's true model on newer devices.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraLegacyBrownConrady([f32; 5]);
+
+impl CameraLegacyBrownConrady {
+    /// Three radial coefficients, then two tangential coefficients, in
+    /// Android's order (not OpenCV's five-element parameter order).
+    pub fn from_coefficients(coefficients: [f32; 5]) -> Option<Self> {
+        coefficients.iter().all(|n| n.is_finite()).then_some(Self(coefficients))
+    }
+
+    pub const fn coefficients(self) -> [f32; 5] {
+        self.0
+    }
+
+    /// Given a corrected point in the model's normalized optical domain,
+    /// return the normalized point to sample from the source image.
+    /// This is not the inverse map, a crop transform, or pixel sampling.
+    pub fn corrected_to_source(self, corrected: [f64; 2]) -> Option<[f64; 2]> {
+        let [x, y] = corrected;
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        let [k1, k2, k3, p1, p2] = self.0.map(f64::from);
+        let x2 = x * x;
+        let y2 = y * y;
+        let r2 = x2 + y2;
+        if !r2.is_finite() {
+            return None;
+        }
+        let radial = k3.mul_add(r2, k2).mul_add(r2, k1).mul_add(r2, 1.0);
+        let xy2 = (x * y) * 2.0;
+        let source_x = x.mul_add(radial, p1.mul_add(xy2, p2 * (r2 + 2.0 * x2)));
+        let source_y = y.mul_add(radial, p2.mul_add(xy2, p1 * (r2 + 2.0 * y2)));
+        (source_x.is_finite() && source_y.is_finite()).then_some([source_x, source_y])
+    }
+}
+
+fn legacy_lens_distortion(
+    values: Option<CameraMetadataValues<'_>>,
+) -> Result<Option<CameraLegacyBrownConrady>, CameraMetadataError> {
+    let Some(values) = values else { return Ok(None) };
+    let CameraMetadataValues::Float(values) = values else {
+        return Err(CameraMetadataError::MalformedLegacyLensDistortion);
+    };
+    let coefficients = values
+        .try_into()
+        .map_err(|_| CameraMetadataError::MalformedLegacyLensDistortion)?;
+    CameraLegacyBrownConrady::from_coefficients(coefficients)
+        .map(Some)
+        .ok_or(CameraMetadataError::MalformedLegacyLensDistortion)
 }
 
 /// Half-open sensor rectangle in full-array pixel coordinates.
@@ -978,6 +1033,7 @@ mod android {
     const STALL_DURATIONS: u32 = 0x000d_000c;
     const LENS_FACING: u32 = 0x0008_0005;
     const LENS_INTRINSIC_CALIBRATION: u32 = 0x0008_000a;
+    const LEGACY_LENS_DISTORTION: u32 = 0x0008_000d;
     const SENSOR_ORIENTATION: u32 = 0x000e_000e;
     const SENSOR_TIMESTAMP_SOURCE: u32 = 0x000f_0008;
     const HARDWARE_LEVEL: u32 = 0x0015_0000;
@@ -1163,6 +1219,14 @@ mod android {
         /// app-owned native metadata snapshot. Missing is not malformed.
         pub fn lens_intrinsics(&mut self) -> Result<Option<CameraLensIntrinsics>, CameraMetadataError> {
             lens_intrinsics(self.entry(LENS_INTRINSIC_CALIBRATION)?)
+        }
+
+        /// Read only the older public five-coefficient fit, if reported.
+        /// This never substitutes it for newer model-specific metadata.
+        pub fn legacy_lens_distortion(
+            &mut self,
+        ) -> Result<Option<CameraLegacyBrownConrady>, CameraMetadataError> {
+            legacy_lens_distortion(self.entry(LEGACY_LENS_DISTORTION)?)
         }
 
         /// Read the raw and corrected sensor coordinate bounds without
@@ -1402,6 +1466,29 @@ pub use android::{CameraCharacteristicsSource, CameraMetadataRef, CameraMetadata
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_camera_lens_fit_samples_source_with_android_coefficient_order() {
+        let coefficients = [0.125, 0.25, 0.5, 0.25, -0.125];
+        let fit = legacy_lens_distortion(Some(CameraMetadataValues::Float(&coefficients)))
+            .unwrap().unwrap();
+        assert_eq!(fit.coefficients(), coefficients);
+        assert_eq!(fit.corrected_to_source([0.5, -0.5]), Some([0.34375, -0.28125]));
+        assert_eq!(fit.corrected_to_source([0.0, 0.0]), Some([0.0, 0.0]));
+        let identity = CameraLegacyBrownConrady::from_coefficients([0.0; 5]).unwrap();
+        assert_eq!(identity.corrected_to_source([0.75, -0.125]), Some([0.75, -0.125]));
+        assert_eq!(fit.corrected_to_source([f64::MAX, 0.0]), None);
+        assert_eq!(fit.corrected_to_source([f64::NAN, 0.0]), None);
+    }
+
+    #[test]
+    fn legacy_camera_lens_fit_rejects_wrong_shape_type_and_nonfinite_parameters() {
+        use CameraMetadataError::MalformedLegacyLensDistortion;
+        assert_eq!(legacy_lens_distortion(None), Ok(None));
+        assert_eq!(legacy_lens_distortion(Some(CameraMetadataValues::Int32(&[0; 5]))), Err(MalformedLegacyLensDistortion));
+        assert_eq!(legacy_lens_distortion(Some(CameraMetadataValues::Float(&[0.0; 4]))), Err(MalformedLegacyLensDistortion));
+        assert_eq!(legacy_lens_distortion(Some(CameraMetadataValues::Float(&[0.0, f32::INFINITY, 0.0, 0.0, 0.0]))), Err(MalformedLegacyLensDistortion));
+    }
 
     #[test]
     fn lens_calibration_projects_and_inverts_with_skew_without_integer_rounding() {

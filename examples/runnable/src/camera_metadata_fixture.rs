@@ -1,7 +1,7 @@
 //! CI fixture for static metadata from an explicitly configured virtual camera.
 use core::ffi::c_void;
 use lutin_android_bridge::native::{
-    CameraCharacteristicsSource, CameraLensIntrinsics, CameraManualPreflight, CameraManualSensorAssessment, CameraManualSensorTarget, CameraMetadataError, CameraStreamDirection, CameraStreamMode,
+    CameraCharacteristicsSource, CameraLegacyBrownConrady, CameraLensIntrinsics, CameraManualPreflight, CameraManualSensorAssessment, CameraManualSensorTarget, CameraMetadataError, CameraStreamDirection, CameraStreamMode,
 };
 
 #[no_mangle]
@@ -61,6 +61,16 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
             {
                 return Ok(49);
             }
+        }
+        let Some(synthetic_fit) = CameraLegacyBrownConrady::from_coefficients([0.125, 0.25, 0.5, 0.25, -0.125]) else {
+            return Ok(55);
+        };
+        if synthetic_fit.corrected_to_source([0.5, -0.5]) != Some([0.34375, -0.28125]) {
+            return Ok(55);
+        }
+        let legacy_fit = view.legacy_lens_distortion()?;
+        if legacy_fit.is_some_and(|fit| fit.corrected_to_source([0.0, 0.0]) != Some([0.0, 0.0])) {
+            return Ok(56);
         }
         let arrays = view.sensor_arrays()?;
         let (Some((width, height)), Some(active)) = (arrays.full_pixel_size, arrays.corrected_active) else {
@@ -152,6 +162,9 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         if second.lens_intrinsics()? != calibration {
             return Ok(50);
         }
+        if second.legacy_lens_distortion()? != legacy_fit {
+            return Ok(57);
+        }
         if second.sensor_arrays()? != arrays {
             return Ok(39);
         }
@@ -177,8 +190,14 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         if second.output_timing(input)?.is_some() {
             return Ok(9);
         }
-        // 52 is a successful projection fixture with optional native tag absent.
-        Ok(if calibration.is_some() { 0 } else { 52 })
+        // Preserve 0 for both optional tags present; other success
+        // codes explicitly carry which native metadata was unavailable.
+        Ok(match (calibration.is_some(), legacy_fit.is_some()) {
+            (true, true) => 0,
+            (false, true) => 52,
+            (true, false) => 53,
+            (false, false) => 54,
+        })
     };
     match checked() {
         Ok(status) => status,
@@ -196,6 +215,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         Err(CameraMetadataError::MalformedOrientationMap) => 23,
         Err(CameraMetadataError::MalformedTimestampSource) => 26,
         Err(CameraMetadataError::MalformedLensIntrinsics) => 51,
+        Err(CameraMetadataError::MalformedLegacyLensDistortion) => 58,
         Err(CameraMetadataError::MalformedAeRates) => 29,
         Err(CameraMetadataError::MalformedOutputCapacity) => 33,
         Err(CameraMetadataError::MalformedPipelineMetadata) => 36,

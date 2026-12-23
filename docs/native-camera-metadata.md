@@ -233,3 +233,25 @@ origin maps to the advertised optical center. No camera is opened.
 Sources: [Android CameraCharacteristics lens intrinsics](https://developer.android.com/reference/android/hardware/camera2/CameraCharacteristics#LENS_INTRINSIC_CALIBRATION),
 [public NDK camera tag contract](https://developer.android.com/ndk/reference/group/camera)
 and the NDK r27c header's `ACAMERA_LENS_INTRINSIC_CALIBRATION`.
+
+### Legacy lens warp: corrected output to source sample
+
+`CameraMetadataRef::legacy_lens_distortion` reads the older Android
+`ACAMERA_LENS_DISTORTION` five-coefficient fit with three radial and two
+tangential coefficients in Android's order. It is deliberately separate
+from model-specific calibrations: newer cameras can use another actual
+lens model, and an available legacy fit is not evidence of that model.
+
+`CameraLegacyBrownConrady::corrected_to_source` computes the normalized
+source location for a corrected normalized output sample. It evaluates
+the radial polynomial directly and rejects non-finite coordinates or
+results. It does not invert the warp, sample pixels, or compensate for
+crop, preview rotation, or active-array offsets. It is not a drop-in
+copy of OpenCV's five-coefficient array, whose parameter order differs.
+The virtual fixture checks an analytic synthetic warp and separately
+verifies whether the optional native fit is present after metadata copy,
+without opening the camera.
+
+References: [Android legacy lens distortion](https://developer.android.com/reference/android/hardware/camera2/CameraCharacteristics#LENS_DISTORTION),
+[OpenCV 4.13 calibration parameter ordering](https://docs.opencv.org/4.13.0/d9/d0c/group__calib3d.html),
+and the NDK r27c tag `ACAMERA_LENS_DISTORTION`.
