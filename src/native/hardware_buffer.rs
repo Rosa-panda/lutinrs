@@ -412,6 +412,24 @@ impl HardwareBuffer {
         })
     }
 
+    /// Read only initialized visible bytes in an app-owned rectangle.
+    /// The native mapping can cover the allocation; only this safe view
+    /// is narrowed. No native work outside the rectangle is ruled out.
+    ///
+    /// # Safety
+    /// All bytes inside the rectangle must be initialized, including any
+    /// unused X bytes where present. Complete prior producer work and
+    /// prevent any concurrent CPU or GPU use of the allocation while locked.
+    pub unsafe fn lock_read_region(
+        &mut self, region: PixelRect,
+    ) -> Result<HardwareReadRegion<'_>, HardwareBufferError> {
+        if !region.fits_in(self.layout.width(), self.layout.height()) {
+            return Err(HardwareBufferError::InvalidRegion);
+        }
+        let bits = self.lock_cpu(CPU_READ_OFTEN)?;
+        Ok(HardwareReadRegion { read: HardwareRead { owner: self, bits }, region })
+    }
+
     /// Like lock_read, but require Android to independently report the
     /// CPU mapping's byte stride and pixel size (API 29+). A missing symbol
     /// returns None, mapper errors are reported, and an inconsistent layout
@@ -623,6 +641,50 @@ impl HardwareRead<'_> {
 impl Drop for HardwareRead<'_> {
     fn drop(&mut self) {
         let _ = unlock_cpu(self.owner, false);
+    }
+}
+
+/// Visible initialized rows of one app-owned rectangle. No full-buffer
+/// read view is exposed by this guard.
+pub struct HardwareReadRegion<'buffer> {
+    read: HardwareRead<'buffer>,
+    region: PixelRect,
+}
+impl HardwareReadRegion<'_> {
+    pub fn region(&self) -> PixelRect {
+        self.region
+    }
+
+    pub fn row(&self, row: usize) -> Option<&[u8]> {
+        let range = self.read.owner.layout.visible_region_row(self.region, row)?;
+        // SAFETY: the caller initializes the selected visible rectangle;
+        // checked geometry limits each slice to this live native mapping.
+        Some(unsafe {
+            core::slice::from_raw_parts(self.read.bits.as_ptr().add(range.start), range.len())
+        })
+    }
+
+    /// Copy only visible ROI bytes into an existing, optionally padded destination.
+    /// A short destination is rejected before any byte is changed.
+    pub fn copy_to_strided(
+        &self, output: &mut [u8], stride: usize,
+    ) -> Result<(), HardwareBufferError> {
+        let row_bytes = self.row(0).ok_or(HardwareBufferError::InvalidRegion)?.len();
+        let rows = self.region.y().len();
+        let required = super::surface_layout::required_strided_span(row_bytes, rows, stride)?;
+        if output.len() < required {
+            return Err(LayoutError::InvalidDataLength.into());
+        }
+        for y in 0..rows {
+            let row = self.row(y).ok_or(HardwareBufferError::InvalidRow)?;
+            let start = y * stride;
+            output[start..start + row_bytes].copy_from_slice(row);
+        }
+        Ok(())
+    }
+
+    pub fn unlock_sync(self) -> Result<(), HardwareBufferError> {
+        self.read.unlock_sync()
     }
 }
 

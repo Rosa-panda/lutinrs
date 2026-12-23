@@ -845,6 +845,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             if (hardwareRegion == 0) {
                 result.putString("lutinrs_native_hardware_write_region",
                         "verified packed app buffer region writes and unchanged outside pixels");
+                result.putString("lutinrs_native_hardware_read_region",
+                        "verified initialized rectangle-only reads and padded output with no partial copy");
                 result.putString("lutinrs_native_hardware_strided_region",
                         "verified strided row copy without padding and no writes from truncated input");
             } else result.putInt("lutinrs_native_hardware_write_region_failure", hardwareRegion);

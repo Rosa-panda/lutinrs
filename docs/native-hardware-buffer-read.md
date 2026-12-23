@@ -190,3 +190,14 @@ padding are not copied. The last row only requires its visible bytes.
 The API 35 CPU fixture compares distinct source rows, a sentinel outside
 the destination region, and rejection before writing any row of a
 truncated source. It does not claim a measured speedup.
+
+An app can also read just the bytes it initialized through
+`HardwareBuffer::lock_read_region`. Only rectangle-relative rows escape
+the guard; unlike a full read, the caller does not promise initialization
+of other pixels. The platform still receives a normal read lock, so no
+regional native mapping or cache savings are assumed. The optional
+`copy_to_strided` operation checks the full output extent before copying
+visible rows and leaves any destination padding intact. The API 35
+fixture writes only one rectangle in a fresh private allocation, then
+reads that exact rectangle and verifies unchanged padding and an entirely
+untouched short destination.

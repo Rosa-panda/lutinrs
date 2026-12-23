@@ -85,5 +85,34 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         }
     }
     if read.unlock_sync().is_err() { return 15; }
+    let Ok(mut partial) = HardwareBuffer::allocate(
+        7, 5, PixelFormat::Rgba8888, HardwareBufferUsage::CpuReadWrite,
+    ) else { return 21; };
+    let Ok(mut write) = (unsafe { partial.lock_write_region(rect) }) else { return 22; };
+    if write.write_strided(&source, 16).is_err() || write.unlock_sync().is_err() { return 23; }
+    // SAFETY: only this rectangle was written; no other CPU/GPU users exist.
+    if !matches!(unsafe { partial.lock_read_region(invalid) }, Err(HardwareBufferError::InvalidRegion)) {
+        return 24;
+    }
+    let Ok(crop) = (unsafe { partial.lock_read_region(rect) }) else { return 25; };
+    if crop.region() != rect || crop.row(2).is_some()
+        || crop.row(0) != Some(&[93; 12][..]) || crop.row(1) != Some(&[101; 12][..])
+    {
+        return 26;
+    }
+    let mut output = [55; 32];
+    if !matches!(crop.copy_to_strided(&mut output[..27], 16),
+        Err(HardwareBufferError::Layout(LayoutError::InvalidDataLength)))
+        || output != [55; 32]
+    {
+        return 27;
+    }
+    if crop.copy_to_strided(&mut output, 16).is_err()
+        || output[..12] != [93; 12] || output[12..16] != [55; 4]
+        || output[16..28] != [101; 12] || output[28..] != [55; 4]
+        || crop.unlock_sync().is_err()
+    {
+        return 28;
+    }
     0
 }
