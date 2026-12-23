@@ -2,7 +2,9 @@
 use super::{FontText, FontTextError};
 use core::{
     ffi::{c_char, c_void, CStr},
+    iter::FusedIterator,
     marker::PhantomData,
+    ops::Range,
     ptr::NonNull,
 };
 use std::{rc::Rc, sync::OnceLock};
@@ -185,6 +187,23 @@ impl SystemFontMatcher {
         })
     }
 
+    /// Lazily match consecutive platform font runs without copying text
+    /// or collecting faces into an intermediate allocation. This is
+    /// fallback selection only, not shaping, grapheme segmentation or layout.
+    pub fn match_runs<'matcher, 'text>(
+        &'matcher self,
+        family: GenericFontFamily,
+        text: FontText<'text>,
+    ) -> SystemFontRuns<'matcher, 'text> {
+        SystemFontRuns {
+            matcher: self,
+            family,
+            remaining: Some(text),
+            offset: 0,
+            failed: false,
+        }
+    }
+
     /// Match and advance without copying, accepting only a checked scalar
     /// boundary in the original UTF-16. A returned face can be the platform
     /// placeholder font; this does not promise glyph coverage or shaping.
@@ -240,6 +259,64 @@ pub struct FontPrefixMatch<'text> {
     pub units_consumed: u32,
     pub remainder: Option<FontText<'text>>,
 }
+
+/// A native candidate face and its exact interval in the original UTF-16.
+pub struct SystemFontRun<'text> {
+    pub face: SystemFontFace,
+    pub range: Range<usize>,
+    pub utf16: &'text [u16],
+}
+
+/// One native call per attempted run. After an error it is fused; the
+/// unconsumed input remains accessible and no further calls are issued.
+pub struct SystemFontRuns<'matcher, 'text> {
+    matcher: &'matcher SystemFontMatcher,
+    family: GenericFontFamily,
+    remaining: Option<FontText<'text>>,
+    offset: usize,
+    failed: bool,
+}
+impl<'text> SystemFontRuns<'_, 'text> {
+    pub fn remaining(&self) -> Option<FontText<'text>> {
+        self.remaining
+    }
+}
+impl<'text> Iterator for SystemFontRuns<'_, 'text> {
+    type Item = Result<SystemFontRun<'text>, FontMatchError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.failed {
+            return None;
+        }
+        let text = self.remaining?;
+        let matched = match self.matcher.match_prefix(self.family, text) {
+            Ok(matched) => matched,
+            Err(error) => {
+                self.failed = true;
+                return Some(Err(error));
+            }
+        };
+        // match_prefix accepts only advancing scalar boundaries in the
+        // bounded original UTF-16, so neither the slice nor offset can wrap.
+        let consumed = matched.units_consumed as usize;
+        let start = self.offset;
+        self.offset += consumed;
+        self.remaining = matched.remainder;
+        Some(Ok(SystemFontRun {
+            face: matched.face,
+            range: start..self.offset,
+            utf16: &text.as_utf16()[..consumed],
+        }))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self.remaining {
+            Some(text) if !self.failed => (1, Some(text.as_utf16().len())),
+            _ => (0, Some(0)),
+        }
+    }
+}
+impl FusedIterator for SystemFontRuns<'_, '_> {}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FontVariationAxis {

@@ -141,6 +141,7 @@ mod font_matcher;
 #[cfg(target_os = "android")]
 pub use font_matcher::{
     FontFamilyVariant, FontMatchError, FontPrefixMatch, FontVariationAxis, GenericFontFamily,
+    SystemFontRun, SystemFontRuns,
     SystemFontFace, SystemFontMatcher,
 };
 #[cfg(any(target_os = "android", test))]

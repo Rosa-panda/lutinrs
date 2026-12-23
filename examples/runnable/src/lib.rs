@@ -1753,22 +1753,40 @@ fn verify_native_system_fonts() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
         FontFamilyVariant, FontText, GenericFontFamily, SystemFontMatcher,
     };
-    let units: Vec<u16> = "A日本語😀B".encode_utf16().collect();
-    let mut rest = Some(FontText::new(&units)?);
+    let units: Vec<u16> = "A中文日本語😀B".encode_utf16().collect();
     let mut advanced = 0;
     let mut first_face = None;
-    let matcher = SystemFontMatcher::new(400, false, FontFamilyVariant::Default, Some(c"ja,en"))?;
-    while let Some(run) = rest {
-        let matched = matcher.match_prefix(GenericFontFamily::SansSerif, run)?;
-        advanced += matched.units_consumed as usize;
-        let _ = matched.face.collection_index();
-        if matched.face.variation_axis_count() == 0 && matched.face.variation_axis(0).is_some() {
-            return Err("system font exposed an out-of-range variation axis".into());
+    let matcher = SystemFontMatcher::new(400, false, FontFamilyVariant::Default, Some(c"zh-CN,ja,en"))?;
+    {
+        let text = FontText::new(&units)?;
+        let independent = matcher.match_prefix(GenericFontFamily::SansSerif, text)?;
+        let mut runs = matcher.match_runs(GenericFontFamily::SansSerif, text);
+        while let Some(matched) = runs.next() {
+            let matched = matched?;
+            if matched.range.start != advanced
+                || units.get(matched.range.clone()) != Some(matched.utf16)
+                || char::decode_utf16(matched.utf16.iter().copied()).any(|ch| ch.is_err())
+                || (advanced == 0 && (matched.range.end != independent.units_consumed as usize
+                    || matched.face.file_path()? != independent.face.file_path()?
+                    || matched.face.collection_index() != independent.face.collection_index()))
+            {
+                return Err("system font iterator did not preserve native UTF-16 intervals".into());
+            }
+            advanced = matched.range.end;
+            let rest = runs.remaining().map(FontText::as_utf16).unwrap_or_default();
+            if rest != &units[advanced..] {
+                return Err("system font iterator exposed the wrong continuation".into());
+            }
+            if matched.face.variation_axis_count() == 0 && matched.face.variation_axis(0).is_some() {
+                return Err("system font exposed an out-of-range variation axis".into());
+            }
+            if first_face.is_none() {
+                first_face = Some(matched.face);
+            }
         }
-        if first_face.is_none() {
-            first_face = Some(matched.face);
+        if runs.next().is_some() || runs.size_hint() != (0, Some(0)) {
+            return Err("completed system font iterator resumed unexpectedly".into());
         }
-        rest = matched.remainder;
     }
     drop(matcher);
     if advanced != units.len() {
@@ -1779,6 +1797,7 @@ fn verify_native_system_fonts() -> Result<(), Box<dyn std::error::Error>> {
         return Err("owned font metadata did not survive matcher destruction".into());
     }
     log::info!("LutinRS verified direct native system font matching and UTF-16 run ownership");
+    log::info!("LutinRS verified native font fallback iterator partitions mixed UTF-16 without splitting emoji");
     Ok(())
 }
 
