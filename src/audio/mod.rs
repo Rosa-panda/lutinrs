@@ -8,6 +8,10 @@ pub use output_device::{OutputDeviceId, OutputDeviceStatus};
 #[cfg(any(target_os = "android", test))]
 mod output_options;
 #[cfg(any(target_os = "android", test))]
+mod spatialization;
+#[cfg(any(target_os = "android", test))]
+pub use spatialization::OutputSpatialization;
+#[cfg(any(target_os = "android", test))]
 pub use output_options::{AudioOutputOptions, OutputPerformanceMode, OutputPerformancePreference};
 #[cfg(any(target_os = "android", test))]
 mod capture_restriction;

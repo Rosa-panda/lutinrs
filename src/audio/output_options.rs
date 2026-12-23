@@ -1,4 +1,4 @@
-use super::{OutputCaptureRestriction, OutputChannelLayout, OutputDeviceId};
+use super::{OutputCaptureRestriction, OutputChannelLayout, OutputDeviceId, OutputSpatialization};
 use core::num::NonZeroU32;
 
 const PERFORMANCE_NONE: i32 = 10;
@@ -44,6 +44,7 @@ pub struct AudioOutputOptions {
     pub(super) notices: bool,
     pub(super) performance: OutputPerformancePreference,
     pub(super) platform_sample_rate: bool,
+    pub(super) spatialization: Option<OutputSpatialization>,
     pub(super) required_output_device: Option<OutputDeviceId>,
     pub(super) fixed_callback_frames: Option<NonZeroU32>,
     pub(super) native_buffer_capacity: Option<NonZeroU32>,
@@ -57,6 +58,7 @@ impl AudioOutputOptions {
             notices: false,
             performance: OutputPerformancePreference::LowLatency,
             platform_sample_rate: false,
+            spatialization: None,
             native_buffer_capacity: None,
             fixed_callback_frames: None,
             required_output_device: None,
@@ -116,6 +118,13 @@ impl AudioOutputOptions {
         self
     }
 
+    /// Require a per-stream spatialization behavior with positive readback.
+    /// Only explicit requests need the optional Android API 32 symbols.
+    pub const fn with_spatialization(mut self, behavior: OutputSpatialization) -> Self {
+        self.spatialization = Some(behavior);
+        self
+    }
+
     pub const fn with_control_notices(mut self) -> Self {
         self.notices = true;
         self
@@ -129,6 +138,8 @@ fn options_are_independent_and_only_explicitly_enabled() {
     assert_eq!(default, AudioOutputOptions::default());
     assert!(!default.allocate_effect_session && !default.notices);
     assert!(!default.platform_sample_rate);
+    assert_eq!(default.spatialization, None);
+    assert_eq!(default.with_spatialization(OutputSpatialization::Never).spatialization, Some(OutputSpatialization::Never));
     assert!(default.with_platform_sample_rate().platform_sample_rate);
     assert_eq!(default.channel_layout, None);
     assert_eq!(default.capture_restriction, None);

@@ -452,3 +452,20 @@ it, then verifies that Android can open an exact request for that returned
 rate. The test does not assume a particular rate, play audio, or measure
 sample-rate-conversion cost or latency. See the [AAudio stream creation
 contract](https://developer.android.com/ndk/guides/audio/aaudio/aaudio#creating-an-audio-stream).
+
+### Control spatialization on one app-owned output
+
+On API 32 and newer, `AudioOutputOptions::with_spatialization` can
+require either normal platform policy (`Auto`) or no additional
+spatialization (`Never`), for example when the app already produces
+binaural PCM. The unset default does not resolve these optional symbols
+or change the builder. Explicit requests confirm the exact native
+getter value on the owned, unstarted stream; missing support or a
+different value fails before the app can start playback. This is not a
+setting for other apps, an effect configuration, or a report that a
+device currently has spatial audio active.
+
+The API 35 fixture checks policy readback and the untouched option
+default on unstarted streams; it does not play audio or measure a
+physical spatializer. See the [public AAudio contract](https://developer.android.com/ndk/reference/group/audio#AAudioStreamBuilder_setSpatializationBehavior)
+and [AOSP builder/getter forwarding](https://android.googlesource.com/platform/frameworks/av/%2B/refs/heads/main/media/libaaudio/src/core/AAudioAudio.cpp).

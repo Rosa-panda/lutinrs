@@ -7,7 +7,7 @@ use super::ring::{pcm_ring, PcmConsumer, PcmProducer, PcmRingError, PcmSample};
 use super::{
     stream_notices::{self, Publisher},
     AudioCallbackFault, AudioOutputNotices, AudioOutputOptions, HardwareOutputFormat, OutputCaptureRestriction,
-    OutputChannelLayout, OutputPerformanceMode, OutputPerformancePreference, PlaybackTimestamp,
+    OutputChannelLayout, OutputPerformanceMode, OutputPerformancePreference, OutputSpatialization, PlaybackTimestamp,
 };
 use core::{
     cell::UnsafeCell,
@@ -224,6 +224,8 @@ pub enum AudioError {
     UnsupportedEffectSession,
     UnsupportedChannelLayout,
     UnsupportedCaptureRestriction,
+    UnsupportedSpatialization,
+    SpatializationMismatch { requested: OutputSpatialization, actual: i32 },
     InvalidEffectSession(i32),
     NullBuilder,
     NullStream,
@@ -367,6 +369,30 @@ impl CaptureRestrictionApi {
             return Err(AudioError::UnsupportedCaptureRestriction);
         }
         // SAFETY: exact public API-29 NDK signatures and a live library.
+        Ok(unsafe {
+            Self {
+                _library: library,
+                set: core::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut Builder, i32)>(set),
+                get: core::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut Stream) -> i32>(get),
+            }
+        })
+    }
+}
+
+struct SpatializationApi {
+    _library: AudioLibrary,
+    set: unsafe extern "C" fn(*mut Builder, i32),
+    get: unsafe extern "C" fn(*mut Stream) -> i32,
+}
+impl SpatializationApi {
+    fn load() -> Result<Self, AudioError> {
+        let library = AudioLibrary::open().ok_or(AudioError::UnsupportedSpatialization)?;
+        let set = library.symbol(c"AAudioStreamBuilder_setSpatializationBehavior");
+        let get = library.symbol(c"AAudioStream_getSpatializationBehavior");
+        if set.is_null() || get.is_null() {
+            return Err(AudioError::UnsupportedSpatialization);
+        }
+        // SAFETY: exact public API-32 NDK signatures and a live library.
         Ok(unsafe {
             Self {
                 _library: library,
@@ -614,6 +640,7 @@ pub struct AudioOutputStream<T: PcmSample> {
     effect_session: Option<NonZeroI32>,
     layout: Option<OutputChannelLayout>,
     capture_restriction: Option<OutputCaptureRestriction>,
+    spatialization: Option<OutputSpatialization>,
     native_buffer_capacity_request: Option<core::num::NonZeroU32>,
     required_output_device: Option<OutputDeviceId>,
 }
@@ -677,6 +704,12 @@ impl<T: PcmSample> AudioOutputStream<T> {
     /// Not an observation of app-global policy or any actual capture.
     pub fn capture_restriction(&self) -> Option<OutputCaptureRestriction> {
         self.capture_restriction
+    }
+
+    /// The exact explicit per-stream policy confirmed at open, if requested.
+    /// This does not report whether spatialization hardware is active.
+    pub fn spatialization(&self) -> Option<OutputSpatialization> {
+        self.spatialization
     }
 
     /// Native capacity requested at open, in frames. This is not the actual
@@ -1106,6 +1139,9 @@ fn open_output_options_inner<T: PcmSample>(
     let capture_restriction = options.capture_restriction
         .map(|restriction| CaptureRestrictionApi::load().map(|api| (restriction, api)))
         .transpose()?;
+    let spatialization = options.spatialization
+        .map(|behavior| SpatializationApi::load().map(|api| (behavior, api)))
+        .transpose()?;
     let effects = options.allocate_effect_session.then(EffectSessionApi::load).transpose()?;
     let (publisher, notices) = if options.notices {
         let (send, receive) = stream_notices::channel()
@@ -1120,6 +1156,7 @@ fn open_output_options_inner<T: PcmSample>(
         notices: publisher,
         layout,
         capture_restriction,
+        spatialization,
         native_buffer_capacity: options.native_buffer_capacity,
         fixed_callback_frames: options.fixed_callback_frames,
         required_output_device: options.required_output_device,
@@ -1136,6 +1173,7 @@ struct OpenExtensions {
     notices: Option<Publisher>,
     layout: Option<(OutputChannelLayout, ChannelLayoutApi)>,
     capture_restriction: Option<(OutputCaptureRestriction, CaptureRestrictionApi)>,
+    spatialization: Option<(OutputSpatialization, SpatializationApi)>,
     native_buffer_capacity: Option<core::num::NonZeroU32>,
     fixed_callback_frames: Option<core::num::NonZeroU32>,
     required_output_device: Option<OutputDeviceId>,
@@ -1147,7 +1185,7 @@ fn open_output_inner<T: PcmSample>(
     extensions: OpenExtensions,
 ) -> Result<(PcmProducer<T>, AudioOutputStream<T>), AudioError> {
     let OpenExtensions {
-        effects: effect_api, gate, notices, layout, capture_restriction, native_buffer_capacity, fixed_callback_frames, required_output_device, performance, platform_sample_rate,
+        effects: effect_api, gate, notices, layout, capture_restriction, spatialization, native_buffer_capacity, fixed_callback_frames, required_output_device, performance, platform_sample_rate,
     } = extensions;
     let fixed_frames = fixed_callback_frames
         .map(|frames| {
@@ -1223,6 +1261,10 @@ fn open_output_inner<T: PcmSample>(
         // SAFETY: matching setter on the exclusive unopened builder.
         unsafe { (api.set)(ptr, restriction.raw()) };
     }
+    if let Some((behavior, api)) = &spatialization {
+        // SAFETY: one unopened builder and a live matching API-32 symbol.
+        unsafe { (api.set)(ptr, *behavior as i32) };
+    }
     // SAFETY: stable heap callback state survives successful open until
     // native close; state remains live during builder destruction.
     let user = (&mut *callback as *mut CallbackState<T>).cast::<c_void>();
@@ -1260,6 +1302,7 @@ fn open_output_inner<T: PcmSample>(
         effect_session: None,
         layout: None,
         capture_restriction: None,
+        spatialization: None,
         native_buffer_capacity_request: native_buffer_capacity,
         required_output_device,
     };
@@ -1288,6 +1331,14 @@ fn open_output_inner<T: PcmSample>(
         let actual = unsafe { (api.get)(raw) };
         owned.capture_restriction = Some(requested.confirmed(actual)
             .ok_or(AudioError::CaptureRestrictionMismatch { requested, actual })?);
+    }
+    if let Some((requested, api)) = spatialization {
+        // SAFETY: exact getter on the owned unstarted output.
+        let actual = unsafe { (api.get)(raw) };
+        if !requested.confirms(actual) {
+            return Err(AudioError::SpatializationMismatch { requested, actual });
+        }
+        owned.spatialization = Some(requested);
     }
     if let Some(api) = &effect_api {
         // SAFETY: only query the exact newly opened stream. A failed result

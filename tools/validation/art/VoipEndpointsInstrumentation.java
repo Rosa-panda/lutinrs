@@ -489,6 +489,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 }
             });
             if (rustFocus[0] != 0) throw new IllegalStateException("Rust focus-only request " + rustFocus[0]);
+            result.putString("lutinrs_native_output_spatialization",
+                    "verified unstarted stream-specific never policy and untouched default");
             result.putString("lutinrs_native_output_sample_rate",
                     "verified platform-chosen positive rate and exact reopen before playback");
             result.putString("lutinrs_native_output_performance",
