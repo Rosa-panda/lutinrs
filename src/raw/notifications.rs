@@ -16,6 +16,56 @@ pub enum NotificationImportance {
     High = 4,
 }
 
+/// Readback importance, which may differ from the initial setting an
+/// app requested. Unknown platform values are retained.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportedChannelImportance {
+    Unspecified,
+    None,
+    Min,
+    Low,
+    Default,
+    High,
+    Max,
+    Unknown(i32),
+}
+
+impl ReportedChannelImportance {
+    fn from_raw(raw: i32) -> Self {
+        match raw {
+            -1000 => Self::Unspecified,
+            0 => Self::None,
+            1 => Self::Min,
+            2 => Self::Low,
+            3 => Self::Default,
+            4 => Self::High,
+            5 => Self::Max,
+            other => Self::Unknown(other),
+        }
+    }
+
+    pub const fn raw(self) -> i32 {
+        match self {
+            Self::Unspecified => -1000,
+            Self::None => 0,
+            Self::Min => 1,
+            Self::Low => 2,
+            Self::Default => 3,
+            Self::High => 4,
+            Self::Max => 5,
+            Self::Unknown(raw) => raw,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppNotificationChannelPolicy {
+    /// App-level setting plus its ordinary notification permission gate.
+    pub app_notifications_enabled: bool,
+    /// An absent channel is distinct from an existing blocked channel.
+    pub channel_importance: Option<ReportedChannelImportance>,
+}
+
 /// User-visible text for an app-owned local notification. Resource icon
 /// belongs to the caller's app; no full-screen intents or external actions.
 pub struct TextNotification<'a> {
@@ -39,6 +89,9 @@ unsafe fn manager<'env, 'thread>(
     context: NonNull<c_void>,
 ) -> Result<Manager<'env, 'thread>, Error> {
     let context_class = env.find_class(c"android/content/Context")?;
+    if !unsafe { context_class.is_instance(context) }? {
+        return Err(Error::UnexpectedJavaType("Context"));
+    }
     let name = new_key(env, "notification")?;
     let id = method_id(
         env,
@@ -53,6 +106,9 @@ unsafe fn manager<'env, 'thread>(
     // SAFETY: Context contract specifies NotificationManager for this service.
     let value = unsafe { object_call(env, context, id, &args, "NotificationManager service") }?;
     let class = env.find_class(c"android/app/NotificationManager")?;
+    if !unsafe { class.is_instance(value.ptr) }? {
+        return Err(Error::UnexpectedJavaType("NotificationManager"));
+    }
     Ok(Manager { value, class })
 }
 /// Every caller supplies exact method, live receiver and matching args.
@@ -145,6 +201,38 @@ impl Manager<'_, '_> {
             Ok(enabled)
         }
     }
+    fn channel_importance(&self, channel_id: &str) -> Result<Option<ReportedChannelImportance>, Error> {
+        let env = self.value.env;
+        let key = new_key(env, channel_id)?;
+        let get_channel = method_id(
+            env,
+            &self.class,
+            c"getNotificationChannel",
+            c"(Ljava/lang/String;)Landroid/app/NotificationChannel;",
+            "NotificationManager.getNotificationChannel",
+        )?;
+        let args = [JValue { object: key.ptr.as_ptr() }];
+        let channel = match unsafe {
+            object_call(env, self.value.ptr, get_channel, &args, "NotificationManager.getNotificationChannel")
+        } {
+            Ok(channel) => channel,
+            Err(Error::NullResult("NotificationManager.getNotificationChannel")) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let class = env.find_class(c"android/app/NotificationChannel")?;
+        let id = method_id(env, &class, c"getImportance", c"()I", "NotificationChannel.getImportance")?;
+        let table = env.ready_table()?;
+        let call = unsafe { addr_of!((*table).call_int_method_a).read() }
+            .ok_or(Error::MissingFunction("CallIntMethodA"))?;
+        // SAFETY: the exact Java NotificationChannel descriptor supplies
+        // the live receiver for the known integer-returning method.
+        let raw = unsafe { call(env.ptr.as_ptr(), channel.ptr.as_ptr(), id.as_ptr(), core::ptr::null()) };
+        if env.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        Ok(Some(ReportedChannelImportance::from_raw(raw)))
+    }
+
     /// Private callers select fixed matching void descriptors.
     fn call_void(&self, name: &CStr, signature: &CStr, args: &[JValue]) -> Result<(), Error> {
         let env = self.value.env;
@@ -191,6 +279,33 @@ impl MainThread<'_, '_> {
         }
         unsafe { manager(env, context) }?.enabled()
     }
+    /// Read app-level notification policy and the existing channel's
+    /// current importance, without creating a channel, posting a
+    /// notification or requesting permission. This says nothing about
+    /// DND, channel groups, or whether a particular notification displays.
+    ///
+    /// # Safety
+    /// Context is this app's live ordinary Context in this JNI frame,
+    /// not a delegated or alternate-package context.
+    pub unsafe fn app_notification_channel_policy(
+        &self,
+        context: NonNull<c_void>,
+        channel_id: &str,
+    ) -> Result<AppNotificationChannelPolicy, Error> {
+        if !valid_channel(channel_id) {
+            return Err(Error::InvalidNotification);
+        }
+        let env = self.env();
+        let manager = unsafe { manager(env, context) }?;
+        let permission = env.android_api_level()? < 33
+            || unsafe { env.self_permission(context, "android.permission.POST_NOTIFICATIONS") }?
+                == PermissionState::Granted;
+        Ok(AppNotificationChannelPolicy {
+            app_notifications_enabled: permission && manager.enabled()?,
+            channel_importance: manager.channel_importance(channel_id)?,
+        })
+    }
+
     /// Ensure a normal app-owned channel exists. Android preserves user
     /// changes to existing channels; this cannot override them.
     /// # Safety
@@ -349,5 +464,21 @@ impl MainThread<'_, '_> {
             c"(I)V",
             &[JValue { int: id }],
         )
+    }
+}
+
+#[cfg(test)]
+mod reported_channel_tests {
+    use super::*;
+
+    #[test]
+    fn importance_readback_preserves_platform_and_unknown_values() {
+        assert_eq!(ReportedChannelImportance::from_raw(-1000), ReportedChannelImportance::Unspecified);
+        assert_eq!(ReportedChannelImportance::from_raw(0), ReportedChannelImportance::None);
+        assert_eq!(ReportedChannelImportance::from_raw(5), ReportedChannelImportance::Max);
+        assert_eq!(ReportedChannelImportance::from_raw(17), ReportedChannelImportance::Unknown(17));
+        for raw in [-1000, -1, 0, 1, 2, 3, 4, 5, 17] {
+            assert_eq!(ReportedChannelImportance::from_raw(raw).raw(), raw);
+        }
     }
 }

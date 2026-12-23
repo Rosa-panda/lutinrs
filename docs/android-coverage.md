@@ -961,3 +961,19 @@ diagnostics, and app-owned VoIP event handling. Version eligibility is not
 a runtime guarantee. The EGL rows use the toolkit's minimum package API;
 a driver probe is still necessary for each extension. Codec, layer and
 Telecom permissions and support remain explicit at the point of use.
+
+### Distinguish missing local notification channels from disabled posting
+
+`MainThread::app_notification_channel_policy` reads the existing
+channel's current importance independently from the app's ordinary
+permission and system setting. A missing channel is not an existing
+channel at importance None. Unknown importance values are preserved.
+It neither creates channels nor posts or requests permission. DND,
+group settings and other system conditions may still affect delivery.
+
+The Android fixture creates and deletes only one temporary own channel
+in its disposable modern test app without notification permission.
+It verifies the native lookup before creation, while present against
+the independent framework getter, and after deletion. It never posts.
+See [NotificationManager channel lookup](https://developer.android.com/reference/android/app/NotificationManager#getNotificationChannel(java.lang.String))
+and [Android notification channel behavior](https://developer.android.com/develop/ui/views/notifications/channels).

@@ -3,6 +3,9 @@ package dev.lutinrs.runnable;
 import android.app.Activity;
 import android.app.Application;
 import android.app.Instrumentation;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.content.pm.PackageManager;
 import android.content.Context;
 import android.content.ComponentName;
 import android.content.ServiceConnection;
@@ -36,6 +39,8 @@ public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkPhaseTimerCancellation();
     private static native int checkPipeOccupancy();
     private static native int checkPipeCapacityRequest();
+    private static native int checkNativeNotificationChannel(Context context, boolean present,
+                                                            int importance, boolean appEnabled);
     private static native int checkClockOffsetChange();
     private static native int audioOutputsStep(Context context, ClassLoader parent, int phase);
 
@@ -244,6 +249,45 @@ public final class TelecomBindingProbe extends Instrumentation {
         return true;
     }
 
+    private int checkOwnNotificationChannelPolicy(final Context context) {
+        final int[] status = { 60 };
+        runOnMainSync(new Runnable() {
+            @Override public void run() {
+                final String channel = "lutinrs-native-channel-policy-fixture";
+                // The disposable target is modern and lacks posting permission.
+                // The fixture never posts and never triggers permission UI.
+                if (context.getApplicationInfo().targetSdkVersion < 33
+                    || context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                        == PackageManager.PERMISSION_GRANTED) {
+                    return;
+                }
+                final NotificationManager manager = context.getSystemService(NotificationManager.class);
+                if (manager == null || manager.getNotificationChannel(channel) != null) {
+                    status[0] = 61;
+                    return;
+                }
+                status[0] = checkNativeNotificationChannel(context, false, 0, false);
+                if (status[0] != 0) return;
+                try {
+                    manager.createNotificationChannel(new NotificationChannel(
+                        channel, "Disposable native readback", NotificationManager.IMPORTANCE_LOW));
+                    final NotificationChannel reported = manager.getNotificationChannel(channel);
+                    if (reported == null) {
+                        status[0] = 62;
+                        return;
+                    }
+                    status[0] = checkNativeNotificationChannel(context, true, reported.getImportance(), false);
+                } finally {
+                    manager.deleteNotificationChannel(channel);
+                }
+                if (status[0] == 0) {
+                    status[0] = checkNativeNotificationChannel(context, false, 0, false);
+                }
+            }
+        });
+        return status[0];
+    }
+
     private boolean checkNativeResourceContracts(Bundle output, Context context) throws InterruptedException {
         // The snapshot runs on the instrumentation thread after the listener was retired.
         return reportStep(output, "lutinrs_audio_output_inventory",
@@ -278,6 +322,9 @@ public final class TelecomBindingProbe extends Instrumentation {
             && reportStep(output, "lutinrs_pipe_capacity_request",
                           "verified bounded private pipe capacity request preserves queued bytes on Android",
                           checkPipeCapacityRequest())
+            && reportStep(output, "lutinrs_own_notification_channel",
+                          "verified absent and existing own notification channel policy without posting on Android",
+                          checkOwnNotificationChannelPolicy(context))
             && reportStep(output, "lutinrs_elapsed_clock_offset",
                           "verified chronological native clock-offset bounds without forcing suspend on Android",
                           checkClockOffsetChange());
