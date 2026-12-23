@@ -636,6 +636,14 @@ impl AacMediaExtractor {
         self.0.select_track(index, c"audio/mp4a-latm")
     }
 
+    /// Reposition this selected AAC track to the native start position
+    /// without reopening the source or consuming the resulting sample.
+    /// The returned timestamp is the container's actual sample time.
+    /// No attached decoder or downstream PCM queue is reset by this call.
+    pub fn rewind(&mut self) -> Result<Option<ExtractedSample>, MediaContainerError> {
+        self.0.seek_native(std::time::Duration::ZERO, AvcSyncSeek::Closest)
+    }
+
     /// Read one complete sample into caller storage, without allocation.
     /// Capacity rejection leaves the current sample untouched.
     pub fn read_sample(
@@ -750,26 +758,9 @@ impl AvcMediaExtractor {
         position: std::time::Duration,
         mode: AvcSyncSeek,
     ) -> Result<Option<ExtractedSample>, MediaContainerError> {
-        let ext = &mut self.0;
-        if ext.poisoned {
-            return Err(MediaContainerError::Poisoned);
-        }
-        if ext.selected.is_none() {
-            return Err(MediaContainerError::NoTrackSelected);
-        }
-        let time = i64::try_from(position.as_micros())
-            .map_err(|_| MediaContainerError::InvalidTimestamp)?;
-        // SAFETY: live owned extractor, checked media offset, fixed NDK enum.
-        if let Err(error) = check("AMediaExtractor_seekTo", unsafe {
-            AMediaExtractor_seekTo(ext.raw.as_ptr(), time, mode.native())
-        }) {
-            ext.poisoned = true;
-            return Err(error);
-        }
-        ext.ended = false;
-        let sample = ext.current_sample()?;
+        let sample = self.0.seek_native(position, mode)?;
         if sample.is_some_and(|sample| !sample.is_sync) {
-            ext.poisoned = true;
+            self.0.poisoned = true;
             return Err(MediaContainerError::InvalidPacket);
         }
         Ok(sample)
@@ -937,6 +928,30 @@ impl RegularMediaExtractor {
         unsafe { self.read_current_into(destination.as_mut_ptr(), sample.len) }?;
         self.advance_sample();
         Ok(Some(sample))
+    }
+
+    fn seek_native(
+        &mut self,
+        position: std::time::Duration,
+        mode: AvcSyncSeek,
+    ) -> Result<Option<ExtractedSample>, MediaContainerError> {
+        if self.poisoned {
+            return Err(MediaContainerError::Poisoned);
+        }
+        if self.selected.is_none() {
+            return Err(MediaContainerError::NoTrackSelected);
+        }
+        let time = i64::try_from(position.as_micros())
+            .map_err(|_| MediaContainerError::InvalidTimestamp)?;
+        // SAFETY: live owned extractor, checked time, fixed public NDK enum.
+        if let Err(error) = check("AMediaExtractor_seekTo", unsafe {
+            AMediaExtractor_seekTo(self.raw.as_ptr(), time, mode.native())
+        }) {
+            self.poisoned = true;
+            return Err(error);
+        }
+        self.ended = false;
+        self.current_sample()
     }
 
     fn current_sample(&mut self) -> Result<Option<ExtractedSample>, MediaContainerError> {

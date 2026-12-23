@@ -3754,6 +3754,9 @@ fn verify_aac_container(
     if extractor.track_count() != 1 {
         return Err("MP4 track count".into());
     }
+    if !matches!(extractor.rewind(), Err(MediaContainerError::NoTrackSelected)) {
+        return Err("native AAC extractor rewound before selecting a track".into());
+    }
     let extracted_format = extractor.select_aac_track(0)?;
     if extracted_format.int(c"sample-rate") != Some(48_000)
         || extracted_format.int(c"channel-count") != Some(1)
@@ -3803,11 +3806,21 @@ fn verify_aac_container(
         }
         encoder.close()?;
     }
-    let decoder = NativeAudioCodec::aac_decoder(config, &csd)?;
-    let decoded_samples = drain_aac_extractor(extractor, decoder)?;
+    let mut decoder = NativeAudioCodec::aac_decoder(config, &csd)?;
+    let decoded_samples = drain_aac_extractor(&mut extractor, &mut decoder)?;
     if decoded_samples != expected_samples {
         return Err("direct MP4 feed changed sample order or metadata".into());
     }
+    if extractor.rewind()? != expected_samples.first().copied() {
+        return Err("native AAC rewind did not report the actual first sample".into());
+    }
+    decoder.restart_drained_aac()?;
+    let replay = drain_aac_extractor(&mut extractor, &mut decoder)?;
+    if replay != expected_samples {
+        return Err("native AAC rewind changed or consumed the first or later sample".into());
+    }
+    decoder.close()?;
+    log::info!("LutinRS verified native AAC rewind and direct replay without reopening extractor or codec");
     log::info!("LutinRS verified direct AAC extractor-to-codec transfer");
     log::info!("LutinRS verified direct NDK own-file AAC MP4 container");
     verify_atomic_aac_container(cache, format, packets)?;
@@ -3887,8 +3900,8 @@ fn verify_atomic_aac_container(
 }
 
 fn drain_aac_extractor(
-    mut extractor: lutin_android_bridge::native::AacMediaExtractor,
-    mut decoder: lutin_android_bridge::native::NativeAudioCodec,
+    extractor: &mut lutin_android_bridge::native::AacMediaExtractor,
+    decoder: &mut lutin_android_bridge::native::NativeAudioCodec,
 ) -> Result<Vec<lutin_android_bridge::native::ExtractedSample>, Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{AacDecodeInput, CodecOutput, InputResult};
     let wait = std::time::Duration::from_millis(20);
@@ -3898,7 +3911,7 @@ fn drain_aac_extractor(
     let mut decoded_bytes = 0usize;
     for _ in 0..150 {
         if !submitted_eos {
-            match extractor.queue_sample(&mut decoder, wait)? {
+            match extractor.queue_sample(decoder, wait)? {
                 AacDecodeInput::Queued(sample) if submitted.len() < 32 => submitted.push(sample),
                 AacDecodeInput::Queued(_) => return Err("too many AAC fixture samples".into()),
                 AacDecodeInput::WouldBlock => {}
@@ -3926,7 +3939,6 @@ fn drain_aac_extractor(
             }
         }
     }
-    decoder.close()?;
     if !output_eos || !submitted_eos || !(2048..=65536).contains(&decoded_bytes) {
         return Err("direct MP4 to AAC decoder did not drain".into());
     }
@@ -4032,7 +4044,9 @@ fn verify_bundled_aac(
         },
         &csd,
     )?;
-    let samples = drain_aac_extractor(extractor, decoder)?;
+    let mut decoder = decoder;
+    let samples = drain_aac_extractor(&mut extractor, &mut decoder)?;
+    decoder.close()?;
     if samples.len() != 5
         || samples
             .windows(2)
