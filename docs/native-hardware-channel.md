@@ -24,3 +24,11 @@ claims.
 
 References: [public NDK HardwareBuffer APIs](https://developer.android.com/ndk/reference/group/a-hardware-buffer)
 and [AOSP's nativewindow HardwareBuffer transfer implementation](https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-15.0.0_r1/libs/nativewindow/AHardwareBuffer.cpp).
+
+`wait_for_packet` uses Bionic poll and a monotonic timeout on the private
+receiver. This avoids a busy loop and does not expose the socket. A wake
+may indicate an error or peer closure; call `try_receive` for the result.
+A zero timeout probes readiness and the worker fixture checks empty and
+queued states. No readiness call claims that the GPU has finished.
+See [Android 15 poll ABI](https://raw.githubusercontent.com/aosp-mirror/platform_bionic/android-15.0.0_r1/libc/include/poll.h)
+and [Linux poll semantics](https://man7.org/linux/man-pages/man2/poll.2.html).

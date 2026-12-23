@@ -12,9 +12,14 @@ cat > "$src" <<'C'
 #include <android/surface_texture_jni.h>
 #include <stddef.h>
 #include <errno.h>
+#include <poll.h>
 _Static_assert(EAGAIN==11 && EPIPE==32,"native descriptor results");
 #include <android/trace.h>
 #define TYPE(fn, sig) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn), sig), #fn " prototype")
+TYPE(poll,int(*)(struct pollfd*,nfds_t,int));
+_Static_assert(__builtin_types_compatible_p(nfds_t,unsigned int),"Bionic poll count ABI");
+_Static_assert(sizeof(struct pollfd)==8&&offsetof(struct pollfd,revents)==6,"poll result layout");
+_Static_assert(POLLIN==1&&POLLERR==8&&POLLHUP==16&&POLLNVAL==32,"poll result masks");
 TYPE(ATrace_isEnabled,bool(*)(void));
 TYPE(ATrace_beginSection,void(*)(const char*));
 TYPE(ATrace_endSection,void(*)(void));

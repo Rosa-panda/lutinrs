@@ -4,6 +4,7 @@ use super::{
     AHardwareBuffer_release, Buffer, BufferLayout, Description, HardwareBuffer,
     HardwareBufferError, PixelFormat,
 };
+use super::super::fence_wait::wait_until_ready;
 use core::{
     marker::PhantomData,
     mem::MaybeUninit,
@@ -13,6 +14,7 @@ use std::{
     io,
     os::fd::{AsRawFd, OwnedFd},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 #[link(name = "android")]
@@ -20,6 +22,23 @@ unsafe extern "C" {
     fn AHardwareBuffer_sendHandleToUnixSocket(buffer: *const Buffer, socket: i32) -> i32;
     fn AHardwareBuffer_recvHandleFromUnixSocket(socket: i32, out: *mut *mut Buffer) -> i32;
 }
+
+#[repr(C)]
+struct PollFd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+
+#[link(name = "c")]
+unsafe extern "C" {
+    fn poll(descriptors: *mut PollFd, count: u32, timeout_ms: i32) -> i32;
+}
+
+const POLLIN: i16 = 1;
+const POLLERR: i16 = 8;
+const POLLHUP: i16 = 16;
+const POLLNVAL: i16 = 32;
 
 /// Sending endpoint for one app-owned handle per packet. No public address
 /// or raw socket is exposed. Transfer does not synchronize CPU/GPU work.
@@ -77,6 +96,40 @@ impl AppHardwareBufferSender {
 }
 
 impl AppHardwareBufferReceiver {
+    /// Wait for a packet or a terminal socket event without exposing a raw
+    /// socket and without busy-polling the native receive function. A
+    /// timeout returns false. True means try_receive can make progress,
+    /// not that the next handle is valid or that GPU work is complete.
+    /// Run blocking waits on a Rust worker, never a UI or audio thread.
+    pub fn wait_for_packet(&self, timeout: Duration) -> io::Result<bool> {
+        wait_until_ready(timeout, Instant::now, |timeout_ms| {
+            let mut descriptor = PollFd {
+                fd: self.0.as_raw_fd(),
+                events: POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one live owned socket and one writable pollfd.
+            let result = unsafe { poll(&mut descriptor, 1, timeout_ms) };
+            if result < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if result == 0 {
+                return Ok(false);
+            }
+            if descriptor.revents & POLLNVAL != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "invalid app hardware-buffer socket",
+                ));
+            }
+            if descriptor.revents & (POLLIN | POLLERR | POLLHUP) != 0 {
+                return Ok(true);
+            }
+            Err(io::Error::other("unexpected app hardware-buffer socket readiness"))
+        })
+    }
+
+
     /// Poll once for an allocation. None means the nonblocking socket
     /// has no packet yet; transport and validation errors are distinct.
     /// The resulting owner is scoped to the receiving Rust thread.

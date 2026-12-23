@@ -4535,7 +4535,11 @@ fn verify_hardware_buffer_channel(expect_identity: bool) -> Result<(), Box<dyn s
         app_hardware_buffer_channel, HardwareBuffer, HardwareBufferError, HardwareBufferUsage,
         PixelFormat,
     };
+    use std::time::Duration;
     let (mut tx, mut rx) = app_hardware_buffer_channel()?;
+    if rx.wait_for_packet(Duration::ZERO)? {
+        return Err("empty hardware channel was unexpectedly poll-ready".into());
+    }
     if rx.try_receive()?.is_some() {
         return Err("empty private hardware-buffer channel was readable".into());
     }
@@ -4557,6 +4561,9 @@ fn verify_hardware_buffer_channel(expect_identity: bool) -> Result<(), Box<dyn s
     let layout = source.layout();
     drop(source);
     let worker = std::thread::spawn(move || -> Result<(), String> {
+        if !rx.wait_for_packet(Duration::from_secs(1)).map_err(|error| error.to_string())? {
+            return Err("queued hardware packet did not make the worker socket readable".into());
+        }
         let mut received = rx
             .try_receive()
             .map_err(|error| error.to_string())?
@@ -4575,6 +4582,7 @@ fn verify_hardware_buffer_channel(expect_identity: bool) -> Result<(), Box<dyn s
         read.unlock_sync().map_err(|error| error.to_string())
     });
     worker.join().map_err(|_| "hardware-buffer receiver worker panicked")??;
+    log::info!("LutinRS verified bounded native poll readiness for a private hardware buffer");
     let second = HardwareBuffer::allocate(
         1, 1, PixelFormat::Rgba8888, HardwareBufferUsage::CpuReadWriteGpuSampled,
     )?;

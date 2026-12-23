@@ -20,7 +20,7 @@ pub(super) fn wait_until_ready(
     let deadline = start.checked_add(timeout).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "native fence wait deadline out of range",
+            "native descriptor wait deadline out of range",
         )
     })?;
     let mut current = start;
