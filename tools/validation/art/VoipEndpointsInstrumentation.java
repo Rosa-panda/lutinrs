@@ -78,6 +78,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int verifyMandatoryCameraStreams(Context context, int fixtureId, int rowCount);
     private static native int verifyNativeCameraPair(Context context, int fixtureId, boolean advertised);
     private static native int verifyLogicalCamera(int fixtureId, int sdkMembers);
+    private static native AudioManager.OnCommunicationDeviceChangedListener newCommunicationRouteFixture(ClassLoader loader);
+    private static native int communicationRouteFixtureCount();
     private static native int verifyOutputProfiles(android.content.Context context, int sinks, int profiles,
             int pcm16, int pcmFloat, int noEncapsulation, int stereo, int back51, int side51);
     private static native int verifyMissingDocumentGrant(Context context, android.content.Intent intent);
@@ -502,6 +504,25 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             int side51 = AudioFormat.CHANNEL_OUT_STEREO | AudioFormat.CHANNEL_OUT_FRONT_CENTER
                     | AudioFormat.CHANNEL_OUT_LOW_FREQUENCY
                     | AudioFormat.CHANNEL_OUT_SIDE_LEFT | AudioFormat.CHANNEL_OUT_SIDE_RIGHT;
+            AudioManager.OnCommunicationDeviceChangedListener routeListener =
+                    newCommunicationRouteFixture(getClass().getClassLoader());
+            if (routeListener == null) throw new IllegalStateException("generated route listener not loaded");
+            AudioDeviceInfo fixtureOutput = null;
+            for (AudioDeviceInfo output : profileManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                if (output.isSink()) { fixtureOutput = output; break; }
+            }
+            if (fixtureOutput == null) throw new IllegalStateException("missing virtual output device");
+            // Exact native ABI calls, independently of any real route event.
+            routeListener.onCommunicationDeviceChanged(null);
+            routeListener.onCommunicationDeviceChanged(fixtureOutput);
+            if (communicationRouteFixtureCount() != 2)
+                throw new IllegalStateException("wrong generated route callback arguments");
+            // Register and remove this exact object. Do not request focus or a route.
+            profileManager.addOnCommunicationDeviceChangedListener(getTargetContext().getMainExecutor(), routeListener);
+            profileManager.removeOnCommunicationDeviceChangedListener(routeListener);
+            result.putString("lutinrs_generated_communication_listener",
+                    "verified Rust-generated route callback ABI and exact SDK add/remove without route changes");
+
             int outputProfileStatus = verifyOutputProfiles(getTargetContext(), sinks, profiles,
                     AudioFormat.ENCODING_PCM_16BIT, AudioFormat.ENCODING_PCM_FLOAT,
                     AudioProfile.AUDIO_ENCAPSULATION_TYPE_NONE, AudioFormat.CHANNEL_OUT_STEREO,

@@ -20,6 +20,8 @@ pub mod runtime;
 pub use dex::Method;
 mod spec;
 pub use spec::InterfaceSpec;
+mod communication_route_dex;
+pub use communication_route_dex::{communication_route_listener_spec, CommunicationRouteChangedCallback};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {

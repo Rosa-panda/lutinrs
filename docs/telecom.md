@@ -545,3 +545,22 @@ not match each other; a channel index mask is never substituted. A
 matching profile is an advertisement, not an AAudio open or direct
 hardware-path guarantee. See the [AAudio channel mask docs](https://developer.android.com/ndk/reference/group/audio)
 and the [Android 15 AudioFormat conversion](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/media/java/android/media/AudioFormat.java#L688-L705).
+
+### Generate the communication-device listener in Rust
+
+Use `communication_route_listener_spec` in the app build and
+`Env::bind_communication_route_listener_class` with that exact trusted
+artifact and an app-owned loader. This supplies Android's one
+`onCommunicationDeviceChanged(AudioDeviceInfo)` method with a typed
+JNI receiver and nullable device argument; no handwritten Java
+listener is required. The generated class has no instance state.
+Keep your callback native code and exact app-owned registration alive
+as required by the existing session adapter; capture the original
+session generation when forwarding the event. Binding does not
+register the listener, request focus, change routing or capture audio.
+
+See [AudioManager's listener](https://developer.android.com/reference/android/media/AudioManager.OnCommunicationDeviceChangedListener)
+and [Android 15 AudioManager](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/media/java/android/media/AudioManager.java).
+The ART fixture tests callback argument shapes by direct invocation and
+verifies that Android accepts listener registration/removal on the same
+object. It does not generate a route change or test real phone audio.

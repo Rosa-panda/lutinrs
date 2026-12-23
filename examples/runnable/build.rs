@@ -61,6 +61,13 @@ fn main() {
     std::fs::write(out.join("app-trim-callback.dex"), trim)
         .expect("write app memory callback fixture");
 
+    let route_listener = lutin_android_bridge::communication_route_listener_spec(
+        "Ldev/lutinrs/runnable/OwnCommunicationRouteListener;",
+    ).expect("declare app-owned communication route listener")
+        .emit_dex().expect("emit app-owned communication route listener");
+    std::fs::write(out.join("communication-route-listener.dex"), route_listener)
+        .expect("write communication route listener fixture");
+
     let audio_inventory = lutin_android_bridge::audio_output_callback_class(
         "Ldev/lutinrs/runnable/AudioOutputInventory;",
     ).expect("emit app audio output inventory callback");
