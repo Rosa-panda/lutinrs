@@ -139,7 +139,7 @@ mod platform {
             if id.is_empty() {
                 return Err(CameraAvailabilityError::InvalidCameraId);
             }
-            let token = NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| next.checked_add(1))
+            let token = NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |next| next.checked_add(1))
                 .map_err(|_| CameraAvailabilityError::CallbackTokenExhausted)?;
             let state = Arc::new(SelectedState::new(id));
             let callback = Box::new(Callbacks {
