@@ -391,8 +391,9 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateT
     _: *mut core::ffi::c_void,
 ) -> i32 {
     use lutin_android_bridge::native::{
-        set_tcp_notsent_low_watermark, set_tcp_user_timeout, tcp_notsent_low_watermark,
-        tcp_transport_info, tcp_user_timeout,
+        set_tcp_keepalive, set_tcp_notsent_low_watermark, set_tcp_user_timeout, tcp_keepalive,
+        tcp_notsent_low_watermark, tcp_transport_info, tcp_user_timeout, TcpKeepalive,
+        TcpKeepaliveOption,
     };
     use std::num::NonZeroU32;
     use std::{io::{Read, Write}, net::{Ipv4Addr, TcpListener, TcpStream}, time::Duration};
@@ -439,6 +440,27 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateT
         }
         set_tcp_notsent_low_watermark(&sender, None).map_err(|_| 29)?;
         if tcp_notsent_low_watermark(&alias).map_err(|_| 30)?.is_some() { return Err(31); }
+        let before = tcp_keepalive(&sender).map_err(|_| 32)?;
+        let peer_before = tcp_keepalive(&receiver).map_err(|_| 33)?;
+        let probes = NonZeroU32::new(7).ok_or(34)?;
+        set_tcp_keepalive(&sender, TcpKeepaliveOption::Idle(Duration::from_secs(37)))
+            .map_err(|_| 35)?;
+        set_tcp_keepalive(&sender, TcpKeepaliveOption::Interval(Duration::from_secs(9)))
+            .map_err(|_| 36)?;
+        set_tcp_keepalive(&sender, TcpKeepaliveOption::Probes(probes)).map_err(|_| 37)?;
+        let expected = TcpKeepalive {
+            enabled: before.enabled,
+            idle: Duration::from_secs(37), interval: Duration::from_secs(9), probes,
+        };
+        if tcp_keepalive(&alias).map_err(|_| 38)? != expected { return Err(39); }
+        set_tcp_keepalive(&sender, TcpKeepaliveOption::Enabled(!before.enabled)).map_err(|_| 40)?;
+        if tcp_keepalive(&alias).map_err(|_| 41)? != (TcpKeepalive { enabled: !before.enabled, ..expected })
+            || tcp_keepalive(&receiver).map_err(|_| 42)? != peer_before
+        {
+            return Err(43);
+        }
+        set_tcp_keepalive(&sender, TcpKeepaliveOption::Enabled(before.enabled)).map_err(|_| 44)?;
+
 
         Ok(())
     })();

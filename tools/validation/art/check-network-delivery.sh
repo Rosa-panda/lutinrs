@@ -25,6 +25,7 @@ send_batch='INSTRUMENTATION_RESULT: lutinrs_udp_send_batch=verified scatter-gath
 tcp='INSTRUMENTATION_RESULT: lutinrs_tcp_info=verified TCP_INFO byte delta on private loopback only'
 tcp_timeout='INSTRUMENTATION_RESULT: lutinrs_tcp_timeout=verified TCP_USER_TIMEOUT readback and reset on private loopback only'
 tcp_lowat='INSTRUMENTATION_RESULT: lutinrs_tcp_lowat=verified unsigned TCP_NOTSENT_LOWAT and inheritance on private loopback only'
+tcp_keepalive='INSTRUMENTATION_RESULT: lutinrs_tcp_keepalive=verified isolated TCP keepalive policy and nonimplicit enabling on private loopback only'
 same_socket='INSTRUMENTATION_RESULT: lutinrs_udp_same_socket=verified timestamped receive and scatter-gather reply on the same app socket'
 if [[ "$mode" == socket ]]; then
     test "$(grep -Fxc "$binding" <<< "$result")" = 1
@@ -36,6 +37,7 @@ if [[ "$mode" == socket ]]; then
     test "$(grep -Fxc "$tcp" <<< "$result")" = 1
     test "$(grep -Fxc "$tcp_timeout" <<< "$result")" = 1
     test "$(grep -Fxc "$tcp_lowat" <<< "$result")" = 1
+    test "$(grep -Fxc "$tcp_keepalive" <<< "$result")" = 1
 else
     ! grep -Fxq "$binding" <<< "$result"
     ! grep -Fxq "$timestamp" <<< "$result"
@@ -46,4 +48,5 @@ else
     ! grep -Fxq "$tcp" <<< "$result"
     ! grep -Fxq "$tcp_timeout" <<< "$result"
     ! grep -Fxq "$tcp_lowat" <<< "$result"
+    ! grep -Fxq "$tcp_keepalive" <<< "$result"
 fi

@@ -244,8 +244,9 @@ pub use datagram_timestamp::{ConnectedUdpBatchSender, DatagramParts, MAX_CONNECT
 mod tcp_transport_info;
 #[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
 pub use tcp_transport_info::{
-    set_tcp_notsent_low_watermark, set_tcp_user_timeout, tcp_notsent_low_watermark,
-    tcp_transport_info, tcp_user_timeout, TcpTransportInfo,
+    set_tcp_keepalive, set_tcp_notsent_low_watermark, set_tcp_user_timeout, tcp_keepalive,
+    tcp_notsent_low_watermark, tcp_transport_info, tcp_user_timeout, TcpKeepalive,
+    TcpKeepaliveOption, TcpTransportInfo,
 };
 #[cfg(any(target_os = "android", target_os = "linux"))]
 mod worker_affinity;

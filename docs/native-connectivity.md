@@ -200,3 +200,18 @@ measure backpressure or latency.
 
 References: [Linux TCP readiness contract](https://www.kernel.org/doc/html/latest/networking/ip-sysctl.html#tcp-notsent-lowat)
 and [Linux v6.6 TCP option ABI](https://raw.githubusercontent.com/torvalds/linux/v6.6/net/ipv4/tcp.c).
+
+### App TCP keepalive
+
+Read the effective socket settings or set one option (enable, delay,
+interval, or probe count) at a time. Tuning the three numeric values does
+not switch on keepalive. Whole seconds are required and the Linux v6.6
+limits are enforced before calling the kernel. Linux may inherit settings
+from the network namespace; readback does not claim to distinguish a
+socket override from inherited settings. No global setting is changed.
+The same-socket clone sees the change and the peer retains its own policy.
+The loopback test checks option readback only, not probe transmission or
+failure detection latency.
+
+References: [Linux tcp(7)](https://man7.org/linux/man-pages/man7/tcp.7.html)
+and [Linux v6.6 TCP option limits](https://raw.githubusercontent.com/torvalds/linux/v6.6/include/net/tcp.h).

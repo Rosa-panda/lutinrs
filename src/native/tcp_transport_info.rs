@@ -2,7 +2,12 @@
 use core::{ffi::c_void, num::NonZeroU32};
 use std::{io, net::TcpStream, os::fd::AsRawFd, time::Duration};
 
+const SOL_SOCKET: i32 = 1;
+const SO_KEEPALIVE: i32 = 9;
 const IPPROTO_TCP: i32 = 6;
+const TCP_KEEPIDLE: i32 = 4;
+const TCP_KEEPINTVL: i32 = 5;
+const TCP_KEEPCNT: i32 = 6;
 const TCP_INFO: i32 = 11;
 const TCP_USER_TIMEOUT: i32 = 18;
 const TCP_NOTSENT_LOWAT: i32 = 25;
@@ -174,6 +179,110 @@ pub fn set_tcp_notsent_low_watermark(
     Ok(())
 }
 
+/// Effective values as reported by Linux for this stream. Individual
+/// options are read separately; this is not an atomic policy snapshot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TcpKeepalive {
+    pub enabled: bool,
+    pub idle: Duration,
+    pub interval: Duration,
+    pub probes: NonZeroU32,
+}
+
+/// A single app-owned policy change, not a multi-syscall transaction.
+/// Changing an idle/interval/count override does not enable keepalive.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TcpKeepaliveOption {
+    Enabled(bool),
+    Idle(Duration),
+    Interval(Duration),
+    Probes(NonZeroU32),
+}
+
+pub fn tcp_keepalive(stream: &TcpStream) -> io::Result<TcpKeepalive> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid TCP keepalive readback");
+    let enabled = match read_keepalive_int(stream, SOL_SOCKET, SO_KEEPALIVE)? {
+        0 => false,
+        1 => true,
+        _ => return Err(invalid()),
+    };
+    let positive = |name| {
+        let value = read_keepalive_int(stream, IPPROTO_TCP, name)?;
+        u32::try_from(value)
+            .ok()
+            .and_then(NonZeroU32::new)
+            .ok_or_else(invalid)
+    };
+    Ok(TcpKeepalive {
+        enabled,
+        idle: Duration::from_secs(u64::from(positive(TCP_KEEPIDLE)?.get())),
+        interval: Duration::from_secs(u64::from(positive(TCP_KEEPINTVL)?.get())),
+        probes: positive(TCP_KEEPCNT)?,
+    })
+}
+
+/// Apply exactly one option to the supplied app-owned TCP socket. Whole
+/// seconds only: there is no implicit duration rounding. Socket clones
+/// share changes; serialize policy writes. Keepalive is transport-level,
+/// not an application heartbeat, connect timer or request deadline.
+pub fn set_tcp_keepalive(stream: &TcpStream, option: TcpKeepaliveOption) -> io::Result<()> {
+    let (level, name, value) = keepalive_option(option)?;
+    // SAFETY: exact initialized C int on the caller's live TcpStream.
+    if unsafe {
+        setsockopt(
+            stream.as_raw_fd(), level, name, (&value as *const i32).cast(),
+            size_of::<i32>() as u32,
+        )
+    } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn keepalive_option(option: TcpKeepaliveOption) -> io::Result<(i32, i32, i32)> {
+    const MAX_SECONDS: u64 = 32_767;
+    const MAX_PROBES: u32 = 127;
+    let invalid = || io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "TCP keepalive requires 1..32767 whole seconds or 1..127 probes",
+    );
+    let exact_seconds = |duration: Duration| {
+        if (1..=MAX_SECONDS).contains(&duration.as_secs()) && duration.subsec_nanos() == 0 {
+            Ok(duration.as_secs() as i32)
+        } else {
+            Err(invalid())
+        }
+    };
+    match option {
+        TcpKeepaliveOption::Enabled(enabled) => Ok((SOL_SOCKET, SO_KEEPALIVE, i32::from(enabled))),
+        TcpKeepaliveOption::Idle(duration) => Ok((IPPROTO_TCP, TCP_KEEPIDLE, exact_seconds(duration)?)),
+        TcpKeepaliveOption::Interval(duration) => {
+            Ok((IPPROTO_TCP, TCP_KEEPINTVL, exact_seconds(duration)?))
+        }
+        TcpKeepaliveOption::Probes(probes) if probes.get() <= MAX_PROBES => {
+            Ok((IPPROTO_TCP, TCP_KEEPCNT, probes.get() as i32))
+        }
+        TcpKeepaliveOption::Probes(_) => Err(invalid()),
+    }
+}
+
+fn read_keepalive_int(stream: &TcpStream, level: i32, name: i32) -> io::Result<i32> {
+    let mut value = 0_i32;
+    let mut length = size_of::<i32>() as u32;
+    // SAFETY: a writable fixed-size C int on a live app-owned socket.
+    if unsafe {
+        getsockopt(
+            stream.as_raw_fd(), level, name, (&mut value as *mut i32).cast(), &mut length,
+        )
+    } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if length != size_of::<i32>() as u32 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid keepalive option width"));
+    }
+    Ok(value)
+}
+
 fn user_timeout_milliseconds(timeout: Option<Duration>) -> io::Result<i32> {
     let Some(timeout) = timeout else {
         return Ok(0);
@@ -275,6 +384,34 @@ mod tests {
         }
         set_tcp_notsent_low_watermark(&sender, None).unwrap();
         assert_eq!(tcp_notsent_low_watermark(&alias).unwrap(), None);
+    }
+
+    #[test]
+    fn keepalive_changes_one_setting_at_a_time_and_only_the_owned_socket() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let alias = sender.try_clone().unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        let initial = tcp_keepalive(&alias).unwrap();
+        let initial_peer = tcp_keepalive(&peer).unwrap();
+        let probes = NonZeroU32::new(7).unwrap();
+        assert!(set_tcp_keepalive(&sender, TcpKeepaliveOption::Idle(Duration::ZERO)).is_err());
+        assert!(set_tcp_keepalive(&sender, TcpKeepaliveOption::Idle(Duration::from_millis(1500))).is_err());
+        assert!(set_tcp_keepalive(&sender, TcpKeepaliveOption::Probes(NonZeroU32::new(128).unwrap())).is_err());
+        assert_eq!(tcp_keepalive(&alias).unwrap(), initial);
+        set_tcp_keepalive(&sender, TcpKeepaliveOption::Idle(Duration::from_secs(37))).unwrap();
+        set_tcp_keepalive(&sender, TcpKeepaliveOption::Interval(Duration::from_secs(9))).unwrap();
+        set_tcp_keepalive(&sender, TcpKeepaliveOption::Probes(probes)).unwrap();
+        let tuned = tcp_keepalive(&alias).unwrap();
+        assert_eq!(tuned, TcpKeepalive {
+            enabled: initial.enabled,
+            idle: Duration::from_secs(37),
+            interval: Duration::from_secs(9),
+            probes,
+        });
+        set_tcp_keepalive(&sender, TcpKeepaliveOption::Enabled(!initial.enabled)).unwrap();
+        assert_eq!(tcp_keepalive(&alias).unwrap(), TcpKeepalive { enabled: !initial.enabled, ..tuned });
+        assert_eq!(tcp_keepalive(&peer).unwrap(), initial_peer);
     }
 
     #[test]
