@@ -146,3 +146,41 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_liveAu
 ) -> i32 {
     i32::from(LIVE_FOCUS_EVENTS.load(core::sync::atomic::Ordering::Acquire))
 }
+
+unsafe extern "system" fn focus_only_fixture_callback(_: *mut c_void, _: *mut c_void, _: i32) {}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyRustFocusOnlyRequest(
+    ptr: *mut c_void, _: *mut c_void, context: *mut c_void, parent: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::android::{
+        AppFocusContent, AppFocusGain, AppFocusOptions, AppFocusState, AppFocusUsage, FocusDecision,
+    };
+    if !super::is_virtual_smoke_device() { return 1; }
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 2; };
+    let Some(context) = NonNull::new(context) else { return 3; };
+    let Some(parent) = NonNull::new(parent) else { return 4; };
+    let Ok(Some(main)) = env.android_main_thread() else { return 5; };
+    let Ok(vm) = env.java_vm() else { return 6; };
+    let Ok(Some(class)) = (unsafe { env.bind_audio_focus_listener_class(
+        Some(parent), FOCUS_CLASS, FOCUS_DEX, focus_only_fixture_callback,
+    ) }) else { return 7; };
+    let Ok(listener) = (unsafe { class.alloc_instance() }) else { return 8; };
+    let Ok(Some(mut request)) = (unsafe { main.prepare_app_audio_focus(
+        &vm, context, &listener, AppFocusOptions {
+            gain: AppFocusGain::Transient, usage: AppFocusUsage::Media, content: AppFocusContent::Speech,
+            accept_delayed_gain: false, pause_when_ducked: true,
+        },
+    ) }) else { return 9; };
+    if request.state() != AppFocusState::Prepared { return 10; }
+    let decision = request.request(&main);
+    let granted = matches!(decision, Ok(FocusDecision::Granted))
+        && request.state() == AppFocusState::Granted;
+    if env.exception_pending().unwrap_or(true) {
+        // This is a CI native boundary with no caller handling the request
+        // exception; clear it only to attempt exact fixture cleanup.
+        let _ = env.discard_pending_exception();
+    }
+    if request.abandon(&main).is_err() || request.state() != AppFocusState::Closed { return 11; }
+    if granted { 0 } else { 12 }
+}

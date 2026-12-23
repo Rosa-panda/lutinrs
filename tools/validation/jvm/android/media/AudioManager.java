@@ -21,10 +21,21 @@ public final class AudioManager {
     public interface OnAudioFocusChangeListener { void onAudioFocusChange(int focus); }
     public int focusResult=1, requests, abandons, mode, selected=-1;
     public boolean failFirstAbandon;
+    public boolean focusOnlyFixture, throwOnFocusOnlyRequest;
     private boolean returnUnmatchedRoute;
     public AudioFocusRequest active;
     public final java.util.List<String> operations = new java.util.ArrayList<>();
     public int requestAudioFocus(AudioFocusRequest request) {
+        if (focusOnlyFixture) {
+            if (request.gain != 1 || request.attributes.usage != 1 || request.attributes.content != 1
+                    || !request.pauseOnDuck || !request.delayed || request.listener == null || request.handler == null)
+                throw new AssertionError("wrong focus-only attributes");
+            ++requests;
+            operations.add("focus-only");
+            active = request; // Android can keep its local listener even on refusal.
+            if (throwOnFocusOnlyRequest) throw new SecurityException("fixture focus request");
+            return focusResult;
+        }
         if (request.gain != 2 || request.attributes.usage != 2 || request.attributes.content != 1
                 || !request.pauseOnDuck || request.listener == null || request.handler == null)
             throw new AssertionError("wrong communication audio attributes");

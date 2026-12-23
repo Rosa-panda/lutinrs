@@ -123,6 +123,12 @@ pub use voip_account::{
 };
 #[path = "communication_audio.rs"]
 mod communication_audio;
+#[path = "app_audio_focus.rs"]
+mod app_audio_focus;
+pub use app_audio_focus::{
+    AppAudioFocusRequest, AppFocusCallbackToken, AppFocusContent, AppFocusError, AppFocusGain,
+    AppFocusOptions, AppFocusState, AppFocusUsage,
+};
 #[path = "dialer.rs"]
 mod dialer;
 pub use dialer::{

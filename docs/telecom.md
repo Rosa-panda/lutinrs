@@ -611,3 +611,21 @@ This diagnostic runs only on the isolated emulator and observes Android
 15's public [foreground audio focus requirement](https://developer.android.com/media/optimize/audio-focus#android-12)
 rather than trying to relax eligibility checks. See [Android 15 focus stack](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/services/core/java/com/android/server/audio/MediaFocusControl.java#L319-L329)
 and [listener Handler dispatch](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/media/java/android/media/AudioManager.java#L4057-L4074).
+
+### App audio focus without entering communication mode
+
+Use `MainThread::prepare_app_audio_focus` if your app needs an
+AudioFocusRequest without changing Android's mode or communication route.
+Choose typed gain, usage and content, plus deliberate delayed-gain and
+ducking behavior. Preparation does not ask for focus. Request once when
+the user starts the app feature, capture the exact callback token and
+listener, and forward the app's own events to `observe`. A permanent
+loss or an abandon attempt immediately stops accepting callbacks
+through that request. Explicitly abandon the request even after Android
+refuses or a JNI operation fails; the Java framework can retain its
+local listener after submission fails. A refused abandon is retryable
+with the same identity.
+
+The test does not open playback, touch a microphone, update the audio
+mode or route, or place a call. See [Android 15 foreground focus requirements](https://developer.android.com/media/optimize/audio-focus)
+and [Android AudioFocusRequest.Builder](https://developer.android.com/reference/android/media/AudioFocusRequest.Builder).

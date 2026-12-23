@@ -34,6 +34,7 @@ public final class JniSmoke {
     private static native int sharesheet(android.app.Activity activity);
     private static native int dialer(android.app.Activity activity, boolean prefill);
     private static native int notifications(android.app.Activity activity, boolean available);
+    private static native int appAudioFocusFixture(android.content.Context context, int scenario);
     private static native int communicationAudioFixture(android.content.Context context, int mode,
             android.media.AudioDeviceInfo exact, android.media.AudioDeviceInfo stale);
     private static int communicationAudio(android.content.Context context, int mode) {
@@ -435,6 +436,26 @@ public final class JniSmoke {
         catalogFixture.provideCamera = true;
         if (cameraConcurrentStreams(catalogFixture, 11) != 0)
             throw new AssertionError("catalog query did not preserve the platform error");
+        for (int scenario = 0; scenario <= 4; ++scenario) {
+            var focusContext = new android.content.Context();
+            focusContext.audio.focusOnlyFixture = true;
+            focusContext.audio.focusResult = scenario == 1 ? 0 : scenario == 2 ? 2 : 1;
+            focusContext.audio.failFirstAbandon = scenario == 2;
+            focusContext.audio.throwOnFocusOnlyRequest = scenario == 4;
+            int prior = android.os.Build.VERSION.SDK_INT;
+            if (scenario == 3) android.os.Build.VERSION.SDK_INT = 25;
+            try {
+                if (appAudioFocusFixture(focusContext, scenario) != 0)
+                    throw new AssertionError("focus-only request state mismatch " + scenario);
+            } finally {
+                android.os.Build.VERSION.SDK_INT = prior;
+            }
+            if (focusContext.audio.requests != (scenario == 3 ? 0 : 1)
+                    || focusContext.audio.abandons != (scenario == 3 ? 0 : scenario == 2 ? 2 : 1)
+                    || focusContext.audio.mode != 0 || focusContext.audio.selected != -1
+                    || focusContext.audio.active != null)
+                throw new AssertionError("focus-only request touched route/mode or leaked request");
+        }
         String[] dialFixtureUris = { "tel:%2B12025550123", "tel:2025550123", null, "tel:2025550123",
                 "tel:*%2306%23", "tel:2025550123#", "tel://2025550123", "tel:%252B12025550123",
                 "content://fixture/2025550123", "tel:" + new String(new char[96]).replace('\0', '1'),

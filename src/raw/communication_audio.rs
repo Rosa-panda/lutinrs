@@ -193,7 +193,7 @@ pub struct CommunicationAudioSession<'owner, 'vm> {
     render_output: crate::audio::SessionRenderGate,
 }
 
-unsafe fn object<'env, 'thread>(
+pub(super) unsafe fn object<'env, 'thread>(
     env: &'env Env<'thread>,
     receiver: NonNull<c_void>,
     id: NonNull<c_void>,
@@ -221,7 +221,7 @@ unsafe fn object<'env, 'thread>(
         op,
     )
 }
-unsafe fn make<'env, 'thread>(
+pub(super) unsafe fn make<'env, 'thread>(
     env: &'env Env<'thread>,
     class: &LocalClass<'_, 'thread>,
     sig: &CStr,
@@ -248,7 +248,7 @@ unsafe fn make<'env, 'thread>(
         "audio constructor",
     )
 }
-unsafe fn mutate<'env, 'thread>(
+pub(super) unsafe fn mutate<'env, 'thread>(
     env: &'env Env<'thread>,
     value: OwnedRef<'env, 'thread>,
     class: &LocalClass<'_, 'thread>,

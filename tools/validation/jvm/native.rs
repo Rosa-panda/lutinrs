@@ -2725,3 +2725,78 @@ extern "system" fn Java_JniSmoke_incomingDialFixture(
     }
     0
 }
+
+#[no_mangle]
+extern "system" fn Java_JniSmoke_appAudioFocusFixture(
+    ptr: *mut c_void, _: *mut c_void, context: *mut c_void, scenario: i32,
+) -> i32 {
+    use raw::android::{
+        AppFocusContent, AppFocusError as E, AppFocusGain, AppFocusOptions,
+        AppFocusState as S, AppFocusUsage, FocusChange, FocusDecision,
+    };
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let vm = env.java_vm().unwrap();
+    let main = env.android_main_thread().unwrap().unwrap();
+    let context = NonNull::new(context).unwrap();
+    let factory = env.find_class(c"JniSmoke$FocusFixture").unwrap();
+    let listener = unsafe { factory.alloc_instance() }.unwrap();
+    let other = unsafe { factory.alloc_instance() }.unwrap();
+    let receiver = NonNull::new(listener.as_raw()).unwrap();
+    let wrong = NonNull::new(other.as_raw()).unwrap();
+    let options = AppFocusOptions {
+        gain: AppFocusGain::Gain, usage: AppFocusUsage::Media, content: AppFocusContent::Speech,
+        accept_delayed_gain: true, pause_when_ducked: true,
+    };
+    let request = unsafe { main.prepare_app_audio_focus(&vm, context, &listener, options) }.unwrap();
+    if scenario == 3 {
+        assert!(request.is_none());
+        return 0;
+    }
+    let mut request = request.unwrap();
+    let token = request.callback_token();
+    assert_eq!(request.state(), S::Prepared);
+    assert_eq!(unsafe { request.observe(&main, token, receiver, 1) }, Err(E::WrongOrInactiveCallback));
+    match scenario {
+        0 => {
+            let mut foreign = unsafe { main.prepare_app_audio_focus(&vm, context, &other, options) }.unwrap().unwrap();
+            assert_eq!(request.request(&main).unwrap(), FocusDecision::Granted);
+            assert_eq!(request.request(&main), Err(E::RequestAlreadyAttempted));
+            assert_eq!(unsafe { request.observe(&main, foreign.callback_token(), receiver, -2) }, Err(E::WrongOrInactiveCallback));
+            assert_eq!(unsafe { request.observe(&main, token, wrong, -2) }, Err(E::WrongOrInactiveCallback));
+            assert_eq!(unsafe { request.observe(&main, token, receiver, -2) }, Ok(FocusChange::LossTransient));
+            assert_eq!(request.state(), S::Suspended);
+            unsafe { request.observe(&main, token, receiver, 1) }.unwrap();
+            assert_eq!(request.state(), S::Granted);
+            unsafe { request.observe(&main, token, receiver, -3) }.unwrap();
+            assert_eq!(request.state(), S::Duck);
+            assert_eq!(unsafe { request.observe(&main, token, receiver, 54) }, Ok(FocusChange::Unknown(54)));
+            assert_eq!(request.state(), S::Duck);
+            unsafe { request.observe(&main, token, receiver, -1) }.unwrap();
+            assert_eq!(request.state(), S::CleanupRequired);
+            assert_eq!(unsafe { request.observe(&main, token, receiver, 1) }, Err(E::WrongOrInactiveCallback));
+            foreign.abandon(&main).unwrap(); // Prepared -> closed without a platform call.
+        }
+        1 => {
+            assert_eq!(request.request(&main).unwrap(), FocusDecision::Denied);
+            assert_eq!(request.state(), S::CleanupRequired);
+        }
+        2 => {
+            assert_eq!(request.request(&main).unwrap(), FocusDecision::Delayed);
+            assert_eq!(request.state(), S::Delayed);
+            assert_eq!(unsafe { request.observe(&main, token, receiver, 1) }, Ok(FocusChange::Gain));
+            assert_eq!(request.abandon(&main), Err(E::AbandonRejected(0)));
+            assert_eq!(request.state(), S::CleanupRequired);
+            assert_eq!(unsafe { request.observe(&main, token, receiver, 1) }, Err(E::WrongOrInactiveCallback));
+        }
+        4 => {
+            assert_eq!(request.request(&main), Err(E::Bridge(Error::PendingException)));
+            assert!(env.discard_pending_exception().unwrap());
+            assert_eq!(request.state(), S::CleanupRequired);
+        }
+        _ => return 1,
+    }
+    request.abandon(&main).unwrap();
+    assert_eq!(request.state(), S::Closed);
+    request.abandon(&main).unwrap();
+    0
+}

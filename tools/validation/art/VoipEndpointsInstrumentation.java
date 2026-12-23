@@ -393,6 +393,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native AudioManager.OnAudioFocusChangeListener newLiveAudioFocusFixture(ClassLoader loader);
     private static native void armLiveAudioFocusFixture(int handlerTid);
     private static native int liveAudioFocusPhase();
+    private static native int verifyRustFocusOnlyRequest(Context context, ClassLoader loader);
     private static native int verifyProximityFixture(Context context);
 
     @Override public void onCreate(Bundle arguments) {
@@ -478,6 +479,17 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                             .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
             if (!visible.awaitWindowFocus())
                 throw new IllegalStateException("fixture Activity did not become the top window");
+
+            final AudioFocusFixtureActivity foreground = visible;
+            final int[] rustFocus = {-1};
+            runOnMainSync(new Runnable() {
+                @Override public void run() {
+                    rustFocus[0] = verifyRustFocusOnlyRequest(foreground, foreground.getClassLoader());
+                }
+            });
+            if (rustFocus[0] != 0) throw new IllegalStateException("Rust focus-only request " + rustFocus[0]);
+            result.putString("lutinrs_native_focus_only_request",
+                    "verified Rust app focus-only prepare request and abandon on the foreground emulator Activity");
 
             manager = visible.getSystemService(AudioManager.class);
             if (manager == null) throw new IllegalStateException("missing AudioManager");
