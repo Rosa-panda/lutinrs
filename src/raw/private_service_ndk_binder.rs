@@ -81,6 +81,20 @@ impl<'thread> ScopedLocalServiceBinder<'_, 'thread> {
         unsafe { (self.api.alive)(self.handle.as_ptr()) }
     }
 
+    /// Call the fixed scalar protocol on a connected app-owned Rust Binder.
+    /// Java-owned or differently typed endpoints are rejected without a
+    /// transaction. This is synchronous; handlers must not wait for the
+    /// Android main thread while a binding callback is active.
+    pub fn call_app_local_scalar(
+        &self,
+        operation: u16,
+        value: i64,
+    ) -> Result<i64, crate::native::LocalBinderError> {
+        // SAFETY: construction rejected remote endpoints and this scope
+        // holds a strong reference throughout the call.
+        unsafe { crate::native::call_scoped_app_binder(self.handle, operation, value) }
+    }
+
     /// Reproject this scoped native Binder into a JNI local reference in
     /// the same frame. The caller owns only the returned local handle.
     pub fn java_local(&self) -> Result<LocalInstance<'_, 'thread>, PrivateNdkBinderError> {
@@ -142,8 +156,8 @@ impl<'thread> Env<'thread> {
 
 impl PrivateServiceSession<'_, '_> {
     /// Borrow a local NDK Binder after this app-private service has connected.
-    /// Rejects remote endpoints, does not transact, and independently balances
-    /// native reference ownership. The handle never escapes this operation.
+    /// Rejects remote endpoints, performs no implicit transaction, and
+    /// independently balances native reference ownership. The handle never escapes this operation.
     pub fn with_connected_native_binder<T>(
         &self,
         main: &MainThread<'_, '_>,

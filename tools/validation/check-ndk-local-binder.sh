@@ -20,6 +20,7 @@ _Static_assert(__builtin_types_compatible_p(AIBinder_Class_onTransact,binder_sta
 TYPE(AIBinder_Class_define,AIBinder_Class*(*)(const char*,AIBinder_Class_onCreate,AIBinder_Class_onDestroy,AIBinder_Class_onTransact));
 TYPE(AIBinder_new,AIBinder*(*)(const AIBinder_Class*,void*));
 TYPE(AIBinder_decStrong,void(*)(AIBinder*));
+TYPE(AIBinder_getClass,const AIBinder_Class*(*)(AIBinder*));
 TYPE(AIBinder_getCallingPid,pid_t(*)(void));
 TYPE(getpid,pid_t(*)(void));
 TYPE(AIBinder_fromJavaBinder,AIBinder*(*)(JNIEnv*,jobject));

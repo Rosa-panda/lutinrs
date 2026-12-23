@@ -162,7 +162,15 @@ public final class TelecomBindingProbe extends Instrumentation {
                             int rustStatus = checkGeneratedConnection(getTargetContext(), 2);
                             if (rustStatus == 0) {
                                 output.putString("lutinrs_rust_service_bind", "verified Rust-generated Service returned its app-local NDK Binder on ART");
-                                result = Activity.RESULT_OK;
+                                // Recheck the Java-owned Binder now that the real Rust
+                                // endpoint class exists, not just with an empty class slot.
+                                int foreignStatus = checkPrivateBinding(getTargetContext());
+                                if (foreignStatus == 0) {
+                                    output.putString("lutinrs_rust_service_scalar", "verified NDK Parcel scalar reply, typed rejection, and wrong-class refusal on ART");
+                                    result = Activity.RESULT_OK;
+                                } else {
+                                    output.putInt("lutinrs_rust_service_scalar_failure", foreignStatus);
+                                }
                             } else {
                                 output.putInt("lutinrs_rust_service_bind_failure", rustStatus);
                             }

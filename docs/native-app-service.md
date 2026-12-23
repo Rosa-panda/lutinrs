@@ -96,7 +96,7 @@ the observed own-service handle via NDK `AIBinder_fromJavaBinder`. One
 all-or-nothing symbol table is cached with a single library reference. It
 rejects a remote proxy, balances the single strong reference with
 `AIBinder_decStrong`, and can project it back to a JNI local handle in
-the same frame. The typed scope does not perform transactions, look up
+the same frame. Conversion itself does not perform a transaction, look up
 services, expose native pointers or cross into another process. The app
 fixture verifies an actual local Binder identity after the Java–NDK–Java
 round trip and confirms it is no longer available via the session after
@@ -145,3 +145,14 @@ fixed local Binder protocol validates the native caller's process ID
 before parsing requests, so a forwarded alias does not make it a
 cross-process protocol. The fixture's service handler uses synthetic
 data only.
+
+The scoped Android connection can invoke the library's fixed scalar
+protocol on a Rust-owned endpoint. This uses the existing NDK Parcel
+transport and compares the actual class pointer from
+[`AIBinder_getClass`](https://developer.android.com/ndk/reference/group/ndk-binder#aibinder_getclass)
+with the class created by this library. It never associates a class
+on a foreign object. [Pinned AOSP Binder implementation](https://android.googlesource.com/platform/frameworks/native/+/cc2ff7f0976ad91ef6135b89e0e9721c427ae295/libs/binder/ndk/ibinder.cpp)
+preserves the original NDK Binder when that Binder is re-imported.
+The ART fixture expects a native scalar reply, a typed application
+rejection, and rejection of the separate Java-owned Binder without
+sending it a transaction.

@@ -38,7 +38,13 @@ extern "system" fn Java_dev_lutinrs_bindingprobe_RustPrivateService_onBind(
     };
     // The fixture exports only its own process-local Rust Binder. The
     // handler has no operations beyond this synthetic scalar echo.
-    let Ok(binder) = AppLocalBinder::new(|_, value| Ok(value)) else {
+    let Ok(binder) = AppLocalBinder::new(|operation, value| {
+        if operation == 7 {
+            Ok(value.wrapping_add(11))
+        } else {
+            Err(std::num::NonZeroI32::new(-23).expect("nonzero fixture code"))
+        }
+    }) else {
         return ptr_null();
     };
     let Ok(java) = (unsafe { env.return_private_service_binder(service, &binder) }) else {
@@ -193,6 +199,10 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_finishPrivateSe
         probe_stage(c"after Java Binder projection");
         // SAFETY: JNI references are both live app-local Binder identities.
         native.is_alive()
+            && matches!(
+                native.call_app_local_scalar(7, 1),
+                Err(lutin_android_bridge::native::LocalBinderError::UnexpectedEndpointClass)
+            )
             && matches!(
                 unsafe { env.is_same_object(projected, delivered) },
                 Ok(true)
@@ -349,7 +359,15 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_generatedPrivat
                 .checked_sub(baseline)
                 != Some(1)
                 || !matches!(
-                    session.with_connected_native_binder(&main, |binder| binder.is_alive()),
+                    session.with_connected_native_binder(&main, |binder| {
+                        binder.is_alive()
+                            && matches!(binder.call_app_local_scalar(7, 31), Ok(42))
+                            && matches!(
+                                binder.call_app_local_scalar(8, 31),
+                                Err(lutin_android_bridge::native::LocalBinderError::Rejected(code))
+                                    if code.get() == -23
+                            )
+                    }),
                     Ok(Some(true))
                 )
             {

@@ -102,6 +102,7 @@ struct Api {
     new: unsafe extern "C" fn(*const Class, *mut c_void) -> *mut Binder,
     dec: unsafe extern "C" fn(*mut Binder),
     calling_pid: unsafe extern "C" fn() -> i32,
+    get_class: unsafe extern "C" fn(*mut Binder) -> *const Class,
     weak_new: unsafe extern "C" fn(*mut Binder) -> *mut WeakBinder,
     weak_drop: unsafe extern "C" fn(*mut WeakBinder),
     weak_promote: unsafe extern "C" fn(*mut WeakBinder) -> *mut Binder,
@@ -167,6 +168,10 @@ fn api() -> Result<&'static Api, LocalBinderError> {
             ),
             dec: symbol!(c"AIBinder_decStrong", unsafe extern "C" fn(*mut Binder)),
             calling_pid: symbol!(c"AIBinder_getCallingPid", unsafe extern "C" fn() -> i32),
+            get_class: symbol!(
+                c"AIBinder_getClass",
+                unsafe extern "C" fn(*mut Binder) -> *const Class
+            ),
             weak_new: symbol!(
                 c"AIBinder_Weak_new",
                 unsafe extern "C" fn(*mut Binder) -> *mut WeakBinder
@@ -555,6 +560,7 @@ unsafe extern "C" fn on_transact(
 }
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum LocalBinderError {
+    UnexpectedEndpointClass,
     Unsupported,
     NullResult,
     HandlerPanicked,
@@ -804,11 +810,7 @@ impl AppLocalBinder {
         invoke(|| (self.state.handler)(operation, value))?.map_err(LocalBinderError::Rejected)
     }
     pub fn call_serialized(&self, operation: u16, value: i64) -> Result<i64, LocalBinderError> {
-        let input = self.prepare(operation)?;
-        check("AParcel_writeInt64", unsafe {
-            (self.api.write64)(input.raw, value)
-        })?;
-        self.transact(input, CALL)
+        self.transport().scalar(operation, value)
     }
 
     /// Pass one app-owned descriptor as a borrow. Android writes a
@@ -823,11 +825,12 @@ impl AppLocalBinder {
             return Err(LocalBinderError::DescriptorHandlerNotConfigured);
         }
         let (write_fd, _) = self.api.fd.ok_or(LocalBinderError::Unsupported)?;
-        let input = self.prepare(operation)?;
+        let transport = self.transport();
+        let input = transport.prepare(operation)?;
         check("AParcel_writeParcelFileDescriptor", unsafe {
             write_fd(input.raw, fd.as_raw_fd())
         })?;
-        self.transact(input, CALL_FD)
+        transport.transact(input, CALL_FD)
     }
 
     /// Serialize a non-null bounded byte array to the same-process handler.
@@ -845,11 +848,12 @@ impl AppLocalBinder {
         }
         let size = bytes.len() as i32; // checked against the configured 64 KiB maximum.
         let (write, _) = self.api.bytes.ok_or(LocalBinderError::Unsupported)?;
-        let input = self.prepare(operation)?;
+        let transport = self.transport();
+        let input = transport.prepare(operation)?;
         check("AParcel_writeByteArray", unsafe {
             write(input.raw, bytes.as_ptr().cast(), size)
         })?;
-        self.transact(input, CALL_BYTES)
+        transport.transact(input, CALL_BYTES)
     }
 
     /// Call the bounded same-process byte reply handler. A successful reply
@@ -902,11 +906,12 @@ impl AppLocalBinder {
             });
         }
         let (write, read) = self.api.bytes.ok_or(LocalBinderError::Unsupported)?;
-        let input = self.prepare(operation)?;
+        let transport = self.transport();
+        let input = transport.prepare(operation)?;
         check("AParcel_writeByteArray", unsafe {
             write(input.raw, bytes.as_ptr().cast(), bytes.len() as i32)
         })?;
-        let output = self.transact_parcel(input, CALL_BYTE_REPLY)?;
+        let output = transport.transact_parcel(input, CALL_BYTE_REPLY)?;
         let mut envelope = 0;
         check("AParcel_readInt32 byte reply envelope", unsafe {
             (self.api.read32)(output.raw, &mut envelope)
@@ -945,11 +950,12 @@ impl AppLocalBinder {
             return Err(LocalBinderError::SealedPayloadTooLarge { maximum: handler.maximum });
         }
         let (write, read) = self.api.fd.ok_or(LocalBinderError::Unsupported)?;
-        let input = self.prepare(operation)?;
+        let transport = self.transport();
+        let input = transport.prepare(operation)?;
         check("AParcel_writeParcelFileDescriptor sealed request", unsafe {
             write(input.raw, memory.as_fd().as_raw_fd())
         })?;
-        let output = self.transact_parcel(input, CALL_SEALED_REPLY)?;
+        let output = transport.transact_parcel(input, CALL_SEALED_REPLY)?;
         let mut envelope = 0;
         check("AParcel_readInt32 sealed reply envelope", unsafe {
             (self.api.read32)(output.raw, &mut envelope)
@@ -974,6 +980,29 @@ impl AppLocalBinder {
         }
     }
 
+    fn transport(&self) -> LocalParcelTransport {
+        LocalParcelTransport {
+            api: self.api,
+            binder: self.binder,
+        }
+    }
+}
+
+// A raw transport is internal only and never escapes the strong owner
+// that constructs it. It does not receive a caller-chosen transaction code.
+struct LocalParcelTransport {
+    api: &'static Api,
+    binder: NonNull<Binder>,
+}
+
+impl LocalParcelTransport {
+    fn scalar(&self, operation: u16, value: i64) -> Result<i64, LocalBinderError> {
+        let input = self.prepare(operation)?;
+        check("AParcel_writeInt64", unsafe {
+            (self.api.write64)(input.raw, value)
+        })?;
+        self.transact(input, CALL)
+    }
     fn prepare(&self, operation: u16) -> Result<OwnedParcel<'_>, LocalBinderError> {
         let mut input = OwnedParcel {
             api: self.api,
@@ -991,11 +1020,11 @@ impl AppLocalBinder {
         Ok(input)
     }
 
-    fn transact_parcel<'a>(
-        &'a self,
-        mut input: OwnedParcel<'a>,
+    fn transact_parcel<'parcel>(
+        &'parcel self,
+        mut input: OwnedParcel<'parcel>,
         code: u32,
-    ) -> Result<OwnedParcel<'a>, LocalBinderError> {
+    ) -> Result<OwnedParcel<'parcel>, LocalBinderError> {
         let mut output = OwnedParcel {
             api: self.api,
             raw: ptr::null_mut(),
@@ -1034,6 +1063,25 @@ impl AppLocalBinder {
         Ok(value)
     }
 }
+// SAFETY: caller retains a live strong reference and already verified
+// the native endpoint is same-process. Compare the exact class object,
+// not a descriptor string, and never associate a foreign endpoint.
+pub(crate) unsafe fn call_scoped_app_binder(
+    binder: NonNull<c_void>,
+    operation: u16,
+    value: i64,
+) -> Result<i64, LocalBinderError> {
+    let api = api()?;
+    let binder = binder.cast();
+    let Some(Some(expected)) = CLASS.get() else {
+        return Err(LocalBinderError::UnexpectedEndpointClass);
+    };
+    if !ptr::eq(unsafe { (api.get_class)(binder.as_ptr()) }, expected.0.as_ptr()) {
+        return Err(LocalBinderError::UnexpectedEndpointClass);
+    }
+    LocalParcelTransport { api, binder }.scalar(operation, value)
+}
+
 impl Drop for AppLocalBinder {
     fn drop(&mut self) {
         unsafe {

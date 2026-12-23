@@ -28,4 +28,5 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_null_private_bind=verified ac
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_private_binder_lease=verified exact connected Binder and absence after unbind on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_private_ndk_binder=verified same-process Java Binder NDK round trip and scoped release on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_rust_service_bind=verified Rust-generated Service returned its app-local NDK Binder on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_rust_service_scalar=verified NDK Parcel scalar reply, typed rejection, and wrong-class refusal on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1
