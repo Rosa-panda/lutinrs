@@ -221,6 +221,17 @@ impl BufferLayout {
         let offset = row * self.stride_bytes;
         Some(offset..offset + self.row_bytes)
     }
+
+    /// Visible byte span for a rectangle-relative row, excluding padding.
+    pub fn visible_region_row(self, rect: PixelRect, row: usize) -> Option<core::ops::Range<usize>> {
+        if !rect.fits_in(self.width, self.height) || row >= rect.y().len() {
+            return None;
+        }
+        let full = self.visible_row(rect.y().start + row)?;
+        let bpp = self.format.bytes_per_pixel()?;
+        let x = rect.x();
+        Some(full.start + x.start * bpp..full.start + x.end * bpp)
+    }
 }
 /// Copy exactly the visible packed image. Tight strides take one memcpy,
 /// padded strides copy only initialized rows, leaving padding undefined.
@@ -625,4 +636,17 @@ fn right_angle_buffer_transforms_are_exact() {
         [0, 4, 3, 7]
     );
     assert_eq!(BufferRotation::from_clockwise_degrees(45), None);
+}
+
+#[cfg(test)]
+#[test]
+fn region_rows_never_include_margin_or_stride_padding() {
+    let layout = BufferLayout::new(7, 5, 12, PixelFormat::Rgba8888).unwrap();
+    let sub = PixelRect::new(2, 1, 5, 3).unwrap();
+    assert_eq!(layout.visible_region_row(sub, 0), Some(56..68));
+    assert_eq!(layout.visible_region_row(sub, 1), Some(104..116));
+    assert_eq!(layout.visible_region_row(sub, 2), None);
+    assert_eq!(layout.visible_region_row(sub, usize::MAX), None);
+    assert_eq!(layout.visible_region_row(PixelRect::new(2, 1, 8, 3).unwrap(), 0), None);
+    assert_eq!(layout.visible_region_row(PixelRect::new(6, 4, 7, 5).unwrap(), 0), Some(216..220));
 }

@@ -154,3 +154,21 @@ The packed allocation owner records its successful native lock, not only the
 temporary Rust guard. Forgetting a guard does not permit reacquisition or use
 of the allocation through the library's checked GPU/JNI handoffs. The
 allocation releases that remaining lock before its reference on drop.
+
+### Write only a packed-buffer rectangle
+
+`HardwareBuffer::lock_write_region` passes a checked nonempty
+`PixelRect` to `AHardwareBuffer_lock`. The Rust guard exposes only
+rectangle-relative visible row bytes, as `MaybeUninit`; it offers
+neither row padding nor a full-buffer address. The caller must still
+have exclusive CPU/GPU access to the *whole allocation* while writing,
+and completed synchronization for prior readers and writers. The
+guard uses the same synchronous or owned-fence unlock path as a full
+write. This is not a cross-app import, partial concurrency contract, or
+claim that the platform does less cache work.
+
+The API 35 fixture verifies out-of-bounds refusal without an outstanding
+lock, exact in-rectangle rows, and matching sentinel pixels outside the
+rectangle after native unlock/relock. See
+[NDK AHardwareBuffer_lock](https://developer.android.com/ndk/reference/group/a-hardware-buffer#ahardwarebuffer_lock)
+and [pinned AOSP lock bridge](https://android.googlesource.com/platform/frameworks/native/%2B/5549004ed039df3f9efc5bc7d203fa68806266c8/libs/nativewindow/AHardwareBuffer.cpp).

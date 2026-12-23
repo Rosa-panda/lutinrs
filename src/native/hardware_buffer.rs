@@ -5,7 +5,7 @@ pub use channel::{app_hardware_buffer_channel, AppHardwareBufferReceiver, AppHar
 mod p010;
 pub use p010::{P010HardwareBuffer, P010HardwareError, P010HardwareRead};
 
-use super::{BufferLayout, LayoutError, NativeSyncFence, PixelFormat, SyncFenceStatus};
+use super::{BufferLayout, LayoutError, NativeSyncFence, PixelFormat, PixelRect, SyncFenceStatus};
 use core::{
     ffi::c_void,
     marker::PhantomData,
@@ -32,13 +32,6 @@ struct Description {
     rfu0: u32,
     rfu1: u64,
 }
-#[repr(C)]
-struct Rect {
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
-}
 const _: () = {
     assert!(core::mem::offset_of!(Description, usage) == 16);
     assert!(core::mem::offset_of!(Description, stride) == 24);
@@ -55,7 +48,7 @@ unsafe extern "C" {
         buffer: *mut Buffer,
         usage: u64,
         fence: i32,
-        rect: *const Rect,
+        rect: *const PixelRect,
         out: *mut *mut c_void,
     ) -> i32;
     fn AHardwareBuffer_unlock(buffer: *mut Buffer, fence: *mut i32) -> i32;
@@ -64,7 +57,7 @@ type LockAndGetInfo = unsafe extern "C" fn(
     *mut Buffer,
     u64,
     i32,
-    *const Rect,
+    *const PixelRect,
     *mut *mut c_void,
     *mut i32,
     *mut i32,
@@ -181,6 +174,7 @@ pub enum HardwareBufferError {
     Poisoned,
     LockOutstanding,
     InvalidRow,
+    InvalidRegion,
     ReadUsageNotDeclared,
     UnexpectedMappedLayout,
     FenceQuery(Option<i32>),
@@ -515,6 +509,22 @@ impl HardwareBuffer {
         })
     }
 
+    /// Limit native CPU writes to a nonempty region of this app-owned buffer.
+    /// All rows are relative to the region and padding remains inaccessible.
+    ///
+    /// # Safety
+    /// The caller guarantees completed prior GPU use and exclusive access to
+    /// the allocation during the lock, including outside the region.
+    pub unsafe fn lock_write_region(
+        &mut self, region: PixelRect,
+    ) -> Result<HardwareWriteRegion<'_>, HardwareBufferError> {
+        if !region.fits_in(self.layout.width(), self.layout.height()) {
+            return Err(HardwareBufferError::InvalidRegion);
+        }
+        let bits = self.lock_cpu_region(CPU_WRITE_OFTEN, Some(&region))?;
+        Ok(HardwareWriteRegion { write: HardwareWrite { owner: self, bits }, region })
+    }
+
     /// Try to enter an app-owned CPU write only after an explicit
     /// successful release fence. A pending dependency returns None
     /// before AHardwareBuffer_lock; an errored/unknown fence is rejected.
@@ -539,10 +549,17 @@ impl HardwareBuffer {
 
     // Used only from checked public lock entry points with exclusive access.
     fn lock_cpu(&mut self, usage: u64) -> Result<NonNull<u8>, HardwareBufferError> {
+        self.lock_cpu_region(usage, None)
+    }
+
+    fn lock_cpu_region(
+        &mut self, usage: u64, region: Option<&PixelRect>,
+    ) -> Result<NonNull<u8>, HardwareBufferError> {
         self.check_cpu_usage(usage)?;
         let mut address = ptr::null_mut();
+        let rect = region.map_or(ptr::null(), |region| region as *const PixelRect);
         status("AHardwareBuffer_lock", unsafe {
-            AHardwareBuffer_lock(self.ptr.as_ptr(), usage, -1, ptr::null(), &mut address)
+            AHardwareBuffer_lock(self.ptr.as_ptr(), usage, -1, rect, &mut address)
         })?;
         self.cpu_locked = true;
         let Some(bits) = NonNull::new(address.cast::<u8>()) else {
@@ -686,5 +703,34 @@ impl HardwareWrite<'_> {
 impl Drop for HardwareWrite<'_> {
     fn drop(&mut self) {
         let _ = self.unlock(false);
+    }
+}
+
+/// A native CPU write lock that cannot expose bytes outside its requested region.
+pub struct HardwareWriteRegion<'buffer> {
+    write: HardwareWrite<'buffer>,
+    region: PixelRect,
+}
+
+impl HardwareWriteRegion<'_> {
+    pub fn region(&self) -> PixelRect {
+        self.region
+    }
+
+    pub fn row_mut(&mut self, row: usize) -> Option<&mut [MaybeUninit<u8>]> {
+        let range = self.write.owner.layout.visible_region_row(self.region, row)?;
+        // SAFETY: NDK returns the allocation's base address. The checked
+        // visible region row stays in the rectangle and the exclusive lock.
+        Some(unsafe {
+            core::slice::from_raw_parts_mut(self.write.bits.as_ptr().add(range.start).cast(), range.len())
+        })
+    }
+
+    pub fn unlock_sync(self) -> Result<(), HardwareBufferError> {
+        self.write.unlock_sync()
+    }
+
+    pub fn unlock_sync_fence(self) -> Result<Option<NativeSyncFence>, HardwareBufferError> {
+        self.write.unlock_sync_fence()
     }
 }

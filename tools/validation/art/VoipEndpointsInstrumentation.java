@@ -110,6 +110,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     }
 
     private static native int holdOwnHardwareBuffer(Object buffer, Object wrong);
+    private static native int verifyHardwareWriteRegion();
     private static native int inspectRetainedHardwareBuffer();
     private static native HardwareBuffer exportOwnHardwareBuffer();
     private static native int inspectExportedHardwareIdentity(Object buffer);
@@ -840,6 +841,10 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 result.putString("lutinrs_java_hardware_buffer", "verified independent app HardwareBuffer owners across JNI on ART");
                 result.putString("lutinrs_hardware_buffer_identity", "same allocation across JNI handoffs with different identity for a separate allocation");
             } else result.putInt("lutinrs_java_hardware_buffer_failure", hardware);
+            int hardwareRegion = verifyHardwareWriteRegion();
+            if (hardwareRegion == 0) result.putString("lutinrs_native_hardware_write_region",
+                    "verified packed app buffer region writes and unchanged outside pixels");
+            else result.putInt("lutinrs_native_hardware_write_region_failure", hardwareRegion);
             if (memory == 0) result.putString("lutinrs_java_shared_memory", "verified independent native duplicate of app-owned Java SharedMemory on ART");
             else result.putInt("lutinrs_java_shared_memory_failure", memory);
             if (cameraVerified) {
@@ -872,7 +877,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 result.putInt("camera_metadata_verification_status", camera);
             }
             if (verification == 0 && failureVerification == 0 && disconnectVerification == 0 && network == 0 && producerFence == 0 && (p010 == 0 || p010 == 100)) {
-                if (cameraVerified && memory == 0 && hardware == 0 && motion == 0 && surface == 0 && texture == 0) code = Activity.RESULT_OK;
+                if (cameraVerified && memory == 0 && hardware == 0 && hardwareRegion == 0 && motion == 0 && surface == 0 && texture == 0) code = Activity.RESULT_OK;
                 result.putString("lutinrs_network_dex", "verified Rust-generated NetworkCallback construction and dispatch on ART");
                 result.putString("lutinrs_network_callback", "verified default-network ABI and permission refusal on ART");
                 result.putString("lutinrs_voip", "verified exact native VoIP endpoint choices on ART");

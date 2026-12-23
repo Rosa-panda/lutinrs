@@ -83,7 +83,7 @@ pub use frame_rate::{FrameRateCompatibility, FrameRateHint, FrameRateSwitch};
 #[cfg(target_os = "android")]
 pub use hardware_buffer::{
     app_hardware_buffer_channel, AppHardwareBufferReceiver, AppHardwareBufferSender,
-    HardwareAllocationSupport, HardwareBuffer, HardwareBufferError, HardwareBufferUsage, HardwareRead, HardwareWrite,
+    HardwareAllocationSupport, HardwareBuffer, HardwareBufferError, HardwareBufferUsage, HardwareRead, HardwareWrite, HardwareWriteRegion,
     HardwareBufferId, JavaHardwareBuffer, JavaHardwareBufferDescription,
     P010HardwareBuffer, P010HardwareError, P010HardwareRead,
 };
