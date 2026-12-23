@@ -468,7 +468,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         AudioManager manager = null;
         android.media.AudioFocusRequest requestA = null;
         android.media.AudioFocusRequest requestB = null;
-        boolean heldA = false, heldB = false;
+        android.media.AudioFocusRequest requestC = null;
+        boolean heldA = false, heldB = false, heldC = false;
         try {
             System.loadLibrary("lutinrs_runnable_demo");
             AudioManager.OnAudioFocusChangeListener listener = newLiveAudioFocusFixture(getClass().getClassLoader());
@@ -507,6 +508,10 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                     .setAudioAttributes(attributes)
                     .setOnAudioFocusChangeListener(new QuietFocusFixtureListener(), handler).build();
 
+            requestC = new android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(attributes)
+                    .setOnAudioFocusChangeListener(new QuietFocusFixtureListener(), handler).build();
+
             int grantedA = manager.requestAudioFocus(requestA);
             heldA = grantedA != AudioManager.AUDIOFOCUS_REQUEST_FAILED;
             if (grantedA != AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
@@ -522,6 +527,27 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 throw new IllegalStateException("could not abandon fixture request B");
             heldB = false;
             awaitNativeFocusPhase(2);
+            int grantedC = manager.requestAudioFocus(requestC);
+            heldC = grantedC != AudioManager.AUDIOFOCUS_REQUEST_FAILED;
+            if (grantedC != AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+                throw new IllegalStateException("permanent request C not granted: " + grantedC);
+            awaitNativeFocusPhase(3);
+            if (manager.abandonAudioFocusRequest(requestC) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+                throw new IllegalStateException("could not abandon fixture request C");
+            heldC = false;
+
+            // Bound the negative observation. Any further callback to A,
+            // including a spurious gain, is recorded as an invalid phase.
+            long observeUntil = android.os.SystemClock.elapsedRealtime() + 350;
+            do {
+                if (liveAudioFocusPhase() != 3)
+                    throw new IllegalStateException("permanently lost request received another callback");
+                Thread.sleep(20);
+            } while (android.os.SystemClock.elapsedRealtime() < observeUntil);
+            if (liveAudioFocusPhase() != 3)
+                throw new IllegalStateException("unexpected callback at the end of permanent-loss check");
+            result.putString("lutinrs_live_audio_focus_permanent",
+                    "verified native permanent loss and no regain in a bounded check after replacement release");
             if (manager.abandonAudioFocusRequest(requestA) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
                 throw new IllegalStateException("could not abandon fixture request A");
             heldA = false;
@@ -533,7 +559,11 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         } finally {
             armLiveAudioFocusFixture(0);
             try {
-                if (heldB && manager != null) manager.abandonAudioFocusRequest(requestB);
+                try {
+                    if (heldC && manager != null) manager.abandonAudioFocusRequest(requestC);
+                } finally {
+                    if (heldB && manager != null) manager.abandonAudioFocusRequest(requestB);
+                }
             } finally {
                 try {
                     if (heldA && manager != null) manager.abandonAudioFocusRequest(requestA);

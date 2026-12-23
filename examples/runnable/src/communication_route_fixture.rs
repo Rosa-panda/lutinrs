@@ -107,6 +107,7 @@ unsafe extern "system" fn live_focus_changed(_: *mut c_void, receiver: *mut c_vo
         Some(match (phase, value) {
             (0, -2) => 1, // AUDIOFOCUS_LOSS_TRANSIENT
             (1, 1) => 2,  // AUDIOFOCUS_GAIN on restore
+            (2, -1) => 3, // AUDIOFOCUS_LOSS, not eligible for restore
             _ => u8::MAX,
         })
     });

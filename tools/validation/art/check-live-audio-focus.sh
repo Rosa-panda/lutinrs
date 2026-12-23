@@ -10,4 +10,5 @@ printf '%s\n' "$result"
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_live_audio_focus=verified Android loss and regain on the intended native listener Handler without playback' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_focus_only_request=verified Rust app focus-only prepare request and abandon on the foreground emulator Activity' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_focus_pcm_gate=verified focus-owned AAudio gate stays pending before start and is retired on abandon' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_live_audio_focus_permanent=verified native permanent loss and no regain in a bounded check after replacement release' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1

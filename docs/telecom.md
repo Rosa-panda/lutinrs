@@ -639,3 +639,9 @@ re-arm. Permanent loss or abandon retires it even if abandonment fails.
 Apps implementing their own ducking need not attach the gate. The
 disposable test opens but never starts its AAudio stream, so it verifies
 request/gate state, not audible output or performance.
+
+The isolated focus stack fixture then uses a distinct long-term request.
+The first listener must receive permanent loss on its intended Handler;
+after the replacement abandons focus it must not regain focus during the
+bounded observation. See [Android 15 removal of definitively lost entries](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/services/core/java/com/android/server/audio/MediaFocusControl.java).
+This is a same-app focus stack test; it does not play or record audio.
