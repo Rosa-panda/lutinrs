@@ -118,6 +118,14 @@ pub enum NativeFacility {
     AppSocketRouting,
     DefaultNetworkPolicyCallback,
     CameraMetadata,
+    CreatedDocumentWrite,
+    SelectedDocumentOpenCancellation,
+    SelectedDocumentNoReplacePublication,
+    SelectedCameraAvailability,
+    SelectedCameraAvailabilityWake,
+    CameraDynamicRangeProfiles,
+    OwnDialerRoleObservation,
+    AppOwnedVoipAdmission,
     SystemFontMatching,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -253,6 +261,14 @@ impl NativeFacility {
         Self::AppSocketRouting,
         Self::DefaultNetworkPolicyCallback,
         Self::CameraMetadata,
+        Self::CreatedDocumentWrite,
+        Self::SelectedDocumentOpenCancellation,
+        Self::SelectedDocumentNoReplacePublication,
+        Self::SelectedCameraAvailability,
+        Self::SelectedCameraAvailabilityWake,
+        Self::CameraDynamicRangeProfiles,
+        Self::OwnDialerRoleObservation,
+        Self::AppOwnedVoipAdmission,
         Self::SystemFontMatching,
     ];
     /// Stable identifier used by the host capability matrix.
@@ -373,6 +389,14 @@ impl NativeFacility {
             Self::AppSocketRouting => "app-socket-routing",
             Self::DefaultNetworkPolicyCallback => "default-network-policy-callback",
             Self::CameraMetadata => "camera-metadata",
+            Self::CreatedDocumentWrite => "created-document-write",
+            Self::SelectedDocumentOpenCancellation => "selected-document-open-cancellation",
+            Self::SelectedDocumentNoReplacePublication => "selected-document-no-replace-publication",
+            Self::SelectedCameraAvailability => "selected-camera-availability",
+            Self::SelectedCameraAvailabilityWake => "selected-camera-availability-wake",
+            Self::CameraDynamicRangeProfiles => "camera-dynamic-range-profiles",
+            Self::OwnDialerRoleObservation => "own-dialer-role-observation",
+            Self::AppOwnedVoipAdmission => "app-owned-voip-admission",
             Self::SystemFontMatching => "system-font-matching",
         }
     }
@@ -470,7 +494,13 @@ impl NativeFacility {
             | AppOwnedVoipEndpointIdentity
             | AppOwnedVoipDisconnectReason
             | AppOwnedVoipCallbackBudget => (34, true),
-            DefaultNetworkCallback | CameraMetadata => (24, true),
+            DefaultNetworkCallback | CameraMetadata | SelectedCameraAvailability
+            | SelectedCameraAvailabilityWake => (24, true),
+            CreatedDocumentWrite | SelectedDocumentOpenCancellation => (19, true),
+            SelectedDocumentNoReplacePublication => (30, true),
+            CameraDynamicRangeProfiles => (33, true),
+            OwnDialerRoleObservation => (29, true),
+            AppOwnedVoipAdmission => (34, true),
         };
         NativeRequirement {
             min_api,

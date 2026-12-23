@@ -159,7 +159,7 @@ fn capabilities_reports_explicit_android_api_and_abi_without_acting_on_a_device(
             .lines()
             .any(|line| line == "aaudio-playback-timestamp\t26\tneeds-runtime-probe"));
     }
-    for api in [29, 30, 31, 33, 34, 35] {
+    for api in [18, 19, 23, 24, 29, 30, 31, 32, 33, 34, 35] {
         let api_arg = api.to_string();
         let run = invoke(tmp.path(), &["capabilities", "--api", &api_arg, "--abi", "arm64-v8a"]);
         assert!(run.status.success());
@@ -176,6 +176,14 @@ fn capabilities_reports_explicit_android_api_and_abi_without_acting_on_a_device(
             ("app-owned-voip-disconnect-reason", 34),
             ("aaudio-exact-output-device", 26),
             ("aaudio-boottime-playback-timestamp", 26),
+            ("created-document-write", 19),
+            ("selected-document-open-cancellation", 19),
+            ("selected-document-no-replace-publication", 30),
+            ("selected-camera-availability", 24),
+            ("selected-camera-availability-wake", 24),
+            ("camera-dynamic-range-profiles", 33),
+            ("own-dialer-role-observation", 29),
+            ("app-owned-voip-admission", 34),
         ] {
             let expected = if api < floor { "too-old" } else { "needs-runtime-probe" };
             let row = format!("{name}\t{floor}\t{expected}");

@@ -31,6 +31,18 @@ platform targets. `too-old` rejects the platform minimum;
 expected platform availability; `api-eligible` only clears the declared API
 floor. The command does not query ADB, drivers, hardware, or device policy.
 
+Recent rows distinguish camera readiness and its optional Looper wake
+(API 24), camera HDR profile metadata (API 33), user-selected document
+save and cancellation during resolver open (API 19), and the no-replace
+document publication step (API 30). The calling rows also distinguish
+this app's dialer-role observation (API 29) and its own VoIP admission
+(API 34). All need a runtime check: camera visibility, metadata support,
+URI grants/provider behavior, filesystem support, or the applicable
+Telecom permission and app account. These are individual platform floors, not promises that a
+generated app can target below its manifest's minimum API.
+See [camera metadata and readiness](native-camera-metadata.md) and
+[document save and import](created-document-save.md).
+
 Each subsystem should distinguish:
 
 1. **ABI** — the exact native or JNI signatures, constants and API
