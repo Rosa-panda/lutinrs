@@ -19,9 +19,13 @@ and [AOSP's per-buffer format forwarding](https://android.googlesource.com/platf
 
 The API 35 gate requires the Rust main-thread callback and a successful
 media worker in the *same process* on two cold launches. The API 26
-on-demand workflow retains the callback-only check. This gate does not
-verify a physical device, media performance, or the optional hardware
-buffer output of an external application.
+on-demand workflow retains the callback-only check. The API 35 worker
+also probes the exact app-owned CPU-readable RGBA hardware descriptor.
+Supported devices compare each initialized row against the ordinary output
+after synchronous unlock; unsupported devices report an explicit skip.
+A supported allocation, lock or conversion failure fails the gate. This is
+not a GPU performance measurement or a physical-device check. See the
+[Android NDK hardware buffer contract](https://developer.android.com/ndk/reference/group/a-hardware-buffer).
 
 ### ARM64 preflight
 

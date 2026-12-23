@@ -32,8 +32,20 @@ verify_cold_start() {
                 $3 == pid && index($0, "Independent consumer verified limited BT.709 RGBA") {
                     decoded++; if ($4 != pid) worker++
                 }
-                END { exit !(count == 1 && main == 1 && decoded == media && worker == media) }
+                $3 == pid && index($0, "Independent consumer verified hardware RGBA equivalence") {
+                    hardware++; if ($4 != pid) hw_worker++
+                }
+                $3 == pid && index($0, "Independent consumer hardware RGBA is unsupported") {
+                    unsupported++; if ($4 != pid) hw_worker++
+                }
+                END {
+                    exit !(count == 1 && main == 1 && decoded == media && worker == media &&
+                           hardware + unsupported == media && hw_worker == media)
+                }
             ' <<< "$output"; then
+                if (( expected_media )); then
+                    grep -E 'Independent consumer (verified hardware RGBA equivalence|hardware RGBA is unsupported)' <<< "$output"
+                fi
                 printf 'Independent pinned consumer callback verified in process %s (media=%s).\n' "$pid" "$expected_media"
                 return 0
             fi
