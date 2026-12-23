@@ -3503,6 +3503,13 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                                         {
                                             return Err("native sync group did not observe both original fences".into());
                                         }
+                                        for dependency in [&early, &fence, &combined] {
+                                            let header = dependency.kernel_summary()?;
+                                            if header.status != SyncFenceStatus::Signaled || header.fence_count == 0 {
+                                                return Err("native sync-file header did not report terminal status and fence count".into());
+                                            }
+                                        }
+                                        log::info!("LutinRS verified header-only sync-file status on original and merged EGL fences");
                                         log::info!("LutinRS verified native grouped GPU fences survive cancellation without merging");
                                         log::info!("LutinRS verified native sync-fence polling and terminal status");
                                         return Ok(combined);

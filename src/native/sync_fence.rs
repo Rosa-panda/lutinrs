@@ -27,6 +27,20 @@ struct SyncFileInfo {
     pad: u32,
     fence_infos: u64,
 }
+const _: () = {
+    assert!(core::mem::size_of::<SyncFileInfo>() == 56);
+    assert!(core::mem::offset_of!(SyncFileInfo, status) == 32);
+    assert!(core::mem::offset_of!(SyncFileInfo, num_fences) == 40);
+    assert!(core::mem::offset_of!(SyncFileInfo, fence_infos) == 48);
+};
+// _IOWR('>', 4, struct sync_file_info), Android ARM/ARM64/x86/x86_64 UAPI.
+const SYNC_IOC_FILE_INFO: i32 =
+    ((3_u32 << 30) | ((core::mem::size_of::<SyncFileInfo>() as u32) << 16) | ((b'>' as u32) << 8) | 4) as i32;
+const ENOTTY: i32 = 25;
+#[link(name = "c")]
+unsafe extern "C" {
+    fn ioctl(fd: i32, request: i32, ...) -> i32;
+}
 #[link(name = "sync")]
 unsafe extern "C" {
     fn sync_merge(name: *const c_char, left: i32, right: i32) -> i32;
@@ -50,6 +64,14 @@ pub enum SyncFenceGroupWait {
     TimedOut,
     Cancelled,
     Failed { index: usize, status: SyncFenceStatus },
+}
+
+/// Aggregate sync-file status and native fence count. No driver names
+/// or per-fence records are acquired.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NativeSyncFenceSummary {
+    pub status: SyncFenceStatus,
+    pub fence_count: u32,
 }
 
 /// One independently owned descriptor for an app GPU, CPU-unlock or
@@ -196,9 +218,33 @@ impl NativeSyncFence {
         Ok(outcome)
     }
 
-    /// Query the aggregate status without blocking for signal. This may
-    /// allocate native metadata, so use FD readiness for repeated waiting.
+    /// Query the modern Linux sync-file header without requesting per-fence
+    /// information. A kernel missing this ioctl returns its native error.
+    pub fn kernel_summary(&self) -> io::Result<NativeSyncFenceSummary> {
+        // The zero count and null UAPI pointer request only the header.
+        let mut info = SyncFileInfo {
+            name: [0; 32], status: 0, flags: 0, num_fences: 0, pad: 0, fence_infos: 0,
+        };
+        // SAFETY: exact Android UAPI layout and live writable header. A
+        // zero count tells the kernel not to write any pointed-to array.
+        let status = unsafe { ioctl(self.0.as_raw_fd(), SYNC_IOC_FILE_INFO, &mut info as *mut SyncFileInfo) };
+        if status != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(NativeSyncFenceSummary {
+            status: SyncFenceStatus::from_native(info.status),
+            fence_count: info.num_fences,
+        })
+    }
+
+    /// Query aggregate status without blocking for signal. Use one header
+    /// ioctl on modern kernels; fall back to libsync only for legacy ENOTTY.
     pub fn status(&self) -> io::Result<SyncFenceStatus> {
+        match self.kernel_summary() {
+            Ok(info) => return Ok(info.status),
+            Err(error) if error.raw_os_error() == Some(ENOTTY) => {}
+            Err(error) => return Err(error),
+        }
         let info = NonNull::new(unsafe { sync_file_info(self.0.as_raw_fd()) })
             .ok_or_else(io::Error::last_os_error)?;
         // SAFETY: live libsync result, copy only the initialized field.
