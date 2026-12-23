@@ -3412,7 +3412,7 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                 rewrite.write_packed(&replacement_pixel.repeat(8 * 8))?;
                 rewrite.unlock_sync()?;
                 // SAFETY: synchronous CPU unlock, no other producer.
-                let rewritten = unsafe { current.import_hardware_texture(&mut buffer) }?;
+                let mut rewritten = unsafe { current.import_hardware_texture(&mut buffer) }?;
                 if sample_rgba(rewritten.texture_name(), 3, 3)? != replacement_pixel {
                     return Err("fence-gated CPU overwrite not visible to reimported EGL texture".into());
                 }
