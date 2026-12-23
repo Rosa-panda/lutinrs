@@ -16,6 +16,8 @@ jobs:
         run: rustup toolchain install 1.100.1 --profile minimal --component clippy --target aarch64-linux-android
       - name: Native Activity lifecycle fixture model
         run: python3 -m unittest discover -s tools/validation -p test_native_lifecycle.py
+      - name: Independent consumer receipt model
+        run: python3 -m unittest discover -s tools/validation/consumer -p test_check_device_log.py
       - name: Host tests
         run: cargo +1.100.1 test --workspace --locked --all-features
       - name: Direct ABI smoke on the host JVM

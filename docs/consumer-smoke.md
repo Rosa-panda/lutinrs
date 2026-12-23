@@ -44,6 +44,32 @@ APK, exact lockfile, full LutinRS revision and SHA-256 manifest as the
 `sha256sum -c SHA256SUMS` after download. This is a CI debug APK, not an
 app update, a production signature or a release.
 
+### Runtime evidence for a physical smoke run
+
+The API 35+ acceptance App logs its running framework API, process
+architecture and actual bionic page size on the main callback. The
+emulator verifies the in-process value against `adb shell getconf PAGE_SIZE`.
+An aligned package alone never proves it ran with that page size. See
+[Android's page-size guidance](https://developer.android.com/guide/practices/page-sizes).
+
+For a free physical-device batch, use the exact debug APK from the Actions
+artifact and keep the APK digest and revision alongside the device result.
+Capture [logcat threadtime](https://developer.android.com/tools/logcat#outputFormat)
+for the consumer process. Use the actual device API and known app PID
+from the selected launch, not the app's target SDK or a PID from another run:
+
+```sh
+python3 tools/validation/consumer/check_device_log.py \
+  --pid <app-pid> --api <actual-api> --arch aarch64 <threadtime.log>
+```
+
+If an independent page-size result is available, add `--page <bytes>`.
+A pass requires main-thread callback, software RGBA and hardware match or
+explicit hardware absence in the same process. Truncated or unrelated logs
+are not accepted. This checker does not distinguish an emulator from a
+physical device; retain the device provider's evidence separately. No real
+account, camera, or telephony data is read by the test App.
+
 ## Run from outside the repository
 
 Build the host CLI from the revision you intend to exercise, then generate

@@ -14,7 +14,19 @@ def replace_once(old, new):
         raise ValueError(f"expected one generated starter anchor: {old!r}")
     source = source.replace(old, new)
 
-replace_once("use android_activity::", "mod media;\n\nuse android_activity::")
+replace_once("use android_activity::", "mod device;\nmod media;\n\nuse android_activity::")
+replace_once(
+    '    log::info!("Android delivered Runnable.run() to Rust");',
+    """    // SAFETY: this callback still owns Android's current JNI frame.
+    if let Err(error) = unsafe { Env::from_raw(ptr) }
+        .map_err(|e| format!("{e:?}"))
+        .and_then(|env| device::report(&env))
+    {
+        log::error!("Independent consumer runtime evidence failed: {error}");
+        return;
+    }
+    log::info!("Android delivered Runnable.run() to Rust");""",
+)
 replace_once(
     "Ok(()) => submitted = true,",
     """Ok(()) => {
@@ -32,7 +44,8 @@ replace_once(
                     }
                 },""",
 )
-shutil.copyfile(Path(__file__).with_name("media.rs"), app.with_name("media.rs"))
+for module in ("device.rs", "media.rs"):
+    shutil.copyfile(Path(__file__).with_name(module), app.with_name(module))
 shutil.copyfile(root / "examples/runnable/src/avc_bt709_container.inc",
                 app.with_name("avc_bt709_container.inc"))
 app.write_text(source, encoding="utf-8")
