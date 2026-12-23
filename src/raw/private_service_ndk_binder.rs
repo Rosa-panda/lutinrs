@@ -101,6 +101,45 @@ impl Drop for ScopedLocalServiceBinder<'_, '_> {
     }
 }
 
+impl<'thread> Env<'thread> {
+    /// Export only a Rust-owned, process-local endpoint as the return
+    /// value of this app's own non-exported Service.onBind callback.
+    /// No ServiceManager publication, proxy import, or transaction occurs.
+    ///
+    /// # Safety
+    /// service must be this app's actual live Service receiver for onBind,
+    /// in the current JNI frame. Return the resulting local object only to
+    /// that callback, not to another app or another process.
+    pub unsafe fn return_private_service_binder<'env>(
+        &'env self,
+        service: NonNull<c_void>,
+        binder: &crate::native::AppLocalBinder,
+    ) -> Result<LocalInstance<'env, 'thread>, PrivateNdkBinderError> {
+        if self.exception_pending()? {
+            return Err(Error::PendingException.into());
+        }
+        let service_class = self.find_class(c"android/app/Service")?;
+        if !unsafe { service_class.is_instance(service)? } {
+            return Err(Error::UnexpectedJavaType("Service").into());
+        }
+        let name = unsafe { self.object_class_name(service)? };
+        let readiness = unsafe { self.resolve_private_service(service, &name)? };
+        if readiness != super::PrivateServiceResolution::Ready {
+            return Err(PrivateServiceSessionError::Resolution(readiness).into());
+        }
+        if self.android_api_level()? < 29 {
+            return Err(PrivateNdkBinderError::NativeInterfaceUnavailable);
+        }
+        let api = api().ok_or(PrivateNdkBinderError::NativeInterfaceUnavailable)?;
+        // SAFETY: genuine local Rust-owned Binder and the same JNI frame.
+        // The Rust strong owner stays live while we normalize the platform
+        // reference's ownership, just as for the reverse projection.
+        let object =
+            unsafe { (api.to_java)(self.ptr.as_ptr().cast(), binder.as_native_binder().as_ptr()) };
+        Ok(unsafe { self.own_platform_object_ref(object, "private Service onBind result")? })
+    }
+}
+
 impl PrivateServiceSession<'_, '_> {
     /// Borrow a local NDK Binder after this app-private service has connected.
     /// Rejects remote endpoints, does not transact, and independently balances

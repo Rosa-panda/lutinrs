@@ -20,7 +20,7 @@ public final class TelecomBindingProbe extends Instrumentation {
                                                    IBinder binder, int event);
     private static native int finishPrivateService(ServiceConnection connection, ComponentName name,
                                                    IBinder binder, boolean requireConnected);
-    private static native int generatedPrivateServiceStep(Context context, ClassLoader parent, int step, boolean expectNull);
+    private static native int generatedPrivateServiceStep(Context context, ClassLoader parent, int step, int serviceKind);
 
     private static final class PrivateConnection implements ServiceConnection {
         final CountDownLatch delivered = new CountDownLatch(1);
@@ -98,24 +98,24 @@ public final class TelecomBindingProbe extends Instrumentation {
     private static final class GeneratedStepOnMain implements Runnable {
         final Context context;
         final int step;
-        final boolean expectNull;
+        final int serviceKind;
         int result = -1;
 
-        GeneratedStepOnMain(Context context, int step, boolean expectNull) {
+        GeneratedStepOnMain(Context context, int step, int serviceKind) {
             this.context = context;
             this.step = step;
-            this.expectNull = expectNull;
+            this.serviceKind = serviceKind;
         }
 
         @Override public void run() {
-            result = generatedPrivateServiceStep(context, context.getClassLoader(), step, expectNull);
+            result = generatedPrivateServiceStep(context, context.getClassLoader(), step, serviceKind);
         }
     }
 
-    private int checkGeneratedConnection(Context context, boolean expectNull) {
-        final GeneratedStepOnMain begin = new GeneratedStepOnMain(context, 0, expectNull);
-        final GeneratedStepOnMain poll = new GeneratedStepOnMain(context, 1, expectNull);
-        final GeneratedStepOnMain finish = new GeneratedStepOnMain(context, 2, expectNull);
+    private int checkGeneratedConnection(Context context, int serviceKind) {
+        final GeneratedStepOnMain begin = new GeneratedStepOnMain(context, 0, serviceKind);
+        final GeneratedStepOnMain poll = new GeneratedStepOnMain(context, 1, serviceKind);
+        final GeneratedStepOnMain finish = new GeneratedStepOnMain(context, 2, serviceKind);
         try {
             runOnMainSync(begin);
             if (begin.result != 0) return 40 + begin.result;
@@ -153,13 +153,19 @@ public final class TelecomBindingProbe extends Instrumentation {
                     output.putString("lutinrs_private_bind", "verified same-app bind delivery and one-shot unbind on ART");
                     output.putString("lutinrs_private_binder_lease", "verified exact connected Binder and absence after unbind on ART");
                     output.putString("lutinrs_private_ndk_binder", "verified same-process Java Binder NDK round trip and scoped release on ART");
-                    int generatedStatus = checkGeneratedConnection(getTargetContext(), false);
+                    int generatedStatus = checkGeneratedConnection(getTargetContext(), 0);
                     if (generatedStatus == 0) {
                         output.putString("lutinrs_generated_private_bind", "verified Rust-generated ServiceConnection binder delivery and release on ART");
-                        int nullStatus = checkGeneratedConnection(getTargetContext(), true);
+                        int nullStatus = checkGeneratedConnection(getTargetContext(), 1);
                         if (nullStatus == 0) {
                             output.putString("lutinrs_null_private_bind", "verified accepted private bind with terminal onNullBinding and release on ART");
-                            result = Activity.RESULT_OK;
+                            int rustStatus = checkGeneratedConnection(getTargetContext(), 2);
+                            if (rustStatus == 0) {
+                                output.putString("lutinrs_rust_service_bind", "verified Rust-generated Service returned its app-local NDK Binder on ART");
+                                result = Activity.RESULT_OK;
+                            } else {
+                                output.putInt("lutinrs_rust_service_bind_failure", rustStatus);
+                            }
                         } else {
                             output.putInt("lutinrs_null_private_bind_failure", nullStatus);
                         }

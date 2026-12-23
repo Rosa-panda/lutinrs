@@ -9,6 +9,7 @@ use std::{
 };
 
 mod private_service_callback;
+mod private_service_component;
 mod project;
 mod spec;
 mod telecom_binding;
@@ -62,6 +63,17 @@ enum Command {
         #[arg(short, long)]
         output: PathBuf,
     },
+    /// Emit an app-private Service subclass with a Rust onBind entry.
+    PrivateServiceComponent {
+        #[arg(long)]
+        package_id: String,
+        #[arg(long)]
+        service_class: Option<String>,
+        #[arg(long)]
+        library: String,
+        #[arg(short, long)]
+        output: PathBuf,
+    },
     /// Create an inert Telecom service DEX and a protected manifest overlay.
     TelecomBinding {
         #[arg(long)]
@@ -110,6 +122,13 @@ fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
         Command::PrivateServiceCallback { package_id, class, output } => {
             let name = private_service_callback::emit(&output, &package_id, class.as_deref())?;
             println!("Wrote private ServiceConnection DEX for {name} to {}", output.display());
+        }
+        Command::PrivateServiceComponent { package_id, service_class, library, output } => {
+            let service = private_service_component::create(
+                &output, &package_id, service_class.as_deref(), &library,
+            )?;
+            println!("Created non-exported app service artifacts for {service} in {}", output.display());
+            println!("No APK or permission was changed.");
         }
         Command::TelecomBinding {
             package_id,

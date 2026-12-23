@@ -79,6 +79,21 @@ pub fn manifest_class(
     Ok(dex::loading_class(class, superclass, library, methods))
 }
 
+/// Emit an Android Service subclass with one native onBind override.
+/// It has a framework-instantiable constructor and loads the specified
+/// app library. Declare it as non-exported in the application's manifest;
+/// the DEX itself cannot establish a component visibility boundary.
+pub fn private_app_service_class(class: &str, library: &str) -> Result<Vec<u8>, Error> {
+    const PARENT: &str = "Landroid/app/Service;";
+    validate_app_subclass(class, PARENT)?;
+    const BIND: [Method<'static>; 1] = [Method {
+        name: "onBind",
+        params: &["Landroid/content/Intent;"],
+        ret: "Landroid/os/IBinder;",
+    }];
+    manifest_class(class, PARENT, library, &BIND)
+}
+
 /// Emit the foreground app's inert Telecom binding service class. It
 /// extends Android's public ConnectionService and only calls super().
 /// It contains no initializer, native loading, or call callbacks. This

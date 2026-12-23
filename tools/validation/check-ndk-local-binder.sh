@@ -6,19 +6,22 @@ src=$(mktemp)
 trap 'rm -f "$src"' EXIT
 cat > "$src" <<'C'
 #include <dlfcn.h>
+#include <unistd.h>
 #include <android/binder_ibinder.h>
 #include <android/binder_ibinder_jni.h>
 #include <android/binder_parcel.h>
 #include <android/binder_status.h>
 #define TYPE(fn,sig) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn),sig),#fn " prototype")
 _Static_assert(sizeof(transaction_code_t)==4 && sizeof(binder_flags_t)==4 && sizeof(binder_status_t)==4,"Binder integer ABI");
-_Static_assert(FIRST_CALL_TRANSACTION==1 && STATUS_BAD_VALUE==-22 && STATUS_UNKNOWN_TRANSACTION==-74 && STATUS_FAILED_TRANSACTION==(-2147483647-1+2),"Binder constants");
+_Static_assert(FIRST_CALL_TRANSACTION==1 && STATUS_PERMISSION_DENIED==-1 && STATUS_BAD_VALUE==-22 && STATUS_UNKNOWN_TRANSACTION==-74 && STATUS_FAILED_TRANSACTION==(-2147483647-1+2),"Binder constants");
 _Static_assert(__builtin_types_compatible_p(AIBinder_Class_onCreate,void*(*)(void*)),"create callback");
 _Static_assert(__builtin_types_compatible_p(AIBinder_Class_onDestroy,void(*)(void*)),"destroy callback");
 _Static_assert(__builtin_types_compatible_p(AIBinder_Class_onTransact,binder_status_t(*)(AIBinder*,transaction_code_t,const AParcel*,AParcel*)),"private protocol callback");
 TYPE(AIBinder_Class_define,AIBinder_Class*(*)(const char*,AIBinder_Class_onCreate,AIBinder_Class_onDestroy,AIBinder_Class_onTransact));
 TYPE(AIBinder_new,AIBinder*(*)(const AIBinder_Class*,void*));
 TYPE(AIBinder_decStrong,void(*)(AIBinder*));
+TYPE(AIBinder_getCallingPid,pid_t(*)(void));
+TYPE(getpid,pid_t(*)(void));
 TYPE(AIBinder_fromJavaBinder,AIBinder*(*)(JNIEnv*,jobject));
 TYPE(AIBinder_toJavaBinder,jobject(*)(JNIEnv*,AIBinder*));
 TYPE(AIBinder_isRemote,bool(*)(const AIBinder*));

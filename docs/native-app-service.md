@@ -113,3 +113,35 @@ deletes a platform-owned global. See
 [Android 15 JavaBBinder projection](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/jni/android_util_Binder.cpp#L757-L770).
 Desktop CheckJNI verifies both ownership paths and that the borrowed
 global remains valid after dropping the Rust-owned copy.
+
+For the service implementation side, a build may also emit an
+`android.app.Service` subclass with an exact native
+`onBind(Intent): IBinder` override:
+
+```sh
+lutinrs private-service-component --package-id dev.example.app --library app_core --output private-component
+```
+
+The command writes a DEX and a separate non-exported manifest fragment,
+not an APK, installed component or permission. Package both explicitly
+and provide the exact native onBind implementation in the named library.
+The generated class invokes the public superclass constructor. It does
+not start itself, select an external service, or allocate a Binder on
+the user's behalf.
+
+The isolated Android fixture also packages a non-exported Service class
+emitted by the CLI. Android constructs it and invokes the exported Rust
+`onBind` exactly once. The service creates its own local NDK Binder in
+Rust; the generated client callback receives that Binder and the normal
+owned connection is unbound. The fixture does not publish a ServiceManager
+entry, transact with another process, or operate on real user data.
+
+A Rust implementation of the generated Service can return its
+`AppLocalBinder` from `Env::return_private_service_binder`. The bridge
+rechecks the actual service receiver and its explicit non-exported
+declaration, then uses the NDK's Java Binder converter; no raw native
+handle is exported. This is for the exact app's callback only. The
+fixed local Binder protocol validates the native caller's process ID
+before parsing requests, so a forwarded alias does not make it a
+cross-process protocol. The fixture's service handler uses synthetic
+data only.

@@ -1,5 +1,5 @@
 //! Fixed-schema, strictly application-local Binder endpoint. No service
-//! manager lookup, foreign Binder import, raw transaction interface, system
+//! manager lookup, foreign Binder import, public raw transaction interface, system
 //! service control, identity changes, or cross-process exposure.
 use super::SealedAppMemory;
 use core::{
@@ -48,6 +48,7 @@ const CALL_BYTES: u32 = 3; // private fixed bounded byte-array schema.
 const CALL_FD: u32 = 2; // private fixed ParcelFileDescriptor schema.
 const CALL: u32 = 1; // own private protocol; fixed public FIRST_CALL_TRANSACTION
 const BAD_VALUE: i32 = -22;
+const PERMISSION_DENIED: i32 = -1;
 const UNKNOWN_TRANSACTION: i32 = -74;
 const FAILED_TRANSACTION: i32 = i32::MIN + 2;
 
@@ -86,6 +87,10 @@ unsafe extern "C" {
     fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
     fn dlclose(handle: *mut c_void) -> i32;
 }
+#[link(name = "c")]
+unsafe extern "C" {
+    fn getpid() -> i32;
+}
 type WriteFd = unsafe extern "C" fn(*mut Parcel, i32) -> i32;
 type ReadFd = unsafe extern "C" fn(*const Parcel, *mut i32) -> i32;
 type BytesAllocator = unsafe extern "C" fn(*mut c_void, i32, *mut *mut i8) -> bool;
@@ -96,6 +101,7 @@ struct Api {
     define: unsafe extern "C" fn(*const c_char, Create, Destroy, Transaction) -> *mut Class,
     new: unsafe extern "C" fn(*const Class, *mut c_void) -> *mut Binder,
     dec: unsafe extern "C" fn(*mut Binder),
+    calling_pid: unsafe extern "C" fn() -> i32,
     weak_new: unsafe extern "C" fn(*mut Binder) -> *mut WeakBinder,
     weak_drop: unsafe extern "C" fn(*mut WeakBinder),
     weak_promote: unsafe extern "C" fn(*mut WeakBinder) -> *mut Binder,
@@ -160,6 +166,7 @@ fn api() -> Result<&'static Api, LocalBinderError> {
                 unsafe extern "C" fn(*const Class, *mut c_void) -> *mut Binder
             ),
             dec: symbol!(c"AIBinder_decStrong", unsafe extern "C" fn(*mut Binder)),
+            calling_pid: symbol!(c"AIBinder_getCallingPid", unsafe extern "C" fn() -> i32),
             weak_new: symbol!(
                 c"AIBinder_Weak_new",
                 unsafe extern "C" fn(*mut Binder) -> *mut WeakBinder
@@ -469,6 +476,12 @@ unsafe extern "C" fn on_transact(
     let Ok(api) = api() else {
         return FAILED_TRANSACTION;
     };
+    // Keep the fixed app-owned protocol process-local even if Java or an
+    // app component later forwards an alias that it should not have shared.
+    // A missing caller PID, including an unattributed oneway, fails closed.
+    if unsafe { (api.calling_pid)() != getpid() } {
+        return PERMISSION_DENIED;
+    }
     let data = unsafe { (api.userdata)(binder) };
     if data.is_null() {
         return BAD_VALUE;
@@ -718,6 +731,11 @@ impl AppLocalBinderBuilder {
     }
 }
 impl AppLocalBinder {
+    /// Internal only: used by the checked private Service onBind adapter.
+    pub(crate) fn as_native_binder(&self) -> NonNull<c_void> {
+        self.binder.cast()
+    }
+
     pub fn new(
         handler: impl Fn(u16, i64) -> Result<i64, NonZeroI32> + Send + Sync + 'static,
     ) -> Result<Self, LocalBinderError> {

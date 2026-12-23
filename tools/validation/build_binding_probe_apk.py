@@ -16,6 +16,7 @@ PACKAGE = "dev.lutinrs.bindingprobe"
 SERVICE = f"{PACKAGE}.InertConnectionService"
 PRIVATE_SERVICE = f"{PACKAGE}.InertPrivateService"
 NULL_SERVICE = f"{PACKAGE}.InertNullService"
+RUST_SERVICE = f"{PACKAGE}.RustPrivateService"
 PROBE = "dev.lutinrs.runnable.TelecomBindingProbe"
 OWN_CALLS = "android.permission.MANAGE_OWN_CALLS"
 BIND_TELECOM = "android.permission.BIND_TELECOM_CONNECTION_SERVICE"
@@ -29,7 +30,7 @@ def manifest_from_overlay(overlay, output):
     attr = lambda name: f"{{{ANDROID}}}{name}"
     app = root.find("application")
     app.attrib.update({attr("extractNativeLibs"): "true", attr("usesCleartextTraffic"): "false"})
-    for name in (PRIVATE_SERVICE, NULL_SERVICE):
+    for name in (PRIVATE_SERVICE, NULL_SERVICE, RUST_SERVICE):
         ET.SubElement(app, "service", {attr("name"): name, attr("exported"): "false"})
     version = ET.Element("uses-sdk", {attr("minSdkVersion"): "34", attr("targetSdkVersion"): "35"})
     permission = ET.Element("uses-permission", {attr("name"): OWN_CALLS})
@@ -49,12 +50,12 @@ def verify_manifest(tree, badging, abi):
     def has_attribute(block, name, value):
         return bool(re.search(r'android:' + name + r'[^=]*="' + re.escape(value) + r'"(?:\s|$)', block))
     protected = [block for block in services if has_attribute(block, "name", SERVICE)]
-    if (len(services) != 3 or len(protected) != 1
+    if (len(services) != 4 or len(protected) != 1
             or not has_attribute(protected[0], "permission", BIND_TELECOM)
             or not re.search(r"android:exported[^=]*=\(type 0x12\)0xffffffff(?:\s|$)", protected[0])
             or not has_attribute(tree, "name", "android.telecom.ConnectionService")):
         raise ValueError("binding probe lacks the exact protected service")
-    for name in (PRIVATE_SERVICE, NULL_SERVICE):
+    for name in (PRIVATE_SERVICE, NULL_SERVICE, RUST_SERVICE):
         private = [block for block in services if has_attribute(block, "name", name)]
         if (len(private) != 1
                 or not re.search(r"android:exported[^=]*=\(type 0x12\)0x0(?:\s|$)", private[0])
@@ -78,6 +79,9 @@ def build(source, out, cli, sdk, platform, abi):
         overlay = root / "binding"
         run(cli, "telecom-binding", "--package-id", PACKAGE, "--service-class", SERVICE,
             "--output", overlay)
+        private_component = root / "private-component"
+        run(cli, "private-service-component", "--package-id", PACKAGE, "--service-class", RUST_SERVICE,
+            "--library", "lutinrs_runnable_demo", "--output", private_component)
         manifest = root / "AndroidManifest.xml"
         manifest_from_overlay(overlay / "AndroidManifest.telecom.xml", manifest)
         sources = root / "fixture"
@@ -102,6 +106,7 @@ def build(source, out, cli, sdk, platform, abi):
             apk.writestr(path, orig.read(libs[0]), compress_type=zipfile.ZIP_STORED)
             apk.write(sources / "classes.dex", "classes.dex", compress_type=zipfile.ZIP_STORED)
             apk.write(overlay / "telecom-binding.dex", "classes2.dex", compress_type=zipfile.ZIP_STORED)
+            apk.write(private_component / "private-service.dex", "classes3.dex", compress_type=zipfile.ZIP_STORED)
         aligned = root / "aligned.apk"
         run(sdk / "zipalign", "-P", "16", "-f", "4", unsigned, aligned)
         key = root / "fixture.jks"
