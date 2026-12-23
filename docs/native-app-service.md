@@ -68,3 +68,12 @@ no Connected state, and explicit unbind. It is not the false-return
 case or a simulated service death. A separate Service keeps the expected
 result independent of Android caching the ordinary Service's Binder per
 [bound-service lifecycle documentation](https://developer.android.com/develop/background-work/services/bound-services).
+
+Once Android accepts the bind and delivers the exact connected callback,
+the session can lend its own Binder as a caller-frame local reference
+through `with_connected_binder`. A false submission, disconnect, null
+binding, binding death, or explicit unbind does not expose that handle.
+Unbinding retires this reference; it cannot revoke independent aliases
+or make a liveness guarantee. The API does not issue a transaction or
+access an external service. The Android fixture checks object identity
+against the framework-delivered Binder and verifies absence after release.

@@ -129,6 +129,19 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_finishPrivateSe
         return if require_connected == 0 { 0 } else { 3 };
     };
     let previous = session.state();
+    let exact_binder = binder;
+    let current = session.with_connected_binder(&main, |value| {
+        let (Some(from_session), Some(delivered)) =
+            (NonNull::new(value.as_raw()), NonNull::new(exact_binder))
+        else {
+            return false;
+        };
+        // SAFETY: both are live references from this app's main callback.
+        matches!(
+            unsafe { env.is_same_object(from_session, delivered) },
+            Ok(true)
+        )
+    });
     if session.unbind(&main).is_err() || session.state() != PrivateServiceBindingState::Closed {
         return 4;
     }
@@ -136,6 +149,8 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_finishPrivateSe
         return 0;
     }
     if previous != PrivateServiceBindingState::Connected
+        || !matches!(current, Ok(Some(true)))
+        || !matches!(session.with_connected_binder(&main, |_| ()), Ok(None))
         || !matches!(
             session.unbind(&main),
             Err(PrivateServiceSessionError::UnbindNotPending)
@@ -259,10 +274,14 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_generatedPrivat
         if expect_null != 0 && GENERATED_SAW_BINDER.with(Cell::get) {
             return 3;
         }
-        return match ACTIVE.with(|slot| slot.borrow().as_ref().map(|session| session.state())) {
-            Some(PrivateServiceBindingState::Connected) if expect_null == 0 => 0,
-            Some(PrivateServiceBindingState::NullNeedsUnbind) if expect_null != 0 => 0,
-            Some(PrivateServiceBindingState::Waiting) => 1,
+        let Some(session) = ACTIVE.with(|slot| slot.borrow().clone()) else {
+            return 2;
+        };
+        let binder_is_present = session.with_connected_binder(&main, |_| ());
+        return match (session.state(), binder_is_present) {
+            (PrivateServiceBindingState::Connected, Ok(Some(()))) if expect_null == 0 => 0,
+            (PrivateServiceBindingState::NullNeedsUnbind, Ok(None)) if expect_null != 0 => 0,
+            (PrivateServiceBindingState::Waiting, Ok(None)) => 1,
             _ => 2,
         };
     }
@@ -279,6 +298,7 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_generatedPrivat
         if session.unbind(&main).is_ok()
             && before == expected
             && session.state() == PrivateServiceBindingState::Closed
+            && matches!(session.with_connected_binder(&main, |_| ()), Ok(None))
             && matches!(
                 session.unbind(&main),
                 Err(PrivateServiceSessionError::UnbindNotPending)

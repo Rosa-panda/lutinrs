@@ -1,5 +1,5 @@
 //! Direct JNI to one enabled, non-exported Service in this app's package.
-use super::super::{Error, JValue, Vm, VmGlobalInstance};
+use super::super::{Error, JValue, LocalInstance, Vm, VmGlobalInstance};
 use super::{
     calls::{copy_string, method_id, object_no_args},
     voip_control::retain_object,
@@ -21,6 +21,7 @@ use std::rc::Rc;
 pub enum PrivateServiceSessionError {
     Resolution(PrivateServiceResolution),
     WrongCallback,
+    MissingConnectedBinder,
     AlreadySubmitted,
     UnbindNotPending,
     Jni(Error),
@@ -54,6 +55,7 @@ pub struct PrivateServiceSession<'owner, 'vm> {
     context: VmGlobalInstance<'owner, 'vm>,
     intent: VmGlobalInstance<'owner, 'vm>,
     connection: VmGlobalInstance<'owner, 'vm>,
+    binder: RefCell<Option<VmGlobalInstance<'owner, 'vm>>>,
     package: String,
     class: String,
     initial_call_issued: Cell<bool>,
@@ -96,6 +98,7 @@ impl MainThread<'_, '_> {
             context: unsafe { retain_object(env, vm, context)? },
             intent: unsafe { retain_object(env, vm, intent.intent_ptr())? },
             connection: unsafe { retain_object(env, vm, connection)? },
+            binder: RefCell::new(None),
             package,
             class: target.to_owned(),
             initial_call_issued: Cell::new(false),
@@ -171,11 +174,46 @@ impl PrivateServiceSession<'_, '_> {
             Ok(false) => PrivateServiceSubmission::ReturnedFalse,
             Err(_) => PrivateServiceSubmission::Indeterminate,
         })?;
+        if matches!(outcome, Ok(false)) {
+            // An early callback cannot leave a usable Binder on a false return.
+            // For a Java exception, defer ref cleanup until explicit unbind or Drop.
+            drop(self.binder.replace(None));
+        }
         outcome.map_err(Into::into)
     }
 
+    /// Lend one local handle for this app-private service's observed Binder.
+    /// There is no automatic Binder transaction, peer discovery or liveness
+    /// guarantee. A disconnect retires this session's reference; it does not
+    /// revoke independent Java references the app may already hold.
+    ///
+    /// The Rust state is not borrowed while the caller uses the handle. This
+    /// method makes no Binder available until accepted submission and connection.
+    pub fn with_connected_binder<T>(
+        &self,
+        main: &MainThread<'_, '_>,
+        use_binder: impl FnOnce(&LocalInstance<'_, '_>) -> T,
+    ) -> Result<Option<T>, PrivateServiceSessionError> {
+        let env = main.env();
+        if env.exception_pending()? {
+            return Err(Error::PendingException.into());
+        }
+        self.vm.check_env(env)?;
+        if self.state() != PrivateServiceBindingState::Connected {
+            return Ok(None);
+        }
+        let binder = self
+            .binder
+            .borrow()
+            .as_ref()
+            .ok_or(PrivateServiceSessionError::MissingConnectedBinder)?
+            .local(env)?;
+        Ok(Some(use_binder(&binder)))
+    }
+
     /// Record a callback from this exact connection and exact ComponentName.
-    /// Binder data is not retained nor invoked by this method.
+    /// When accepted, retain only the supplied Binder of a connected event.
+    /// Disconnect and terminal events retire the session's Binder reference.
     ///
     /// # Safety
     /// The references are live references supplied by the app's actual
@@ -219,20 +257,33 @@ impl PrivateServiceSession<'_, '_> {
                 return Err(PrivateServiceSessionError::WrongCallback);
             }
         }
-        match (event, binder) {
+        use PrivateServiceBindingState::{Connected, Disconnected, Submitting, Waiting};
+        if !matches!(
+            self.state(),
+            Submitting | Waiting | Connected | Disconnected
+        ) {
+            return Ok(false);
+        }
+        let next = match (event, binder) {
             (PrivateServiceEvent::Connected, Some(value)) => {
                 let binder_class = env.find_class(c"android/os/IBinder")?;
                 if !unsafe { binder_class.is_instance(value)? } {
                     return Err(PrivateServiceSessionError::WrongCallback);
                 }
+                // SAFETY: binding identity, component, and actual Binder type checked.
+                Some(unsafe { retain_object(env, self.vm, value)? })
             }
             (PrivateServiceEvent::Connected, None) | (_, Some(_)) => {
                 return Err(PrivateServiceSessionError::WrongCallback);
             }
-            _ => {}
-        }
+            _ => None,
+        };
         let binding = self.id();
-        Ok(self.state.borrow_mut().observe(binding, event))
+        let accepted = self.state.borrow_mut().observe(binding, event);
+        if accepted {
+            drop(self.binder.replace(next));
+        }
+        Ok(accepted)
     }
 
     /// Unbind once on the same Context and ServiceConnection. If Java
@@ -265,6 +316,7 @@ impl PrivateServiceSession<'_, '_> {
             .borrow_mut()
             .begin_unbind()
             .ok_or(PrivateServiceSessionError::UnbindNotPending)?;
+        drop(self.binder.replace(None));
         // No mutable Rust state borrow survives Java dispatch.
         unsafe {
             call(
