@@ -17,9 +17,19 @@ test -f "$apk"
 adb_cmd install -r "$apk"
 
 verify_cold_start() {
-    local start output="" pid attempt rc evidence
+    local start output="" pid attempt rc evidence resolved
     adb_cmd shell am force-stop "$package"
-    start=$(adb_cmd shell am start -W -n "$package/android.app.NativeActivity" | tr -d '\r')
+    if [[ "$package" == dev.example.consumer.direct ]]; then
+        # Explicit launch alone does not prove the launcher can find the test app.
+        resolved=$(adb_cmd shell cmd package resolve-activity --brief \
+            -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$package" | tr -d '\r')
+        tail -n 1 <<< "$resolved" | grep -Fx "$package/android.app.NativeActivity"
+        start=$(adb_cmd shell am start -W -a android.intent.action.MAIN \
+            -c android.intent.category.LAUNCHER -p "$package" | tr -d '\r')
+        grep -Fx "Activity: $package/android.app.NativeActivity" <<< "$start"
+    else
+        start=$(adb_cmd shell am start -W -n "$package/android.app.NativeActivity" | tr -d '\r')
+    fi
     printf '%s\n' "$start"
     grep -q '^Status: ok$' <<< "$start" || return 1
     for ((attempt=0; attempt<20; attempt++)); do

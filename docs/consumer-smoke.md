@@ -29,9 +29,9 @@ not a GPU performance measurement or a physical-device check. See the
 
 ### ARM64 preflight
 
-The API 35 workflow copies the unbuilt consumer after generating
-`Cargo.lock`, then builds ARM64 from that exact source and dependency
-resolution. It checks the lockfile against the emulator project before and
+The API 35 workflow copies the unbuilt direct NativeActivity consumer
+after generating `Cargo.lock`, then builds ARM64 from that exact source and
+dependency resolution. It checks the lockfile against the emulator project before and
 after packaging. The ARM64 gate checks Android package metadata, signature,
 native library ABI, full embedded callback DEX, and 16 KiB ZIP/ELF load
 alignment. It logs the APK and lockfile SHA-256 digests. These are
@@ -40,7 +40,7 @@ physical ARM64 device.
 
 After the emulator gate also passes, the run keeps the disposable test
 APK, exact lockfile, full LutinRS revision and SHA-256 manifest as the
-`lutinrs-consumer-arm64-smoke` artifact for seven days. Run
+`lutinrs-direct-consumer-arm64-smoke` artifact for seven days. Run
 `sha256sum -c SHA256SUMS` after download. This is a CI debug APK, not an
 app update, a production signature or a release.
 
@@ -88,8 +88,12 @@ and this repository's separate Rust-only NativeActivity example.
 On API 35 CI builds both profiles in independent directories. It checks the
 direct profile's lockfile has no `android-activity`, validates its signed
 x86-64 APK, then runs the same callback/AVC evidence checker under a
-separate test package. The downloaded ARM64 smoke artifact still comes
-from the default host unless its workflow explicitly specifies otherwise.
+separate test package. The ARM64 artifact is now the direct-host
+`dev.example.consumer.direct` project, using exactly the x86-64 direct
+profile's source and dependency lock. The emulator resolves and launches
+the direct project through MAIN/LAUNCHER; ARM64 archive metadata must
+also declare that launcher. This does not prove that any cloud test
+provider will launch it. Older default-host artifacts are distinct.
 This profile is not a physical-device or performance claim.
 
 ## Run from outside the repository
