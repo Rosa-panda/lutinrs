@@ -8,6 +8,16 @@ validator="$(cd "$(dirname "$0")" && pwd)/native_lifecycle.py"
 adb_cmd(){ timeout 25 adb -s emulator-5554 "$@"; }
 test -f "$apk"
 [[ $(adb_cmd shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
+# The shell setting is only changed on this disposable AVD. Preserve its
+# original mode even when an assertion fails.
+original_mode=$(adb_cmd shell cmd uimode night | tr -d '\r')
+case "$original_mode" in
+    'Night mode: yes'|'Night mode: no'|'Night mode: auto'|'Night mode: custom_schedule'|'Night mode: custom_bedtime') ;;
+    *) printf 'Unexpected emulator UI mode: %s\n' "$original_mode" >&2; exit 1 ;;
+esac
+restore_mode() { adb_cmd shell cmd uimode night "${original_mode#Night mode: }" >/dev/null; }
+trap restore_mode EXIT
+adb_cmd shell cmd uimode night no
 adb_cmd install -r "$apk"
 adb_cmd shell am force-stop "$package"
 adb_cmd shell am start -W -n "$launch" --ez lutinrs-native-finish-on-touch true
@@ -131,6 +141,33 @@ if (( api >= 29 )); then
             { printf '%s\n' "$output" >&2; exit 1; }
     fi
 fi
+# Require fresh main-thread notifications on the same Activity (not startup
+# markers or a replacement with newly read resources).
+night_transition() {
+    local value=$1 direction=$2 pattern before current count r p attempt
+    pattern="^[^ ]+[[:space:]]+[^ ]+[[:space:]]+$pid[[:space:]]+$pid[[:space:]]+I[[:space:]]+lutinrs-native:[[:space:]]+LutinRS direct NativeActivity resource $direction instance=$instance$"
+    output=$(adb_cmd logcat -d -v threadtime --pid="$pid" -s 'lutinrs-native:I' '*:S')
+    before=$(grep -Ec "$pattern" <<< "$output" || true)
+    adb_cmd shell cmd uimode night "$value"
+    for ((attempt=0;attempt<30;attempt++)); do
+        [[ $(adb_cmd shell pidof -s "$package" | tr -d '\r' || true) == "$pid" ]] || break
+        output=$(adb_cmd logcat -d -v threadtime --pid="$pid" -s 'lutinrs-native:I' '*:S')
+        if state=$(python3 "$validator" settled "$pid" <<< "$output"); then
+            read -r current count r p <<< "$state"
+            [[ "$current" == "$instance" && "$count" == "$creates" ]] || break
+            if [[ $(grep -Ec "$pattern" <<< "$output" || true) -eq $((before + 1)) ]]; then
+                return 0
+            fi
+        fi
+        sleep 0.5
+    done
+    printf 'Native resource change %s was not observed on the retained main-thread Activity.\n%s\n' "$direction" "$output" >&2
+    return 1
+}
+night_transition yes day-to-night
+night_transition no night-to-day
+printf 'Native resource tracker verified both UI-mode changes without recreating PID %s instance %s.\n' "$pid" "$instance"
+
 # Send one harmless synthetic touch to the foreground disposable fixture.
 # Require both projections in the exact same app PID and settled instance.
 foreground=$(adb_cmd shell dumpsys activity activities)

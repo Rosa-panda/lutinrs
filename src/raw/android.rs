@@ -16,8 +16,8 @@ pub use asset_region::AssetRegion;
 mod native_configuration;
 #[cfg(target_os = "android")]
 pub use native_configuration::{
-    ConfigurationChanges, NativeConfiguration, NativeLayoutMetrics, ResourceDensity,
-    ResourceLayoutDirection, ResourceNightMode, ResourceOrientation,
+    ConfigurationChanges, NativeConfiguration, NativeConfigurationTracker, NativeLayoutMetrics,
+    ResourceDensity, ResourceLayoutDirection, ResourceNightMode, ResourceOrientation,
 };
 #[path = "app_info.rs"]
 mod app_info;

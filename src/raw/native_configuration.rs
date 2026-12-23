@@ -38,6 +38,40 @@ pub struct NativeConfiguration {
     _owner: PhantomData<Rc<()>>,
 }
 
+/// Two reusable resource snapshots for one app resource scope. Refresh with
+/// the manager from that same scope, usually in a configuration callback.
+pub struct NativeConfigurationTracker {
+    current: NativeConfiguration,
+    scratch: NativeConfiguration,
+}
+
+impl NativeConfigurationTracker {
+    /// Latest retained snapshot, initially the one read at construction.
+    pub fn current(&self) -> &NativeConfiguration {
+        &self.current
+    }
+
+    // SAFETY: manager is the live, borrowed AssetManager for this scope.
+    pub(crate) unsafe fn from_manager(manager: NonNull<c_void>) -> io::Result<Self> {
+        Ok(Self {
+            current: unsafe { NativeConfiguration::from_manager(manager) }?,
+            scratch: NativeConfiguration::allocate()?,
+        })
+    }
+
+    // SAFETY: manager is the live, borrowed AssetManager for this scope.
+    pub(crate) unsafe fn refresh_from_manager(
+        &mut self,
+        manager: NonNull<c_void>,
+    ) -> ConfigurationChanges {
+        unsafe { self.scratch.refresh_from_manager(manager) };
+        let changes = self.scratch.changes_from(&self.current);
+        // Retain the newest complete snapshot even if the native mask is empty.
+        core::mem::swap(&mut self.current, &mut self.scratch);
+        changes
+    }
+}
+
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub struct ConfigurationChanges(u32);
 

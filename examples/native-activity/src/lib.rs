@@ -9,7 +9,8 @@ use lutin_android_bridge::native::{
     NativeActivityHandler, NativeWindow, PixelFormat, SurfaceEvent,
 };
 use lutin_android_bridge::raw::android::{
-    NativeConfiguration, ResourceNightMode, ResourceOrientation,
+    ConfigurationChanges, NativeConfiguration, NativeConfigurationTracker, ResourceNightMode,
+    ResourceOrientation,
 };
 use lutin_android_bridge::rust_native_activity;
 use std::{
@@ -109,8 +110,7 @@ struct Demo {
     id: usize,
     finish_on_resume: bool,
     finish_on_touch: bool,
-    configuration: NativeConfiguration,
-    next_configuration: NativeConfiguration,
+    configuration: NativeConfigurationTracker,
     surface_fixture: Option<surface_fixture::Fixture>,
 }
 impl NativeActivityHandler for Demo {
@@ -122,20 +122,20 @@ impl NativeActivityHandler for Demo {
         // Before any JNI query: direct ANativeActivity asset manager must
         // deliver the disposable APK's fixed asset bytes.
         let assets = context.assets()?;
-        let configuration = assets
-            .configuration()
+        let mut configuration = assets
+            .configuration_tracker()
             .map_err(|_| NativeActivityError::AppRejected)?;
-        let mut copy = configuration
+        let copy = configuration
+            .current()
             .try_clone()
             .map_err(|_| NativeActivityError::AppRejected)?;
-        if !copy.changes_from(&configuration).is_empty()
-            || copy.layout_metrics() != configuration.layout_metrics()
+        if !copy.changes_from(configuration.current()).is_empty()
+            || copy.layout_metrics() != configuration.current().layout_metrics()
         {
             return Err(NativeActivityError::AppRejected);
         }
-        // Exercise in-place refresh. A real configuration change between
-        // snapshots is allowed, so do not assume its diff is always empty.
-        assets.refresh_configuration(&mut copy);
+        // Configuration is allowed to change between independent reads.
+        assets.refresh_configuration_tracker(&mut configuration);
         let mut asset = assets
             .open("native-fixture.txt")
             .map_err(|_| NativeActivityError::AppRejected)?;
@@ -174,7 +174,7 @@ impl NativeActivityHandler for Demo {
         let id = NEXT_INSTANCE
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| NativeActivityError::AppRejected)?;
-        if !verify_resource_matching(&configuration)
+        if !verify_resource_matching(configuration.current())
             .map_err(|_| NativeActivityError::AppRejected)?
         {
             return Err(NativeActivityError::AppRejected);
@@ -190,7 +190,6 @@ impl NativeActivityHandler for Demo {
             finish_on_resume,
             finish_on_touch,
             configuration,
-            next_configuration: copy,
             surface_fixture: None,
         })
     }
@@ -208,14 +207,23 @@ impl NativeActivityHandler for Demo {
             }
             ActivityEvent::ConfigurationChanged => {
                 if let Ok(assets) = ctx.assets() {
-                    assets.refresh_configuration(&mut self.next_configuration);
-                    let changes = self.next_configuration.changes_from(&self.configuration);
-                    if !changes.is_empty() {
-                        // App render/resource code can invalidate only the affected categories.
-                        // Keep the demo log free of locale/details and avoid per-event allocation.
-                        log(c"LutinRS direct native resource configuration changed");
+                    let previous = self.configuration.current().layout_metrics().night;
+                    let changes = assets.refresh_configuration_tracker(&mut self.configuration);
+                    let current = self.configuration.current().layout_metrics().night;
+                    if changes.contains(ConfigurationChanges::UI_MODE) {
+                        let event = match (previous, current) {
+                            (ResourceNightMode::Day, ResourceNightMode::Night) => {
+                                Some("resource day-to-night")
+                            }
+                            (ResourceNightMode::Night, ResourceNightMode::Day) => {
+                                Some("resource night-to-day")
+                            }
+                            _ => None,
+                        };
+                        if let Some(event) = event {
+                            log_instance(self.id, event);
+                        }
                     }
-                    std::mem::swap(&mut self.configuration, &mut self.next_configuration);
                 }
             }
             ActivityEvent::WindowFocus(focused) => {

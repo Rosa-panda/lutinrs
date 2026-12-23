@@ -33,7 +33,9 @@ mod platform {
     use super::super::super::{Env, Error, OwnedRef, RawEnv};
     use super::super::asset_region::AssetRegion;
     use super::super::calls::object_no_args;
-    use super::super::native_configuration::NativeConfiguration;
+    use super::super::native_configuration::{
+        ConfigurationChanges, NativeConfiguration, NativeConfigurationTracker,
+    };
     use super::{asset_extent_capacity, buffer_length, valid_path};
     use crate::native::{SealedAppMemory, SealedMemoryGenerationError};
     use core::{
@@ -254,6 +256,22 @@ mod platform {
                 unsafe {
                     snapshot.refresh_from_manager(self.native);
                 }
+            }
+
+            /// Capture the initial configuration and allocate a reusable comparison slot.
+            pub fn configuration_tracker(&self) -> io::Result<NativeConfigurationTracker> {
+                // SAFETY: the guard preserves the manager throughout the native copy.
+                unsafe { NativeConfigurationTracker::from_manager(self.native) }
+            }
+
+            /// Replace the current snapshot and report the full NDK diff without
+            /// allocating a new snapshot. Use the same resource scope as at construction.
+            pub fn refresh_configuration_tracker(
+                &self,
+                tracker: &mut NativeConfigurationTracker,
+            ) -> ConfigurationChanges {
+                // SAFETY: the guard preserves the manager; the tracker is borrowed uniquely.
+                unsafe { tracker.refresh_from_manager(self.native) }
             }
 
             /// Iterate filenames directly in an asset directory (empty string = root).

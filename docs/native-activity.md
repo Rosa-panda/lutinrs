@@ -102,7 +102,19 @@ resolve package resources or Android overlay priority. The NativeActivity
 probe checks an incompatible orientation/night pair, unqualified fallback,
 exact match, and stable ties without changing the real device configuration.
 
-References: [NDK configuration](https://developer.android.com/ndk/reference/group/configuration)
+To keep a live baseline, create a `configuration_tracker()` from the Activity's
+asset manager. From `ActivityEvent::ConfigurationChanged`, borrow that resource
+scope's manager again and call `refresh_configuration_tracker`. It compares
+against the last retained native snapshot, then publishes the newest snapshot
+to `current()` even when the mask is empty. Two native snapshot allocations
+are reused. The manifest must opt in to handling each selected configuration
+change, and the app must still redraw or reload resources when appropriate.
+The disposable emulator check switches day → night → day and requires the
+UI-mode bit and both typed transitions on the same Activity main thread.
+
+References: [NativeActivity configuration callback](https://developer.android.com/reference/android/app/NativeActivity#onConfigurationChanged(android.content.res.Configuration)),
+[NDK callback contract](https://android.googlesource.com/platform/frameworks/base/+/9e836a7/native/include/android/native_activity.h),
+[NDK configuration](https://developer.android.com/ndk/reference/group/configuration)
 and [AOSP Android configuration.cpp](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android14-mainline-mediaprovider-release/native/android/configuration.cpp).
 
 ### Opt-in main Looper input dispatch
