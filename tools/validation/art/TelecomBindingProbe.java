@@ -3,11 +3,92 @@ package dev.lutinrs.runnable;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Context;
+import android.content.ComponentName;
+import android.content.ServiceConnection;
 import android.os.Bundle;
+import android.os.IBinder;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
-/** Read-only positive preflight. Never registers an account, binds a Service or places a call. */
+/** Read-only Telecom preflight plus an isolated, same-app private service round trip. */
 public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkProtectedBinding(Context context);
+    private static native int beginPrivateService(Context context, ServiceConnection connection);
+    private static native int recordPrivateService(ServiceConnection connection, ComponentName name,
+                                                   IBinder binder, int event);
+    private static native int finishPrivateService(ServiceConnection connection, ComponentName name,
+                                                   IBinder binder, boolean requireConnected);
+
+    private static final class PrivateConnection implements ServiceConnection {
+        final CountDownLatch delivered = new CountDownLatch(1);
+        volatile int callbackResult = -1;
+        ComponentName lastName;
+        IBinder lastBinder;
+
+        @Override public void onServiceConnected(ComponentName name, IBinder binder) {
+            lastName = name;
+            lastBinder = binder;
+            callbackResult = recordPrivateService(this, name, binder, 1);
+            delivered.countDown();
+        }
+        @Override public void onServiceDisconnected(ComponentName name) {
+            recordPrivateService(this, name, null, 2);
+        }
+        @Override public void onNullBinding(ComponentName name) {
+            callbackResult = recordPrivateService(this, name, null, 3);
+            delivered.countDown();
+        }
+        @Override public void onBindingDied(ComponentName name) {
+            callbackResult = recordPrivateService(this, name, null, 4);
+            delivered.countDown();
+        }
+    }
+
+    private static final class BeginOnMain implements Runnable {
+        final Context context;
+        final PrivateConnection connection;
+        int result = -1;
+
+        BeginOnMain(Context context, PrivateConnection connection) {
+            this.context = context;
+            this.connection = connection;
+        }
+
+        @Override public void run() {
+            result = beginPrivateService(context, connection);
+        }
+    }
+
+    private static final class FinishOnMain implements Runnable {
+        final PrivateConnection connection;
+        boolean requireConnected;
+        int result = -1;
+
+        FinishOnMain(PrivateConnection connection) {
+            this.connection = connection;
+        }
+
+        @Override public void run() {
+            result = finishPrivateService(connection, connection.lastName,
+                    connection.lastBinder, requireConnected);
+        }
+    }
+
+    private int checkPrivateBinding(Context context) throws InterruptedException {
+        final PrivateConnection connection = new PrivateConnection();
+        final BeginOnMain begin = new BeginOnMain(context, connection);
+        final FinishOnMain finish = new FinishOnMain(connection);
+        try {
+            runOnMainSync(begin);
+            if (begin.result != 0) return 10 + begin.result;
+            if (!connection.delivered.await(4, TimeUnit.SECONDS)) return 20;
+            if (connection.callbackResult != 0 || connection.lastBinder == null) return 21;
+            finish.requireConnected = true;
+        } finally {
+            runOnMainSync(finish);
+        }
+        return finish.result == 0 ? 0 : 30 + finish.result;
+    }
 
     @Override public void onCreate(Bundle extras) {
         super.onCreate(extras);
@@ -24,10 +105,19 @@ public final class TelecomBindingProbe extends Instrumentation {
                 output.putString("lutinrs_binding", "verified own protected Telecom service resolution on ART");
                 output.putString("lutinrs_private_service", "verified exact own non-exported service preflight without binding");
                 output.putString("lutinrs_own_account", "verified absent prepared own Telecom account on ART");
-                result = Activity.RESULT_OK;
+                int privateStatus = checkPrivateBinding(getTargetContext());
+                if (privateStatus == 0) {
+                    output.putString("lutinrs_private_bind", "verified same-app bind delivery and one-shot unbind on ART");
+                    result = Activity.RESULT_OK;
+                } else {
+                    output.putInt("lutinrs_private_bind_failure", privateStatus);
+                }
             } else {
                 output.putInt("lutinrs_binding_failure", status);
             }
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            output.putString("lutinrs_private_bind_failure", "interrupted");
         } catch (RuntimeException | LinkageError exception) {
             output.putString("lutinrs_binding_failure", exception.getClass().getSimpleName());
         }

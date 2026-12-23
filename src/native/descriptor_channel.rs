@@ -293,8 +293,13 @@ mod tests {
                 receiver.receive().unwrap_err().kind(),
                 io::ErrorKind::InvalidData
             );
-            // EOF after the record was rejected confirms that none of that
-            // endpoint's installed duplicates survived error handling.
+            // A concurrent host fixture can briefly inherit a CLOEXEC
+            // descriptor between fork and exec. Require true EOF with a
+            // bounded deadline rather than treating that transient alias as
+            // a leak. An installed duplicate that survives still times out.
+            peer.set_read_timeout(Some(std::time::Duration::from_secs(1)))
+                .unwrap();
+            peer.set_nonblocking(false).unwrap();
             assert_eq!(peer.read(&mut byte).unwrap(), 0);
         }
         let (offered, _) = UnixStream::pair().unwrap();

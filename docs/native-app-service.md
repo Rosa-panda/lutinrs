@@ -1,10 +1,9 @@
 # Private application service binding
 
-The Rust state machine tracks one attempt by a fresh ID. It is not an
-Android bind implementation yet. The direct JNI adapter should use an
-explicit intent restricted to its own package and an enabled,
-non-exported service, retain the exact Context and ServiceConnection
-pair, and enter Java without holding the Rust callback-state lock.
+The Rust state machine tracks one attempt by a fresh ID. The direct JNI
+adapter uses an explicit intent restricted to its own package and an
+enabled, non-exported service. It retains the exact Context and
+ServiceConnection pair and calls Java without holding a Rust state borrow.
 Foreign packages, service scanning and background-start exceptions are
 not part of the contract.
 
@@ -29,5 +28,13 @@ bindService. See [PackageManager resolveService](https://developer.android.com/r
 The isolated instrumentation package declares one inert private Service
 alongside the existing protected Telecom fixture. The preflight checks the
 private exact class, rejects the exported class, preserves a missing result,
-and rejects another package before querying Android. Neither service is
-started or bound by this test.
+and rejects another package before querying Android. The metadata preflight itself does not start or bind either service. A
+separate round trip in the same probe binds only the non-exported inert
+service with an empty local Binder, forwards the exact main-thread callback
+and confirms explicit unbind and late callback suppression. It never binds
+the protected Telecom service, registers an account, or places calls.
+
+The adapter uses ordinary `BIND_AUTO_CREATE` only and never promotes a
+service to foreground. A session must be explicitly unbound on the main
+thread; Rust Drop alone only releases its retained references. See
+[Android 15 ServiceDispatcher callbacks](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/app/LoadedApk.java).

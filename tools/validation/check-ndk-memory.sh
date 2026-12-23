@@ -24,7 +24,7 @@ TYPE(ASharedMemory_create,int(*)(const char*,size_t));
 _Static_assert(sizeof(off64_t)==8 && FALLOC_FL_KEEP_SIZE==1,"staging allocation ABI");
 TYPE(fallocate64,int(*)(int,int,off64_t,off64_t));
 TYPE(sendfile64,ssize_t(*)(int,int,off64_t*,size_t));
-_Static_assert(LOCK_EX==2 && LOCK_NB==4,"local advisory file lease");
+_Static_assert(LOCK_EX==2 && LOCK_NB==4 && LOCK_UN==8,"local advisory file lease");
 TYPE(flock,int(*)(int,int));
 TYPE(fstatvfs,int(*)(int,struct statvfs*));
 _Static_assert(ST_RDONLY==1 && sizeof(fsblkcnt_t)==sizeof(unsigned long) &&

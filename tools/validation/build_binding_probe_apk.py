@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare an isolated read-only Telecom binding probe; never installs it."""
+"""Prepare isolated Telecom preflight and private app binding tests; never installs it."""
 import argparse
 from pathlib import Path
 import re
@@ -82,7 +82,9 @@ def build(source, out, cli, sdk, platform, abi):
             "-d", sources, java_source, java_source.with_name("InertPrivateService.java"))
         compiled = sources / Path(*PROBE.split(".")).with_suffix(".class")
         private = sources / Path(*PRIVATE_SERVICE.split(".")).with_suffix(".class")
-        run(sdk / "d8", "--min-api", "34", "--lib", platform, "--output", sources, compiled, private)
+        helpers = [compiled.with_name(f"TelecomBindingProbe${name}.class")
+                   for name in ("PrivateConnection", "BeginOnMain", "FinishOnMain")]
+        run(sdk / "d8", "--min-api", "34", "--lib", platform, "--output", sources, compiled, private, *helpers)
         unsigned = root / "unaligned.apk"
         run(sdk / "aapt", "package", "-f", "-M", manifest, "-I", platform, "-F", unsigned)
         path = f"lib/{abi}/{LIBRARY}"

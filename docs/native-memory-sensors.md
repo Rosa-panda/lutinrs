@@ -257,8 +257,9 @@ and [Android 15 Looper epoll translation](https://github.com/aosp-mirror/platfor
 `try_app_file_lease` is a nonwaiting exclusive Linux/Bionic `flock` on
 a dedicated lock name in an app-owned local directory. Calls open separate
 file descriptions; the Rust guard owns one and never exposes or duplicates
-its descriptor. Contention returns `None`. Dropping the guard releases it
-without deleting the anchor. All callers must agree to leave the lock
+its descriptor. Contention returns `None`. Dropping the guard explicitly unlocks the file before closing its descriptor,
+without deleting the anchor. The explicit unlock also avoids holding the
+lease during a brief close-on-exec inheritance window. All callers must agree to leave the lock
 inode in place; lock the separate stable inode, not the data file that the
 app replaces atomically. This is cooperative synchronization, not access
 control or network filesystem locking.

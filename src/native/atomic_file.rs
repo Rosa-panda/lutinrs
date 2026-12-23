@@ -141,11 +141,20 @@ pub fn open_published_app_file(directory: &File, name: &OsStr) -> io::Result<Fil
 }
 
 /// Exclusive advisory lease on a persistent application-owned lock inode.
-/// Dropping this owner releases its unique open file description. The lock
-/// file is intentionally left in place. No descriptor is exposed or cloned.
+/// Dropping this owner unlocks and closes its open file description. The lock
+/// file remains in place. Rust never exposes or duplicates its descriptor.
 #[must_use = "dropping this value releases the application's advisory file lease"]
 pub struct AppFileLease {
-    _file: File,
+    file: File,
+}
+impl Drop for AppFileLease {
+    fn drop(&mut self) {
+        const LOCK_UN: i32 = 8;
+        // SAFETY: this is the exact descriptor acquired by the guard.
+        // Explicit unlock also removes the lock while a concurrent child
+        // temporarily inherits a close-on-exec alias before exec.
+        let _ = unsafe { flock(self.file.as_raw_fd(), LOCK_UN) };
+    }
 }
 
 /// Try to acquire a separate, stable lock file under an app-controlled
@@ -192,7 +201,7 @@ pub fn try_app_file_lease(directory: &File, name: &OsStr) -> io::Result<Option<A
     // SAFETY: the live local descriptor is never exposed, and each attempt
     // owns a separate open file description. No unlocking from an alias.
     if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } == 0 {
-        return Ok(Some(AppFileLease { _file: file }));
+        return Ok(Some(AppFileLease { file }));
     }
     let error = io::Error::last_os_error();
     if error.kind() == io::ErrorKind::WouldBlock {

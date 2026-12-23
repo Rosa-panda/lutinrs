@@ -802,6 +802,10 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_checkS
     if matches!(producer.window().dimensions(), Ok((14, 10, _))) { 0 } else { 5 }
 }
 
+// Isolated private-service ART fixture; all session operations occur on the
+// app's main thread. The normal application never starts this probe.
+mod private_service_probe;
+
 // Isolated positive ART fixture: only resolve metadata in its own package.
 #[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkProtectedBinding(
