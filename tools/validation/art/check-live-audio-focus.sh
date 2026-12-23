@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Only the fixed app installed in the CI emulator. No physical phone or audio.
+set -euo pipefail
+readonly component=dev.lutinrs.runnable/dev.lutinrs.runnable.VoipEndpointsInstrumentation
+adb_ci() { timeout 35 adb -s emulator-5554 "$@"; }
+[[ $(adb_ci shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
+[[ $(adb_ci shell getprop ro.build.version.sdk | tr -d '\r') == 35 ]]
+result=$(adb_ci shell am instrument -w -r -e liveAudioFocusFixture true "$component" | tr -d '\r')
+printf '%s\n' "$result"
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_live_audio_focus=verified Android loss and regain on the intended native listener Handler without playback' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1

@@ -389,11 +389,16 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
 
     private String documentGrantPhase;
     private boolean proximityFixture;
+    private boolean liveAudioFocusFixture;
+    private static native AudioManager.OnAudioFocusChangeListener newLiveAudioFocusFixture(ClassLoader loader);
+    private static native void armLiveAudioFocusFixture(int handlerTid);
+    private static native int liveAudioFocusPhase();
     private static native int verifyProximityFixture(Context context);
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
         documentGrantPhase = arguments == null ? null : arguments.getString("documentGrantPhase");
+        liveAudioFocusFixture = arguments != null && "true".equals(arguments.getString("liveAudioFocusFixture"));
         proximityFixture = arguments != null && "true".equals(arguments.getString("proximityFixture"));
         start();
     }
@@ -438,7 +443,108 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         finish(code, result);
     }
 
+    private static final class QuietFocusFixtureListener implements AudioManager.OnAudioFocusChangeListener {
+        @Override public void onAudioFocusChange(int ignored) { }
+    }
+
+    private static void awaitNativeFocusPhase(int phase) throws InterruptedException {
+        long until = android.os.SystemClock.elapsedRealtime() + 4_000;
+        int observed;
+        do {
+            observed = liveAudioFocusPhase();
+            if (observed == phase) return;
+            if (observed == 255 || observed > phase) break;
+            Thread.sleep(20);
+        } while (android.os.SystemClock.elapsedRealtime() < until);
+        throw new IllegalStateException("audio focus phase " + phase + ", observed " + observed);
+    }
+
+    private void runLiveAudioFocusFixture() {
+        Bundle result = new Bundle();
+        int code = Activity.RESULT_CANCELED;
+        AudioFocusFixtureActivity visible = null;
+        android.os.HandlerThread handlerThread = null;
+        AudioManager manager = null;
+        android.media.AudioFocusRequest requestA = null;
+        android.media.AudioFocusRequest requestB = null;
+        boolean heldA = false, heldB = false;
+        try {
+            System.loadLibrary("lutinrs_runnable_demo");
+            AudioManager.OnAudioFocusChangeListener listener = newLiveAudioFocusFixture(getClass().getClassLoader());
+            if (listener == null) throw new IllegalStateException("live-focus fixture must use an emulator");
+            Context context = getTargetContext();
+            visible = (AudioFocusFixtureActivity) startActivitySync(
+                    new android.content.Intent(context, AudioFocusFixtureActivity.class)
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+            if (!visible.awaitWindowFocus())
+                throw new IllegalStateException("fixture Activity did not become the top window");
+
+            manager = visible.getSystemService(AudioManager.class);
+            if (manager == null) throw new IllegalStateException("missing AudioManager");
+            handlerThread = new android.os.HandlerThread("lutinrs-live-focus-fixture");
+            handlerThread.start();
+            android.os.Handler handler = new android.os.Handler(handlerThread.getLooper());
+            android.media.AudioAttributes attributes = new android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build();
+            requestA = new android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(attributes).setOnAudioFocusChangeListener(listener, handler).build();
+            requestB = new android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(attributes)
+                    .setOnAudioFocusChangeListener(new QuietFocusFixtureListener(), handler).build();
+
+            int grantedA = manager.requestAudioFocus(requestA);
+            heldA = grantedA != AudioManager.AUDIOFOCUS_REQUEST_FAILED;
+            if (grantedA != AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+                throw new IllegalStateException("foreground request A not granted: " + grantedA);
+            armLiveAudioFocusFixture(handlerThread.getThreadId());
+            int grantedB = manager.requestAudioFocus(requestB);
+            heldB = grantedB != AudioManager.AUDIOFOCUS_REQUEST_FAILED;
+            if (grantedB != AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+                throw new IllegalStateException("transient request B not granted: " + grantedB);
+
+            awaitNativeFocusPhase(1);
+            if (manager.abandonAudioFocusRequest(requestB) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+                throw new IllegalStateException("could not abandon fixture request B");
+            heldB = false;
+            awaitNativeFocusPhase(2);
+            if (manager.abandonAudioFocusRequest(requestA) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+                throw new IllegalStateException("could not abandon fixture request A");
+            heldA = false;
+            result.putString("lutinrs_live_audio_focus",
+                    "verified Android loss and regain on the intended native listener Handler without playback");
+            code = Activity.RESULT_OK;
+        } catch (Throwable failure) {
+            result.putString("error", failure.toString());
+        } finally {
+            armLiveAudioFocusFixture(0);
+            try {
+                if (heldB && manager != null) manager.abandonAudioFocusRequest(requestB);
+            } finally {
+                try {
+                    if (heldA && manager != null) manager.abandonAudioFocusRequest(requestA);
+                } finally {
+                    if (handlerThread != null) {
+                        handlerThread.quitSafely();
+                        try { handlerThread.join(2000); } catch (InterruptedException ignored) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                    if (visible != null) {
+                        final AudioFocusFixtureActivity window = visible;
+                        runOnMainSync(window::finish);
+                    }
+                }
+            }
+        }
+        finish(code, result);
+    }
+
     @Override public void onStart() {
+        if (liveAudioFocusFixture) {
+            runLiveAudioFocusFixture();
+            return;
+        }
         if (proximityFixture) {
             Bundle result = new Bundle();
             int code = Activity.RESULT_CANCELED;

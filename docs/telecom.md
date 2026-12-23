@@ -595,3 +595,19 @@ The API does not open an Activity, read contacts, initiate a call or
 log a number. Use the explicit user action separately. See
 [Android ACTION_DIAL](https://developer.android.com/reference/android/content/Intent#ACTION_DIAL)
 and [Android 15 URI component decoding](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/net/Uri.java).
+
+### Verify real focus delivery without playing sound
+
+A dedicated foreground Activity in the disposable API 35 fixture uses
+the generated listener for request A and a different app-owned
+listener for transient request B. Both are in the tested app process.
+The system, not a direct invocation in the fixture, must deliver A's
+transient loss and then gain on the exact chosen Handler thread after
+B relinquishes focus. The fixture explicitly abandons both requests
+and consumes no microphone, route, call, playback, or real device data.
+It has no cross-app or carrier-call claims.
+
+This diagnostic runs only on the isolated emulator and observes Android
+15's public [foreground audio focus requirement](https://developer.android.com/media/optimize/audio-focus#android-12)
+rather than trying to relax eligibility checks. See [Android 15 focus stack](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/services/core/java/com/android/server/audio/MediaFocusControl.java#L319-L329)
+and [listener Handler dispatch](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/media/java/android/media/AudioManager.java#L4057-L4074).

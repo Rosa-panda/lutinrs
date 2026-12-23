@@ -84,3 +84,65 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_audioF
 ) -> i32 {
     FOCUS_OBSERVED.try_with(|seen| i32::from(seen.replace(0))).unwrap_or(-1)
 }
+
+static LIVE_FOCUS_TID: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(0);
+static LIVE_FOCUS_EVENTS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+#[link(name = "c")]
+unsafe extern "C" {
+    fn gettid() -> i32;
+}
+
+unsafe extern "system" fn live_focus_changed(_: *mut c_void, receiver: *mut c_void, value: i32) {
+    use core::sync::atomic::Ordering;
+    let expected = LIVE_FOCUS_TID.load(Ordering::Acquire);
+    if expected == 0 { return; }
+    // SAFETY: the bionic function takes no arguments and reads only the
+    // current calling thread ID. No system-wide focus or audio is read.
+    if receiver.is_null() || unsafe { gettid() } != expected {
+        LIVE_FOCUS_EVENTS.store(u8::MAX, Ordering::Release);
+        return;
+    }
+    let _ = LIVE_FOCUS_EVENTS.fetch_update(Ordering::AcqRel, Ordering::Acquire, |phase| {
+        Some(match (phase, value) {
+            (0, -2) => 1, // AUDIOFOCUS_LOSS_TRANSIENT
+            (1, 1) => 2,  // AUDIOFOCUS_GAIN on restore
+            _ => u8::MAX,
+        })
+    });
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_newLiveAudioFocusFixture(
+    raw: *mut c_void, _: *mut c_void, parent: *mut c_void,
+) -> *mut c_void {
+    if !super::is_virtual_smoke_device() { return core::ptr::null_mut(); }
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return core::ptr::null_mut() };
+    let Some(parent) = NonNull::new(parent) else { return core::ptr::null_mut() };
+    // SAFETY: exact generated stateless focus-listener class. Only this
+    // instance is registered with the native callback in this fixture.
+    let Ok(Some(class)) = (unsafe { env.bind_audio_focus_listener_class(
+        Some(parent), FOCUS_CLASS, FOCUS_DEX, live_focus_changed,
+    ) }) else { return core::ptr::null_mut() };
+    let Ok(object) = (unsafe { class.alloc_instance() }) else { return core::ptr::null_mut() };
+    object.into_raw()
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_armLiveAudioFocusFixture(
+    _: *mut c_void, _: *mut c_void, handler_tid: i32,
+) {
+    use core::sync::atomic::Ordering;
+    LIVE_FOCUS_TID.store(0, Ordering::Release);
+    LIVE_FOCUS_EVENTS.store(0, Ordering::Release);
+    if handler_tid > 0 {
+        LIVE_FOCUS_TID.store(handler_tid, Ordering::Release);
+    }
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_liveAudioFocusPhase(
+    _: *mut c_void, _: *mut c_void,
+) -> i32 {
+    i32::from(LIVE_FOCUS_EVENTS.load(core::sync::atomic::Ordering::Acquire))
+}
