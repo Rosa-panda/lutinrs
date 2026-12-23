@@ -247,3 +247,66 @@ fn run_sparse_fixture(cache: PathBuf) -> Result<(), i32> {
     }
     Ok(())
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkStagedClear(
+    raw: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+) -> i32 {
+    let (Ok(env), Some(context)) = (unsafe { Env::from_raw(raw) }, NonNull::new(context)) else {
+        return 1;
+    };
+    let Ok(path) = (unsafe { env.app_cache_dir(context) }) else {
+        return 2;
+    };
+    std::thread::Builder::new()
+        .spawn(move || run_stage_clear_fixture(path))
+        .ok()
+        .and_then(|worker| worker.join().ok())
+        .map_or(3, |result| result.err().unwrap_or_default())
+}
+
+fn run_stage_clear_fixture(cache: PathBuf) -> Result<(), i32> {
+    const NAME: &str = "published";
+    const LENGTH: usize = 128 * 1024;
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(self.0.join(NAME));
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+    let path = cache.join(format!("lutinrs-hole-stage-{}", std::process::id()));
+    fs::create_dir(&path).map_err(|_| 4)?;
+    let _cleanup = Cleanup(path.clone());
+    let dir = File::open(&path).map_err(|_| 4)?;
+    let target = path.join(NAME);
+    fs::write(&target, b"old").map_err(|_| 4)?;
+    let mut stage = AtomicAppFile::begin(&dir, OsStr::new(NAME)).map_err(|_| 5)?;
+    let mut expected = vec![0x6b; LENGTH];
+    stage.write_all(&expected).map_err(|_| 5)?;
+    if stage
+        .clear_staged_range(LENGTH as u64, 1)
+        .err()
+        .map(|e| e.kind())
+        != Some(io::ErrorKind::InvalidInput)
+    {
+        return Err(6);
+    }
+    let clear = 17..LENGTH - 13;
+    stage
+        .clear_staged_range(clear.start as u64, clear.len() as u64)
+        .map_err(|_| 7)?;
+    if fs::read(&target).map_err(|_| 7)? != b"old" {
+        return Err(7);
+    }
+    stage.write_all(b"!").map_err(|_| 8)?;
+    stage.commit().map_err(|_| 8)?;
+    expected[clear].fill(0);
+    expected.push(b'!');
+    if fs::read(&target).map_err(|_| 9)? != expected {
+        return Err(9);
+    }
+    Ok(())
+}

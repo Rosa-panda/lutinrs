@@ -17,7 +17,10 @@ cat > "$src" <<'C'
 #include <unistd.h>
 #include <errno.h>
 #include <linux/fs.h>
+#include <linux/falloc.h>
 static_assert(sizeof(off64_t)==8);
+static_assert(FALLOC_FL_KEEP_SIZE==1 && FALLOC_FL_PUNCH_HOLE==2);
+static_assert(std::is_same_v<decltype(&fallocate64),int(*)(int,int,off64_t,off64_t)>);
 static_assert(SEEK_DATA==3 && SEEK_HOLE==4);
 static_assert(ENXIO==6 && EINVAL==22 && EOPNOTSUPP==95);
 static_assert(std::is_same_v<decltype(&lseek64),off64_t(*)(int,off64_t,int)>);

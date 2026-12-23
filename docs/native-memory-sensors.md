@@ -415,3 +415,20 @@ illustrates why exact reported boundaries are filesystem-specific. The
 host fixture exercises a sparse offset above 4 GiB. The Android fixture
 uses a disposable cache file with leading and trailing holes, and checks
 the original range and a separate reader after an atomic replacement.
+
+
+### Clear a range in an unpublished app file
+
+`AtomicAppFile::clear_staged_range` uses `fallocate64(PUNCH_HOLE | KEEP_SIZE)`
+only on the new stage. It rejects empty, overflowing and past-EOF ranges.
+Success reads as zero everywhere inside the range, leaves adjacent bytes,
+size and cursor unchanged, and may free whole covered blocks. It does not
+modify the previous publication and does not make the staged file visible.
+No zero-write fallback is attempted when the filesystem refuses. If clearing
+is required and the request fails, discard the stage before publication.
+
+See [Bionic Android 15 `fallocate64`](https://github.com/aosp-mirror/platform_bionic/blob/android-15.0.0_r1/libc/include/fcntl.h),
+[Linux 6.12 fallocate flags](https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/falloc.h)
+and [Linux hole-punching contract](https://man7.org/linux/man-pages/man2/fallocate.2.html).
+The Android fixture verifies unaligned edges, old publication visibility and
+post-clear append position; it does not estimate bytes reclaimed.

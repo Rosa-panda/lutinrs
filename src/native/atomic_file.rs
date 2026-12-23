@@ -363,6 +363,46 @@ impl<'directory> AtomicAppFile<'directory> {
         Ok(())
     }
 
+    /// Zero a nonempty range wholly within this unpublished stage, allowing
+    /// the filesystem to deallocate fully covered blocks. Bytes outside the
+    /// range, logical length, and the write cursor are unchanged on success.
+    /// Call on a worker. The filesystem may retain partially covered blocks.
+    ///
+    /// Unsupported operations and I/O failures are returned without a
+    /// zero-writing fallback. On failure, discard the unpublished stage
+    /// unless the caller can verify and safely continue.
+    #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+    pub fn clear_staged_range(&mut self, offset: u64, length: u64) -> io::Result<()> {
+        const KEEP_SIZE_AND_PUNCH_HOLE: i32 = 1 | 2;
+        let end = offset
+            .checked_add(length)
+            .filter(|&end| length != 0 && end <= i64::MAX as u64)
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "invalid stage clear range")
+            })?;
+        if end > self.file.metadata()?.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "stage clear range exceeds file length",
+            ));
+        }
+        // SAFETY: exact Bionic/Linux ABI, valid signed offsets, and this fd
+        // is the app's exclusive unpublished stage, never the old target.
+        let status = unsafe {
+            fallocate64(
+                self.file.as_raw_fd(),
+                KEEP_SIZE_AND_PUNCH_HOLE,
+                offset as i64,
+                length as i64,
+            )
+        };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
     /// Move up to one MiB from an application-owned anonymous pipe at
     /// the stage's current cursor. No payload passes through a Rust buffer
     /// and no publication is implied. A positive result may be short.
@@ -884,6 +924,53 @@ mod tests {
         stage.commit().unwrap();
         assert_eq!(fs::read(path.join(target)).unwrap(), b"abcd");
         assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
+    }
+
+    #[cfg(target_env = "gnu")]
+    #[test]
+    fn stage_clear_preserves_bytes_outside_range_and_published_inode() {
+        use std::io::Seek;
+        let path = std::env::temp_dir().join(format!("lutinrs-stage-hole-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let dir = File::open(&path).unwrap();
+        let name = OsStr::new("published");
+        let file_path = path.join(name);
+        fs::write(&file_path, b"old").unwrap();
+        let mut stage = AtomicAppFile::begin(&dir, name).unwrap();
+        let mut expected = vec![0x6b; 128 * 1024];
+        stage.write_all(&expected).unwrap();
+        for (offset, length) in [(0, 0), (expected.len() as u64, 1), (u64::MAX, 2)] {
+            assert_eq!(
+                stage.clear_staged_range(offset, length).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        let clear = 17..expected.len() - 13;
+        let result = stage.clear_staged_range(clear.start as u64, clear.len() as u64);
+        if result
+            .as_ref()
+            .err()
+            .is_some_and(|err| err.kind() == io::ErrorKind::Unsupported)
+        {
+            assert_eq!(fs::read(&file_path).unwrap(), b"old");
+            return;
+        }
+        result.unwrap();
+        assert_eq!(stage.file.metadata().unwrap().len(), expected.len() as u64);
+        assert_eq!(stage.file.stream_position().unwrap(), expected.len() as u64);
+        assert_eq!(fs::read(&file_path).unwrap(), b"old");
+        stage.write_all(b"!").unwrap();
+        stage.commit().unwrap();
+        expected[clear].fill(0);
+        expected.push(b'!');
+        assert_eq!(fs::read(&file_path).unwrap(), expected);
     }
 
     #[test]
