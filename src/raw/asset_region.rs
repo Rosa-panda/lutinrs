@@ -82,6 +82,25 @@ impl AssetRegion {
         self.length == 0
     }
 
+    /// Open an independently owned, bounded window of this stored asset.
+    /// Offsets are relative to this view; nested windows can never expand
+    /// into the parent prefix, suffix or adjacent APK entries.
+    /// No payload is copied and the parent's logical cursor does not move.
+    pub fn subregion(&self, offset: u64, length: u64) -> io::Result<Self> {
+        if offset > self.length || length > self.length - offset {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "subregion outside APK asset extent"));
+        }
+        // The parent established start + length <= i64::MAX. The child
+        // stays within that checked window. Both use positional I/O even
+        // though the duplicated descriptor shares an open description.
+        Ok(Self {
+            file: self.file.try_clone()?,
+            start: self.start + offset,
+            length,
+            position: 0,
+        })
+    }
+
     /// Read relative to this asset's beginning, independently of its
     /// sequential cursor. At or beyond EOF, return zero without a syscall.
     pub fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
@@ -264,6 +283,10 @@ mod tests {
         );
         assert_eq!(&first, b"x");
         assert_eq!(rest, [b't', b'e', b'n', 0x55]);
+        let child = region.subregion(1, 2).unwrap();
+        drop(region);
+        assert_eq!(child.read_at(0, &mut rest).unwrap(), 2);
+        assert_eq!(rest, [b't', b'e', b'n', 0x55]);
     }
 
     fn fixture() -> File {
@@ -322,6 +345,26 @@ mod tests {
         let mut bytes = Vec::new();
         region.read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, b"SET");
+    }
+
+    #[test]
+    fn nested_asset_windows_cannot_expand_and_outlive_the_parent() {
+        let mut parent = AssetRegion::new(fixture(), 6, 5).unwrap();
+        parent.seek(SeekFrom::Start(1)).unwrap();
+        let child = parent.subregion(1, 3).unwrap();
+        let mut nested = child.subregion(1, 2).unwrap();
+        assert_eq!(parent.stream_position().unwrap(), 1);
+        assert_eq!(child.subregion(3, 0).unwrap().read_at(0, &mut [0; 4]).unwrap(), 0);
+        assert!(child.subregion(3, 1).is_err());
+        assert!(child.subregion(4, 0).is_err());
+        assert!(child.subregion(1, u64::MAX).is_err());
+        assert!(child.subregion(u64::MAX, 0).is_err());
+        drop(parent);
+        drop(child);
+        let mut bytes = [0x55; 4];
+        assert_eq!(nested.read(&mut bytes).unwrap(), 2);
+        assert_eq!(bytes, [b'S', b'E', 0x55, 0x55]);
+        assert_eq!(nested.read(&mut bytes).unwrap(), 0);
     }
 
     #[test]

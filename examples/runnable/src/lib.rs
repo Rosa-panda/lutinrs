@@ -6517,6 +6517,24 @@ fn verify_app_assets(
             return Err("Android positional scatter leaked ZIP neighbors or changed cursor".into());
         }
         log::info!("LutinRS verified native asset scatter read stays inside its ZIP extent");
+        region.seek(SeekFrom::Start(1))?;
+        let view = region.subregion(region.len() - 6, 5)?;
+        let mut nested = view.subregion(1, 3)?;
+        if view.subregion(view.len(), 1).is_ok() || view.subregion(1, u64::MAX).is_ok()
+            || !view.subregion(view.len(), 0)?.is_empty() || region.stream_position()? != 1
+        {
+            return Err("APK subregion escaped the parent or moved its cursor".into());
+        }
+        drop(view);
+        let mut guarded = [0x77; 6];
+        if nested.read(&mut guarded)? != 3
+            || guarded[..3] != FIXTURE[FIXTURE.len() - 5..FIXTURE.len() - 2]
+            || guarded[3..] != [0x77; 3] || nested.read(&mut guarded)? != 0
+        {
+            return Err("nested Android asset window read outside its exact range".into());
+        }
+        log::info!("LutinRS verified native nested APK asset windows bound reads and preserve parent cursor");
+        region.rewind()?;
         let mut region_bytes = Vec::new();
         region.read_to_end(&mut region_bytes)?;
         if region_bytes != FIXTURE {
