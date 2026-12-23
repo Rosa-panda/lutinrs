@@ -122,3 +122,35 @@ it does not claim that a provider obeyed them or annul a completed
 stage. One session is only for one selected resolver open and read.
 The ART fixture exercises the combined session during provider open
 and at the read-side exact-limit stall.
+
+## Persist read access to an explicitly chosen document
+
+Handle the matching, unmodified `OPEN_DOCUMENT` activity result with
+`persistable_document_read` only when your app is offering the user
+continued access to their selected file. This inspects the result's
+READ and PERSISTABLE flags. It refuses PREFIX, cross-user authority and
+non-content inputs for this single-document workflow. The normal open
+and import APIs do not automatically persist anything.
+
+Explicitly call `Env::take_persistable_document_read` to request READ,
+never WRITE. Store the returned URI in the app's own records. When the
+process is recreated, `Env::find_persisted_document_read` checks only
+that recorded URI against the OS grant list. It does not reopen the
+provider or disclose the other document URIs to Rust. Use the resulting
+`selection()` with the existing read/import APIs, which still rely on
+Android's access checks. A stored URI is not a guarantee: grants can
+be revoked or pruned, a user may be locked, and documents can be moved
+or deleted.
+
+Use `release_persisted_document_read` explicitly to give back the
+persisted READ bit. Android does not revoke transient grants or close
+existing descriptors on release. Grants are per app/user, not scoped
+to Rust tokens. Do not use the same URI for this flow and as a tree
+root: the public API can apply to coexisting exact and prefix grants
+for the same URI and does not expose a way to address them separately.
+
+References: [Android SAF persistence guide](https://developer.android.com/training/data-storage/shared/documents-files#persist-permissions),
+[Android 15 ContentResolver](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/content/ContentResolver.java#L2757-L2820)
+and [Android 15 URI grant service](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/services/core/java/com/android/server/uri/UriGrantsManagerService.java#L309-L439).
+The CheckJNI fixture is a synthetic resolver, not verification of the
+user-facing picker, OS policy, a reboot, or a real user's document.

@@ -152,7 +152,10 @@ pub use documents::CreatedDocumentWriteError;
 pub use documents::{DocumentImportError, DocumentOpenCancellation, DocumentOpenCancelRequest,
     DocumentPipeCancelReceipt, DocumentPipeImportLimits, DocumentPipeImportSession, DocumentPipeReadControl,
     StagedDocumentImport};
-pub use documents::{CreatedDocument, DocumentCreation, DocumentSelection, SelectedDocument};
+pub use documents::{
+    CreatedDocument, DocumentCreation, DocumentSelection, PersistableDocumentRead,
+    PersistableDocumentSelection, PersistedDocumentRead, SelectedDocument,
+};
 #[path = "sharing.rs"]
 mod sharing;
 pub use notifications::{AppNotificationChannelPolicy, NotificationChannelGroupState, NotificationImportance, ReportedChannelImportance, TextNotification};

@@ -1,5 +1,11 @@
 //! Explicit, user-visible Android Storage Access Framework picker requests.
 //! Descriptors are opened only after a matching picker result is accepted.
+#[path = "document_grants.rs"]
+mod document_grants;
+pub use document_grants::{
+    PersistableDocumentRead, PersistableDocumentSelection, PersistedDocumentRead,
+};
+
 use super::super::{Error, JValue};
 use super::{calls::method_id, intent::new_key, MainThread, ReceivedActivityResult};
 use core::{

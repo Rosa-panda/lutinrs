@@ -11,6 +11,7 @@ set -- "$root/tools/validation/jvm/android/content/SharedPreferences.java" \
     "$root/tools/validation/jvm/android/content/Context.java" \
     "$root/tools/validation/jvm/android/content/ServiceConnection.java" \
     "$root/tools/validation/jvm/android/content/ContentResolver.java" \
+    "$root/tools/validation/jvm/android/content/UriPermission.java" \
     "$root/tools/validation/jvm/android/content/pm/ApplicationInfo.java" \
     "$root/tools/validation/jvm/android/content/pm/PackageInfo.java" \
     "$root/tools/validation/jvm/android/content/pm/ComponentInfo.java" \

@@ -10,6 +10,8 @@ public final class Intent {
     private android.net.Uri data;
     public String category;
     public String syntheticData;
+    public int syntheticFlags;
+    public int getFlags() { return syntheticFlags; }
     public Intent chooserPayload;
     private final Map<String,Object> extras = new HashMap<>();
     public Intent() {}

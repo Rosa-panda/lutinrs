@@ -8,6 +8,10 @@ public final class Uri {
         if (fragment != null) throw new AssertionError("fixture expects no fragment");
         return new Uri(scheme + ":" + part);
     }
+    @Override public boolean equals(Object other) {
+        return other instanceof Uri && text.equals(((Uri)other).text);
+    }
+    @Override public int hashCode() { return text.hashCode(); }
     public String getScheme() { return text.substring(0, text.indexOf(':')); }
     public String getSchemeSpecificPart() { return text.substring(text.indexOf(':') + 1); }
 }

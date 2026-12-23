@@ -427,6 +427,20 @@ impl ActivityIntent<'_, '_> {
         self.text_metadata(c"getDataString")
     }
 
+    /// Read the flags returned on this exact Intent without granting access.
+    pub fn flags(&self) -> Result<i32, Error> {
+        let env = self.reader.env;
+        let class = env.find_class(c"android/content/Intent")?;
+        let id = method_id(env, &class, c"getFlags", c"()I", "Intent flags")?;
+        let table = env.ready_table()?;
+        // SAFETY: exact JNI slot for a no-argument int method; this owns
+        // the live Intent receiver in the current frame.
+        let call = unsafe { addr_of!((*table).call_int_method_a).read() }
+            .ok_or(Error::MissingFunction("CallIntMethodA"))?;
+        let value = unsafe { call(env.ptr.as_ptr(), self.intent.ptr.as_ptr(), id.as_ptr(), core::ptr::null()) };
+        if env.exception_pending()? { Err(Error::PendingException) } else { Ok(value) }
+    }
+
     /// Read the explicit MIME type without resolving a content provider.
     pub fn mime_type(&self) -> Result<Option<String>, Error> {
         self.text_metadata(c"getType")

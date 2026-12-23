@@ -97,6 +97,7 @@ public final class JniSmoke {
     private static native int makeSyntheticFd();
     private static native int selectedFd(android.content.Context context, android.content.Intent result);
     private static native int audioOutputProfiles(android.content.Context context, int mode);
+    private static native int persistedDocumentRead(android.content.Context context, android.content.Intent data, int scenario);
     private static native int documentResult(android.content.Intent data, int mode);
     private static native int writeCreated(android.content.Context context, android.content.Intent data, int fd, int scenario);
     private static native int readAppResult(android.content.Intent result);
@@ -413,6 +414,18 @@ public final class JniSmoke {
         docResult.syntheticData = "content://fixture/doc/1";
         if (documentResult(docResult, 0) != 0 || documentResult(docResult, 1) != 0 || documentResult(docResult, 2) != 0)
             throw new AssertionError("picker result mismatch");
+        int[] offeredGrantFlags = {0x43, 0x01, 0x42, 0x41, 0x41, 0xc1, 0x41, 0x41};
+        for (int scenario = 0; scenario < offeredGrantFlags.length; ++scenario) {
+            var persistedResult = new android.content.Intent();
+            persistedResult.syntheticFlags = offeredGrantFlags[scenario];
+            persistedResult.syntheticData = scenario == 7 ? "file:///not-content" : "content://fixture/doc/1";
+            var grantFixture = document.getContentResolver();
+            grantFixture.denyPersist = scenario == 6;
+            if (persistedDocumentRead(document, persistedResult, scenario) != 0)
+                throw new AssertionError("read persist fixture mismatch " + scenario);
+        }
+        if (document.getContentResolver().takes != 1 || document.getContentResolver().releases != 1)
+            throw new AssertionError("unexpected implicit grant mutation");
         document.setSyntheticFd(makeSyntheticFd());
         if (selectedFd(document, docResult) != 0) throw new AssertionError("selected document fd mismatch");
         var saveResult = new android.content.Intent();

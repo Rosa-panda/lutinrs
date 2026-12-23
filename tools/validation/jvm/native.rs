@@ -2563,3 +2563,50 @@ extern "system" fn Java_JniSmoke_normalizePlatformRefs(ptr: *mut c_void, _: *mut
     };
     if matches!(result(), Ok(true)) { 0 } else { 1 }
 }
+
+#[no_mangle]
+extern "system" fn Java_JniSmoke_persistedDocumentRead(
+    ptr: *mut c_void, _: *mut c_void, context: *mut c_void, intent: *mut c_void, scenario: i32,
+) -> i32 {
+    use raw::android::PersistableDocumentSelection as S;
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let context = NonNull::new(context).unwrap();
+    let selection = unsafe {
+        env.borrow_activity_result(31, if scenario == 3 { 0 } else { -1 }, NonNull::new(intent))
+            .unwrap()
+            .persistable_document_read(if scenario == 4 { 32 } else { 31 })
+    }.unwrap();
+    let selected = "content://fixture/doc/1";
+    let other = "content://fixture/doc/other";
+    let write_only = "content://fixture/doc/write-only";
+    match (scenario, selection) {
+        (1 | 2 | 5, S::NoPersistableReadGrant)
+        | (3, S::Canceled)
+        | (4, S::Unrelated)
+        | (7, S::MissingOrUnsupportedUri) => {}
+        (6, S::Offered(offer)) => {
+            let result = unsafe { env.take_persistable_document_read(context, offer) };
+            assert!(matches!(result, Err(Error::PendingException)));
+            assert!(env.discard_pending_exception().unwrap());
+        }
+        (0, S::Offered(offer)) => {
+            assert!(unsafe { env.find_persisted_document_read(context, selected) }.unwrap().is_none());
+            assert!(unsafe { env.find_persisted_document_read(context, write_only) }.unwrap().is_none());
+            assert!(matches!(
+                unsafe { env.find_persisted_document_read(context, "file:///bad") },
+                Err(Error::InvalidDocumentRequest)
+            ));
+            let token = unsafe { env.take_persistable_document_read(context, offer) }.unwrap();
+            assert_eq!(token.as_uri(), selected);
+            assert_eq!(token.selection().as_uri(), selected);
+            drop(token); // Not a release.
+            let recovered = unsafe { env.find_persisted_document_read(context, selected) }.unwrap().unwrap();
+            assert_eq!(recovered.as_uri(), selected);
+            unsafe { env.release_persisted_document_read(context, &recovered) }.unwrap();
+            assert!(unsafe { env.find_persisted_document_read(context, selected) }.unwrap().is_none());
+            assert!(unsafe { env.find_persisted_document_read(context, other) }.unwrap().is_some());
+        }
+        _ => return 1,
+    }
+    0
+}
