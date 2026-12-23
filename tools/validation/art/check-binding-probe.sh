@@ -43,4 +43,5 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_app_stage_cancel=verified can
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_phase_timer=verified coalesced absolute timer ticks stay on their native phase on Android' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_phase_timer_cancel=verified cancelling a timer wait preserves pending ticks and native phase on Android' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_pipe_occupancy=verified private pipe capacity and queued bytes without consuming data on Android' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_elapsed_clock_offset=verified chronological native clock-offset bounds without forcing suspend on Android' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1

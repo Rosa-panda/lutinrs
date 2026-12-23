@@ -23,6 +23,18 @@ pub enum CameraTimestampProjectionError {
     OutOfRange,
 }
 
+/// What two bracketed observations establish about the boot-time offset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClockOffsetChange {
+    /// The ranges share a possible offset. This does not prove no suspend.
+    Overlapping { at_most: Duration },
+    /// Nonoverlapping ranges bound a definite positive offset increase.
+    Advanced { at_least: Duration, at_most: Duration },
+    /// The later range is wholly below the earlier one. Do not use the pair
+    /// as chronologically ordered observations from one boot.
+    IncompatibleOrder,
+}
+
 /// Short-lived observation of the offset between CLOCK_BOOTTIME and
 /// CLOCK_MONOTONIC. Use only within the same no-suspend epoch as your
 /// timestamps. Re-sample after suspend/resume; this is not a sync service.
@@ -88,15 +100,40 @@ impl NativeClockCorrelation {
         }
     }
 
+    /// Compare a freshly sampled offset with an earlier observation from
+    /// the same boot. A confirmed increase invalidates old projections for
+    /// the later clock epoch. Overlap is inconclusive, not a freshness proof.
+    /// This neither forces nor identifies a suspend event.
+    pub fn offset_change_since(self, earlier: Self) -> ClockOffsetChange {
+        if self.highest_offset_ns < earlier.lowest_offset_ns {
+            return ClockOffsetChange::IncompatibleOrder;
+        }
+        // All endpoints are nonnegative and derived from actual Duration
+        // endpoints. Their nonnegative differences fit in Duration.
+        let at_most = offset_duration(self.highest_offset_ns - earlier.lowest_offset_ns);
+        if self.lowest_offset_ns > earlier.highest_offset_ns {
+            ClockOffsetChange::Advanced {
+                at_least: offset_duration(self.lowest_offset_ns - earlier.highest_offset_ns),
+                at_most,
+            }
+        } else {
+            ClockOffsetChange::Overlapping { at_most }
+        }
+    }
+
     pub fn uncertainty(self) -> Duration {
         // Offset bounds are nonnegative and bounded by an actual Duration;
         // their difference is representable as a Duration.
-        let nanos = (self.highest_offset_ns - self.lowest_offset_ns) as u128;
-        Duration::new(
-            (nanos / 1_000_000_000) as u64,
-            (nanos % 1_000_000_000) as u32,
-        )
+        offset_duration(self.highest_offset_ns - self.lowest_offset_ns)
     }
+}
+
+fn offset_duration(nonnegative: i128) -> Duration {
+    let nanos = nonnegative as u128;
+    Duration::new(
+        (nanos / 1_000_000_000) as u64,
+        (nanos % 1_000_000_000) as u32,
+    )
 }
 
 fn ns(value: Duration) -> i128 {
@@ -145,6 +182,33 @@ mod tests {
     use super::*;
     fn n(value: u64) -> Duration {
         Duration::from_nanos(value)
+    }
+
+    #[test]
+    fn compared_clock_ranges_bound_only_definite_advances() {
+        let sample = |lowest_offset_ns, highest_offset_ns| NativeClockCorrelation {
+            lowest_offset_ns, highest_offset_ns,
+        };
+        let before = sample(10, 13);
+        assert_eq!(sample(17, 20).offset_change_since(before), ClockOffsetChange::Advanced {
+            at_least: n(4), at_most: n(10),
+        });
+        assert_eq!(sample(13, 16).offset_change_since(before), ClockOffsetChange::Overlapping { at_most: n(6) });
+        assert_eq!(sample(7, 10).offset_change_since(before), ClockOffsetChange::Overlapping { at_most: Duration::ZERO });
+        assert_eq!(sample(5, 9).offset_change_since(before), ClockOffsetChange::IncompatibleOrder);
+        assert_eq!(before.offset_change_since(before), ClockOffsetChange::Overlapping { at_most: n(3) });
+    }
+
+    #[test]
+    fn fresh_native_samples_are_chronological_without_forcing_suspend() {
+        let first = NativeClockCorrelation::sample(Duration::from_millis(250)).unwrap();
+        let second = NativeClockCorrelation::sample(Duration::from_millis(250)).unwrap();
+        assert_eq!(first.offset_change_since(first), ClockOffsetChange::Overlapping { at_most: first.uncertainty() });
+        match second.offset_change_since(first) {
+            ClockOffsetChange::Overlapping { .. } => {}
+            ClockOffsetChange::Advanced { at_least, at_most } => assert!(!at_least.is_zero() && at_least <= at_most),
+            ClockOffsetChange::IncompatibleOrder => panic!("native offset unexpectedly regressed"),
+        }
     }
 
     #[test]

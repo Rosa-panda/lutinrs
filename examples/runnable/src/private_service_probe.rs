@@ -19,6 +19,8 @@ use std::{
 
 #[path = "fd_batch_fixture.rs"]
 mod fd_batch_fixture;
+#[path = "clock_offset_fixture.rs"]
+mod clock_offset_fixture;
 #[path = "periodic_timer_fixture.rs"]
 mod periodic_timer_fixture;
 #[path = "stage_cancel_fixture.rs"]

@@ -546,3 +546,20 @@ private Looper, signals cancellation, then confirms the same timer still
 delivers its pending batch on the original phase after the app drains
 the event counter. See [poll(2)](https://man7.org/linux/man-pages/man2/poll.2.html)
 and [eventfd(2)](https://man7.org/linux/man-pages/man2/eventfd.2.html).
+
+### Distinguish changed clock epochs from inconclusive overlap
+
+`NativeClockCorrelation::offset_change_since` compares two app
+observations from the same boot. Disjoint forward offset ranges bound a
+definite increase; wholly backwards ranges are not a valid ordered
+pair. Overlapping ranges merely allow the same offset and are not proof
+that the device did not suspend. Use a fresh correlation for timestamps
+from a new epoch, and do not apply either observation to arbitrary
+timestamps from another boot. The method issues no new clock calls.
+
+Host arithmetic tests exercise non-overlap and boundary equality. The
+Android fixture compares chronological real private clock observations
+without forcing device suspend or making a physical clock claim.
+
+Sources: [Linux elapsed clock semantics](https://man7.org/linux/man-pages/man3/clock_gettime.3.html)
+and [Linux 6.12 timekeeping](https://www.kernel.org/doc/html/v6.12/core-api/timekeeping.html).
