@@ -388,10 +388,13 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     }
 
     private String documentGrantPhase;
+    private boolean proximityFixture;
+    private static native int verifyProximityFixture(Context context);
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
         documentGrantPhase = arguments == null ? null : arguments.getString("documentGrantPhase");
+        proximityFixture = arguments != null && "true".equals(arguments.getString("proximityFixture"));
         start();
     }
 
@@ -436,6 +439,22 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     }
 
     @Override public void onStart() {
+        if (proximityFixture) {
+            Bundle result = new Bundle();
+            int code = Activity.RESULT_CANCELED;
+            try {
+                System.loadLibrary("lutinrs_runnable_demo");
+                int status = verifyProximityFixture(getTargetContext());
+                if (status != 0) throw new IllegalStateException("native proximity fixture " + status);
+                result.putString("lutinrs_native_proximity",
+                        "verified ordered injected proximity centimeters on a native app Looper and explicit disable");
+                code = Activity.RESULT_OK;
+            } catch (Throwable failure) {
+                result.putString("error", failure.toString());
+            }
+            finish(code, result);
+            return;
+        }
         if (documentGrantPhase != null) {
             runDocumentGrantPhase();
             return;

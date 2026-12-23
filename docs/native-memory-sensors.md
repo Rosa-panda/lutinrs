@@ -452,3 +452,18 @@ and [explicit input-offset copy](https://man7.org/linux/man-pages/man2/sendfile.
 The local and Android fixtures use disposable files with disjoint data,
 check old-target visibility and rejected-budget cleanup, and compare the
 new bytes, logical EOF and trailing append position.
+
+### Foreground proximity sensor on its own native queue
+
+An app can call `AppMotionSensors::proximity_properties` without
+enabling the sensor. `open_proximity` creates a separate foreground
+queue so that motion and proximity reads cannot consume each other's
+events. Enable and disable explicitly on the owning Rust worker. The
+Looper receives Android's on-change events, in centimeters, with
+the app's enable epoch and sensor handle checked where available.
+A short or malformed batch never initializes unused caller slots.
+
+A proximity reading may be binary. The bridge does not turn a distance
+into a threshold, change screen power or audio policy, request a wake
+lock, or use ambient monitoring. See [NDK proximity sensor](https://developer.android.com/ndk/reference/group/sensor#asensor_type_proximity)
+and [AOSP reporting modes](https://source.android.com/docs/core/interaction/sensors/report-modes).

@@ -116,6 +116,52 @@ impl MotionSampling {
         Ok((period, latency))
     }
 }
+/// Public proximity metadata. Binary sensors are common; resolution is
+/// not a near/far threshold and does not prove active sampling.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProximityProperties {
+    pub resolution_cm: Option<f32>,
+    pub reporting_mode: MotionReportingMode,
+    pub wake_up_sensor: bool,
+}
+
+/// One app-local on-change sample. Neither distance zero nor another
+/// value is interpreted as a screen-power or audio-routing decision.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProximitySample {
+    /// Nanoseconds in Android's elapsed-realtime/BOOTTIME clock domain.
+    pub timestamp_nanos: i64,
+    pub distance_cm: f32,
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn accept_proximity_sample(
+    epoch: &mut SensorEpoch,
+    handle: i32,
+    timestamp_nanos: i64,
+    distance_cm: f32,
+) -> Option<ProximitySample> {
+    // Reject before updating the epoch; a malformed newer sample must not
+    // invalidate an otherwise valid subsequent sample.
+    (distance_cm >= 0.0 && epoch.accept(handle, timestamp_nanos, [distance_cm, 0.0, 0.0]))
+        .then_some(ProximitySample { timestamp_nanos, distance_cm })
+}
+
+#[cfg(test)]
+#[test]
+fn proximity_is_finite_nonnegative_and_follows_its_own_enable_epoch() {
+    let mut epoch = SensorEpoch::new(Some(7), 100);
+    assert_eq!(accept_proximity_sample(&mut epoch, 8, 110, 1.0), None);
+    assert_eq!(accept_proximity_sample(&mut epoch, 7, 99, 1.0), None);
+    for malformed in [f32::NAN, f32::INFINITY, -0.5] {
+        assert_eq!(accept_proximity_sample(&mut epoch, 7, 999, malformed), None);
+    }
+    assert_eq!(accept_proximity_sample(&mut epoch, 7, 100, 0.0),
+        Some(ProximitySample { timestamp_nanos: 100, distance_cm: 0.0 }));
+    assert_eq!(accept_proximity_sample(&mut epoch, 7, 101, 4.25).unwrap().distance_cm, 4.25);
+    assert_eq!(accept_proximity_sample(&mut epoch, 7, 100, 0.0), None);
+}
+
 /// Internal registration boundary. A driver-local handle is used only
 /// for comparison; it is never retained outside the queue or exposed.
 #[cfg(any(target_os = "android", test))]

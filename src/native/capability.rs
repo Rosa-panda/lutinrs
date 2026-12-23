@@ -118,6 +118,7 @@ pub enum NativeFacility {
     AppSocketRouting,
     DefaultNetworkPolicyCallback,
     CameraMetadata,
+    AppProximityOnChange,
     CameraLogicalTopology,
     CameraConcurrentPair,
     CameraMandatoryConcurrentStreams,
@@ -268,6 +269,7 @@ impl NativeFacility {
         Self::AppSocketRouting,
         Self::DefaultNetworkPolicyCallback,
         Self::CameraMetadata,
+        Self::AppProximityOnChange,
         Self::CameraLogicalTopology,
         Self::CameraConcurrentPair,
         Self::CameraMandatoryConcurrentStreams,
@@ -403,6 +405,7 @@ impl NativeFacility {
             Self::AppSocketRouting => "app-socket-routing",
             Self::DefaultNetworkPolicyCallback => "default-network-policy-callback",
             Self::CameraMetadata => "camera-metadata",
+            Self::AppProximityOnChange => "app-proximity-on-change",
             Self::CameraLogicalTopology => "camera-logical-topology",
             Self::CameraConcurrentPair => "camera-concurrent-pair",
             Self::CameraMandatoryConcurrentStreams => "camera-mandatory-concurrent-streams",
@@ -503,6 +506,7 @@ impl NativeFacility {
             | AppTcpQueueDepth | AppUdpDatagramSize => (26, true),
             SealedMappingPageAdvice => (30, true),
             ThermalMonitor | SealedAppMemory | SealedMemoryMediaExtractor => (30, true),
+            AppProximityOnChange => (26, true),
             ThermalHeadroom | JavaMotionEventCopy | HardwareBufferIdentity | NativeImageAnimation => {
                 (31, true)
             }
@@ -652,6 +656,7 @@ mod tests {
             (NativeFacility::AppSocketRouting, "app-socket-routing", 23),
             (NativeFacility::CommunicationOutputGate, "communication-output-gate", 26),
             (NativeFacility::AppAudioOutputInventory, "app-audio-output-inventory", 26),
+            (NativeFacility::AppProximityOnChange, "app-proximity-on-change", 26),
             (NativeFacility::CameraLogicalTopology, "camera-logical-topology", 29),
             (NativeFacility::SelectedCameraPriorityWake, "selected-camera-priority-wake", 29),
             (NativeFacility::CameraConcurrentPair, "camera-concurrent-pair", 30),

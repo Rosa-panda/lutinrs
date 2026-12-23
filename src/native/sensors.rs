@@ -1,5 +1,9 @@
 //! Direct NDK app motion sensor event queue with explicit foreground
 //! lifecycle and bounded native batch reads. No ambient tracking.
+#[path = "proximity_sensor.rs"]
+mod proximity;
+pub use proximity::ProximitySensorQueue;
+
 use super::sensor_types::SensorEpoch;
 use super::{
     FdToken, LoopError, MotionAccuracy, MotionSample, MotionSampleWithAccuracy, MotionSampling,
@@ -41,6 +45,7 @@ const _: () = {
 #[repr(C)]
 union SensorData {
     motion: RawMotionVector,
+    distance: f32,
     alignment: [u64; 8],
 }
 #[repr(C)]
@@ -89,6 +94,7 @@ unsafe extern "C" {
         period_us: i32,
         max_latency_us: i64,
     ) -> i32;
+    fn ASensorEventQueue_enableSensor(queue: *mut Queue, sensor: *const Sensor) -> i32;
     fn ASensorEventQueue_disableSensor(queue: *mut Queue, sensor: *const Sensor) -> i32;
     fn ASensorEventQueue_setEventRate(
         queue: *mut Queue,
@@ -223,32 +229,12 @@ impl AppMotionSensors {
         Ok(Some(DirectMotionChannel { manager, channel, memory, _thread: PhantomData }))
     }
 
-    /// Open an empty queue. No sensor is enabled until the app explicitly
-    /// chooses one while its foreground motion feature is active.
+    /// Open an empty motion queue; explicit enable remains separate.
     pub fn open<'owner>(
         &self,
         owner: &'owner mut NativeLooper,
     ) -> Result<MotionSensorQueue<'owner>, SensorError> {
-        // SAFETY: package derived from the app's own live Context; Android
-        // gives a process system manager, not a caller-owned allocation.
-        let manager =
-            NonNull::new(unsafe { ASensorManager_getInstanceForPackage(self.package.as_ptr()) })
-                .ok_or(SensorError::Unavailable)?;
-        let token = owner
-            .add_sensor_token()
-            .map_err(|_| SensorError::TokenExhausted)?;
-        let Some(queue) = NonNull::new(unsafe {
-            ASensorManager_createEventQueue(
-                manager.as_ptr(),
-                owner.raw_for_input(),
-                token.ident,
-                None,
-                ptr::null_mut(),
-            )
-        }) else {
-            owner.remove_sensor_token(token);
-            return Err(SensorError::Unavailable);
-        };
+        let (manager, queue, token) = self.open_raw_queue(owner)?;
         Ok(MotionSensorQueue {
             manager,
             queue: Some(queue),
@@ -256,6 +242,30 @@ impl AppMotionSensors {
             token,
             enabled: [None, None],
         })
+    }
+
+    fn app_manager(&self) -> Result<NonNull<Manager>, SensorError> {
+        // SAFETY: package came from the app's Context; the manager is
+        // process-owned Android state and is never freed by this crate.
+        NonNull::new(unsafe { ASensorManager_getInstanceForPackage(self.package.as_ptr()) })
+            .ok_or(SensorError::Unavailable)
+    }
+
+    fn open_raw_queue(
+        &self,
+        owner: &mut NativeLooper,
+    ) -> Result<(NonNull<Manager>, NonNull<Queue>, FdToken), SensorError> {
+        let manager = self.app_manager()?;
+        let token = owner.add_sensor_token().map_err(|_| SensorError::TokenExhausted)?;
+        let Some(queue) = NonNull::new(unsafe {
+            ASensorManager_createEventQueue(
+                manager.as_ptr(), owner.raw_for_input(), token.ident, None, ptr::null_mut(),
+            )
+        }) else {
+            owner.remove_sensor_token(token);
+            return Err(SensorError::Unavailable);
+        };
+        Ok((manager, queue, token))
     }
 }
 /// One app motion event queue on the dedicated native loop. The app

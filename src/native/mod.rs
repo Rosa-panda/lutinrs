@@ -47,7 +47,7 @@ mod shared_memory;
 pub use sensor_types::{
     MotionAccuracy, MotionDirectRate, MotionReportingMode, MotionSample, MotionSampleWithAccuracy,
     MotionSampling, MotionSensor, MotionSensorCapabilities, MotionSensorProperties, SensorBatch,
-    SensorError,
+    ProximityProperties, ProximitySample, SensorError,
 };
 #[cfg(target_os = "android")]
 pub use shared_memory::{
@@ -63,7 +63,9 @@ pub use activity::{
     SurfaceEvent,
 };
 #[cfg(target_os = "android")]
-pub use sensors::{AppMotionSensors, DirectMotionChannel, DirectMotionChannelError, MotionSensorQueue};
+pub use sensors::{
+    AppMotionSensors, DirectMotionChannel, DirectMotionChannelError, MotionSensorQueue, ProximitySensorQueue,
+};
 mod input_types;
 pub use input_types::{InputError, KeyDetails, MotionAction, MotionAxesSample, MotionAxis, MotionBatchPointer, MotionCoordinateSpaces, MotionSampleTime, PointerSample, PointerTool};
 #[cfg(target_os = "android")]

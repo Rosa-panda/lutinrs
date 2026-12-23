@@ -29,6 +29,7 @@ mod camera_metadata_fixture;
 mod document_fixture;
 mod audio_profile_fixture;
 mod communication_route_fixture;
+mod proximity_fixture;
 mod network_fixture;
 mod network_delivery_fixture;
 

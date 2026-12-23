@@ -40,6 +40,9 @@ TYPE(ASensor_getFifoMaxEventCount,int(*)(ASensor const*));
 TYPE(ASensor_getFifoReservedEventCount,int(*)(ASensor const*));
 TYPE(ASensorEventQueue_registerSensor,int(*)(ASensorEventQueue*,ASensor const*,int32_t,int64_t));
 TYPE(ASensorEventQueue_setEventRate,int(*)(ASensorEventQueue*,ASensor const*,int32_t));
+_Static_assert(ASENSOR_TYPE_PROXIMITY == 8 && offsetof(ASensorEvent,distance) == 24, "proximity sample ABI");
+_Static_assert(__builtin_types_compatible_p(__typeof__(((ASensorEvent*)0)->distance),float),"proximity distance scalar");
+TYPE(ASensorEventQueue_enableSensor,int(*)(ASensorEventQueue*,ASensor const*));
 TYPE(ASensorEventQueue_disableSensor,int(*)(ASensorEventQueue*,ASensor const*));
 TYPE(ASensorEventQueue_getEvents,ssize_t(*)(ASensorEventQueue*,ASensorEvent*,size_t));
 C
