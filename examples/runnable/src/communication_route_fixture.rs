@@ -103,7 +103,7 @@ unsafe extern "system" fn live_focus_changed(_: *mut c_void, receiver: *mut c_vo
         LIVE_FOCUS_EVENTS.store(u8::MAX, Ordering::Release);
         return;
     }
-    let _ = LIVE_FOCUS_EVENTS.fetch_update(Ordering::AcqRel, Ordering::Acquire, |phase| {
+    let _ = LIVE_FOCUS_EVENTS.try_update(Ordering::AcqRel, Ordering::Acquire, |phase| {
         Some(match (phase, value) {
             (0, -2) => 1, // AUDIOFOCUS_LOSS_TRANSIENT
             (1, 1) => 2,  // AUDIOFOCUS_GAIN on restore
