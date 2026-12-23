@@ -525,6 +525,27 @@ impl HardwareBuffer {
         Ok(HardwareWriteRegion { write: HardwareWrite { owner: self, bits }, region })
     }
 
+    /// Write a bounded region only when a GPU/CPU release fence has succeeded.
+    /// A pending dependency returns None before entering the native lock.
+    /// Region geometry is checked before the fence, and no fence is consumed.
+    ///
+    /// # Safety
+    /// The fence must cover all previous accesses to this exact allocation,
+    /// not just the region; all overlapping CPU/GPU access is prohibited.
+    pub unsafe fn try_lock_write_region_after(
+        &mut self, region: PixelRect, fence: &NativeSyncFence,
+    ) -> Result<Option<HardwareWriteRegion<'_>>, HardwareBufferError> {
+        if !region.fits_in(self.layout.width(), self.layout.height()) {
+            return Err(HardwareBufferError::InvalidRegion);
+        }
+        self.check_cpu_usage(CPU_WRITE_OFTEN)?;
+        if !check_acquire_fence(fence)? {
+            return Ok(None);
+        }
+        // SAFETY: caller guarantees exact fence provenance and whole-buffer exclusivity.
+        unsafe { self.lock_write_region(region) }.map(Some)
+    }
+
     /// Try to enter an app-owned CPU write only after an explicit
     /// successful release fence. A pending dependency returns None
     /// before AHardwareBuffer_lock; an errored/unknown fence is rejected.

@@ -3317,7 +3317,7 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                 Err(EglImageError::Unsupported) => return Ok((false, None)),
                 Err(error) => return Err(error.into()),
             };
-            let sample_rgba = |texture_name: u32| -> Result<[u8; 4], Box<dyn std::error::Error>> {
+            let sample_rgba = |texture_name: u32, x: i32, y: i32| -> Result<[u8; 4], Box<dyn std::error::Error>> {
                 let mut framebuffer = 0;
                 let mut pixel = [0_u8; 4];
                 // SAFETY: the current ES2 context owns this texture and FBO;
@@ -3328,7 +3328,7 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                     glFramebufferTexture2D(0x8d40, 0x8ce0, 0x0de1, texture_name, 0);
                     let status = glCheckFramebufferStatus(0x8d40);
                     if status == 0x8cd5 {
-                        glReadPixels(3, 3, 1, 1, 0x1908, 0x1401, pixel.as_mut_ptr().cast());
+                        glReadPixels(x, y, 1, 1, 0x1908, 0x1401, pixel.as_mut_ptr().cast());
                     }
                     glBindFramebuffer(0x8d40, 0);
                     glDeleteFramebuffers(1, &framebuffer);
@@ -3339,7 +3339,7 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                 }
                 Ok(pixel)
             };
-            if sample_rgba(texture.texture_name())? != [0, 255, 0, 255] {
+            if sample_rgba(texture.texture_name(), 3, 3)? != [0, 255, 0, 255] {
                 return Err("app-owned EGLImage texture readback mismatch".into());
             }
             let completed_fence = match texture.completion_sync_fence() {
@@ -3413,11 +3413,52 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                 rewrite.unlock_sync()?;
                 // SAFETY: synchronous CPU unlock, no other producer.
                 let rewritten = unsafe { current.import_hardware_texture(&mut buffer) }?;
-                if sample_rgba(rewritten.texture_name())? != replacement_pixel {
+                if sample_rgba(rewritten.texture_name(), 3, 3)? != replacement_pixel {
                     return Err("fence-gated CPU overwrite not visible to reimported EGL texture".into());
+                }
+                let scoped_fence = rewritten.completion_sync_fence()?;
+                if scoped_fence.wait_for_signal(std::time::Duration::from_millis(500))?
+                    != lutin_android_bridge::native::SyncFenceStatus::Signaled
+                {
+                    return Err("same-buffer GPU read fence did not signal".into());
                 }
                 drop(rewritten);
                 log::info!("LutinRS verified hardware-buffer write after successful native fence status");
+
+                use lutin_android_bridge::native::{HardwareBufferError, PixelRect};
+                let invalid = PixelRect::new(7, 7, 9, 9).ok_or("invalid-region test geometry")?;
+                if !matches!(
+                    unsafe { buffer.try_lock_write_region_after(invalid, &scoped_fence) },
+                    Err(HardwareBufferError::InvalidRegion)
+                ) {
+                    return Err("out-of-range fence-gated region was admitted".into());
+                }
+                let rect = PixelRect::new(2, 2, 5, 5).ok_or("valid test region geometry")?;
+                let region_pixel = [0xe1_u8, 0x2a, 0x6e, 0xff];
+                // SAFETY: the same allocation's GPU read fence has signaled,
+                // its texture is retired, and no other producer accesses it.
+                let mut patch = unsafe { buffer.try_lock_write_region_after(rect, &scoped_fence) }?
+                    .ok_or("completed GPU fence was pending for a region write")?;
+                for y in 0..3 {
+                    let row = patch.row_mut(y).ok_or("missing region row")?;
+                    if row.len() != 12 {
+                        return Err("wrong region row size".into());
+                    }
+                    for (byte, value) in row.iter_mut().zip(region_pixel.into_iter().cycle()) {
+                        byte.write(value);
+                    }
+                }
+                patch.unlock_sync()?;
+                // SAFETY: synchronous CPU unlock and no competing producer.
+                let patched = unsafe { current.import_hardware_texture(&mut buffer) }?;
+                if sample_rgba(patched.texture_name(), 3, 3)? != region_pixel
+                    || sample_rgba(patched.texture_name(), 1, 1)? != replacement_pixel
+                {
+                    return Err("fence-gated region write affected the wrong pixels".into());
+                }
+                drop(patched);
+                log::info!("LutinRS verified fence-gated hardware-buffer region and preserved outside pixels");
+
             }
             let mut unused = HardwareBuffer::allocate(
                 8,
