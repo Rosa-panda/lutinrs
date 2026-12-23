@@ -20,6 +20,7 @@ TYPE(AMediaFormat_setString,void(*)(AMediaFormat*,const char*,const char*));
 TYPE(AMediaFormat_setBuffer,void(*)(AMediaFormat*,const char*,const void*,size_t));
 TYPE(AMediaFormat_getString,bool(*)(AMediaFormat*,const char*,const char**));
 TYPE(AMediaFormat_getInt32,bool(*)(AMediaFormat*,const char*,int32_t*));
+TYPE(AMediaFormat_getInt64,bool(*)(AMediaFormat*,const char*,int64_t*));
 TYPE(AMediaFormat_getBuffer,bool(*)(AMediaFormat*,const char*,void**,size_t*));
 TYPE(AMediaCodec_createEncoderByType,AMediaCodec*(*)(const char*));
 TYPE(AMediaCodec_createDecoderByType,AMediaCodec*(*)(const char*));

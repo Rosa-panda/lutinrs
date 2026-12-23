@@ -46,6 +46,7 @@ public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkImageSourceReuse();
     private static native int checkCodecConfigLength();
     private static native int checkSparseStageCopy(Context context);
+    private static native int checkAvcTrackDuration();
     private static native int checkNativeNotificationChannel(Context context, boolean present,
                                                             int importance, boolean appEnabled);
     private static native int checkNativeNotificationGroup(Context context, boolean present, boolean blocked);
@@ -391,6 +392,9 @@ public final class TelecomBindingProbe extends Instrumentation {
             && reportStep(output, "lutinrs_sparse_stage_copy",
                           "verified sparse staged copy preserves disjoint extents, holes and explicit publication on Android",
                           checkSparseStageCopy(context))
+            && reportStep(output, "lutinrs_avc_track_duration",
+                          "verified exact 64-bit AVC track duration without selecting or advancing on Android",
+                          checkAvcTrackDuration())
             && reportStep(output, "lutinrs_own_notification_channel",
                           "verified absent and existing own notification channel policy without posting on Android",
                           checkOwnNotificationChannelPolicy(context))

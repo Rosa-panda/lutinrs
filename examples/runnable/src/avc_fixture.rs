@@ -1333,3 +1333,47 @@ fn check_codec_config_length() -> Result<(), i32> {
     }
     Ok(())
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkAvcTrackDuration(
+    _: *mut c_void,
+    _: *mut c_void,
+) -> i32 {
+    check_avc_track_duration().err().unwrap_or_default()
+}
+
+fn check_avc_track_duration() -> Result<(), i32> {
+    use lutin_android_bridge::native::{MediaContainerError, SealedAppMemory};
+    const MP4: &[u8] = &include!("avc_container.inc");
+    const EXPECTED: Duration = Duration::from_millis(400);
+    let sealed = SealedAppMemory::try_generate(c"lutinrs-avc-duration", MP4.len(), |staging| {
+        staging[..MP4.len()].copy_from_slice(MP4);
+        Ok::<usize, core::convert::Infallible>(MP4.len())
+    })
+    .map_err(|_| 1)?;
+    let mut extractor =
+        AvcMediaExtractor::from_sealed_memory(&sealed, 0, MP4.len() as u64).map_err(|_| 2)?;
+    if !matches!(extractor.track_format(1), Err(MediaContainerError::InvalidTrack)) {
+        return Err(3);
+    }
+    let format = extractor.track_format(0).map_err(|_| 3)?;
+    if !matches!(
+        extractor.seek_sync(Duration::ZERO, AvcSyncSeek::Previous),
+        Err(MediaContainerError::NoTrackSelected)
+    ) {
+        return Err(4);
+    }
+    let selected = extractor.select_avc_track(0).map_err(|_| 5)?;
+    drop(extractor);
+    drop(sealed);
+    if format.reported_duration().map_err(|_| 6)? != Some(EXPECTED)
+        || selected.reported_duration().map_err(|_| 6)? != Some(EXPECTED)
+        || format.int64(c"durationUs") != Some(400_000)
+        || format.int(c"durationUs").is_some()
+        || format.int64(c"width").is_some()
+        || format.int64(c"lutinrs-absent").is_some()
+    {
+        return Err(6);
+    }
+    Ok(())
+}

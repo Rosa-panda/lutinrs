@@ -58,6 +58,7 @@ unsafe extern "C" {
         out: *mut *const c_char,
     ) -> bool;
     fn AMediaFormat_getInt32(format: *mut Format, name: *const c_char, value: *mut i32) -> bool;
+    fn AMediaFormat_getInt64(format: *mut Format, name: *const c_char, value: *mut i64) -> bool;
     fn AMediaCodec_createEncoderByType(mime: *const c_char) -> *mut Codec;
     fn AMediaCodec_createDecoderByType(mime: *const c_char) -> *mut Codec;
     fn AMediaCodec_delete(codec: *mut Codec) -> i32;
@@ -100,6 +101,7 @@ pub enum MediaCodecError {
     RenderObservationActive,
     RenderObservationAlreadyStarted,
     InvalidTimestamp,
+    InvalidDuration,
     Unavailable,
     InputEnded,
     OutputEnded,
@@ -230,6 +232,29 @@ impl CodecFormat {
             )),
         }
     }
+    /// Read an exactly typed signed 64-bit format value. Android does not
+    /// coerce a differently typed entry to this representation.
+    pub fn int64(&self, key: &CStr) -> Option<i64> {
+        let mut value = 0;
+        // SAFETY: the format and key are live; Android writes one int64_t.
+        unsafe { AMediaFormat_getInt64(self.raw.as_ptr(), key.as_ptr(), &mut value) }
+            .then_some(value)
+    }
+
+    /// Optional track duration reported by Android, in microseconds.
+    /// Missing or differently typed metadata is not a zero-duration track.
+    /// A negative native value is rejected, not converted modulo 2^64.
+    /// This does not guarantee seekable coverage or the final decoded frame.
+    pub fn reported_duration(&self) -> Result<Option<std::time::Duration>, MediaCodecError> {
+        self.int64(c"durationUs")
+            .map(|micros| {
+                u64::try_from(micros)
+                    .map(std::time::Duration::from_micros)
+                    .map_err(|_| MediaCodecError::InvalidDuration)
+            })
+            .transpose()
+    }
+
     pub fn int(&self, key: &CStr) -> Option<i32> {
         let mut value = 0;
         unsafe { AMediaFormat_getInt32(self.raw.as_ptr(), key.as_ptr(), &mut value) }

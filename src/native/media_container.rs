@@ -732,6 +732,12 @@ impl AvcMediaExtractor {
         self.0.tracks
     }
 
+    /// Inspect any track's format without selecting or advancing it.
+    /// Use the format to decide whether to select an AVC track next.
+    pub fn track_format(&self, index: usize) -> Result<CodecFormat, MediaContainerError> {
+        self.0.track_format(index)
+    }
+
     pub fn select_avc_track(&mut self, index: usize) -> Result<CodecFormat, MediaContainerError> {
         self.0.select_track(index, c"video/avc")
     }

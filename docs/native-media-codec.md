@@ -373,3 +373,21 @@ for the typed entry and length behavior. The Android fixture compares
 limits, absent/wrong types, and actual lengths against owned copies from
 the synthetic AVC track. This avoids two Rust allocations at that check;
 it is not a codec-throughput benchmark.
+
+
+### Inspect AVC timing before track selection
+
+`AvcMediaExtractor::track_format` returns an owned metadata snapshot
+without selecting a track or advancing sample state. Use
+`CodecFormat::reported_duration` to read Android's optional signed 64-bit
+`durationUs`; it distinguishes missing metadata from zero and rejects
+negative durations. It does not infer the end of the decodable stream or
+its seekable range from a track header. The raw `int64` getter does not
+coerce a 32-bit entry to 64 bits.
+
+See the [NDK media format contract](https://developer.android.com/ndk/reference/group/media),
+[MediaFormat.KEY_DURATION](https://developer.android.com/reference/android/media/MediaFormat#KEY_DURATION),
+and [AOSP media format lookup](https://android.googlesource.com/platform/frameworks/av/+/master/media/ndk/NdkMediaFormat.cpp).
+The Android fixture inspects a 400 ms synthetic AVC track, verifies that
+no selection was made as a side effect, then checks that both metadata
+snapshots outlive the extractor and sealed source.

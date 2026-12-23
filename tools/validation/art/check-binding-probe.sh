@@ -50,6 +50,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_image_source_header=verified 
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_image_source_reuse=verified native header-to-cropped pixel decode through one owned Android decoder' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_codec_config_length=verified bounded codec configuration sizes without copying native payload on Android' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_sparse_stage_copy=verified sparse staged copy preserves disjoint extents, holes and explicit publication on Android' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_avc_track_duration=verified exact 64-bit AVC track duration without selecting or advancing on Android' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_own_notification_channel=verified absent and existing own notification channel policy without posting on Android' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_own_notification_group=verified own notification channel group state without posting or requesting permission on Android' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_elapsed_clock_offset=verified chronological native clock-offset bounds without forcing suspend on Android' <<< "$result")" = 1
