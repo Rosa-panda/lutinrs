@@ -34,3 +34,27 @@ document, show a picker or request permissions.
 References: [Android's Storage Access Framework](https://developer.android.com/training/data-storage/shared/documents-files),
 [ContentResolver](https://developer.android.com/reference/android/content/ContentResolver#openFileDescriptor(android.net.Uri,java.lang.String)),
 and [Android 15 ParcelFileDescriptor](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/os/ParcelFileDescriptor.java).
+
+## Stage an import without detaching the provider
+
+`stage_selected_document_import` is an Android-only worker operation for
+a matching Open Document result. It keeps Java's PFD and status channel
+alive, drains at most the chosen byte limit into a private unpublished
+file, and reads at most one extra byte to distinguish overflow from EOF.
+That byte is never written. A reliable descriptor must pass
+`ParcelFileDescriptor.checkError` at EOF; a non-regular descriptor
+without reliable status is refused. A regular file can still be imported
+when it has no extra peer-status channel. It makes no claim that the
+provider supplied a checksum, a consistent file generation or indefinite
+availability. The existing `open_selected_document_read` API can still
+intentionally detach the raw read fd, but is not a reliable import path.
+
+Nothing is published unless the caller later invokes `commit_if_absent`
+on the staged result. Closing the provider, exceeding the byte limit,
+detecting an I/O or peer failure, or dropping the result cannot replace
+an existing destination. The kernel no-replace rename is required; no
+check-then-replace fallback is used. On a directory-sync failure after a
+rename, the commit error records that the file was already published.
+The ART fixture uses a private synthetic provider and a fresh app cache
+directory to verify normal publication, remote error after partial bytes,
+exact limit rules and no replacement of a preexisting synthetic file.

@@ -547,9 +547,203 @@ impl<'thread> super::super::Env<'thread> {
     }
 }
 
+/// Bounds are enforced before exposing the staged generation to callers.
+#[cfg(any(target_os = "android", test))]
+fn copy_document_bytes(
+    source: &mut impl std::io::Read,
+    target: &mut impl std::io::Write,
+    limit: u64,
+) -> Result<Option<u64>, std::io::Error> {
+    let copied = {
+        let mut bounded = std::io::Read::take(&mut *source, limit);
+        std::io::copy(&mut bounded, target)?
+    };
+    if copied == limit {
+        let mut extra = [0; 1];
+        loop {
+            match source.read(&mut extra) {
+                Ok(0) => break,
+                Ok(_) => return Ok(None), // limit exceeded; don't copy the extra byte
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok(Some(copied))
+}
+
+#[cfg(target_os = "android")]
+#[derive(Debug)]
+pub enum DocumentImportError {
+    Bridge(Error),
+    LocalIo(std::io::Error),
+    ByteLimitExceeded,
+    UnreliableNonRegularSource,
+    ProviderDescriptorFailure,
+    ProviderReportedReadError,
+}
+
+#[cfg(target_os = "android")]
+impl From<Error> for DocumentImportError {
+    fn from(value: Error) -> Self { Self::Bridge(value) }
+}
+
+#[cfg(target_os = "android")]
+impl From<std::io::Error> for DocumentImportError {
+    fn from(value: std::io::Error) -> Self { Self::LocalIo(value) }
+}
+
+#[cfg(target_os = "android")]
+impl core::fmt::Display for DocumentImportError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Bridge(error) => core::fmt::Display::fmt(error, f),
+            Self::LocalIo(error) => core::fmt::Display::fmt(error, f),
+            Self::ByteLimitExceeded => f.write_str("selected document exceeds the byte limit"),
+            Self::UnreliableNonRegularSource => f.write_str("provider stream does not expose a readable error channel"),
+            Self::ProviderDescriptorFailure => f.write_str("provider could not expose the input descriptor"),
+            Self::ProviderReportedReadError => f.write_str("provider reported a read error at EOF"),
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+impl std::error::Error for DocumentImportError {}
+
+/// Unpublished app-local bytes from a completed, checked read. Dropping it
+/// discards the staging inode. Publication never replaces an existing entry.
+#[cfg(target_os = "android")]
+#[must_use]
+pub struct StagedDocumentImport<'directory> {
+    file: crate::native::AtomicAppFile<'directory>,
+    bytes: u64,
+    reliable_status: bool,
+}
+
+#[cfg(target_os = "android")]
+impl StagedDocumentImport<'_> {
+    pub fn bytes(&self) -> u64 { self.bytes }
+
+    /// Whether the Android wrapper reported a reliable peer-status channel.
+    pub fn reliable_provider_status(&self) -> bool { self.reliable_status }
+
+    /// Publish only to a previously absent name. On a directory sync error
+    /// after rename, AtomicFileCommitError distinguishes prior publication.
+    pub fn commit_if_absent(self) -> Result<(), crate::native::AtomicFileCommitError> {
+        self.file.commit_if_absent()
+    }
+}
+
+#[cfg(target_os = "android")]
+impl super::super::Env<'_> {
+    /// Stage a user-selected document in the application's private directory.
+    /// Performs blocking I/O; use a worker. Never assume the document is
+    /// seekable or sized. This keeps the provider wrapper alive to read EOF
+    /// and check a reliable status, instead of detaching the descriptor.
+    /// Non-regular streams without reliable status are refused. An ordinary
+    /// regular file without a status channel is accepted as byte data, not
+    /// evidence of an application-level provider completion event.
+    ///
+    /// No path is published by this method. Only an explicit subsequent
+    /// commit can publish, and even that never replaces an existing entry.
+    /// # Safety
+    /// The Context is live and app-owned in this JNI frame; the document is
+    /// from this app's explicit picker, and directory is the app's own
+    /// private destination. Callers should not pass a shared directory.
+    pub unsafe fn stage_selected_document_import<'directory>(
+        &self,
+        context: NonNull<c_void>,
+        document: &SelectedDocument,
+        directory: &'directory std::fs::File,
+        target: &std::ffi::OsStr,
+        byte_limit: u64,
+    ) -> Result<Option<StagedDocumentImport<'directory>>, DocumentImportError> {
+        use std::os::fd::BorrowedFd;
+        let class = self.find_class(c"android/os/ParcelFileDescriptor")?;
+        let get_fd = method_id(self, &class, c"getFd", c"()I", "ParcelFileDescriptor.getFd")?;
+        let detectable = method_id(self, &class, c"canDetectErrors", c"()Z", "ParcelFileDescriptor.canDetectErrors")?;
+        let check = method_id(self, &class, c"checkError", c"()V", "ParcelFileDescriptor.checkError")?;
+        let close = method_id(self, &class, c"close", c"()V", "ParcelFileDescriptor.close")?;
+        let table = self.ready_table()?;
+        // SAFETY: exact JNI method slots, all resolved before opening.
+        let (boolean, int, void) = unsafe { (
+            addr_of!((*table).call_boolean_method_a).read(),
+            addr_of!((*table).call_int_method_a).read(),
+            addr_of!((*table).call_void_method_a).read(),
+        ) };
+        let boolean = boolean.ok_or(Error::MissingFunction("CallBooleanMethodA"))?;
+        let int = int.ok_or(Error::MissingFunction("CallIntMethodA"))?;
+        let void = void.ok_or(Error::MissingFunction("CallVoidMethodA"))?;
+        let mut stage = crate::native::AtomicAppFile::begin(directory, target)?;
+        // SAFETY: live app Context and selected read token. Android checks
+        // the current permission; no persistent grant is requested.
+        let Some(pfd) = (unsafe { self.open_picker_descriptor(context, document.as_uri(), "r") })? else {
+            return Ok(None);
+        };
+        let outcome = (|| -> Result<(u64, bool), DocumentImportError> {
+            // SAFETY: live PFD, exact canDetectErrors and getFd signatures.
+            let reliable = unsafe { boolean(self.ptr.as_ptr(), pfd.ptr.as_ptr(),
+                detectable.as_ptr(), core::ptr::null()) } != 0;
+            if self.exception_pending()? {
+                return Err(DocumentImportError::ProviderDescriptorFailure);
+            }
+            let fd = unsafe { int(self.ptr.as_ptr(), pfd.ptr.as_ptr(), get_fd.as_ptr(), core::ptr::null()) };
+            if self.exception_pending()? || fd < 0 {
+                return Err(DocumentImportError::ProviderDescriptorFailure);
+            }
+            // SAFETY: Java owns the valid fd until close below; the clone does
+            // not close or detach the provider wrapper or status channel.
+            let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
+            let mut source = std::fs::File::from(borrowed.try_clone_to_owned()?);
+            if !reliable && !source.metadata()?.is_file() {
+                return Err(DocumentImportError::UnreliableNonRegularSource);
+            }
+            let bytes = copy_document_bytes(&mut source, &mut stage, byte_limit)?
+                .ok_or(DocumentImportError::ByteLimitExceeded)?;
+            drop(source);
+            // SAFETY: still-live wrapper; look for the provider's explicit
+            // status only after reaching EOF, and before closing the channel.
+            if reliable {
+                unsafe { void(self.ptr.as_ptr(), pfd.ptr.as_ptr(), check.as_ptr(), core::ptr::null()) };
+                if self.exception_pending()? {
+                    return Err(DocumentImportError::ProviderReportedReadError);
+                }
+            }
+            Ok((bytes, reliable))
+        })();
+        // Exceptions from getFd/checkError have been represented by outcome;
+        // consume them so the owned Java descriptor is still closed exactly once.
+        self.discard_pending_exception()?;
+        // SAFETY: live provider wrapper, exact no-argument close method.
+        unsafe { void(self.ptr.as_ptr(), pfd.ptr.as_ptr(), close.as_ptr(), core::ptr::null()) };
+        let close_failed = self.exception_pending()?;
+        let (bytes, reliable_status) = outcome?;
+        if close_failed {
+            return Err(DocumentImportError::Bridge(Error::PendingException));
+        }
+        Ok(Some(StagedDocumentImport { file: stage, bytes, reliable_status }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::mime_filter;
+    use super::{copy_document_bytes, mime_filter};
+
+    #[test]
+    fn document_copy_limit_requires_eof_without_staging_the_overflow_byte() {
+        for (input, limit, result, staged) in [
+            (&b""[..], 0, Some(0), &b""[..]),
+            (&b"x"[..], 0, None, &b""[..]),
+            (&b"ab"[..], 3, Some(2), &b"ab"[..]),
+            (&b"abc"[..], 3, Some(3), &b"abc"[..]),
+            (&b"abcd"[..], 3, None, &b"abc"[..]),
+        ] {
+            let mut source = input;
+            let mut output = Vec::new();
+            assert_eq!(copy_document_bytes(&mut source, &mut output, limit).unwrap(), result);
+            assert_eq!(output.as_slice(), staged);
+        }
+    }
     #[test]
     fn mime_is_a_single_filter() {
         for good in [

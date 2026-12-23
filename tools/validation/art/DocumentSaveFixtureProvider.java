@@ -24,12 +24,20 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
     private static final String EXPECTED_ERROR = "Rust document write did not complete";
     private static final byte[] PAYLOAD = "LutinRS pipe fixture".getBytes(StandardCharsets.UTF_8);
     private static final byte[] PARTIAL = "LutinRS pipe".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] IMPORT_BYTES = "LutinRS import fixture".getBytes(StandardCharsets.UTF_8);
     private static final AtomicReference<Probe> ACTIVE = new AtomicReference<>();
 
     private static final class Probe {
         final AtomicBoolean opened = new AtomicBoolean();
-        volatile ParcelFileDescriptor readSide;
+        final String mode;
+        final int importScenario;
+        volatile ParcelFileDescriptor workerSide;
         volatile FutureTask<Receipt> reader;
+        volatile FutureTask<Boolean> importWriter;
+        Probe(String mode, int importScenario) {
+            this.mode = mode;
+            this.importScenario = importScenario;
+        }
     }
 
     private static final class Receipt {
@@ -39,9 +47,10 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
     }
 
     private static native int writeFixture(Context context, Intent result, boolean fail);
+    private static native int readFixture(Context context, Intent result, int scenario);
 
     static void verify(Context context, boolean fail) {
-        Probe probe = new Probe();
+        Probe probe = new Probe("wt", -1);
         if (!ACTIVE.compareAndSet(null, probe)) throw new IllegalStateException("fixture already active");
         try {
             // User picker is synthetic: no picker, URI grant or real file is involved.
@@ -69,9 +78,33 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
         } finally {
             ACTIVE.compareAndSet(probe, null);
             FutureTask<Receipt> reader = probe.reader;
-            ParcelFileDescriptor readSide = probe.readSide;
+            ParcelFileDescriptor readSide = probe.workerSide;
             if (readSide != null && (reader == null || !reader.isDone())) {
                 try { readSide.close(); } catch (IOException ignored) { }
+            }
+        }
+    }
+
+    static void verifyImports(Context context) {
+        for (int scenario = 0; scenario < 4; scenario++) {
+            Probe probe = new Probe("r", scenario);
+            if (!ACTIVE.compareAndSet(null, probe)) throw new IllegalStateException("fixture already active");
+            try {
+                int status = readFixture(context, new Intent().setData(URI), scenario);
+                if (status != 0 || !probe.opened.get() || probe.importWriter == null
+                        || !probe.importWriter.get(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("atomic read fixture failed: case " + scenario + " code " + status);
+                }
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("import fixture interrupted", error);
+            } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException error) {
+                throw new IllegalStateException("import fixture writer did not finish", error);
+            } finally {
+                ACTIVE.compareAndSet(probe, null);
+                if (probe.workerSide != null && (probe.importWriter == null || !probe.importWriter.isDone())) {
+                    try { probe.workerSide.close(); } catch (IOException ignored) { }
+                }
             }
         }
     }
@@ -80,17 +113,49 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
 
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         Probe probe = ACTIVE.get();
-        if (!URI.equals(uri) || !"wt".equals(mode) || probe == null || !probe.opened.compareAndSet(false, true)) {
+        if (!URI.equals(uri) || probe == null || !probe.mode.equals(mode)
+                || !probe.opened.compareAndSet(false, true)) {
             throw new FileNotFoundException("not an active test save");
         }
         try {
             ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createReliablePipe();
-            probe.readSide = pipe[0];
+            if ("r".equals(probe.mode)) {
+                probe.workerSide = pipe[1];
+                probe.importWriter = new FutureTask<>(new java.util.concurrent.Callable<Boolean>() {
+                    @Override public Boolean call() throws IOException {
+                        int length = probe.importScenario == 1 ? 7 : IMPORT_BYTES.length;
+                        try {
+                            int offset = 0;
+                            while (offset < length) {
+                                int count = android.system.Os.write(pipe[1].getFileDescriptor(),
+                                        IMPORT_BYTES, offset, length - offset);
+                                if (count <= 0) throw new IOException("synthetic import writer made no progress");
+                                offset += count;
+                            }
+                        } catch (android.system.ErrnoException | IOException error) {
+                            try { pipe[1].closeWithError("synthetic import fixture write failed"); }
+                            catch (IOException close) { error.addSuppressed(close); }
+                            throw new IOException("synthetic import provider could not write", error);
+                        }
+                        if (probe.importScenario == 1) {
+                            pipe[1].closeWithError("synthetic import aborted after prefix");
+                        } else {
+                            pipe[1].close();
+                        }
+                        return Boolean.TRUE;
+                    }
+                });
+                Thread writer = new Thread(probe.importWriter, "lutinrs-import-fixture");
+                writer.setDaemon(true);
+                writer.start();
+                return pipe[0];
+            }
+            probe.workerSide = pipe[0];
             // android.jar is the Java 8 bootclasspath for this test; use an
             // explicit Callable so javac doesn't require LambdaMetafactory.
             probe.reader = new FutureTask<>(new java.util.concurrent.Callable<Receipt>() {
                 @Override public Receipt call() throws IOException {
-                    return readFixture(pipe[0]);
+                    return readPipeReceipt(pipe[0]);
                 }
             });
             Thread thread = new Thread(probe.reader, "lutinrs-save-fixture");
@@ -104,7 +169,7 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
         }
     }
 
-    private static Receipt readFixture(ParcelFileDescriptor readSide) throws IOException {
+    private static Receipt readPipeReceipt(ParcelFileDescriptor readSide) throws IOException {
         ByteArrayOutputStream collected = new ByteArrayOutputStream();
         IOException pipeError = null;
         try (ParcelFileDescriptor.AutoCloseInputStream input = new ParcelFileDescriptor.AutoCloseInputStream(readSide)) {

@@ -147,6 +147,8 @@ mod notifications;
 pub(crate) mod resources;
 #[cfg(unix)]
 pub use documents::CreatedDocumentWriteError;
+#[cfg(target_os = "android")]
+pub use documents::{DocumentImportError, StagedDocumentImport};
 pub use documents::{CreatedDocument, DocumentCreation, DocumentSelection, SelectedDocument};
 #[path = "sharing.rs"]
 mod sharing;
