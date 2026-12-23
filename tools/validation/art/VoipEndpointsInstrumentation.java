@@ -77,6 +77,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int verifyStaticCameraMetadata(int fixtureId);
     private static native int verifyOutputProfiles(android.content.Context context, int sinks, int profiles,
             int pcm16, int pcmFloat, int noEncapsulation, int stereo, int back51, int side51);
+    private static native int verifyMissingDocumentGrant(Context context, android.content.Intent intent);
     private static native int verifySharedMemory(Object memory, Object wrong);
 
     private static int checkSharedMemoryHandoff() throws ErrnoException {
@@ -445,6 +446,26 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             if (outputProfileStatus != 0) throw new IllegalStateException("audio output profile snapshot: " + outputProfileStatus);
             result.putString("lutinrs_audio_output_profiles", "verified connected output profile snapshot without capture or routing on ART");
             result.putString("lutinrs_pcm_output_profile_request", "verified Rust PCM encoding and stereo/back/side positions against Android SDK without playback");
+            android.net.Uri neverGranted = android.net.Uri.parse(
+                    "content://dev.lutinrs.runnable.fixture.save/never-granted");
+            android.content.Intent syntheticGrant = new android.content.Intent().setData(neverGranted)
+                    .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            | android.content.Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            boolean refusedGrant = false;
+            try {
+                int status = verifyMissingDocumentGrant(getTargetContext(), syntheticGrant);
+                throw new IllegalStateException("unoffered platform grant was not refused: " + status);
+            } catch (SecurityException expected) {
+                refusedGrant = true;
+            }
+            if (!refusedGrant) throw new IllegalStateException("unoffered platform grant was accepted");
+            for (android.content.UriPermission permission :
+                    getTargetContext().getContentResolver().getPersistedUriPermissions()) {
+                if (permission.getUri().equals(neverGranted))
+                    throw new IllegalStateException("synthetic result altered platform grant state");
+            }
+            result.putString("lutinrs_document_persist_refusal",
+                    "verified ART refuses unoffered document READ even when an Intent advertises flags");
             DocumentSaveFixtureProvider.verify(getTargetContext(), false);
             DocumentSaveFixtureProvider.verify(getTargetContext(), true);
             result.putString("lutinrs_reliable_document_save", "verified exact synthetic write and provider error on ART");

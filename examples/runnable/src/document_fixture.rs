@@ -286,3 +286,25 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readFix
     }
     0
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyMissingDocumentGrant(
+    ptr: *mut c_void, _: *mut c_void, context: *mut c_void, intent: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::{android::PersistableDocumentSelection as S, Error};
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 1 };
+    let Some(context) = NonNull::new(context) else { return 2 };
+    const URI: &str = "content://dev.lutinrs.runnable.fixture.save/never-granted";
+    if !matches!(unsafe { env.find_persisted_document_read(context, URI) }, Ok(None)) {
+        return 3;
+    }
+    // Synthetic ABI fixture only: this Intent was never delivered by the
+    // picker. Its flags must not create an actual system permission.
+    let Ok(result) = (unsafe { env.borrow_activity_result(31, -1, NonNull::new(intent)) }) else { return 4 };
+    let Ok(S::Offered(offer)) = (unsafe { result.persistable_document_read(31) }) else { return 5 };
+    match unsafe { env.take_persistable_document_read(context, offer) } {
+        // Deliberately let Java observe the actual platform exception class.
+        Err(Error::PendingException) => 6,
+        _ => 7,
+    }
+}

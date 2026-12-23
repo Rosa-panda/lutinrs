@@ -68,4 +68,5 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_open_cancel=verified
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_pipe_cancel=verified exact-limit EOF, overflow, peer error, deadline and cancel before writer release on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_import_session=verified one Rust cancel session across provider open and FIFO read on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_audio_output_profiles=verified connected output profile snapshot without capture or routing on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_persist_refusal=verified ART refuses unoffered document READ even when an Intent advertises flags' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1
