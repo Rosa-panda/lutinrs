@@ -5,7 +5,7 @@ import unittest
 import xml.etree.ElementTree as ET
 
 from build_binding_probe_apk import (
-    ANDROID, BIND_TELECOM, OWN_CALLS, PACKAGE, PROBE, SERVICE,
+    ANDROID, BIND_TELECOM, OWN_CALLS, PACKAGE, PRIVATE_SERVICE, PROBE, SERVICE,
     manifest_from_overlay, verify_manifest,
 )
 
@@ -25,9 +25,17 @@ class BindingProbeManifestTests(unittest.TestCase):
             xml = ET.parse(target).getroot()
             self.assertEqual([c.tag for c in xml], ["uses-sdk", "uses-permission", "application", "instrumentation"])
             self.assertEqual(xml.find("uses-permission").attrib, {f"{{{ANDROID}}}name": OWN_CALLS})
-            self.assertEqual(xml.find(".//service").get(f"{{{ANDROID}}}permission"), BIND_TELECOM)
+            services = xml.findall(".//service")
+            self.assertEqual(len(services), 2)
+            expected = {f"{{{ANDROID}}}name": PRIVATE_SERVICE, f"{{{ANDROID}}}exported": "false"}
+            self.assertEqual(services[0].get(f"{{{ANDROID}}}permission"), BIND_TELECOM)
+            self.assertEqual(services[1].attrib, expected)
 
     def test_signed_tree_rejects_weakened_or_additional_components(self):
+        private = f'''    E: service (line=12)
+      A: android:name(0x01010003)="{PRIVATE_SERVICE}"
+      A: android:exported(0x01010010)=(type 0x12)0x0
+'''
         tree = f'''    E: service (line=8)
       A: android:name(0x01010003)="{SERVICE}"
       A: android:permission(0x01010006)="{BIND_TELECOM}"
@@ -35,7 +43,7 @@ class BindingProbeManifestTests(unittest.TestCase):
       E: intent-filter (line=9)
         E: action (line=10)
           A: android:name(0x01010003)="android.telecom.ConnectionService"
-    E: instrumentation (line=14)
+{private}    E: instrumentation (line=14)
       A: android:name(0x01010003)="{PROBE}"
       A: android:targetPackage(0x01010021)="{PACKAGE}"
 '''
@@ -45,6 +53,10 @@ class BindingProbeManifestTests(unittest.TestCase):
             tree.replace("0xffffffff", "0x0"),
             tree.replace(BIND_TELECOM, "android.permission.INTERNET"),
             tree.replace(PACKAGE, "dev.foreign"),
+            tree.replace(private, ""),
+            tree.replace(private, private.replace("0x0\n", "0xffffffff\n")),
+            tree.replace(private, private + private),
+            tree.replace(private, private + '      A: android:permission(0x01010006)="android.permission.INTERNET"\n'),
             tree + "    E: receiver (line=20)\n",
         ):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
