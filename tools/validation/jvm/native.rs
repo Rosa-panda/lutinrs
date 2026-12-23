@@ -565,6 +565,61 @@ extern "system" fn Java_JniSmoke_selectedFd(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_writeCreated(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+    intent: *mut c_void,
+    fd: i32,
+    scenario: i32,
+) -> i32 {
+    use raw::android::{CreatedDocumentWriteError as W, DocumentCreation as C};
+    use std::{io::{Read, Seek, SeekFrom, Write}, os::fd::FromRawFd};
+    // The host resolver simulates Java's descriptor lifetime; this File owns
+    // the actual unlinked host fd and closes it when the fixture ends.
+    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let result = unsafe { env.borrow_activity_result(32, -1, NonNull::new(intent)) }.unwrap();
+    assert!(matches!(unsafe { result.document_creation(31) }.unwrap(), C::Unrelated));
+    let C::Created(created) = (unsafe { result.document_creation(32) }).unwrap() else {
+        panic!("expected an explicit synthetic CREATE_DOCUMENT result");
+    };
+    let mut calls = 0;
+    let written = unsafe {
+        env.write_created_document(NonNull::new(context).unwrap(), created, |fd| {
+            calls += 1;
+            if matches!(scenario, 1 | 5) {
+                return Err(std::io::Error::other("synthetic unsuccessful writer"));
+            }
+            std::fs::File::from(fd.try_clone_to_owned()?).write_all(b"Rust save")?;
+            Ok(9)
+        })
+    };
+    match scenario {
+        0 => assert!(matches!(written, Ok(Some(9)))),
+        1 => assert!(matches!(written, Err(W::Write(_)))),
+        2 => {
+            assert!(matches!(written, Err(W::Bridge(Error::PendingException))));
+            assert!(env.discard_pending_exception().unwrap());
+        }
+        3 => assert!(matches!(written, Err(W::DescriptorUnavailable { close: None }))),
+        4 => assert!(matches!(written, Ok(None))),
+        5 => {
+            assert!(matches!(written, Err(W::WriteAndClose { close: Error::PendingException, .. })));
+            assert!(env.discard_pending_exception().unwrap());
+        }
+        _ => panic!("unexpected writer fixture scenario"),
+    }
+    assert_eq!(calls, (scenario != 3 && scenario != 4) as u32);
+    assert!(!env.exception_pending().unwrap());
+    file.seek(SeekFrom::Start(0)).unwrap();
+    let mut prefix = [0; 9];
+    file.read_exact(&mut prefix).unwrap();
+    assert_eq!(&prefix, if matches!(scenario, 0 | 2) { b"Rust save" } else { b"synthetic" });
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_readAppResult(
     ptr: *mut c_void,
     _: *mut c_void,

@@ -412,6 +412,15 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                     || service.getDeclaredConstructors().length != 1) {
                 throw new IllegalStateException("inert binding service class shape");
             }
+            Class<?> pfd = android.os.ParcelFileDescriptor.class;
+            if (android.content.ContentResolver.class.getMethod("openFileDescriptor",
+                        android.net.Uri.class, String.class).getReturnType() != pfd
+                    || pfd.getMethod("getFd").getReturnType() != int.class
+                    || pfd.getMethod("close").getReturnType() != void.class
+                    || pfd.getMethod("closeWithError", String.class).getReturnType() != void.class) {
+                throw new IllegalStateException("created document write descriptor ABI");
+            }
+            result.putString("lutinrs_document_writer", "verified platform resolver and reliable close ABI; no provider opened");
             System.loadLibrary("lutinrs_runnable_demo");
             // A different object, label and ParcelUuid object with the same
             // value models independently parceled callback metadata.

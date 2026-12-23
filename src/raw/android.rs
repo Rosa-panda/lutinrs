@@ -145,7 +145,9 @@ mod frame;
 mod notifications;
 #[path = "resources.rs"]
 pub(crate) mod resources;
-pub use documents::{DocumentSelection, SelectedDocument};
+#[cfg(unix)]
+pub use documents::CreatedDocumentWriteError;
+pub use documents::{CreatedDocument, DocumentCreation, DocumentSelection, SelectedDocument};
 #[path = "sharing.rs"]
 mod sharing;
 pub use notifications::{AppNotificationChannelPolicy, NotificationChannelGroupState, NotificationImportance, ReportedChannelImportance, TextNotification};

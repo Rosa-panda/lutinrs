@@ -97,6 +97,7 @@ public final class JniSmoke {
     private static native int makeSyntheticFd();
     private static native int selectedFd(android.content.Context context, android.content.Intent result);
     private static native int documentResult(android.content.Intent data, int mode);
+    private static native int writeCreated(android.content.Context context, android.content.Intent data, int fd, int scenario);
     private static native int readAppResult(android.content.Intent result);
     private static native int appResult(android.app.Activity activity, boolean ownCaller);
     private static native int appIntents(android.app.Activity activity);
@@ -402,6 +403,25 @@ public final class JniSmoke {
             throw new AssertionError("picker result mismatch");
         document.setSyntheticFd(makeSyntheticFd());
         if (selectedFd(document, docResult) != 0) throw new AssertionError("selected document fd mismatch");
+        var saveResult = new android.content.Intent();
+        saveResult.syntheticData = "content://fixture/new/1";
+        var resolver = document.getContentResolver();
+        for (int scenario = 0; scenario <= 5; scenario++) {
+            int fd = makeSyntheticFd();
+            document.setSyntheticFd(fd);
+            resolver.writeScenario = scenario;
+            resolver.lastWrite = null;
+            if (writeCreated(document, saveResult, fd, scenario) != 0)
+                throw new AssertionError("created document write mismatch");
+            if (scenario == 4) {
+                if (resolver.lastWrite != null) throw new AssertionError("null writer contract mismatch");
+            } else {
+                var handle = resolver.lastWrite;
+                boolean failed = scenario == 1 || scenario == 3 || scenario == 5;
+                if (handle == null || handle.closes != 1 || (handle.error != null) != failed)
+                    throw new AssertionError("created document close contract mismatch");
+            }
+        }
         docResult.syntheticData = "file:///not-a-user-content-uri";
         if (documentResult(docResult, 3) != 0) throw new AssertionError("non-content picker result accepted");
         android.app.Activity dial = new android.app.Activity();
