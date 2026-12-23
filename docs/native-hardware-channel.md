@@ -32,3 +32,11 @@ A zero timeout probes readiness and the worker fixture checks empty and
 queued states. No readiness call claims that the GPU has finished.
 See [Android 15 poll ABI](https://raw.githubusercontent.com/aosp-mirror/platform_bionic/android-15.0.0_r1/libc/include/poll.h)
 and [Linux poll semantics](https://man7.org/linux/man-pages/man2/poll.2.html).
+
+The separately typed `AppFdReceiver::receive_with_timeout` uses the same
+native poll ABI for ordinary app-owned descriptors. It keeps the timeout
+monotonic when interrupted and performs the checked nonblocking receive
+after a terminal wake rather than dropping a queued descriptor. The
+fixture first waits to a positive deadline with the idle peer kept open,
+then verifies one queued descriptor can still carry its data after that
+peer closes, before reporting end of stream on the private control channel.

@@ -1,9 +1,11 @@
 //! Unnamed app-owned Unix channel for one descriptor per message.
 //! No public address, foreign peer discovery, or implicit blocking.
+use super::fence_wait::{read_or_terminal_once, wait_until_ready};
 use core::{ffi::c_void, mem::size_of, ptr};
 use std::{
     io,
     os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
+    time::{Duration, Instant},
 };
 
 const AF_UNIX: i32 = 1;
@@ -152,6 +154,29 @@ impl AppFdReceiver {
         self.0.as_fd().try_clone_to_owned()
     }
 
+    /// Wait on this private channel for a single owned descriptor.
+    /// The deadline uses monotonic time and is not extended by EINTR.
+    /// A timeout is WouldBlock, and a drained peer closure is Closed
+    /// even if POLLIN and POLLHUP arrived together for the last record.
+    /// Use positive timeouts only on a worker, not on Android's main
+    /// or real-time audio callback thread.
+    pub fn receive_with_timeout(&mut self, timeout: Duration) -> io::Result<ReceivedAppFd> {
+        let mut received = None;
+        wait_until_ready(timeout, Instant::now, |timeout_ms| {
+            if !read_or_terminal_once(self.0.as_fd(), timeout_ms)? {
+                return Ok(false);
+            }
+            match self.receive()? {
+                ReceivedAppFd::WouldBlock => Ok(false),
+                event => {
+                    received = Some(event);
+                    Ok(true)
+                }
+            }
+        })?;
+        Ok(received.unwrap_or(ReceivedAppFd::WouldBlock))
+    }
+
     /// Receive exactly one capability. Returned descriptors are atomically
     /// close-on-exec; malformed/truncated records never publish a descriptor.
     pub fn receive(&mut self) -> io::Result<ReceivedAppFd> {
@@ -256,6 +281,41 @@ mod tests {
         io::{Read, Write},
         os::unix::net::UnixStream,
     };
+
+    #[test]
+    fn bounded_receive_drains_one_record_before_reporting_peer_closure() {
+        let (sender, mut receiver) = app_fd_channel().unwrap();
+        assert!(matches!(
+            receiver.receive_with_timeout(Duration::ZERO).unwrap(),
+            ReceivedAppFd::WouldBlock
+        ));
+        // The sender stays live and cannot queue a record until this
+        // call returns, so positive timeout is distinct from closed.
+        assert!(matches!(
+            receiver.receive_with_timeout(Duration::from_millis(15)).unwrap(),
+            ReceivedAppFd::WouldBlock
+        ));
+        let (offered, mut peer) = UnixStream::pair().unwrap();
+        sender.send(offered.as_fd()).unwrap();
+        drop(offered);
+        drop(sender);
+        let ReceivedAppFd::Descriptor(fd) = receiver
+            .receive_with_timeout(Duration::from_millis(200))
+            .unwrap()
+        else {
+            panic!("queued fd was mistaken for EOF");
+        };
+        let mut imported = UnixStream::from(fd);
+        imported.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        peer.write_all(b"ready").unwrap();
+        let mut bytes = [0; 5];
+        imported.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"ready");
+        assert!(matches!(
+            receiver.receive_with_timeout(Duration::ZERO).unwrap(),
+            ReceivedAppFd::Closed
+        ));
+    }
 
     #[test]
     fn wrong_marker_and_truncated_rights_release_every_received_descriptor() {

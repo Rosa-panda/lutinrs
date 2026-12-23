@@ -38,6 +38,67 @@ pub(super) fn wait_until_ready(
     }
 }
 
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+mod owned_read_poll {
+    use std::{
+        io,
+        os::fd::{AsRawFd, BorrowedFd},
+    };
+
+    // Bionic uses unsigned int for nfds_t. glibc on the Linux host
+    // uses unsigned long, including when this fixture runs on LP64.
+    #[cfg(target_os = "android")]
+    type Nfds = u32;
+    #[cfg(target_os = "linux")]
+    type Nfds = core::ffi::c_ulong;
+
+    #[repr(C)]
+    struct PollFd {
+        fd: i32,
+        events: i16,
+        revents: i16,
+    }
+
+    #[link(name = "c")]
+    unsafe extern "C" {
+        fn poll(descriptors: *mut PollFd, count: Nfds, timeout_ms: i32) -> i32;
+    }
+
+    const POLLIN: i16 = 1;
+    const POLLERR: i16 = 8;
+    const POLLHUP: i16 = 16;
+    const POLLNVAL: i16 = 32;
+
+    pub(in crate::native) fn read_or_terminal_once(
+        fd: BorrowedFd<'_>,
+        timeout_ms: i32,
+    ) -> io::Result<bool> {
+        let mut descriptor = PollFd {
+            fd: fd.as_raw_fd(),
+            events: POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one live borrowed descriptor and one writable pollfd.
+        let result = unsafe { poll(&mut descriptor, 1, timeout_ms) };
+        if result < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if result == 0 {
+            return Ok(false);
+        }
+        if descriptor.revents & POLLNVAL != 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid native descriptor"));
+        }
+        if descriptor.revents & (POLLIN | POLLERR | POLLHUP) != 0 {
+            return Ok(true);
+        }
+        Err(io::Error::other("unexpected native descriptor readiness"))
+    }
+}
+
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+pub(super) use owned_read_poll::read_or_terminal_once;
+
 #[cfg(test)]
 mod tests {
     use super::*;

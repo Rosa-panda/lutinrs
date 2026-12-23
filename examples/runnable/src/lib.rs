@@ -5094,7 +5094,7 @@ fn verify_app_fd_channel() -> Result<(), Box<dyn std::error::Error>> {
     };
     std::thread::spawn(|| -> Result<(), String> {
         let (sender, mut receiver) = app_fd_channel().map_err(|e| e.to_string())?;
-        if !matches!(receiver.receive().map_err(|e| e.to_string())?, ReceivedAppFd::WouldBlock) {
+        if !matches!(receiver.receive_with_timeout(Duration::ZERO).map_err(|e| e.to_string())?, ReceivedAppFd::WouldBlock) {
             return Err("private fd channel unexpectedly had a record".into());
         }
         let mut looper = NativeLooper::prepare().map_err(|e| e.to_string())?;
@@ -5129,9 +5129,37 @@ fn verify_app_fd_channel() -> Result<(), Box<dyn std::error::Error>> {
         if !matches!(receiver.receive().map_err(|e| e.to_string())?, ReceivedAppFd::Closed) {
             return Err("private fd channel closure was not observed".into());
         }
+        let (sender, mut receiver) = app_fd_channel().map_err(|e| e.to_string())?;
+        if !matches!(
+            receiver.receive_with_timeout(Duration::from_millis(20)).map_err(|e| e.to_string())?,
+            ReceivedAppFd::WouldBlock
+        ) {
+            return Err("bounded descriptor receive did not time out while its peer was live".into());
+        }
+        let (offer, mut peer) = UnixStream::pair().map_err(|e| e.to_string())?;
+        sender.send(offer.as_fd()).map_err(|e| e.to_string())?;
+        drop(offer);
+        drop(sender);
+        let ReceivedAppFd::Descriptor(imported) =
+            receiver.receive_with_timeout(Duration::from_millis(400)).map_err(|e| e.to_string())?
+        else {
+            return Err("bounded descriptor receive lost its queued record at peer close".into());
+        };
+        peer.write_all(b"eof").map_err(|e| e.to_string())?;
+        let mut imported = UnixStream::from(imported);
+        imported.set_read_timeout(Some(Duration::from_millis(400))).map_err(|e| e.to_string())?;
+        let mut label = [0; 3];
+        imported.read_exact(&mut label).map_err(|e| e.to_string())?;
+        if label != *b"eof" || !matches!(
+            receiver.receive_with_timeout(Duration::ZERO).map_err(|e| e.to_string())?,
+            ReceivedAppFd::Closed
+        ) {
+            return Err("bounded descriptor receive did not return data before EOF".into());
+        }
         Ok(())
     }).join().map_err(|_| "private fd receiver panicked")??;
     log::info!("LutinRS verified app-local descriptor transfer and native Looper readiness");
+    log::info!("LutinRS verified bounded app descriptor receive drains data before peer closure");
     Ok(())
 }
 
