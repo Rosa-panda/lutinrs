@@ -535,3 +535,13 @@ decoder. It does not request focus, change mode, choose a route,
 register a call, or start playback or capture. The CheckJNI fixture
 uses two same-kind synthetic choices with disjoint rates and checks the
 old token is rejected without making these other audio changes.
+
+For ordinary Rust PCM, use `AudioProfileRequest::for_pcm::<i16>` or
+`::<f32>` with an explicit rate and `OutputChannelLayout`. This converts
+sample types to framework encoding constants, which are not the AAudio
+format enum, and shifts only known output position bits to the framework
+namespace. Equal channel counts (for example, side versus back 5.1) do
+not match each other; a channel index mask is never substituted. A
+matching profile is an advertisement, not an AAudio open or direct
+hardware-path guarantee. See the [AAudio channel mask docs](https://developer.android.com/ndk/reference/group/audio)
+and the [Android 15 AudioFormat conversion](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/media/java/android/media/AudioFormat.java#L688-L705).

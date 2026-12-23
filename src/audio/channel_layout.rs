@@ -14,6 +14,13 @@ impl OutputChannelLayout {
         self.mask().count_ones() as usize
     }
 
+    /// Positional mask for the framework's `AudioFormat.CHANNEL_OUT_*` constants.
+    /// This is neither an AAudio-native bitmask nor a channel index mask.
+    pub const fn framework_position_mask(self) -> i32 {
+        // Framework output positions start two bits above AAudio positions.
+        (self.mask() << 2) as i32
+    }
+
     pub(super) const fn mask(self) -> u32 {
         match self {
             Self::Mono => 0x01,

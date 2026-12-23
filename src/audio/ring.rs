@@ -10,9 +10,15 @@ use core::{
 use std::sync::Arc;
 
 mod sealed {
-    pub trait Sealed {}
-    impl Sealed for i16 {}
-    impl Sealed for f32 {}
+    pub trait Sealed {
+        const FRAMEWORK_ENCODING: i32;
+    }
+    impl Sealed for i16 {
+        const FRAMEWORK_ENCODING: i32 = 2; // AudioFormat.ENCODING_PCM_16BIT
+    }
+    impl Sealed for f32 {
+        const FRAMEWORK_ENCODING: i32 = 4; // AudioFormat.ENCODING_PCM_FLOAT
+    }
 }
 /// Only the two ordinary NDK PCM sample representations are accepted.
 pub trait PcmSample: sealed::Sealed + Copy + Send + Sync + 'static {
