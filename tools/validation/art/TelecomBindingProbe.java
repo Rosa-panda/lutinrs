@@ -45,6 +45,7 @@ public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkImageSourceHeader();
     private static native int checkImageSourceReuse();
     private static native int checkCodecConfigLength();
+    private static native int checkSparseStageCopy(Context context);
     private static native int checkNativeNotificationChannel(Context context, boolean present,
                                                             int importance, boolean appEnabled);
     private static native int checkNativeNotificationGroup(Context context, boolean present, boolean blocked);
@@ -387,6 +388,9 @@ public final class TelecomBindingProbe extends Instrumentation {
             && reportStep(output, "lutinrs_codec_config_length",
                           "verified bounded codec configuration sizes without copying native payload on Android",
                           checkCodecConfigLength())
+            && reportStep(output, "lutinrs_sparse_stage_copy",
+                          "verified sparse staged copy preserves disjoint extents, holes and explicit publication on Android",
+                          checkSparseStageCopy(context))
             && reportStep(output, "lutinrs_own_notification_channel",
                           "verified absent and existing own notification channel policy without posting on Android",
                           checkOwnNotificationChannelPolicy(context))

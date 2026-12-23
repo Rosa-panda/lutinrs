@@ -483,6 +483,84 @@ impl<'directory> AtomicAppFile<'directory> {
         Ok(outcome.unwrap_or(CancellableStagedPipe::TimedOut))
     }
 
+    /// Stage a sparse published generation in a new private file, using
+    /// native range copy for each filesystem-reported data extent. Holes
+    /// reported by the source are not written. Unchanged logical length
+    /// and an end-positioned write cursor allow normal append and commit.
+    ///
+    /// The app must keep the source generation immutable. Unsupported
+    /// extent queries, exceeded caller budgets and partial copy errors
+    /// discard the stage, never the current destination. Do not assume
+    /// physical allocation savings: filesystems may report holes as data.
+    /// Call on a worker; regular file I/O can block.
+    #[cfg(any(
+        target_os = "android",
+        all(test, target_os = "linux", target_env = "gnu")
+    ))]
+    pub fn begin_from_sparse_generation(
+        directory: &'directory File,
+        target: &OsStr,
+        source: &mut super::PublishedSparseFile,
+        max_logical_bytes: u64,
+        max_data_extents: usize,
+    ) -> io::Result<Self> {
+        use super::AppFileDataRange;
+        use std::io::{Seek, SeekFrom};
+
+        let length = source.len();
+        if length > max_logical_bytes || max_data_extents == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "sparse stage budget exceeded",
+            ));
+        }
+        if source.source_file().metadata()?.len() != length {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "source generation length changed",
+            ));
+        }
+        let mut stage = Self::begin(directory, target)?;
+        let mut position = 0;
+        let mut remaining_extents = max_data_extents;
+        loop {
+            match source.next_data_range(position)? {
+                AppFileDataRange::End => break,
+                AppFileDataRange::Unsupported => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "source does not report sparse extents",
+                    ));
+                }
+                AppFileDataRange::Data(range) => {
+                    if remaining_extents == 0 {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "sparse stage extent budget exceeded",
+                        ));
+                    }
+                    stage.file.seek(SeekFrom::Start(range.start))?;
+                    stage.copy_exact_native_range(
+                        source.source_file(),
+                        range.start,
+                        range.end - range.start,
+                    )?;
+                    position = range.end;
+                    remaining_extents -= 1;
+                }
+            }
+        }
+        if source.source_file().metadata()?.len() != length {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "source generation length changed",
+            ));
+        }
+        stage.file.set_len(length)?;
+        stage.file.seek(SeekFrom::Start(length))?;
+        Ok(stage)
+    }
+
     /// Stage exactly a byte range from a stable app-owned regular file via
     /// the kernel, without a userspace payload buffer. The source cursor is
     /// unchanged. The caller must prevent writes to the range during the call
@@ -527,7 +605,6 @@ impl<'directory> AtomicAppFile<'directory> {
         len: u64,
         preallocate: bool,
     ) -> io::Result<Self> {
-        const MAX_TRANSFER: u64 = 0x7fff_f000;
         let metadata = source.metadata()?;
         if !metadata.is_file() {
             return Err(io::Error::new(
@@ -549,6 +626,13 @@ impl<'directory> AtomicAppFile<'directory> {
         if preallocate && len != 0 {
             stage.reserve_range(0, len)?;
         }
+        stage.copy_exact_native_range(source, offset, len)?;
+        Ok(stage)
+    }
+
+    #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+    fn copy_exact_native_range(&mut self, source: &File, offset: u64, len: u64) -> io::Result<()> {
+        const MAX_TRANSFER: u64 = 0x7fff_f000;
         let mut cursor = offset as i64;
         let mut left = len;
         while left != 0 {
@@ -557,7 +641,7 @@ impl<'directory> AtomicAppFile<'directory> {
             // newly opened private staging file, and cursor is a live off64_t.
             let copied = unsafe {
                 sendfile64(
-                    stage.file.as_raw_fd(),
+                    self.file.as_raw_fd(),
                     source.as_raw_fd(),
                     &mut cursor,
                     count,
@@ -576,10 +660,16 @@ impl<'directory> AtomicAppFile<'directory> {
                         return Err(err);
                     }
                 }
-                n => left -= n as u64,
+                n if n as usize <= count => left -= n as u64,
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "sendfile returned too many bytes",
+                    ))
+                }
             }
         }
-        Ok(stage)
+        Ok(())
     }
 
     /// In-crate native writers hold this private staging inode, never the

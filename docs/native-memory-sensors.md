@@ -432,3 +432,23 @@ See [Bionic Android 15 `fallocate64`](https://github.com/aosp-mirror/platform_bi
 and [Linux hole-punching contract](https://man7.org/linux/man-pages/man2/fallocate.2.html).
 The Android fixture verifies unaligned edges, old publication visibility and
 post-clear append position; it does not estimate bytes reclaimed.
+
+
+### Copy a sparse generation into an unpublished stage
+
+`AtomicAppFile::begin_from_sparse_generation` threads a caller-owned,
+immutable generation's logical extents into a fresh stage using
+[`sendfile64`](https://github.com/aosp-mirror/platform_bionic/blob/android-15.0.0_r1/libc/include/sys/sendfile.h).
+It writes only ranges the source filesystem says contain data, keeps the
+source's logical length (including a trailing hole), and positions the
+stage for appends. Separate logical-byte and extent-count limits bound
+accepted work. A native refusal or budget failure drops the whole stage,
+leaving the previous publication visible. Only an explicit commit
+publishes the completed copy. This does not promise that the filesystem
+represents every zero range as a hole or preserves exact physical layout.
+
+See [Linux extent rules](https://man7.org/linux/man-pages/man2/lseek.2.html)
+and [explicit input-offset copy](https://man7.org/linux/man-pages/man2/sendfile.2.html).
+The local and Android fixtures use disposable files with disjoint data,
+check old-target visibility and rejected-budget cleanup, and compare the
+new bytes, logical EOF and trailing append position.

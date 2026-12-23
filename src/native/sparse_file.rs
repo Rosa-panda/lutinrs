@@ -48,6 +48,10 @@ impl PublishedSparseFile {
         Ok(Self { file, length })
     }
 
+    pub(super) fn source_file(&self) -> &File {
+        &self.file
+    }
+
     /// File length observed when opening this generation.
     pub fn len(&self) -> u64 {
         self.length
@@ -180,6 +184,109 @@ mod tests {
         assert_eq!(other_reader.stream_position()?, 7);
         std::os::unix::fs::symlink(&file_path, path.join("alias"))?;
         assert!(PublishedSparseFile::open(&dir, OsStr::new("alias")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn sparse_stage_preserves_two_extents_and_abort_keeps_old_target() -> io::Result<()> {
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let path = std::env::temp_dir().join(format!("lutinrs-sparse-copy-{}", std::process::id()));
+        fs::create_dir(&path)?;
+        let _cleanup = Cleanup(path.clone());
+        let directory = File::open(&path)?;
+        let in_name = OsStr::new("source");
+        let out_name = OsStr::new("published");
+        let source = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path.join(in_name))?;
+        const FIRST: u64 = 1024 * 1024;
+        const SECOND: u64 = 4 * FIRST;
+        const LENGTH: u64 = 8 * FIRST;
+        source.set_len(LENGTH)?;
+        source.write_all_at(b"first", FIRST)?;
+        source.write_all_at(b"second", SECOND)?;
+        source.sync_data()?;
+        drop(source);
+        fs::write(path.join(out_name), b"old")?;
+        let mut source = PublishedSparseFile::open(&directory, in_name)?;
+        let first = source.next_data_range(0)?;
+        if matches!(first, AppFileDataRange::Unsupported) {
+            assert_eq!(
+                AtomicAppFile::begin_from_sparse_generation(
+                    &directory,
+                    out_name,
+                    &mut source,
+                    LENGTH,
+                    2
+                )
+                .err()
+                .map(|e| e.kind()),
+                Some(io::ErrorKind::Unsupported)
+            );
+            assert_eq!(fs::read(path.join(out_name))?, b"old");
+            assert_eq!(fs::read_dir(&path)?.count(), 2);
+            return Ok(());
+        }
+        assert_eq!(
+            AtomicAppFile::begin_from_sparse_generation(
+                &directory,
+                out_name,
+                &mut source,
+                LENGTH - 1,
+                2
+            )
+            .err()
+            .map(|e| e.kind()),
+            Some(io::ErrorKind::InvalidInput)
+        );
+        if matches!(&first, AppFileDataRange::Data(range) if range.end < SECOND) {
+            assert_eq!(
+                AtomicAppFile::begin_from_sparse_generation(
+                    &directory,
+                    out_name,
+                    &mut source,
+                    LENGTH,
+                    1
+                )
+                .err()
+                .map(|e| e.kind()),
+                Some(io::ErrorKind::InvalidInput)
+            );
+        }
+        assert_eq!(fs::read(path.join(out_name))?, b"old");
+        assert_eq!(fs::read_dir(&path)?.count(), 2);
+        let old = File::open(path.join(out_name))?;
+        let mut stage = AtomicAppFile::begin_from_sparse_generation(
+            &directory,
+            out_name,
+            &mut source,
+            LENGTH,
+            2,
+        )?;
+        stage.write_all(b"!")?;
+        stage.commit().map_err(io::Error::other)?;
+        let output = File::open(path.join(out_name))?;
+        assert_eq!(output.metadata()?.len(), LENGTH + 1);
+        let mut text = [0; 6];
+        output.read_exact_at(&mut text, FIRST)?;
+        assert_eq!(&text, b"first\0");
+        output.read_exact_at(&mut text, SECOND)?;
+        assert_eq!(&text, b"second");
+        output.read_exact_at(&mut text, SECOND + FIRST)?;
+        assert_eq!(text, [0; 6]);
+        let mut tail = [0; 2];
+        output.read_exact_at(&mut tail, LENGTH - 1)?;
+        assert_eq!(tail, [0, b'!']);
+        let mut old_text = [0; 3];
+        old.read_exact_at(&mut old_text, 0)?;
+        assert_eq!(&old_text, b"old");
+        assert_eq!(fs::read_dir(&path)?.count(), 2);
         Ok(())
     }
 

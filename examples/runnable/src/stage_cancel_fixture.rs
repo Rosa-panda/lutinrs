@@ -310,3 +310,123 @@ fn run_stage_clear_fixture(cache: PathBuf) -> Result<(), i32> {
     }
     Ok(())
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkSparseStageCopy(
+    raw: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+) -> i32 {
+    let (Ok(env), Some(context)) = (unsafe { Env::from_raw(raw) }, NonNull::new(context)) else {
+        return 1;
+    };
+    let Ok(path) = (unsafe { env.app_cache_dir(context) }) else {
+        return 2;
+    };
+    std::thread::Builder::new()
+        .spawn(move || run_sparse_copy_fixture(path))
+        .ok()
+        .and_then(|worker| worker.join().ok())
+        .map_or(3, |result| result.err().unwrap_or_default())
+}
+
+fn run_sparse_copy_fixture(cache: PathBuf) -> Result<(), i32> {
+    use lutin_android_bridge::native::{AppFileDataRange, PublishedSparseFile};
+    use std::os::unix::fs::FileExt;
+    const SOURCE: &str = "source";
+    const TARGET: &str = "published";
+    const FIRST: u64 = 1024 * 1024;
+    const SECOND: u64 = 4 * FIRST;
+    const LENGTH: u64 = 8 * FIRST;
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(self.0.join(SOURCE));
+            let _ = fs::remove_file(self.0.join(TARGET));
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+    let path = cache.join(format!("lutinrs-sparse-copy-{}", std::process::id()));
+    fs::create_dir(&path).map_err(|_| 4)?;
+    let _cleanup = Cleanup(path.clone());
+    let dir = File::open(&path).map_err(|_| 4)?;
+    let input = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path.join(SOURCE))
+        .map_err(|_| 4)?;
+    input.set_len(LENGTH).map_err(|_| 4)?;
+    input.write_all_at(b"first", FIRST).map_err(|_| 4)?;
+    input.write_all_at(b"second", SECOND).map_err(|_| 4)?;
+    input.sync_data().map_err(|_| 4)?;
+    drop(input);
+    let target = path.join(TARGET);
+    fs::write(&target, b"old").map_err(|_| 5)?;
+    let old = File::open(&target).map_err(|_| 5)?;
+    let mut source = PublishedSparseFile::open(&dir, OsStr::new(SOURCE)).map_err(|_| 5)?;
+    let name = OsStr::new(TARGET);
+    if AtomicAppFile::begin_from_sparse_generation(&dir, name, &mut source, LENGTH - 1, 2)
+        .err()
+        .map(|e| e.kind())
+        != Some(io::ErrorKind::InvalidInput)
+        || AtomicAppFile::begin_from_sparse_generation(&dir, name, &mut source, LENGTH, 1)
+            .err()
+            .map(|e| e.kind())
+            != Some(io::ErrorKind::InvalidInput)
+        || fs::read(&target).map_err(|_| 6)? != b"old"
+        || fs::read_dir(&path).map_err(|_| 6)?.count() != 2
+    {
+        return Err(6);
+    }
+    let mut stage = AtomicAppFile::begin_from_sparse_generation(&dir, name, &mut source, LENGTH, 2)
+        .map_err(|_| 7)?;
+    stage.write_all(b"!").map_err(|_| 7)?;
+    if fs::read(&target).map_err(|_| 7)? != b"old" {
+        return Err(7);
+    }
+    stage.commit().map_err(|_| 7)?;
+    let mut written = PublishedSparseFile::open(&dir, name).map_err(|_| 8)?;
+    let AppFileDataRange::Data(first) = written.next_data_range(0).map_err(|_| 8)? else {
+        return Err(8);
+    };
+    let AppFileDataRange::Data(second) = written.next_data_range(first.end).map_err(|_| 8)? else {
+        return Err(8);
+    };
+    let AppFileDataRange::Data(tail) = written.next_data_range(second.end).map_err(|_| 8)? else {
+        return Err(8);
+    };
+    if first.start == 0
+        || !first.contains(&FIRST)
+        || !second.contains(&SECOND)
+        || !tail.contains(&LENGTH)
+        || written.len() != LENGTH + 1
+    {
+        return Err(8);
+    }
+    let output = File::open(target).map_err(|_| 9)?;
+    let mut text = [0; 6];
+    output.read_exact_at(&mut text, FIRST).map_err(|_| 9)?;
+    if &text != b"first\0" {
+        return Err(9);
+    }
+    output.read_exact_at(&mut text, SECOND).map_err(|_| 9)?;
+    if &text != b"second" {
+        return Err(9);
+    }
+    output
+        .read_exact_at(&mut text, SECOND + FIRST)
+        .map_err(|_| 9)?;
+    if text != [0; 6] {
+        return Err(9);
+    }
+    let mut tail_bytes = [0; 2];
+    output
+        .read_exact_at(&mut tail_bytes, LENGTH - 1)
+        .map_err(|_| 9)?;
+    let mut old_bytes = [0; 3];
+    old.read_exact_at(&mut old_bytes, 0).map_err(|_| 9)?;
+    if tail_bytes != [0, b'!'] || &old_bytes != b"old" {
+        return Err(9);
+    }
+    Ok(())
+}
