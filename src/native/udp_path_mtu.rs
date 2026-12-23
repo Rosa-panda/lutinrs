@@ -56,22 +56,17 @@ impl ConnectedUdpPathMtu {
 }
 
 /// Read IP_MTU or IPV6_MTU without sending a packet or changing a socket
-/// option. Requires a connected native IPv4 or native IPv6 socket; IPv4-
-/// mapped IPv6 peers are explicitly unsupported by this accessor.
+/// option. Requires a connected socket. An IPv4-mapped IPv6 peer
+/// uses the effective IPv4 route and base headers.
 /// Serialize reconnects with this call. The kernel's cached answer is
 /// advisory and can change; handle send errors independently.
 pub fn connected_udp_path_mtu(socket: &UdpSocket) -> io::Result<ConnectedUdpPathMtu> {
     let (family, level, option) = match socket.peer_addr()? {
         SocketAddr::V4(_) => (UdpPathFamily::Ipv4, IPPROTO_IP, IP_MTU),
-        SocketAddr::V6(peer) if peer.ip().to_ipv4_mapped().is_none() => {
-            (UdpPathFamily::Ipv6, IPPROTO_IPV6, IPV6_MTU)
+        SocketAddr::V6(peer) if peer.ip().to_ipv4_mapped().is_some() => {
+            (UdpPathFamily::Ipv4, IPPROTO_IP, IP_MTU)
         }
-        SocketAddr::V6(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "native IPv4-mapped IPv6 path MTU is not supported",
-            ))
-        }
+        SocketAddr::V6(_) => (UdpPathFamily::Ipv6, IPPROTO_IPV6, IPV6_MTU),
     };
     let mut value = 0_i32;
     let mut len = size_of::<i32>() as u32;
@@ -162,5 +157,35 @@ mod tests {
             let batched = super::super::ConnectedUdpBatchSender::new(sender).unwrap();
             assert_eq!(batched.path_mtu().unwrap(), mtu);
         }
+    }
+
+    #[test]
+    fn dual_stack_mapped_peer_uses_the_effective_ipv4_route_and_payload_budget() {
+        let native_peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let native = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mapped = UdpSocket::bind("[::ffff:127.0.0.1]:0").unwrap();
+        let peer = native_peer.local_addr().unwrap();
+        let mapped_peer = std::net::SocketAddrV6::new(
+            std::net::Ipv4Addr::LOCALHOST.to_ipv6_mapped(),
+            peer.port(),
+            0,
+            0,
+        );
+        native.connect(peer).unwrap();
+        mapped.connect(mapped_peer).unwrap();
+        assert!(
+            matches!(mapped.peer_addr().unwrap(), SocketAddr::V6(addr) if addr.ip().to_ipv4_mapped().is_some())
+        );
+        let native_mtu = connected_udp_path_mtu(&native).unwrap();
+        let mapped_mtu = connected_udp_path_mtu(&mapped).unwrap();
+        assert_eq!(mapped_mtu.family(), UdpPathFamily::Ipv4);
+        assert_eq!(mapped_mtu, native_mtu);
+        native_peer
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        assert_eq!(mapped.send(b"v4").unwrap(), 2);
+        let mut result = [0; 2];
+        assert_eq!(native_peer.recv(&mut result).unwrap(), 2);
+        assert_eq!(&result, b"v4");
     }
 }

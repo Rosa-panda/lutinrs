@@ -30,6 +30,7 @@ tcp_memory='INSTRUMENTATION_RESULT: lutinrs_tcp_memory=verified kernel SO_MEMINF
 tcp_queue_depth='INSTRUMENTATION_RESULT: lutinrs_tcp_queue_depth=verified nonconsuming TCP receive queue observation on private loopback only'
 udp_size='INSTRUMENTATION_RESULT: lutinrs_udp_datagram_size=verified nonconsuming UDP datagram length including zero-length packet on private loopback only'
 udp_mtu='INSTRUMENTATION_RESULT: lutinrs_udp_path_mtu=verified connected IPv4 and IPv6 UDP MTU on private loopback only'
+udp_mapped_mtu='INSTRUMENTATION_RESULT: lutinrs_udp_mapped_mtu=verified IPv4-mapped UDP uses IPv4 path MTU on private loopback only'
 same_socket='INSTRUMENTATION_RESULT: lutinrs_udp_same_socket=verified timestamped receive and scatter-gather reply on the same app socket'
 if [[ "$mode" == socket ]]; then
     test "$(grep -Fxc "$binding" <<< "$result")" = 1
@@ -46,6 +47,7 @@ if [[ "$mode" == socket ]]; then
     test "$(grep -Fxc "$tcp_queue_depth" <<< "$result")" = 1
     test "$(grep -Fxc "$udp_size" <<< "$result")" = 1
     test "$(grep -Fxc "$udp_mtu" <<< "$result")" = 1
+    test "$(grep -Fxc "$udp_mapped_mtu" <<< "$result")" = 1
 else
     ! grep -Fxq "$binding" <<< "$result"
     ! grep -Fxq "$timestamp" <<< "$result"
@@ -61,4 +63,5 @@ else
     ! grep -Fxq "$tcp_queue_depth" <<< "$result"
     ! grep -Fxq "$udp_size" <<< "$result"
     ! grep -Fxq "$udp_mtu" <<< "$result"
+    ! grep -Fxq "$udp_mapped_mtu" <<< "$result"
 fi

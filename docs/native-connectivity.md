@@ -263,8 +263,10 @@ and [Android 15 Bionic socket flags](https://raw.githubusercontent.com/aosp-mirr
 an app-owned connected IPv4 or IPv6 UDP socket. It sends no traffic,
 changes no socket settings, and never exposes the peer address. The
 caller must serialize reconnects. The timestamped and batch-send owners
-can query the same socket through their `path_mtu` methods. IPv4-mapped IPv6 is left explicitly
-unsupported rather than guessing an effective option or header size.
+can query the same socket through their `path_mtu` methods. For
+IPv4-mapped IPv6 peers, the dual-stack socket uses the IPv4 path MTU
+and IPv4 header budget even though the peer address is
+represented by an IPv6 socket structure.
 Results can change after routing changes; callers still handle send
 errors independently. The optional base-header payload calculation
 does not account for IP options, extension headers, encapsulation,
@@ -277,3 +279,9 @@ and the [Linux v6.12 IPv4](https://github.com/torvalds/linux/blob/v6.12/net/ipv4
 [IPv6 socket options](https://github.com/torvalds/linux/blob/v6.12/net/ipv6/ipv6_sockglue.c).
 The dual-family fixture uses only private loopback, including an
 unconnected rejection and a small ordinary datagram after observation.
+
+Android and host fixtures also connect one dual-stack IPv6 socket to a
+mapped IPv4 loopback peer. They compare its cached MTU against an
+independent IPv4 socket to the same listener and verify ordinary UDP
+delivery. No active PMTU probing is performed. See [Linux IPv6 mapped
+address semantics](https://man7.org/linux/man-pages/man7/ipv6.7.html).

@@ -563,3 +563,38 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateU
     };
     check().err().unwrap_or_default()
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyMappedUdpPathMtu(
+    _: *mut c_void,
+    _: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::native::{connected_udp_path_mtu, UdpPathFamily};
+    use std::net::{Ipv4Addr, SocketAddr, SocketAddrV6, UdpSocket};
+    let check = || -> Result<(), i32> {
+        let receiver = UdpSocket::bind("127.0.0.1:0").map_err(|_| 1)?;
+        let native = UdpSocket::bind("127.0.0.1:0").map_err(|_| 2)?;
+        let mapped = UdpSocket::bind("[::ffff:127.0.0.1]:0").map_err(|_| 3)?;
+        let peer = receiver.local_addr().map_err(|_| 4)?;
+        let mapped_peer = SocketAddrV6::new(Ipv4Addr::LOCALHOST.to_ipv6_mapped(), peer.port(), 0, 0);
+        native.connect(peer).map_err(|_| 5)?;
+        mapped.connect(mapped_peer).map_err(|_| 6)?;
+        if !matches!(mapped.peer_addr().map_err(|_| 7)?, SocketAddr::V6(addr) if addr.ip().to_ipv4_mapped() == Some(Ipv4Addr::LOCALHOST)) {
+            return Err(7);
+        }
+        let expected = connected_udp_path_mtu(&native).map_err(|_| 8)?;
+        let observed = connected_udp_path_mtu(&mapped).map_err(|_| 9)?;
+        if observed.family() != UdpPathFamily::Ipv4 || observed != expected {
+            return Err(10);
+        }
+        receiver.set_read_timeout(Some(Duration::from_millis(350))).map_err(|_| 11)?;
+        let mut result = [0_u8; 2];
+        if mapped.send(b"v4").map_err(|_| 11)? != 2
+            || receiver.recv(&mut result).map_err(|_| 12)? != 2 || result != *b"v4"
+        {
+            return Err(12);
+        }
+        Ok(())
+    };
+    check().err().unwrap_or_default()
+}
