@@ -23,6 +23,13 @@ pub enum NativeFacility {
     SharedMemory,
     JavaSharedMemoryDuplication,
     ReadOnlySharedSnapshot,
+    AppHardwareBufferChannel,
+    AppDescriptorBoundedReceive,
+    AppMemoryTrimCallbacks,
+    AppResourceConfigurationPayload,
+    SealedMappingPageAdvice,
+    AppTcpSendQueuePolicy,
+    AppTcpKeepalivePolicy,
     SealedAppMemory,
     MotionSensors,
     MotionInactiveDirectChannel,
@@ -146,6 +153,13 @@ impl NativeFacility {
         Self::SharedMemory,
         Self::JavaSharedMemoryDuplication,
         Self::ReadOnlySharedSnapshot,
+        Self::AppHardwareBufferChannel,
+        Self::AppDescriptorBoundedReceive,
+        Self::AppMemoryTrimCallbacks,
+        Self::AppResourceConfigurationPayload,
+        Self::SealedMappingPageAdvice,
+        Self::AppTcpSendQueuePolicy,
+        Self::AppTcpKeepalivePolicy,
         Self::SealedAppMemory,
         Self::MotionSensors,
         Self::MotionInactiveDirectChannel,
@@ -254,6 +268,13 @@ impl NativeFacility {
             Self::SharedMemory => "shared-memory",
             Self::JavaSharedMemoryDuplication => "java-shared-memory-duplication",
             Self::ReadOnlySharedSnapshot => "read-only-shared-snapshot",
+            Self::AppHardwareBufferChannel => "app-hardware-buffer-channel",
+            Self::AppDescriptorBoundedReceive => "app-descriptor-bounded-receive",
+            Self::AppMemoryTrimCallbacks => "app-memory-trim-callbacks",
+            Self::AppResourceConfigurationPayload => "app-resource-configuration-payload",
+            Self::SealedMappingPageAdvice => "sealed-mapping-page-advice",
+            Self::AppTcpSendQueuePolicy => "app-tcp-send-queue-policy",
+            Self::AppTcpKeepalivePolicy => "app-tcp-keepalive-policy",
             Self::SealedAppMemory => "sealed-app-memory",
             Self::MotionSensors => "motion-sensors",
             Self::MotionInactiveDirectChannel => "motion-inactive-direct-channel",
@@ -413,6 +434,12 @@ impl NativeFacility {
             | DefaultNetworkPolicyCallback
             | SystemFontMatching
             | AppAsyncTrace => (29, true),
+            // Package-floor gates. User/kernel-dependent registrations,
+            // allocations and sockopts still need their actual runtime checks.
+            AppDescriptorBoundedReceive | AppResourceConfigurationPayload => (26, false),
+            AppHardwareBufferChannel | AppMemoryTrimCallbacks
+            | AppTcpSendQueuePolicy | AppTcpKeepalivePolicy => (26, true),
+            SealedMappingPageAdvice => (30, true),
             ThermalMonitor | SealedAppMemory | SealedMemoryMediaExtractor => (30, true),
             ThermalHeadroom | JavaMotionEventCopy | HardwareBufferIdentity | NativeImageAnimation => {
                 (31, true)
@@ -449,6 +476,37 @@ impl NativeFacility {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn app_channels_callbacks_and_socket_policy_have_explicit_static_floors() {
+        use NativeFacility::*;
+        for (facility, key, floor, runtime) in [
+            (AppHardwareBufferChannel, "app-hardware-buffer-channel", 26, true),
+            (AppDescriptorBoundedReceive, "app-descriptor-bounded-receive", 26, false),
+            (AppMemoryTrimCallbacks, "app-memory-trim-callbacks", 26, true),
+            (AppResourceConfigurationPayload, "app-resource-configuration-payload", 26, false),
+            (SealedMappingPageAdvice, "sealed-mapping-page-advice", 30, true),
+            (AppTcpSendQueuePolicy, "app-tcp-send-queue-policy", 26, true),
+            (AppTcpKeepalivePolicy, "app-tcp-keepalive-policy", 26, true),
+        ] {
+            assert!(NativeFacility::ALL.contains(&facility));
+            assert_eq!(facility.key(), key);
+            for lp64 in [false, true] {
+                assert_eq!(
+                    facility.eligibility(floor - 1, lp64),
+                    ApiEligibility::TooOld { minimum: floor }
+                );
+                assert_eq!(
+                    facility.eligibility(floor, lp64),
+                    if runtime {
+                        ApiEligibility::NeedsRuntimeProbe
+                    } else {
+                        ApiEligibility::ApiEligible
+                    }
+                );
+            }
+        }
+    }
+
     #[test]
     fn new_native_seams_keep_separate_minimums_and_runtime_checks() {
         for (facility, floor) in [

@@ -82,6 +82,10 @@ Git dependencies and the reproducible build and device-acceptance commands.
 | Memory and configuration notifications | [Application callbacks and memory hints](docs/native-app-trim.md) | Exact Application, explicit unregister, and copied configuration values; callback and memory-hint acceptance are not RAM measurements |
 | Local stream policy and readiness | [Native app-owned networking](docs/native-connectivity.md) | Only the supplied app socket changes; the option is not an application timeout or a performance guarantee |
 
+The CLI's `capabilities --api … --abi …` can list the ABI floors for
+these entry points without touching a device. An eligible API is not
+proof an allocator, socket policy or app registration is available.
+
 Pin a known verified commit rather than the moving development branch.
 The [development PR's validation record](https://github.com/Rosa-panda/lutinrs/pull/1)
 separates host/ABI/build results, synthetic Android emulator results, and
