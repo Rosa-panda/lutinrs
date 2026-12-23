@@ -4516,7 +4516,17 @@ fn verify_sealed_app_memory() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("bounded nonzero-offset native sealed mapping mismatch".into());
     }
-    log::info!("LutinRS verified sealed memfd private Binder handoff and native range mapping");
+    let mut advised = windowed.map_range(16383, 4)?;
+    let sibling = windowed.map_range(16385, 2)?;
+    if advised.bytes() != b"edge" || sibling.bytes() != b"ge" {
+        return Err("invalid initial sealed advice fixture range".into());
+    }
+    advised.advise_pages_not_needed()?;
+    windowed.map_range(16387, 0)?.advise_pages_not_needed()?;
+    if advised.bytes() != b"edge" || sibling.bytes() != b"ge" {
+        return Err("madvise modified sealed private mapping or sibling bytes".into());
+    }
+    log::info!("LutinRS verified sealed memfd private Binder handoff and native range mapping; MADV_DONTNEED preserved contents");
     Ok(())
 }
 

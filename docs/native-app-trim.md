@@ -24,3 +24,13 @@ memory pressure or changes in available RAM.
 
 References: [Android ComponentCallbacks2](https://developer.android.com/reference/android/content/ComponentCallbacks2)
 and [Android 15 Application dispatch](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/app/Application.java).
+
+For an app's private immutable sealed-data view, `advise_pages_not_needed`
+is an opt-in native response to a trim event. It calls
+[`madvise(MADV_DONTNEED)`](https://man7.org/linux/man-pages/man2/madvise.2.html)
+on the mapping origin and full mapped length, not the potentially
+unaligned byte slice. The exclusive Rust view prevents a live slice from
+being borrowed across the call. Empty views are no-ops; native errors
+are preserved. This is not file truncation or a global cache flush. The
+same immutable bytes can be read again, potentially with page faults;
+no reduction in memory usage or latency is asserted.

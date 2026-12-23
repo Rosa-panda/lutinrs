@@ -24,6 +24,7 @@ const PROT_READ: i32 = 1;
 const PROT_WRITE: i32 = 2;
 const MAP_SHARED: i32 = 1;
 const MAP_PRIVATE: i32 = 2;
+const MADV_DONTNEED: i32 = 4;
 const NOEXEC_SEAL: i32 = 0x20;
 const IMMUTABLE_SEALS: i32 = 0x0f; // SEAL, SHRINK, GROW, WRITE; not just FUTURE_WRITE.
 const REQUIRED_SEALS: i32 = IMMUTABLE_SEALS | NOEXEC_SEAL;
@@ -41,6 +42,7 @@ unsafe extern "C" {
         offset: isize,
     ) -> *mut c_void;
     fn munmap(addr: *mut c_void, len: usize) -> i32;
+    fn madvise(addr: *mut c_void, len: usize, advice: i32) -> i32;
 }
 
 type Create = unsafe extern "C" fn(*const c_char, u32) -> i32;
@@ -370,6 +372,27 @@ pub struct SealedAppMemoryView<'memory> {
     size: usize,
 }
 impl SealedAppMemoryView<'_> {
+    /// Advise the Linux kernel that this immutable mapping need not stay
+    /// resident. This affects only our mapped address range; it neither
+    /// discards the sealed file contents nor promises reclaimed RAM.
+    /// The next read may fault the same immutable bytes back into the map.
+    /// Requires an exclusive view so no byte slice from it is borrowed.
+    pub fn advise_pages_not_needed(&mut self) -> io::Result<()> {
+        let Some(mapping) = self.pointer else {
+            // Empty windows were never mapped.
+            return Ok(());
+        };
+        // SAFETY: mmap returned a page-aligned address and owns all pages
+        // covering mapping_size, including the final partially used page.
+        // We use the mapping origin, never the caller's unaligned slice
+        // pointer, and this map is private, read-only, fully sealed.
+        if unsafe { madvise(mapping.as_ptr().cast(), self.mapping_size, MADV_DONTNEED) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
     pub fn bytes(&self) -> &[u8] {
         match self.pointer {
             // SAFETY: full kernel seals prevent shared writes or shrink,
@@ -393,6 +416,26 @@ impl Drop for SealedAppMemoryView<'_> {
 mod tests {
     use super::*;
     use std::os::unix::fs::FileExt;
+
+    #[test]
+    fn advice_on_unaligned_two_page_view_preserves_sealed_bytes_and_other_views() {
+        let page = usize::try_from(unsafe { getpagesize() }).unwrap();
+        let data = SealedAppMemory::try_generate(c"page-advice", page + 16, |bytes| {
+            bytes[page - 2..page + 3].copy_from_slice(b"cache");
+            Ok::<_, io::Error>(page + 8)
+        })
+        .unwrap();
+        let mut view = data.map_range(page - 2, 5).unwrap();
+        let peer = data.map_range(page, 3).unwrap();
+        assert_eq!(view.bytes(), b"cache");
+        assert_eq!(peer.bytes(), b"che");
+        for _ in 0..3 {
+            view.advise_pages_not_needed().unwrap();
+            assert_eq!(view.bytes(), b"cache");
+            assert_eq!(peer.bytes(), b"che");
+        }
+        data.map_range(data.len(), 0).unwrap().advise_pages_not_needed().unwrap();
+    }
 
     #[test]
     fn maps_exact_ranges_on_both_sides_of_the_native_page_boundary() {

@@ -53,6 +53,8 @@ TYPE(ASharedMemory_getSize,size_t(*)(int));
 TYPE(ASharedMemory_setProt,int(*)(int,int));
 TYPE(mmap,void*(*)(void*,size_t,int,int,int,off_t));
 TYPE(munmap,int(*)(void*,size_t));
+TYPE(madvise,int(*)(void*,size_t,int));
+_Static_assert(MADV_DONTNEED==4, "advisory mapping flag");
 C
 for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26 aarch64-linux-android27 armv7a-linux-androideabi27 i686-linux-android27 x86_64-linux-android27 aarch64-linux-android30 armv7a-linux-androideabi30 i686-linux-android30 x86_64-linux-android30; do
  "$bin/$triple-clang" -x c -std=c11 -fsyntax-only "$src"
