@@ -511,3 +511,23 @@ No throughput, timing, or presentation claim is made.
 Sources: [Linux 6.12 dma-buf synchronization](https://www.kernel.org/doc/html/v6.12/driver-api/dma-buf.html),
 [Android 15 libsync poll/status](https://github.com/aosp-mirror/platform_system_core/blob/android-15.0.0_r1/libsync/sync.c#L124-L151),
 and [Linux eventfd readiness](https://man7.org/linux/man-pages/man2/eventfd.2.html).
+
+### Keep periodic worker deadlines aligned after delayed delivery
+
+`PhaseAlignedTimer` locks an app-owned timerfd to an absolute anchor
+and interval in a native elapsed-clock domain. A single counter read
+returns the number of expirations, the latest due tick and the next
+scheduled tick. This lets an app do one refresh after coalescing rather
+than replaying every missed refresh. It never rearms relative to when
+the app happened to handle the event. It does not force a renderer to
+drop updates, wake a suspended device, or make a deadline hit guarantee.
+A duplicated FD is for readiness only: there must be one counter reader.
+
+The API 35 fixture chooses a past anchor on a private worker to produce
+multiple expirations and checks the timestamps remain exact multiples of
+the original interval after the NDK Looper wakes. The result is not a
+jitter, power, or throughput measurement.
+
+Sources: [timerfd expiration counts](https://man7.org/linux/man-pages/man2/timerfd_create.2.html),
+[Linux stable 6.12.27 timerfd scheduling](https://kernel.googlesource.com/pub/scm/linux/kernel/git/stable/linux-stable.git/+/refs/tags/v6.12.27/fs/timerfd.c)
+and [Tokio 1.48 skip policy comparison](https://docs.rs/tokio/1.48.0/tokio/time/enum.MissedTickBehavior.html#variant.Skip).

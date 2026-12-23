@@ -388,9 +388,140 @@ impl Drop for NativeTimer {
     }
 }
 
+/// One delivery of a fixed-phase timer. Work can run once using the
+/// latest due tick instead of replaying every expiration in the batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeriodicTimerBatch {
+    pub expirations: NonZeroU64,
+    pub latest_due: TimerDeadline,
+    pub next_due: TimerDeadline,
+}
+
+/// An app-owned fixed-phase timerfd. The initial absolute timestamp and
+/// interval never change; a new owner is used for a different cadence.
+pub struct PhaseAlignedTimer {
+    timer: NativeTimer,
+    interval: Duration,
+    first_unread: Option<TimerDeadline>,
+}
+
+impl PhaseAlignedTimer {
+    /// Start a periodic timer at an explicit native-clock phase. The
+    /// interval must be positive. Past ticks are coalesced by the kernel.
+    pub fn new(first: TimerDeadline, interval: Duration) -> io::Result<Self> {
+        // Verify that at least the first and following tick fit this clock.
+        period_batch(first, interval, NonZeroU64::MIN)?;
+        let mut timer = NativeTimer::new(first.clock())?;
+        timer.arm_at(first, Some(interval))?;
+        Ok(Self { timer, interval, first_unread: Some(first) })
+    }
+
+    /// Duplicate only for readiness registration. Consuming the counter
+    /// through an alias would break phase accounting.
+    pub fn try_clone_poll_fd(&self) -> io::Result<OwnedFd> {
+        self.timer.try_clone_poll_fd()
+    }
+
+    /// Read a single kernel counter and advance in constant work, without
+    /// resampling a clock, allocating, or rearming from the handler time.
+    /// The next phase may elapse before the app acts; it is not a guarantee
+    /// that the next deadline is in the future at the caller.
+    pub fn read_due(&mut self) -> io::Result<Option<PeriodicTimerBatch>> {
+        let Some(first) = self.first_unread else { return Ok(None) };
+        let Some(count) = self.timer.read_expirations()? else { return Ok(None) };
+        match period_batch(first, self.interval, count) {
+            Ok(batch) => {
+                self.first_unread = Some(batch.next_due);
+                Ok(Some(batch))
+            }
+            Err(error) => {
+                // The count was consumed; never continue from the old phase.
+                let _ = self.stop();
+                Err(error)
+            }
+        }
+    }
+
+    /// Stop and clear old readiness. A stopped owner cannot be restarted.
+    pub fn stop(&mut self) -> io::Result<()> {
+        self.first_unread = None;
+        self.timer.disarm()
+    }
+}
+
+fn period_batch(
+    first: TimerDeadline,
+    interval: Duration,
+    count: NonZeroU64,
+) -> io::Result<PeriodicTimerBatch> {
+    if interval.is_zero() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "zero periodic timer interval"));
+    }
+    let out_of_range = || io::Error::new(
+        io::ErrorKind::InvalidInput, "periodic timer phase exceeds native deadline range",
+    );
+    let interval_ns = interval.as_nanos();
+    // Linux hrtimer uses a signed 64-bit nanosecond ktime_t. Check that
+    // representation in addition to timerfd's userspace timespec ABI.
+    let next_ns = interval_ns.checked_mul(u128::from(count.get()))
+        .and_then(|delta| first.elapsed_timestamp().as_nanos().checked_add(delta))
+        .filter(|value| *value <= i64::MAX as u128)
+        .ok_or_else(out_of_range)?;
+    let deadline = |ns: u128| {
+        const NS_PER_SECOND: u128 = 1_000_000_000;
+        TimerDeadline::at(
+            first.clock(),
+            Duration::new((ns / NS_PER_SECOND) as u64, (ns % NS_PER_SECOND) as u32),
+        )
+    };
+    Ok(PeriodicTimerBatch {
+        expirations: count,
+        latest_due: deadline(next_ns - interval_ns)?,
+        next_due: deadline(next_ns)?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn periodic_phase_jumps_to_last_due_without_replaying_or_drifting() {
+        let n = Duration::from_nanos;
+        let first = TimerDeadline::at(TimerClock::BootTime, n(100)).unwrap();
+        let batch = period_batch(first, n(17), NonZeroU64::new(4).unwrap()).unwrap();
+        assert_eq!(batch.latest_due.elapsed_timestamp(), n(151));
+        assert_eq!(batch.next_due.elapsed_timestamp(), n(168));
+        assert_eq!(batch.next_due.clock(), TimerClock::BootTime);
+        let next = period_batch(batch.next_due, n(17), NonZeroU64::MIN).unwrap();
+        assert_eq!(next.latest_due, batch.next_due);
+        assert_eq!(next.next_due.elapsed_timestamp(), n(185));
+        assert!(period_batch(first, Duration::ZERO, NonZeroU64::MIN).is_err());
+        assert!(period_batch(first, n(1), NonZeroU64::MAX).is_err());
+        assert!(period_batch(first, Duration::from_secs(i64::MAX as u64), NonZeroU64::MAX).is_err());
+    }
+
+    #[test]
+    fn kernel_coalesced_expirations_retain_the_absolute_earmark() {
+        let clock = TimerClock::Monotonic;
+        let interval = Duration::from_millis(10);
+        let first = TimerDeadline::at(clock, clock.now().unwrap() - Duration::from_millis(55)).unwrap();
+        let mut timer = PhaseAlignedTimer::new(first, interval).unwrap();
+        let ready = crate::native::fence_wait::wait_until_ready(
+            Duration::from_millis(200),
+            std::time::Instant::now,
+            |ms| crate::native::fence_wait::read_or_terminal_once(timer.timer.as_fd(), ms),
+        ).unwrap();
+        assert!(ready);
+        let batch = timer.read_due().unwrap().unwrap();
+        assert!(batch.expirations.get() >= 5);
+        let count = u32::try_from(batch.expirations.get()).unwrap();
+        assert_eq!(batch.latest_due.elapsed_timestamp(), first.elapsed_timestamp() + interval * (count - 1));
+        assert_eq!(batch.next_due.elapsed_timestamp(), first.elapsed_timestamp() + interval * count);
+        timer.stop().unwrap();
+        assert!(timer.read_due().unwrap().is_none());
+        assert!(timer.timer.read_expirations().unwrap().is_none());
+    }
 
     #[test]
     fn brackets_process_cpu_without_assuming_one_core_or_point_samples() {

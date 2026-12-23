@@ -19,6 +19,8 @@ use std::{
 
 #[path = "fd_batch_fixture.rs"]
 mod fd_batch_fixture;
+#[path = "periodic_timer_fixture.rs"]
+mod periodic_timer_fixture;
 #[path = "stage_cancel_fixture.rs"]
 mod stage_cancel_fixture;
 #[path = "gpu_cancel_fixture.rs"]
