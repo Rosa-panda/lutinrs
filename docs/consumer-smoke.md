@@ -38,6 +38,12 @@ alignment. It logs the APK and lockfile SHA-256 digests. These are
 build and archive checks; they do not substitute for launching this app on a
 physical ARM64 device.
 
+After the emulator gate also passes, the run keeps the disposable test
+APK, exact lockfile, full LutinRS revision and SHA-256 manifest as the
+`lutinrs-consumer-arm64-smoke` artifact for seven days. Run
+`sha256sum -c SHA256SUMS` after download. This is a CI debug APK, not an
+app update, a production signature or a release.
+
 ## Run from outside the repository
 
 Build the host CLI from the revision you intend to exercise, then generate
