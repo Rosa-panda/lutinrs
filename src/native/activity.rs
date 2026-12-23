@@ -185,6 +185,20 @@ impl NativeActivityContext<'_> {
         // SAFETY: ANativeActivity owns assetManager throughout this live callback.
         Ok(unsafe { crate::raw::android::NativeAssets::from_activity(manager) })
     }
+    /// Refresh live Activity resources from its current Context asset manager.
+    /// Android can replace the Context's resource backing during a
+    /// configuration change. This leaves the original native asset accessor
+    /// available for reading packaged files without JNI.
+    pub fn refresh_resource_configuration(
+        &self,
+        tracker: &mut crate::raw::android::NativeConfigurationTracker,
+    ) -> Result<crate::raw::android::ConfigurationChanges, NativeActivityError> {
+        let env = self.env()?;
+        let activity = self.activity()?;
+        // SAFETY: this frame owns the live app Activity, a Context in this VM.
+        let assets = unsafe { env.app_assets(activity) }?;
+        Ok(assets.refresh_configuration_tracker(tracker))
+    }
     /// Scoped JNI main-thread environment. Never store it across callbacks.
     pub fn env(&self) -> Result<Env<'_>, NativeActivityError> {
         let raw = self.check()?.env;

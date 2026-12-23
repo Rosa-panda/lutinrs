@@ -103,8 +103,10 @@ probe checks an incompatible orientation/night pair, unqualified fallback,
 exact match, and stable ties without changing the real device configuration.
 
 To keep a live baseline, create a `configuration_tracker()` from the Activity's
-asset manager. From `ActivityEvent::ConfigurationChanged`, borrow that resource
-scope's manager again and call `refresh_configuration_tracker`. It compares
+asset manager. From `ActivityEvent::ConfigurationChanged`, call the Activity
+context's `refresh_resource_configuration` method. It borrows the Context's
+current asset manager through JNI instead of assuming the native pointer
+passed at startup still reflects the current resources. It compares
 against the last retained native snapshot, then publishes the newest snapshot
 to `current()` even when the mask is empty. Two native snapshot allocations
 are reused. The manifest must opt in to handling each selected configuration

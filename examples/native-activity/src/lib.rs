@@ -135,7 +135,7 @@ impl NativeActivityHandler for Demo {
             return Err(NativeActivityError::AppRejected);
         }
         // Configuration is allowed to change between independent reads.
-        assets.refresh_configuration_tracker(&mut configuration);
+        context.refresh_resource_configuration(&mut configuration)?;
         let mut asset = assets
             .open("native-fixture.txt")
             .map_err(|_| NativeActivityError::AppRejected)?;
@@ -206,20 +206,30 @@ impl NativeActivityHandler for Demo {
                 }
             }
             ActivityEvent::ConfigurationChanged => {
-                if let Ok(assets) = ctx.assets() {
-                    let previous = self.configuration.current().layout_metrics().density;
-                    let changes = assets.refresh_configuration_tracker(&mut self.configuration);
-                    let current = self.configuration.current().layout_metrics().density;
-                    log_instance(self.id, "resource configuration callback");
-                    if changes.contains(ConfigurationChanges::DENSITY) {
+                let previous = self.configuration.current().layout_metrics().density;
+                match ctx.refresh_resource_configuration(&mut self.configuration) {
+                    Ok(changes) => {
+                        let current = self.configuration.current().layout_metrics().density;
+                        if let Ok(message) = CString::new(format!(
+                            "LutinRS native resource callback {previous:?}->{current:?} mask={:#x} instance={}",
+                            changes.bits(), self.id,
+                        )) {
+                            log(&message);
+                        }
                         if let (ResourceDensity::Dpi(from), ResourceDensity::Dpi(to)) =
                             (previous, current)
                         {
-                            if from != to {
-                                log_instance(self.id, &format!("resource density {from}->{to}"));
+                            if from != to && changes.contains(ConfigurationChanges::DENSITY) {
+                                if let Ok(message) = CString::new(format!(
+                                    "LutinRS verified native resource density {from}->{to} instance={}",
+                                    self.id,
+                                )) {
+                                    log(&message);
+                                }
                             }
                         }
                     }
+                    Err(_) => log(c"LutinRS native resource callback could not refresh Context"),
                 }
             }
             ActivityEvent::WindowFocus(focused) => {

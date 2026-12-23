@@ -135,7 +135,7 @@ fi
 # markers or a replacement with newly read resources).
 density_transition() {
     local from=$1 to=$2 pattern before current count r p attempt state
-    pattern="^[^ ]+[[:space:]]+[^ ]+[[:space:]]+$pid[[:space:]]+$pid[[:space:]]+I[[:space:]]+lutinrs-native:[[:space:]]+LutinRS direct NativeActivity resource density $from->$to instance=$instance$"
+    pattern="^[^ ]+[[:space:]]+[^ ]+[[:space:]]+$pid[[:space:]]+$pid[[:space:]]+I[[:space:]]+lutinrs-native:[[:space:]]+LutinRS verified native resource density $from->$to instance=$instance$"
     output=$(adb_cmd logcat -d -v threadtime --pid="$pid" -s 'lutinrs-native:I' '*:S')
     before=$(grep -Ec "$pattern" <<< "$output" || true)
     adb_cmd shell wm density "$to"
