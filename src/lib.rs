@@ -84,14 +84,38 @@ pub fn manifest_class(
 /// app library. Declare it as non-exported in the application's manifest;
 /// the DEX itself cannot establish a component visibility boundary.
 pub fn private_app_service_class(class: &str, library: &str) -> Result<Vec<u8>, Error> {
+    private_app_service_class_with_binding_lifecycle(class, library, false)
+}
+
+/// Optionally emit the exact native onUnbind and onRebind overrides in
+/// addition to onBind. A consumer selecting lifecycle callbacks must
+/// provide both native functions. Android still owns all dispatch.
+pub fn private_app_service_class_with_binding_lifecycle(
+    class: &str,
+    library: &str,
+    lifecycle: bool,
+) -> Result<Vec<u8>, Error> {
     const PARENT: &str = "Landroid/app/Service;";
     validate_app_subclass(class, PARENT)?;
-    const BIND: [Method<'static>; 1] = [Method {
-        name: "onBind",
-        params: &["Landroid/content/Intent;"],
-        ret: "Landroid/os/IBinder;",
-    }];
-    manifest_class(class, PARENT, library, &BIND)
+    const CONTRACT: [Method<'static>; 3] = [
+        Method {
+            name: "onBind",
+            params: &["Landroid/content/Intent;"],
+            ret: "Landroid/os/IBinder;",
+        },
+        Method {
+            name: "onUnbind",
+            params: &["Landroid/content/Intent;"],
+            ret: "Z",
+        },
+        Method {
+            name: "onRebind",
+            params: &["Landroid/content/Intent;"],
+            ret: "V",
+        },
+    ];
+    let methods = if lifecycle { &CONTRACT[..] } else { &CONTRACT[..1] };
+    manifest_class(class, PARENT, library, methods)
 }
 
 /// Emit the foreground app's inert Telecom binding service class. It

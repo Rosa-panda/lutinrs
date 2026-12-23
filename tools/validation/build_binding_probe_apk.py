@@ -81,7 +81,7 @@ def build(source, out, cli, sdk, platform, abi):
             "--output", overlay)
         private_component = root / "private-component"
         run(cli, "private-service-component", "--package-id", PACKAGE, "--service-class", RUST_SERVICE,
-            "--library", "lutinrs_runnable_demo", "--output", private_component)
+            "--library", "lutinrs_runnable_demo", "--binding-lifecycle", "--output", private_component)
         manifest = root / "AndroidManifest.xml"
         manifest_from_overlay(overlay / "AndroidManifest.telecom.xml", manifest)
         sources = root / "fixture"

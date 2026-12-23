@@ -166,3 +166,13 @@ requires an oversized request to fail before parcel allocation and a
 successful reply to remain readable after unbinding.
 See [public NDK Parcel descriptor ownership](https://developer.android.com/ndk/reference/group/ndk-binder#aparcel_readparcelfiledescriptor)
 and the [pinned AOSP Parcel implementation](https://android.googlesource.com/platform/frameworks/native/+/cc2ff7f0976ad91ef6135b89e0e9721c427ae295/libs/binder/ndk/parcel.cpp).
+
+Use `private-service-component --binding-lifecycle` to add the native
+`onUnbind(Intent): boolean` and `onRebind(Intent): void` overrides.
+The default continues to require only `onBind`. With the opt-in,
+export both native callbacks and return true from onUnbind only when
+the app wants Android to deliver onRebind if that Service survives.
+The [Android bound-service contract](https://developer.android.com/develop/background-work/services/bound-services)
+owns that decision; the library does not start or retain a Service.
+The disposable bound-only fixture requires Android to deliver onUnbind
+on the actual main thread. It declines rebind, which is not tested here.

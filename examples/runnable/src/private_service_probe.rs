@@ -23,6 +23,8 @@ const PRIVATE_CONNECTION_DEX: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/private-service-connection.dex"));
 
 static GENERATED_SERVICE_BINDS: AtomicU32 = AtomicU32::new(0);
+static GENERATED_SERVICE_UNBINDS: AtomicU32 = AtomicU32::new(0);
+static GENERATED_SERVICE_REBINDS: AtomicU32 = AtomicU32::new(0);
 
 #[no_mangle]
 extern "system" fn Java_dev_lutinrs_bindingprobe_RustPrivateService_onBind(
@@ -74,12 +76,39 @@ extern "system" fn Java_dev_lutinrs_bindingprobe_RustPrivateService_onBind(
     java.into_raw()
 }
 
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_bindingprobe_RustPrivateService_onUnbind(
+    raw: *mut c_void,
+    service: *mut c_void,
+    intent: *mut c_void,
+) -> u8 {
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 0 };
+    if !service.is_null()
+        && !intent.is_null()
+        && matches!(env.android_main_thread(), Ok(Some(_)))
+    {
+        GENERATED_SERVICE_UNBINDS.fetch_add(1, Ordering::Relaxed);
+    }
+    // The fixture only binds; do not ask Android for a rebind callback.
+    0
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_bindingprobe_RustPrivateService_onRebind(
+    _: *mut c_void,
+    _: *mut c_void,
+    _: *mut c_void,
+) {
+    GENERATED_SERVICE_REBINDS.fetch_add(1, Ordering::Relaxed);
+}
+
 static FIXTURE_VM: OnceLock<Vm<'static>> = OnceLock::new();
 thread_local! {
     static ACTIVE: RefCell<Option<Rc<PrivateServiceSession<'static, 'static>>>> = const { RefCell::new(None) };
     static GENERATED_ID: Cell<Option<PrivateServiceBindingId>> = const { Cell::new(None) };
     static GENERATED_SAW_BINDER: Cell<bool> = const { Cell::new(false) };
     static GENERATED_SERVICE_BASELINE: Cell<u32> = const { Cell::new(0) };
+    static GENERATED_UNBIND_BASELINE: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
     static GENERATED_SEALED_REPLY: RefCell<Option<SealedAppMemory>> = const { RefCell::new(None) };
 }
 
@@ -361,6 +390,20 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_generatedPrivat
     if !matches!(service_kind, 0..=2) {
         return 18;
     }
+    if step == 3 && service_kind == 2 {
+        let (unbind, rebind) = GENERATED_UNBIND_BASELINE.with(Cell::get);
+        if GENERATED_SERVICE_REBINDS.load(Ordering::Relaxed) != rebind {
+            return 2;
+        }
+        return match GENERATED_SERVICE_UNBINDS
+            .load(Ordering::Relaxed)
+            .checked_sub(unbind)
+        {
+            Some(1) => 0,
+            Some(0) => 1,
+            _ => 2,
+        };
+    }
     let expect_null = service_kind == 1;
     // Poll and release are separate main-thread calls. The instrumentation
     // thread never blocks the delivery thread waiting for the callback.
@@ -508,6 +551,12 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_generatedPrivat
     GENERATED_SAW_BINDER.with(|seen| seen.set(false));
     GENERATED_SERVICE_BASELINE
         .with(|saved| saved.set(GENERATED_SERVICE_BINDS.load(Ordering::Relaxed)));
+    GENERATED_UNBIND_BASELINE.with(|saved| {
+        saved.set((
+            GENERATED_SERVICE_UNBINDS.load(Ordering::Relaxed),
+            GENERATED_SERVICE_REBINDS.load(Ordering::Relaxed),
+        ));
+    });
     ACTIVE.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&session)));
     if matches!(session.submit(&main), Ok(true)) {
         0

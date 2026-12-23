@@ -130,7 +130,21 @@ public final class TelecomBindingProbe extends Instrumentation {
         } finally {
             runOnMainSync(finish);
         }
-        return finish.result == 0 ? 0 : 80 + finish.result;
+        if (finish.result != 0) return 80 + finish.result;
+        if (serviceKind != 2) return 0;
+        final GeneratedStepOnMain unbound = new GeneratedStepOnMain(context, 3, serviceKind);
+        long unbindDeadline = SystemClock.elapsedRealtime() + 4000;
+        do {
+            runOnMainSync(unbound);
+            if (unbound.result == 0) {
+                SystemClock.sleep(50);
+                runOnMainSync(unbound);
+                return unbound.result == 0 ? 0 : 83;
+            }
+            if (unbound.result != 1) return 81;
+            SystemClock.sleep(20);
+        } while (SystemClock.elapsedRealtime() < unbindDeadline);
+        return 82;
     }
 
     @Override public void onCreate(Bundle extras) {
@@ -168,6 +182,7 @@ public final class TelecomBindingProbe extends Instrumentation {
                                 if (foreignStatus == 0) {
                                     output.putString("lutinrs_rust_service_scalar", "verified NDK Parcel scalar reply, typed rejection, and wrong-class refusal on ART");
                                     output.putString("lutinrs_rust_service_sealed", "verified bounded sealed FD request and reply surviving unbind on ART");
+                                    output.putString("lutinrs_rust_service_unbind", "verified Android main-thread Rust Service onUnbind exactly once on ART");
                                     result = Activity.RESULT_OK;
                                 } else {
                                     output.putInt("lutinrs_rust_service_scalar_failure", foreignStatus);

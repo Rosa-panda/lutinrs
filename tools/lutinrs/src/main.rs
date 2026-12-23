@@ -71,6 +71,9 @@ enum Command {
         service_class: Option<String>,
         #[arg(long)]
         library: String,
+        /// Also emit onUnbind and onRebind. Both native symbols are required.
+        #[arg(long)]
+        binding_lifecycle: bool,
         #[arg(short, long)]
         output: PathBuf,
     },
@@ -123,9 +126,9 @@ fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             let name = private_service_callback::emit(&output, &package_id, class.as_deref())?;
             println!("Wrote private ServiceConnection DEX for {name} to {}", output.display());
         }
-        Command::PrivateServiceComponent { package_id, service_class, library, output } => {
+        Command::PrivateServiceComponent { package_id, service_class, library, binding_lifecycle, output } => {
             let service = private_service_component::create(
-                &output, &package_id, service_class.as_deref(), &library,
+                &output, &package_id, service_class.as_deref(), &library, binding_lifecycle,
             )?;
             println!("Created non-exported app service artifacts for {service} in {}", output.display());
             println!("No APK or permission was changed.");

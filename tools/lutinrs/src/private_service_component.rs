@@ -1,6 +1,6 @@
 //! Build an explicitly non-exported app Service with a native onBind override.
 use crate::project::{valid_package_id, write_new};
-use lutin_android_bridge::private_app_service_class;
+use lutin_android_bridge::private_app_service_class_with_binding_lifecycle;
 use std::{fs, path::Path};
 
 pub fn create(
@@ -8,6 +8,7 @@ pub fn create(
     package: &str,
     service: Option<&str>,
     library: &str,
+    binding_lifecycle: bool,
 ) -> Result<String, Box<dyn std::error::Error>> {
     if !valid_package_id(package) {
         return Err("invalid Android package ID".into());
@@ -24,7 +25,7 @@ pub fn create(
         return Err("private service class must be fully qualified inside the app package".into());
     }
     let descriptor = format!("L{};", service.replace('.', "/"));
-    let dex = private_app_service_class(&descriptor, library)?;
+    let dex = private_app_service_class_with_binding_lifecycle(&descriptor, library, binding_lifecycle)?;
     let overlay = format!(
         r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{package}">
     <application>
@@ -45,6 +46,7 @@ pub fn create(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lutin_android_bridge::private_app_service_class;
 
     #[test]
     fn emits_only_owned_nonexported_service_with_exact_native_bind_contract() {
@@ -55,6 +57,7 @@ mod tests {
             "dev.example.app",
             Some("dev.example.app.Worker"),
             "app_core",
+            false,
         )
         .unwrap();
         assert_eq!(class, "dev.example.app.Worker");
@@ -63,6 +66,16 @@ mod tests {
             dex,
             private_app_service_class("Ldev/example/app/Worker;", "app_core").unwrap()
         );
+        for absent in ["onUnbind", "onRebind"] {
+            assert!(!dex.windows(absent.len()).any(|bytes| bytes == absent.as_bytes()));
+        }
+        let lifecycle_dir = root.path().join("lifecycle");
+        create(&lifecycle_dir, "dev.example.app", Some("dev.example.app.Worker"), "app_core", true)
+            .unwrap();
+        let lifecycle_dex = fs::read(lifecycle_dir.join("private-service.dex")).unwrap();
+        for callback in ["onBind", "onUnbind", "onRebind"] {
+            assert!(lifecycle_dex.windows(callback.len()).any(|bytes| bytes == callback.as_bytes()));
+        }
         for value in [
             "Landroid/app/Service;",
             "onBind",
@@ -79,7 +92,7 @@ mod tests {
         assert!(!manifest.contains("uses-permission"));
         assert!(!manifest.contains("intent-filter"));
         assert_eq!(fs::read_dir(&output).unwrap().count(), 2);
-        assert!(create(&output, "dev.example.app", None, "app_core").is_err());
+        assert!(create(&output, "dev.example.app", None, "app_core", false).is_err());
         assert_eq!(fs::read(output.join("private-service.dex")).unwrap(), dex);
     }
 
@@ -92,11 +105,11 @@ mod tests {
             "dev.example.app.Bad/Name",
         ] {
             let output = root.path().join("missing");
-            assert!(create(&output, "dev.example.app", Some(class), "app_core").is_err());
+            assert!(create(&output, "dev.example.app", Some(class), "app_core", false).is_err());
             assert!(!output.exists());
         }
         let output = root.path().join("missing");
-        assert!(create(&output, "dev.example.app", None, "../unexpected").is_err());
+        assert!(create(&output, "dev.example.app", None, "../unexpected", false).is_err());
         assert!(!output.exists());
     }
 }
