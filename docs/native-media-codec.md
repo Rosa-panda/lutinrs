@@ -444,3 +444,15 @@ codec output format, converts, and compares three pixels to independently
 scaled BT.709 equations using the acquired YUV samples. It also checks
 blue dominance and exact padding preservation, not exact pure blue as
 an incidental property of the synthetic input.
+
+
+For an app-owned CPU-write-locked RGBA8888 hardware buffer,
+`convert_codec_sdr_rgba_into_hardware` applies the same explicit
+output-color policy and writes visible rows straight into its native
+stride, with no intermediate RGBA buffer on that path. It does not
+unlock, publish, change rendering dataspace or hand over a fence.
+See [Android's hardware-buffer ownership and lock contracts](https://developer.android.com/ndk/reference/group/a-hardware-buffer).
+The Android synthetic fixture checks HDR refusal and compares every
+visible hardware row with the ordinary caller-buffer conversion after
+a synchronous unlock; it does not read native row padding or claim
+GPU or physical-device performance.

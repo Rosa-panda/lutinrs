@@ -411,7 +411,7 @@ public final class TelecomBindingProbe extends Instrumentation {
                           "verified native AVC color metadata selects only its explicit limited BT709 SDR matrix on Android",
                           checkAvcTrackColor())
             && reportStep(output, "lutinrs_decoded_codec_sdr",
-                          "verified app-owned decoded AVC frame color drives limited SDR RGBA without touching row padding on Android",
+                          "verified decoded AVC SDR color drives byte-identical caller RGBA and hardware buffer on Android",
                           checkDecodedCodecSdr())
             && reportStep(output, "lutinrs_own_notification_channel",
                           "verified absent and existing own notification channel policy without posting on Android",

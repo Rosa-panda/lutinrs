@@ -1511,6 +1511,33 @@ fn check_decoded_codec_sdr() -> Result<(), i32> {
             return Err(8);
         }
     }
+    let mut destination = HardwareBuffer::allocate(
+        16, 16, PixelFormat::Rgba8888, HardwareBufferUsage::CpuReadWrite,
+    ).map_err(|_| 10)?;
+    // SAFETY: fresh app-owned buffer, no GPU operations, aliases or other
+    // producers; this fixture owns all access to it.
+    let mut lock = unsafe { destination.lock_write() }.map_err(|_| 10)?;
+    let invalid_color = lutin_android_bridge::native::CodecVideoColor {
+        transfer: Some(lutin_android_bridge::native::CodecColorTransfer::Pq),
+        ..decoded_color
+    };
+    if view.convert_codec_sdr_rgba_into_hardware(invalid_color, &mut lock)
+        != Err(lutin_android_bridge::native::YuvRgbaError::UnsupportedCodecColor)
+    {
+        return Err(11);
+    }
+    view.convert_codec_sdr_rgba_into_hardware(decoded_color, &mut lock)
+        .map_err(|_| 11)?;
+    lock.unlock_sync().map_err(|_| 12)?;
+    // SAFETY: the visible RGBA bytes were initialized, and the exclusive
+    // write lock has finished synchronously. Do not read native padding.
+    let output = unsafe { destination.lock_read() }.map_err(|_| 12)?;
+    for row in 0..16 {
+        if output.row(row) != Some(&rgba[row * STRIDE..row * STRIDE + 64]) {
+            return Err(13);
+        }
+    }
+    output.unlock_sync().map_err(|_| 14)?;
     drop(image);
     decoder.close().map_err(|_| 9)?;
     Ok(())

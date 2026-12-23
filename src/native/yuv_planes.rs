@@ -364,6 +364,24 @@ impl<'a> Yuv420View<'a> {
             .map(|_| ())
     }
 
+    /// Convert directly from this app image to an already CPU write-locked
+    /// RGBA hardware buffer using its corresponding decoder output color.
+    /// Unsupported metadata is rejected before any destination bytes are
+    /// accessed. Lock completion and fence ownership stay with the caller.
+    /// This does not set the destination's rendering dataspace or synchronize
+    /// another producer; the app retains those responsibilities.
+    #[cfg(target_os = "android")]
+    pub fn convert_codec_sdr_rgba_into_hardware(
+        &self,
+        color: super::CodecVideoColor,
+        output: &mut crate::native::HardwareWrite<'_>,
+    ) -> Result<(), YuvRgbaError> {
+        let matrix = color
+            .limited_sdr_matrix()
+            .ok_or(YuvRgbaError::UnsupportedCodecColor)?;
+        self.convert_rgba_into_hardware(matrix, output)
+    }
+
     /// Sample relative to the luma crop; odd crop origins preserve chroma phase.
     pub fn sample(&self, x: usize, y: usize) -> Option<[u8; 3]> {
         if x >= self.y.width || y >= self.y.height {
