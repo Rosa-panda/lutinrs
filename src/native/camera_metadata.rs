@@ -60,6 +60,7 @@ pub enum CameraMetadataError {
     MalformedRequestCapabilities,
     MalformedOrientationMap,
     MalformedTimestampSource,
+    MalformedLensIntrinsics,
     InconsistentTag,
     UnknownType(u8),
     InvalidStorage,
@@ -73,6 +74,66 @@ pub enum CameraMetadataValues<'a> {
     Int64(&'a [i64]),
     Double(&'a [f64]),
     Rational(&'a [CameraRational]),
+}
+
+/// Android's standard-resolution pinhole calibration in the zero-based
+/// pre-correction active-array coordinate system. This does not include
+/// camera pose, lens distortion, pixel mode, crop, or display rotation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraLensIntrinsics([f32; 5]);
+
+impl CameraLensIntrinsics {
+    /// Parameters are [f_x, f_y, c_x, c_y, skew], in Android's order.
+    pub fn from_parameters(parameters: [f32; 5]) -> Option<Self> {
+        if parameters.iter().all(|n| n.is_finite()) && parameters[0] > 0.0 && parameters[1] > 0.0 {
+            Some(Self(parameters))
+        } else {
+            None
+        }
+    }
+
+    pub const fn parameters(self) -> [f32; 5] {
+        self.0
+    }
+
+    /// Map normalized camera coordinates (X/Z, Y/Z) to continuous pixels
+    /// before distortion correction. Pixel indices are not rounded or clamped.
+    pub fn project_normalized(self, normalized: [f64; 2]) -> Option<[f64; 2]> {
+        let [x, y] = normalized;
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        let [fx, fy, cx, cy, skew] = self.0.map(f64::from);
+        let u = fx.mul_add(x, skew.mul_add(y, cx));
+        let v = fy.mul_add(y, cy);
+        (u.is_finite() && v.is_finite()).then_some([u, v])
+    }
+
+    /// Invert the pinhole matrix at a continuous pre-correction pixel.
+    /// This returns normalized coordinates, not depth or a world-space ray.
+    pub fn unproject_pixel(self, pixel: [f64; 2]) -> Option<[f64; 2]> {
+        let [u, v] = pixel;
+        if !u.is_finite() || !v.is_finite() {
+            return None;
+        }
+        let [fx, fy, cx, cy, skew] = self.0.map(f64::from);
+        let y = (v - cy) / fy;
+        let x = (-skew).mul_add(y, u - cx) / fx;
+        (x.is_finite() && y.is_finite()).then_some([x, y])
+    }
+}
+
+fn lens_intrinsics(
+    values: Option<CameraMetadataValues<'_>>,
+) -> Result<Option<CameraLensIntrinsics>, CameraMetadataError> {
+    let Some(values) = values else { return Ok(None) };
+    let CameraMetadataValues::Float(values) = values else {
+        return Err(CameraMetadataError::MalformedLensIntrinsics);
+    };
+    let parameters = values.try_into().map_err(|_| CameraMetadataError::MalformedLensIntrinsics)?;
+    CameraLensIntrinsics::from_parameters(parameters)
+        .map(Some)
+        .ok_or(CameraMetadataError::MalformedLensIntrinsics)
 }
 
 /// Half-open sensor rectangle in full-array pixel coordinates.
@@ -916,6 +977,7 @@ mod android {
     const MIN_FRAME_DURATIONS: u32 = 0x000d_000b;
     const STALL_DURATIONS: u32 = 0x000d_000c;
     const LENS_FACING: u32 = 0x0008_0005;
+    const LENS_INTRINSIC_CALIBRATION: u32 = 0x0008_000a;
     const SENSOR_ORIENTATION: u32 = 0x000e_000e;
     const SENSOR_TIMESTAMP_SOURCE: u32 = 0x000f_0008;
     const HARDWARE_LEVEL: u32 = 0x0015_0000;
@@ -1095,6 +1157,12 @@ mod android {
                 Some(_) => Err(CameraMetadataError::MalformedPlacement),
                 None => Ok(None),
             }
+        }
+
+        /// Read optional standard-resolution lens calibration from this
+        /// app-owned native metadata snapshot. Missing is not malformed.
+        pub fn lens_intrinsics(&mut self) -> Result<Option<CameraLensIntrinsics>, CameraMetadataError> {
+            lens_intrinsics(self.entry(LENS_INTRINSIC_CALIBRATION)?)
         }
 
         /// Read the raw and corrected sensor coordinate bounds without
@@ -1334,6 +1402,39 @@ pub use android::{CameraCharacteristicsSource, CameraMetadataRef, CameraMetadata
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lens_calibration_projects_and_inverts_with_skew_without_integer_rounding() {
+        let params = [480.0, 512.0, 352.0, 260.0, 4.0];
+        let calibration = lens_intrinsics(Some(CameraMetadataValues::Float(&params)))
+            .unwrap().unwrap();
+        assert_eq!(calibration.parameters(), params);
+        assert_eq!(calibration.project_normalized([0.0, 0.0]), Some([352.0, 260.0]));
+        assert_eq!(calibration.project_normalized([0.125, -0.25]), Some([411.0, 132.0]));
+        assert_eq!(calibration.unproject_pixel([411.0, 132.0]), Some([0.125, -0.25]));
+        assert_eq!(calibration.project_normalized([f64::NAN, 0.0]), None);
+        assert_eq!(calibration.project_normalized([f64::MAX, 0.0]), None);
+        assert_eq!(calibration.unproject_pixel([0.0, f64::INFINITY]), None);
+    }
+
+    #[test]
+    fn lens_calibration_distinguishes_absent_bad_shape_and_bad_values() {
+        use CameraMetadataError::MalformedLensIntrinsics;
+        assert_eq!(lens_intrinsics(None), Ok(None));
+        assert_eq!(lens_intrinsics(Some(CameraMetadataValues::Int32(&[1, 1, 0, 0, 0]))), Err(MalformedLensIntrinsics));
+        for values in [
+            &[1.0, 1.0, 0.0, 0.0][..],
+            &[1.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+            &[0.0, 1.0, 0.0, 0.0, 0.0],
+            &[1.0, -1.0, 0.0, 0.0, 0.0],
+            &[1.0, 1.0, 0.0, f32::NAN, 0.0],
+            &[1.0, 1.0, 0.0, 0.0, f32::INFINITY],
+        ] {
+            assert_eq!(lens_intrinsics(Some(CameraMetadataValues::Float(values))), Err(MalformedLensIntrinsics));
+        }
+        let tiny = CameraLensIntrinsics::from_parameters([f32::MIN_POSITIVE, 1.0, 0.0, 0.0, 0.0]).unwrap();
+        assert_eq!(tiny.unproject_pixel([f64::MAX, 0.0]), None);
+    }
 
     #[test]
     fn manual_sensor_support_requires_the_explicit_capability() {

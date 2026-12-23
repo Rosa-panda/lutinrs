@@ -44,6 +44,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_manual_preflight=verif
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_manual_limits=verified native manual sensor limits survived metadata copy without capture' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_sensor_arrays=verified native sensor array bounds survived metadata copy without capture' <<< "$result")" = 1
 test "$(grep -Fxc "$camera_marker" <<< "$result")" = 1
+test "$(grep -Ecx 'INSTRUMENTATION_RESULT: lutinrs_camera_intrinsics=(verified copied virtual camera intrinsics and pinhole projection without capture|verified pinhole projection; virtual camera did not report optional intrinsics)' <<< "$result")" = 1
 test "$(grep -Fxc "$network_dex_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$network_marker" <<< "$result")" = 1
 test "$(grep -Fxc "$service_marker" <<< "$result")" = 1

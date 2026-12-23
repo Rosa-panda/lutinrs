@@ -210,3 +210,26 @@ the target. Capability values are from the
 A positive preflight does not mean a real configured session including
 other streams will accept the request. The emulator fixture checks
 static reads and a deliberately invalid target without attempting capture.
+
+### Standard-resolution optical intrinsics
+
+`CameraMetadataRef::lens_intrinsics` reads the optional NDK
+`ACAMERA_LENS_INTRINSIC_CALIBRATION` tuple: horizontal and vertical
+focal lengths, optical center, and skew. Rust requires exactly five
+finite values and positive focal lengths; a missing tag is not an
+invalid tag. The typed value projects normalized camera coordinates
+to continuous, zero-based pre-correction active-array pixels and
+inverts the same pinhole matrix. It neither clamps to sensor bounds
+nor applies lens distortion, pose, crop, display rotation, or the
+maximum-resolution mode. It provides neither depth nor a final
+processed-frame coordinate.
+
+The synthetic fixture exercises skew and exact forward/inverse
+coordinates. The virtual-device fixture separately observes whether
+native lens calibration is advertised and verifies its presence or
+absence survives metadata copying. If present, it also verifies the
+origin maps to the advertised optical center. No camera is opened.
+
+Sources: [Android CameraCharacteristics lens intrinsics](https://developer.android.com/reference/android/hardware/camera2/CameraCharacteristics#LENS_INTRINSIC_CALIBRATION),
+[public NDK camera tag contract](https://developer.android.com/ndk/reference/group/camera)
+and the NDK r27c header's `ACAMERA_LENS_INTRINSIC_CALIBRATION`.

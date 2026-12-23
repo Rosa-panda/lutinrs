@@ -1,7 +1,7 @@
 //! CI fixture for static metadata from an explicitly configured virtual camera.
 use core::ffi::c_void;
 use lutin_android_bridge::native::{
-    CameraCharacteristicsSource, CameraManualPreflight, CameraManualSensorAssessment, CameraManualSensorTarget, CameraMetadataError, CameraStreamDirection, CameraStreamMode,
+    CameraCharacteristicsSource, CameraLensIntrinsics, CameraManualPreflight, CameraManualSensorAssessment, CameraManualSensorTarget, CameraMetadataError, CameraStreamDirection, CameraStreamMode,
 };
 
 #[no_mangle]
@@ -44,6 +44,24 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         let Some(timestamp_source) = view.timestamp_source()? else {
             return Ok(24);
         };
+        let Some(synthetic) = CameraLensIntrinsics::from_parameters([480.0, 512.0, 352.0, 260.0, 4.0]) else {
+            return Ok(48);
+        };
+        if synthetic.project_normalized([0.125, -0.25]) != Some([411.0, 132.0])
+            || synthetic.unproject_pixel([411.0, 132.0]) != Some([0.125, -0.25])
+        {
+            return Ok(48);
+        }
+        let calibration = view.lens_intrinsics()?;
+        if let Some(known) = calibration {
+            let [_, _, cx, cy, _] = known.parameters();
+            let optical_axis = [f64::from(cx), f64::from(cy)];
+            if known.project_normalized([0.0, 0.0]) != Some(optical_axis)
+                || known.unproject_pixel(optical_axis) != Some([0.0, 0.0])
+            {
+                return Ok(49);
+            }
+        }
         let arrays = view.sensor_arrays()?;
         let (Some((width, height)), Some(active)) = (arrays.full_pixel_size, arrays.corrected_active) else {
             return Ok(37);
@@ -131,6 +149,9 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         if second.manual_sensor_limits()? != limits {
             return Ok(42);
         }
+        if second.lens_intrinsics()? != calibration {
+            return Ok(50);
+        }
         if second.sensor_arrays()? != arrays {
             return Ok(39);
         }
@@ -156,7 +177,8 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         if second.output_timing(input)?.is_some() {
             return Ok(9);
         }
-        Ok(0)
+        // 52 is a successful projection fixture with optional native tag absent.
+        Ok(if calibration.is_some() { 0 } else { 52 })
     };
     match checked() {
         Ok(status) => status,
@@ -173,6 +195,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         Err(CameraMetadataError::MalformedPlacement) => 22,
         Err(CameraMetadataError::MalformedOrientationMap) => 23,
         Err(CameraMetadataError::MalformedTimestampSource) => 26,
+        Err(CameraMetadataError::MalformedLensIntrinsics) => 51,
         Err(CameraMetadataError::MalformedAeRates) => 29,
         Err(CameraMetadataError::MalformedOutputCapacity) => 33,
         Err(CameraMetadataError::MalformedPipelineMetadata) => 36,

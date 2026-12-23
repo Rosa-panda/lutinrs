@@ -444,6 +444,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             }
             int network = verifyNetworkRefusal(getTargetContext(), callback);
             int camera = verifyConfiguredCamera();
+            final boolean cameraVerified = camera == 0 || camera == 52;
             int memory = checkSharedMemoryHandoff();
             int hardware = checkHardwareBufferHandoff();
             int motion = checkMotionEventCopy();
@@ -478,7 +479,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             } else result.putInt("lutinrs_java_hardware_buffer_failure", hardware);
             if (memory == 0) result.putString("lutinrs_java_shared_memory", "verified independent native duplicate of app-owned Java SharedMemory on ART");
             else result.putInt("lutinrs_java_shared_memory_failure", memory);
-            if (camera == 0) {
+            if (cameraVerified) {
                 result.putString("lutinrs_camera_ae_rates", "verified advertised native auto-exposure FPS ranges survived copy without capture");
                 result.putString("lutinrs_camera_output_capacity", "verified native output stream count limits survived copy without capture");
                 result.putString("lutinrs_camera_pipeline", "verified native request pipeline limits survived copy without capture");
@@ -489,11 +490,14 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 result.putString("lutinrs_camera_sensor_arrays", "verified native sensor array bounds survived metadata copy without capture");
                 result.putString("lutinrs_camera_timestamp_domain", "verified native sensor timestamp source survived metadata copy");
                 result.putString("lutinrs_camera_metadata", "verified native virtual camera static metadata copy and stream tuples without capture");
+                result.putString("lutinrs_camera_intrinsics", camera == 0
+                    ? "verified copied virtual camera intrinsics and pinhole projection without capture"
+                    : "verified pinhole projection; virtual camera did not report optional intrinsics");
             } else {
                 result.putInt("camera_metadata_verification_status", camera);
             }
             if (verification == 0 && failureVerification == 0 && disconnectVerification == 0 && network == 0 && producerFence == 0 && (p010 == 0 || p010 == 100)) {
-                if (camera == 0 && memory == 0 && hardware == 0 && motion == 0 && surface == 0 && texture == 0) code = Activity.RESULT_OK;
+                if (cameraVerified && memory == 0 && hardware == 0 && motion == 0 && surface == 0 && texture == 0) code = Activity.RESULT_OK;
                 result.putString("lutinrs_network_dex", "verified Rust-generated NetworkCallback construction and dispatch on ART");
                 result.putString("lutinrs_network_callback", "verified default-network ABI and permission refusal on ART");
                 result.putString("lutinrs_voip", "verified exact native VoIP endpoint choices on ART");
