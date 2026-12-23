@@ -33,6 +33,16 @@ pub enum SyncFenceStatus {
     Unrecognized(i32),
 }
 impl SyncFenceStatus {
+    #[cfg(any(target_os = "android", test))]
+    pub(super) fn cpu_acquire_ready(self) -> Result<bool, Self> {
+        match self {
+            Self::Pending => Ok(false),
+            Self::Signaled => Ok(true),
+            error => Err(error),
+        }
+    }
+
+
     pub(super) fn from_native(value: i32) -> Self {
         match value {
             0 => Self::Pending,
@@ -58,6 +68,15 @@ mod tests {
             SyncFenceStatus::Unrecognized(2)
         );
     }
+    #[test]
+    fn pending_or_noncanonical_fence_never_admits_an_app_cpu_lock() {
+        assert_eq!(SyncFenceStatus::Pending.cpu_acquire_ready(), Ok(false));
+        assert_eq!(SyncFenceStatus::Signaled.cpu_acquire_ready(), Ok(true));
+        for status in [SyncFenceStatus::FenceError(-5), SyncFenceStatus::Unrecognized(2)] {
+            assert_eq!(status.cpu_acquire_ready(), Err(status));
+        }
+    }
+
     #[test]
     fn completion_is_terminal() {
         let state = State::new();

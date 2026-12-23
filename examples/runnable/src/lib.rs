@@ -3293,23 +3293,29 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                 Err(EglImageError::Unsupported) => return Ok((false, None)),
                 Err(error) => return Err(error.into()),
             };
-            let mut framebuffer = 0;
-            let mut pixel = [0u8; 4];
-            // SAFETY: known current ES2 context and its own imported texture;
-            // glReadPixels writes precisely four bytes to our local array.
-            let status = unsafe {
-                glGenFramebuffers(1, &mut framebuffer);
-                glBindFramebuffer(0x8d40, framebuffer);
-                glFramebufferTexture2D(0x8d40, 0x8ce0, 0x0de1, texture.texture_name(), 0);
-                let status = glCheckFramebufferStatus(0x8d40);
-                if status == 0x8cd5 {
-                    glReadPixels(3, 3, 1, 1, 0x1908, 0x1401, pixel.as_mut_ptr().cast());
+            let sample_rgba = |texture_name: u32| -> Result<[u8; 4], Box<dyn std::error::Error>> {
+                let mut framebuffer = 0;
+                let mut pixel = [0_u8; 4];
+                // SAFETY: the current ES2 context owns this texture and FBO;
+                // glReadPixels writes four bytes to our local array.
+                let status = unsafe {
+                    glGenFramebuffers(1, &mut framebuffer);
+                    glBindFramebuffer(0x8d40, framebuffer);
+                    glFramebufferTexture2D(0x8d40, 0x8ce0, 0x0de1, texture_name, 0);
+                    let status = glCheckFramebufferStatus(0x8d40);
+                    if status == 0x8cd5 {
+                        glReadPixels(3, 3, 1, 1, 0x1908, 0x1401, pixel.as_mut_ptr().cast());
+                    }
+                    glBindFramebuffer(0x8d40, 0);
+                    glDeleteFramebuffers(1, &framebuffer);
+                    status
+                };
+                if unsafe { glGetError() } != 0 || status != 0x8cd5 {
+                    return Err("app-owned EGLImage texture readback failed".into());
                 }
-                glBindFramebuffer(0x8d40, 0);
-                glDeleteFramebuffers(1, &framebuffer);
-                status
+                Ok(pixel)
             };
-            if unsafe { glGetError() } != 0 || status != 0x8cd5 || pixel != [0, 255, 0, 255] {
+            if sample_rgba(texture.texture_name())? != [0, 255, 0, 255] {
                 return Err("app-owned EGLImage texture readback mismatch".into());
             }
             let completed_fence = match texture.completion_sync_fence() {
@@ -3372,6 +3378,23 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                 Err(error) => return Err(error.into()),
             };
             drop(texture);
+            if let Some(fence) = completed_fence.as_ref() {
+                let replacement_pixel = [0x19_u8, 0x63, 0xc5, 0xff];
+                // SAFETY: this is the exact buffer used by the texture
+                // above. The merged fence covers its prior GPU reads,
+                // the texture has been retired and no other owner exists.
+                let mut rewrite = unsafe { buffer.try_lock_write_after(fence) }?
+                    .ok_or("completed same-buffer GPU fence was unexpectedly pending")?;
+                rewrite.write_packed(&replacement_pixel.repeat(8 * 8))?;
+                rewrite.unlock_sync()?;
+                // SAFETY: synchronous CPU unlock, no other producer.
+                let rewritten = unsafe { current.import_hardware_texture(&mut buffer) }?;
+                if sample_rgba(rewritten.texture_name())? != replacement_pixel {
+                    return Err("fence-gated CPU overwrite not visible to reimported EGL texture".into());
+                }
+                drop(rewritten);
+                log::info!("LutinRS verified hardware-buffer write after successful native fence status");
+            }
             let mut unused = HardwareBuffer::allocate(
                 8,
                 8,
@@ -4704,6 +4727,8 @@ fn verify_owned_hardware_read(
             .ok_or("already completed fixture fence was unexpectedly pending")?;
         validate(read)?;
         log::info!("LutinRS verified hardware-buffer read after successful native fence status");
+
+
     }
     Ok(())
 }

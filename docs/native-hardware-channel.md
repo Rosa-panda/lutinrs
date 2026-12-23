@@ -40,3 +40,17 @@ after a terminal wake rather than dropping a queued descriptor. The
 fixture first waits to a positive deadline with the idle peer kept open,
 then verifies one queued descriptor can still carry its data after that
 peer closes, before reporting end of stream on the private control channel.
+
+### Fence-gated CPU write
+
+`HardwareBuffer::try_lock_write_after` checks the exact native sync-file
+status before entering the ordinary Android lock. Pending means retry
+later; a failed or unknown status never reaches the CPU lock. Once a fence
+is signaled the platform lock may still have its own cost. The caller
+must know that the fence covers all earlier readers and writers of the
+same allocation and must maintain exclusive CPU/GPU access. The fixture
+reads an app-owned buffer through EGL, completes and retires that
+texture, then uses its actual completion fence before writing the
+same buffer on CPU. Reimporting the same allocation makes the new pixels
+visible to EGL again. This is a same-allocation correctness check, not a
+GPU latency or device-wide synchronization measurement. See [NDK HardwareBuffer](https://developer.android.com/ndk/reference/group/a-hardware-buffer).

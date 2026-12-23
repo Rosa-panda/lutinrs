@@ -198,6 +198,14 @@ impl From<LayoutError> for HardwareBufferError {
         Self::Layout(e)
     }
 }
+fn check_acquire_fence(fence: &NativeSyncFence) -> Result<bool, HardwareBufferError> {
+    fence
+        .status()
+        .map_err(|error| HardwareBufferError::FenceQuery(error.raw_os_error()))?
+        .cpu_acquire_ready()
+        .map_err(HardwareBufferError::FenceStatus)
+}
+
 fn status(operation: &'static str, code: i32) -> Result<(), HardwareBufferError> {
     if code == 0 {
         Ok(())
@@ -472,18 +480,12 @@ impl HardwareBuffer {
         fence: &NativeSyncFence,
     ) -> Result<Option<HardwareRead<'_>>, HardwareBufferError> {
         self.check_cpu_usage(CPU_READ_OFTEN)?;
-        match fence
-            .status()
-            .map_err(|error| HardwareBufferError::FenceQuery(error.raw_os_error()))?
-        {
-            SyncFenceStatus::Pending => Ok(None),
-            SyncFenceStatus::Signaled => {
-                // SAFETY: fence was successful; caller establishes dependency
-                // coverage, valid bytes, and exclusive use.
-                unsafe { self.lock_read() }.map(Some)
-            }
-            status => Err(HardwareBufferError::FenceStatus(status)),
+        if !check_acquire_fence(fence)? {
+            return Ok(None);
         }
+        // SAFETY: fence was successful; caller establishes dependency
+        // coverage, valid bytes, and exclusive use.
+        unsafe { self.lock_read() }.map(Some)
     }
 
     fn check_cpu_usage(&self, usage: u64) -> Result<(), HardwareBufferError> {
@@ -511,6 +513,28 @@ impl HardwareBuffer {
             owner: self,
             bits,
         })
+    }
+
+    /// Try to enter an app-owned CPU write only after an explicit
+    /// successful release fence. A pending dependency returns None
+    /// before AHardwareBuffer_lock; an errored/unknown fence is rejected.
+    /// The ordinary native lock can still have its own platform cost.
+    ///
+    /// # Safety
+    /// The fence must cover every earlier reader and writer of this exact
+    /// allocation. No CPU or GPU access may overlap the returned write.
+    /// This method cannot prove that a sync-file belongs to this buffer.
+    pub unsafe fn try_lock_write_after(
+        &mut self,
+        fence: &NativeSyncFence,
+    ) -> Result<Option<HardwareWrite<'_>>, HardwareBufferError> {
+        self.check_cpu_usage(CPU_WRITE_OFTEN)?;
+        if !check_acquire_fence(fence)? {
+            return Ok(None);
+        }
+        // SAFETY: caller establishes exclusive access and coverage of
+        // all earlier uses; we checked exact native fence success.
+        unsafe { self.lock_write() }.map(Some)
     }
 
     // Used only from checked public lock entry points with exclusive access.

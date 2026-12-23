@@ -38,6 +38,7 @@ pub enum NativeFacility {
     MotionInactiveDirectChannel,
     HardwareBuffer,
     HardwareBufferIdentity,
+    HardwareBufferWriteFenceGate,
     JavaHardwareBufferMetadata,
     EglContext,
     EglSwapDamage,
@@ -171,6 +172,7 @@ impl NativeFacility {
         Self::MotionInactiveDirectChannel,
         Self::HardwareBuffer,
         Self::HardwareBufferIdentity,
+        Self::HardwareBufferWriteFenceGate,
         Self::JavaHardwareBufferMetadata,
         Self::EglContext,
         Self::EglSwapDamage,
@@ -289,6 +291,7 @@ impl NativeFacility {
             Self::MotionInactiveDirectChannel => "motion-inactive-direct-channel",
             Self::HardwareBuffer => "hardware-buffer",
             Self::HardwareBufferIdentity => "hardware-buffer-identity",
+            Self::HardwareBufferWriteFenceGate => "hardware-buffer-write-fence-gate",
             Self::JavaHardwareBufferMetadata => "java-hardware-buffer-metadata",
             Self::EglContext => "egl-context",
             Self::EglSwapDamage => "egl-swap-damage",
@@ -387,6 +390,7 @@ impl NativeFacility {
             MotionSensors
             | MotionInactiveDirectChannel
             | HardwareBuffer
+            | HardwareBufferWriteFenceGate
             | JavaHardwareBufferMetadata => (26, true),
             EglContext => (9, true),
             // EGL capabilities depend on advertised display extensions, not
@@ -500,6 +504,7 @@ mod tests {
             (AppTcpSocketMemory, "app-tcp-socket-memory", 26, true),
             (AppTcpQueueDepth, "app-tcp-queue-depth", 26, true),
             (AppUdpDatagramSize, "app-udp-datagram-size", 26, true),
+            (HardwareBufferWriteFenceGate, "hardware-buffer-write-fence-gate", 26, true),
         ] {
             assert!(NativeFacility::ALL.contains(&facility));
             assert_eq!(facility.key(), key);
