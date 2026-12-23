@@ -38,3 +38,25 @@ The adapter uses ordinary `BIND_AUTO_CREATE` only and never promotes a
 service to foreground. A session must be explicitly unbound on the main
 thread; Rust Drop alone only releases its retained references. See
 [Android 15 ServiceDispatcher callbacks](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/app/LoadedApk.java).
+
+`private_service_connection_spec` and
+`Env::bind_private_service_connection_class` provide the stateless callback
+class from Rust-generated DEX. Allocate a callback from the returned
+class before that local handle is dropped. Four typed JNI function pointers cover
+connect, disconnect, binding death and null binding without handwritten
+Java callback code. The class has no Java-side request state and must
+be routed by its actual receiver identity. This does not remove the
+requirement to declare an app's own Service or explicitly unbind.
+
+A second round trip in the isolated fixture builds and loads that
+ServiceConnection in Rust, routes a real Android binder delivery to the
+Rust JNI handler, and unbinds it. The Java instrumentation only asks the
+main thread to start, read the state, and clean up; no handwritten Java
+ServiceConnection is used for this second round trip.
+
+The standalone desktop CheckJNI fixture also exercises all three
+submission outcomes through Java signature stubs: accepted, false,
+and a pending exception after synthetic dispatcher registration. In the
+last case it verifies that no unbind is issued while the exception is
+pending, then explicitly handles that test exception before unbinding.
+This is JNI lifecycle evidence, not an Android scheduler or service test.

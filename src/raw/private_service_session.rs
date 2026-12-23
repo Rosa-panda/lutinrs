@@ -77,6 +77,9 @@ impl MainThread<'_, '_> {
         connection: NonNull<c_void>,
     ) -> Result<PrivateServiceSession<'owner, 'vm>, PrivateServiceSessionError> {
         let env = self.env();
+        if env.exception_pending()? {
+            return Err(Error::PendingException.into());
+        }
         vm.check_env(env)?;
         let connection_class = env.find_class(c"android/content/ServiceConnection")?;
         if !unsafe { connection_class.is_instance(connection)? } {
@@ -115,12 +118,12 @@ impl PrivateServiceSession<'_, '_> {
     /// the Rust attempt records uncertainty so it may be cleaned up later.
     pub fn submit(&self, main: &MainThread<'_, '_>) -> Result<bool, PrivateServiceSessionError> {
         let env = main.env();
+        if env.exception_pending()? {
+            return Err(Error::PendingException.into());
+        }
         self.vm.check_env(env)?;
         if self.initial_call_issued.get() {
             return Err(PrivateServiceSessionError::AlreadySubmitted);
-        }
-        if env.exception_pending()? {
-            return Err(Error::PendingException.into());
         }
         let context = self.context.local(env)?;
         let intent = self.intent.local(env)?;
@@ -186,10 +189,10 @@ impl PrivateServiceSession<'_, '_> {
         binder: Option<NonNull<c_void>>,
     ) -> Result<bool, PrivateServiceSessionError> {
         let env = main.env();
-        self.vm.check_env(env)?;
         if env.exception_pending()? {
             return Err(Error::PendingException.into());
         }
+        self.vm.check_env(env)?;
         let exact = self.connection.local(env)?;
         if !unsafe { env.is_same_object(exact.0.ptr, connection)? } {
             return Err(PrivateServiceSessionError::WrongCallback);
@@ -237,10 +240,10 @@ impl PrivateServiceSession<'_, '_> {
     /// Never retries automatically or calls unbind with an exception pending.
     pub fn unbind(&self, main: &MainThread<'_, '_>) -> Result<(), PrivateServiceSessionError> {
         let env = main.env();
-        self.vm.check_env(env)?;
         if env.exception_pending()? {
             return Err(Error::PendingException.into());
         }
+        self.vm.check_env(env)?;
         let context = self.context.local(env)?;
         let connection = self.connection.local(env)?;
         let class = env.find_class(c"android/content/Context")?;

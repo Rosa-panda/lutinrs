@@ -83,7 +83,7 @@ def build(source, out, cli, sdk, platform, abi):
         compiled = sources / Path(*PROBE.split(".")).with_suffix(".class")
         private = sources / Path(*PRIVATE_SERVICE.split(".")).with_suffix(".class")
         helpers = [compiled.with_name(f"TelecomBindingProbe${name}.class")
-                   for name in ("PrivateConnection", "BeginOnMain", "FinishOnMain")]
+                   for name in ("PrivateConnection", "BeginOnMain", "FinishOnMain", "GeneratedStepOnMain")]
         run(sdk / "d8", "--min-api", "34", "--lib", platform, "--output", sources, compiled, private, *helpers)
         unsigned = root / "unaligned.apk"
         run(sdk / "aapt", "package", "-f", "-M", manifest, "-I", platform, "-F", unsigned)

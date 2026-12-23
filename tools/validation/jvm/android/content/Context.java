@@ -50,6 +50,27 @@ public class Context {
     public final android.content.pm.PackageManager ownPackageManager =
             new android.content.pm.PackageManager();
     public android.content.pm.PackageManager getPackageManager() { return ownPackageManager; }
+    public int privateBindMode;
+    public int privateBindRequests;
+    public int privateUnbindRequests;
+    private ServiceConnection privateConnection;
+    public boolean bindService(Intent intent, ServiceConnection connection, int flags) {
+        if (!getPackageName().equals(intent.targetPackage)
+                || !"dev.lutinrs.fixture.PrivateWorker".equals(intent.targetClass)
+                || flags != 1 || privateConnection != null) {
+            throw new IllegalArgumentException("expected one explicit own app binding");
+        }
+        privateBindRequests++;
+        privateConnection = connection;
+        if (privateBindMode == 2) throw new IllegalStateException("fixture bind exception after dispatcher setup");
+        return privateBindMode == 0;
+    }
+    public void unbindService(ServiceConnection connection) {
+        if (connection != privateConnection) throw new IllegalArgumentException("wrong connection identity");
+        privateConnection = null;
+        privateUnbindRequests++;
+    }
+
     private final Map<String, SharedPreferences> files = new HashMap<>();
     public SharedPreferences getSharedPreferences(String name, int mode) {
         if (mode != 0) throw new IllegalArgumentException("must be MODE_PRIVATE");

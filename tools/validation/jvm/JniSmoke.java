@@ -2,6 +2,8 @@
 public final class JniSmoke {
     private static native int bind(ClassLoader loader);
     private static native int missingClass();
+    private static native int privateServiceContract(android.content.Context context,
+            android.content.ServiceConnection connection, int mode);
     private static native int loadClass(ClassLoader loader, int mode) throws ClassNotFoundException;
     private static native int callback(int input);
     private static native java.nio.ByteBuffer buffer(boolean empty);
@@ -680,6 +682,15 @@ public final class JniSmoke {
             throw new AssertionError("missing Java exception");
         } catch (NoClassDefFoundError expected) {
             if (callback(9) != 10) throw new AssertionError("callback stopped working");
+        }
+        for (int mode = 0; mode < 3; mode++) {
+            android.content.Context privateContext = new android.content.Context();
+            privateContext.privateBindMode = mode;
+            var connection = new android.content.ServiceConnection() {};
+            if (privateServiceContract(privateContext, connection, mode) != 0
+                    || privateContext.privateBindRequests != 1 || privateContext.privateUnbindRequests != 1) {
+                throw new AssertionError("private Service submission/cleanup mismatch: " + mode);
+            }
         }
         System.out.println("Direct JNI smoke passed");
     }

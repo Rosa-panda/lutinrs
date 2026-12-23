@@ -52,6 +52,9 @@ impl Env<'_> {
         context: NonNull<c_void>,
         name: &str,
     ) -> Result<PrivateServiceResolution, Error> {
+        if self.exception_pending()? {
+            return Err(Error::PendingException);
+        }
         let context_class = self.find_class(c"android/content/Context")?;
         if !unsafe { context_class.is_instance(context)? } {
             return Err(Error::UnexpectedJavaType("Context"));

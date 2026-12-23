@@ -11,4 +11,5 @@ test "$(grep -Fxc "$marker" <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_private_service=verified exact own non-exported service preflight without binding' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_own_account=verified absent prepared own Telecom account on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_private_bind=verified same-app bind delivery and one-shot unbind on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_generated_private_bind=verified Rust-generated ServiceConnection binder delivery and release on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1

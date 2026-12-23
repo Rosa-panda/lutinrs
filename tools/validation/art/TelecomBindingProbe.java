@@ -7,6 +7,7 @@ import android.content.ComponentName;
 import android.content.ServiceConnection;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.os.SystemClock;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -18,6 +19,7 @@ public final class TelecomBindingProbe extends Instrumentation {
                                                    IBinder binder, int event);
     private static native int finishPrivateService(ServiceConnection connection, ComponentName name,
                                                    IBinder binder, boolean requireConnected);
+    private static native int generatedPrivateServiceStep(Context context, ClassLoader parent, int step);
 
     private static final class PrivateConnection implements ServiceConnection {
         final CountDownLatch delivered = new CountDownLatch(1);
@@ -90,6 +92,42 @@ public final class TelecomBindingProbe extends Instrumentation {
         return finish.result == 0 ? 0 : 30 + finish.result;
     }
 
+    private static final class GeneratedStepOnMain implements Runnable {
+        final Context context;
+        final int step;
+        int result = -1;
+
+        GeneratedStepOnMain(Context context, int step) {
+            this.context = context;
+            this.step = step;
+        }
+
+        @Override public void run() {
+            result = generatedPrivateServiceStep(context, context.getClassLoader(), step);
+        }
+    }
+
+    private int checkGeneratedConnection(Context context) {
+        final GeneratedStepOnMain begin = new GeneratedStepOnMain(context, 0);
+        final GeneratedStepOnMain poll = new GeneratedStepOnMain(context, 1);
+        final GeneratedStepOnMain finish = new GeneratedStepOnMain(context, 2);
+        try {
+            runOnMainSync(begin);
+            if (begin.result != 0) return 40 + begin.result;
+            long deadline = SystemClock.elapsedRealtime() + 4000;
+            do {
+                runOnMainSync(poll);
+                if (poll.result == 0) break;
+                if (poll.result != 1) return 60 + poll.result;
+                SystemClock.sleep(20);
+            } while (SystemClock.elapsedRealtime() < deadline);
+            if (poll.result != 0) return 70;
+        } finally {
+            runOnMainSync(finish);
+        }
+        return finish.result == 0 ? 0 : 80 + finish.result;
+    }
+
     @Override public void onCreate(Bundle extras) {
         super.onCreate(extras);
         start();
@@ -108,7 +146,13 @@ public final class TelecomBindingProbe extends Instrumentation {
                 int privateStatus = checkPrivateBinding(getTargetContext());
                 if (privateStatus == 0) {
                     output.putString("lutinrs_private_bind", "verified same-app bind delivery and one-shot unbind on ART");
-                    result = Activity.RESULT_OK;
+                    int generatedStatus = checkGeneratedConnection(getTargetContext());
+                    if (generatedStatus == 0) {
+                        output.putString("lutinrs_generated_private_bind", "verified Rust-generated ServiceConnection binder delivery and release on ART");
+                        result = Activity.RESULT_OK;
+                    } else {
+                        output.putInt("lutinrs_generated_private_bind_failure", generatedStatus);
+                    }
                 } else {
                     output.putInt("lutinrs_private_bind_failure", privateStatus);
                 }

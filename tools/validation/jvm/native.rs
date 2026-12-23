@@ -2396,3 +2396,49 @@ extern "system" fn Java_JniSmoke_voipAck(ptr: *mut c_void, _: *mut c_void, consu
     };
     i32::from(run().is_err())
 }
+
+#[no_mangle]
+extern "system" fn Java_JniSmoke_privateServiceContract(
+    ptr: *mut c_void, _: *mut c_void, context: *mut c_void, connection: *mut c_void, mode: i32,
+) -> i32 {
+    use raw::android::PrivateServiceSessionError;
+    use service_binding::PrivateServiceBindingState;
+    let run = || -> Result<(), String> {
+        let env = unsafe { Env::from_raw(ptr) }.map_err(|error| error.to_string())?;
+        let main = env.android_main_thread().map_err(|error| error.to_string())?
+            .ok_or("not fixture main thread")?;
+        let vm = env.java_vm().map_err(|error| error.to_string())?;
+        let context = NonNull::new(context).ok_or("fixture Context is null")?;
+        let connection = NonNull::new(connection).ok_or("fixture connection is null")?;
+        let session = unsafe {
+            main.prepare_private_service_session(&vm, context, "dev.lutinrs.fixture.PrivateWorker", connection)
+        }.map_err(|error| error.to_string())?;
+        match (mode, session.submit(&main), session.state()) {
+            (0, Ok(true), PrivateServiceBindingState::Waiting)
+            | (1, Ok(false), PrivateServiceBindingState::RejectedNeedsUnbind) => {}
+            (2, Err(PrivateServiceSessionError::Jni(Error::PendingException)), PrivateServiceBindingState::UnknownNeedsUnbind) => {
+                if !env.exception_pending().map_err(|error| error.to_string())?
+                    || !matches!(session.unbind(&main), Err(PrivateServiceSessionError::Jni(Error::PendingException)))
+                    || session.state() != PrivateServiceBindingState::UnknownNeedsUnbind
+                {
+                    return Err("pending Java exception did not prevent unbind".into());
+                }
+                if !env.discard_pending_exception().map_err(|error| error.to_string())? {
+                    return Err("fixture exception was no longer pending".into());
+                }
+            }
+            _ => return Err("unexpected private service submission outcome".into()),
+        }
+        session.unbind(&main).map_err(|error| error.to_string())?;
+        if session.state() != PrivateServiceBindingState::Closed
+            || !matches!(session.unbind(&main), Err(PrivateServiceSessionError::UnbindNotPending))
+        {
+            return Err("private service unbind was not one-shot".into());
+        }
+        Ok(())
+    };
+    match run() {
+        Ok(()) => 0,
+        Err(error) => { eprintln!("private service CheckJNI: {error}"); 1 }
+    }
+}
