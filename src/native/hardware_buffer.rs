@@ -500,6 +500,27 @@ impl HardwareBuffer {
         unsafe { self.lock_read() }.map(Some)
     }
 
+    /// Inspect an exact producer fence before a scoped rectangle read.
+    /// A pending dependency returns None before the native mapping call.
+    ///
+    /// # Safety
+    /// The caller pairs a fence with every producer of this exact allocation.
+    /// Completion must initialize every byte of the selected visible region.
+    /// No CPU/GPU use may overlap the native read lock.
+    pub unsafe fn try_lock_read_region_after(
+        &mut self, region: PixelRect, fence: &NativeSyncFence,
+    ) -> Result<Option<HardwareReadRegion<'_>>, HardwareBufferError> {
+        if !region.fits_in(self.layout.width(), self.layout.height()) {
+            return Err(HardwareBufferError::InvalidRegion);
+        }
+        self.check_cpu_usage(CPU_READ_OFTEN)?;
+        if !check_acquire_fence(fence)? {
+            return Ok(None);
+        }
+        // SAFETY: the caller establishes provenance, initialization, and exclusive access.
+        unsafe { self.lock_read_region(region) }.map(Some)
+    }
+
     fn check_cpu_usage(&self, usage: u64) -> Result<(), HardwareBufferError> {
         if self.poisoned {
             return Err(HardwareBufferError::Poisoned);

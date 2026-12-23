@@ -201,3 +201,11 @@ visible rows and leaves any destination padding intact. The API 35
 fixture writes only one rectangle in a fresh private allocation, then
 reads that exact rectangle and verifies unchanged padding and an entirely
 untouched short destination.
+
+`try_lock_read_region_after` additionally checks a borrowed synchronization
+fence before mapping. A pending or failed fence does not permit access;
+its association with the same allocation is the caller's responsibility.
+The API 35 EGL fixture clears one scissored rectangle on a fresh app-owned
+render target, obtains the GPU fence for that allocation, then confirms
+the region on CPU without reading pixels outside the GPU write. This
+does not validate physical GPU performance or any external surface.

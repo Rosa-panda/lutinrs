@@ -39,6 +39,7 @@ pub enum NativeFacility {
     HardwareBuffer,
     HardwareBufferIdentity,
     HardwareBufferWriteFenceGate,
+    HardwareBufferPackedRegion,
     JavaHardwareBufferMetadata,
     EglContext,
     EglSwapDamage,
@@ -194,6 +195,7 @@ impl NativeFacility {
         Self::HardwareBuffer,
         Self::HardwareBufferIdentity,
         Self::HardwareBufferWriteFenceGate,
+        Self::HardwareBufferPackedRegion,
         Self::JavaHardwareBufferMetadata,
         Self::EglContext,
         Self::EglSwapDamage,
@@ -334,6 +336,7 @@ impl NativeFacility {
             Self::HardwareBuffer => "hardware-buffer",
             Self::HardwareBufferIdentity => "hardware-buffer-identity",
             Self::HardwareBufferWriteFenceGate => "hardware-buffer-write-fence-gate",
+            Self::HardwareBufferPackedRegion => "hardware-buffer-packed-region",
             Self::JavaHardwareBufferMetadata => "java-hardware-buffer-metadata",
             Self::EglContext => "egl-context",
             Self::EglSwapDamage => "egl-swap-damage",
@@ -454,6 +457,7 @@ impl NativeFacility {
             | MotionInactiveDirectChannel
             | HardwareBuffer
             | HardwareBufferWriteFenceGate
+            | HardwareBufferPackedRegion
             | JavaHardwareBufferMetadata => (26, true),
             EglContext => (9, true),
             // EGL capabilities depend on advertised display extensions, not
@@ -581,6 +585,7 @@ mod tests {
             (AppTcpQueueDepth, "app-tcp-queue-depth", 26, true),
             (AppUdpDatagramSize, "app-udp-datagram-size", 26, true),
             (HardwareBufferWriteFenceGate, "hardware-buffer-write-fence-gate", 26, true),
+            (HardwareBufferPackedRegion, "hardware-buffer-packed-region", 26, true),
         ] {
             assert!(NativeFacility::ALL.contains(&facility));
             assert_eq!(facility.key(), key);

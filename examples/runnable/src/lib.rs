@@ -3290,6 +3290,11 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
             fn glDeleteFramebuffers(n: i32, names: *const u32);
             fn glGetError() -> u32;
             fn glIsTexture(name: u32) -> u8;
+            fn glEnable(capability: u32);
+            fn glDisable(capability: u32);
+            fn glScissor(x: i32, y: i32, width: i32, height: i32);
+            fn glClearColor(r: f32, g: f32, b: f32, a: f32);
+            fn glClear(mask: u32);
         }
         let result = (|| -> Result<GpuImportProbe, Box<dyn std::error::Error>> {
             let display = EglDisplay::initialize_default()?;
@@ -3458,6 +3463,65 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                 }
                 drop(patched);
                 log::info!("LutinRS verified fence-gated hardware-buffer region and preserved outside pixels");
+
+                let write_usage = HardwareBufferUsage::CpuReadWriteGpuRenderTarget;
+                match HardwareBuffer::allocation_support(8, 8, PixelFormat::Rgba8888, write_usage)? {
+                    lutin_android_bridge::native::HardwareAllocationSupport::Unsupported => {
+                        log::info!("LutinRS CPU-read EGL render-target combination unavailable");
+                    }
+                    _ => {
+                        let mut target = HardwareBuffer::allocate(8, 8, PixelFormat::Rgba8888, write_usage)?;
+                        // SAFETY: fresh private allocation, only this context renders to it.
+                        let mut target_texture = unsafe { current.import_hardware_texture(&mut target) }?;
+                        let mut fbo = 0;
+                        let status = unsafe {
+                            glGenFramebuffers(1, &mut fbo);
+                            glBindFramebuffer(0x8d40, fbo);
+                            glFramebufferTexture2D(0x8d40, 0x8ce0, 0x0de1, target_texture.texture_name(), 0);
+                            let status = glCheckFramebufferStatus(0x8d40);
+                            if status == 0x8cd5 {
+                                glEnable(0x0c11);
+                                glScissor(2, 2, 4, 4);
+                                glClearColor(0.0, 0.0, 1.0, 1.0);
+                                glClear(0x4000);
+                                glDisable(0x0c11);
+                            }
+                            glBindFramebuffer(0x8d40, 0);
+                            glDeleteFramebuffers(1, &fbo);
+                            status
+                        };
+                        if status != 0x8cd5 || unsafe { glGetError() } != 0 {
+                            return Err("app CPU-readable EGL regional render target failed".into());
+                        }
+                        let written = target_texture.completion_sync_fence()?;
+                        if written.wait_for_signal(std::time::Duration::from_millis(500))?
+                            != lutin_android_bridge::native::SyncFenceStatus::Signaled
+                        {
+                            return Err("app ROI GPU producer fence did not signal".into());
+                        }
+                        drop(target_texture);
+                        let produced = PixelRect::new(2, 2, 6, 6).ok_or("GPU region geometry")?;
+                        // SAFETY: the same allocation's real fence covers the clear;
+                        // CPU reads are limited to those rendered bytes, not outside.
+                        let read = unsafe { target.try_lock_read_region_after(produced, &written) }?
+                            .ok_or("same-buffer ROI producer fence was still pending")?;
+                        for y in 0..4 {
+                            let row = read.row(y).ok_or("GPU-written ROI row unavailable")?;
+                            let (pixels, tail) = row.as_chunks::<4>();
+                            if pixels.len() != 4 || !tail.is_empty()
+                                || pixels.iter().any(|pixel| *pixel != [0, 0, 255, 255])
+                            {
+                                return Err("GPU-written ROI did not reach the exact CPU region".into());
+                            }
+                        }
+                        if read.row(4).is_some() {
+                            return Err("scoped CPU read exposed data outside GPU-written region".into());
+                        }
+                        read.unlock_sync()?;
+                        log::info!("LutinRS verified same-buffer GPU-produced region read after its native fence");
+                    }
+                }
+
 
             }
             let mut unused = HardwareBuffer::allocate(
