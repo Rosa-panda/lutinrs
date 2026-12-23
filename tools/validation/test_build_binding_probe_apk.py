@@ -70,3 +70,22 @@ class BindingProbeManifestTests(unittest.TestCase):
                 verify_manifest(invalid, badging, "x86_64")
         with self.assertRaises(ValueError):
             verify_manifest(tree, badging + "uses-permission: name='android.permission.INTERNET'\n", "x86_64")
+
+
+class ProbeClassPackagingTests(unittest.TestCase):
+    def test_includes_anonymous_and_named_probe_classes_only(self):
+        from build_binding_probe_apk import probe_class_files
+        with tempfile.TemporaryDirectory() as root:
+            parent = Path(root)
+            source = parent / "TelecomBindingProbe.class"
+            names = [
+                source.name,
+                "TelecomBindingProbe$1.class",
+                "TelecomBindingProbe$GeneratedStepOnMain.class",
+                "InertPrivateService.class",
+                "AnotherProbe$1.class",
+                "TelecomBindingProbe$NotBytecode.java",
+            ]
+            for name in names:
+                (parent / name).touch()
+            self.assertEqual([file.name for file in probe_class_files(source)], names[:3])

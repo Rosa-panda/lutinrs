@@ -23,6 +23,11 @@ BIND_TELECOM = "android.permission.BIND_TELECOM_CONNECTION_SERVICE"
 ANDROID = "http://schemas.android.com/apk/res/android"
 
 
+def probe_class_files(compiled):
+    # javac only saw our three explicit fixture sources. Include every
+    # nested probe class it emitted, including anonymous Runnable helpers.
+    return [compiled, *sorted(compiled.parent.glob(f"{compiled.stem}$*.class"))]
+
 def manifest_from_overlay(overlay, output):
     check_inert_overlay(overlay, PACKAGE, SERVICE)
     ET.register_namespace("android", ANDROID)
@@ -92,10 +97,9 @@ def build(source, out, cli, sdk, platform, abi):
             java_source.with_name("InertNullService.java"))
         compiled = sources / Path(*PROBE.split(".")).with_suffix(".class")
         private = sources / Path(*PRIVATE_SERVICE.split(".")).with_suffix(".class")
-        helpers = [compiled.with_name(f"TelecomBindingProbe${name}.class")
-                   for name in ("PrivateConnection", "BeginOnMain", "FinishOnMain", "GeneratedStepOnMain")]
         null = sources / Path(*NULL_SERVICE.split(".")).with_suffix(".class")
-        run(sdk / "d8", "--min-api", "34", "--lib", platform, "--output", sources, compiled, private, null, *helpers)
+        run(sdk / "d8", "--min-api", "34", "--lib", platform, "--output", sources,
+            *probe_class_files(compiled), private, null)
         unsigned = root / "unaligned.apk"
         run(sdk / "aapt", "package", "-f", "-M", manifest, "-I", platform, "-F", unsigned)
         path = f"lib/{abi}/{LIBRARY}"
