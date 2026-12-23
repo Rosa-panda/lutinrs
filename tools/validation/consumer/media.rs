@@ -12,12 +12,42 @@ const ROW: usize = SIDE * 4;
 const STRIDE: usize = ROW + 4;
 
 pub(super) fn verify() -> Result<(), String> {
-    let sealed = SealedAppMemory::try_generate(c"consumer-avc", CLIP.len(), |out| {
-        out[..CLIP.len()].copy_from_slice(CLIP);
-        Ok::<usize, core::convert::Infallible>(CLIP.len())
+    let page = super::device::page_size()?;
+    // Deliberately start in page 2 at a position whose page rounding depends
+    // on the runtime granularity, not a hard-coded 4 KiB boundary. Place
+    // the clip across the next page boundary with bounded sentinel bytes.
+    let offset = 2 * page - 113;
+    let end = offset + CLIP.len();
+    if end <= 2 * page {
+        return Err("AVC fixture does not cross a page boundary".into());
+    }
+    let capacity = end + 1;
+    let sealed = SealedAppMemory::try_generate(c"consumer-avc", capacity, |out| {
+        out[..offset].fill(0xa5);
+        out[offset..end].copy_from_slice(CLIP);
+        out[end] = 0x5a;
+        Ok::<usize, core::convert::Infallible>(capacity)
     })
     .map_err(|e| format!("sealed clip: {e:?}"))?;
-    let mut source = AvcMediaExtractor::from_sealed_memory(&sealed, 0, CLIP.len() as u64)
+    {
+        let mut window = sealed.map_range(offset - 1, CLIP.len() + 2)
+            .map_err(|e| format!("map unaligned sealed clip: {e:?}"))?;
+        let expected = |bytes: &[u8]| {
+            bytes.len() == CLIP.len() + 2
+                && bytes[0] == 0xa5
+                && &bytes[1..bytes.len() - 1] == CLIP
+                && bytes[bytes.len() - 1] == 0x5a
+        };
+        if !expected(window.bytes()) {
+            return Err("unaligned sealed clip bytes differ".into());
+        }
+        window.advise_pages_not_needed()
+            .map_err(|e| format!("advise sealed clip mapping: {e:?}"))?;
+        if !expected(window.bytes()) {
+            return Err("sealed clip changed after memory advice".into());
+        }
+    }
+    let mut source = AvcMediaExtractor::from_sealed_memory(&sealed, offset as u64, CLIP.len() as u64)
         .map_err(|e| format!("extractor: {e:?}"))?;
     let track = source.select_avc_track(0).map_err(|e| format!("AVC track: {e:?}"))?;
     let mut reader = AppYuvReader::new(SIDE as i32, SIDE as i32, 2)

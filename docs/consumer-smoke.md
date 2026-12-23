@@ -9,7 +9,11 @@ anything to crates.io.
 The emulator workflow extends its generated app **outside** the checkout
 with `tools/validation/consumer/prepare.py`, using the exact same public
 Git revision for its Android and build dependencies. It adds a small
-synthetic BT.709 AVC fixture, not the in-tree media harness. The app uses
+synthetic BT.709 AVC fixture, not the in-tree media harness. The clip
+spans guest pages at an unaligned offset within an app-owned sealed
+descriptor. The worker validates just that byte window, checks its
+content after advisory page release, then passes the precise offset and
+length to the native extractor. The app uses
 public Rust bridge APIs to feed the extractor into a decoder and its own
 YUV reader. It reads the color format of the specific decoder output
 before submitting that frame, then checks every visible RGBA pixel
