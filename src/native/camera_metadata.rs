@@ -1211,6 +1211,16 @@ mod android {
                 .ok_or(CameraMetadataError::ManagerUnavailable)
         }
 
+        /// Observe one explicitly selected camera's latest public readiness
+        /// without opening it. This is not evidence of who uses the device.
+        pub fn subscribe_availability(
+            &self,
+            id: &CStr,
+        ) -> Result<super::super::CameraAvailability<'_>, super::super::CameraAvailabilityError> {
+            // SAFETY: the subscription borrows this live NDK manager.
+            unsafe { super::super::CameraAvailability::register(self, self.0, id) }
+        }
+
         /// Take one public, app-visible camera list snapshot without opening
         /// a device. It includes cameras already in use and can outlive this
         /// manager; refresh explicitly if current membership matters.

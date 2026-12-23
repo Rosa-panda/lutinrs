@@ -190,6 +190,10 @@ mod camera_dynamic_range;
 #[cfg(any(target_os = "android", test))]
 pub use camera_dynamic_range::{CameraDynamicRangeCatalog, CameraDynamicRangeCheck, CameraDynamicRangeProfile};
 #[cfg(any(target_os = "android", test))]
+mod camera_availability;
+#[cfg(target_os = "android")]
+pub use camera_availability::{CameraAvailability, CameraAvailabilityError, CameraAvailabilityStatus};
+#[cfg(any(target_os = "android", test))]
 mod camera_metadata;
 #[cfg(any(target_os = "android", test))]
 pub use camera_metadata::{

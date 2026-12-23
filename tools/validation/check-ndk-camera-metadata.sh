@@ -13,6 +13,18 @@ static_assert(sizeof(camera_status_t) == sizeof(int32_t));
 static_assert(offsetof(ACameraIdList, numCameras) == 0);
 static_assert(offsetof(ACameraIdList, cameraIds) == (sizeof(void*) == 8 ? 8 : 4));
 static_assert(sizeof(ACameraIdList) == 2 * sizeof(void*));
+using AvailabilityHook = void (*)(void*, const char*);
+using AvailabilityTable = ACameraManager_AvailabilityCallbacks;
+static_assert(offsetof(AvailabilityTable, context) == 0);
+static_assert(offsetof(AvailabilityTable, onCameraAvailable) == sizeof(void*));
+static_assert(offsetof(AvailabilityTable, onCameraUnavailable) == 2 * sizeof(void*));
+static_assert(sizeof(AvailabilityTable) == 3 * sizeof(void*));
+static_assert(std::is_same_v<decltype(AvailabilityTable::onCameraAvailable), AvailabilityHook>);
+static_assert(std::is_same_v<decltype(AvailabilityTable::onCameraUnavailable), AvailabilityHook>);
+static_assert(std::is_same_v<decltype(&ACameraManager_registerAvailabilityCallback),
+                             camera_status_t (*)(ACameraManager*, const AvailabilityTable*)>);
+static_assert(std::is_same_v<decltype(&ACameraManager_unregisterAvailabilityCallback),
+                             camera_status_t (*)(ACameraManager*, const AvailabilityTable*)>);
 static_assert(std::is_same_v<decltype(ACameraIdList::cameraIds), const char**>);
 static_assert(std::is_same_v<decltype(&ACameraManager_getCameraIdList),
                              camera_status_t (*)(ACameraManager*, ACameraIdList**)>);

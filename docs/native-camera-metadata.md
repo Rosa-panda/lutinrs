@@ -313,3 +313,23 @@ independently selected ID remains in the list after destroying the manager.
 
 References: [public NDK manager](https://developer.android.com/ndk/reference/group/camera#acameramanager_getcameraidlist)
 and the [pinned AOSP native manager](https://android.googlesource.com/platform/frameworks/av/+/648703351fd78c1704fa413c0f375198e36039d1/camera/ndk/NdkCameraManager.cpp).
+
+### Observe readiness for one selected camera
+
+`subscribe_availability(id)` borrows the app's camera manager and yields
+the latest public readiness hint for that exact caller-chosen ID. The
+initial state is unknown until Android reports it. Changes are coalesced;
+the library neither retains the callback's ID after return nor reveals
+which app or policy caused a state change. Readiness isn't permission or
+a guarantee that the next open will succeed. No camera is opened.
+
+The native callback has a never-reused opaque registration key. The
+registry entry is invalidated before unregister; a queued event can
+never dereference a freed Rust object, and a callback already in progress
+holds only an independent Arc to inert state. Explicit close reports
+platform failure; Drop attempts the same cleanup. The API 35 fixture
+checks fresh initial delivery across two subscriptions on a virtual
+camera without opening it.
+
+References: [NDK availability callbacks](https://developer.android.com/ndk/reference/group/camera#acameramanager_registeravailabilitycallback)
+and [pinned AOSP queuing and unregister semantics](https://android.googlesource.com/platform/frameworks/av/+/648703351fd78c1704fa413c0f375198e36039d1/camera/ndk/impl/ACameraManager.cpp).

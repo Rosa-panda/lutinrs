@@ -37,6 +37,22 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         }
         let selected = std::ffi::CString::new(fixture_id.to_string())
             .map_err(|_| CameraMetadataError::InvalidCameraId)?;
+        for _ in 0..2 {
+            let Ok(subscription) = source.subscribe_availability(selected.as_c_str()) else {
+                return Ok(64);
+            };
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while subscription.latest() == lutin_android_bridge::native::CameraAvailabilityStatus::Unknown
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            if subscription.latest() != lutin_android_bridge::native::CameraAvailabilityStatus::Available
+                || subscription.close().is_err()
+            {
+                return Ok(65);
+            }
+        }
         let visible = source.visible_ids()?;
         let mut catalog = source.characteristics(&selected)?;
         drop(source);
