@@ -82,6 +82,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int communicationRouteFixtureCount();
     private static native AudioManager.OnAudioFocusChangeListener newAudioFocusFixture(ClassLoader loader);
     private static native int audioFocusFixtureCount();
+    private static native int verifyIncomingDial(android.content.Intent intent, int scenario);
     private static native int verifyOutputProfiles(android.content.Context context, int sinks, int profiles,
             int pcm16, int pcmFloat, int noEncapsulation, int stereo, int back51, int side51);
     private static native int verifyMissingDocumentGrant(Context context, android.content.Intent intent);
@@ -537,6 +538,19 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             result.putString("lutinrs_generated_audio_focus_listener",
                     "verified Rust-generated signed focus callback and SDK request construction without requesting focus");
 
+            String[] dialFixtureUris = { "tel:%2B12025550123", "tel:2025550123", null, "tel:2025550123",
+                    "tel:*%2306%23", "tel:2025550123#", "tel://2025550123", "tel:%252B12025550123",
+                    "content://fixture/2025550123", "tel:" + new String(new char[96]).replace('\0', '1'),
+                    "tel:2025550123;ext=12", "tel:%00" };
+            for (int scenario = 0; scenario < dialFixtureUris.length; ++scenario) {
+                android.net.Uri data = dialFixtureUris[scenario] == null ? null : android.net.Uri.parse(dialFixtureUris[scenario]);
+                android.content.Intent dial = new android.content.Intent(
+                        scenario == 3 ? "android.intent.action.CALL" : "android.intent.action.DIAL", data);
+                if (verifyIncomingDial(dial, scenario) != 0)
+                    throw new IllegalStateException("incoming dial classification " + scenario);
+            }
+            result.putString("lutinrs_incoming_dial_prefill",
+                    "verified platform URI plain dial prefill classification without launching a dialer");
             int outputProfileStatus = verifyOutputProfiles(getTargetContext(), sinks, profiles,
                     AudioFormat.ENCODING_PCM_16BIT, AudioFormat.ENCODING_PCM_FLOAT,
                     AudioProfile.AUDIO_ENCAPSULATION_TYPE_NONE, AudioFormat.CHANNEL_OUT_STEREO,

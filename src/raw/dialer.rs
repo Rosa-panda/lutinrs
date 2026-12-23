@@ -1,7 +1,7 @@
 //! User-mediated system dialer handoff. This module never places a call.
 use super::super::{Env, Error, JValue, OwnedRef};
 use super::{
-    calls::{copy_string, method_id, object_no_args},
+    calls::{copy_string, copy_string_bounded, method_id, object_no_args},
     intent::new_key,
     MainThread,
 };
@@ -46,6 +46,124 @@ impl<'number> DialNumber<'number> {
 
 const ACTION: &str = "android.intent.action.DIAL";
 const SCHEME: &str = "tel";
+
+const MAX_DIAL_URI_ENCODED: usize = 64;
+const MAX_DIAL_DECODED: usize = 21;
+
+/// Read-only, caller-supplied input to the app's own dial screen.
+/// Receiving this result never means the visible user requested a call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IncomingDialIntent {
+    Unrelated,
+    WithoutNumber,
+    UnsupportedNumber,
+    Number(ReceivedDialNumber),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ReceivedDialNumber(String);
+impl core::fmt::Debug for ReceivedDialNumber {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ReceivedDialNumber").finish_non_exhaustive()
+    }
+}
+impl ReceivedDialNumber {
+    /// Use only as a dial-screen prefill. Do not record in logs.
+    pub fn as_str(&self) -> &str { &self.0 }
+
+    /// Borrow the same validated ASCII number used by the explicit
+    /// user-mediated system dialer handoff.
+    pub fn as_dial_number(&self) -> DialNumber<'_> { DialNumber(&self.0) }
+}
+
+/// The caller owns the Java Intent in this frame. Read an immutable payload
+/// from it; any subsequent action requires a separate app decision.
+pub(super) fn inspect_incoming_dial(
+    env: &Env<'_>,
+    object: NonNull<c_void>,
+) -> Result<IncomingDialIntent, Error> {
+    use IncomingDialIntent as D;
+    let class = env.find_class(c"android/content/Intent")?;
+    let action = unsafe { object_no_args(env, object, &class, c"getAction",
+        c"()Ljava/lang/String;", "incoming dial action") };
+    let action = match action {
+        Ok(action) => incoming_string(action, 64)?,
+        Err(Error::NullResult(_)) => None,
+        Err(error) => return Err(error),
+    };
+    if action.as_deref() != Some(ACTION) {
+        return Ok(D::Unrelated);
+    }
+    let uri = match unsafe { object_no_args(env, object, &class, c"getData",
+        c"()Landroid/net/Uri;", "incoming dial URI") }
+    {
+        Ok(uri) => uri,
+        Err(Error::NullResult(_)) => return Ok(D::WithoutNumber),
+        Err(error) => return Err(error),
+    };
+    let class = env.find_class(c"android/net/Uri")?;
+    let scheme = match unsafe { object_no_args(env, uri.ptr, &class, c"getScheme",
+        c"()Ljava/lang/String;", "incoming dial scheme") }
+    {
+        Ok(scheme) => incoming_string(scheme, 3)?,
+        Err(Error::NullResult(_)) => None,
+        Err(error) => return Err(error),
+    };
+    if scheme.as_deref() != Some(SCHEME) {
+        return Ok(D::UnsupportedNumber);
+    }
+    let method = method_id(env, &class, c"isOpaque", c"()Z", "incoming dial URI kind")?;
+    let table = env.ready_table()?;
+    let call = unsafe { addr_of!((*table).call_boolean_method_a).read() }
+        .ok_or(Error::MissingFunction("CallBooleanMethodA"))?;
+    let opaque = unsafe { call(env.ptr.as_ptr(), uri.ptr.as_ptr(), method.as_ptr(), ptr::null()) };
+    if env.exception_pending()? {
+        return Err(Error::PendingException);
+    }
+    if opaque == 0 {
+        return Ok(D::UnsupportedNumber);
+    }
+    match unsafe { object_no_args(env, uri.ptr, &class, c"getEncodedFragment",
+        c"()Ljava/lang/String;", "incoming dial URI fragment") }
+    {
+        Ok(_) => return Ok(D::UnsupportedNumber),
+        Err(Error::NullResult(_)) => {}
+        Err(error) => return Err(error),
+    }
+    // Limit the supplied encoded input before asking Android to decode it.
+    // The decoded result is still untrusted and never decoded a second time.
+    let encoded = unsafe { object_no_args(env, uri.ptr, &class, c"getEncodedSchemeSpecificPart",
+        c"()Ljava/lang/String;", "incoming encoded dial number") };
+    let encoded = match encoded {
+        Ok(value) => incoming_string(value, MAX_DIAL_URI_ENCODED)?,
+        Err(Error::NullResult(_)) => None,
+        Err(error) => return Err(error),
+    };
+    if encoded.is_none() {
+        return Ok(D::UnsupportedNumber);
+    }
+    let decoded = unsafe { object_no_args(env, uri.ptr, &class, c"getSchemeSpecificPart",
+        c"()Ljava/lang/String;", "incoming decoded dial number") };
+    let decoded = match decoded {
+        Ok(value) => incoming_string(value, MAX_DIAL_DECODED)?,
+        Err(Error::NullResult(_)) => None,
+        Err(error) => return Err(error),
+    };
+    let Some(decoded) = decoded else { return Ok(D::UnsupportedNumber) };
+    if DialNumber::new(&decoded).is_err() {
+        return Ok(D::UnsupportedNumber);
+    }
+    Ok(D::Number(ReceivedDialNumber(decoded)))
+}
+
+fn incoming_string(value: OwnedRef<'_, '_>, limit: usize) -> Result<Option<String>, Error> {
+    match copy_string_bounded(value, limit) {
+        Ok((text, _)) => Ok(Some(text)),
+        Err(Error::StringTooLong | Error::InvalidUtf16) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 
 fn phone_uri<'env, 'thread>(
     env: &'env Env<'thread>,

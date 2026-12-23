@@ -125,7 +125,9 @@ pub use voip_account::{
 mod communication_audio;
 #[path = "dialer.rs"]
 mod dialer;
-pub use dialer::{DialNumber, InvalidDialNumber, PreparedSystemDialer};
+pub use dialer::{
+    DialNumber, IncomingDialIntent, InvalidDialNumber, PreparedSystemDialer, ReceivedDialNumber,
+};
 mod dialer_role;
 pub use dialer_role::AppDialerRoleState;
 mod telecom_features;

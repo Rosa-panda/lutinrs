@@ -95,6 +95,7 @@ public final class JniSmoke {
     private static native int clipboard(android.app.Activity activity, boolean nonText);
     private static native int cameraConcurrentStreams(android.content.Context context, int scenario);
     private static native int cameraPair(android.content.Context context, int scenario);
+    private static native int incomingDialFixture(android.content.Intent intent, int scenario);
     private static native int documentRequest(android.app.Activity activity, boolean create);
     private static native int makeSyntheticFd();
     private static native int selectedFd(android.content.Context context, android.content.Intent result);
@@ -434,6 +435,17 @@ public final class JniSmoke {
         catalogFixture.provideCamera = true;
         if (cameraConcurrentStreams(catalogFixture, 11) != 0)
             throw new AssertionError("catalog query did not preserve the platform error");
+        String[] dialFixtureUris = { "tel:%2B12025550123", "tel:2025550123", null, "tel:2025550123",
+                "tel:*%2306%23", "tel:2025550123#", "tel://2025550123", "tel:%252B12025550123",
+                "content://fixture/2025550123", "tel:" + new String(new char[96]).replace('\0', '1'),
+                "tel:2025550123;ext=12", "tel:%00" };
+        for (int scenario = 0; scenario < dialFixtureUris.length; ++scenario) {
+            android.net.Uri data = dialFixtureUris[scenario] == null ? null : android.net.Uri.parse(dialFixtureUris[scenario]);
+            android.content.Intent dial = new android.content.Intent(
+                    scenario == 3 ? "android.intent.action.CALL" : "android.intent.action.DIAL", data);
+            if (incomingDialFixture(dial, scenario) != 0)
+                throw new IllegalStateException("incoming dial classification " + scenario);
+        }
         android.app.Activity document = new android.app.Activity();
         if (documentRequest(document, false) != 0 || document.requestCode != 31
                 || !document.lastStarted.getAction().equals("android.intent.action.OPEN_DOCUMENT")

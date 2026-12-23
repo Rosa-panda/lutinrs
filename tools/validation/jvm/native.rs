@@ -2705,3 +2705,23 @@ extern "system" fn Java_JniSmoke_cameraConcurrentStreams(
     }
     0
 }
+
+#[no_mangle]
+extern "system" fn Java_JniSmoke_incomingDialFixture(
+    ptr: *mut c_void, _: *mut c_void, intent: *mut c_void, scenario: i32,
+) -> i32 {
+    use raw::android::IncomingDialIntent as D;
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 1 };
+    let Some(intent) = NonNull::new(intent) else { return 2 };
+    let Ok(view) = (unsafe { env.borrow_intent(intent) }) else { return 3 };
+    let Ok(result) = view.incoming_plain_dial() else { return 4 };
+    match (scenario, result) {
+        (0, D::Number(number)) if number.as_str() == "+12025550123" => {
+            if format!("{number:?}").contains("5550123") { return 5; }
+        }
+        (1, D::Number(number)) if number.as_str() == "2025550123" => {}
+        (2, D::WithoutNumber) | (3, D::Unrelated) | (4..=11, D::UnsupportedNumber) => {}
+        _ => return 6,
+    }
+    0
+}

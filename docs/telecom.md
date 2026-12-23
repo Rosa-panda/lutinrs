@@ -577,3 +577,21 @@ negative, and unrecognized signed callback values by direct invocation.
 
 See [AudioManager focus callback](https://developer.android.com/reference/android/media/AudioManager.OnAudioFocusChangeListener)
 and [Android 15 AudioFocusRequest](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/media/java/android/media/AudioFocusRequest.java#L405-L412).
+
+### Classify incoming dial-screen prefills
+
+`ActivityIntent::incoming_plain_dial` inspects this app's received
+`ACTION_DIAL` only and returns a redacted, owned plain number for the
+app to display. No-data, unsupported data and unrelated actions
+(including `ACTION_CALL`) stay distinct. An opaque `tel:` URI may
+contain percent-encoded ASCII digits or a leading +; Android decodes it
+once, after a small bound on the encoded payload, and Rust then applies
+the existing plain-ASCII number rules. Fragments, control characters,
+separators that act as post-dial or service commands, nested percent
+encoding and foreign URI schemes are not accepted.
+
+Receiving or decoding an Intent does not authorize immediate dialing.
+The API does not open an Activity, read contacts, initiate a call or
+log a number. Use the explicit user action separately. See
+[Android ACTION_DIAL](https://developer.android.com/reference/android/content/Intent#ACTION_DIAL)
+and [Android 15 URI component decoding](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/net/Uri.java).

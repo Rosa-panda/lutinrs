@@ -427,6 +427,12 @@ impl ActivityIntent<'_, '_> {
         self.text_metadata(c"getDataString")
     }
 
+    /// Inspect an incoming ACTION_DIAL as a plain, untrusted dial-screen
+    /// prefill. Does not launch the dialer, resolve contacts, or place calls.
+    pub fn incoming_plain_dial(&self) -> Result<super::dialer::IncomingDialIntent, Error> {
+        super::dialer::inspect_incoming_dial(self.reader.env, self.intent.ptr)
+    }
+
     /// Read the flags returned on this exact Intent without granting access.
     pub fn flags(&self) -> Result<i32, Error> {
         let env = self.reader.env;
