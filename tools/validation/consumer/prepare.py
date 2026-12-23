@@ -32,6 +32,19 @@ guards = [expr for expr in ("submitted", "self.submitted")
 if len(guards) != 1:
     raise ValueError("expected exactly one generated host submission guard")
 guard = guards[0]
+# Android can recreate NativeActivity in the same PID during initial
+# configuration. This smoke contract is per process, not per instance.
+# Gate the attempt before submission; never filter duplicate evidence.
+if guard == "self.submitted":
+    replace_once(
+        "if matches!(event, ActivityEvent::Resume) && !self.submitted {",
+        "if matches!(event, ActivityEvent::Resume) && !self.submitted && device::claim_process() {",
+    )
+else:
+    replace_once(
+        "PollEvent::Main(MainEvent::Resume { .. }) if !submitted => match submit_host(&app) {",
+        "PollEvent::Main(MainEvent::Resume { .. }) if !submitted && device::claim_process() => match submit_host(&app) {",
+    )
 replace_once(
     f"Ok(()) => {guard} = true,",
     """Ok(()) => {

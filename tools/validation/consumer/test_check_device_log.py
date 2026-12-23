@@ -39,6 +39,9 @@ class ConsumerEvidence(unittest.TestCase):
                 check(sample()[:-1] + [replacement], 4722, 35, "aarch64")
         with self.assertRaises(InvalidEvidence):
             check(sample() + [line(UNSUPPORTED, tid=4747)], 4722, 35, "aarch64")
+        for duplicate in sample()[:2]:
+            with self.assertRaisesRegex(InvalidEvidence, "duplicate or conflicting"):
+                check(sample()[:2] + [duplicate] + sample()[2:], 4722, 35, "aarch64")
 
     def test_rejects_crash_even_if_success_markers_exist(self):
         for crash in [

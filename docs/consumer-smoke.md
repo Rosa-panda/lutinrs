@@ -286,3 +286,11 @@ conditions now have an independent acceptance check using NDK readelf and
 SDK zipalign. Binary alignment is not runtime testing on a 16 KiB device.
 Existing applications linking the library should set their own final native
 linker flags if their build system does not already handle this.
+
+The evidence contract is one submission per process, not one Activity
+instance. Android can [recreate an Activity on configuration changes](https://developer.android.com/guide/topics/resources/runtime-changes)
+before the cold launch settles. The acceptance-only preparation adds a
+process latch before the bridge submission; the generated application
+starter itself remains unchanged. A failed attempt still emits an error,
+and the validator still rejects duplicate or conflicting evidence. A
+force-stop and a new PID intentionally run the acceptance again.

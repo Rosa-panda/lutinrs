@@ -1,5 +1,13 @@
 //! Test-fixture-only, app-process evidence; no device or account identifiers.
 use lutin_android_bridge::{native::NativePageSize, raw::Env};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// This disposable acceptance exercise runs once per app process, even
+/// when Android creates another Activity instance in that process.
+pub(super) fn claim_process() -> bool {
+    static ATTEMPTED: AtomicBool = AtomicBool::new(false);
+    !ATTEMPTED.swap(true, Ordering::Relaxed)
+}
 
 pub(super) fn page_size() -> Result<usize, String> {
     let page = NativePageSize::current().map_err(|e| format!("native page size: {e}"))?.bytes();
