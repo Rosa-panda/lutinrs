@@ -3488,6 +3488,22 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                                         {
                                             return Err("merged GPU sync-file did not preserve both dependencies".into());
                                         }
+                                        use lutin_android_bridge::native::{NativeEventCounter, NativeSyncFence, SyncFenceGroupWait};
+                                        let mut cancel = NativeEventCounter::new()?;
+                                        let one = std::num::NonZeroU64::MIN;
+                                        cancel.sender()?.notify(one)?;
+                                        let inputs = [&early, &fence];
+                                        if NativeSyncFence::wait_all_cancellable(&inputs, std::time::Duration::ZERO, &cancel)?
+                                            != SyncFenceGroupWait::Cancelled || cancel.try_take()? != Some(one)
+                                        {
+                                            return Err("native sync group did not preserve cancellation priority".into());
+                                        }
+                                        if NativeSyncFence::wait_all_cancellable(&inputs, std::time::Duration::from_millis(100), &cancel)?
+                                            != SyncFenceGroupWait::AllSignaled
+                                        {
+                                            return Err("native sync group did not observe both original fences".into());
+                                        }
+                                        log::info!("LutinRS verified native grouped GPU fences survive cancellation without merging");
                                         log::info!("LutinRS verified native sync-fence polling and terminal status");
                                         return Ok(combined);
                                     }

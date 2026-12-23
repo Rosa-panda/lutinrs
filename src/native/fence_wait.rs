@@ -53,6 +53,7 @@ mod owned_read_poll {
     type Nfds = core::ffi::c_ulong;
 
     #[repr(C)]
+    #[derive(Clone, Copy)]
     struct PollFd {
         fd: i32,
         events: i16,
@@ -78,8 +79,8 @@ mod owned_read_poll {
     }
 
     fn poll_live(descriptors: &mut [PollFd], timeout_ms: i32) -> io::Result<()> {
-        // SAFETY: private callers supply one or two live borrowed FDs
-        // and one writable pollfd per descriptor, within both nfds_t widths.
+        // SAFETY: private callers supply fixed bounded writable arrays.
+        // Each entry is a borrowed live FD or poll's ignored negative fd.
         let result = unsafe {
             poll(
                 descriptors.as_mut_ptr(),
@@ -140,17 +141,83 @@ mod owned_read_poll {
             )),
         }
     }
+    pub(in crate::native) const MAX_POLL_READ_GROUP: usize = 8;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(in crate::native) enum CancellableGroupReadiness {
+        Ready(u16),
+        Cancelled,
+    }
+
+    pub(in crate::native) fn read_many_or_cancel_once(
+        inputs: &[Option<BorrowedFd<'_>>],
+        cancellation: BorrowedFd<'_>,
+        timeout_ms: i32,
+    ) -> io::Result<CancellableGroupReadiness> {
+        if !(1..=MAX_POLL_READ_GROUP).contains(&inputs.len()) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "native poll group size out of bounds"));
+        }
+        let ignore = PollFd { fd: -1, events: 0, revents: 0 };
+        let mut descriptors = [ignore; MAX_POLL_READ_GROUP + 1];
+        descriptors[0] = readable(cancellation);
+        for (entry, fd) in descriptors[1..].iter_mut().zip(inputs) {
+            if let Some(fd) = fd {
+                *entry = readable(*fd);
+            }
+        }
+        poll_live(&mut descriptors[..=inputs.len()], timeout_ms)?;
+        match descriptors[0].revents {
+            events if events & POLLIN != 0 => return Ok(CancellableGroupReadiness::Cancelled),
+            0 => {}
+            _ => return Err(io::Error::other("unexpected cancellation eventfd readiness")),
+        }
+        let mut mask = 0_u16;
+        for (index, descriptor) in descriptors[1..=inputs.len()].iter().enumerate() {
+            if read_or_terminal(descriptor.revents)? {
+                mask |= 1 << index;
+            }
+        }
+        Ok(CancellableGroupReadiness::Ready(mask))
+    }
+
 }
 
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 pub(super) use owned_read_poll::{
-    read_or_cancel_once, read_or_terminal_once, CancellableReadiness,
+    read_many_or_cancel_once, read_or_cancel_once, read_or_terminal_once, CancellableGroupReadiness,
+    CancellableReadiness,
 };
+#[cfg(target_os = "android")]
+pub(super) use owned_read_poll::MAX_POLL_READ_GROUP;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn group_poll_observes_only_live_slots_and_cancellation_wins() {
+        use crate::native::NativeEventCounter;
+        use std::num::NonZeroU64;
+        let mut a = NativeEventCounter::new().unwrap();
+        let b = NativeEventCounter::new().unwrap();
+        let mut cancel = NativeEventCounter::new().unwrap();
+        a.sender().unwrap().notify(NonZeroU64::MIN).unwrap();
+        b.sender().unwrap().notify(NonZeroU64::MIN).unwrap();
+        cancel.sender().unwrap().notify(NonZeroU64::MIN).unwrap();
+        assert_eq!(read_many_or_cancel_once(
+            &[Some(a.borrowed_poll_fd()), None, Some(b.borrowed_poll_fd())], cancel.borrowed_poll_fd(), 0,
+        ).unwrap(), CancellableGroupReadiness::Cancelled);
+        assert_eq!(cancel.try_take().unwrap(), Some(NonZeroU64::MIN));
+        assert_eq!(read_many_or_cancel_once(
+            &[Some(a.borrowed_poll_fd()), None, Some(b.borrowed_poll_fd())], cancel.borrowed_poll_fd(), 0,
+        ).unwrap(), CancellableGroupReadiness::Ready(0b101));
+        assert_eq!(a.try_take().unwrap(), Some(NonZeroU64::MIN));
+        assert_eq!(read_many_or_cancel_once(
+            &[Some(a.borrowed_poll_fd()), None, Some(b.borrowed_poll_fd())], cancel.borrowed_poll_fd(), 0,
+        ).unwrap(), CancellableGroupReadiness::Ready(0b100));
+    }
 
     #[test]
     fn bounded_poll_wait_recomputes_time_left_after_interruption() {

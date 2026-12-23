@@ -2,7 +2,8 @@
 use super::{
     event_counter::NativeEventCounter,
     fence_wait::{
-        read_or_cancel_once, read_or_terminal_once, wait_until_ready, CancellableReadiness,
+        read_many_or_cancel_once, read_or_cancel_once, read_or_terminal_once, wait_until_ready,
+        CancellableGroupReadiness, CancellableReadiness, MAX_POLL_READ_GROUP,
     },
     SyncFenceStatus,
 };
@@ -39,6 +40,16 @@ pub enum CancellableSyncFenceWait {
     TimedOut,
     Cancelled,
     Observed(SyncFenceStatus),
+}
+
+pub const MAX_NATIVE_SYNC_FENCE_GROUP: usize = MAX_POLL_READ_GROUP;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SyncFenceGroupWait {
+    AllSignaled,
+    TimedOut,
+    Cancelled,
+    Failed { index: usize, status: SyncFenceStatus },
 }
 
 /// One independently owned descriptor for an app GPU, CPU-unlock or
@@ -125,6 +136,64 @@ impl NativeSyncFence {
             Ok(observed.is_some())
         })?;
         Ok(observed.unwrap_or(CancellableSyncFenceWait::TimedOut))
+    }
+
+    /// Wait on one to eight borrowed app-owned fences, without merging
+    /// files or losing which dependency failed. AllSignaled is returned
+    /// only after checking each native terminal status. Completed fences
+    /// are excluded from subsequent polls within the same deadline.
+    /// Cancellation wins in an observation containing both signals; it
+    /// does not consume the cancellation counter or modify GPU work.
+    pub fn wait_all_cancellable(
+        fences: &[&Self],
+        timeout: Duration,
+        cancellation: &NativeEventCounter,
+    ) -> io::Result<SyncFenceGroupWait> {
+        if !(1..=MAX_NATIVE_SYNC_FENCE_GROUP).contains(&fences.len()) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "native sync group needs one to eight fences"));
+        }
+        let mut pending = [None; MAX_NATIVE_SYNC_FENCE_GROUP];
+        for (slot, fence) in pending.iter_mut().zip(fences) {
+            *slot = Some(fence.as_fd());
+        }
+        let mut count = fences.len();
+        let mut outcome = SyncFenceGroupWait::TimedOut;
+        wait_until_ready(timeout, Instant::now, |millis| {
+            let ready = match read_many_or_cancel_once(
+                &pending[..fences.len()], cancellation.borrowed_poll_fd(), millis,
+            )? {
+                CancellableGroupReadiness::Cancelled => {
+                    outcome = SyncFenceGroupWait::Cancelled;
+                    return Ok(true);
+                }
+                CancellableGroupReadiness::Ready(mask) => mask,
+            };
+            for (index, fence) in fences.iter().enumerate() {
+                if ready & (1 << index) == 0 {
+                    continue;
+                }
+                match fence.status()? {
+                    SyncFenceStatus::Signaled => {
+                        pending[index] = None;
+                        count -= 1;
+                    }
+                    SyncFenceStatus::Pending => {
+                        return Err(io::Error::other("polled sync file is still pending"));
+                    }
+                    status => {
+                        outcome = SyncFenceGroupWait::Failed { index, status };
+                        return Ok(true);
+                    }
+                }
+            }
+            if count == 0 {
+                outcome = SyncFenceGroupWait::AllSignaled;
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        })?;
+        Ok(outcome)
     }
 
     /// Query the aggregate status without blocking for signal. This may
