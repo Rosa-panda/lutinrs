@@ -5051,9 +5051,12 @@ fn verify_native_work_timing() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::measure_native_work;
     use std::{hint::black_box, time::Duration};
     // Exercise only a synthetic test workload and sleep on the native worker.
+    // Keep the measured worker active long enough for a coarse virtual
+    // thread-CPU clock to distinguish this from the empty control interval.
+    const ITERATIONS: u64 = 1_048_576;
     let (result, busy) = measure_native_work(|| {
-        let mut accumulator = 0_u32;
-        for i in 0..8192 {
+        let mut accumulator = 0_u64;
+        for i in 0..ITERATIONS {
             accumulator = accumulator.wrapping_add(black_box(i));
         }
         accumulator
@@ -5062,13 +5065,15 @@ fn verify_native_work_timing() -> Result<(), Box<dyn std::error::Error>> {
     let sleep = Duration::from_millis(20);
     let (_, idle) = measure_native_work(|| std::thread::sleep(sleep));
     let idle = idle?;
-    if result != 33_550_336
+    if result != ITERATIONS * (ITERATIONS - 1) / 2
         || busy.thread_cpu.is_zero()
         || busy.thread_cpu > busy.elapsed + Duration::from_millis(2)
         || idle.elapsed < sleep
         || idle.elapsed.saturating_sub(idle.thread_cpu) < sleep / 2
     {
-        return Err("native elapsed versus calling-thread CPU clock mismatch".into());
+        return Err(format!(
+            "native elapsed versus calling-thread CPU clock mismatch: result={result}, busy={busy:?}, idle={idle:?}"
+        ).into());
     }
     use lutin_android_bridge::native::{ProcessCpuSample, ProcessResourceUsage};
     let usage_before = ProcessResourceUsage::snapshot()?;
