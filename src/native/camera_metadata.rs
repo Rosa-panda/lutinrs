@@ -64,6 +64,7 @@ pub enum CameraMetadataError {
     MalformedTimestampSource,
     MalformedLensIntrinsics,
     MalformedLegacyLensDistortion,
+    MalformedZoomCapabilities,
     InconsistentTag,
     UnknownType(u8),
     InvalidStorage,
@@ -236,6 +237,150 @@ impl CameraSensorRegion {
     fn encloses(self, inner: Self) -> bool {
         self.left <= inner.left && self.top <= inner.top
             && self.right >= inner.right && self.bottom >= inner.bottom
+    }
+}
+
+/// Camera controls reported by static characteristics, not actual capture results.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraZoomCapabilities {
+    ratio: Option<[f32; 2]>,
+    maximum_digital_crop: Option<f32>,
+    crop_mode: Option<CameraCroppingType>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CameraCroppingType {
+    CenterOnly,
+    Freeform,
+    Unknown(u8),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CameraZoomPlan {
+    /// Use CONTROL_ZOOM_RATIO; any crop is separate and only for aspect ratio.
+    ZoomRatio(f32),
+    /// Keep ratio at neutral/default. NDK crop tuple is left, top, width, height.
+    CenteredDigitalCrop([u32; 4]),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CameraZoomPlanError {
+    InvalidRatio,
+    OutsideRange,
+    Unreported,
+}
+
+impl CameraZoomCapabilities {
+    pub fn zoom_ratio_range(self) -> Option<[f32; 2]> {
+        self.ratio
+    }
+
+    pub fn maximum_digital_crop(self) -> Option<f32> {
+        self.maximum_digital_crop
+    }
+
+    pub fn cropping_type(self) -> Option<CameraCroppingType> {
+        self.crop_mode
+    }
+
+    /// Prefer the explicitly reported ratio control. Only fall back to a
+    /// centered crop when ratio control is absent and a digital limit is
+    /// present. For crop planning supply the active array for the selected
+    /// distortion-correction mode; this helper does not select that domain.
+    /// The platform may adjust the suggested rectangle before capture.
+    pub fn plan_centered(
+        self,
+        requested: f32,
+        crop_basis: CameraSensorRegion,
+    ) -> Result<CameraZoomPlan, CameraZoomPlanError> {
+        if !requested.is_finite() || requested <= 0.0 {
+            return Err(CameraZoomPlanError::InvalidRatio);
+        }
+        if let Some([min, max]) = self.ratio {
+            return if (min..=max).contains(&requested) {
+                Ok(CameraZoomPlan::ZoomRatio(requested))
+            } else {
+                Err(CameraZoomPlanError::OutsideRange)
+            };
+        }
+        let max = self.maximum_digital_crop.ok_or(CameraZoomPlanError::Unreported)?;
+        if !(1.0..=max).contains(&requested) {
+            return Err(CameraZoomPlanError::OutsideRange);
+        }
+        let (left, top) = crop_basis.origin();
+        let (width, height) = crop_basis.size();
+        // Round up to retain at least the dimensions requested; rounding
+        // downward could request more magnification than the reported cap.
+        let retained = |source: u32| (f64::from(source) / f64::from(requested)).ceil() as u32;
+        let (w, h) = (retained(width), retained(height));
+        Ok(CameraZoomPlan::CenteredDigitalCrop([
+            left + (width - w) / 2,
+            top + (height - h) / 2,
+            w,
+            h,
+        ]))
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+fn zoom_capabilities(
+    ratio: Option<CameraMetadataValues<'_>>,
+    maximum_digital_crop: Option<CameraMetadataValues<'_>>,
+    crop_mode: Option<CameraMetadataValues<'_>>,
+) -> Result<CameraZoomCapabilities, CameraMetadataError> {
+    use CameraMetadataError::MalformedZoomCapabilities;
+    let ratio = match ratio {
+        None => None,
+        Some(CameraMetadataValues::Float(&[min, max]))
+            if min.is_finite() && max.is_finite() && min > 0.0 && min <= 1.0 && max >= 1.0 =>
+        {
+            Some([min, max])
+        }
+        _ => return Err(MalformedZoomCapabilities),
+    };
+    let maximum_digital_crop = match maximum_digital_crop {
+        None => None,
+        Some(CameraMetadataValues::Float(&[max])) if max.is_finite() && max >= 1.0 => Some(max),
+        _ => return Err(MalformedZoomCapabilities),
+    };
+    let crop_mode = match crop_mode {
+        None => None,
+        Some(CameraMetadataValues::Bytes(&[mode])) => Some(match mode {
+            0 => CameraCroppingType::CenterOnly,
+            1 => CameraCroppingType::Freeform,
+            other => CameraCroppingType::Unknown(other),
+        }),
+        _ => return Err(MalformedZoomCapabilities),
+    };
+    Ok(CameraZoomCapabilities { ratio, maximum_digital_crop, crop_mode })
+}
+
+#[cfg(test)]
+#[test]
+fn zoom_planning_keeps_ratio_and_digital_crop_separate() {
+    let active = CameraSensorRegion::from_tag(&[17, 19, 321, 241]).unwrap();
+    let modern = zoom_capabilities(
+        Some(CameraMetadataValues::Float(&[0.5, 3.0])),
+        Some(CameraMetadataValues::Float(&[4.0])),
+        Some(CameraMetadataValues::Bytes(&[1])),
+    ).unwrap();
+    assert_eq!(modern.plan_centered(0.5, active), Ok(CameraZoomPlan::ZoomRatio(0.5)));
+    assert_eq!(modern.plan_centered(4.0, active), Err(CameraZoomPlanError::OutsideRange));
+    let digital = zoom_capabilities(None, Some(CameraMetadataValues::Float(&[2.0])), None).unwrap();
+    assert_eq!(digital.plan_centered(2.0, active), Ok(CameraZoomPlan::CenteredDigitalCrop([97, 79, 161, 121])));
+    assert_eq!(digital.plan_centered(1.0, active), Ok(CameraZoomPlan::CenteredDigitalCrop([17, 19, 321, 241])));
+    assert_eq!(digital.plan_centered(0.99, active), Err(CameraZoomPlanError::OutsideRange));
+    assert_eq!(digital.plan_centered(f32::NAN, active), Err(CameraZoomPlanError::InvalidRatio));
+    assert_eq!(
+        zoom_capabilities(None, None, Some(CameraMetadataValues::Bytes(&[19]))).unwrap().cropping_type(),
+        Some(CameraCroppingType::Unknown(19)),
+    );
+    assert_eq!(zoom_capabilities(None, None, None).unwrap().plan_centered(1.0, active), Err(CameraZoomPlanError::Unreported));
+    for values in [&[0.0, 2.0][..], &[0.75], &[1.1, 2.0], &[0.9, f32::INFINITY], &[0.5, 0.9]] {
+        assert_eq!(
+            zoom_capabilities(Some(CameraMetadataValues::Float(values)), None, None),
+            Err(CameraMetadataError::MalformedZoomCapabilities),
+        );
     }
 }
 
@@ -1127,6 +1272,9 @@ mod android {
     }
 
     const METADATA_NOT_FOUND: i32 = -10004;
+    const CONTROL_ZOOM_RATIO_RANGE: u32 = 0x0001_002e;
+    const MAX_DIGITAL_ZOOM: u32 = 0x000d_0004;
+    const CROPPING_TYPE: u32 = 0x000d_000d;
     const STREAM_CONFIGURATIONS: u32 = 0x000d_000a;
     const MIN_FRAME_DURATIONS: u32 = 0x000d_000b;
     const STALL_DURATIONS: u32 = 0x000d_000c;
@@ -1453,6 +1601,28 @@ mod android {
 
         /// Read the raw and corrected sensor coordinate bounds without
         /// opening a camera. NDK int32 extents are not right/bottom values.
+        /// Read advertising metadata only. Missing tags stay absent and no
+        /// camera, permission prompt, or capture session is created.
+        pub fn zoom_capabilities(&mut self) -> Result<CameraZoomCapabilities, CameraMetadataError> {
+            let ratio = match self.entry(CONTROL_ZOOM_RATIO_RANGE)? {
+                None => None,
+                Some(CameraMetadataValues::Float(values)) => Some(
+                    <[f32; 2]>::try_from(values).map_err(|_| CameraMetadataError::MalformedZoomCapabilities)?
+                ),
+                Some(_) => return Err(CameraMetadataError::MalformedZoomCapabilities),
+            };
+            let maximum = match self.entry(MAX_DIGITAL_ZOOM)? {
+                None => None,
+                Some(CameraMetadataValues::Float(&[max])) => Some([max]),
+                Some(_) => return Err(CameraMetadataError::MalformedZoomCapabilities),
+            };
+            zoom_capabilities(
+                ratio.as_ref().map(|x| CameraMetadataValues::Float(x)),
+                maximum.as_ref().map(|x| CameraMetadataValues::Float(x)),
+                self.entry(CROPPING_TYPE)?,
+            )
+        }
+
         pub fn sensor_arrays(&mut self) -> Result<CameraSensorArrays, CameraMetadataError> {
             const ACTIVE_ARRAY: u32 = 0x000f_0000;
             const PIXEL_ARRAY: u32 = 0x000f_0006;

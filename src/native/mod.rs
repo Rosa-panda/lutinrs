@@ -220,6 +220,7 @@ pub use camera_topology::{CameraLogicalTopology, PhysicalCameraIds};
 #[cfg(any(target_os = "android", test))]
 pub use camera_metadata::{
     CameraAeRateRange, CameraAeRateRanges, CameraAeTargetAssessment, CameraCaptureProgress, CameraCaptureSync, CameraControlSyncLatency, CameraHardwareLevel, CameraLegacyBrownConrady, CameraLensFacing, CameraLensIntrinsics, CameraManualPreflight, CameraManualSensorAssessment, CameraManualSensorLimits, CameraManualSensorTarget, CameraMetadataError, CameraMetadataValues,
+    CameraCroppingType, CameraZoomCapabilities, CameraZoomPlan, CameraZoomPlanError,
     CameraOutputCapacityCheck, CameraOutputCounts, CameraOutputTiming, CameraPlacement, CameraRational, CameraRequestPipeline, CameraSensorArrays, CameraSensorOrientation, CameraSensorRegion, CameraStreamCatalog,
     CameraTimestampSource,
     CameraStreamDirection, CameraStreamMode,

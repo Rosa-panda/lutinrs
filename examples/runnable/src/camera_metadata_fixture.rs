@@ -201,6 +201,20 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         {
             return Ok(59);
         }
+        let zoom = view.zoom_capabilities()?;
+        let Some(max_digital) = zoom.maximum_digital_crop() else { return Ok(114); };
+        use lutin_android_bridge::native::{CameraZoomPlan, CameraZoomPlanError};
+        let neutral = if zoom.zoom_ratio_range().is_some() {
+            CameraZoomPlan::ZoomRatio(1.0)
+        } else {
+            CameraZoomPlan::CenteredDigitalCrop([left, top, active_width, active_height])
+        };
+        if zoom.plan_centered(1.0, active) != Ok(neutral)
+            || zoom.plan_centered(0.0, active) != Err(CameraZoomPlanError::InvalidRatio)
+            || !(1.0..=max_digital).contains(&1.0)
+        {
+            return Ok(115);
+        }
         let limits = view.manual_sensor_limits()?;
         if limits.exposure.is_none() && limits.sensitivity_iso.is_none()
             && limits.maximum_analog_iso.is_none() && limits.maximum_frame_duration.is_none()
@@ -283,6 +297,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         if second.legacy_lens_distortion()? != legacy_fit {
             return Ok(57);
         }
+        if second.zoom_capabilities()? != zoom { return Ok(116); }
         if second.sensor_arrays()? != arrays {
             return Ok(39);
         }
@@ -337,6 +352,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         Err(CameraMetadataError::MalformedTimestampSource) => 26,
         Err(CameraMetadataError::MalformedLensIntrinsics) => 51,
         Err(CameraMetadataError::MalformedLegacyLensDistortion) => 58,
+        Err(CameraMetadataError::MalformedZoomCapabilities) => 117,
         Err(CameraMetadataError::MalformedAeRates) => 29,
         Err(CameraMetadataError::MalformedOutputCapacity) => 33,
         Err(CameraMetadataError::MalformedDynamicRangeProfiles) => 61,

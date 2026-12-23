@@ -212,6 +212,25 @@ A positive preflight does not mean a real configured session including
 other streams will accept the request. The emulator fixture checks
 static reads and a deliberately invalid target without attempting capture.
 
+### Preflight camera zoom without opening a capture session
+
+`CameraMetadataRef::zoom_capabilities` keeps the optional API 30
+`CONTROL_ZOOM_RATIO_RANGE`, digital-crop maximum, and cropping type separate.
+An explicitly advertised zoom ratio can widen the field of view below 1×.
+`plan_centered` prefers that control and reports requests outside its range,
+rather than quietly switching controls. When only a digital crop limit is
+available, it computes `[left, top, width, height]` in the *supplied* active
+array, rounding the retained dimensions up. Pass the camera's correct
+coordinate domain for the chosen distortion-correction mode. A device may
+adjust the suggested crop, and a ratio plan is not a freeform crop request.
+Nothing is submitted to Camera2, and missing metadata is not invented.
+
+[Android CameraCharacteristics](https://developer.android.com/reference/android/hardware/camera2/CameraCharacteristics#CONTROL_ZOOM_RATIO_RANGE)
+and [NDK camera metadata tags](https://android.googlesource.com/platform/frameworks/av/+/refs/tags/android-15.0.0_r1/camera/ndk/include/camera/NdkCameraMetadataTags.h)
+describe the two controls. Host tests cover sub-1× zoom, missing/malformed
+metadata and odd-sized centered crop; the emulator proof uses static
+metadata from the disposable virtual camera, not physical optics.
+
 ### Standard-resolution optical intrinsics
 
 `CameraMetadataRef::lens_intrinsics` reads the optional NDK
