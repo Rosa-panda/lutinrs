@@ -207,6 +207,11 @@ jobs:
           fi
           cd "$RUNNER_TEMP/consumer-smoke"
           cargo generate-lockfile
+          if (( ANDROID_TEST_API >= 35 )); then
+            # Copy only the unbuilt project so both ABI builds start with the
+            # same generated sources and immutable dependency resolution.
+            cp -a . "$RUNNER_TEMP/consumer-arm64"
+          fi
           cargo fetch --locked --target x86_64-linux-android
           CARGO_NET_OFFLINE=true cargo apk build --target x86_64-linux-android
           mapfile -t dex_files < <(find target/x86_64-linux-android/debug/build -type f -path '*/out/callback.dex')
@@ -215,6 +220,27 @@ jobs:
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --apk target/debug/apk/consumer-smoke.apk --package dev.example.consumer \
             --min-api 26 --abi x86_64 --library libconsumer_smoke.so --dex "${dex_files[0]}"
+      - name: Build and verify the same independent consumer for ARM64
+        if: env.ANDROID_TEST_API == '35'
+        working-directory: ${{ runner.temp }}/consumer-arm64
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          rustup target add --toolchain "$RUSTUP_TOOLCHAIN" aarch64-linux-android
+          cmp Cargo.lock "$RUNNER_TEMP/consumer-smoke/Cargo.lock"
+          cargo fetch --locked --target aarch64-linux-android
+          CARGO_NET_OFFLINE=true cargo apk build --target aarch64-linux-android
+          cmp Cargo.lock "$RUNNER_TEMP/consumer-smoke/Cargo.lock"
+          mapfile -t dex_files < <(find target/aarch64-linux-android/debug/build -type f -path '*/out/callback.dex')
+          test "${#dex_files[@]}" = 1
+          apk=target/debug/apk/consumer-smoke.apk
+          build_tools="$ANDROID_HOME/build-tools/35.0.0"
+          python3 "$GITHUB_WORKSPACE/tools/validation/check_callback_apk.py" \
+            --build-tools "$build_tools" --apk "$apk" --package dev.example.consumer \
+            --min-api 26 --abi arm64-v8a --library libconsumer_smoke.so --dex "${dex_files[0]}"
+          python3 "$GITHUB_WORKSPACE/tools/validation/check-android-page-size.py" \
+            "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" \
+            "$build_tools/zipalign" arm64-v8a "$apk"
+          sha256sum "$apk" Cargo.lock
       - name: Build independent Rust-only NativeActivity
         working-directory: examples/native-activity
         run: |

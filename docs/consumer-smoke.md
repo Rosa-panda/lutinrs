@@ -23,6 +23,17 @@ on-demand workflow retains the callback-only check. This gate does not
 verify a physical device, media performance, or the optional hardware
 buffer output of an external application.
 
+### ARM64 preflight
+
+The API 35 workflow copies the unbuilt consumer after generating
+`Cargo.lock`, then builds ARM64 from that exact source and dependency
+resolution. It checks the lockfile against the emulator project before and
+after packaging. The ARM64 gate checks Android package metadata, signature,
+native library ABI, full embedded callback DEX, and 16 KiB ZIP/ELF load
+alignment. It logs the APK and lockfile SHA-256 digests. These are
+build and archive checks; they do not substitute for launching this app on a
+physical ARM64 device.
+
 ## Run from outside the repository
 
 Build the host CLI from the revision you intend to exercise, then generate
