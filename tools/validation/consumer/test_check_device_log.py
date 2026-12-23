@@ -9,7 +9,7 @@ def line(body, *, pid=4722, tid=4722, tag="lutinrs-demo", priority="I"):
 
 def sample(*, arch="aarch64", size=16384, hardware=HARDWARE):
     return [
-        line(f"consumer_smoke: Independent consumer runtime api=35 arch={arch} page={size}"),
+        line(f"consumer_smoke::device: Independent consumer runtime api=35 arch={arch} page={size}"),
         line(f"consumer_smoke: {CALLBACK}"),
         line(f"consumer_smoke::media: {hardware}", tid=4747),
         line(f"consumer_smoke: {MEDIA}", tid=4747),

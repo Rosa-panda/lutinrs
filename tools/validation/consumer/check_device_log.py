@@ -34,7 +34,7 @@ def check(lines, pid, api, arch, page=None):
             continue
         if priority in {"E", "F"}:
             raise InvalidEvidence("consumer reported an error")
-        for module in ("consumer_smoke::media: ", "consumer_smoke: "):
+        for module in ("consumer_smoke::device: ", "consumer_smoke::media: ", "consumer_smoke: "):
             if body.startswith(module):
                 body = body[len(module):]
                 break
