@@ -37,6 +37,21 @@ pub(super) fn copy_string_bounded(
     value: OwnedRef<'_, '_>,
     max_units: usize,
 ) -> Result<(String, usize), Error> {
+    match copy_string_under_budget(value, max_units)? {
+        BoundedJavaString::Copied(text, units) => Ok((text, units)),
+        BoundedJavaString::OverBudget(_) => Err(Error::StringTooLong),
+    }
+}
+
+pub(super) enum BoundedJavaString {
+    Copied(String, usize),
+    OverBudget(usize),
+}
+
+/// Return the original code-unit length before requesting any string region.
+pub(super) fn copy_string_under_budget(
+    value: OwnedRef<'_, '_>, max_units: usize,
+) -> Result<BoundedJavaString, Error> {
     let env = value.env;
     let table = env.ready_table()?;
     // SAFETY: the caller obtained a String via an exact return descriptor.
@@ -53,10 +68,10 @@ pub(super) fn copy_string_bounded(
     }
     let size = usize::try_from(len).map_err(|_| Error::StringTooLong)?;
     if size > max_units {
-        return Err(Error::StringTooLong);
+        return Ok(BoundedJavaString::OverBudget(size));
     }
     if size == 0 {
-        return Ok((String::new(), 0));
+        return Ok(BoundedJavaString::Copied(String::new(), 0));
     }
     let copy = copy.ok_or(Error::MissingFunction("GetStringRegion"))?;
     let mut units = Vec::new();
@@ -79,7 +94,7 @@ pub(super) fn copy_string_bounded(
         return Err(Error::PendingException);
     }
     String::from_utf16(&units)
-        .map(|text| (text, size))
+        .map(|text| BoundedJavaString::Copied(text, size))
         .map_err(|_| Error::InvalidUtf16)
 }
 

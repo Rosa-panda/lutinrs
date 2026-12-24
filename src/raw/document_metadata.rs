@@ -1,6 +1,6 @@
 //! Read provider-reported metadata for an app's selected document.
 use super::{document_grants::document_resolver_uri, SelectedDocument};
-use super::super::{calls::{copy_string_bounded, method_id}, intent::new_key};
+use super::super::{calls::{copy_string_bounded, copy_string_under_budget, method_id, BoundedJavaString}, intent::new_key};
 use super::super::super::{Env, Error, JValue};
 use core::{ffi::c_void, ptr::{self, addr_of, NonNull}};
 
@@ -19,6 +19,21 @@ pub enum SelectedDocumentSize {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectedDocumentMetadata {
     pub display_name: Option<String>,
+    pub size_bytes: Option<u64>,
+}
+
+/// One field from a selected provider row, without truncation or fallback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SelectedDocumentName {
+    NotReported,
+    DisplayText(String),
+    OverBudget { utf16_units: usize },
+}
+
+/// One selected row. An oversized display name does not discard its size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectedDocumentMetadataFields {
+    pub display_name: SelectedDocumentName,
     pub size_bytes: Option<u64>,
 }
 
@@ -76,7 +91,7 @@ impl Env<'_> {
         context: NonNull<c_void>,
         selection: &SelectedDocument,
     ) -> Result<SelectedDocumentSize, Error> {
-        Ok(match unsafe { self.selected_document_metadata_impl(context, selection, None) }? {
+        Ok(match unsafe { self.selected_document_metadata_impl(context, selection, None, false) }? {
             None => SelectedDocumentSize::Unavailable,
             Some(row) => row.size_bytes.map_or(SelectedDocumentSize::Unknown, SelectedDocumentSize::Known),
         })
@@ -93,14 +108,44 @@ impl Env<'_> {
     pub unsafe fn selected_document_metadata(
         &self, context: NonNull<c_void>, selection: &SelectedDocument, max_name_utf16_units: usize,
     ) -> Result<Option<SelectedDocumentMetadata>, Error> {
+        let row = unsafe {
+            self.selected_document_metadata_impl(
+                context, selection, Some(max_name_utf16_units.min(4096)), false,
+            )
+        }?;
+        row.map(|fields| {
+            let display_name = match fields.display_name {
+                SelectedDocumentName::NotReported => None,
+                SelectedDocumentName::DisplayText(value) => Some(value),
+                SelectedDocumentName::OverBudget { .. } => return Err(Error::StringTooLong),
+            };
+            Ok(SelectedDocumentMetadata { display_name, size_bytes: fields.size_bytes })
+        }).transpose()
+    }
+
+    /// Read the same two metadata columns in one provider query, but retain
+    /// the independent size if the display name exceeds the copy budget.
+    /// The name is neither copied nor truncated in Rust in that case.
+    /// Missing/NULL is distinct from an omitted oversized name. Wrong
+    /// types, in-budget invalid UTF-16 and multiple rows still fail.
+    /// No content open or permission mutation. Call off the UI thread.
+    ///
+    /// # Safety
+    /// Same live app Context and user-selected URI as selected_document_size.
+    pub unsafe fn selected_document_metadata_fields(
+        &self, context: NonNull<c_void>, selection: &SelectedDocument, max_name_utf16_units: usize,
+    ) -> Result<Option<SelectedDocumentMetadataFields>, Error> {
         unsafe {
-            self.selected_document_metadata_impl(context, selection, Some(max_name_utf16_units.min(4096)))
+            self.selected_document_metadata_impl(
+                context, selection, Some(max_name_utf16_units.min(4096)), true,
+            )
         }
     }
 
     unsafe fn selected_document_metadata_impl(
         &self, context: NonNull<c_void>, selection: &SelectedDocument, name_budget: Option<usize>,
-    ) -> Result<Option<SelectedDocumentMetadata>, Error> {
+        retain_size_on_oversize: bool,
+    ) -> Result<Option<SelectedDocumentMetadataFields>, Error> {
         let (resolver, uri) = unsafe { document_resolver_uri(self, context, selection.as_uri())? };
         let resolver_class = self.find_class(c"android/content/ContentResolver")?;
         let string_class = self.find_class(c"java/lang/String")?;
@@ -205,32 +250,37 @@ impl Env<'_> {
                     let index = unsafe { int(self.ptr.as_ptr(), rows.ptr.as_ptr(), column.as_ptr(), column_arg.as_ptr()) };
                     pending()?;
                     if index < 0 {
-                        None
+                        SelectedDocumentName::NotReported
                     } else {
                         let at = [JValue { int: index }];
                         let kind = unsafe { int(self.ptr.as_ptr(), rows.ptr.as_ptr(), field_type.as_ptr(), at.as_ptr()) };
                         pending()?;
                         match kind {
-                            0 => None,
+                            0 => SelectedDocumentName::NotReported,
                             3 => { // Cursor.FIELD_TYPE_STRING
                                 let raw = unsafe { call(self.ptr.as_ptr(), rows.ptr.as_ptr(), getter.as_ptr(), at.as_ptr()) };
                                 let text = self.owned_ref(raw, delete, "Cursor display name").map_err(|error| {
                                     if matches!(error, Error::NullResult(_)) { Error::InvalidDocumentDescriptor } else { error }
                                 })?;
-                                Some(copy_string_bounded(text, *budget)?.0)
+                                match copy_string_under_budget(text, *budget)? {
+                                    BoundedJavaString::Copied(value, _) => SelectedDocumentName::DisplayText(value),
+                                    BoundedJavaString::OverBudget(utf16_units) if retain_size_on_oversize =>
+                                        SelectedDocumentName::OverBudget { utf16_units },
+                                    BoundedJavaString::OverBudget(_) => return Err(Error::StringTooLong),
+                                }
                             }
                             _ => return Err(Error::InvalidDocumentDescriptor),
                         }
                     }
                 }
-                None => None,
+                None => SelectedDocumentName::NotReported,
             };
             let another = unsafe { boolean(self.ptr.as_ptr(), rows.ptr.as_ptr(), next.as_ptr(), ptr::null()) };
             pending()?;
             if another != 0 {
                 return Err(Error::InvalidDocumentDescriptor);
             }
-            Ok(Some(SelectedDocumentMetadata { display_name, size_bytes: value }))
+            Ok(Some(SelectedDocumentMetadataFields { display_name, size_bytes: value }))
         })();
         // Never perform an ordinary JNI call while an exception is pending.
         // Close with the original throwable restored if both read and close fail.

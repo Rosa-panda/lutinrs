@@ -41,6 +41,26 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readMet
     else { return 3 };
     let Ok(DocumentSelection::SelectedContentUri(document)) = result.document_selection(31)
     else { return 4 };
+    if scenario >= 11 {
+        use lutin_android_bridge::raw::android::SelectedDocumentName;
+        let budget = if scenario == 11 { usize::MAX } else if matches!(scenario, 14 | 15 | 17) { 1 } else { 2 };
+        let result = unsafe { env.selected_document_metadata_fields(context, &document, budget) };
+        return match (scenario, result) {
+            (11, Ok(Some(row))) if matches!(row.display_name, SelectedDocumentName::OverBudget { utf16_units: 4200 })
+                && row.size_bytes == Some(4_500_000_000) => 0,
+            (12, Ok(Some(row))) if row.display_name == SelectedDocumentName::NotReported
+                && row.size_bytes == Some(9) => 0,
+            (13, Ok(Some(row))) if matches!(row.display_name, SelectedDocumentName::DisplayText(ref content) if content == "🚀")
+                && row.size_bytes == Some(11) => 0,
+            (14, Ok(Some(row))) if matches!(row.display_name, SelectedDocumentName::OverBudget { utf16_units: 2 })
+                && row.size_bytes == Some(0) => 0,
+            (15 | 17, Err(Error::InvalidDocumentDescriptor)) | (16, Err(Error::InvalidUtf16)) => 0,
+            _ => {
+                let _ = env.discard_pending_exception();
+                6
+            }
+        };
+    }
     let result = unsafe {
         env.selected_document_metadata(context, &document, if scenario == 3 { 2 } else { 8 })
     };

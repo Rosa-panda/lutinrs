@@ -64,7 +64,15 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
     private static native int readMetadataFixture(Context context, Intent result, int scenario);
 
     static void verifyMetadata(Context context) {
-        for (int scenario = 0; scenario <= 10; scenario++) {
+        verifyMetadataCases(context, 0, 10);
+    }
+
+    static void verifyMetadataBudget(Context context) {
+        verifyMetadataCases(context, 11, 17);
+    }
+
+    private static void verifyMetadataCases(Context context, int first, int last) {
+        for (int scenario = first; scenario <= last; scenario++) {
             MetadataProbe probe = new MetadataProbe(scenario);
             if (!META.compareAndSet(null, probe)) throw new IllegalStateException("metadata fixture already active");
             try {
@@ -518,6 +526,20 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
             case 7: break;
             case 8: rows.addRow(new Object[] {String.valueOf((char) 0xd800), null}); break;
             case 10: rows.addRow(new Object[] {"known", -1L}); break;
+            case 11:
+                char[] longName = new char[4200];
+                Arrays.fill(longName, 'x');
+                rows.addRow(new Object[] {new String(longName), 4500000000L});
+                break;
+            case 12: rows.addRow(new Object[] {null, 9L}); break;
+            case 13: rows.addRow(new Object[] {"🚀", 11L}); break;
+            case 14: rows.addRow(new Object[] {"🚀", 0L}); break;
+            case 15:
+                rows.addRow(new Object[] {"🚀", 3L});
+                rows.addRow(new Object[] {"extra", 4L});
+                break;
+            case 16: rows.addRow(new Object[] {String.valueOf((char) 0xd800), 2L}); break;
+            case 17: rows.addRow(new Object[] {"🚀", "bad numeric field"}); break;
             default: throw new IllegalStateException("unknown metadata scenario");
         }
         return rows;
