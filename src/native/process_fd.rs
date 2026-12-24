@@ -32,11 +32,101 @@ unsafe extern "C" {
     fn errno_slot() -> *mut c_int;
 }
 
+// Bionic getrlimit64 uses the same pair of unsigned 64-bit words on LP32 and LP64.
+#[repr(C)]
+#[derive(Default)]
+struct NativeFdLimits {
+    soft: u64,
+    hard: u64,
+}
+
+#[cfg(target_os = "android")]
+#[link(name = "c")]
+unsafe extern "C" {
+    fn getrlimit64(resource: c_int, result: *mut NativeFdLimits) -> c_int;
+}
+
 struct Directory(NonNull<c_void>);
 impl Drop for Directory {
     fn drop(&mut self) {
         // SAFETY: this guard exclusively owns the successful opendir result.
         unsafe { closedir(self.0.as_ptr()) };
+    }
+}
+
+/// One nofile limit reported by Android for the current app process.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProcessFdLimit {
+    Finite(u64),
+    Unlimited,
+}
+
+/// Soft and hard descriptor number limits. These are not promises that
+/// opening a file will succeed and querying them changes no process state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProcessFdLimits {
+    pub soft: ProcessFdLimit,
+    pub hard: ProcessFdLimit,
+}
+
+impl ProcessFdLimits {
+    fn decode(limits: NativeFdLimits) -> io::Result<Self> {
+        let bounded = |value| if value == u64::MAX { ProcessFdLimit::Unlimited } else {
+            ProcessFdLimit::Finite(value)
+        };
+        if limits.soft > limits.hard {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "soft descriptor limit exceeds hard limit"));
+        }
+        Ok(Self { soft: bounded(limits.soft), hard: bounded(limits.hard) })
+    }
+
+    /// Query the calling process's current limits without opening a new
+    /// descriptor. This also works when a procfs census cannot open a directory.
+    #[cfg(target_os = "android")]
+    pub fn snapshot() -> io::Result<Self> {
+        const RLIMIT_NOFILE: c_int = 7;
+        let mut result = NativeFdLimits::default();
+        // SAFETY: exact Bionic layout and a live writable result. This
+        // get-only API accepts no target PID or new resource settings.
+        if unsafe { getrlimit64(RLIMIT_NOFILE, &mut result) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Self::decode(result)
+    }
+}
+
+/// Bounded process census with its observed nofile limits. Descriptors
+/// already open above a lowered soft limit need not disappear, so the
+/// total is deliberately separate from the count below that threshold.
+#[cfg(target_os = "android")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProcessFdPressure {
+    pub limits: ProcessFdLimits,
+    pub open_descriptors: usize,
+    /// None for an unlimited threshold. Excludes the census's own descriptor.
+    pub open_below_soft_limit: Option<usize>,
+}
+
+#[cfg(target_os = "android")]
+impl ProcessFdPressure {
+    /// Observe limits before and after one bounded census. Reject a visible
+    /// change instead of mixing different limits. Concurrent opens/closes
+    /// make the count non-atomic even if the two limit samples agree.
+    pub fn snapshot(max_descriptors: usize) -> io::Result<Self> {
+        let limits = ProcessFdLimits::snapshot()?;
+        let soft = match limits.soft {
+            ProcessFdLimit::Finite(value) => Some(value),
+            ProcessFdLimit::Unlimited => None,
+        };
+        let census = Census::scan(max_descriptors, soft)?;
+        if ProcessFdLimits::snapshot()? != limits {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "descriptor limits changed during census"));
+        }
+        Ok(Self {
+            limits,
+            open_descriptors: census.open,
+            open_below_soft_limit: soft.map(|_| census.below_soft),
+        })
     }
 }
 
@@ -55,6 +145,21 @@ impl ProcessFdSnapshot {
     /// a partial count. Procfs and I/O errors otherwise propagate. Use this
     /// off the UI or real-time audio thread, especially with a large budget.
     pub fn snapshot(max_descriptors: usize) -> io::Result<Self> {
+        let count = Census::scan(max_descriptors, None)?;
+        Ok(Self { open_descriptors: count.open })
+    }
+}
+
+#[derive(Default)]
+struct Census {
+    open: usize,
+    below_soft: usize,
+    soft: Option<u64>,
+    scanner_seen: bool,
+}
+
+impl Census {
+    fn scan(max_descriptors: usize, soft: Option<u64>) -> io::Result<Self> {
         if max_descriptors == 0 {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "zero descriptor budget"));
         }
@@ -68,7 +173,7 @@ impl ProcessFdSnapshot {
         if scanner < 0 {
             return Err(io::Error::last_os_error());
         }
-        let mut count = Census::default();
+        let mut count = Self { soft, ..Self::default() };
         loop {
             // SAFETY: errno is thread-local. The stream is exclusive. POSIX
             // requires zeroing errno before distinguishing readdir EOF from error.
@@ -91,15 +196,6 @@ impl ProcessFdSnapshot {
             count.record(name.to_bytes(), scanner, max_descriptors)?;
         }
     }
-}
-
-#[derive(Default)]
-struct Census {
-    open: usize,
-    scanner_seen: bool,
-}
-
-impl Census {
     fn record(&mut self, name: &[u8], scanner: c_int, budget: usize) -> io::Result<()> {
         if name == b"." || name == b".." {
             return Ok(());
@@ -121,15 +217,18 @@ impl Census {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "descriptor count exceeds budget"));
         } else {
             self.open += 1;
+            if self.soft.is_some_and(|limit| (number as u64) < limit) {
+                self.below_soft += 1;
+            }
         }
         Ok(())
     }
 
-    fn finish(self) -> io::Result<ProcessFdSnapshot> {
+    fn finish(self) -> io::Result<Self> {
         if !self.scanner_seen {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "scanner descriptor absent from proc fd table"));
         }
-        Ok(ProcessFdSnapshot { open_descriptors: self.open })
+        Ok(self)
     }
 }
 
@@ -138,13 +237,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn distinguishes_finite_limits_unlimited_and_preexisting_high_descriptors() {
+        let limits = ProcessFdLimits::decode(NativeFdLimits { soft: 5, hard: u64::MAX }).unwrap();
+        assert_eq!(limits, ProcessFdLimits { soft: ProcessFdLimit::Finite(5), hard: ProcessFdLimit::Unlimited });
+        assert_eq!(ProcessFdLimits::decode(NativeFdLimits { soft: u64::MAX, hard: 5 }).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        let mut count = Census { soft: Some(5), ..Census::default() };
+        for descriptor in [b"0".as_slice(), b"2", b"4", b"5", b"80"] {
+            count.record(descriptor, 2, 5).unwrap();
+        }
+        let count = count.finish().unwrap();
+        assert_eq!((count.open, count.below_soft), (4, 2));
+    }
+
+    #[test]
     fn counts_real_descriptors_but_not_the_scanner_and_rejects_over_budget() {
         let mut count = Census::default();
         for name in [b".".as_slice(), b"..", b"0", b"72", b"2147483647"] {
             count.record(name, 72, 2).unwrap();
         }
         assert_eq!(count.record(b"2147483646", 72, 2).unwrap_err().kind(), io::ErrorKind::InvalidData);
-        assert_eq!(count.finish().unwrap().open_descriptors, 2);
+        assert_eq!(count.finish().unwrap().open, 2);
     }
 
     #[test]

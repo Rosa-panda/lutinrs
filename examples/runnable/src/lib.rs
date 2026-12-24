@@ -5968,9 +5968,31 @@ fn verify_native_work_timing() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn verify_native_descriptor_count() -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::native::ProcessFdSnapshot;
+    use lutin_android_bridge::native::{ProcessFdLimit, ProcessFdLimits, ProcessFdPressure, ProcessFdSnapshot};
     use std::{fs::File, io::ErrorKind};
     const BUDGET: usize = 65_536;
+    let expected = std::fs::read_to_string("/proc/self/limits")?;
+    let reported = expected.lines().find_map(|line| line.strip_prefix("Max open files"))
+        .ok_or("own-process nofile limits missing")?;
+    let mut reported = reported.split_whitespace();
+    let parse = |value: &str| -> Result<ProcessFdLimit, Box<dyn std::error::Error>> {
+        Ok(if value == "unlimited" { ProcessFdLimit::Unlimited }
+        else { ProcessFdLimit::Finite(value.parse()?) })
+    };
+    let limits = ProcessFdLimits::snapshot()?;
+    let counted = ProcessFdPressure::snapshot(BUDGET)?;
+    if limits.soft != parse(reported.next().ok_or("missing soft nofile limit")?)?
+        || limits.hard != parse(reported.next().ok_or("missing hard nofile limit")?)?
+        || counted.limits != limits
+        || match (limits.soft, counted.open_below_soft_limit) {
+            (ProcessFdLimit::Unlimited, None) => false,
+            (ProcessFdLimit::Finite(soft), Some(below)) => below > counted.open_descriptors || below as u64 > soft,
+            _ => true,
+        }
+    {
+        return Err("native descriptor limit or count disagreed with this app's procfs view".into());
+    }
+    log::info!("LutinRS verified own descriptor limits and bounded census against procfs");
     const OWNED: usize = 16;
     if ProcessFdSnapshot::snapshot(1).err().map(|err| err.kind()) != Some(ErrorKind::InvalidData) {
         return Err("descriptor census accepted an insufficient budget".into());

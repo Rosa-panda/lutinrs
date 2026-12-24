@@ -140,6 +140,7 @@ See [direct hardware-buffer CPU reads](docs/native-hardware-buffer-read.md) for 
 See [native motion registration boundaries](docs/native-sensor-epochs.md) for app-scoped sensor restarts.
 See [native thermal-headroom thresholds](docs/native-thermal-thresholds.md) for borrowed Android 15 thermal estimates.
 See [structured native work reports](docs/native-structured-work.md) for measured ADPF feedback.
+See [app descriptor diagnostics](docs/native-descriptor-limits.md) for the current process's fd limits and bounded census.
 
 `native::NativeFacility` provides a typed minimum-API inventory. Its
 host `capabilities` command emits the same inventory as TSV for an explicit
