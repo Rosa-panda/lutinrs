@@ -159,15 +159,20 @@ timing. See [Android's native window reference](https://developer.android.com/nd
 both Android spaces for a single bounded pointer index. Use `local` for
 ordinary app hit-testing; `display` is the NDK's raw display-coordinate
 value for an event already delivered to the app, not physical panel
-pixels or a global pointer sample. No history or alternate coordinate
-space is inferred. Out-of-range indices are rejected before any getter.
+pixels or a global pointer sample. Use `historical_coordinate_spaces`
+for a single actual historical slot of the same pointer. It reads both
+spaces directly rather than reconstructing raw history from a current
+offset. The current sample is not eligible as a history fallback.
+Out-of-range pointer or history indices are rejected before any getter.
 
-The signatures follow [NDK input](https://developer.android.com/ndk/reference/group/input).
+The signatures follow [NDK input](https://developer.android.com/ndk/reference/group/input) and the [Android 15 NDK header](https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-security-15.0.0_r10/include/android/input.h).
 [Android 15 Input.cpp](https://android.googlesource.com/platform/frameworks/native/+/refs/heads/android15-release/libs/input/Input.cpp)
 keeps the raw transform separate from local offset. The Android fixture
-constructs its own two-pointer event, offsets the local transform, checks
-the public Java coordinate reads, then compares Rust's direct NDK reads
-after recycling the Java input object. No event is injected or intercepted.
+constructs its own two-pointer event and a historical batch, offsets the
+local transform, and checks Java's public local historical coordinates.
+After recycling Java's event, Rust reads both native coordinate spaces
+for each current and historical pointer and rejects invalid slots.
+No event is injected or intercepted.
 
 ### Saved-state handoff across process death
 

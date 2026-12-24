@@ -63,7 +63,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_hardware_buffer=verified
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_hardware_buffer_identity=same allocation across JNI handoffs with different identity for a separate allocation' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_motion=verified native app MotionEvent copy and batched axes after recycle on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_key=verified app key metadata including device scan and flags with wrong Java type refusal on ART' <<< "$result")" = 1
-test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_multi_motion=verified two reordered app pointers, historical axes and distinct current coordinate spaces on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_multi_motion=verified two reordered app pointers and independent current and historical coordinates on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_surface=verified independent app Surface references across JNI on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_buffer_rotation=applied and cleared native rotation on a private producer' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_surface_texture=verified retained app SurfaceTexture producer and Java lifetime on ART' <<< "$result")" = 1

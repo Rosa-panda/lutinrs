@@ -39,6 +39,8 @@ TYPE(AMotionEvent_getEventTime,int64_t(*)(const AInputEvent*));
 TYPE(AMotionEvent_getHistorySize,size_t(*)(const AInputEvent*));
 TYPE(AMotionEvent_getHistoricalEventTime,int64_t(*)(const AInputEvent*,size_t));
 TYPE(AMotionEvent_getHistoricalX,float(*)(const AInputEvent*,size_t,size_t));
+TYPE(AMotionEvent_getHistoricalRawX,float(*)(const AInputEvent*,size_t,size_t));
+TYPE(AMotionEvent_getHistoricalRawY,float(*)(const AInputEvent*,size_t,size_t));
 TYPE(AMotionEvent_getHistoricalY,float(*)(const AInputEvent*,size_t,size_t));
 TYPE(AMotionEvent_getHistoricalPressure,float(*)(const AInputEvent*,size_t,size_t));
 TYPE(AInputQueue_hasEvents,int32_t(*)(AInputQueue*));

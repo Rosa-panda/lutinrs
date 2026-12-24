@@ -188,7 +188,10 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             sample.offsetLocation(32.0f, -4.0f);
             if (sample.getRawX(0) != 3.5f || sample.getRawY(0) != 4.25f
                     || sample.getRawX(1) != 13.5f || sample.getRawY(1) != 14.25f
-                    || sample.getX(1) != 45.5f || sample.getY(1) != 10.25f) return 18;
+                    || sample.getX(1) != 45.5f || sample.getY(1) != 10.25f
+                    || sample.getHistorySize() != 1
+                    || sample.getHistoricalX(0, 0) != 33.5f || sample.getHistoricalY(0, 0) != -1.75f
+                    || sample.getHistoricalX(1, 0) != 43.5f || sample.getHistoricalY(1, 0) != 8.25f) return 18;
             int copied = copyOwnMotionEvent(sample, new Object());
             if (copied != 0) return copied;
         } finally {
@@ -856,7 +859,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             if (ownKey == 0) result.putString("lutinrs_java_key", "verified app key metadata including device scan and flags with wrong Java type refusal on ART");
             else result.putInt("lutinrs_java_key_failure", ownKey);
             int multiMotion = checkMultiMotionEventCopy();
-            if (multiMotion == 0) result.putString("lutinrs_java_multi_motion", "verified two reordered app pointers, historical axes and distinct current coordinate spaces on ART");
+            if (multiMotion == 0) result.putString("lutinrs_java_multi_motion", "verified two reordered app pointers and independent current and historical coordinates on ART");
             else result.putInt("lutinrs_java_multi_motion_error", multiMotion);
             if (hardware == 0) {
                 result.putString("lutinrs_java_hardware_buffer", "verified independent app HardwareBuffer owners across JNI on ART");

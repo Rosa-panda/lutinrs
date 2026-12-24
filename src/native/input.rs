@@ -55,6 +55,8 @@ unsafe extern "C" {
     fn AMotionEvent_getHistoricalEventTime(event: *const Event, history: usize) -> i64;
     fn AMotionEvent_getHistoricalX(event: *const Event, index: usize, history: usize) -> f32;
     fn AMotionEvent_getHistoricalY(event: *const Event, index: usize, history: usize) -> f32;
+    fn AMotionEvent_getHistoricalRawX(event: *const Event, index: usize, history: usize) -> f32;
+    fn AMotionEvent_getHistoricalRawY(event: *const Event, index: usize, history: usize) -> f32;
     fn AMotionEvent_getHistoricalPressure(event: *const Event, index: usize, history: usize)
         -> f32;
     fn AInputQueue_hasEvents(queue: *mut Queue) -> i32;
@@ -228,6 +230,34 @@ impl MotionEvent<'_> {
                 display: [
                     AMotionEvent_getRawX(event, index),
                     AMotionEvent_getRawY(event, index),
+                ],
+            }
+        })
+    }
+
+    /// Project both native coordinate spaces for one existing history
+    /// sample. Indices refer to the borrowed event's pointer and history
+    /// slots, not pointer IDs. No extrapolation or current-sample fallback.
+    pub fn historical_coordinate_spaces(
+        &self,
+        pointer: usize,
+        history: usize,
+    ) -> Option<MotionCoordinateSpaces> {
+        if pointer >= self.pointer_count() || history >= self.history_count() {
+            return None;
+        }
+        let event = self.ptr.as_ptr();
+        // SAFETY: the motion event is live and both indices were checked
+        // against that same immutable event before the four NDK reads.
+        Some(unsafe {
+            MotionCoordinateSpaces {
+                local: [
+                    AMotionEvent_getHistoricalX(event, pointer, history),
+                    AMotionEvent_getHistoricalY(event, pointer, history),
+                ],
+                display: [
+                    AMotionEvent_getHistoricalRawX(event, pointer, history),
+                    AMotionEvent_getHistoricalRawY(event, pointer, history),
                 ],
             }
         })

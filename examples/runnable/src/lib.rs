@@ -632,6 +632,17 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspec
     {
         return 19;
     }
+    if event.historical_coordinate_spaces(0, 0) != Some(MotionCoordinateSpaces {
+            local: [33.5, -1.75], display: [1.5, 2.25]
+        })
+        || event.historical_coordinate_spaces(1, 0) != Some(MotionCoordinateSpaces {
+            local: [43.5, 8.25], display: [11.5, 12.25]
+        })
+        || event.historical_coordinate_spaces(2, 0).is_some()
+        || event.historical_coordinate_spaces(0, 1).is_some()
+    {
+        return 20;
+    }
     0
 }
 
