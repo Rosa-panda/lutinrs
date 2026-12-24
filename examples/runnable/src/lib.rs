@@ -36,6 +36,7 @@ mod network_delivery_fixture;
 mod window_insets_fixture;
 mod battery_fixture;
 mod background_policy_fixture;
+mod direct_boot_fixture;
 
 const APP_PACKAGE: &str = "dev.lutinrs.runnable";
 static DEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/callback.dex"));

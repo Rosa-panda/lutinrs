@@ -93,6 +93,9 @@ pub use background_policy::{AppBackgroundPolicy, AppStandbyBucket};
 #[path = "battery.rs"]
 mod battery;
 pub use battery::{AppBatteryChargeStatus, AppBatteryLevel, AppBatterySnapshot};
+#[path = "direct_boot.rs"]
+mod direct_boot;
+pub use direct_boot::AppDirectBootState;
 #[path = "power.rs"]
 mod power;
 pub use power::{AppPowerInfo, ThermalStatus};

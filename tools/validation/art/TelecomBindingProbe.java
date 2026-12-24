@@ -11,6 +11,8 @@ import android.app.NotificationManager;
 import android.app.role.RoleManager;
 import android.content.pm.PackageManager;
 import android.content.Context;
+import android.content.ContextWrapper;
+import android.os.UserManager;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.BatteryManager;
@@ -35,6 +37,7 @@ import java.util.concurrent.TimeUnit;
 /** Read-only Telecom preflight plus an isolated, same-app private service round trip. */
 public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkProtectedBinding(Context context);
+    private static native int checkDirectBoot(Object context);
     private static native int checkBatterySnapshot(Context context, int level, int scale,
                                                    int status, int plugged);
     private static native long decodeWindowInsets(Object insetEvent);
@@ -495,6 +498,37 @@ public final class TelecomBindingProbe extends Instrumentation {
         return nativeStatus;
     }
 
+    private static int compareDirectBoot(Context context) {
+        final Context device = context.createDeviceProtectedStorageContext();
+        if (!device.isDeviceProtectedStorage()) return 1;
+        for (Context sample : new Context[] {context, device}) {
+            final UserManager manager = sample.getSystemService(UserManager.class);
+            final int scope = sample.isDeviceProtectedStorage() ? 4 : 0;
+            final int expected = scope + (manager == null ? 0 : manager.isUserUnlocked() ? 2 : 1);
+            if (checkDirectBoot(sample) != expected) return 2;
+        }
+        if (checkDirectBoot(new Object()) != -1) return 3;
+        final Context noService = new ContextWrapper(device) {
+            @Override public Object getSystemService(String name) {
+                return Context.USER_SERVICE.equals(name) ? null : super.getSystemService(name);
+            }
+        };
+        if (checkDirectBoot(noService) != 4) return 4;
+        final RuntimeException expected = new IllegalStateException("direct-boot fixture");
+        final Context throwing = new ContextWrapper(device) {
+            @Override public Object getSystemService(String name) {
+                if (Context.USER_SERVICE.equals(name)) throw expected;
+                return super.getSystemService(name);
+            }
+        };
+        try {
+            checkDirectBoot(throwing);
+            return 5;
+        } catch (RuntimeException observed) {
+            return observed == expected ? 0 : 6;
+        }
+    }
+
     private static int compareBackgroundPolicy(Context context) {
         final ActivityManager activity = context.getSystemService(ActivityManager.class);
         final UsageStatsManager usage = context.getSystemService(UsageStatsManager.class);
@@ -516,6 +550,9 @@ public final class TelecomBindingProbe extends Instrumentation {
             && reportStep(output, "lutinrs_app_background_policy",
                           "verified own background restrictions and standby bucket via public SDK without policy changes",
                           compareBackgroundPolicy(context))
+            && reportStep(output, "lutinrs_direct_boot_state",
+                          "verified app Direct Boot storage scope, absent service and exception identity",
+                          compareDirectBoot(context))
             && reportStep(output, "lutinrs_borrowed_window_insets",
                           "verified exact app-view WindowInsets and gesture geometries without changing listener return",
                           checkWindowInsetsEvent(context))
