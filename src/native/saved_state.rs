@@ -15,12 +15,13 @@ pub struct NativeSavedState {
 }
 
 impl NativeSavedState {
-    /// Library-side ceiling, not a guarantee of Android transaction capacity.
-    /// Keep instance state small; use app storage for durable data.
+    /// Library-side ceiling, not a safe or recommended Binder payload size.
+    /// Keep instance state small; use app-private storage for durable data.
+    /// Binder overhead and concurrent transactions share a limited buffer.
     pub const MAX_BYTES: usize = 1 << 20;
 
-    fn allocate(len: usize) -> Option<Self> {
-        if len == 0 || len > Self::MAX_BYTES {
+    fn allocate(len: usize, max_bytes: usize) -> Option<Self> {
+        if len == 0 || len > max_bytes.min(Self::MAX_BYTES) {
             return None;
         }
         // SAFETY: positive checked length and the platform C allocator.
@@ -31,7 +32,14 @@ impl NativeSavedState {
     /// Copy existing bytes into the C allocation Android expects. Legacy
     /// Vec callbacks use this compatibility path.
     pub fn copy_from(bytes: &[u8]) -> Option<Self> {
-        let owned = Self::allocate(bytes.len())?;
+        Self::copy_from_with_budget(bytes, Self::MAX_BYTES)
+    }
+
+    /// Copy only if the state fits the app's budget and the library ceiling.
+    /// A zero budget does not publish state. A budget never guarantees that
+    /// Android can serialize the rest of the Activity's state.
+    pub fn copy_from_with_budget(bytes: &[u8], max_bytes: usize) -> Option<Self> {
+        let owned = Self::allocate(bytes.len(), max_bytes)?;
         // SAFETY: fresh nonoverlapping allocation of the exact slice size.
         unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), owned.allocation.as_ptr(), owned.len) };
         Some(owned)
@@ -42,7 +50,17 @@ impl NativeSavedState {
     /// Empty/oversized requests and allocation failure never call write.
     /// A panic unwinds through the owner (the Activity callback contains it).
     pub fn encode(len: usize, write: impl FnOnce(&mut [u8]) -> bool) -> Option<Self> {
-        let owned = Self::allocate(len)?;
+        Self::encode_with_budget(len, Self::MAX_BYTES, write)
+    }
+
+    /// Apply an app-selected budget before allocation or writer invocation.
+    /// Neither this budget nor the library ceiling promises Binder capacity.
+    pub fn encode_with_budget(
+        len: usize,
+        max_bytes: usize,
+        write: impl FnOnce(&mut [u8]) -> bool,
+    ) -> Option<Self> {
+        let owned = Self::allocate(len, max_bytes)?;
         // SAFETY: unique live allocation of len bytes. Initialize them before
         // exposing a safe mutable slice; the borrow cannot escape write.
         let output = unsafe {
@@ -93,6 +111,22 @@ mod tests {
         assert_eq!(written, Some(state.allocation.as_ptr().cast()));
         assert_eq!(take_test_bytes(state), [0, 0xa5, 0, 0xff, 0]);
         assert_eq!(take_test_bytes(NativeSavedState::copy_from(b"legacy").unwrap()).as_slice(), b"legacy");
+    }
+
+    #[test]
+    fn app_budget_rejects_before_copy_or_writer_and_cannot_raise_ceiling() {
+        assert!(NativeSavedState::encode_with_budget(4, 3, |_| panic!("no writer")).is_none());
+        assert!(NativeSavedState::encode_with_budget(1, 0, |_| panic!("no writer")).is_none());
+        assert!(NativeSavedState::encode_with_budget(NativeSavedState::MAX_BYTES + 1, usize::MAX,
+            |_| panic!("no writer")).is_none());
+        assert!(NativeSavedState::copy_from_with_budget(b"app", 2).is_none());
+        let copy = NativeSavedState::copy_from_with_budget(b"app", 3).unwrap();
+        assert_eq!(take_test_bytes(copy), b"app");
+        let encoded = NativeSavedState::encode_with_budget(2, 2, |out| {
+            out.copy_from_slice(b"ok");
+            true
+        }).unwrap();
+        assert_eq!(take_test_bytes(encoded), b"ok");
     }
 
     #[test]

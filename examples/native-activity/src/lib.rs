@@ -423,7 +423,13 @@ impl NativeActivityHandler for Demo {
             return self.save_state(ctx)
                 .and_then(|bytes| NativeSavedState::copy_from(&bytes));
         }
-        let state = NativeSavedState::encode(24, |out| {
+        const TEST_BUDGET: usize = 24;
+        if NativeSavedState::encode_with_budget(TEST_BUDGET + 1, TEST_BUDGET, |_| {
+            panic!("oversized save-state writer was called");
+        }).is_some() {
+            return None;
+        }
+        let state = NativeSavedState::encode_with_budget(24, TEST_BUDGET, |out| {
             write_saved_payload(out, std::process::id(), self.id as u64);
             true
         })?;
