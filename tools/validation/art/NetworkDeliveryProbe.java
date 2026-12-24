@@ -76,6 +76,7 @@ public final class NetworkDeliveryProbe extends Instrumentation {
                     output.putString("lutinrs_udp_clock_bracket", "verified app datagram realtime timestamp is bounded by local monotonic observations");
                     output.putString("lutinrs_udp_batch_wait", "verified UDP batch cancellation preserves reports and queued loopback packets including an empty datagram");
                     output.putString("lutinrs_udp_receive_batch", "verified bounded recvmmsg on private loopback only");
+                    output.putString("lutinrs_udp_send_wait", "verified connected UDP send cancellation preserves the batch and resumed send reports only the accepted prefix");
                     output.putString("lutinrs_udp_send_batch", "verified scatter-gather datagrams and accepted prefix on private loopback only");
                     output.putString("lutinrs_udp_same_socket", "verified timestamped receive and scatter-gather reply on the same app socket");
                     int udpSize = verifyPrivateUdpPeek();

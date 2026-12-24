@@ -191,6 +191,17 @@ impl TimestampedUdp {
         send_connected_batch(&self.0, datagrams)
     }
 
+    /// Wait for one app-owned writable opportunity before offering the batch.
+    /// A ready cancellation wins without sending or consuming the signal.
+    /// Use a positive timeout only off the UI thread.
+    #[cfg(any(target_os = "android", test))]
+    pub fn wait_send_batch(
+        &mut self, datagrams: &[DatagramParts<'_>], timeout: std::time::Duration,
+        cancellation: &super::NativeEventCounter,
+    ) -> io::Result<DatagramSendWait> {
+        wait_send_connected_batch(&self.0, datagrams, timeout, cancellation)
+    }
+
     /// Nonblocking for this receive only. None means there is no ready
     /// datagram, not that the app received an empty valid datagram.
     /// MSG_TRUNC and MSG_CTRUNC remain independent observations.
@@ -362,6 +373,18 @@ impl AsFd for TimestampedUdp {
 /// Maximum number of messages per native send, independent of socket buffer size.
 pub const MAX_CONNECTED_DATAGRAM_SEND_BATCH: usize = 8;
 
+/// Outcome of an app-owned connected datagram send wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatagramSendWait {
+    /// Exactly this prefix was accepted by the kernel, not delivered.
+    Accepted(core::num::NonZeroUsize),
+    /// Readiness was observed but no datagram was accepted. The caller
+    /// decides whether to wait again; this method does not busy-retry.
+    WouldBlock,
+    TimedOut,
+    Cancelled,
+}
+
 /// A single UDP datagram assembled by the OS from two borrowed slices.
 /// Two empty slices request a valid zero-length datagram.
 #[derive(Debug, Clone, Copy)]
@@ -398,6 +421,17 @@ impl ConnectedUdpBatchSender {
     pub fn try_send_batch(&mut self, datagrams: &[DatagramParts<'_>]) -> io::Result<usize> {
         send_connected_batch(&self.0, datagrams)
     }
+
+    /// Wait for one app-owned writable opportunity before offering the batch.
+    /// A ready cancellation wins without sending or consuming the signal.
+    /// Use a positive timeout only off the UI thread.
+    #[cfg(any(target_os = "android", test))]
+    pub fn wait_send_batch(
+        &mut self, datagrams: &[DatagramParts<'_>], timeout: std::time::Duration,
+        cancellation: &super::NativeEventCounter,
+    ) -> io::Result<DatagramSendWait> {
+        wait_send_connected_batch(&self.0, datagrams, timeout, cancellation)
+    }
 }
 
 impl AsFd for ConnectedUdpBatchSender {
@@ -406,14 +440,42 @@ impl AsFd for ConnectedUdpBatchSender {
     }
 }
 
+fn check_send_shape(count: usize) -> io::Result<()> {
+    if count == 0 || count > MAX_CONNECTED_DATAGRAM_SEND_BATCH {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected one to eight datagrams"));
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "android", test))]
+fn wait_send_connected_batch(
+    socket: &UdpSocket, datagrams: &[DatagramParts<'_>], timeout: std::time::Duration,
+    cancellation: &super::NativeEventCounter,
+) -> io::Result<DatagramSendWait> {
+    use super::fence_wait::{write_or_cancel_once, wait_until_ready, CancellableReadiness};
+    check_send_shape(datagrams.len())?;
+    let cancel = cancellation.borrowed_poll_fd();
+    let mut outcome = DatagramSendWait::TimedOut;
+    wait_until_ready(timeout, std::time::Instant::now, |millis| {
+        outcome = match write_or_cancel_once(socket.as_fd(), cancel, millis)?.0 {
+            CancellableReadiness::Pending => return Ok(false),
+            CancellableReadiness::Cancelled => DatagramSendWait::Cancelled,
+            CancellableReadiness::Ready => {
+                let sent = send_connected_batch(socket, datagrams)?;
+                match core::num::NonZeroUsize::new(sent) {
+                    Some(accepted) => DatagramSendWait::Accepted(accepted),
+                    None => DatagramSendWait::WouldBlock,
+                }
+            }
+        };
+        Ok(true)
+    })?;
+    Ok(outcome)
+}
+
 fn send_connected_batch(socket: &UdpSocket, datagrams: &[DatagramParts<'_>]) -> io::Result<usize> {
     let count = datagrams.len();
-    if count == 0 || count > MAX_CONNECTED_DATAGRAM_SEND_BATCH {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "expected one to eight datagrams",
-        ));
-    }
+    check_send_shape(count)?;
     let empty = Iovec {
         base: ptr::null_mut(),
         len: 0,
@@ -662,6 +724,35 @@ mod tests {
         assert_eq!(&request, b"pong");
         assert_eq!(receipt.copied, 4);
         assert!(matches!(receipt.stamp, DatagramStamp::Realtime(_)));
+    }
+
+    #[test]
+    fn writable_batch_cancellation_wins_without_sending_or_consuming_the_signal() {
+        use core::num::NonZeroU64;
+        use std::time::Duration;
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.connect(peer.local_addr().unwrap()).unwrap();
+        peer.connect(socket.local_addr().unwrap()).unwrap();
+        let mut send = ConnectedUdpBatchSender::new(socket).ok().unwrap();
+        let mut cancel = crate::native::NativeEventCounter::new().unwrap();
+        let one = NonZeroU64::MIN;
+        cancel.sender().unwrap().notify(one).unwrap();
+        let packets = [DatagramParts { header: b"b", payload: b"atch" }];
+        assert_eq!(send.wait_send_batch(&[], Duration::ZERO, &cancel).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput);
+        assert_eq!(send.wait_send_batch(&packets, Duration::ZERO, &cancel).unwrap(),
+            DatagramSendWait::Cancelled);
+        peer.set_nonblocking(true).unwrap();
+        let mut output = [0; 8];
+        assert_eq!(peer.recv(&mut output).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(cancel.try_take().unwrap(), Some(one));
+        assert!(matches!(send.wait_send_batch(&packets, Duration::from_secs(1), &cancel).unwrap(),
+            DatagramSendWait::Accepted(n) if n.get() == 1));
+        peer.set_nonblocking(false).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        assert_eq!(peer.recv(&mut output).unwrap(), 5);
+        assert_eq!(&output[..5], b"batch");
     }
 
     #[test]

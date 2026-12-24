@@ -286,7 +286,7 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateD
 ) -> i32 {
     use lutin_android_bridge::native::{
         ConnectedUdpBatchSender, DatagramBatchWait, DatagramParts, DatagramQueueDrops,
-        DatagramStamp, NativeEventCounter, ReceivedDatagram, TimestampedUdp,
+        DatagramSendWait, DatagramStamp, NativeEventCounter, ReceivedDatagram, TimestampedUdp,
     };
     use std::os::fd::AsRawFd;
     #[link(name = "c")]
@@ -343,7 +343,21 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateD
         // Reuse the timestamped receiver's own socket for a reply before
         // handing the opposite endpoint to the separate send-only wrapper.
         let reply = [DatagramParts { header: b"a", payload: b"ck" }];
-        if receiver.try_send_batch(&reply).map_err(|_| 34)? != 1 { return Err(35); }
+        let mut send_cancel = NativeEventCounter::new().map_err(|_| 57)?;
+        let one_send = core::num::NonZeroU64::MIN;
+        send_cancel.sender().map_err(|_| 57)?.notify(one_send).map_err(|_| 57)?;
+        if receiver.wait_send_batch(&reply, Duration::ZERO, &send_cancel).map_err(|_| 58)?
+            != DatagramSendWait::Cancelled
+            || lutin_android_bridge::native::next_udp_datagram_size(&sender).map_err(|_| 58)?.is_some()
+            || send_cancel.try_take().map_err(|_| 59)? != Some(one_send)
+        {
+            return Err(59);
+        }
+        if !matches!(receiver.wait_send_batch(&reply, Duration::from_millis(900), &send_cancel)
+            .map_err(|_| 34)?, DatagramSendWait::Accepted(n) if n.get() == 1)
+        {
+            return Err(35);
+        }
         sender.set_read_timeout(Some(Duration::from_millis(900))).map_err(|_| 36)?;
         let mut echo = [0_u8; 4];
         let echoed = sender.recv(&mut echo).map_err(|_| 37)?;
@@ -415,7 +429,8 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateD
         // Only the prefix is accepted, and the later datagram stays unsent.
         let oversized = vec![0_u8; 65_536];
         let invalid = DatagramParts { header: b"", payload: &oversized };
-        if sender.try_send_batch(&[parts[2], invalid, parts[0]]).map_err(|_| 30)? != 1
+        if !matches!(sender.wait_send_batch(&[parts[2], invalid, parts[0]], Duration::from_millis(900),
+            &send_cancel).map_err(|_| 30)?, DatagramSendWait::Accepted(n) if n.get() == 1)
             || sender.try_send_batch(&[invalid]).is_ok()
         {
             return Err(31);

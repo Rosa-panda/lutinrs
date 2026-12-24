@@ -23,6 +23,7 @@ overflow='INSTRUMENTATION_RESULT: lutinrs_udp_queue_overflow=verified cumulative
 clock_bracket='INSTRUMENTATION_RESULT: lutinrs_udp_clock_bracket=verified app datagram realtime timestamp is bounded by local monotonic observations'
 batch_wait='INSTRUMENTATION_RESULT: lutinrs_udp_batch_wait=verified UDP batch cancellation preserves reports and queued loopback packets including an empty datagram'
 batch='INSTRUMENTATION_RESULT: lutinrs_udp_receive_batch=verified bounded recvmmsg on private loopback only'
+send_wait='INSTRUMENTATION_RESULT: lutinrs_udp_send_wait=verified connected UDP send cancellation preserves the batch and resumed send reports only the accepted prefix'
 send_batch='INSTRUMENTATION_RESULT: lutinrs_udp_send_batch=verified scatter-gather datagrams and accepted prefix on private loopback only'
 tcp='INSTRUMENTATION_RESULT: lutinrs_tcp_info=verified TCP_INFO byte delta and send limitation times on private loopback only'
 tcp_wait='INSTRUMENTATION_RESULT: lutinrs_tcp_wait_cancel=verified cancelling a TCP scatter wait preserves unread loopback bytes and separate EOF'
@@ -43,6 +44,7 @@ if [[ "$mode" == socket ]]; then
     test "$(grep -Fxc "$batch_wait" <<< "$result")" = 1
     test "$(grep -Fxc "$clock_bracket" <<< "$result")" = 1
     test "$(grep -Fxc "$send_batch" <<< "$result")" = 1
+    test "$(grep -Fxc "$send_wait" <<< "$result")" = 1
     test "$(grep -Fxc "$same_socket" <<< "$result")" = 1
     test "$(grep -Fxc "$tcp" <<< "$result")" = 1
     test "$(grep -Fxc "$tcp_wait" <<< "$result")" = 1
@@ -60,6 +62,7 @@ else
     ! grep -Fxq "$overflow" <<< "$result"
     ! grep -Fxq "$batch" <<< "$result"
     ! grep -Fxq "$send_batch" <<< "$result"
+    ! grep -Fxq "$send_wait" <<< "$result"
     ! grep -Fxq "$same_socket" <<< "$result"
     ! grep -Fxq "$tcp" <<< "$result"
     ! grep -Fxq "$tcp_timeout" <<< "$result"
