@@ -23,6 +23,7 @@ overflow='INSTRUMENTATION_RESULT: lutinrs_udp_queue_overflow=verified cumulative
 batch='INSTRUMENTATION_RESULT: lutinrs_udp_receive_batch=verified bounded recvmmsg on private loopback only'
 send_batch='INSTRUMENTATION_RESULT: lutinrs_udp_send_batch=verified scatter-gather datagrams and accepted prefix on private loopback only'
 tcp='INSTRUMENTATION_RESULT: lutinrs_tcp_info=verified TCP_INFO byte delta and send limitation times on private loopback only'
+tcp_wait='INSTRUMENTATION_RESULT: lutinrs_tcp_wait_cancel=verified cancelling a TCP scatter wait preserves unread loopback bytes and separate EOF'
 tcp_timeout='INSTRUMENTATION_RESULT: lutinrs_tcp_timeout=verified TCP_USER_TIMEOUT readback and reset on private loopback only'
 tcp_lowat='INSTRUMENTATION_RESULT: lutinrs_tcp_lowat=verified unsigned TCP_NOTSENT_LOWAT and inheritance on private loopback only'
 tcp_keepalive='INSTRUMENTATION_RESULT: lutinrs_tcp_keepalive=verified isolated TCP keepalive policy and nonimplicit enabling on private loopback only'
@@ -40,6 +41,7 @@ if [[ "$mode" == socket ]]; then
     test "$(grep -Fxc "$send_batch" <<< "$result")" = 1
     test "$(grep -Fxc "$same_socket" <<< "$result")" = 1
     test "$(grep -Fxc "$tcp" <<< "$result")" = 1
+    test "$(grep -Fxc "$tcp_wait" <<< "$result")" = 1
     test "$(grep -Fxc "$tcp_timeout" <<< "$result")" = 1
     test "$(grep -Fxc "$tcp_lowat" <<< "$result")" = 1
     test "$(grep -Fxc "$tcp_keepalive" <<< "$result")" = 1

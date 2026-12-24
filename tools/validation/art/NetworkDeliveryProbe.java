@@ -103,6 +103,7 @@ public final class NetworkDeliveryProbe extends Instrumentation {
                         finish(result, output);
                         return;
                     }
+                    output.putString("lutinrs_tcp_wait_cancel", "verified cancelling a TCP scatter wait preserves unread loopback bytes and separate EOF");
                     output.putString("lutinrs_tcp_info", "verified TCP_INFO byte delta and send limitation times on private loopback only");
                     output.putString("lutinrs_tcp_timeout", "verified TCP_USER_TIMEOUT readback and reset on private loopback only");
                     output.putString("lutinrs_tcp_lowat", "verified unsigned TCP_NOTSENT_LOWAT and inheritance on private loopback only");

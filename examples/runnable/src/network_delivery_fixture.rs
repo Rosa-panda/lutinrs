@@ -446,7 +446,7 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateT
     use lutin_android_bridge::native::{
         set_tcp_keepalive, set_tcp_notsent_low_watermark, set_tcp_user_timeout, tcp_keepalive,
         tcp_notsent_low_watermark, tcp_queue_depth, tcp_socket_buffer_limits, tcp_socket_memory, tcp_transport_info,
-        tcp_user_timeout, TcpInqRead, TcpInqReader, TcpKeepalive,
+        tcp_user_timeout, NativeEventCounter, TcpInqRead, TcpInqReader, TcpInqWait, TcpKeepalive,
         TcpKeepaliveOption, TcpReceiveQueueHint,
     };
     use std::num::NonZeroU32;
@@ -559,28 +559,34 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateT
         let first = receive.try_read(&mut data[..1]).map_err(|_| 62)?;
         let mut left = [0; 2];
         let mut right = [0, 0, 0x89];
-        let second = receive.try_read_vectored(&mut [
+        let mut cancel = NativeEventCounter::new().map_err(|_| 71)?;
+        let one = core::num::NonZeroU64::MIN;
+        cancel.sender().map_err(|_| 72)?.notify(one).map_err(|_| 72)?;
+        if receive.wait_read_vectored(&mut [
+            IoSliceMut::new(&mut left), IoSliceMut::new(&mut right),
+        ], Duration::ZERO, &cancel).map_err(|_| 73)? != TcpInqWait::Cancelled
+            || left != [0; 2] || right != [0, 0, 0x89]
+            || cancel.try_take().map_err(|_| 74)? != Some(one)
+        {
+            return Err(75);
+        }
+        let second = receive.wait_read_vectored(&mut [
             IoSliceMut::new(&mut left),
             IoSliceMut::new(&mut []),
             IoSliceMut::new(&mut right),
-        ]).map_err(|_| 63)?;
+        ], timeout, &cancel).map_err(|_| 63)?;
         if !matches!(first, TcpInqRead::Data { copied, hint: TcpReceiveQueueHint::Kernel(4) } if copied.get() == 1)
-            || !matches!(second, TcpInqRead::Data { copied, hint: TcpReceiveQueueHint::Kernel(0) } if copied.get() == 4)
+            || !matches!(second, TcpInqWait::Data { copied, hint: TcpReceiveQueueHint::Kernel(0) } if copied.get() == 4)
             || data[0] != b'i' || left != *b"nq" || right != [b'!', b'?', 0x89]
             || receive.try_read(&mut data).map_err(|_| 64)? != TcpInqRead::WouldBlock
         {
             return Err(65);
         }
         sender.shutdown(std::net::Shutdown::Write).map_err(|_| 66)?;
-        let deadline = std::time::Instant::now() + timeout;
-        loop {
-            match receive.try_read(&mut data).map_err(|_| 67)? {
-                TcpInqRead::EndOfStream => break,
-                TcpInqRead::WouldBlock if std::time::Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                _ => return Err(68),
-            }
+        if receive.wait_read_vectored(&mut [IoSliceMut::new(&mut data)], timeout, &cancel)
+            .map_err(|_| 67)? != TcpInqWait::EndOfStream
+        {
+            return Err(68);
         }
         log::info!("LutinRS verified scatter TCP INQ preserves trailing destination and separate EOF");
         verify_private_send_timers().map_err(|error| {
