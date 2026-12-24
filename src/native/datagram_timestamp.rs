@@ -468,7 +468,7 @@ impl ConnectedUdpBatchSender {
         let (segment, total) = segmented_batch_layout(datagrams)?;
         let empty = Iovec { base: ptr::null_mut(), len: 0 };
         let mut iov = [empty; 2 * MAX_CONNECTED_DATAGRAM_SEND_BATCH];
-        for (parts, packet) in iov.chunks_exact_mut(2).zip(datagrams) {
+        for (parts, packet) in iov.as_chunks_mut::<2>().0.iter_mut().zip(datagrams) {
             parts[0] = Iovec { base: packet.header.as_ptr().cast_mut().cast(), len: packet.header.len() };
             parts[1] = Iovec { base: packet.payload.as_ptr().cast_mut().cast(), len: packet.payload.len() };
         }
