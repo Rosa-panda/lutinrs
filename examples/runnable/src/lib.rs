@@ -4940,7 +4940,10 @@ fn verify_native_egl() -> Result<(), Box<dyn std::error::Error>> {
             let mut context = config.context()?;
             let mut other_context = config.context()?;
             let mut other_surface = config.pbuffer(2, 2)?;
-            let current = context.bind(&mut surface)?;
+            let mut current = context.bind(&mut surface)?;
+            if !matches!(current.request_window_swap_interval(1), Err(EglError::WindowSurfaceRequired)) {
+                return Err("EGL accepted a window swap interval on a pbuffer".into());
+            }
             if other_context.bind(&mut other_surface).is_ok() {
                 return Err("EGL replaced existing context".into());
             }
@@ -4966,6 +4969,16 @@ fn verify_native_egl() -> Result<(), Box<dyn std::error::Error>> {
             }
             let mut context = config.context()?;
             let mut current = context.bind(&mut surface)?;
+            let bounds = current.window_swap_interval_bounds()?;
+            let interval = 1_u32.clamp(bounds.minimum(), bounds.maximum());
+            let out_of_range = bounds.maximum() + 1;
+            if current.request_window_swap_interval(out_of_range)
+                != Err(EglError::SwapIntervalOutOfRange { interval: out_of_range, bounds })
+            {
+                return Err("EGL did not reject an out-of-range interval before submission".into());
+            }
+            current.request_window_swap_interval(interval)?;
+            log::info!("LutinRS verified bounds and an EGL interval request on its own draw window");
             let damage = PixelRect::new(2, 1, 6, 3).ok_or("fixture damage bounds")?;
             let invalid = PixelRect::new(2, 1, 17, 3).ok_or("fixture invalid damage bounds")?;
             if current.plan_redraw(&[damage])? != EglRedrawPlan::Full {

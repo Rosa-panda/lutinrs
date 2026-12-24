@@ -2,6 +2,7 @@
 //! EGL displays are process-global and therefore are never auto-terminated
 //! by this module. Contexts and surfaces have independent Rust ownership.
 use super::{EglPartialRedraw, EglRedrawPlan, egl_redraw::RedrawHistory};
+use super::egl_swap_interval::EglSwapIntervalBounds;
 use super::{NativeWindow, PixelRect, egl_damage::to_egl_rectangles};
 use core::{
     cell::OnceCell,
@@ -32,6 +33,9 @@ const BUFFER_AGE: i32 = 0x313d;
 const SWAP_BEHAVIOR: i32 = 0x3093;
 const BUFFER_DESTROYED: i32 = 0x3095;
 const RECORDABLE_ANDROID: i32 = 0x3142;
+const MIN_SWAP_INTERVAL: i32 = 0x303b;
+const MAX_SWAP_INTERVAL: i32 = 0x303c;
+const DRAW: i32 = 0x3059;
 type EglProc = unsafe extern "C" fn();
 type SwapDamageFn = unsafe extern "C" fn(Handle, Handle, *mut i32, i32) -> EglBoolean;
 type PresentationTime = unsafe extern "C" fn(Handle, Handle, i64) -> EglBoolean;
@@ -72,6 +76,9 @@ unsafe extern "C" {
     ) -> Handle;
     fn eglDestroySurface(display: Handle, surface: Handle) -> EglBoolean;
     fn eglGetCurrentContext() -> Handle;
+    fn eglGetCurrentDisplay() -> Handle;
+    fn eglGetCurrentSurface(which: i32) -> Handle;
+    fn eglSwapInterval(display: Handle, interval: i32) -> EglBoolean;
     fn eglMakeCurrent(display: Handle, draw: Handle, read: Handle, ctx: Handle) -> EglBoolean;
     fn eglSwapBuffers(display: Handle, surface: Handle) -> EglBoolean;
     fn eglQuerySurface(display: Handle, surface: Handle, attr: i32, value: *mut i32) -> EglBoolean;
@@ -93,6 +100,10 @@ pub enum EglError {
     NoConfiguration,
     ContextAlreadyCurrent,
     SurfaceMismatch,
+    WindowSurfaceRequired,
+    CurrentSurfaceChanged,
+    MalformedSwapIntervalBounds { minimum: i32, maximum: i32 },
+    SwapIntervalOutOfRange { interval: u32, bounds: EglSwapIntervalBounds },
     ContextPoisoned,
     Native { operation: &'static str, code: i32 },
 }
@@ -336,6 +347,7 @@ impl<'d> EglConfig<'d> {
             redraw: RedrawHistory::default(),
             redraw_hint_attempted: false,
             timestamps: None,
+            swap_interval_bounds: OnceCell::new(),
             _window: PhantomData,
         })
     }
@@ -362,6 +374,7 @@ impl<'d> EglConfig<'d> {
             redraw: RedrawHistory::default(),
             redraw_hint_attempted: false,
             timestamps: None,
+            swap_interval_bounds: OnceCell::new(),
             _window: PhantomData,
         })
     }
@@ -376,6 +389,7 @@ pub struct EglSurface<'d, 'w> {
     redraw: RedrawHistory,
     redraw_hint_attempted: bool,
     timestamps: Option<egl_frame_timestamps::TimestampState>,
+    swap_interval_bounds: OnceCell<EglSwapIntervalBounds>,
     _window: PhantomData<&'w mut NativeWindow>,
 }
 impl EglSurface<'_, '_> {
@@ -471,6 +485,54 @@ pub struct CurrentEgl<'a, 'd, 'w> {
 impl CurrentEgl<'_, '_, '_> {
     pub(super) fn hardware_texture_slot(&mut self) -> &mut Option<super::egl_image::TextureOwner> {
         &mut self.context.hardware_texture
+    }
+
+    /// Query the selected window config's swap interval limits. No window
+    /// policy changes. A pbuffer is not eligible for a window swap interval.
+    pub fn window_swap_interval_bounds(&self) -> Result<EglSwapIntervalBounds, EglError> {
+        if self.surface.kind != EglSurfaceKind::Window {
+            return Err(EglError::WindowSurfaceRequired);
+        }
+        if let Some(bounds) = self.surface.swap_interval_bounds.get() {
+            return Ok(*bounds);
+        }
+        let display = self.surface.display.raw;
+        let config = self.surface.config;
+        let (mut minimum, mut maximum) = (0, 0);
+        // SAFETY: the bound surface borrows its display and still owns this config.
+        check("eglGetConfigAttrib min swap interval", unsafe {
+            eglGetConfigAttrib(display, config, MIN_SWAP_INTERVAL, &mut minimum)
+        })?;
+        check("eglGetConfigAttrib max swap interval", unsafe {
+            eglGetConfigAttrib(display, config, MAX_SWAP_INTERVAL, &mut maximum)
+        })?;
+        let bounds = EglSwapIntervalBounds::from_config(minimum, maximum)
+            .ok_or(EglError::MalformedSwapIntervalBounds { minimum, maximum })?;
+        let _ = self.surface.swap_interval_bounds.set(bounds);
+        Ok(bounds)
+    }
+
+    /// Submit a supported interval for this current, app-owned draw window.
+    /// Out-of-range values are rejected instead of letting EGL silently clamp
+    /// them. A successful request does not measure compositor or display timing.
+    pub fn request_window_swap_interval(&mut self, interval: u32) -> Result<(), EglError> {
+        let bounds = self.window_swap_interval_bounds()?;
+        let native = bounds.exact_value(interval)
+            .ok_or(EglError::SwapIntervalOutOfRange { interval, bounds })?;
+        // SAFETY: only thread-local EGL handles are inspected here. Reject
+        // bindings changed by the caller through external EGL interop.
+        let exact_draw_binding = unsafe {
+            eglGetCurrentDisplay() == self.context.display.raw
+                && eglGetCurrentContext() == self.context.raw
+                && eglGetCurrentSurface(DRAW) == self.surface.raw
+        };
+        if !exact_draw_binding {
+            return Err(EglError::CurrentSurfaceChanged);
+        }
+        // SAFETY: this is the exact current draw surface on the calling thread.
+        check("eglSwapInterval", unsafe {
+            eglSwapInterval(self.context.display.raw, native)
+        })
     }
 
     pub fn swap(&mut self) -> Result<(), EglError> {

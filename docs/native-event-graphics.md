@@ -659,3 +659,18 @@ capacity are checked before touching the buffer, and padding is left
 untouched. The API 35 fixture compares the tiled update's visible pixels
 and first-frame expansion on an app-owned surface, not screen capture
 or GPU throughput. See [the NDK dirty-bounds contract](https://developer.android.com/ndk/reference/group/a-native-window#anativewindow_lock).
+
+### Configure swap pacing for the current EGL window
+
+`window_swap_interval_bounds` reads the selected EGLConfig's advertised
+limits. `request_window_swap_interval` accepts only values in that range
+and checks the current thread still has this exact draw window. It is not
+valid for an off-screen pbuffer. The wrapper rejects unsupported values
+instead of asking the driver to silently clamp them. It reports EGL
+submission, not compositor cadence, physical VSync, or reduced latency.
+The bridge does not adjust the application's default interval.
+
+References: [EGL 1.5, buffer posting](https://registry.khronos.org/EGL/specs/eglspec.1.5.pdf#page=88)
+and [Glutin 0.32.3 EGL interval implementation](https://github.com/rust-windowing/glutin/blob/v0.32.3/glutin/src/api/egl/surface.rs).
+The [Android EGL platform dispatch](https://github.com/LineageOS/android_frameworks_native/blob/8cb588192b3d0d8c0498d562a4a6f56283f1caf9/opengl/libs/EGL/egl_platform_entries.cpp)
+is another reason not to treat success as measured timing.

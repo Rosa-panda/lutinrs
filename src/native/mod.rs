@@ -117,6 +117,10 @@ mod egl_damage;
 #[cfg(any(target_os = "android", test))]
 mod egl_redraw;
 #[cfg(any(target_os = "android", test))]
+mod egl_swap_interval;
+#[cfg(target_os = "android")]
+pub use egl_swap_interval::EglSwapIntervalBounds;
+#[cfg(any(target_os = "android", test))]
 pub use egl_redraw::{EglPartialRedraw, EglRedrawPlan, EglRedrawRegion};
 #[cfg(any(target_os = "android", test))]
 mod egl_timestamp_value;
