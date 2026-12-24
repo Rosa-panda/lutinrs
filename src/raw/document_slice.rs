@@ -108,6 +108,35 @@ fn validate_window(start: i64, length: i64, max_bytes: u64) -> Result<(u64, u64)
 }
 
 impl Env<'_> {
+    /// Stage an app-selected finite document subsection into one app-private
+    /// destination without a Rust payload buffer. The provider must supply
+    /// a regular file. The provider descriptor is closed before returning
+    /// and nothing is published until the caller explicitly commits.
+    ///
+    /// # Safety
+    /// The supplied context and selection must satisfy the same conditions
+    /// as `read_selected_document_slice`. Use an app-owned destination.
+    #[cfg(target_os = "android")]
+    pub unsafe fn stage_selected_document_slice<'directory>(
+        &self,
+        context: NonNull<c_void>,
+        document: &SelectedDocument,
+        max_bytes: u64,
+        directory: &'directory std::fs::File,
+        target: &std::ffi::OsStr,
+    ) -> Result<Option<crate::native::AtomicAppFile<'directory>>, DocumentSliceError> {
+        unsafe {
+            self.read_selected_document_slice(context, document, max_bytes, |window| {
+                // Duplicate the borrowed provider fd only for bounded
+                // transfer; no owned fd escapes this closure.
+                let source = std::fs::File::from(window.fd.try_clone_to_owned()?);
+                crate::native::AtomicAppFile::begin_from_range(
+                    directory, target, &source, window.start, window.length,
+                )
+            })
+        }
+    }
+
     /// Read a provider-declared subsection for the app's explicitly selected
     /// document. Android still checks the current READ grant. This does not
     /// persist a permission, detach the backing file or treat unknown length

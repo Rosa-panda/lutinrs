@@ -74,7 +74,7 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
             try (java.io.FileOutputStream output = new java.io.FileOutputStream(backing)) {
                 output.write("pre!abcdef!post".getBytes(StandardCharsets.UTF_8));
             }
-            for (int scenario = 0; scenario < 3; scenario++) {
+            for (int scenario = 0; scenario < 5; scenario++) {
                 SliceProbe probe = new SliceProbe(backing, scenario == 2);
                 if (!SLICE.compareAndSet(null, probe)) throw new IllegalStateException("slice already open");
                 try {

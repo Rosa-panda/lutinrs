@@ -20,6 +20,47 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readSli
     else { return 3 };
     let Ok(DocumentSelection::SelectedContentUri(document)) = result.document_selection(31)
     else { return 4 };
+    if scenario == 3 || scenario == 4 {
+        let Ok(cache) = (unsafe { env.app_cache_dir(context) }) else { return 6 };
+        let root = cache.join(format!("lutinrs-stage-window-{}-{scenario}", std::process::id()));
+        if std::fs::create_dir(&root).is_err() {
+            return 7;
+        }
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(self.0.join("output"));
+                let _ = std::fs::remove_dir(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let target = std::ffi::OsStr::new("output");
+        let path = root.join(target);
+        let Ok(directory) = std::fs::File::open(&root) else { return 8 };
+        if std::fs::write(&path, b"previous").is_err() {
+            return 9;
+        }
+        let output = unsafe {
+            env.stage_selected_document_slice(
+                context, &document, if scenario == 4 { 5 } else { 6 }, &directory, target,
+            )
+        };
+        if std::fs::read(&path).ok().as_deref() != Some(b"previous") {
+            return 10;
+        }
+        if scenario == 4 {
+            return if matches!(output, Err(DocumentSliceError::ByteLimit)) { 0 } else { 11 };
+        }
+        let Ok(Some(mut stage)) = output else { return 12 };
+        if stage.write_all(b"!").is_err()
+            || std::fs::read(&path).ok().as_deref() != Some(b"previous")
+            || stage.commit().is_err()
+            || std::fs::read(path).ok().as_deref() != Some(b"abcdef!")
+        {
+            return 13;
+        }
+        return 0;
+    }
     let mut called = false;
     // The non-exported provider exposes a known window in an isolated
     // synthetic file; sentinel bytes before and after must not be returned.

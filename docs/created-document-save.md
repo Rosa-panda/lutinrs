@@ -187,3 +187,11 @@ positional reads, never exposes the surrounding backing descriptor,
 and refuses unknown length or an extent larger than the caller's budget.
 A zero-length extent is valid. The wrapper closes the provider asset on
 success, refusal, and unwind without persisting any additional access.
+
+For importing that section into an app-private file,
+`stage_selected_document_slice` uses the existing native range transfer,
+without building a Rust copy of the payload. The provider owns its
+descriptor until the transfer finishes; a successful close is required
+before handing back the uncommitted stage. The previous file remains
+visible until an explicit commit. Pipe-backed and unknown-length cases
+can continue using the separate document import interfaces.
