@@ -131,39 +131,91 @@ mod tests {
         }
     }
 
-    #[test]
-    fn connected_udp_loopback_mtu_reads_do_not_change_normal_datagrams() {
-        for (endpoint, expected) in [
-            ("127.0.0.1:0", UdpPathFamily::Ipv4),
-            ("[::1]:0", UdpPathFamily::Ipv6),
-        ] {
-            let sender = UdpSocket::bind(endpoint).unwrap();
-            let receiver = UdpSocket::bind(endpoint).unwrap();
-            assert!(connected_udp_path_mtu(&sender).is_err());
-            sender.connect(receiver.local_addr().unwrap()).unwrap();
-            let mtu = connected_udp_path_mtu(&sender).unwrap();
-            assert_eq!(mtu.family(), expected);
-            assert!(mtu
-                .base_header_payload_ceiling()
-                .is_some_and(|limit| limit >= 3));
-            receiver
-                .set_read_timeout(Some(Duration::from_millis(200)))
-                .unwrap();
-            assert_eq!(sender.send(b"mtu").unwrap(), 3);
-            let mut result = [0; 3];
-            assert_eq!(receiver.recv(&mut result).unwrap(), 3);
-            assert_eq!(&result, b"mtu");
-            assert_eq!(connected_udp_path_mtu(&sender).unwrap(), mtu);
-            let batched = super::super::ConnectedUdpBatchSender::new(sender).unwrap();
-            assert_eq!(batched.path_mtu().unwrap(), mtu);
+    // Linux UAPI asm-generic/errno: EINVAL, EPROTONOSUPPORT,
+    // EAFNOSUPPORT, EADDRNOTAVAIL. Feature absence is fixture-only.
+    fn ipv6_fixture_unavailable(error: &io::Error, mapped: bool, v6only_default: bool) -> bool {
+        match error.raw_os_error() {
+            Some(93 | 97 | 99) => true,
+            Some(22) => mapped && v6only_default,
+            _ => false,
+        }
+    }
+
+    fn first_ipv6_socket(endpoint: &str, mapped: bool) -> Option<UdpSocket> {
+        match UdpSocket::bind(endpoint) {
+            Ok(socket) => Some(socket),
+            Err(error) => {
+                // With bindv6only enabled, Linux rejects the mapped address
+                // at bind. Confirm the default before classifying EINVAL.
+                let v6only_default = mapped && error.raw_os_error() == Some(22)
+                    && std::fs::read_to_string("/proc/sys/net/ipv6/bindv6only")
+                        .is_ok_and(|value| value.trim() == "1");
+                if std::env::var_os("LUTINRS_REQUIRE_IPV6_FIXTURES").is_none()
+                    && ipv6_fixture_unavailable(&error, mapped, v6only_default)
+                {
+                    eprintln!("LutinRS IPv6 fixture unavailable: {endpoint}: {error}");
+                    None
+                } else {
+                    panic!("required UDP fixture bind {endpoint}: {error}");
+                }
+            }
         }
     }
 
     #[test]
+    fn ipv6_fixture_absence_does_not_hide_other_bind_errors() {
+        for errno in [93, 97, 99] {
+            assert!(ipv6_fixture_unavailable(&io::Error::from_raw_os_error(errno), false, false));
+        }
+        for errno in [1, 13, 23, 24, 98] {
+            assert!(!ipv6_fixture_unavailable(&io::Error::from_raw_os_error(errno), true, true));
+        }
+        let invalid = io::Error::from_raw_os_error(22);
+        assert!(ipv6_fixture_unavailable(&invalid, true, true));
+        assert!(!ipv6_fixture_unavailable(&invalid, true, false));
+        assert!(!ipv6_fixture_unavailable(&invalid, false, true));
+    }
+
+    #[test]
+    fn connected_udp_ipv4_loopback_mtu_preserves_datagrams() {
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+        check_datagrams(sender, receiver, UdpPathFamily::Ipv4);
+    }
+
+    #[test]
+    fn connected_udp_ipv6_loopback_mtu_preserves_datagrams() {
+        let Some(sender) = first_ipv6_socket("[::1]:0", false) else { return };
+        // Once the family works, no further setup or operation can skip.
+        let receiver = UdpSocket::bind("[::1]:0").unwrap();
+        check_datagrams(sender, receiver, UdpPathFamily::Ipv6);
+    }
+
+    fn check_datagrams(sender: UdpSocket, receiver: UdpSocket, expected: UdpPathFamily) {
+        assert!(connected_udp_path_mtu(&sender).is_err());
+        sender.connect(receiver.local_addr().unwrap()).unwrap();
+        let mtu = connected_udp_path_mtu(&sender).unwrap();
+        assert_eq!(mtu.family(), expected);
+        assert!(mtu
+            .base_header_payload_ceiling()
+            .is_some_and(|limit| limit >= 3));
+        receiver
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        assert_eq!(sender.send(b"mtu").unwrap(), 3);
+        let mut result = [0; 3];
+        assert_eq!(receiver.recv(&mut result).unwrap(), 3);
+        assert_eq!(&result, b"mtu");
+        assert_eq!(connected_udp_path_mtu(&sender).unwrap(), mtu);
+        let batched = super::super::ConnectedUdpBatchSender::new(sender).unwrap();
+        assert_eq!(batched.path_mtu().unwrap(), mtu);
+    }
+
+    #[test]
     fn dual_stack_mapped_peer_uses_the_effective_ipv4_route_and_payload_budget() {
+        let Some(mapped) = first_ipv6_socket("[::ffff:127.0.0.1]:0", true) else { return };
         let native_peer = UdpSocket::bind("127.0.0.1:0").unwrap();
         let native = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let mapped = UdpSocket::bind("[::ffff:127.0.0.1]:0").unwrap();
         let peer = native_peer.local_addr().unwrap();
         let mapped_peer = std::net::SocketAddrV6::new(
             std::net::Ipv4Addr::LOCALHOST.to_ipv6_mapped(),
