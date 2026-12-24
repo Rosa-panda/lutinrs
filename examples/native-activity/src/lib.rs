@@ -141,7 +141,7 @@ struct Demo {
     surface_fixture: Option<surface_fixture::Fixture>,
 }
 impl NativeActivityHandler for Demo {
-    const MANAGE_INPUT: bool = true;
+    const MANAGE_INPUT: bool = !cfg!(feature = "unmanaged-lifecycle-fixture");
     fn create(
         context: &NativeActivityContext<'_>,
         saved: &[u8],
@@ -220,6 +220,14 @@ impl NativeActivityHandler for Demo {
             log(&message);
         }
         log_instance(id, "create");
+        if panic_on_resume || panic_on_save {
+            let mode = if Self::MANAGE_INPUT { "managed" } else { "unmanaged" };
+            if let Ok(message) = CString::new(format!(
+                "LutinRS native lifecycle fixture input={mode} instance={id}"
+            )) {
+                log(&message);
+            }
+        }
         if let Some((source_pid, source_id)) = restored {
             if source_pid != std::process::id() && env.android_api_level()? >= 30 {
                 use core::num::NonZeroU32;

@@ -332,3 +332,9 @@ framework's own JNI copy; execution time was not benchmarked.
 The ABI is the [NDK NativeActivity callback](https://android.googlesource.com/platform/frameworks/base/+/9e836a7/native/include/android/native_activity.h)
 and the same pinned JNI implementation above. The test checks the
 direct-encoding marker and the exact binary state in the new app process.
+
+The independent NativeActivity CI fixture also builds an input-unmanaged
+variant. Its injected resume panic must retire the matching Activity
+without any input being delivered. The normal fixture still runs the
+managed input, resume, and save panic regressions separately. These are
+disposable runtime tests, not examples of handling input without a queue.

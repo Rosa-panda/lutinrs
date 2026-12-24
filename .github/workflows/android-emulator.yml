@@ -296,6 +296,11 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
           cargo fetch --locked --target x86_64-linux-android
           CARGO_NET_OFFLINE=true cargo apk build --target x86_64-linux-android
+          managed=target/debug/apk/lutinrs-native-core.apk
+          cp "$managed" "$RUNNER_TEMP/lutinrs-native-core-managed.apk"
+          CARGO_NET_OFFLINE=true cargo apk build --target x86_64-linux-android --features unmanaged-lifecycle-fixture
+          cp "$managed" "$RUNNER_TEMP/lutinrs-native-core-unmanaged.apk"
+          mv "$RUNNER_TEMP/lutinrs-native-core-managed.apk" "$managed"
       - name: Check 64-bit APK load and ZIP alignment
         run: |
           readelf="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
@@ -303,7 +308,8 @@ jobs:
           python3 tools/validation/check-android-page-size.py "$readelf" "$zipalign" x86_64 \
             examples/runnable/target/debug/apk/lutinrs-runnable-demo.apk \
             "$RUNNER_TEMP/consumer-smoke/target/debug/apk/consumer-smoke.apk" \
-            examples/native-activity/target/debug/apk/lutinrs-native-core.apk
+            examples/native-activity/target/debug/apk/lutinrs-native-core.apk \
+            "$RUNNER_TEMP/lutinrs-native-core-unmanaged.apk"
       - name: Verify native producer transform provider in packaged Rust library
         run: |
           readelf="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
@@ -398,6 +404,10 @@ jobs:
           fi
           if ! bash tools/validation/check-native-core-emulator.sh \
             "$GITHUB_WORKSPACE/examples/native-activity/target/debug/apk/lutinrs-native-core.apk"; then
+            failed=1
+          fi
+          if ! bash tools/validation/check-native-core-emulator.sh \
+            "$RUNNER_TEMP/lutinrs-native-core-unmanaged.apk" unmanaged; then
             failed=1
           fi
           if (( failed )); then

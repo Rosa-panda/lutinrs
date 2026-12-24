@@ -8,6 +8,10 @@ license = "MIT"
 [lib]
 crate-type = ["cdylib"]
 
+# Used only by the isolated lifecycle panic regression APK.
+[features]
+unmanaged-lifecycle-fixture = []
+
 [target.'cfg(target_os = "android")'.dependencies]
 lutin-android-bridge = { path = "../.." }
 
