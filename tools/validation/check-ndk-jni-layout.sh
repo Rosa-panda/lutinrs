@@ -19,6 +19,10 @@ _Static_assert(__builtin_types_compatible_p(__typeof__(&AndroidBitmap_lockPixels
                int (*)(JNIEnv*,jobject,void**)), "AndroidBitmap_lockPixels type");
 _Static_assert(__builtin_types_compatible_p(__typeof__(&AndroidBitmap_unlockPixels),
                int (*)(JNIEnv*,jobject)), "AndroidBitmap_unlockPixels type");
+#if __ANDROID_API__ >= 30
+_Static_assert(__builtin_types_compatible_p(__typeof__(&AndroidBitmap_getHardwareBuffer),
+               int (*)(JNIEnv*,jobject,AHardwareBuffer**)), "AndroidBitmap_getHardwareBuffer type");
+#endif
 #include <stddef.h>
 _Static_assert(offsetof(struct JNINativeInterface, GetObjectRefType)==232*sizeof(void*),
                "JNI reference-kind slot");
@@ -164,7 +168,7 @@ _Static_assert(offsetof(JNINativeMethod, name) == 0, "native method name");
 _Static_assert(offsetof(JNINativeMethod, signature) == sizeof(void *), "native method signature");
 _Static_assert(offsetof(JNINativeMethod, fnPtr) == 2 * sizeof(void *), "native method pointer");
 C
-for target in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26; do
+for target in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26 aarch64-linux-android30 armv7a-linux-androideabi30 i686-linux-android30 x86_64-linux-android30; do
     "$bin/$target-clang" -x c -std=c11 -fsyntax-only "$src"
     printf 'JNI ABI matched: %s\n' "$target"
 done

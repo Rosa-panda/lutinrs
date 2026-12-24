@@ -754,6 +754,51 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
 }
 
 thread_local! {
+    static RETAINED_BITMAP_METADATA: std::cell::RefCell<Option<lutin_android_bridge::native::JavaHardwareBuffer>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_retainHardwareBitmapMetadata(
+    raw: *mut c_void,
+    _: *mut c_void,
+    bitmap: *mut c_void,
+    original: *mut c_void,
+    software: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::android::AppBitmapError;
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 1 };
+    let (Some(bitmap), Some(original), Some(software)) =
+        (NonNull::new(bitmap), NonNull::new(original), NonNull::new(software)) else { return 2 };
+    if !matches!(
+        unsafe { env.retain_app_bitmap_hardware_buffer(software) },
+        Err(AppBitmapError::NotHardware)
+    ) {
+        return 3;
+    }
+    let Ok(expected) = (unsafe { env.retain_app_hardware_buffer(original) }) else { return 4 };
+    let Ok(actual) = (unsafe { env.retain_app_bitmap_hardware_buffer(bitmap) }) else { return 5 };
+    let Ok(Some(id)) = expected.allocation_id() else { return 6 };
+    if actual.allocation_id() != Ok(Some(id)) || actual.describe() != expected.describe() {
+        return 7;
+    }
+    RETAINED_BITMAP_METADATA.with(|slot| *slot.borrow_mut() = Some(actual));
+    0
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspectRetainedBitmapMetadata(
+    _: *mut c_void, _: *mut c_void,
+) -> i32 {
+    let Some(owner) = RETAINED_BITMAP_METADATA.with(|slot| slot.borrow_mut().take()) else { return 1 };
+    let layout = owner.describe();
+    if layout.width != 3 || layout.height != 2 || layout.layers != 1 {
+        return 2;
+    }
+    0
+}
+
+thread_local! {
     static RETAINED_JAVA_MOTION: std::cell::RefCell<Option<lutin_android_bridge::native::AppMotionSnapshot>> =
         const { std::cell::RefCell::new(None) };
 }

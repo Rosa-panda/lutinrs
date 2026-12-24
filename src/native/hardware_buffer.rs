@@ -233,7 +233,17 @@ impl JavaHardwareBuffer {
         let ptr = raw.cast();
         // SAFETY: the caller keeps the original strong owner live here.
         unsafe { AHardwareBuffer_acquire(ptr.as_ptr()) };
-        Self { ptr, _thread: PhantomData }
+        // SAFETY: the reference just acquired belongs to this owner now.
+        unsafe { Self::from_acquired(raw) }
+    }
+
+    /// Adopt one already-acquired native reference.
+    ///
+    /// # Safety
+    /// The caller transfers exactly one independently releasable
+    /// AHardwareBuffer reference, and must not release it afterwards.
+    pub(crate) unsafe fn from_acquired(raw: NonNull<c_void>) -> Self {
+        Self { ptr: raw.cast(), _thread: PhantomData }
     }
 
     /// Compare this native owner with another owner of the same allocation.

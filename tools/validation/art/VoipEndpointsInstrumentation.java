@@ -144,6 +144,30 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int verifyAppByteWrite(Object bytes, Object ints);
     private static native int verifyAppSoftwareBitmap(Object bitmap, Object alternative, Object wrong);
 
+    private static native int retainHardwareBitmapMetadata(Object bitmap, Object original, Object software);
+    private static native int inspectRetainedBitmapMetadata();
+
+    private static int checkAppHardwareBitmap() {
+        android.graphics.Bitmap software = android.graphics.Bitmap.createBitmap(
+                1, 1, android.graphics.Bitmap.Config.ARGB_8888);
+        try (android.hardware.HardwareBuffer buffer = android.hardware.HardwareBuffer.create(
+                3, 2, android.hardware.HardwareBuffer.RGBA_8888, 1,
+                android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE)) {
+            android.graphics.Bitmap wrapped = android.graphics.Bitmap.wrapHardwareBuffer(
+                    buffer, android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB));
+            if (wrapped == null) return 10;
+            try {
+                int status = retainHardwareBitmapMetadata(wrapped, buffer, software);
+                if (status != 0) return 20 + status;
+            } finally {
+                wrapped.recycle();
+            }
+        } finally {
+            software.recycle();
+        }
+        return inspectRetainedBitmapMetadata();
+    }
+
     private static int checkAppSoftwareBitmap() {
         android.graphics.Bitmap image = android.graphics.Bitmap.createBitmap(
                 new int[]{0xffff0000, 0xff00ff00, 0xff0000ff, 0xffffffff}, 2, 2,
@@ -1390,6 +1414,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             int softwareBitmap = checkAppSoftwareBitmap();
             if (softwareBitmap == 0) result.putString("lutinrs_app_bitmap_rows", "verified visible software Bitmap RGBA rows in place with checked type format and extent");
             else result.putInt("lutinrs_app_bitmap_rows_failure", softwareBitmap);
+            int hardwareBitmap = checkAppHardwareBitmap();
+            if (hardwareBitmap == 0) result.putString("lutinrs_app_bitmap_hardware", "verified the same app hardware Bitmap allocation remains describable after Java owners close");
+            else result.putInt("lutinrs_app_bitmap_hardware_failure", hardwareBitmap);
             int directBytes = checkAppDirectBytes();
             if (directBytes == 0) result.putString("lutinrs_direct_bytes", "verified scoped direct ByteBuffer borrowing uses exact position and limit and rejects heap and wrong types");
             else result.putInt("lutinrs_direct_bytes_failure", directBytes);

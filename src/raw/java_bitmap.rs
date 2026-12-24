@@ -1,7 +1,8 @@
 //! Borrow visible rows from an app-supplied software bitmap using libjnigraphics.
 use super::super::{Env, Error, RawEnv};
+use crate::native::JavaHardwareBuffer;
 use core::{ffi::c_void, marker::PhantomData, ptr::NonNull, slice};
-use std::rc::Rc;
+use std::{rc::Rc, sync::OnceLock};
 
 const RGBA_8888: i32 = 1;
 const IS_HARDWARE: u32 = 1 << 31;
@@ -33,6 +34,7 @@ unsafe extern "C" {
 pub enum AppBitmapError {
     Bridge(Error),
     NotSoftwareRgba8888,
+    NotHardware,
     InvalidLayout,
     ByteLimit,
     Native { function: &'static str, code: i32 },
@@ -45,6 +47,7 @@ impl core::fmt::Display for AppBitmapError {
         match self {
             Self::Bridge(error) => error.fmt(f),
             Self::NotSoftwareRgba8888 => f.write_str("requires a software RGBA8888 bitmap"),
+            Self::NotHardware => f.write_str("requires a hardware-backed bitmap"),
             Self::InvalidLayout => f.write_str("invalid native bitmap layout"),
             Self::ByteLimit => f.write_str("bitmap extent is larger than the caller's byte limit"),
             Self::Native { function, code } => write!(f, "{function} failed: {code}"),
@@ -148,20 +151,8 @@ impl Env<'_> {
         max_extent_bytes: usize,
         inspect: impl for<'view> FnOnce(AppBitmapRgbaRows<'view>) -> R,
     ) -> Result<R, AppBitmapError> {
-        let class = self.find_class(c"android/graphics/Bitmap")?;
-        // SAFETY: caller supplies a live strong reference in this JNI frame.
-        if !unsafe { class.is_instance(bitmap)? } {
-            return Err(Error::UnexpectedJavaType("Bitmap").into());
-        }
-        let mut info = BitmapInfo::default();
-        // SAFETY: type, stable bitmap layout and output ABI are checked.
-        let status = unsafe { AndroidBitmap_getInfo(self.ptr.as_ptr(), bitmap.as_ptr(), &mut info) };
-        if self.exception_pending()? {
-            return Err(Error::PendingException.into());
-        }
-        if status != 0 {
-            return Err(AppBitmapError::Native { function: "AndroidBitmap_getInfo", code: status });
-        }
+        // SAFETY: the caller supplies a live app Bitmap with stable layout.
+        let info = unsafe { self.checked_app_bitmap_info(bitmap)? };
         if info.format != RGBA_8888 || info.flags & IS_HARDWARE != 0 {
             return Err(AppBitmapError::NotSoftwareRgba8888);
         }
@@ -186,5 +177,68 @@ impl Env<'_> {
         });
         guard.unlock()?;
         Ok(value)
+    }
+
+    /// Retain an independent metadata-only reference to the allocation
+    /// behind an app-supplied hardware Bitmap (API 30+). Does not lock
+    /// pixels, import to GPU, or retain the Java Bitmap or its ColorSpace.
+    ///
+    /// # Safety
+    /// `bitmap` must be a live app-owned strong reference in the current
+    /// JNI frame. Exclude recycling or reconfiguration during acquisition.
+    pub unsafe fn retain_app_bitmap_hardware_buffer(
+        &self,
+        bitmap: NonNull<c_void>,
+    ) -> Result<JavaHardwareBuffer, AppBitmapError> {
+        type Get = unsafe extern "C" fn(*mut RawEnv, *mut c_void, *mut *mut c_void) -> i32;
+        static API: OnceLock<Option<Get>> = OnceLock::new();
+        self.ready_table()?;
+        let get = API.get_or_init(|| {
+            let symbol = crate::native::lookup_native_symbol(c"libjnigraphics.so", c"AndroidBitmap_getHardwareBuffer")?;
+            // SAFETY: ABI matches the public declaration and the library is retained.
+            Some(unsafe { core::mem::transmute::<*mut c_void, Get>(symbol.as_ptr()) })
+        }).ok_or(Error::MissingFunction("AndroidBitmap_getHardwareBuffer"))?;
+        // SAFETY: caller supplies a live app Bitmap with stable layout.
+        let info = unsafe { self.checked_app_bitmap_info(bitmap)? };
+        if info.flags & IS_HARDWARE == 0 {
+            return Err(AppBitmapError::NotHardware);
+        }
+        let mut raw = core::ptr::null_mut();
+        // SAFETY: a live hardware Bitmap and storage for the transferred pointer.
+        let status = unsafe { get(self.ptr.as_ptr(), bitmap.as_ptr(), &mut raw) };
+        let owner = if status == 0 {
+            NonNull::new(raw).map(|raw| {
+                // SAFETY: the successful NDK call transferred one acquired reference.
+                unsafe { JavaHardwareBuffer::from_acquired(raw) }
+            })
+        } else {
+            None
+        };
+        if self.exception_pending()? {
+            return Err(Error::PendingException.into());
+        }
+        if status != 0 {
+            return Err(AppBitmapError::Native { function: "AndroidBitmap_getHardwareBuffer", code: status });
+        }
+        owner.ok_or(Error::NullResult("AndroidBitmap_getHardwareBuffer").into())
+    }
+
+    // Caller supplies a live JNI strong reference valid in this frame.
+    unsafe fn checked_app_bitmap_info(&self, bitmap: NonNull<c_void>) -> Result<BitmapInfo, AppBitmapError> {
+        let class = self.find_class(c"android/graphics/Bitmap")?;
+        // SAFETY: caller supplies a live strong reference in this JNI frame.
+        if !unsafe { class.is_instance(bitmap)? } {
+            return Err(Error::UnexpectedJavaType("Bitmap").into());
+        }
+        let mut info = BitmapInfo::default();
+        // SAFETY: type, stable bitmap layout and output ABI are checked.
+        let status = unsafe { AndroidBitmap_getInfo(self.ptr.as_ptr(), bitmap.as_ptr(), &mut info) };
+        if self.exception_pending()? {
+            return Err(Error::PendingException.into());
+        }
+        if status != 0 {
+            return Err(AppBitmapError::Native { function: "AndroidBitmap_getInfo", code: status });
+        }
+        Ok(info)
     }
 }
