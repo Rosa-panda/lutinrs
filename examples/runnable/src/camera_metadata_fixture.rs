@@ -691,3 +691,27 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     }
     0
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyLensPose(
+    _: *mut c_void, _: *mut c_void, id: i32, reference: i32,
+    rotation_len: i32, x: f32, y: f32, z: f32, w: f32,
+    center_len: i32, cx: f32, cy: f32, cz: f32,
+) -> i32 {
+    let Ok(id) = std::ffi::CString::new(id.to_string()) else { return 801 };
+    let Ok(mut source) = CameraCharacteristicsSource::new() else { return 802 };
+    let Ok(mut metadata) = source.characteristics(&id) else { return 803 };
+    let Ok(pose) = metadata.view().lens_pose() else { return 804 };
+    if (rotation_len != 0 && rotation_len != 4) || (center_len != 0 && center_len != 3) {
+        return 805;
+    }
+    let expected_rotation = (rotation_len == 4).then(|| [x, y, z, w].map(f32::to_bits));
+    let expected_center = (center_len == 3).then(|| [cx, cy, cz].map(f32::to_bits));
+    if expected_rotation != pose.rotation_xyzw.map(|terms| terms.map(f32::to_bits))
+        || expected_center != pose.optical_center_meters.map(|terms| terms.map(f32::to_bits))
+        || reference != pose.reference.map_or(-1, |origin| i32::from(origin.raw()))
+    {
+        return 806;
+    }
+    0
+}

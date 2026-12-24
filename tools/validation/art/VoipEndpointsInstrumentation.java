@@ -84,6 +84,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                                                   int opticalCount, long opticalBits);
     private static native int verifyFocusLimits(int id, float minimum, float hyperfocal, int calibration);
     private static native int verifyRawStaticLevels(int id, int filter, int white, int a, int b, int c, int d);
+    private static native int verifyLensPose(int id, int reference, int rotationLength,
+            float x, float y, float z, float w, int centerLength, float cx, float cy, float cz);
     private static native int verifyStaticBayerRange();
     private static native int verifySensorTestPattern(int id, int count, int index, int value);
     private static native int verifySolidColorMetadataWords(int r, int ge, int go, int b);
@@ -786,6 +788,18 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         int rawLevels = verifyRawStaticLevels(id, colorFilter == null ? -1 : colorFilter,
                 white == null ? -1 : white, black[0], black[1], black[2], black[3]);
         if (rawLevels != 0) return rawLevels;
+        Integer poseReference = android.os.Build.VERSION.SDK_INT >= 28
+                ? characteristics.get(android.hardware.camera2.CameraCharacteristics.LENS_POSE_REFERENCE) : null;
+        float[] rotation = characteristics.get(android.hardware.camera2.CameraCharacteristics.LENS_POSE_ROTATION);
+        float[] center = characteristics.get(android.hardware.camera2.CameraCharacteristics.LENS_POSE_TRANSLATION);
+        if ((rotation != null && rotation.length != 4) || (center != null && center.length != 3)) return 807;
+        int lensPose = verifyLensPose(id, poseReference == null ? -1 : poseReference,
+                rotation == null ? 0 : rotation.length,
+                rotation == null ? 0 : rotation[0], rotation == null ? 0 : rotation[1],
+                rotation == null ? 0 : rotation[2], rotation == null ? 0 : rotation[3],
+                center == null ? 0 : center.length,
+                center == null ? 0 : center[0], center == null ? 0 : center[1], center == null ? 0 : center[2]);
+        if (lensPose != 0) return lensPose;
         int[] patterns = characteristics.get(android.hardware.camera2.CameraCharacteristics.SENSOR_AVAILABLE_TEST_PATTERN_MODES);
         if (patterns == null) {
             int matched = verifySensorTestPattern(id, -1, -1, -1);
@@ -1608,6 +1622,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 result.putString("lutinrs_camera_auto_locks", "verified native AE and AWB lock availability and exact request bytes without capture");
                 result.putString("lutinrs_camera_focus_limits", "verified native lens focus limits and calibration against Camera2 without capture");
                 result.putString("lutinrs_camera_raw_static_levels", "verified native static RAW sensor metadata against Camera2 without opening a camera");
+                result.putString("lutinrs_camera_lens_pose", "verified lens extrinsics and independent tag absence against Camera2 without capture");
                 result.putString("lutinrs_camera_test_patterns", "verified native sensor test pattern catalog agrees with Camera2 without enabling a pattern");
                 int solid = verifySolidColorMetadataWords(0x00c00000, 0x55400000, 0x80000000, 0xffc00000);
                 if (solid == 0) result.putString("lutinrs_camera_solid_words", "verified unsigned RAW10 solid-color words in Android channel order without a camera request");

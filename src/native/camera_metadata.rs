@@ -66,6 +66,7 @@ pub enum CameraMetadataError {
     MalformedOrientationMap,
     MalformedTimestampSource,
     MalformedLensIntrinsics,
+    MalformedLensPose,
     MalformedFocusLimits,
     MalformedRawStaticLevels,
     MalformedTestPatternModes,
@@ -85,6 +86,92 @@ pub enum CameraMetadataValues<'a> {
     Int64(&'a [i64]),
     Double(&'a [f64]),
     Rational(&'a [CameraRational]),
+}
+
+/// Origin of Android's reported camera optical center. Unknown values
+/// remain explicit and must not be used as a known coordinate origin.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum CameraPoseReference {
+    PrimaryCamera,
+    PrimaryGyroscope,
+    Undefined,
+    Automotive,
+    Other(u8),
+}
+
+impl CameraPoseReference {
+    /// Original NDK pose-reference byte.
+    pub const fn raw(self) -> u8 {
+        match self {
+            Self::PrimaryCamera => 0,
+            Self::PrimaryGyroscope => 1,
+            Self::Undefined => 2,
+            Self::Automotive => 3,
+            Self::Other(raw) => raw,
+        }
+    }
+
+    const fn from_raw(raw: u8) -> Self {
+        match raw {
+            0 => Self::PrimaryCamera,
+            1 => Self::PrimaryGyroscope,
+            2 => Self::Undefined,
+            3 => Self::Automotive,
+            raw => Self::Other(raw),
+        }
+    }
+}
+
+/// Optional static camera extrinsics. These fields are independent:
+/// absence or an undefined origin must not imply identity calibration.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraLensPose {
+    /// Android sensor axes to camera-aligned axes, in [x, y, z, w] order.
+    /// The coefficients are reported as-is; no normalization is applied.
+    pub rotation_xyzw: Option<[f32; 4]>,
+    /// Lens optical center in meters relative to the reported reference.
+    /// This is a position, not an affine transform's translation term.
+    pub optical_center_meters: Option<[f32; 3]>,
+    /// Origin for the position and the accuracy status of the pose.
+    pub reference: Option<CameraPoseReference>,
+}
+
+fn decode_pose_floats<const N: usize>(
+    entry: Option<CameraMetadataValues<'_>>,
+) -> Result<Option<[f32; N]>, CameraMetadataError> {
+    match entry {
+        None => Ok(None),
+        Some(CameraMetadataValues::Float(values)) => {
+            let fields = <[f32; N]>::try_from(values)
+                .map_err(|_| CameraMetadataError::MalformedLensPose)?;
+            if !fields.iter().all(|value| value.is_finite()) {
+                return Err(CameraMetadataError::MalformedLensPose);
+            }
+            Ok(Some(fields))
+        }
+        _ => Err(CameraMetadataError::MalformedLensPose),
+    }
+}
+
+fn decode_pose_rotation(
+    entry: Option<CameraMetadataValues<'_>>,
+) -> Result<Option<[f32; 4]>, CameraMetadataError> {
+    let rotation = decode_pose_floats(entry)?;
+    if rotation.is_some_and(|terms| terms == [0.0; 4]) {
+        return Err(CameraMetadataError::MalformedLensPose);
+    }
+    Ok(rotation)
+}
+
+fn decode_pose_reference(
+    entry: Option<CameraMetadataValues<'_>>,
+) -> Result<Option<CameraPoseReference>, CameraMetadataError> {
+    match entry {
+        None => Ok(None),
+        Some(CameraMetadataValues::Bytes(&[raw])) => Ok(Some(CameraPoseReference::from_raw(raw))),
+        _ => Err(CameraMetadataError::MalformedLensPose),
+    }
 }
 
 /// A camera's advertised sensor test pattern. Unknown values are
@@ -1469,7 +1556,10 @@ mod android {
     const MIN_FRAME_DURATIONS: u32 = 0x000d_000b;
     const STALL_DURATIONS: u32 = 0x000d_000c;
     const LENS_FACING: u32 = 0x0008_0005;
+    const LENS_POSE_ROTATION: u32 = 0x0008_0006;
+    const LENS_POSE_TRANSLATION: u32 = 0x0008_0007;
     const LENS_INTRINSIC_CALIBRATION: u32 = 0x0008_000a;
+    const LENS_POSE_REFERENCE: u32 = 0x0008_000c;
     const LEGACY_LENS_DISTORTION: u32 = 0x0008_000d;
     const SENSOR_ORIENTATION: u32 = 0x000e_000e;
     const SENSOR_TIMESTAMP_SOURCE: u32 = 0x000f_0008;
@@ -1800,6 +1890,16 @@ mod android {
         /// app-owned native metadata snapshot. Missing is not malformed.
         pub fn lens_intrinsics(&mut self) -> Result<Option<CameraLensIntrinsics>, CameraMetadataError> {
             lens_intrinsics(self.entry(LENS_INTRINSIC_CALIBRATION)?)
+        }
+
+        /// Copy independently optional extrinsics from this native metadata
+        /// snapshot. Does not open the camera or request CAMERA permission.
+        pub fn lens_pose(&mut self) -> Result<CameraLensPose, CameraMetadataError> {
+            Ok(CameraLensPose {
+                rotation_xyzw: decode_pose_rotation(self.entry(LENS_POSE_ROTATION)?)?,
+                optical_center_meters: decode_pose_floats(self.entry(LENS_POSE_TRANSLATION)?)?,
+                reference: decode_pose_reference(self.entry(LENS_POSE_REFERENCE)?)?,
+            })
         }
 
         /// Read only the older public five-coefficient fit, if reported.
@@ -2554,4 +2654,23 @@ fn preview_rotation_respects_facing_without_assuming_mirroring() {
         CameraSensorOrientation::Deg90.preview_buffer_rotation(Back, 360),
         None
     );
+}
+
+#[cfg(test)]
+#[test]
+fn lens_pose_preserves_explicit_origins_and_reports_malformed_values() {
+    use CameraMetadataError::MalformedLensPose;
+    use CameraMetadataValues::{Bytes, Float, Int32};
+    assert_eq!(decode_pose_rotation(None), Ok(None));
+    assert_eq!(decode_pose_rotation(Some(Float(&[0.0, 0.0, 0.5, 0.866]))),
+               Ok(Some([0.0, 0.0, 0.5, 0.866])));
+    assert_eq!(decode_pose_rotation(Some(Float(&[0.0; 4]))), Err(MalformedLensPose));
+    assert_eq!(decode_pose_rotation(Some(Float(&[0.0, 1.0, f32::NAN, 0.0]))), Err(MalformedLensPose));
+    assert_eq!(decode_pose_floats::<3>(Some(Float(&[-0.03, 0.0, 0.005]))),
+               Ok(Some([-0.03, 0.0, 0.005])));
+    assert_eq!(decode_pose_floats::<3>(Some(Float(&[0.0; 2]))), Err(MalformedLensPose));
+    assert_eq!(decode_pose_reference(None), Ok(None));
+    assert_eq!(decode_pose_reference(Some(Bytes(&[2]))), Ok(Some(CameraPoseReference::Undefined)));
+    assert_eq!(decode_pose_reference(Some(Bytes(&[19]))), Ok(Some(CameraPoseReference::Other(19))));
+    assert_eq!(decode_pose_reference(Some(Int32(&[1]))), Err(MalformedLensPose));
 }

@@ -274,6 +274,24 @@ Sources: [Android CameraCharacteristics lens intrinsics](https://developer.andro
 [public NDK camera tag contract](https://developer.android.com/ndk/reference/group/camera)
 and the NDK r27c header's `ACAMERA_LENS_INTRINSIC_CALIBRATION`.
 
+### Static lens pose and optical center
+
+`CameraMetadataRef::lens_pose` copies the independently optional NDK lens
+rotation, lens optical center, and pose reference. The quaternion uses the
+NDK's [x, y, z, w] order from Android sensor axes to camera-aligned axes.
+The optical center is a position in meters relative to the reported origin,
+not a transform translation vector. Neither is normalized or applied.
+
+Keep an absent pose reference separate from an explicitly undefined one.
+In particular, an undefined origin can accompany a default rotation and
+zero center that do not describe measured calibration. Unknown reference
+values are preserved. Metadata that the platform withholds remains absent;
+the method neither opens a camera nor asks for CAMERA permission.
+
+Sources: [pinned AOSP NDK camera tags](https://android.googlesource.com/platform/frameworks/av/+/1b80a837079e1831d3f8256f4c01b3b9425b561a/camera/ndk/include/camera/NdkCameraMetadataTags.h)
+and [Camera2's pose reference contract](https://developer.android.com/reference/android/hardware/camera2/CameraCharacteristics#LENS_POSE_REFERENCE).
+This is static metadata, not live calibration or validation of a physical lens.
+
 ### Legacy lens warp: corrected output to source sample
 
 `CameraMetadataRef::legacy_lens_distortion` reads the Android API 28
