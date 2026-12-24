@@ -566,14 +566,14 @@ fn verify_async_cancellation() -> Result<(), String> {
     Ok(())
 }
 
-pub fn verify_mp4(cache: &std::path::Path, api_level: i32) -> Result<(), String> {
+pub fn verify_mp4(cache: &std::path::Path, sealed_supported: bool) -> Result<(), String> {
     let cache = cache.to_path_buf();
-    std::thread::spawn(move || fixture_mp4(&cache, api_level))
+    std::thread::spawn(move || fixture_mp4(&cache, sealed_supported))
         .join()
         .map_err(|_| "AVC file fixture worker panicked".to_owned())?
 }
 
-fn fixture_mp4(cache: &std::path::Path, api_level: i32) -> Result<(), String> {
+fn fixture_mp4(cache: &std::path::Path, sealed_supported: bool) -> Result<(), String> {
     use std::{
         fs,
         io::Write,
@@ -601,7 +601,7 @@ fn fixture_mp4(cache: &std::path::Path, api_level: i32) -> Result<(), String> {
     }
     let _cleanup = Cleanup(path);
     file.write_all(MP4).map_err(|e| e.to_string())?;
-    if api_level >= 30 {
+    if sealed_supported {
         verify_sealed_avc(file.try_clone().map_err(|e| e.to_string())?, MP4)
             .map_err(|e| e.to_string())?;
     }

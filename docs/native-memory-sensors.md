@@ -135,7 +135,13 @@ Linux kernels and Android application policies may require explicit
 non-executable memfd creation. LutinRS always requests `MFD_NOEXEC_SEAL`
 and checks `F_SEAL_EXEC` and non-executable mode on adoption. It neither
 retries with executable-capable flags nor changes platform policy. Older
-kernels without the required flags return an error. See
+kernels without the required flags return an error. Use
+`SealedAppMemory::probe_support()` when the feature is optional. It checks
+creation and every required seal on an empty private descriptor. A missing
+libc entry point or unsupported creation flags can be reported separately
+from policy, resource and verification errors, which are not suppressed.
+Use the independent `SharedMemory` API for its explicitly synchronized
+mapping contract, not as a substitute for sealed descriptor handoff. See
 [AOSP Android 15's memfd allocation](https://android.googlesource.com/platform/system/core/+/refs/tags/android-15.0.0_r36/libcutils/ashmem-dev.cpp)
 and [Android kernel memfd policy](https://android.googlesource.com/kernel/common/+/refs/tags/android15-6.6-2025-04_r2/mm/memfd.c).
 

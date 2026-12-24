@@ -1961,7 +1961,7 @@ fn verify_native_system_fonts() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn verify_local_binder(api_level: i32) -> Result<(), Box<dyn std::error::Error>> {
+fn verify_local_binder(sealed_supported: bool) -> Result<(), Box<dyn std::error::Error>> {
     use core::num::NonZeroI32;
     use lutin_android_bridge::native::{AppLocalBinder, LocalBinderError};
     use std::sync::Arc;
@@ -2006,7 +2006,7 @@ fn verify_local_binder(api_level: i32) -> Result<(), Box<dyn std::error::Error>>
     }
     verify_local_binder_descriptor()?;
     verify_local_binder_bytes()?;
-    if api_level >= 30 {
+    if sealed_supported {
         verify_local_binder_sealed_reply()?;
     }
     log::info!("LutinRS verified native local Binder weak promotion and expiry");
@@ -4268,7 +4268,7 @@ fn verify_bundled_png(
 }
 
 fn verify_bundled_aac(
-    api_level: i32,
+    sealed_supported: bool,
     manager: &lutin_android_bridge::raw::android::AppAssets<'_, '_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{AacAudioConfig, AacMediaExtractor, NativeAudioCodec};
@@ -4321,7 +4321,7 @@ fn verify_bundled_aac(
         return Err("APK AAC samples did not retain order and count".into());
     }
     log::info!("LutinRS verified direct AAC decode from stored APK asset extent");
-    if api_level < 30 {
+    if !sealed_supported {
         return Ok(());
     }
     let mut compressed = manager.open_with_mode("lutinrs-silent-deflated.mp4", lutin_android_bridge::raw::android::AssetMode::Random)?;
@@ -6713,6 +6713,7 @@ fn verify_app_storage(
 fn verify_app_assets(
     env: &Env<'_>,
     activity: NonNull<c_void>,
+    sealed_supported: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use std::io::{Read, Seek, SeekFrom};
     const FIXTURE: &[u8] = b"LutinRS packaged asset fixture\n";
@@ -6850,7 +6851,7 @@ fn verify_app_assets(
         }
         let api_level = env.android_api_level()?;
         if api_level >= 28 {
-            verify_bundled_aac(api_level, &manager)?;
+            verify_bundled_aac(sealed_supported, &manager)?;
         }
         if api_level >= 30 {
             verify_bundled_png(&manager)?;
@@ -7236,7 +7237,19 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 verify_hardware_buffer()?;
                 verify_hardware_buffer_channel(env.android_api_level()? >= 31)?;
                 verify_native_shared_memory()?;
-                if env.android_api_level()? >= 30 {
+                let sealed_supported = if env.android_api_level()? >= 30 {
+                    use lutin_android_bridge::native::{SealedAppMemory, SealedMemorySupport};
+                    match SealedAppMemory::probe_support()? {
+                        SealedMemorySupport::Available => true,
+                        unavailable => {
+                            log::info!("LutinRS strict sealed memfd unavailable: {unavailable:?}");
+                            false
+                        }
+                    }
+                } else {
+                    false
+                };
+                if sealed_supported {
                     verify_sealed_app_memory()?;
                 }
                 verify_native_egl()?;
@@ -7260,12 +7273,12 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 verify_native_vulkan_queue()?;
                 verify_native_vulkan_hardware_image()?;
                 if env.android_api_level()? >= 29 {
-                    verify_local_binder(env.android_api_level()?)?;
+                    verify_local_binder(sealed_supported)?;
                     verify_native_system_fonts()?;
                 }
                 let own_cache = unsafe { env.app_cache_dir(activity) }?;
                 if env.android_api_level()? >= 28 {
-                    avc_fixture::verify_mp4(&own_cache, env.android_api_level()?)?;
+                    avc_fixture::verify_mp4(&own_cache, sealed_supported)?;
                     avc_fixture::verify_atomic_mux(&own_cache)?;
                 }
                 if env.android_api_level()? >= 30 {
@@ -7338,7 +7351,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                     }
                     log::info!("LutinRS verified user-mediated dialer Intent without launching");
                 }
-                verify_app_assets(env, activity)?;
+                verify_app_assets(env, activity, sealed_supported)?;
                 verify_app_metadata(env, activity, cloud_launcher)?;
                 verify_app_resources(env, activity)?;
                 verify_app_preferences(env, activity)?;

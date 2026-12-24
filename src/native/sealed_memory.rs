@@ -17,6 +17,8 @@ use std::{
 const MFD_CLOEXEC: u32 = 1;
 // Since Linux 6.3 this explicitly chooses non-executable, sealable memfd.
 const MFD_NOEXEC_SEAL: u32 = 8;
+const EINVAL: i32 = 22;
+const ENOSYS: i32 = 38;
 const ADD_SEALS: i32 = 1033;
 const GET_SEALS: i32 = 1034;
 const GET_DESCRIPTOR_FLAGS: i32 = 1;
@@ -97,6 +99,24 @@ fn seal_error() -> io::Error {
     )
 }
 
+/// Result of probing the complete, strict sealed-memory creation path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SealedMemorySupport {
+    Available,
+    /// The runtime libc does not expose the necessary entry point.
+    LibcUnavailable,
+    /// The syscall or its required non-executable creation flags are unavailable.
+    KernelUnavailable { errno: i32 },
+}
+
+fn classify_probe_create_error(error: io::Error) -> io::Result<SealedMemorySupport> {
+    match error.raw_os_error() {
+        // Only used for a fixed valid name and flag combination, at creation.
+        Some(errno @ (EINVAL | ENOSYS)) => Ok(SealedMemorySupport::KernelUnavailable { errno }),
+        _ => Err(error),
+    }
+}
+
 /// Failure before publishing an immutable generated region.
 #[derive(Debug)]
 pub enum SealedMemoryGenerationError<E> {
@@ -133,6 +153,10 @@ fn private_file(name: &CStr) -> io::Result<File> {
     let create = memfd_api().ok_or_else(|| {
         io::Error::new(io::ErrorKind::Unsupported, "memfd_create is not available")
     })?;
+    create_private_file(create, name)
+}
+
+fn create_private_file(create: Create, name: &CStr) -> io::Result<File> {
     let raw = unsafe { create(name.as_ptr(), MFD_CLOEXEC | MFD_NOEXEC_SEAL) };
     if raw < 0 {
         return Err(io::Error::last_os_error());
@@ -222,6 +246,22 @@ pub struct SealedAppMemory {
 }
 
 impl SealedAppMemory {
+    /// Check this runtime's strict capability using an empty private descriptor.
+    /// The same flags, publication and receiver checks apply as for actual data.
+    /// Permission denials, resource failures and seal verification errors remain
+    /// errors. Never retries with weaker flags or overrides platform policy.
+    pub fn probe_support() -> io::Result<SealedMemorySupport> {
+        let Some(create) = memfd_api() else {
+            return Ok(SealedMemorySupport::LibcUnavailable);
+        };
+        let file = match create_private_file(create, c"lutinrs-seal-capability") {
+            Ok(file) => file,
+            Err(error) => return classify_probe_create_error(error),
+        };
+        let _probe = publish_file(file, 0)?;
+        Ok(SealedMemorySupport::Available)
+    }
+
     /// Copy initialized app bytes once into a new anonymous file and apply
     /// all required seals before exposing it. This never maps writable code
     /// and does not substitute ASharedMemory when full seals are unavailable.
@@ -541,7 +581,30 @@ mod tests {
     }
 
     #[test]
+    fn probe_only_classifies_unsupported_creation_errnos() {
+        for errno in [EINVAL, ENOSYS] {
+            assert_eq!(
+                classify_probe_create_error(io::Error::from_raw_os_error(errno)).unwrap(),
+                SealedMemorySupport::KernelUnavailable { errno }
+            );
+        }
+        // EPERM, ENOMEM, EACCES, EMFILE: policy and resource failures stay errors.
+        for errno in [1, 12, 13, 24] {
+            assert_eq!(
+                classify_probe_create_error(io::Error::from_raw_os_error(errno))
+                    .unwrap_err()
+                    .raw_os_error(),
+                Some(errno)
+            );
+        }
+    }
+
+    #[test]
     fn checks_immutability_after_independent_descriptor_adoption() {
+        assert_eq!(
+            SealedAppMemory::probe_support().unwrap(),
+            SealedMemorySupport::Available
+        );
         let source = SealedAppMemory::from_bytes(c"test", &[8, 3, 112], 3).unwrap();
         assert_eq!(source.map().unwrap().bytes(), [8, 3, 112]);
         let flags = unsafe { fcntl(source.as_fd().as_raw_fd(), GET_SEALS) };
