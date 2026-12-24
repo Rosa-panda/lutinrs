@@ -716,3 +716,28 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     }
     0
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyLensPoseTransform(
+    _: *mut c_void, _: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::native::{CameraLensPose, CameraPoseReference};
+    let pose = CameraLensPose {
+        rotation_xyzw: Some([0.0, 0.0, 0.25, 0.25]),
+        optical_center_meters: Some([0.25, -0.5, 0.125]),
+        reference: Some(CameraPoseReference::PrimaryCamera),
+    };
+    let Some(transform) = pose.sensor_pose_transform() else { return 811 };
+    let Some(camera) = transform.reference_to_camera([0.25, 0.5, 2.125]) else { return 812 };
+    if (camera[0] + 1.0).abs() > 1e-12 || camera[1].abs() > 1e-12 || camera[2] != 2.0 {
+        return 813;
+    }
+    let Some(reference) = transform.camera_to_reference(camera) else { return 814 };
+    if (reference[0] - 0.25).abs() > 1e-12 || (reference[1] - 0.5).abs() > 1e-12 || reference[2] != 2.125 {
+        return 815;
+    }
+    if (CameraLensPose { reference: Some(CameraPoseReference::Undefined), ..pose }).sensor_pose_transform().is_some() {
+        return 816;
+    }
+    0
+}

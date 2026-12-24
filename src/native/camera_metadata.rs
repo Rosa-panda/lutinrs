@@ -137,6 +137,67 @@ pub struct CameraLensPose {
     pub reference: Option<CameraPoseReference>,
 }
 
+/// Fixed-size transform with an explicitly named Android sensor-axis origin.
+/// A primary-camera origin need not identify the same lens on another camera.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraSensorPoseTransform {
+    reference: CameraPoseReference,
+    optical_center: [f64; 3],
+    rotation: [[f64; 3]; 3],
+}
+
+impl CameraLensPose {
+    /// Prepare a camera extrinsics transform for a known sensor-axis origin.
+    /// An absent, undefined, automotive, or future origin is not interpreted
+    /// here. Neither missing rotation nor missing center becomes an identity.
+    pub fn sensor_pose_transform(self) -> Option<CameraSensorPoseTransform> {
+        let reference = self.reference?;
+        if !matches!(reference, CameraPoseReference::PrimaryCamera | CameraPoseReference::PrimaryGyroscope) {
+            return None;
+        }
+        let optical_center = self.optical_center_meters?.map(f64::from);
+        let q = self.rotation_xyzw?.map(f64::from);
+        if !optical_center.iter().chain(q.iter()).all(|v| v.is_finite()) {
+            return None;
+        }
+        // The values originate as finite f32: their squares, sum and
+        // normalization fit in f64 even for a subnormal nonzero f32.
+        let norm = q.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if norm == 0.0 {
+            return None;
+        }
+        let [x, y, z, w] = q.map(|v| v / norm);
+        let rotation = [
+            [1.0 - 2.0 * (y*y + z*z), 2.0 * (x*y - z*w), 2.0 * (x*z + y*w)],
+            [2.0 * (x*y + z*w), 1.0 - 2.0 * (x*x + z*z), 2.0 * (y*z - x*w)],
+            [2.0 * (x*z - y*w), 2.0 * (y*z + x*w), 1.0 - 2.0 * (x*x + y*y)],
+        ];
+        Some(CameraSensorPoseTransform { reference, optical_center, rotation })
+    }
+}
+
+impl CameraSensorPoseTransform {
+    pub const fn reference(self) -> CameraPoseReference {
+        self.reference
+    }
+
+    /// Transform a point (meters) in this exact reference to the camera's
+    /// optical-center coordinate system. No distortion or projection.
+    pub fn reference_to_camera(&self, point: [f64; 3]) -> Option<[f64; 3]> {
+        let [x, y, z] = std::array::from_fn(|i| point[i] - self.optical_center[i]);
+        let result = self.rotation.map(|[a, b, c]| a*x + b*y + c*z);
+        result.iter().all(|v| v.is_finite()).then_some(result)
+    }
+
+    /// Transform a point (meters) back to the explicitly selected origin.
+    pub fn camera_to_reference(&self, [x, y, z]: [f64; 3]) -> Option<[f64; 3]> {
+        let result = std::array::from_fn(|i| {
+            self.rotation[0][i]*x + self.rotation[1][i]*y + self.rotation[2][i]*z + self.optical_center[i]
+        });
+        result.iter().all(|v| v.is_finite()).then_some(result)
+    }
+}
+
 fn decode_pose_floats<const N: usize>(
     entry: Option<CameraMetadataValues<'_>>,
 ) -> Result<Option<[f32; N]>, CameraMetadataError> {
@@ -2673,4 +2734,30 @@ fn lens_pose_preserves_explicit_origins_and_reports_malformed_values() {
     assert_eq!(decode_pose_reference(Some(Bytes(&[2]))), Ok(Some(CameraPoseReference::Undefined)));
     assert_eq!(decode_pose_reference(Some(Bytes(&[19]))), Ok(Some(CameraPoseReference::Other(19))));
     assert_eq!(decode_pose_reference(Some(Int32(&[1]))), Err(MalformedLensPose));
+}
+
+#[cfg(test)]
+#[test]
+fn lens_pose_transform_uses_the_documented_rotation_and_center_order() {
+    let pose = CameraLensPose {
+        rotation_xyzw: Some([0.0, 0.0, 0.5, 0.5]),
+        optical_center_meters: Some([0.5, 0.25, -0.25]),
+        reference: Some(CameraPoseReference::PrimaryGyroscope),
+    };
+    let transform = pose.sensor_pose_transform().unwrap();
+    let camera = transform.reference_to_camera([1.5, 0.25, -0.25]).unwrap();
+    assert!(camera[0].abs() < 1e-14);
+    assert!((camera[1] - 1.0).abs() < 1e-14);
+    assert_eq!(camera[2], 0.0);
+    let result = transform.camera_to_reference(camera).unwrap();
+    assert!((result[0] - 1.5).abs() < 1e-14);
+    assert!((result[1] - 0.25).abs() < 1e-14);
+    assert_eq!(result[2], -0.25);
+    assert_eq!(transform.reference_to_camera([f64::NAN, 0.0, 0.0]), None);
+    for reference in [None, Some(CameraPoseReference::Undefined), Some(CameraPoseReference::Automotive),
+                      Some(CameraPoseReference::Other(9))] {
+        assert!(CameraLensPose { reference, ..pose }.sensor_pose_transform().is_none());
+    }
+    assert!(CameraLensPose { rotation_xyzw: Some([0.0; 4]), ..pose }.sensor_pose_transform().is_none());
+    assert!(CameraLensPose { optical_center_meters: None, ..pose }.sensor_pose_transform().is_none());
 }

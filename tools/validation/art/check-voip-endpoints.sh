@@ -47,6 +47,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_auto_locks=verified na
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_focus_limits=verified native lens focus limits and calibration against Camera2 without capture' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_raw_static_levels=verified native static RAW sensor metadata against Camera2 without opening a camera' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_lens_pose=verified lens extrinsics and independent tag absence against Camera2 without capture' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_pose_math=verified normalized camera rotation and exact-origin round trip with synthetic lens pose' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_test_patterns=verified native sensor test pattern catalog agrees with Camera2 without enabling a pattern' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_solid_words=verified unsigned RAW10 solid-color words in Android channel order without a camera request' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_worker_sleep=verified absolute worker sleep expires on both elapsed clocks without timerfds' <<< "$result")" = 1

@@ -292,6 +292,16 @@ Sources: [pinned AOSP NDK camera tags](https://android.googlesource.com/platform
 and [Camera2's pose reference contract](https://developer.android.com/reference/android/hardware/camera2/CameraCharacteristics#LENS_POSE_REFERENCE).
 This is static metadata, not live calibration or validation of a physical lens.
 
+When rotation and center are available and the reference is explicitly
+primary-camera or primary-gyroscope, `sensor_pose_transform` prepares the
+normalized matrix once. For a point already expressed in that exact origin
+and axes, `reference_to_camera` applies rotation after subtracting the
+reported optical center. The inverse transposes the rotation and restores
+the center. This is entirely in meters; it neither projects pixels nor
+applies distortion. Reference kinds alone do not prove two cameras share
+the same exact origin. Automotive, undefined, unknown, and absent origins
+are deliberately not accepted. The round trip is tested with synthetic values.
+
 ### Legacy lens warp: corrected output to source sample
 
 `CameraMetadataRef::legacy_lens_distortion` reads the Android API 28

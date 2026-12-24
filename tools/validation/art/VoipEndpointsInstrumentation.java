@@ -84,6 +84,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                                                   int opticalCount, long opticalBits);
     private static native int verifyFocusLimits(int id, float minimum, float hyperfocal, int calibration);
     private static native int verifyRawStaticLevels(int id, int filter, int white, int a, int b, int c, int d);
+    private static native int verifyLensPoseTransform();
     private static native int verifyLensPose(int id, int reference, int rotationLength,
             float x, float y, float z, float w, int centerLength, float cx, float cy, float cz);
     private static native int verifyStaticBayerRange();
@@ -1623,6 +1624,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 result.putString("lutinrs_camera_focus_limits", "verified native lens focus limits and calibration against Camera2 without capture");
                 result.putString("lutinrs_camera_raw_static_levels", "verified native static RAW sensor metadata against Camera2 without opening a camera");
                 result.putString("lutinrs_camera_lens_pose", "verified lens extrinsics and independent tag absence against Camera2 without capture");
+                int poseTransform = verifyLensPoseTransform();
+                if (poseTransform == 0) result.putString("lutinrs_camera_pose_math", "verified normalized camera rotation and exact-origin round trip with synthetic lens pose");
+                else result.putInt("lutinrs_camera_pose_math_failure", poseTransform);
                 result.putString("lutinrs_camera_test_patterns", "verified native sensor test pattern catalog agrees with Camera2 without enabling a pattern");
                 int solid = verifySolidColorMetadataWords(0x00c00000, 0x55400000, 0x80000000, 0xffc00000);
                 if (solid == 0) result.putString("lutinrs_camera_solid_words", "verified unsigned RAW10 solid-color words in Android channel order without a camera request");
