@@ -733,8 +733,6 @@ impl<'directory> AtomicAvcAacMp4Muxer<'directory> {
         self.write_audio_sample(packet.bytes(), info.presentation_time_us, info.is_sync())
     }
 
-    /// Both lanes must have a complete sample before finishing or the
-    /// staging file is discarded. A post-publication sync error is not rollback.
     /// Set the final duration of the video track without ending audio.
     pub fn end_video_at(&mut self, end_time_us: i64) -> Result<(), MediaContainerError> {
         self.writer.end_at(0, end_time_us)
@@ -745,6 +743,8 @@ impl<'directory> AtomicAvcAacMp4Muxer<'directory> {
         self.writer.end_at(1, end_time_us)
     }
 
+    /// Both lanes must have a complete sample or the staging file is
+    /// discarded. A post-publication sync error is not a rollback.
     pub fn finish(self) -> Result<(), AtomicAvcError> {
         let Self { writer, stage } = self;
         drop(writer.finish().map_err(AtomicAvcError::Finalize)?);

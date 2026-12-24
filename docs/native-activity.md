@@ -227,6 +227,11 @@ committing a click or stroke on `PointerCancelled`. A `GestureCancelled`
 invalidates the entire gesture, not a pointer at index zero. Movement does
 not carry a contact transition. Hold IDs only within the gesture; Android
 can reuse them later, and pointer indices can change between events.
+The single-contact cancellation flag is available from API 33. On
+earlier versions a per-pointer release does not provide that palm
+rejection distinction; do not treat `Released` as evidence that
+Android accepted an intentional touch. Whole-gesture cancellation
+remains separate. See [Android palm rejection and cancellation flags](https://developer.android.com/develop/ui/views/touch-and-input/stylus-input/advanced-stylus-features).
 
 To read two active contacts into fixed-size arrays from the same event:
 
@@ -260,8 +265,10 @@ Build the app-owned callback through `app_back_listener_spec`, bind it
 through the app class loader, then prepare and activate one registration
 through `MainThread`. The Activity must allow Android's
 [system Back callbacks](https://developer.android.com/reference/android/window/OnBackInvokedCallback)
-in its manifest. Registration is opt-in, uses default priority and is
-local to that Activity's dispatcher. It is not a legacy key intercept,
+in its manifest. On API 33 use application-level opt-in; per-Activity
+overrides are supported from API 34. A nonthrowing registration is
+not proof that a disabled dispatcher will deliver Back. Registration
+uses default priority and is local to that Activity's dispatcher. It is not a legacy key intercept,
 gesture-progress callback, or a change to the standalone starter.
 
 Callback handlers must call `accepts` before touching Rust app state.
@@ -270,8 +277,10 @@ active. `close` retires local delivery before calling Android with the
 same callback object; it may be retried after a Java exception. This
 matters because the
 [Android dispatcher](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/window/WindowOnBackInvokedDispatcher.java#L364-L445)
-can have already posted work. Explicitly close when the app no longer
-handles Back or when its Activity exits. Do not assume that masking a
+can have already posted work. Explicitly close on the main thread and
+release the registration when the app no longer handles Back or its
+Activity is destroyed. Keeping an old registration alive also keeps
+its old Activity reference alive; it does not transfer to a new window. Do not assume that masking a
 late callback cancels an already committed system navigation.
 
 ### Read one prior exit record for this app

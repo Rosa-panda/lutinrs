@@ -73,7 +73,9 @@ pub struct AppBackRegistration<'owner, 'vm> {
 
 impl MainThread<'_, '_> {
     /// Prepare one callback for a chosen app Activity. It does not register,
-    /// change the manifest or consume Back. The app must opt in to system Back.
+    /// change the manifest or consume Back. API 33 requires app-level opt-in;
+    /// Android 14+ also supports per-Activity manifest overrides. A successful
+    /// registration call does not override a dispatcher configured to ignore it.
     ///
     /// # Safety
     /// `activity` must be a live Activity belonging to this app and JNI
