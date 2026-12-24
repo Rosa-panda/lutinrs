@@ -587,6 +587,9 @@ mod tests {
                         done.send(()).unwrap();
                     }
                 }
+                // The producer checks the live ring after the last
+                // render. Do not retire the consumer until it is done.
+                command.recv_timeout(LIMIT).unwrap();
             });
             let mut cached = 0;
             for round in 0..ROUNDS {
@@ -613,8 +616,10 @@ mod tests {
                         PcmDiscardObservation::Applied { skipped_frames: 1 | 2 }));
                 }
             }
+            go.send(()).unwrap();
             worker.join().unwrap();
         });
+        assert_eq!(producer.free_frames(), 0);
     }
 
     #[test]
