@@ -284,7 +284,10 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateD
     _: *mut core::ffi::c_void,
     _: *mut core::ffi::c_void,
 ) -> i32 {
-    use lutin_android_bridge::native::{ConnectedUdpBatchSender, DatagramParts, DatagramQueueDrops, DatagramStamp, TimestampedUdp};
+    use lutin_android_bridge::native::{
+        ConnectedUdpBatchSender, DatagramBatchWait, DatagramParts, DatagramQueueDrops,
+        DatagramStamp, NativeEventCounter, TimestampedUdp,
+    };
     use std::os::fd::AsRawFd;
     #[link(name = "c")]
     unsafe extern "C" {
@@ -353,15 +356,35 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateD
         ];
         if sender.try_send_batch(&parts).map_err(|_| 28)? != 3 { return Err(29); }
         let (mut a, mut b, mut c, mut d) = ([0_u8; 2], [0_u8; 2], [0_u8; 2], [0x77_u8; 2]);
-        let mut reports = [None; 4];
-        let batch = receiver.try_receive_batch(&mut [&mut a, &mut b, &mut c, &mut d], &mut reports).map_err(|_| 26)?;
-        if batch != 3 || a != *b"wi" || c != *b"ok" || d != [0x77; 2]
+        let mut cancel = NativeEventCounter::new().map_err(|_| 41)?;
+        let mut reports = [Some(packet); 4];
+        let unchanged = reports;
+        let one = core::num::NonZeroU64::MIN;
+        cancel.sender().map_err(|_| 42)?.notify(one).map_err(|_| 42)?;
+        if receiver.wait_receive_batch(&mut [&mut a, &mut b, &mut c, &mut d], &mut reports,
+            Duration::ZERO, &cancel).map_err(|_| 43)? != DatagramBatchWait::Cancelled
+            || reports != unchanged || a != [0; 2] || b != [0; 2] || c != [0; 2] || d != [0x77; 2]
+            || cancel.try_take().map_err(|_| 44)? != Some(one)
+        {
+            return Err(45);
+        }
+        let batch = receiver.wait_receive_batch(&mut [&mut a, &mut b, &mut c, &mut d], &mut reports,
+            Duration::from_millis(900), &cancel).map_err(|_| 26)?;
+        if !matches!(batch, DatagramBatchWait::Received(n) if n.get() == 3) || a != *b"wi" || c != *b"ok" || d != [0x77; 2]
             || !matches!(reports[0], Some(p) if p.payload_truncated && p.copied == 2 && matches!(p.stamp, DatagramStamp::Realtime(_)))
             || !matches!(reports[1], Some(p) if !p.payload_truncated && p.copied == 0)
             || !matches!(reports[2], Some(p) if !p.payload_truncated && p.copied == 2)
             || reports[3].is_some()
         {
             return Err(27);
+        }
+
+        let unchanged = reports;
+        if receiver.wait_receive_batch(&mut [&mut a, &mut b, &mut c, &mut d], &mut reports,
+            Duration::ZERO, &cancel).map_err(|_| 46)? != DatagramBatchWait::TimedOut
+            || reports != unchanged || a != *b"wi" || c != *b"ok"
+        {
+            return Err(47);
         }
 
         // The oversized middle datagram never enters the loopback queue.

@@ -146,6 +146,14 @@ pub struct ReceivedDatagram {
     pub queue_drops: DatagramQueueDrops,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatagramBatchWait {
+    /// Number of datagrams, not bytes. An empty datagram counts as one.
+    Received(core::num::NonZeroUsize),
+    TimedOut,
+    Cancelled,
+}
+
 /// One application-owned, already-connected UDP socket with software
 /// ingress timestamps. Construction only sets a socket option; nothing is
 /// transmitted unless the application explicitly supplies a send batch.
@@ -226,14 +234,61 @@ impl TimestampedUdp {
         buffers: &mut [&mut [u8]],
         reports: &mut [Option<ReceivedDatagram>],
     ) -> io::Result<usize> {
-        let count = buffers.len();
-        if count == 0 || count > MAX_TIMESTAMPED_DATAGRAM_BATCH || reports.len() != count {
+        Self::check_batch_shape(buffers.len(), reports.len())?;
+        reports.fill(None);
+        self.receive_ready_batch(buffers, reports)
+    }
+
+    /// Wait off the UI thread for one bounded receive batch. Cancellation
+    /// wins if both descriptors report readiness in the same poll; it
+    /// consumes neither. Timeout and cancellation preserve reports and
+    /// payload buffers even after a spurious readiness wake. Successful
+    /// batches update reports exactly as try_receive_batch does.
+    #[cfg(any(target_os = "android", test))]
+    pub fn wait_receive_batch(
+        &mut self,
+        buffers: &mut [&mut [u8]],
+        reports: &mut [Option<ReceivedDatagram>],
+        timeout: std::time::Duration,
+        cancel: &super::NativeEventCounter,
+    ) -> io::Result<DatagramBatchWait> {
+        use super::fence_wait::{read_or_cancel_once, wait_until_ready, CancellableReadiness};
+        Self::check_batch_shape(buffers.len(), reports.len())?;
+        let cancellation = cancel.borrowed_poll_fd();
+        let mut outcome = DatagramBatchWait::TimedOut;
+        wait_until_ready(timeout, std::time::Instant::now, |millis| {
+            outcome = match read_or_cancel_once(self.as_fd(), cancellation, millis)? {
+                CancellableReadiness::Pending => return Ok(false),
+                CancellableReadiness::Cancelled => DatagramBatchWait::Cancelled,
+                CancellableReadiness::Ready => {
+                    let count = self.receive_ready_batch(buffers, reports)?;
+                    let Some(nonzero) = core::num::NonZeroUsize::new(count) else {
+                        return Ok(false);
+                    };
+                    DatagramBatchWait::Received(nonzero)
+                }
+            };
+            Ok(true)
+        })?;
+        Ok(outcome)
+    }
+
+    fn check_batch_shape(count: usize, reports: usize) -> io::Result<()> {
+        if count == 0 || count > MAX_TIMESTAMPED_DATAGRAM_BATCH || reports != count {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "expected one to eight buffers and matching reports",
             ));
         }
-        reports.fill(None);
+        Ok(())
+    }
+
+    fn receive_ready_batch(
+        &mut self,
+        buffers: &mut [&mut [u8]],
+        reports: &mut [Option<ReceivedDatagram>],
+    ) -> io::Result<usize> {
+        let count = buffers.len();
         let mut vectors = [Iovec {
             base: ptr::null_mut(),
             len: 0,
@@ -292,7 +347,9 @@ impl TimestampedUdp {
                 &controls[i],
             )?);
         }
-        reports[..received].copy_from_slice(&decoded[..received]);
+        if received != 0 {
+            reports.copy_from_slice(&decoded[..count]);
+        }
         Ok(received)
     }
 }
@@ -537,6 +594,46 @@ mod tests {
         assert_eq!(receiver.recv(&mut storage).unwrap(), 4);
         assert_eq!(&storage[..4], b"peek");
         assert_eq!(next_udp_datagram_size(&receiver).unwrap(), None);
+    }
+
+    #[test]
+    fn batch_wait_cancels_without_touching_empty_packet_or_old_reports() {
+        use core::num::NonZeroU64;
+        use std::time::Duration;
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sender.connect(socket.local_addr().unwrap()).unwrap();
+        socket.connect(sender.local_addr().unwrap()).unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        sender.send(&[]).unwrap();
+        assert_eq!(socket.peek(&mut [0]).unwrap(), 0);
+        let mut receiver = TimestampedUdp::new(socket).ok().unwrap();
+        let mut cancel = crate::native::NativeEventCounter::new().unwrap();
+        let one = NonZeroU64::MIN;
+        cancel.sender().unwrap().notify(one).unwrap();
+        let mut bytes = [0x34; 2];
+        let stored = ReceivedDatagram {
+            copied: 2, payload_truncated: false, stamp: DatagramStamp::Absent,
+            queue_drops: DatagramQueueDrops::Absent,
+        };
+        let mut reports = [Some(stored)];
+        assert_eq!(
+            receiver.wait_receive_batch(&mut [&mut bytes], &mut reports, Duration::ZERO, &cancel).unwrap(),
+            DatagramBatchWait::Cancelled
+        );
+        assert_eq!(reports, [Some(stored)]);
+        assert_eq!(bytes, [0x34; 2]);
+        assert_eq!(cancel.try_take().unwrap(), Some(one));
+        assert!(matches!(receiver.wait_receive_batch(&mut [&mut bytes], &mut reports,
+            Duration::from_millis(500), &cancel).unwrap(), DatagramBatchWait::Received(n) if n.get() == 1));
+        assert!(matches!(reports[0], Some(record) if record.copied == 0 && !record.payload_truncated));
+        let saved = reports;
+        assert_eq!(
+            receiver.wait_receive_batch(&mut [&mut bytes], &mut reports, Duration::ZERO, &cancel).unwrap(),
+            DatagramBatchWait::TimedOut
+        );
+        assert_eq!(reports, saved);
+        assert_eq!(bytes, [0x34; 2]);
     }
 
     #[test]
