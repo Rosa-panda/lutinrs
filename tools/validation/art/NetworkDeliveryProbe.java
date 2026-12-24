@@ -16,6 +16,7 @@ public final class NetworkDeliveryProbe extends Instrumentation {
     private static native int verifyPrivateDatagramTimestamp();
     private static native int verifyPrivateTcpInfo();
     private static native int verifyPrivateUdpPeek();
+    private static native int verifyPrivateSegmentedUdp();
     private static native int verifyPrivateUdpPathMtu();
     private static native int verifyMappedUdpPathMtu();
 
@@ -77,6 +78,9 @@ public final class NetworkDeliveryProbe extends Instrumentation {
                     output.putString("lutinrs_udp_batch_wait", "verified UDP batch cancellation preserves reports and queued loopback packets including an empty datagram");
                     output.putString("lutinrs_udp_receive_batch", "verified bounded recvmmsg on private loopback only");
                     output.putString("lutinrs_udp_send_wait", "verified connected UDP send cancellation preserves the batch and resumed send reports only the accepted prefix");
+                    int segmented = verifyPrivateSegmentedUdp();
+                    if (segmented == 0) output.putString("lutinrs_udp_segmented", "verified per-message UDP segmentation preserves private loopback datagrams and ordinary sends");
+                    else output.putInt("lutinrs_udp_segmented_failure", segmented);
                     output.putString("lutinrs_udp_send_batch", "verified scatter-gather datagrams and accepted prefix on private loopback only");
                     output.putString("lutinrs_udp_same_socket", "verified timestamped receive and scatter-gather reply on the same app socket");
                     int udpSize = verifyPrivateUdpPeek();

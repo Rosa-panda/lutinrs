@@ -13,6 +13,8 @@ pub use tcp_inq::{TcpInqRead, TcpInqReader, TcpInqWait, TcpReceiveQueueHint, MAX
 const SOL_SOCKET: i32 = 1;
 const SO_TIMESTAMPNS_NEW: i32 = 64;
 const SO_RXQ_OVFL: i32 = 40;
+const IPPROTO_UDP: i32 = 17;
+const UDP_SEGMENT: i32 = 103;
 const MSG_PEEK: i32 = 2;
 const MSG_CTRUNC: i32 = 8;
 const MSG_TRUNC: i32 = 0x20;
@@ -71,6 +73,7 @@ const _: () = {
 unsafe extern "C" {
     fn setsockopt(fd: i32, level: i32, option: i32, value: *const c_void, length: u32) -> i32;
     fn sendmmsg(fd: i32, messages: *const MultiMessage, count: u32, flags: i32) -> i32;
+    fn sendmsg(fd: i32, message: *const Message, flags: i32) -> isize;
     fn recvmsg(fd: i32, message: *mut Message, flags: i32) -> isize;
     fn recv(fd: i32, buffer: *mut c_void, size: usize, flags: i32) -> isize;
     // Only a null timeout is used: no platform time_t layout is assumed.
@@ -432,12 +435,74 @@ impl ConnectedUdpBatchSender {
     ) -> io::Result<DatagramSendWait> {
         wait_send_connected_batch(&self.0, datagrams, timeout, cancellation)
     }
+
+    /// Offer a contiguous payload as two to eight separate connected UDP
+    /// datagrams via a single per-message UDP_SEGMENT control record.
+    /// Only the last datagram may be shorter than `segment_bytes`. Success
+    /// counts the kernel-accepted datagrams, not delivery or NIC offload.
+    /// None means WouldBlock. There is no implicit retry or software
+    /// fallback. Does not configure segmentation on the socket.
+    ///
+    /// The caller must exclude socket aliases that connect elsewhere,
+    /// enable corking, or change datagram boundaries. Each segment must
+    /// fit the path's datagram size; the kernel reports unsupported
+    /// segmentation and path errors without changing the fallback policy.
+    pub fn try_send_segmented(
+        &mut self,
+        payload: &[u8],
+        segment_bytes: core::num::NonZeroU16,
+    ) -> io::Result<Option<core::num::NonZeroUsize>> {
+        send_connected_segments(&self.0, payload, segment_bytes)
+    }
 }
 
 impl AsFd for ConnectedUdpBatchSender {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.0.as_fd()
     }
+}
+
+fn send_connected_segments(
+    socket: &UdpSocket,
+    payload: &[u8],
+    segment_bytes: core::num::NonZeroU16,
+) -> io::Result<Option<core::num::NonZeroUsize>> {
+    let count = payload.len().div_ceil(usize::from(segment_bytes.get()));
+    if payload.len() > 65_507 || !(2..=8).contains(&count) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected two to eight bounded UDP segments"));
+    }
+    let mut iov = Iovec { base: payload.as_ptr().cast_mut().cast(), len: payload.len() };
+    // cmsghdr alignment is the native word. Each field is serialized
+    // explicitly and padding initialized. CMSG_LEN and CMSG_SPACE differ.
+    let mut control = [0_usize; 4];
+    let control_len = CMSG_HEADER + size_of::<usize>();
+    // SAFETY: at most four initialized native words are used on both ABIs.
+    let bytes = unsafe {
+        core::slice::from_raw_parts_mut(control.as_mut_ptr().cast::<u8>(), control_len)
+    };
+    let word = size_of::<usize>();
+    bytes[..word].copy_from_slice(&(CMSG_HEADER + 2).to_ne_bytes());
+    bytes[word..word + 4].copy_from_slice(&IPPROTO_UDP.to_ne_bytes());
+    bytes[word + 4..CMSG_HEADER].copy_from_slice(&UDP_SEGMENT.to_ne_bytes());
+    bytes[CMSG_HEADER..CMSG_HEADER + 2].copy_from_slice(&segment_bytes.get().to_ne_bytes());
+    let msg = Message {
+        iov: &mut iov,
+        iov_len: 1,
+        ancillary: control.as_mut_ptr().cast(),
+        ancillary_len: control_len,
+        ..Message::EMPTY
+    };
+    // SAFETY: exact NDK msghdr/cmsghdr ABI; kernel only reads the live
+    // input slices and sends only to the socket's existing peer.
+    let sent = unsafe { sendmsg(socket.as_raw_fd(), &msg, MSG_DONTWAIT) };
+    if sent < 0 {
+        let error = io::Error::last_os_error();
+        return if error.kind() == io::ErrorKind::WouldBlock { Ok(None) } else { Err(error) };
+    }
+    if sent as usize != payload.len() {
+        return Err(io::Error::other("unexpected partial UDP segmented send"));
+    }
+    Ok(core::num::NonZeroUsize::new(count))
 }
 
 fn check_send_shape(count: usize) -> io::Result<()> {

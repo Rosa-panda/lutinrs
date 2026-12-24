@@ -763,3 +763,40 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyMappedUd
     };
     check().err().unwrap_or_default()
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateSegmentedUdp(
+    _: *mut c_void, _: *mut c_void,
+) -> i32 {
+    use core::num::NonZeroU16;
+    use std::{io::ErrorKind, net::UdpSocket, time::Duration};
+    use lutin_android_bridge::native::{ConnectedUdpBatchSender, DatagramParts};
+    let check = || -> Result<(), i32> {
+        let receiver = UdpSocket::bind("127.0.0.1:0").map_err(|_| 1)?;
+        let native = UdpSocket::bind("127.0.0.1:0").map_err(|_| 2)?;
+        native.connect(receiver.local_addr().map_err(|_| 3)?).map_err(|_| 4)?;
+        receiver.set_read_timeout(Some(Duration::from_secs(1))).map_err(|_| 5)?;
+        let mut sender = ConnectedUdpBatchSender::new(native).map_err(|_| 6)?;
+        let segment = NonZeroU16::new(3).ok_or(7)?;
+        if !matches!(sender.try_send_segmented(b"bad", segment), Err(e) if e.kind() == ErrorKind::InvalidInput) {
+            return Err(8);
+        }
+        if sender.try_send_segmented(b"abcXYZ12", segment).map_err(|_| 9)?.map(|n| n.get()) != Some(3) {
+            return Err(10);
+        }
+        let mut bytes = [0_u8; 16];
+        for packet in [b"abc".as_slice(), b"XYZ".as_slice(), b"12".as_slice()] {
+            let read = receiver.recv(&mut bytes).map_err(|_| 11)?;
+            if &bytes[..read] != packet { return Err(12); }
+        }
+        if sender.try_send_batch(&[DatagramParts { header: b"one", payload: b"piece" }])
+            .map_err(|_| 13)? != 1
+        {
+            return Err(14);
+        }
+        let read = receiver.recv(&mut bytes).map_err(|_| 15)?;
+        if &bytes[..read] != b"onepiece" { return Err(16); }
+        Ok(())
+    };
+    check().err().unwrap_or(0)
+}

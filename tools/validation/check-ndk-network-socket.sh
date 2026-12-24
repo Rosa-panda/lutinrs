@@ -10,6 +10,7 @@ cat > "$src" <<'C'
 #include <sys/uio.h>
 #include <linux/time_types.h>
 #include <linux/tcp.h>
+#include <linux/udp.h>
 #include <netinet/in.h>
 #include <linux/in.h>
 #include <linux/in6.h>
@@ -34,6 +35,9 @@ static_assert(sizeof(cmsghdr)==sizeof(void*)+8 && offsetof(cmsghdr,cmsg_level)==
 static_assert(CMSG_LEN(8*sizeof(int))==sizeof(void*)+40 && CMSG_SPACE(8*sizeof(int))==sizeof(void*)+40);
 static_assert(sizeof(__kernel_timespec)==16 && offsetof(__kernel_timespec,tv_nsec)==8);
 static_assert(std::is_same_v<decltype(&recvmsg),ssize_t(*)(int,msghdr*,int)>);
+static_assert(std::is_same_v<decltype(&sendmsg),ssize_t(*)(int,const msghdr*,int)>);
+static_assert(IPPROTO_UDP==17 && UDP_SEGMENT==103 && CMSG_LEN(sizeof(uint16_t))==sizeof(cmsghdr)+2 &&
+              CMSG_SPACE(sizeof(uint16_t))==sizeof(cmsghdr)+sizeof(void*));
 static_assert(MSG_PEEK==2 && MSG_TRUNC==0x20 && MSG_DONTWAIT==0x40);
 static_assert(std::is_same_v<decltype(&recv),ssize_t(*)(int,void*,size_t,int)>);
 static_assert(sizeof(mmsghdr)==8*sizeof(void*) && offsetof(mmsghdr,msg_len)==7*sizeof(void*));
