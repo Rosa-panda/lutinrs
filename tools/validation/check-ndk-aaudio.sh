@@ -12,7 +12,7 @@ cat > "$src" <<'C'
 #include <time.h>
 #define TYPE(fn, signature) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn), signature), #fn " prototype")
 _Static_assert(AAUDIO_DIRECTION_OUTPUT == 0 && AAUDIO_FORMAT_PCM_I16 == 1 && AAUDIO_FORMAT_PCM_FLOAT == 2, "format/direction");
-_Static_assert(AAUDIO_SHARING_MODE_SHARED == 1 && AAUDIO_PERFORMANCE_MODE_LOW_LATENCY == 12, "mix/performance");
+_Static_assert(AAUDIO_SHARING_MODE_EXCLUSIVE == 0 && AAUDIO_SHARING_MODE_SHARED == 1 && AAUDIO_PERFORMANCE_MODE_LOW_LATENCY == 12, "mix/performance");
 _Static_assert(AAUDIO_USAGE_VOICE_COMMUNICATION == 2 && AAUDIO_CONTENT_TYPE_SPEECH == 1, "voice usage");
 _Static_assert(AAUDIO_CALLBACK_RESULT_CONTINUE == 0 && AAUDIO_CALLBACK_RESULT_STOP == 1, "callback result");
 _Static_assert(AAUDIO_ERROR_DISCONNECTED == -899 && AAUDIO_ERROR_INVALID_STATE == -895 && AAUDIO_ERROR_TIMEOUT == -885, "timestamp/disconnect/timeout status");
@@ -36,6 +36,7 @@ SET(AAudioStreamBuilder_setFramesPerDataCallback);
 SET(AAudioStreamBuilder_setSampleRate);
 SET(AAudioStreamBuilder_setSharingMode);
 SET(AAudioStreamBuilder_setPerformanceMode);
+SET(AAudioStreamBuilder_setSharingMode);
 SET(AAudioStreamBuilder_setUsage);
 SET(AAudioStreamBuilder_setContentType);
 SET(AAudioStreamBuilder_setSessionId);
@@ -68,6 +69,7 @@ CTRL(AAudioStream_getDirection);
 CTRL(AAudioStream_getDeviceId);
 CTRL(AAudioStream_getSharingMode);
 CTRL(AAudioStream_getPerformanceMode);
+CTRL(AAudioStream_getSharingMode);
 CTRL(AAudioStream_getFramesPerBurst);
 CTRL(AAudioStream_getBufferCapacityInFrames);
 CTRL(AAudioStream_getFramesPerDataCallback);

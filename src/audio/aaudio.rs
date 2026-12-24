@@ -7,7 +7,7 @@ use super::ring::{pcm_ring, PcmConsumer, PcmInputClose, PcmProducer, PcmRingErro
 use super::{
     stream_notices::{self, Publisher},
     AudioCallbackFault, AudioOutputNotices, AudioOutputOptions, HardwareOutputFormat, OutputCaptureRestriction,
-    OutputChannelLayout, OutputContentType, OutputPerformanceMode, OutputPerformancePreference, OutputSpatialization, PlaybackTimestamp,
+    OutputChannelLayout, OutputContentType, OutputPerformanceMode, OutputPerformancePreference, OutputSharingMode, OutputSharingPreference, OutputSpatialization, PlaybackTimestamp,
 };
 use core::{
     cell::UnsafeCell,
@@ -96,7 +96,6 @@ unsafe extern "C" {
 const OK: i32 = 0;
 const ALLOCATE_EFFECT_SESSION: i32 = 0;
 const OUTPUT: i32 = 0;
-const SHARED: i32 = 1;
 const CONTINUE: i32 = 0;
 const STOP: i32 = 1;
 const DISCONNECTED: i32 = -899;
@@ -135,6 +134,11 @@ pub struct OutputFormat {
     pub performance_mode: i32,
 }
 impl OutputFormat {
+    /// Actual sharing mode, which can differ from the builder preference.
+    pub const fn negotiated_sharing(self) -> OutputSharingMode {
+        OutputSharingMode::from_ndk(self.sharing_mode)
+    }
+
     /// Negotiated performance mode of the opened native stream.
     pub const fn negotiated_performance(self) -> OutputPerformanceMode {
         OutputPerformanceMode::from_ndk(self.performance_mode)
@@ -1207,6 +1211,7 @@ fn open_output_options_inner<T: PcmSample>(
         fixed_callback_frames: options.fixed_callback_frames,
         required_output_device: options.required_output_device,
         performance: options.performance,
+        sharing: options.sharing,
         platform_sample_rate: options.platform_sample_rate,
     })?;
     Ok(OpenedAudioOutput { producer, stream, notices })
@@ -1225,6 +1230,7 @@ struct OpenExtensions {
     fixed_callback_frames: Option<core::num::NonZeroU32>,
     required_output_device: Option<OutputDeviceId>,
     performance: OutputPerformancePreference,
+    sharing: OutputSharingPreference,
     platform_sample_rate: bool,
 }
 fn open_output_inner<T: PcmSample>(
@@ -1232,7 +1238,7 @@ fn open_output_inner<T: PcmSample>(
     extensions: OpenExtensions,
 ) -> Result<(PcmProducer<T>, AudioOutputStream<T>), AudioError> {
     let OpenExtensions {
-        effects: effect_api, gate, notices, layout, capture_restriction, spatialization, content_type, native_buffer_capacity, fixed_callback_frames, required_output_device, performance, platform_sample_rate,
+        effects: effect_api, gate, notices, layout, capture_restriction, spatialization, content_type, native_buffer_capacity, fixed_callback_frames, required_output_device, performance, sharing, platform_sample_rate,
     } = extensions;
     let fixed_frames = fixed_callback_frames
         .map(|frames| {
@@ -1295,7 +1301,7 @@ fn open_output_inner<T: PcmSample>(
         if let Some(frames) = requested_capacity {
             AAudioStreamBuilder_setBufferCapacityInFrames(ptr, frames);
         }
-        AAudioStreamBuilder_setSharingMode(ptr, SHARED);
+        AAudioStreamBuilder_setSharingMode(ptr, sharing as i32);
         AAudioStreamBuilder_setPerformanceMode(ptr, performance as i32);
     }
     if config.usage == AudioUsage::VoiceCommunication {
@@ -1363,7 +1369,7 @@ fn open_output_inner<T: PcmSample>(
         || owned.format.channels != config.channels as i32
         || owned.format.aaudio_format != T::FORMAT
         || unsafe { AAudioStream_getDirection(raw) } != OUTPUT
-        || owned.format.sharing_mode != SHARED
+        || !sharing.accepts(owned.format.negotiated_sharing())
         || (requested_capacity.is_some() && owned.format.buffer_capacity_frames <= 0)
         || fixed_frames.is_some_and(|expected| unsafe { AAudioStream_getFramesPerDataCallback(raw) } != expected)
     {

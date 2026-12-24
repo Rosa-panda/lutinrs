@@ -6128,6 +6128,40 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
         return Err("AAudio retirement was not signaled exactly once without a fault".into());
     }
     log::info!("LutinRS verified native AAudio control notification on clean retirement");
+    {
+        use lutin_android_bridge::audio::{
+            open_output_with_options, AudioOutputOptions, OutputSharingMode, OutputSharingPreference,
+        };
+        // Do not start playback. Request the mode only on this disposable
+        // app stream, then release it before opening the ordinary default.
+        let config = OutputConfig {
+            sample_rate_hz: 48_000,
+            channels: 2,
+            ring_frames: 2048,
+            usage: AudioUsage::Media,
+        };
+        let options = AudioOutputOptions::new().with_platform_sample_rate();
+        let preferred = open_output_with_options::<i16>(
+            config,
+            options.with_sharing_preference(OutputSharingPreference::PreferExclusive),
+        )?;
+        let format = preferred.stream.format();
+        let actual = match (format.negotiated_sharing(), format.sharing_mode) {
+            (OutputSharingMode::Exclusive, 0) => "exclusive",
+            (OutputSharingMode::Shared, 1) => "shared fallback",
+            _ => return Err("AAudio reported unrecognized sharing negotiation".into()),
+        };
+        if preferred.stream.state()? != PlaybackState::Open || preferred.stream.stats().callbacks != 0 {
+            return Err("AAudio sharing probe unexpectedly started".into());
+        }
+        preferred.stream.close()?;
+        let default = open_output_with_options::<i16>(config, options)?;
+        if default.stream.format().negotiated_sharing() != OutputSharingMode::Shared {
+            return Err("AAudio default no longer preserves shared mode".into());
+        }
+        default.stream.close()?;
+        log::info!("LutinRS verified AAudio exclusive preference with {actual} and subsequent shared default");
+    }
     if api_level >= 28 {
         use lutin_android_bridge::audio::open_output_with_effect_session;
         let (_producer, session_stream) = open_output_with_effect_session::<i16>(OutputConfig {

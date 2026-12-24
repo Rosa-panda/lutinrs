@@ -1,6 +1,48 @@
 use super::{OutputCaptureRestriction, OutputChannelLayout, OutputDeviceId, OutputSpatialization};
 use core::num::NonZeroU32;
 
+const EXCLUSIVE: i32 = 0;
+const SHARED: i32 = 1;
+
+/// Sharing request for one output, independent of performance mode.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(i32)]
+pub enum OutputSharingPreference {
+    /// Preserve mixing and reject any unexpected exclusive readback.
+    #[default]
+    Shared = SHARED,
+    /// Ask Android for exclusive access; the opened stream may be shared.
+    PreferExclusive = EXCLUSIVE,
+}
+
+impl OutputSharingPreference {
+    pub(super) const fn accepts(self, actual: OutputSharingMode) -> bool {
+        matches!(
+            (self, actual),
+            (_, OutputSharingMode::Shared)
+                | (Self::PreferExclusive, OutputSharingMode::Exclusive)
+        )
+    }
+}
+
+/// Sharing mode reported by the opened AAudio stream.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OutputSharingMode {
+    Exclusive,
+    Shared,
+    Unknown(i32),
+}
+
+impl OutputSharingMode {
+    pub(super) const fn from_ndk(mode: i32) -> Self {
+        match mode {
+            EXCLUSIVE => Self::Exclusive,
+            SHARED => Self::Shared,
+            other => Self::Unknown(other),
+        }
+    }
+}
+
 const PERFORMANCE_NONE: i32 = 10;
 const PERFORMANCE_POWER_SAVING: i32 = 11;
 const PERFORMANCE_LOW_LATENCY: i32 = 12;
@@ -58,6 +100,7 @@ pub struct AudioOutputOptions {
     pub(super) allocate_effect_session: bool,
     pub(super) notices: bool,
     pub(super) performance: OutputPerformancePreference,
+    pub(super) sharing: OutputSharingPreference,
     pub(super) platform_sample_rate: bool,
     pub(super) spatialization: Option<OutputSpatialization>,
     pub(super) content_type: Option<OutputContentType>,
@@ -73,6 +116,7 @@ impl AudioOutputOptions {
             allocate_effect_session: false,
             notices: false,
             performance: OutputPerformancePreference::LowLatency,
+            sharing: OutputSharingPreference::Shared,
             platform_sample_rate: false,
             spatialization: None,
             content_type: None,
@@ -117,6 +161,14 @@ impl AudioOutputOptions {
     /// the wrong output. This does not modify process- or device-wide policy.
     pub const fn with_required_output_device(mut self, device: OutputDeviceId) -> Self {
         self.required_output_device = Some(device);
+        self
+    }
+
+    /// Request exclusive or shared access on this output only.
+    /// With PreferExclusive, inspect the negotiated format before use and
+    /// close promptly when idle. This adds no library retry or route change.
+    pub const fn with_sharing_preference(mut self, sharing: OutputSharingPreference) -> Self {
+        self.sharing = sharing;
         self
     }
 
@@ -216,4 +268,25 @@ fn content_type_readback_uses_exact_android_api_codes() {
     assert_eq!([Speech as i32, Music as i32, Movie as i32, Sonification as i32], [1, 2, 3, 4]);
     assert!(Speech.confirms(1) && Music.confirms(2) && Movie.confirms(3) && Sonification.confirms(4));
     assert!(!Speech.confirms(2) && !Movie.confirms(0) && !Music.confirms(-1));
+}
+
+#[cfg(test)]
+#[test]
+fn sharing_request_keeps_platform_fallback_distinct_from_grant() {
+    use OutputSharingMode::{Exclusive, Shared, Unknown};
+    use OutputSharingPreference as Request;
+    let options = AudioOutputOptions::new();
+    assert_eq!(options.sharing, Request::Shared);
+    let preferred = options.with_sharing_preference(Request::PreferExclusive);
+    assert_eq!(preferred.sharing as i32, 0);
+    assert_eq!(options.sharing as i32, 1);
+    assert_eq!(preferred.performance, options.performance);
+    assert_eq!(OutputSharingMode::from_ndk(0), Exclusive);
+    assert_eq!(OutputSharingMode::from_ndk(1), Shared);
+    assert_eq!(OutputSharingMode::from_ndk(-1), Unknown(-1));
+    assert!(Request::Shared.accepts(Shared));
+    assert!(!Request::Shared.accepts(Exclusive));
+    assert!(Request::PreferExclusive.accepts(Shared));
+    assert!(Request::PreferExclusive.accepts(Exclusive));
+    assert!(!Request::PreferExclusive.accepts(Unknown(-1)));
 }

@@ -500,3 +500,22 @@ used by the native error path; it does not inject an Android disconnection.
 API 35 opens, retires and reopens real unstarted outputs and checks clean
 notice separation and a new empty queue, with no playback or unplug event.
 See [AAudio disconnection](https://developer.android.com/ndk/guides/audio/aaudio/aaudio#disconnected).
+
+### Request exclusive sharing without assuming it was granted
+
+`AudioOutputOptions::with_sharing_preference(PreferExclusive)` asks for
+exclusive access on this app's stream. The AAudio builder may negotiate
+shared mode instead; `OutputFormat::negotiated_sharing()` reports the
+native readback, not the request. Default and older entry points still
+require shared mode. There is no extra library retry, route selection or
+latency promise. If the reported mode is unsuitable, close the unstarted
+stream; close exclusive streams promptly when idle. The separate
+performance-mode option still controls its own builder field.
+
+The disposable emulator opens but does not start an explicit request,
+verifies the actual mode and closes it, then opens the shared default
+again. That probe is not an audio output, exclusive hardware or latency
+measurement.
+
+References: [AOSP AAudio sharing contract](https://android.googlesource.com/platform/frameworks/av/+/7bca01a47344db605adc927f7b12b4e60310177f/media/libaaudio/include/aaudio/AAudio.h)
+and [AOSP Oboe builder sharing contract](https://android.googlesource.com/platform/external/oboe/+/97157061e8c3535f4d4633bd59b04af12f35d416/include/oboe/AudioStreamBuilder.h).
