@@ -50,6 +50,8 @@ mod page_size;
 #[cfg(any(target_os = "android", all(target_os = "linux", test)))]
 pub use page_size::NativePageSize;
 #[cfg(any(target_os = "android", all(target_os = "linux", test)))]
+pub(crate) mod mapped_read_advice;
+#[cfg(any(target_os = "android", all(target_os = "linux", test)))]
 mod sealed_memory;
 #[cfg(any(target_os = "android", all(target_os = "linux", test)))]
 pub use sealed_memory::{

@@ -29,9 +29,6 @@ const PROT_READ: i32 = 1;
 const PROT_WRITE: i32 = 2;
 const MAP_SHARED: i32 = 1;
 const MAP_PRIVATE: i32 = 2;
-const MADV_DONTNEED: i32 = 4;
-// Linux UAPI, available on kernels supporting MADV_POPULATE_READ.
-const MADV_POPULATE_READ: i32 = 22;
 const NOEXEC_SEAL: i32 = 0x20;
 const IMMUTABLE_SEALS: i32 = 0x0f; // SEAL, SHRINK, GROW, WRITE; not just FUTURE_WRITE.
 const REQUIRED_SEALS: i32 = IMMUTABLE_SEALS | NOEXEC_SEAL;
@@ -48,7 +45,6 @@ unsafe extern "C" {
         offset: isize,
     ) -> *mut c_void;
     fn munmap(addr: *mut c_void, len: usize) -> i32;
-    fn madvise(addr: *mut c_void, len: usize, advice: i32) -> i32;
 }
 
 type Create = unsafe extern "C" fn(*const c_char, u32) -> i32;
@@ -456,7 +452,7 @@ impl SealedAppMemoryView<'_> {
     /// The next read may fault the same immutable bytes back into the map.
     /// Requires an exclusive view so no byte slice from it is borrowed.
     pub fn advise_pages_not_needed(&mut self) -> io::Result<()> {
-        self.advise(MADV_DONTNEED)
+        self.advise(super::mapped_read_advice::ReadMappingAdvice::DropResident)
     }
 
     /// Populate readable page tables for this bounded immutable mapping.
@@ -467,23 +463,17 @@ impl SealedAppMemoryView<'_> {
     /// are preserved, including EINVAL if the kernel lacks this operation.
     /// Empty views are a no-op; the backing bytes and view bounds do not change.
     pub fn prefault_readable(&self) -> io::Result<()> {
-        self.advise(MADV_POPULATE_READ)
+        self.advise(super::mapped_read_advice::ReadMappingAdvice::PopulateReadable)
     }
 
-    fn advise(&self, kind: i32) -> io::Result<()> {
+    fn advise(&self, advice: super::mapped_read_advice::ReadMappingAdvice) -> io::Result<()> {
         let Some(mapping) = self.pointer else {
             // Empty windows were never mapped.
             return Ok(());
         };
         // SAFETY: mmap returned the page-aligned origin of this private,
         // sealed read-only mapping. Its exact length covers the entire view.
-        // Only the two private, byte-preserving advice constants above are
-        // supplied; neither changes permissions or unmaps this address.
-        if unsafe { madvise(mapping.as_ptr().cast(), self.mapping_size, kind) } == 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
+        unsafe { super::mapped_read_advice::advise_read_mapping(mapping.cast(), self.mapping_size, advice) }
     }
 
     pub fn bytes(&self) -> &[u8] {

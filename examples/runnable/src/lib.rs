@@ -7709,12 +7709,20 @@ fn verify_app_assets(
         }
         {
             let mapped = unsafe { nested.map_read(3) }?;
+            match mapped.prefault_readable() {
+                Ok(()) => log::info!("LutinRS verified native prefault on a bounded APK asset window"),
+                Err(error) if error.raw_os_error() == Some(22) =>
+                    log::info!("LutinRS native APK asset prefault unsupported by this kernel"),
+                Err(error) => return Err(error.into()),
+            }
             if mapped.as_bytes() != &FIXTURE[FIXTURE.len() - 5..FIXTURE.len() - 2] {
                 return Err("mapped asset window exposed adjacent APK bytes".into());
             }
         }
         let empty = nested.subregion(3, 0)?;
-        if !unsafe { empty.map_read(0) }?.as_bytes().is_empty() || nested.stream_position()? != 0 {
+        let empty_view = unsafe { empty.map_read(0) }?;
+        empty_view.prefault_readable()?;
+        if !empty_view.as_bytes().is_empty() || nested.stream_position()? != 0 {
             return Err("mapping an asset changed its cursor or exposed bytes for an empty window".into());
         }
         log::info!("LutinRS verified read-only mapping of a bounded immutable APK asset window");

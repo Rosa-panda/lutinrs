@@ -36,6 +36,19 @@ pub struct AssetReadMapping<'region> {
 
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
 impl AssetReadMapping<'_> {
+    /// Prefault the pages covering this read-only APK window. The kernel
+    /// may bring in alignment padding, but Rust still exposes only this
+    /// asset's bytes. Use on a worker: it can perform filesystem I/O.
+    /// Empty mappings are a no-op; native errors and partial prefault
+    /// behavior are preserved. Pages are not locked or guaranteed resident.
+    pub fn prefault_readable(&self) -> io::Result<()> {
+        use crate::native::mapped_read_advice::{advise_read_mapping, ReadMappingAdvice};
+        let Some(base) = self.base else { return Ok(()); };
+        // SAFETY: self owns the still-live private read-only mmap at its
+        // exact aligned origin. The mapping length includes its prefix.
+        unsafe { advise_read_mapping(base, self.mapped_len, ReadMappingAdvice::PopulateReadable) }
+    }
+
     pub fn as_bytes(&self) -> &[u8] {
         let Some(base) = self.base else { return &[]; };
         // SAFETY: the checked slice excludes alignment padding and stays
@@ -326,11 +339,17 @@ mod tests {
         // SAFETY: unlinked test file; no writer is used after setup.
         assert_eq!(unsafe { child.map_read(4) }.err().unwrap().kind(), io::ErrorKind::InvalidInput);
         let mapping = unsafe { child.map_read(5) }.unwrap();
+        if let Err(error) = mapping.prefault_readable() {
+            // Scope remains usable when Linux lacks MADV_POPULATE_READ.
+            assert_eq!(error.raw_os_error(), Some(22));
+        }
         assert_eq!(mapping.as_bytes(), b"abcde");
         drop(mapping);
         assert_eq!(child.stream_position().unwrap(), 1);
         let empty = child.subregion(5, 0).unwrap();
-        assert!(unsafe { empty.map_read(0) }.unwrap().as_bytes().is_empty());
+        let empty_mapping = unsafe { empty.map_read(0) }.unwrap();
+        empty_mapping.prefault_readable().unwrap();
+        assert!(empty_mapping.as_bytes().is_empty());
     }
 
     fn fixture() -> File {
