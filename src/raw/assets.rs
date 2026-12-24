@@ -73,7 +73,8 @@ fn copy_exact_preserving_position(
         return Ok(());
     }
     at_asset_position(stream, offset, |source| {
-        if std::io::copy(&mut source.take(length), output)? != length {
+        let mut bounded = std::io::Read::take(source, length);
+        if std::io::copy(&mut bounded, output)? != length {
             return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "short APK asset range"));
         }
         Ok(())
