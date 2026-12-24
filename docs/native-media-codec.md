@@ -180,8 +180,14 @@ For an exact final sample duration, mark the last presentation boundary
 with `end_at` or the paired writer's `end_video_at` / `end_audio_at`. An
 explicit end must be strictly later than the last accepted sample and is
 final for that track; its sibling remains independent. The bridge sends a
-zero-length EOS timing marker, not an extra sample. Leaving the end unset
-keeps the existing platform behavior. Native failure leaves an atomic
+zero-length EOS timing marker, not an extra sample. To avoid reporting
+success when the old writer ignores that marker, explicit ends require
+Android 11/API 30 or newer. Call `mp4_explicit_track_end_supported`
+first or handle `MediaContainerError::Unsupported`; rejection does not
+close the track or change the existing default finalization behavior.
+The Android R change is documented in the upstream-authored
+[MPEG4 writer change](https://github.com/LineageOS/android_frameworks_av/commit/e95bf12f916f39112cc4a7b6d31b92e68001b870).
+Native failure leaves an atomic
 export unpublished; successful finalization still depends on the usual
 file commit. Android can represent durations only in container timescale
 ticks. See [MediaMuxer last-sample timing](https://developer.android.com/reference/android/media/MediaMuxer#writeSampleData(int,java.nio.ByteBuffer,android.media.MediaCodec.BufferInfo))

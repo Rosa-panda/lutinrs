@@ -102,6 +102,7 @@ pub enum NativeFacility {
     NativeCodecDiagnostics,
     CodecSurfaceRenderObservation,
     AacMp4Muxer,
+    Mp4ExplicitTrackEnd,
     AacMediaExtractor,
     SealedMemoryMediaExtractor,
     LocalBinder,
@@ -258,6 +259,7 @@ impl NativeFacility {
         Self::NativeCodecDiagnostics,
         Self::CodecSurfaceRenderObservation,
         Self::AacMp4Muxer,
+        Self::Mp4ExplicitTrackEnd,
         Self::AacMediaExtractor,
         Self::SealedMemoryMediaExtractor,
         Self::LocalBinder,
@@ -399,6 +401,7 @@ impl NativeFacility {
             Self::NativeCodecDiagnostics => "native-codec-diagnostics",
             Self::CodecSurfaceRenderObservation => "codec-surface-render-observation",
             Self::AacMp4Muxer => "aac-mp4-muxer",
+            Self::Mp4ExplicitTrackEnd => "mp4-explicit-track-end",
             Self::AacMediaExtractor => "aac-media-extractor",
             Self::SealedMemoryMediaExtractor => "sealed-memory-media-extractor",
             Self::LocalBinder => "local-binder",
@@ -508,6 +511,7 @@ impl NativeFacility {
             | AAudioResourceRelease => (30, true),
             AAudioCommunicationAttributes | AAudioEffectSessionAllocation | AAudioOutputContentType => (28, true),
             AacCodec | AacMp4Muxer => (21, true),
+            Mp4ExplicitTrackEnd => (30, true),
             AvcLiveEncoderControls | AvcDecoderSurfaceHandoff => (26, true),
             NativeCodecDiagnostics => (28, true),
             AacMediaExtractor | SurfaceTextureProducer => (28, true),
@@ -619,6 +623,7 @@ mod tests {
             (NativeFacility::AAudioHardwareOutputFormat, 34),
             (NativeFacility::RgbaConsumerDefaultDataSpace, 34),
             (NativeFacility::AppOwnedVoipRegistrationObservation, 34),
+            (NativeFacility::Mp4ExplicitTrackEnd, 30),
         ] {
             for lp64 in [false, true] {
                 assert_eq!(

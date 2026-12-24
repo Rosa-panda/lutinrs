@@ -7839,6 +7839,9 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                     verify_native_system_fonts()?;
                 }
                 let own_cache = unsafe { env.app_cache_dir(activity) }?;
+                if lutin_android_bridge::native::mp4_explicit_track_end_supported() != (env.android_api_level()? >= 30) {
+                    return Err("native MP4 explicit-duration gate differed from SDK_INT".into());
+                }
                 if env.android_api_level()? >= 28 {
                     avc_fixture::verify_mp4(&own_cache, sealed_supported)?;
                     avc_fixture::verify_atomic_mux(&own_cache)?;

@@ -19,6 +19,28 @@ use std::{
     sync::OnceLock,
 };
 
+/// Whether this Android release supports an explicit final MP4 sample
+/// duration via an empty EOS sample. This is separate from muxer setup.
+pub fn mp4_explicit_track_end_supported() -> bool {
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        type DeviceApiLevel = unsafe extern "C" fn() -> i32;
+        let sdk = super::ndk_symbols::resolve_ndk_table(c"libc.so", |lookup| {
+            let symbol = lookup(c"android_get_device_api_level")?;
+            // SAFETY: exact Bionic API-level getter. Resolve dynamically
+            // because older devices do not export it as a function.
+            Some(unsafe { core::mem::transmute::<*mut c_void, DeviceApiLevel>(symbol.as_ptr()) })
+        });
+        let level = sdk.map_or(-1, |get| unsafe { get() });
+        u32::try_from(level).is_ok_and(|api|
+            !matches!(
+                super::NativeFacility::Mp4ExplicitTrackEnd.eligibility(api, cfg!(target_pointer_width = "64")),
+                super::ApiEligibility::TooOld { .. }
+            )
+        )
+    })
+}
+
 #[repr(C)]
 struct Muxer {
     _opaque: [u8; 0],
@@ -411,6 +433,9 @@ impl<const N: usize> Mp4Writer<N> {
         let track = *self.tracks.get(slot).ok_or(MediaContainerError::InvalidTrack)?;
         if self.ended[slot] || self.last_time[slot].is_none_or(|last| end_time_us <= last) {
             return Err(MediaContainerError::InvalidPacket);
+        }
+        if !mp4_explicit_track_end_supported() {
+            return Err(MediaContainerError::Unsupported);
         }
         let info = SampleBufferInfo {
             offset: 0,
