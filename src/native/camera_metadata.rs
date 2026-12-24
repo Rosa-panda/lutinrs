@@ -65,6 +65,7 @@ pub enum CameraMetadataError {
     MalformedLensIntrinsics,
     MalformedLegacyLensDistortion,
     MalformedZoomCapabilities,
+    MalformedMeteringLimits,
     InconsistentTag,
     UnknownType(u8),
     InvalidStorage,
@@ -1272,6 +1273,7 @@ mod android {
     }
 
     const METADATA_NOT_FOUND: i32 = -10004;
+    const CONTROL_MAX_REGIONS: u32 = 0x0001_001c;
     const CONTROL_ZOOM_RATIO_RANGE: u32 = 0x0001_002e;
     const MAX_DIGITAL_ZOOM: u32 = 0x000d_0004;
     const CROPPING_TYPE: u32 = 0x000d_000d;
@@ -1621,6 +1623,14 @@ mod android {
                 maximum.as_ref().map(|x| CameraMetadataValues::Float(x)),
                 self.entry(CROPPING_TYPE)?,
             )
+        }
+
+        /// Read the independent static AE, AWB and AF region maxima.
+        /// Missing metadata is not the same as reporting three zeroes.
+        pub fn metering_limits(
+            &mut self,
+        ) -> Result<Option<super::super::CameraMeteringLimits>, CameraMetadataError> {
+            super::super::CameraMeteringLimits::decode(self.entry(CONTROL_MAX_REGIONS)?)
         }
 
         pub fn sensor_arrays(&mut self) -> Result<CameraSensorArrays, CameraMetadataError> {

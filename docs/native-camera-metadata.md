@@ -430,3 +430,23 @@ uses two of those for optional physical callbacks without growing the
 structure. The bridge leaves both fields and all remaining reserved
 entries null. See [original Android NDK extension ABI](https://android.googlesource.com/platform/frameworks/av/+/1210f45ea764f0d186e55a19c068283a4ff6cfac%5E1..1210f45ea764f0d186e55a19c068283a4ff6cfac/)
 and [NDK r27 header](https://android.googlesource.com/toolchain/prebuilts/ndk-darwin/r27/+/refs/heads/androidx-room-release/toolchains/llvm/prebuilt/darwin-x86_64/sysroot/usr/include/camera/NdkCameraManager.h#333).
+
+### Preflight AE, AWB and AF metering regions
+
+`CameraMetadataRef::metering_limits` reads the three independent NDK
+capacities in AE, AWB, AF order. An absent tag is not a zero limit.
+`CameraMeteringLimits::encode_regions` validates the selected control's
+count, the declared zero-based coordinate space, every half-open
+rectangle, and its weight before writing any request words to caller
+storage. It writes `[left, top, right, bottom, weight]` for each region.
+Choose the applicable active array for the request's distortion/zoom
+and pixel mode; this layer does not convert view coordinates, silently
+clip rectangles, modify requests, or open a camera. An empty list is
+not a reset command.
+
+The disposable fixture compares independently mapped public Camera2
+counts with NDK metadata, verifies the permitted edge or rejected zero
+capacity, and checks the copied metadata again. No capture is performed.
+
+References: [AOSP NDK metering tag layout](https://android.googlesource.com/platform/frameworks/av/+/46d5355af96d582b81d6fae0ff1d3ceb745863f5/camera/ndk/include/camera/NdkCameraMetadataTags.h)
+and [Camera2 synthetic maxima mapping](https://android.googlesource.com/platform/frameworks/base/+/8da2e133e4bd25881529b1d3b6534e578ef6502a/core/java/android/hardware/camera2/impl/CameraMetadataNative.java).

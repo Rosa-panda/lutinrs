@@ -83,6 +83,9 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     _: *mut c_void,
     _: *mut c_void,
     fixture_id: i32,
+    sdk_exposure: i32,
+    sdk_white_balance: i32,
+    sdk_focus: i32,
 ) -> i32 {
     let checked = || -> Result<i32, CameraMetadataError> {
         let mut source = CameraCharacteristicsSource::new()?;
@@ -201,6 +204,41 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         {
             return Ok(59);
         }
+        use lutin_android_bridge::native::{
+            CameraMeteringControl as Meter, CameraMeteringError, CameraMeteringRegion,
+        };
+        let Some(metering) = view.metering_limits()? else { return Ok(118); };
+        let edge = CameraMeteringRegion {
+            bounds: [active_width - 1, active_height - 1, active_width, active_height],
+            weight: 1000,
+        };
+        for (control, sdk_count) in [
+            (Meter::Exposure, sdk_exposure),
+            (Meter::WhiteBalance, sdk_white_balance),
+            (Meter::Focus, sdk_focus),
+        ] {
+            let count = metering.max_regions(control);
+            if usize::try_from(sdk_count) != Ok(count) {
+                return Ok(119);
+            }
+            let mut storage = [-1; 6];
+            let encoded = metering.encode_regions(control, active.size(), &[edge], &mut storage);
+            if count == 0 {
+                if encoded != Err(CameraMeteringError::TooManyRegions) || storage != [-1; 6] {
+                    return Ok(120);
+                }
+            } else {
+                let expected = [
+                    (active_width - 1) as i32, (active_height - 1) as i32,
+                    active_width as i32, active_height as i32, 1000,
+                ];
+                if !matches!(encoded, Ok(words) if &*words == expected.as_slice())
+                    || storage[5] != -1
+                {
+                    return Ok(121);
+                }
+            }
+        }
         let zoom = view.zoom_capabilities()?;
         let Some(max_digital) = zoom.maximum_digital_crop() else { return Ok(114); };
         use lutin_android_bridge::native::{CameraZoomPlan, CameraZoomPlanError};
@@ -298,6 +336,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
             return Ok(57);
         }
         if second.zoom_capabilities()? != zoom { return Ok(116); }
+        if second.metering_limits()? != Some(metering) { return Ok(122); }
         if second.sensor_arrays()? != arrays {
             return Ok(39);
         }
@@ -353,6 +392,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         Err(CameraMetadataError::MalformedLensIntrinsics) => 51,
         Err(CameraMetadataError::MalformedLegacyLensDistortion) => 58,
         Err(CameraMetadataError::MalformedZoomCapabilities) => 117,
+        Err(CameraMetadataError::MalformedMeteringLimits) => 123,
         Err(CameraMetadataError::MalformedAeRates) => 29,
         Err(CameraMetadataError::MalformedOutputCapacity) => 33,
         Err(CameraMetadataError::MalformedDynamicRangeProfiles) => 61,

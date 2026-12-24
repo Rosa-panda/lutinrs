@@ -214,6 +214,12 @@ pub use camera_availability::{
 #[cfg(any(target_os = "android", test))]
 mod camera_metadata;
 #[cfg(any(target_os = "android", test))]
+mod camera_metering;
+#[cfg(any(target_os = "android", test))]
+pub use camera_metering::{
+    CameraMeteringControl, CameraMeteringError, CameraMeteringLimits, CameraMeteringRegion,
+};
+#[cfg(any(target_os = "android", test))]
 mod camera_topology;
 #[cfg(any(target_os = "android", test))]
 pub use camera_topology::{CameraLogicalTopology, PhysicalCameraIds};

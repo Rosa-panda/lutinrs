@@ -74,7 +74,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
 
     private static native ConnectivityManager.NetworkCallback newNetworkFixture(ClassLoader loader);
     private static native int networkFixtureCount();
-    private static native int verifyStaticCameraMetadata(int fixtureId);
+    private static native int verifyStaticCameraMetadata(int fixtureId, int exposure, int whiteBalance, int focus);
     private static native int verifyMandatoryCameraStreams(Context context, int fixtureId, int rowCount);
     private static native int verifyNativeCameraPair(Context context, int fixtureId, boolean advertised);
     private static native int verifyLogicalCamera(int fixtureId, int sdkMembers);
@@ -395,7 +395,13 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 manager.getCameraCharacteristics(fixture).get(
                         android.hardware.camera2.CameraCharacteristics.SCALER_MANDATORY_CONCURRENT_STREAM_COMBINATIONS);
         int observed = verifyMandatoryCameraStreams(getTargetContext(), id, rows == null ? -1 : rows.length);
-        return observed == 0 ? verifyStaticCameraMetadata(id) : observed;
+        if (observed != 0) return observed;
+        android.hardware.camera2.CameraCharacteristics characteristics = manager.getCameraCharacteristics(fixture);
+        Integer ae = characteristics.get(android.hardware.camera2.CameraCharacteristics.CONTROL_MAX_REGIONS_AE);
+        Integer awb = characteristics.get(android.hardware.camera2.CameraCharacteristics.CONTROL_MAX_REGIONS_AWB);
+        Integer af = characteristics.get(android.hardware.camera2.CameraCharacteristics.CONTROL_MAX_REGIONS_AF);
+        return verifyStaticCameraMetadata(id, ae == null ? -1 : ae,
+                awb == null ? -1 : awb, af == null ? -1 : af);
     }
 
     private String documentGrantPhase;
@@ -875,6 +881,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 result.putString("lutinrs_camera_placement", "verified lens facing sensor orientation and hardware level on copied native metadata");
                 result.putString("lutinrs_camera_manual_preflight", "verified native manual capability and exact stream preflight without capture");
                 result.putString("lutinrs_camera_zoom", "verified native camera zoom and crop preflight on copied metadata without capture");
+                result.putString("lutinrs_camera_metering", "verified native camera metering limits against Camera2 and packed caller-owned request words without capture");
                 result.putString("lutinrs_camera_manual_limits", "verified native manual sensor limits survived metadata copy without capture");
                 result.putString("lutinrs_camera_sensor_arrays", "verified native sensor array bounds survived metadata copy without capture");
                 result.putString("lutinrs_camera_sensor_origin", "verified synthetic pinhole pixel centers with virtual sensor bounds without capture");
