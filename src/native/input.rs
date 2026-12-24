@@ -65,7 +65,6 @@ unsafe extern "C" {
     fn AMotionEvent_getHistoricalRawY(event: *const Event, index: usize, history: usize) -> f32;
     fn AMotionEvent_getHistoricalPressure(event: *const Event, index: usize, history: usize)
         -> f32;
-    fn AInputQueue_hasEvents(queue: *mut Queue) -> i32;
     fn AInputQueue_getEvent(queue: *mut Queue, out: *mut *mut Event) -> i32;
     fn AInputQueue_preDispatchEvent(queue: *mut Queue, event: *mut Event) -> i32;
     fn AInputQueue_finishEvent(queue: *mut Queue, event: *mut Event, handled: i32);
@@ -493,25 +492,15 @@ impl<'lifecycle> AppInputQueue<'lifecycle> {
     /// One event with exact finish responsibility. IME/system pre-dispatch
     /// returns separately; Android owns it again and we must not finish it.
     pub fn next_event(&mut self) -> Result<NextInput<'_>, InputError> {
-        let ready = unsafe { AInputQueue_hasEvents(self.ptr.as_ptr()) };
-        if ready == 0 {
-            return Ok(NextInput::Empty);
-        }
-        if ready < 0 {
-            return Err(InputError::Native {
-                operation: "AInputQueue_hasEvents",
-                code: ready,
-            });
-        }
-        let mut event = ptr::null_mut();
-        let code = unsafe { AInputQueue_getEvent(self.ptr.as_ptr(), &mut event) };
-        if code < 0 {
-            return Err(InputError::Native {
-                operation: "AInputQueue_getEvent",
-                code,
-            });
-        }
-        let event = NonNull::new(event).ok_or(InputError::NullEvent)?;
+        // One nonblocking dequeue lets Android also drain the readiness
+        // signal for an empty queue. A separate hasEvents probe cannot do
+        // that, and its answer could be stale before the dequeue.
+        let event = super::input_types::dequeue_app_input(|| {
+            let mut event = ptr::null_mut();
+            let code = unsafe { AInputQueue_getEvent(self.ptr.as_ptr(), &mut event) };
+            (code, NonNull::new(event))
+        })?;
+        let Some(event) = event else { return Ok(NextInput::Empty) };
         // SAFETY: native queue returned event; pre-dispatch can transfer it
         // back to the OS; do not use it or finish it on nonzero result.
         if unsafe { AInputQueue_preDispatchEvent(self.ptr.as_ptr(), event.as_ptr()) } != 0 {

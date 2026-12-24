@@ -197,9 +197,72 @@ impl core::fmt::Display for InputError {
     }
 }
 impl std::error::Error for InputError {}
+
+// The NDK forwards Android status_t. On the supported Bionic ABIs
+// WOULD_BLOCK is -EAGAIN and an interrupted native operation is -EINTR.
+#[cfg(any(target_os = "android", test))]
+pub(super) fn dequeue_app_input<T>(
+    mut read: impl FnMut() -> (i32, Option<T>),
+) -> Result<Option<T>, InputError> {
+    const WOULD_BLOCK: i32 = -11;
+    const INTERRUPTED: i32 = -4;
+    for attempt in 0..4 {
+        let (code, event) = read();
+        match code {
+            WOULD_BLOCK => return Ok(None),
+            INTERRUPTED if attempt < 3 => continue,
+            error if error < 0 => {
+                return Err(InputError::Native { operation: "AInputQueue_getEvent", code: error });
+            }
+            _ => return event.map(Some).ok_or(InputError::NullEvent),
+        }
+    }
+    unreachable!()
+}
+
+#[cfg(any(target_os = "android", test))]
+#[derive(Default)]
+pub(super) struct ManagedInputReadFailures(u8);
+
+#[cfg(any(target_os = "android", test))]
+impl ManagedInputReadFailures {
+    pub(super) fn reset(&mut self) { self.0 = 0; }
+
+    /// (Report the start of this error streak, close after exhausting retry.)
+    pub(super) fn record(&mut self) -> (bool, bool) {
+        self.0 = self.0.saturating_add(1);
+        (self.0 == 1, self.0 >= 3)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn nonblocking_dequeue_does_not_turn_empty_or_interruption_into_queue_failure() {
+        let mut outcomes = [(-4, None), (-11, None), (0, Some(7))].into_iter();
+        assert_eq!(dequeue_app_input(|| outcomes.next().unwrap()), Ok(None));
+        assert_eq!(dequeue_app_input(|| outcomes.next().unwrap()), Ok(Some(7)));
+        assert_eq!(dequeue_app_input(|| (0, None::<u8>)), Err(InputError::NullEvent));
+        let mut attempts = 0;
+        assert_eq!(
+            dequeue_app_input(|| { attempts += 1; (-4, None::<u8>) }),
+            Err(InputError::Native { operation: "AInputQueue_getEvent", code: -4 }),
+        );
+        assert_eq!(attempts, 4);
+    }
+
+    #[test]
+    fn one_read_failure_does_not_disable_later_events() {
+        let mut budget = ManagedInputReadFailures::default();
+        assert_eq!(budget.record(), (true, false));
+        assert_eq!(budget.record(), (false, false));
+        budget.reset(); // A real event or an ordinary empty read made progress.
+        assert_eq!(budget.record(), (true, false));
+        assert_eq!(budget.record(), (false, false));
+        assert_eq!(budget.record(), (false, true));
+    }
+
     #[test]
     fn pointer_tools_preserve_unknown_types() {
         assert_eq!(PointerTool::from_raw(1), PointerTool::Finger);

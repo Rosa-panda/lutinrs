@@ -134,6 +134,7 @@ struct Demo {
     check_save: bool,
     finish_on_resume: bool,
     finish_on_touch: bool,
+    panic_on_input: bool,
     configuration: NativeConfigurationTracker,
     surface_fixture: Option<surface_fixture::Fixture>,
 }
@@ -185,13 +186,14 @@ impl NativeActivityHandler for Demo {
         if package != "dev.lutinrs.nativecore" || env.android_main_thread()?.is_none() {
             return Err(NativeActivityError::AppRejected);
         }
-        let (finish_on_resume, finish_on_touch, check_save) = match unsafe { env.activity_intent(activity) }? {
+        let (finish_on_resume, finish_on_touch, panic_on_input, check_save) = match unsafe { env.activity_intent(activity) }? {
             Some(intent) => (
                 intent.bool_extra("lutinrs-native-finish", false)?,
                 intent.bool_extra("lutinrs-native-finish-on-touch", false)?,
+                intent.bool_extra("lutinrs-native-panic-on-input", false)?,
                 intent.bool_extra("lutinrs-native-check-save", false)?,
             ),
-            None => (false, false, false),
+            None => (false, false, false, false),
         };
         let restored = if saved.is_empty() || (!check_save && saved == b"lutinrs-native-state") {
             None
@@ -256,6 +258,7 @@ impl NativeActivityHandler for Demo {
             check_save,
             finish_on_resume,
             finish_on_touch,
+            panic_on_input,
             configuration,
             surface_fixture: None,
         })
@@ -366,6 +369,10 @@ impl NativeActivityHandler for Demo {
         }
     }
     fn input(&mut self, ctx: &NativeActivityContext<'_>, event: BorrowedInputEvent<'_>) -> bool {
+        if self.panic_on_input && event.motion().is_some_and(|motion| motion.action() == MotionAction::Down) {
+            log_instance(self.id, "synthetic input panic entered");
+            panic!("disposable input fixture panic");
+        }
         let up = self.finish_on_touch
             && event
                 .motion()
@@ -381,7 +388,7 @@ impl NativeActivityHandler for Demo {
     }
 
     fn input_error(&mut self, _: &NativeActivityContext<'_>, _: InputError) {
-        log(c"LutinRS native input dispatch stopped after queue error");
+        log(c"LutinRS native input queue read error");
     }
 
     fn save_state(&mut self, _: &NativeActivityContext<'_>) -> Option<Vec<u8>> {
@@ -407,6 +414,14 @@ impl NativeActivityHandler for Demo {
         Some(state)
     }
 }
+impl Drop for Demo {
+    fn drop(&mut self) {
+        if self.panic_on_input {
+            log_instance(self.id, "retired after synthetic input panic");
+        }
+    }
+}
+
 // Post a synthetic opaque parent frame before exercising its child or
 // the window's input. No readback or external producer is involved.
 fn paint_own_parent(window: &mut NativeWindow) -> Result<(), Box<dyn std::error::Error>> {

@@ -132,9 +132,16 @@ it. No user callback or input event can outlive the Activity.
 
 Use `ActivityInputQueue::is_managed` to distinguish a successful attachment
 from the raw lifecycle path. Apps using a managed queue must not also
-attach a manual consumer. A read failure reports to `input_error` and
-disables delivery for that queue; a panic cannot cross the native ABI.
-The default remains manual lifecycle handling. There is no input injection,
+attach a manual consumer. An empty nonblocking dequeue retains the
+registration; an interrupted dequeue is retried within a fixed bound.
+One unexpected read error calls `input_error` and does not unregister
+the queue. Repeated read failure or a broken native readiness descriptor
+requests normal Activity finish instead of leaving an unresponsive
+window or spinning. If an app input handler panics, the bridge finishes
+the current valid event as unhandled, quarantines the mutated Rust
+state, and drains valid events as unhandled until Android finishes the
+Activity. A panic cannot cross the native ABI. The default remains
+manual lifecycle handling. There is no input injection,
 event recording, or other-window access.
 
 ### Native window frame-rate preference

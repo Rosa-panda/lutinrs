@@ -7,6 +7,8 @@ trap 'rm -f "$src"' EXIT
 cat > "$src" <<'C'
 #include <android/input.h>
 #include <jni.h>
+#include <errno.h>
+_Static_assert(EINTR==4 && EAGAIN==11,"input queue status values");
 #define TYPE(fn,sig) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn),sig),#fn " prototype")
 _Static_assert(AINPUT_EVENT_TYPE_KEY==1&&AINPUT_EVENT_TYPE_MOTION==2,"input type");
 _Static_assert(AMOTION_EVENT_ACTION_MASK==0xff&&AMOTION_EVENT_ACTION_POINTER_INDEX_MASK==0xff00&&AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT==8,"motion action packing");

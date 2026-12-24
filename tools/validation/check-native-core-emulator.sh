@@ -216,7 +216,7 @@ for ((attempt=0;attempt<16;attempt++)); do
     if grep -Eq "LutinRS verified own native motion projection down instance=$instance$" <<< "$output" \
         && grep -Eq "LutinRS verified own native motion projection up instance=$instance$" <<< "$output" \
         && python3 "$validator" input-finished "$pid" --instance "$instance" <<<"$output" \
-        && ! grep -q "LutinRS native input dispatch stopped after queue error" <<<"$output"; then
+        && ! grep -q "LutinRS native input queue read error" <<<"$output"; then
         input_verified=1
         break
     fi
@@ -224,6 +224,46 @@ for ((attempt=0;attempt<16;attempt++)); do
 done
 if (( ! input_verified )); then printf '%s\n' "$output" >&2; exit 1; fi
 printf 'Own native input projection and managed queue teardown verified PID %s instance %s.\n' "$pid" "$instance"
+# Induce an unwind only in the disposable app's opted-in input handler.
+# Android must remove that window normally without wedging its input queue.
+verify_native_input_panic_exit() {
+    local fault_pid="" fault_id="" logs="" foreground="" current=""
+    adb_cmd shell am force-stop "$package"
+    adb_cmd shell am start -W -n "$launch" --ez lutinrs-native-panic-on-input true
+    for ((attempt=0;attempt<20;attempt++)); do
+        fault_pid=$(adb_cmd shell pidof -s "$package" | tr -d '\r' || true)
+        if [[ "$fault_pid" =~ ^[0-9]+$ ]]; then
+            logs=$(adb_cmd logcat -d -v threadtime --pid="$fault_pid" -s 'lutinrs-native:I' '*:S')
+            if current=$(python3 "$validator" settled "$fault_pid" <<< "$logs"); then
+                read -r fault_id _ <<< "$current"
+                foreground=$(adb_cmd shell dumpsys activity activities)
+                if grep -Eq '(mResumedActivity|topResumedActivity).*dev[.]lutinrs[.]nativecore/android[.]app[.]NativeActivity' <<< "$foreground" \
+                    && grep -Eq "LutinRS own native window focus gained instance=$fault_id$" <<< "$logs"; then
+                    break
+                fi
+                fault_id=""
+            fi
+        fi
+        sleep 0.25
+    done
+    [[ "$fault_pid" =~ ^[0-9]+$ && "$fault_id" =~ ^[0-9]+$ ]] || return 1
+    adb_cmd shell input touchscreen tap "$x" "$y"
+    for ((attempt=0;attempt<16;attempt++)); do
+        logs=$(adb_cmd logcat -d -v threadtime --pid="$fault_pid" -s 'lutinrs-native:I' '*:S')
+        foreground=$(adb_cmd shell dumpsys activity activities)
+        if grep -Eq "LutinRS direct NativeActivity synthetic input panic entered instance=$fault_id$" <<< "$logs" \
+            && grep -Eq "LutinRS direct NativeActivity retired after synthetic input panic instance=$fault_id$" <<< "$logs" \
+            && ! grep -Eq '(mResumedActivity|topResumedActivity).*dev[.]lutinrs[.]nativecore/android[.]app[.]NativeActivity' <<< "$foreground"; then
+            printf 'NativeActivity retired normally after an app input panic in PID %s.\n' "$fault_pid"
+            return 0
+        fi
+        sleep 0.25
+    done
+    printf '%s\n' "$logs" >&2
+    return 1
+}
+verify_native_input_panic_exit
+
 # Preserve the task while killing only its stopped app process. Force-stop
 # is used only before this independent scenario, never between save/restore.
 verify_native_state_after_process_death() {

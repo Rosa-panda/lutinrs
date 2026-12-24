@@ -260,6 +260,7 @@ pub trait NativeActivityHandler: Sized + 'static {
 struct State<A> {
     alive: Cell<bool>,
     poisoned: Cell<bool>,
+    input_finish_requested: Cell<bool>,
     app: RefCell<Option<A>>,
     input: RefCell<Option<MainInputBinding>>,
 }
@@ -395,7 +396,7 @@ unsafe fn bind_input<A: NativeActivityHandler>(
 
 unsafe extern "C" fn input_ready<A: NativeActivityHandler>(
     _fd: i32,
-    _events: i32,
+    events: i32,
     data: *mut c_void,
 ) -> i32 {
     catch_unwind(AssertUnwindSafe(|| {
@@ -417,7 +418,18 @@ unsafe extern "C" fn input_ready<A: NativeActivityHandler>(
                     .try_borrow()
                     .is_ok_and(|input| input.as_ref().is_some_and(|binding| binding.token == token))
         };
-        if !current() || state.poisoned.get() {
+        if !current() {
+            return 0;
+        }
+        let context = state.context(identity.activity);
+        let finish_once = || {
+            if current() && !state.input_finish_requested.replace(true) {
+                let _ = context.finish();
+            }
+        };
+        let readiness = super::ReadyFlags(events);
+        if readiness.invalid() || readiness.error() || readiness.hangup() {
+            finish_once();
             return 0;
         }
         let Ok(mut app) = state.app.try_borrow_mut() else {
@@ -426,16 +438,24 @@ unsafe extern "C" fn input_ready<A: NativeActivityHandler>(
         let Some(app) = app.as_mut() else {
             return 1;
         };
-        let context = state.context(identity.activity);
+        if state.poisoned.get() {
+            finish_once();
+        }
         let mut scope = ();
         // App-only, exclusive queue, with cancellation before destruction.
         let mut queue = unsafe { AppInputQueue::from_raw(identity.queue, &mut scope) };
+        let mut failures = super::input_types::ManagedInputReadFailures::default();
         for _ in 0..32 {
             if !current() {
                 return 0;
             }
             match queue.next_event() {
                 Ok(NextInput::Ready(event)) => {
+                    failures.reset();
+                    if state.poisoned.get() {
+                        event.finish(false);
+                        continue;
+                    }
                     let handled =
                         catch_unwind(AssertUnwindSafe(|| app.input(&context, event.event())));
                     if !current() {
@@ -449,18 +469,30 @@ unsafe extern "C" fn input_ready<A: NativeActivityHandler>(
                         Err(_) => {
                             event.finish(false);
                             state.poisoned.set(true);
-                            return 0;
+                            // A partially mutated handler is not reused.
+                            // Acknowledge further events as unhandled until
+                            // Android processes the finish request.
+                            finish_once();
                         }
                     }
                 }
-                Ok(NextInput::PreDispatched) => {}
+                Ok(NextInput::PreDispatched) => failures.reset(),
                 Ok(NextInput::Empty) => break,
                 Err(error) => {
-                    if catch_unwind(AssertUnwindSafe(|| app.input_error(&context, error))).is_err()
+                    let (report, exhausted) = failures.record();
+                    if report && !state.poisoned.get()
+                        && catch_unwind(AssertUnwindSafe(|| app.input_error(&context, error))).is_err()
                     {
                         state.poisoned.set(true);
+                        finish_once();
                     }
-                    return 0;
+                    if exhausted {
+                        // Repeated fatal native errors must not spin on a
+                        // readable FD or leave a foreground window without
+                        // a consumer. Android owns the normal teardown.
+                        finish_once();
+                        return 0;
+                    }
                 }
             }
         }
@@ -480,7 +512,7 @@ unsafe extern "C" fn input_created<A: NativeActivityHandler>(
         let Some(state) = (unsafe { state::<A>(activity) }) else {
             return;
         };
-        if !state.alive.get() || state.poisoned.get() {
+        if !state.alive.get() {
             return;
         }
         let managed = if A::MANAGE_INPUT {
@@ -647,6 +679,7 @@ pub unsafe fn install_native_activity<A: NativeActivityHandler>(
     let state = Rc::new(State::<A> {
         alive: Cell::new(true),
         poisoned: Cell::new(false),
+        input_finish_requested: Cell::new(false),
         app: RefCell::new(None),
         input: RefCell::new(None),
     });
