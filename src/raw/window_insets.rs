@@ -25,6 +25,42 @@ pub struct AppWindowInsets {
     pub keyboard: Insets,
     pub keyboard_visible: bool,
 }
+/// Which Android window-metrics snapshot to request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppWindowBoundsKind {
+    /// Framework bounds for this Activity's current window area, including insets.
+    Current,
+    /// The framework's largest bounds for this window in the current
+    /// system configuration. Not its current size or physical screen mode.
+    Maximum,
+}
+
+/// WindowMetrics bounds in Android coordinate-space pixels.
+/// An inner content area must account for the relevant insets separately.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppWindowBounds {
+    edges: [i32; 4],
+}
+
+impl AppWindowBounds {
+    fn checked(edges: [i32; 4]) -> Result<Self, Error> {
+        let [left, top, right, bottom] = edges;
+        if right < left || bottom < top { return Err(Error::InvalidWindowBounds); }
+        Ok(Self { edges })
+    }
+
+    /// Left, top, right and bottom, preserving the framework origin.
+    pub const fn edges(self) -> [i32; 4] { self.edges }
+
+    pub const fn width_pixels(self) -> u32 {
+        (self.edges[2] as i64 - self.edges[0] as i64) as u32
+    }
+
+    pub const fn height_pixels(self) -> u32 {
+        (self.edges[3] as i64 - self.edges[1] as i64) as u32
+    }
+}
+
 /// Dark icons suitable for a light system bar background. Android decides
 /// the rendered contrast and can enforce edge-to-edge policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +72,43 @@ const LIGHT_STATUS: i32 = 8;
 const LIGHT_NAVIGATION: i32 = 16;
 
 impl MainThread<'_, '_> {
+    /// Snapshot one Android WindowMetrics bounds for this Activity.
+    /// Returns None before API 30; no legacy Display-size substitution.
+    /// It does not subtract system bars, cutouts or the keyboard.
+    ///
+    /// # Safety
+    /// Activity is a live app-owned Activity in this main-thread JNI frame.
+    pub unsafe fn app_window_bounds(
+        &self, activity: NonNull<c_void>, kind: AppWindowBoundsKind,
+    ) -> Result<Option<AppWindowBounds>, Error> {
+        let env = self.env();
+        if env.android_api_level()? < 30 { return Ok(None); }
+
+        let activity_class = env.find_class(c"android/app/Activity")?;
+        // SAFETY: the activity belongs to the caller; exact public getters.
+        let manager = unsafe { object_no_args(env, activity, &activity_class,
+            c"getWindowManager", c"()Landroid/view/WindowManager;", "Activity.getWindowManager") }?;
+        let window_manager = env.find_class(c"android/view/WindowManager")?;
+        let method = match kind {
+            AppWindowBoundsKind::Current => c"getCurrentWindowMetrics",
+            AppWindowBoundsKind::Maximum => c"getMaximumWindowMetrics",
+        };
+        let metrics = unsafe { object_no_args(env, manager.ptr, &window_manager, method,
+            c"()Landroid/view/WindowMetrics;", "WindowManager.windowMetrics") }?;
+        let metrics_class = env.find_class(c"android/view/WindowMetrics")?;
+        let rect = unsafe { object_no_args(env, metrics.ptr, &metrics_class,
+            c"getBounds", c"()Landroid/graphics/Rect;", "WindowMetrics.getBounds") }?;
+        let rect_class = env.find_class(c"android/graphics/Rect")?;
+        // SAFETY: this is the Rect returned by the exact SDK getter.
+        let edges = unsafe { [
+            int_field(env, rect.ptr, &rect_class, c"left")?,
+            int_field(env, rect.ptr, &rect_class, c"top")?,
+            int_field(env, rect.ptr, &rect_class, c"right")?,
+            int_field(env, rect.ptr, &rect_class, c"bottom")?,
+        ] };
+        AppWindowBounds::checked(edges).map(Some)
+    }
+
     fn inset_type(&self, name: &CStr) -> Result<i32, Error> {
         let env = self.env();
         let class = env.find_class(c"android/view/WindowInsets$Type")?;
@@ -456,4 +529,18 @@ impl MainThread<'_, '_> {
             Err(error) => Err(error),
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn window_bounds_preserve_origins_while_rejecting_inverted_edges() {
+    let bounds = AppWindowBounds::checked([-20, 10, 120, 10]).unwrap();
+    assert_eq!(bounds.edges(), [-20, 10, 120, 10]);
+    assert_eq!(bounds.width_pixels(), 140);
+    assert_eq!(bounds.height_pixels(), 0);
+    let full = AppWindowBounds::checked([i32::MIN, i32::MIN, i32::MAX, i32::MAX]).unwrap();
+    assert_eq!(full.width_pixels(), u32::MAX);
+    assert_eq!(full.height_pixels(), u32::MAX);
+    assert_eq!(AppWindowBounds::checked([1, 0, 0, 1]), Err(Error::InvalidWindowBounds));
+    assert_eq!(AppWindowBounds::checked([0, 1, 1, 0]), Err(Error::InvalidWindowBounds));
 }

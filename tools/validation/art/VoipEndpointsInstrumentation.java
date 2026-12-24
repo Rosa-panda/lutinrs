@@ -420,6 +420,17 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     }
 
     private static native long ownDisplayModeReceipt(Activity active);
+    private static native boolean compareWindowBounds(
+            Activity active, boolean maximum, int left, int top, int right, int bottom);
+
+    private static boolean compareWindowMetrics(Activity active) {
+        android.view.WindowManager manager = active.getWindowManager();
+        android.graphics.Rect current = manager.getCurrentWindowMetrics().getBounds();
+        android.graphics.Rect maximum = manager.getMaximumWindowMetrics().getBounds();
+        return !current.isEmpty() && !maximum.isEmpty()
+                && compareWindowBounds(active, false, current.left, current.top, current.right, current.bottom)
+                && compareWindowBounds(active, true, maximum.left, maximum.top, maximum.right, maximum.bottom);
+    }
     private static native int verifyFloatArrayRegion(float[] values, float[] empty);
 
     private static boolean compareOwnDisplayModes(Activity active) {
@@ -642,19 +653,23 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
 
             final AudioFocusFixtureActivity foreground = visible;
             final boolean[] displayModes = {false};
+            final boolean[] windowMetrics = {false};
             final int[] rustFocus = {-1};
             runOnMainSync(new Runnable() {
                 @Override public void run() {
                     displayModes[0] = compareOwnDisplayModes(foreground);
+                    windowMetrics[0] = compareWindowMetrics(foreground);
                     rustFocus[0] = verifyRustFocusOnlyRequest(foreground, foreground.getClassLoader());
                 }
             });
             if (rustFocus[0] != 0) throw new IllegalStateException("Rust focus-only request " + rustFocus[0]);
             if (!displayModes[0]) throw new IllegalStateException("Rust display mode catalog differs from SDK");
+            if (!windowMetrics[0]) throw new IllegalStateException("Rust window bounds differ from SDK");
             int floatRegion = verifyFloatArrayRegion(new float[] {59.94f, -0.0f, 144.0f}, new float[0]);
             if (floatRegion != 0) throw new IllegalStateException("Rust float array copy " + floatRegion);
             result.putString("lutinrs_jni_float_array",
                     "verified exact nonempty float values, signed zero, short refusal and empty array on ART");
+            result.putString("lutinrs_own_window_bounds", "verified current and maximum app window bounds independently against the Android SDK");
             result.putString("lutinrs_own_display_modes",
                     "verified app display mode order, geometry and refresh against Android SDK");
             result.putString("lutinrs_native_output_generation",

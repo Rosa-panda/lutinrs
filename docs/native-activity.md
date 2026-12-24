@@ -147,6 +147,21 @@ Activity. A panic cannot cross the native ABI. The default remains
 manual lifecycle handling. There is no input injection,
 event recording, or other-window access.
 
+### Current app window bounds (API 30+)
+
+On an app Activity's main thread, call `app_window_bounds` with
+`AppWindowBoundsKind::Current` for the framework window area in the
+current mode, or `Maximum` for the maximum allowed area in the current
+configuration. It preserves the Android rectangle origin and does not
+subtract insets. Query `app_window_insets` separately for system bars,
+display cutouts and the keyboard when computing usable space. Neither
+bounds snapshot is a physical display-mode size or a measured child View.
+Below API 30 the query returns `None` rather than substituting display
+metrics. See [Android WindowManager](https://developer.android.com/reference/android/view/WindowManager).
+The API 35 fixture compares current and maximum separately to the
+foreground Activity's SDK values; it does not exercise split screen or
+foldable hardware.
+
 ### Native window frame-rate preference
 
 `NativeWindow::request_frame_rate` submits a positive finite content rate

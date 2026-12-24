@@ -956,6 +956,22 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_compareWindowBounds(
+    raw: *mut c_void, _: *mut c_void, activity: *mut c_void,
+    maximum: u8, left: i32, top: i32, right: i32, bottom: i32,
+) -> u8 {
+    use lutin_android_bridge::raw::android::AppWindowBoundsKind;
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 0; };
+    let Some(activity) = NonNull::new(activity) else { return 0; };
+    let Ok(Some(main)) = env.android_main_thread() else { return 0; };
+    let kind = if maximum == 0 { AppWindowBoundsKind::Current } else { AppWindowBoundsKind::Maximum };
+    let Ok(Some(bounds)) = (unsafe { main.app_window_bounds(activity, kind) }) else { return 0; };
+    u8::from(bounds.edges() == [left, top, right, bottom]
+        && i64::from(bounds.width_pixels()) == i64::from(right) - i64::from(left)
+        && i64::from(bounds.height_pixels()) == i64::from(bottom) - i64::from(top))
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_ownDisplayModeReceipt(
     raw: *mut c_void,
     _: *mut c_void,
