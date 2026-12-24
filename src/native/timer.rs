@@ -9,6 +9,9 @@ use std::{
 };
 
 const TFD_TIMER_ABSTIME: i32 = 1;
+const TFD_TIMER_CANCEL_ON_SET: i32 = 2;
+const CLOCK_REALTIME: i32 = 0;
+const ECANCELED: i32 = 125;
 const TFD_NONBLOCK: i32 = 0x800;
 const TFD_CLOEXEC: i32 = 0x80000;
 #[repr(C)]
@@ -470,6 +473,153 @@ impl Drop for NativeTimer {
         // A registered duplicate can outlive this owner. Don't leave an
         // armed repeat timer or unread readiness on that registration.
         let _ = self.disarm();
+    }
+}
+
+/// One nonblocking observation of an app-owned wall-clock timer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WallClockTimerEvent {
+    Pending,
+    Expired,
+    /// Linux reported ECANCELED after a discontinuous CLOCK_REALTIME change.
+    /// Recompute the application deadline before creating a new timer.
+    ClockChanged,
+    /// A previous call already delivered the one terminal event.
+    Retired,
+}
+
+/// Pollable, one-shot CLOCK_REALTIME deadline. It is deliberately distinct
+/// from elapsed-clock timers. It neither wakes a suspended device nor
+/// survives process exit, and does not change the system clock.
+pub struct WallClockTimer {
+    file: File,
+    retired: bool,
+}
+
+impl WallClockTimer {
+    /// Arm an absolute, positive instant after Unix epoch in a fresh timerfd.
+    /// The kernel tracks gradual clock changes normally but cancels this
+    /// timer for applicable discontinuous changes while it is armed.
+    /// Past nonzero deadlines are immediately due. Unrepresentable time
+    /// values are rejected rather than clamped by the kernel.
+    pub fn at(when: std::time::SystemTime) -> io::Result<Self> {
+        let absolute = when.duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "wall deadline predates Unix epoch"))?;
+        if absolute.as_nanos() > i64::MAX as u128 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "wall deadline exceeds Linux ktime"));
+        }
+        let spec = arm_spec(absolute, None)?;
+        // SAFETY: fixed public CLOCK_REALTIME and fd flags.
+        let fd = unsafe { timerfd_create(CLOCK_REALTIME, TFD_CLOEXEC | TFD_NONBLOCK) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: successful creation returned a new, owned descriptor.
+        let file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+        // SAFETY: fresh timer with no old cancellation state, exact layout
+        // and public flags (Linux v6.6 fs/timerfd.c, timerfd_setup_cancel).
+        if unsafe {
+            timerfd_settime(fd, TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET, &spec, ptr::null_mut())
+        } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self { file, retired: false })
+    }
+
+    /// Duplicate for readiness registration only, not a second reader.
+    /// Drop disarms the underlying timer even if this duplicate lives on.
+    pub fn try_clone_poll_fd(&self) -> io::Result<OwnedFd> {
+        self.file.try_clone().map(Into::into)
+    }
+
+    /// Consume at most one terminal event. A readiness wake may be stale;
+    /// lack of data returns Pending rather than claiming an expiration.
+    pub fn try_read(&mut self) -> io::Result<WallClockTimerEvent> {
+        if self.retired {
+            return Ok(WallClockTimerEvent::Retired);
+        }
+        let mut bytes = [0u8; 8];
+        let result = self.file.read(&mut bytes);
+        let event = decode_wall_clock_read(result, bytes)?;
+        if matches!(event, WallClockTimerEvent::Expired | WallClockTimerEvent::ClockChanged) {
+            self.retired = true;
+            self.disarm();
+        }
+        Ok(event)
+    }
+
+    fn disarm(&self) {
+        // SAFETY: live owned descriptor; an explicitly zero spec disarms
+        // and flags=0 removes this timer's realtime cancellation tracking.
+        unsafe {
+            timerfd_settime(self.file.as_raw_fd(), 0, &Itimerspec::default(), ptr::null_mut())
+        };
+    }
+}
+
+impl Drop for WallClockTimer {
+    fn drop(&mut self) {
+        self.disarm();
+    }
+}
+
+fn decode_wall_clock_read(
+    result: io::Result<usize>,
+    bytes: [u8; 8],
+) -> io::Result<WallClockTimerEvent> {
+    use WallClockTimerEvent::*;
+    match result {
+        Ok(8) if u64::from_ne_bytes(bytes) == 1 => Ok(Expired),
+        Ok(_) => Err(io::Error::new(io::ErrorKind::InvalidData, "invalid one-shot timer result")),
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(Pending),
+        Err(error) if error.raw_os_error() == Some(ECANCELED) => Ok(ClockChanged),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod wall_tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn wall_clock_change_is_not_an_expiration() {
+        use WallClockTimerEvent::*;
+        assert_eq!(decode_wall_clock_read(Err(io::Error::from_raw_os_error(ECANCELED)),
+            1u64.to_ne_bytes()).unwrap(), ClockChanged);
+        assert_eq!(decode_wall_clock_read(Ok(8), 1u64.to_ne_bytes()).unwrap(), Expired);
+        assert_eq!(decode_wall_clock_read(Ok(0), [0; 8]).unwrap_err().kind(),
+            io::ErrorKind::InvalidData);
+        assert_eq!(decode_wall_clock_read(Ok(8), 2u64.to_ne_bytes()).unwrap_err().kind(),
+            io::ErrorKind::InvalidData);
+        assert_eq!(decode_wall_clock_read(Err(io::ErrorKind::Interrupted.into()),
+            [0; 8]).unwrap_err().kind(), io::ErrorKind::Interrupted);
+    }
+
+    #[test]
+    fn native_wall_clock_one_shot_validates_and_delivers_only_once() {
+        assert!(matches!(WallClockTimer::at(UNIX_EPOCH), Err(e) if e.kind() == io::ErrorKind::InvalidInput));
+        let mut future = WallClockTimer::at(SystemTime::now() + Duration::from_secs(60)).unwrap();
+        assert_eq!(future.try_read().unwrap(), WallClockTimerEvent::Pending);
+        let registration = future.try_clone_poll_fd().unwrap();
+        drop(future);
+        let mut state = Itimerspec::default();
+        // SAFETY: live duplicate and writable native timing record.
+        assert_eq!(unsafe { timerfd_gettime(registration.as_raw_fd(), &mut state) }, 0);
+        assert!(decode(state.value).unwrap().is_none());
+
+        let mut past = WallClockTimer::at(UNIX_EPOCH + Duration::from_secs(1)).unwrap();
+        let limit = std::time::Instant::now() + Duration::from_secs(1);
+        loop {
+            match past.try_read().unwrap() {
+                WallClockTimerEvent::Expired => break,
+                WallClockTimerEvent::Pending if std::time::Instant::now() < limit => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                event => panic!("unexpected one-shot result: {event:?}"),
+            }
+        }
+        assert_eq!(past.try_read().unwrap(), WallClockTimerEvent::Retired);
     }
 }
 

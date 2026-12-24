@@ -139,3 +139,48 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkPhaseTimer
         .and_then(|worker| worker.join().ok())
         .map_or(1, |result| result.err().unwrap_or_default())
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkWallClockTimer(
+    _: *mut c_void,
+    _: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::native::{WallClockTimer, WallClockTimerEvent};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn run() -> Result<(), i32> {
+        let mut future = WallClockTimer::at(SystemTime::now() + Duration::from_secs(60))
+            .map_err(|_| 2)?;
+        if future.try_read().map_err(|_| 3)? != WallClockTimerEvent::Pending {
+            return Err(3);
+        }
+        let mut past = WallClockTimer::at(UNIX_EPOCH + Duration::from_secs(1))
+            .map_err(|_| 4)?;
+        let mut looper = NativeLooper::prepare().map_err(|_| 5)?;
+        let token = looper
+            .register(past.try_clone_poll_fd().map_err(|_| 5)?, FdInterest::Read)
+            .map_err(|_| 5)?;
+        let mut delivered = false;
+        for _ in 0..5 {
+            if matches!(
+                looper.poll_once(Duration::from_millis(100)).map_err(|_| 6)?.event,
+                PollEvent::Ready { token: actual, events } if actual == token && events.readable()
+            ) {
+                delivered = past.try_read().map_err(|_| 7)? == WallClockTimerEvent::Expired;
+                break;
+            }
+        }
+        if !delivered || past.try_read().map_err(|_| 8)? != WallClockTimerEvent::Retired {
+            return Err(8);
+        }
+        looper.remove(token).map_err(|_| 9)?;
+        Ok(())
+    }
+
+    std::thread::Builder::new()
+        .name("wall-clock-timer-fixture".into())
+        .spawn(run)
+        .ok()
+        .and_then(|worker| worker.join().ok())
+        .map_or(1, |result| result.err().unwrap_or_default())
+}

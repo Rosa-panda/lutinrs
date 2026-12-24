@@ -64,6 +64,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_app_fd_batch=verified ordered
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_app_fd_cancel=verified eventfd cancellation preserves a queued descriptor batch on Android' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_fence_cancel=verified eventfd cancellation leaves a real GPU sync file usable on Android' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_app_stage_cancel=verified cancelled pipe wait preserves private staged bytes and publication on Android' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_wall_clock_timer=verified an app-owned wall-clock deadline delivers one native readiness event without changing the clock' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_phase_timer=verified coalesced absolute timer ticks stay on their native phase on Android' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_phase_timer_cancel=verified cancelling a timer wait preserves pending ticks and native phase on Android' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_pipe_occupancy=verified private pipe capacity and queued bytes without consuming data on Android' <<< "$result")" = 1
