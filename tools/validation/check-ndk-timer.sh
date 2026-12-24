@@ -19,6 +19,12 @@ _Static_assert(sizeof(struct itimerspec)==2*sizeof(struct timespec),"itimerspec 
 _Static_assert(offsetof(struct itimerspec,it_interval)==0 && offsetof(struct itimerspec,it_value)==sizeof(struct timespec),"itimerspec layout");
 _Static_assert(CLOCK_MONOTONIC==1 && CLOCK_PROCESS_CPUTIME_ID==2 && CLOCK_THREAD_CPUTIME_ID==3 && CLOCK_BOOTTIME==7 && TFD_NONBLOCK==0x800 && TFD_CLOEXEC==0x80000 && TFD_TIMER_ABSTIME==1,"timer constants");
 TYPE(timerfd_create,int(*)(int,int));
+_Static_assert(sizeof(struct sched_param)==sizeof(int) && offsetof(struct sched_param, sched_priority)==0,
+               "sched_param layout");
+_Static_assert(PRIO_PROCESS == 0, "getpriority selection constants");
+TYPE(sched_getscheduler,int(*)(pid_t));
+TYPE(sched_getparam,int(*)(pid_t,struct sched_param*));
+TYPE(getpriority,int(*)(int,id_t));
 TYPE(sched_getaffinity,int(*)(pid_t,size_t,cpu_set_t*));
 TYPE(sched_setaffinity,int(*)(pid_t,size_t,const cpu_set_t*));
 _Static_assert(sizeof(pid_t)==4 && sizeof(__CPU_BITTYPE)==sizeof(void*),"worker affinity bit ABI");

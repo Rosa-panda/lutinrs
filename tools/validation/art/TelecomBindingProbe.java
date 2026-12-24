@@ -48,6 +48,7 @@ import java.util.concurrent.TimeUnit;
 public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkProtectedBinding(Context context);
     private static native int checkDirectBoot(Object context);
+    private static native int checkThreadScheduling(int sdkNice);
     private static native int checkProcessApplication(Object context, Object expected, int scenario);
     private static native int checkWeakApplication(Context context, Application expected);
     private static native int checkMotionPreflight(Context context, boolean gyro, int selection,
@@ -677,6 +678,9 @@ public final class TelecomBindingProbe extends Instrumentation {
             && reportStep(output, "lutinrs_direct_boot_state",
                           "verified app Direct Boot storage scope, absent service and exception identity",
                           compareDirectBoot(context))
+            && reportStep(output, "lutinrs_native_thread_scheduling",
+                          "verified native calling-thread priority matches Android without changing scheduler policy",
+                          checkThreadScheduling(android.os.Process.getThreadPriority(android.os.Process.myTid())))
             && reportStep(output, "lutinrs_process_application_identity",
                           "verified exact Application identity, no Activity fallback, and original throwable on ART",
                           compareApplicationIdentity(context))
