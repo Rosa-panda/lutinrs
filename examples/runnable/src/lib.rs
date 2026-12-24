@@ -6547,7 +6547,7 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
         };
         use std::{
             io::{Read, Write},
-            os::fd::OwnedFd,
+            os::fd::{AsRawFd, OwnedFd},
             os::unix::net::UnixStream,
             time::Duration,
         };
@@ -6577,10 +6577,12 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
         let read_token = owner
             .register(OwnedFd::from(read), FdInterest::Read)
             .map_err(|e| e.to_string())?;
+        let original_fd = owner.descriptor(read_token).ok_or("missing registered fd")?.as_raw_fd();
         let write_token = owner.rearm(read_token, FdInterest::Write)
             .map_err(|e| e.to_string())?
             .ok_or("could not switch the app socket to writable")?;
         if owner.descriptor(read_token).is_some()
+            || owner.descriptor(write_token).map(|fd| fd.as_raw_fd()) != Some(original_fd)
             || owner.rearm(read_token, FdInterest::Read).map_err(|e| e.to_string())?.is_some()
         {
             return Err("stale Looper registration was not retired".into());
@@ -6601,7 +6603,8 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
         let token = owner.rearm(write_token, FdInterest::Read)
             .map_err(|e| e.to_string())?
             .ok_or("could not rearm the app socket for reading")?;
-        if owner.descriptor(write_token).is_some() || token == read_token || token == write_token {
+        if owner.descriptor(write_token).is_some() || token == read_token || token == write_token
+            || owner.descriptor(token).map(|fd| fd.as_raw_fd()) != Some(original_fd) {
             return Err("native rearm reused a retired descriptor token".into());
         }
         let mut ready = false;
@@ -6635,6 +6638,7 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         log::info!("LutinRS verified native Looper interest rearm with fresh owned token");
+        log::info!("LutinRS verified native Looper interest replacement preserves the original descriptor and pending byte");
 
         // Two ordinary Rust worker senders share one app counter. The
         // owning Looper watches a duplicate but the counter consumes it.

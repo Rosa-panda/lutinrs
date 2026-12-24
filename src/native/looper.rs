@@ -86,13 +86,13 @@ impl core::fmt::Display for RegisterError {
     }
 }
 impl std::error::Error for RegisterError {}
-/// Failure of a non-atomic interest change, with explicit FD ownership.
+/// Failure of an interest change, with explicit FD ownership.
 #[derive(Debug)]
 pub enum RearmError {
     /// Rust still owns the old descriptor and token. If Android returned
     /// a removal error, this is not a guarantee of native membership.
     OwnerRetained(LoopError),
-    /// Old registration is retired. The returned error owns the live FD.
+    /// Compatibility variant for a failed removal-and-registration path.
     Returned(RegisterError),
 }
 impl core::fmt::Display for RearmError {
@@ -198,30 +198,24 @@ impl NativeLooper {
             owner: self.owner_id,
             ident: id,
         };
-        // SAFETY: live owner-thread Looper and uniquely owned descriptor.
-        // Non-callback mode: Android returns ident/fd/events, no user pointer.
-        let code = unsafe {
-            ALooper_addFd(
-                self.wake.looper.as_ptr(),
-                fd.as_raw_fd(),
-                id,
-                interest.raw(),
-                None,
-                ptr::null_mut(),
-            )
-        };
-        if code != 1 {
-            return Err(RegisterError {
-                error: LoopError::Native {
-                    operation: "ALooper_addFd",
-                    code,
-                },
-                fd,
-            });
+        if let Err(error) = self.set_native_interest(fd.as_raw_fd(), id, interest) {
+            return Err(RegisterError { error, fd });
         }
         self.registrations.insert(token, fd);
         Ok(token)
     }
+    fn set_native_interest(&self, raw: i32, id: i32, interest: FdInterest) -> Result<(), LoopError> {
+        // SAFETY: owner-thread Looper and live app-owned descriptor.
+        // Non-callback mode keeps no Rust user pointer in Android.
+        let code = unsafe {
+            ALooper_addFd(self.wake.looper.as_ptr(), raw, id, interest.raw(), None, ptr::null_mut())
+        };
+        if code != 1 {
+            return Err(LoopError::Native { operation: "ALooper_addFd", code });
+        }
+        Ok(())
+    }
+
     /// Borrow only a currently registered descriptor. Old tokens cannot
     /// resolve to a new registration even when Linux reuses an fd number.
     pub fn descriptor(&self, token: FdToken) -> Option<BorrowedFd<'_>> {
@@ -243,26 +237,30 @@ impl NativeLooper {
         }
         Ok(self.registrations.remove(&token))
     }
-    /// Change interest for an owned descriptor, retiring the old token.
-    /// The original descriptor is neither duplicated nor closed on success.
-    /// The two native operations are not atomic. Pending old readiness
-    /// can appear only as Stale, never as readiness for the new token.
-    /// Old, foreign, input or sensor tokens return None without a syscall.
+    /// Replace interest on an owned registered descriptor, with a fresh
+    /// readiness token. Uses ALooper_addFd on the same FD, not a preceding
+    /// remove, so there is no caller-created interval without registration.
+    /// On error this Looper retains the old Rust token and descriptor;
+    /// Android may not guarantee native membership. A queued old readiness
+    /// can only be classified stale, never attributed to the new token.
+    /// Old, foreign, input and sensor tokens return None without a syscall.
     pub fn rearm(
         &mut self,
         current: FdToken,
         interest: FdInterest,
     ) -> Result<Option<FdToken>, RearmError> {
-        if !self.registrations.contains_key(&current) {
-            return Ok(None);
-        }
-        if self.next_token.is_none() {
-            return Err(RearmError::OwnerRetained(LoopError::TokenExhausted));
-        }
-        let Some(fd) = self.remove(current).map_err(RearmError::OwnerRetained)? else {
+        let Some(raw) = self.registrations.get(&current).map(AsRawFd::as_raw_fd) else {
             return Ok(None);
         };
-        self.register(fd, interest).map(Some).map_err(RearmError::Returned)
+        let id = self.next_token.ok_or(RearmError::OwnerRetained(LoopError::TokenExhausted))?;
+        self.next_token = id.checked_add(1);
+        let replacement = FdToken { owner: self.owner_id, ident: id };
+        // Public NDK rule: adding the same fd replaces its registration.
+        // AOSP libutils/Looper.cpp normally uses EPOLL_CTL_MOD for this.
+        self.set_native_interest(raw, id, interest).map_err(RearmError::OwnerRetained)?;
+        let fd = self.registrations.remove(&current).expect("rearm retained original descriptor");
+        self.registrations.insert(replacement, fd);
+        Ok(Some(replacement))
     }
 
     /// Poll one bounded event on this dedicated owning thread. Wakes are
