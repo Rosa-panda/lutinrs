@@ -3,7 +3,7 @@
 use super::{
     event_counter::NativeEventCounter,
     fence_wait::{
-        read_or_cancel_once, read_or_terminal_once, wait_until_ready, CancellableReadiness,
+        read_or_cancel_once, read_or_terminal_once, wait_until_ready, write_or_cancel_once, CancellableReadiness,
     },
 };
 use core::{ffi::c_void, mem::size_of, ptr};
@@ -94,6 +94,14 @@ pub enum AppFdWait {
     Closed,
     Cancelled,
     Descriptor(OwnedFd),
+}
+
+/// Outcome of one send through an unnamed app descriptor channel.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AppFdSendWait {
+    Sent,
+    TimedOut,
+    Cancelled,
 }
 
 /// Create a close-on-exec, nonblocking, unnamed Unix descriptor pair.
@@ -200,6 +208,16 @@ impl AppFdSender {
     pub fn send(&self, fd: BorrowedFd<'_>) -> io::Result<()> {
         send_rights(self.0.as_fd(), Wire::Single, &[fd])
     }
+
+    /// Wait for a whole-record send on a worker. A simultaneous readiness
+    /// observation favors app cancellation; no signal is consumed. The
+    /// original descriptor stays borrowed and peer failure is an I/O error.
+    /// Zero checks readiness once; it does not wait for buffer space.
+    pub fn send_cancellable(
+        &self, fd: BorrowedFd<'_>, timeout: Duration, cancellation: &NativeEventCounter,
+    ) -> io::Result<AppFdSendWait> {
+        send_rights_cancellable(self.0.as_fd(), Wire::Single, &[fd], timeout, cancellation)
+    }
 }
 
 impl AppFdBatchSender {
@@ -208,6 +226,14 @@ impl AppFdBatchSender {
     /// WouldBlock means no partial record was queued.
     pub fn send(&self, fds: &[BorrowedFd<'_>]) -> io::Result<()> {
         send_rights(self.0.as_fd(), Wire::Batch, fds)
+    }
+
+    /// Bounded wait for one atomic descriptor batch with the same
+    /// cancellation and non-consuming ownership contract as the single sender.
+    pub fn send_cancellable(
+        &self, fds: &[BorrowedFd<'_>], timeout: Duration, cancellation: &NativeEventCounter,
+    ) -> io::Result<AppFdSendWait> {
+        send_rights_cancellable(self.0.as_fd(), Wire::Batch, fds, timeout, cancellation)
     }
 }
 
@@ -316,13 +342,45 @@ fn receive_rights_cancellable(
     Ok(received.unwrap_or(AppFdBatchWait::TimedOut))
 }
 
-fn send_rights(socket: BorrowedFd<'_>, wire: Wire, fds: &[BorrowedFd<'_>]) -> io::Result<()> {
+fn validate_send_count(fds: &[BorrowedFd<'_>]) -> io::Result<()> {
     if !(1..=MAX_APP_FD_BATCH).contains(&fds.len()) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid app fd batch count",
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid app fd batch count"));
     }
+    Ok(())
+}
+
+fn send_rights_cancellable(
+    socket: BorrowedFd<'_>, wire: Wire, fds: &[BorrowedFd<'_>], timeout: Duration,
+    cancellation: &NativeEventCounter,
+) -> io::Result<AppFdSendWait> {
+    validate_send_count(fds)?;
+    let cancel = cancellation.borrowed_poll_fd();
+    let mut result = AppFdSendWait::TimedOut;
+    wait_until_ready(timeout, Instant::now, |millis| {
+        let (ready, terminal) = write_or_cancel_once(socket, cancel, millis)?;
+        match ready {
+            CancellableReadiness::Cancelled => {
+                result = AppFdSendWait::Cancelled;
+                Ok(true)
+            }
+            CancellableReadiness::Pending => Ok(false),
+            CancellableReadiness::Ready => match send_rights(socket, wire, fds) {
+                Ok(()) => {
+                    result = AppFdSendWait::Sent;
+                    Ok(true)
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    if terminal { Err(io::ErrorKind::BrokenPipe.into()) } else { Ok(false) }
+                }
+                Err(error) => Err(error),
+            },
+        }
+    })?;
+    Ok(result)
+}
+
+fn send_rights(socket: BorrowedFd<'_>, wire: Wire, fds: &[BorrowedFd<'_>]) -> io::Result<()> {
+    validate_send_count(fds)?;
     let (mut bytes, n) = wire.payload(fds.len() as u8);
     let mut iov = IoVec {
         base: bytes.as_mut_ptr().cast(),
@@ -633,6 +691,51 @@ mod tests {
                 .unwrap(),
             ReceivedAppFdBatch::Closed
         ));
+    }
+
+    #[test]
+    fn cancellable_sender_leaves_backpressured_batch_unmodified() {
+        use std::{fs::File, num::NonZeroU64};
+        unsafe extern "C" {
+            fn setsockopt(fd: i32, level: i32, option: i32, value: *const c_void, len: u32) -> i32;
+        }
+        const SO_SNDBUF: i32 = 7;
+        let (sender, mut receiver) = app_fd_batch_channel().unwrap();
+        let small: i32 = 4096;
+        assert_eq!(unsafe {
+            setsockopt(sender.0.as_raw_fd(), SOL_SOCKET, SO_SNDBUF,
+                (&raw const small).cast(), size_of::<i32>() as u32)
+        }, 0);
+        let file = File::open("/dev/null").unwrap();
+        let pair = [file.as_fd(), file.as_fd()];
+        let mut accepted = 0;
+        for _ in 0..64 {
+            match sender.send(&pair) {
+                Ok(()) => accepted += 1,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) => panic!("app socket fill: {error}"),
+            }
+        }
+        assert!((1..64).contains(&accepted));
+        let mut cancel = NativeEventCounter::new().unwrap();
+        assert_eq!(sender.send_cancellable(&pair, Duration::ZERO, &cancel).unwrap(), AppFdSendWait::TimedOut);
+        let signal = NonZeroU64::MIN;
+        cancel.sender().unwrap().notify(signal).unwrap();
+        assert_eq!(sender.send_cancellable(&pair, Duration::ZERO, &cancel).unwrap(), AppFdSendWait::Cancelled);
+        assert_eq!(cancel.try_take().unwrap(), Some(signal));
+        for _ in 0..accepted {
+            let ReceivedAppFdBatch::Batch(batch) = receiver.receive().unwrap() else { panic!("lost queued batch") };
+            assert_eq!(batch.len(), 2);
+        }
+        assert!(matches!(receiver.receive().unwrap(), ReceivedAppFdBatch::WouldBlock));
+        assert_eq!(sender.send_cancellable(&pair, Duration::ZERO, &cancel).unwrap(), AppFdSendWait::Sent);
+        let ReceivedAppFdBatch::Batch(batch) = receiver.receive().unwrap() else { panic!("lost resumed batch") };
+        assert_eq!(batch.len(), 2);
+        drop(receiver);
+        let closed = sender.send(&pair).unwrap_err().kind();
+        assert!(matches!(closed, io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset | io::ErrorKind::NotConnected));
+        assert_eq!(sender.send_cancellable(&pair, Duration::ZERO, &cancel).unwrap_err().kind(), closed);
+        assert!(file.metadata().is_ok());
     }
 
     #[test]

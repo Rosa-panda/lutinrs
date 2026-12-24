@@ -71,6 +71,7 @@ mod owned_read_poll {
     }
 
     const POLLIN: i16 = 1;
+    const POLLOUT: i16 = 4;
     const POLLERR: i16 = 8;
     const POLLHUP: i16 = 16;
     const POLLNVAL: i16 = 32;
@@ -141,16 +142,31 @@ mod owned_read_poll {
     }
 
     pub(in crate::native) fn read_or_cancel_once(
-        fd: BorrowedFd<'_>,
-        cancellation: BorrowedFd<'_>,
-        timeout_ms: i32,
+        fd: BorrowedFd<'_>, cancellation: BorrowedFd<'_>, timeout_ms: i32,
     ) -> io::Result<CancellableReadiness> {
-        let mut descriptors = [readable(fd), readable(cancellation)];
+        ready_or_cancel_once(fd, POLLIN, cancellation, timeout_ms).map(|(ready, _)| ready)
+    }
+
+    pub(in crate::native) fn write_or_cancel_once(
+        fd: BorrowedFd<'_>, cancellation: BorrowedFd<'_>, timeout_ms: i32,
+    ) -> io::Result<(CancellableReadiness, bool)> {
+        ready_or_cancel_once(fd, POLLOUT, cancellation, timeout_ms)
+    }
+
+    fn ready_or_cancel_once(
+        fd: BorrowedFd<'_>, interest: i16, cancellation: BorrowedFd<'_>, timeout_ms: i32,
+    ) -> io::Result<(CancellableReadiness, bool)> {
+        let input = PollFd { fd: fd.as_raw_fd(), events: interest, revents: 0 };
+        let mut descriptors = [input, readable(cancellation)];
         poll_live(&mut descriptors, timeout_ms)?;
         match descriptors[1].revents {
-            events if events & POLLIN != 0 => Ok(CancellableReadiness::Cancelled),
-            0 if read_or_terminal(descriptors[0].revents)? => Ok(CancellableReadiness::Ready),
-            0 => Ok(CancellableReadiness::Pending),
+            events if events & POLLIN != 0 => Ok((CancellableReadiness::Cancelled, false)),
+            0 => match descriptors[0].revents {
+                0 => Ok((CancellableReadiness::Pending, false)),
+                e if e & (interest | POLLERR | POLLHUP) != 0 =>
+                    Ok((CancellableReadiness::Ready, e & (POLLERR | POLLHUP) != 0)),
+                _ => Err(io::Error::other("unexpected native descriptor readiness")),
+            },
             _ => Err(io::Error::other(
                 "unexpected cancellation eventfd readiness",
             )),
@@ -200,7 +216,7 @@ mod owned_read_poll {
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 pub(super) use owned_read_poll::{
     counter_pending_once, read_many_or_cancel_once, read_or_cancel_once, read_or_terminal_once, CancellableGroupReadiness,
-    CancellableReadiness,
+    write_or_cancel_once, CancellableReadiness,
 };
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 pub(super) use owned_read_poll::MAX_POLL_READ_GROUP;

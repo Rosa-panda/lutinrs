@@ -6247,7 +6247,7 @@ fn verify_native_descriptor_count() -> Result<(), Box<dyn std::error::Error>> {
 
 fn verify_app_fd_channel() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
-        app_fd_channel, AppFdWait, FdInterest, NativeEventCounter, NativeLooper, PollEvent,
+        app_fd_channel, AppFdSendWait, AppFdWait, FdInterest, NativeEventCounter, NativeLooper, PollEvent,
         ReceivedAppFd,
     };
     use std::{
@@ -6265,8 +6265,22 @@ fn verify_app_fd_channel() -> Result<(), Box<dyn std::error::Error>> {
         let registered = receiver.try_clone_poll_fd().map_err(|e| e.to_string())?;
         let token = looper.register(registered, FdInterest::Read).map_err(|e| e.to_string())?;
         let (offered, mut peer) = UnixStream::pair().map_err(|e| e.to_string())?;
+        let mut send_cancel = NativeEventCounter::new().map_err(|e| e.to_string())?;
+        let permit = std::num::NonZeroU64::MIN;
+        send_cancel.sender().and_then(|handle| handle.notify(permit)).map_err(|e| e.to_string())?;
+        if sender.send_cancellable(offered.as_fd(), Duration::ZERO, &send_cancel).map_err(|e| e.to_string())?
+            != AppFdSendWait::Cancelled
+            || !matches!(receiver.receive().map_err(|e| e.to_string())?, ReceivedAppFd::WouldBlock)
+            || send_cancel.try_take().map_err(|e| e.to_string())? != Some(permit)
+        {
+            return Err("cancelled descriptor send queued data or drained signal".into());
+        }
         let worker = std::thread::spawn(move || {
-            sender.send(offered.as_fd())?;
+            if sender.send_cancellable(offered.as_fd(), Duration::from_millis(400), &send_cancel)?
+                != AppFdSendWait::Sent
+            {
+                return Err(std::io::Error::other("ready app fd sender failed to publish exact record"));
+            }
             Ok::<_, std::io::Error>(sender)
         });
         let sender = worker.join().map_err(|_| "private fd sender panicked")?.map_err(|e| e.to_string())?;
@@ -6356,6 +6370,7 @@ fn verify_app_fd_channel() -> Result<(), Box<dyn std::error::Error>> {
     log::info!("LutinRS verified app-local descriptor transfer and native Looper readiness");
     log::info!("LutinRS verified bounded app descriptor receive drains data before peer closure");
     log::info!("LutinRS verified single descriptor cancellation preserves queued data before close");
+    log::info!("LutinRS verified cancellable descriptor send preserves signal and exact record");
     Ok(())
 }
 
