@@ -31,6 +31,76 @@ fn log(message: &CStr) {
     }
 }
 static NEXT_INSTANCE: AtomicUsize = AtomicUsize::new(1);
+
+// The disposable APK never creates or destroys a VM. Android owns the
+// single app-process JavaVM; neither an Activity nor an Env enters this cell.
+static EXIT_FIXTURE_VM: std::sync::OnceLock<lutin_android_bridge::raw::Vm<'static>> =
+    std::sync::OnceLock::new();
+
+fn start_exit_history_fixture(
+    context: &NativeActivityContext<'_>,
+    env: &lutin_android_bridge::raw::Env<'_>,
+    activity: core::ptr::NonNull<core::ffi::c_void>,
+    source_pid: u32, instance: usize,
+) -> Result<(), NativeActivityError> {
+    use core::{num::NonZeroU32, ptr::NonNull};
+    use lutin_android_bridge::raw::{android::AppProcessExitQuery, Error, Vm};
+    use std::time::{Duration, Instant};
+
+    let pid = NonZeroU32::new(source_pid).ok_or(NativeActivityError::AppRejected)?;
+    let raw = context.vm()?.as_raw();
+    if EXIT_FIXTURE_VM.get().is_none() {
+        // SAFETY: Android's sole VM lives for this app process, including
+        // the bounded worker; only Android terminates it. This never owns it.
+        let vm = unsafe { Vm::from_raw(raw) }?;
+        let _ = EXIT_FIXTURE_VM.set(vm);
+    }
+    let vm = EXIT_FIXTURE_VM.get().ok_or(NativeActivityError::AppRejected)?;
+    if vm.as_raw() != raw {
+        return Err(NativeActivityError::AppRejected);
+    }
+    // SAFETY: Activity is borrowed from its live onCreate on the JNI thread.
+    // The checked result is an Application, not the Activity or its window.
+    let application = unsafe { env.app_process_application(activity) }?
+        .ok_or(NativeActivityError::AppRejected)?;
+    let retained = vm.keep_instance(&application)?;
+    let worker = std::thread::Builder::new().name("lutinrs-exit-check".into()).spawn(move || {
+        let result = vm.with_attached_env(|thread| -> Result<bool, Error> {
+            let observed = (|| {
+                let local = retained.local(thread)?;
+                let app = NonNull::new(local.as_raw()).ok_or(Error::NullResult("Application ref"))?;
+                let deadline = Instant::now() + Duration::from_secs(2);
+                loop {
+                    // SAFETY: this frame owns a strong reference to the same app.
+                    match unsafe { thread.previous_app_process_exit(app, pid) }? {
+                        AppProcessExitQuery::Recorded(record) => return Ok(record.timestamp_ms != 0),
+                        AppProcessExitQuery::NotRecorded if Instant::now() < deadline => {
+                            std::thread::sleep(Duration::from_millis(25));
+                        }
+                        _ => return Ok(false),
+                    }
+                }
+            })();
+            // Drop the global on the attached worker before returning.
+            retained.close()?;
+            observed
+        });
+        if matches!(result, Ok(Ok(true))) {
+            if let Ok(message) = CString::new(format!(
+                "LutinRS verified own prior process exit record off UI source_pid={source_pid} instance={instance}"
+            )) {
+                log(&message);
+            }
+        } else {
+            log(c"LutinRS worker did not verify the synthetic old PID");
+        }
+    }).map_err(|_| NativeActivityError::AppRejected)?;
+    // This test-only worker owns no Activity or Java environment from
+    // onCreate. It polls its own app history and may finish after resume.
+    drop(worker);
+    Ok(())
+}
+
 fn log_instance(id: usize, event: &str) {
     if let Ok(message) = CString::new(format!(
         "LutinRS direct NativeActivity {event} instance={id}"
@@ -231,34 +301,7 @@ impl NativeActivityHandler for Demo {
         }
         if let Some((source_pid, source_id)) = restored {
             if source_pid != std::process::id() && env.android_api_level()? >= 30 {
-                use core::num::NonZeroU32;
-                use lutin_android_bridge::raw::android::AppProcessExitQuery;
-                let pid = NonZeroU32::new(source_pid).ok_or(NativeActivityError::AppRejected)?;
-                // Disposable acceptance only: allow the OS's async record
-                // to arrive after am kill. Normal apps should query off UI.
-                let mut received = false;
-                for _ in 0..30 {
-                    match unsafe { env.previous_app_process_exit(activity, pid) } {
-                        Ok(AppProcessExitQuery::Recorded(record)) if record.timestamp_ms != 0 => {
-                            received = true;
-                            break;
-                        }
-                        Ok(AppProcessExitQuery::NotRecorded) => std::thread::sleep(std::time::Duration::from_millis(20)),
-                        _ => {
-                            log(c"LutinRS app exit query rejected the synthetic old PID");
-                            return Err(NativeActivityError::AppRejected);
-                        }
-                    }
-                }
-                if !received {
-                    log(c"LutinRS app exit query did not find the synthetic old PID");
-                    return Err(NativeActivityError::AppRejected);
-                }
-                if let Ok(message) = CString::new(format!(
-                    "LutinRS verified own prior process exit record source_pid={source_pid}"
-                )) {
-                    log(&message);
-                }
+                start_exit_history_fixture(context, &env, activity, source_pid, id)?;
             }
             if let Ok(message) = CString::new(format!(
                 "LutinRS restored exact native saved state source_pid={source_pid} source_instance={source_id} instance={id}"

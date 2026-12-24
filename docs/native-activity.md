@@ -385,3 +385,22 @@ not drain the counter or interrupt a decompression or file syscall
 already in progress. A cancellation observed before completion discards
 the private stage and restores the asset cursor; only an explicit commit
 can publish. See [eventfd readiness semantics](https://man7.org/linux/man-pages/man2/eventfd.2.html).
+
+### Standalone saved-state fixture exit-history check
+
+The disposable pure-native Activity verifies the exact old process's
+history outside the UI thread. It derives a checked Application from
+the Activity's Context, retains only that Application for a temporary
+Rust worker, attaches that worker to Android's VM, and explicitly
+releases its global reference before detaching. Startup does not wait
+for the operating system's asynchronous exit history to arrive. The
+worker retries only while waiting for this exact PID, within a fixed
+deadline; a blocked Binder call is not interruptible by that deadline.
+The API 35 harness requires a new settled PID, matching restored state on
+its main thread and a matching exit-history receipt from a different
+thread of the same process. The production library does not start a
+worker on its own.
+
+Sources: [application Context](https://developer.android.com/reference/android/content/Context#getApplicationContext()),
+[Android JNI thread guidance](https://developer.android.com/ndk/guides/jni-tips),
+and [app process exit reasons](https://developer.android.com/reference/android/app/ActivityManager#getHistoricalProcessExitReasons(java.lang.String,int,int)).

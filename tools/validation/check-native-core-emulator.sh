@@ -367,7 +367,7 @@ verify_native_lifecycle_panic_exit save
 # Preserve the task while killing only its stopped app process. Force-stop
 # is used only before this independent scenario, never between save/restore.
 verify_native_state_after_process_death() {
-    local old="" instance="" state="" logs="" observed="" saved=0 killed=0
+    local old="" instance="" state="" logs="" observed="" restored="" restored_id="" saved=0 killed=0
     local -a launch_state=(shell am start -W -a android.intent.action.MAIN
         -c android.intent.category.LAUNCHER -f 0x10200000 -n "$launch"
         --ez lutinrs-native-check-save true)
@@ -417,15 +417,20 @@ verify_native_state_after_process_death() {
         observed=$(adb_cmd shell pidof -s "$package" | tr -d '\r' || true)
         if [[ "$observed" =~ ^[0-9]+$ && "$observed" != "$old" ]]; then
             logs=$(adb_cmd logcat -d -v threadtime --pid="$observed" -s 'lutinrs-native:I' '*:S')
-            if python3 "$validator" settled "$observed" <<< "$logs" >/dev/null \
-                && grep -Eq "^\S+\s+\S+\s+$observed\s+$observed\s+I\s+lutinrs-native:\s+LutinRS restored exact native saved state source_pid=$old source_instance=$instance instance=[1-9][0-9]*$" <<< "$logs" \
-                && { (( api < 30 )) || grep -Eq "^\S+\s+\S+\s+$observed\s+$observed\s+I\s+lutinrs-native:\s+LutinRS verified own prior process exit record source_pid=$old$" <<< "$logs"; }; then
-                grep -E "LutinRS restored exact native saved state source_pid=$old source_instance=$instance " <<< "$logs"
-                if (( api >= 30 )); then
-                    grep -E "LutinRS verified own prior process exit record source_pid=$old$" <<< "$logs"
+            if restored=$(python3 "$validator" settled "$observed" <<< "$logs"); then
+                read -r restored_id _ <<< "$restored"
+                if grep -Eq "^\S+\s+\S+\s+$observed\s+$observed\s+I\s+lutinrs-native:\s+LutinRS restored exact native saved state source_pid=$old source_instance=$instance instance=$restored_id$" <<< "$logs" \
+                    && { (( api < 30 )) || awk -v process="$observed" -v old="$old" -v id="$restored_id" '
+                        $3 == process && $4 != process && $5 == "I" && $6 == "lutinrs-native:" &&
+                        $0 ~ ("LutinRS verified own prior process exit record off UI source_pid=" old " instance=" id "$") {
+                            print; found = 1
+                        }
+                        END { exit !found }
+                    ' <<< "$logs"; }; then
+                    grep -E "LutinRS restored exact native saved state source_pid=$old source_instance=$instance instance=$restored_id$" <<< "$logs"
+                    printf 'NativeActivity verified saved state after process death: %s -> %s.\n' "$old" "$observed"
+                    return 0
                 fi
-                printf 'NativeActivity verified saved state after process death: %s -> %s.\n' "$old" "$observed"
-                return 0
             fi
         fi
         sleep 0.5

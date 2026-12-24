@@ -1,5 +1,5 @@
 //! Owned metadata about the supplied app Context, not a package inventory.
-use super::super::{Env, Error, JValue, LocalClass};
+use super::super::{Env, Error, JValue, LocalClass, LocalInstance};
 use super::{
     calls::{copy_string, method_id, object_no_args},
     intent::new_key,
@@ -17,7 +17,37 @@ pub struct AppInfo {
     pub target_sdk: i32,
 }
 
-impl Env<'_> {
+impl<'thread> Env<'thread> {
+    /// Resolve the current app's actual Application object without retaining
+    /// the supplied Activity. No fallback to a screen-scoped Context.
+    /// A missing application is reported as None.
+    ///
+    /// # Safety
+    /// The reference is the calling app's live Context, valid in this JNI
+    /// frame and on this thread through the call.
+    pub unsafe fn app_process_application(
+        &self, context: NonNull<c_void>,
+    ) -> Result<Option<LocalInstance<'_, 'thread>>, Error> {
+        let class = self.find_class(c"android/content/Context")?;
+        if !unsafe { class.is_instance(context) }? {
+            return Err(Error::UnexpectedJavaType("Context"));
+        }
+        let application = match unsafe {
+            object_no_args(self, context, &class, c"getApplicationContext",
+                c"()Landroid/content/Context;", "Context.getApplicationContext")
+        } {
+            Ok(application) => application,
+            Err(Error::NullResult(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let application_class = self.find_class(c"android/app/Application")?;
+        if !unsafe { application_class.is_instance(application.ptr) }? {
+            return Err(Error::UnexpectedJavaType("Application"));
+        }
+        Ok(Some(LocalInstance(application)))
+    }
+
+
     /// Query the supplied app Context's own package, version and target SDK.
     /// No package enumeration or visibility permission is used. API 26/27
     /// read the legacy int version code; API 28+ reads the full long value.
