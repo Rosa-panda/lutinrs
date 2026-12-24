@@ -189,10 +189,8 @@ done
 if (( ! input_verified )); then printf '%s\n' "$output" >&2; exit 1; fi
 printf 'Own native input projection and managed queue teardown verified PID %s instance %s.\n' "$pid" "$instance"
 
-# A density override can trigger transient window focus changes. Run this
-# separate configuration check only after the focused touch has completed.
-# Require fresh main-thread notifications on the same Activity (not startup
-# markers or a replacement with newly read resources).
+# Use a fresh, non-finish-on-touch Activity for resource changes. The
+# previous test deliberately finishes its own window after the last touch.
 density_transition() {
     local from=$1 to=$2 pattern before current count r p attempt state
     pattern="^[^ ]+[[:space:]]+[^ ]+[[:space:]]+$pid[[:space:]]+$pid[[:space:]]+I[[:space:]]+lutinrs-native:[[:space:]]+LutinRS verified native resource density $from->$to instance=$instance$"
@@ -215,19 +213,42 @@ density_transition() {
     printf 'Native density change %s->%s was not observed on the retained main-thread Activity.\n%s\n' "$from" "$to" "$output" >&2
     return 1
 }
-density_state=$(adb_cmd shell wm density | tr -d '\r')
-physical_density=$(awk '/^Physical density: [0-9]+$/ {print $3}' <<< "$density_state")
-override_density=$(awk '/^Override density: [0-9]+$/ {print $3}' <<< "$density_state")
-original_density=${override_density:-$physical_density}
-[[ "$original_density" =~ ^[1-9][0-9]{1,3}$ ]]
-changed_density=$((original_density + 24))
-restore_density() { adb_cmd shell wm density "${override_density:-reset}" >/dev/null; }
-trap restore_density EXIT
-density_transition "$original_density" "$changed_density"
-density_transition "$changed_density" "$original_density"
-restore_density
-trap - EXIT
-printf 'Native resource tracker verified both density changes without recreating PID %s instance %s.\n' "$pid" "$instance"
+verify_native_density_fresh() (
+    local prior_pid=$1 pid='' instance='' creates='' resumes='' pauses='' snapshot='' output=''
+    local attempt density_state physical_density override_density original_density changed_density
+    adb_cmd shell am force-stop "$package"
+    adb_cmd shell am start -W -n "$launch"
+    for ((attempt=0;attempt<25;attempt++)); do
+        pid=$(adb_cmd shell pidof -s "$package" | tr -d '\r' || true)
+        if [[ "$pid" =~ ^[0-9]+$ && "$pid" != "$prior_pid" ]]; then
+            output=$(adb_cmd logcat -d -v threadtime --pid="$pid" -s 'lutinrs-native:I' '*:S')
+            if snapshot=$(python3 "$validator" settled "$pid" <<< "$output"); then
+                break
+            fi
+        fi
+        sleep 0.25
+    done
+    if [[ ! "$pid" =~ ^[0-9]+$ || "$pid" == "$prior_pid" || -z "$snapshot" ]]; then
+        printf 'No fresh NativeActivity window for density validation (prior %s, current %s).\n%s\n' \
+            "$prior_pid" "${pid:-missing}" "$output" >&2
+        return 1
+    fi
+    read -r instance creates resumes pauses <<< "$snapshot"
+    density_state=$(adb_cmd shell wm density | tr -d '\r')
+    physical_density=$(awk '/^Physical density: [0-9]+$/ {print $3}' <<< "$density_state")
+    override_density=$(awk '/^Override density: [0-9]+$/ {print $3}' <<< "$density_state")
+    original_density=${override_density:-$physical_density}
+    [[ "$original_density" =~ ^[1-9][0-9]{1,3}$ ]]
+    changed_density=$((original_density + 24))
+    restore_density() { adb_cmd shell wm density "${override_density:-reset}" >/dev/null; }
+    trap restore_density EXIT
+    density_transition "$original_density" "$changed_density"
+    density_transition "$changed_density" "$original_density"
+    restore_density
+    trap - EXIT
+    printf 'Native resource tracker verified both density changes without recreating PID %s instance %s.\n' "$pid" "$instance"
+)
+verify_native_density_fresh "$pid"
 
 # Induce an unwind only in the disposable app's opted-in input handler.
 # Android must remove that window normally without wedging its input queue.
