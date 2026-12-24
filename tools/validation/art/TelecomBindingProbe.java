@@ -1,6 +1,8 @@
 package dev.lutinrs.runnable;
 
 import android.app.Activity;
+import android.app.ActivityManager;
+import android.app.usage.UsageStatsManager;
 import android.app.Application;
 import android.app.Instrumentation;
 import android.app.NotificationChannel;
@@ -36,6 +38,8 @@ public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkBatterySnapshot(Context context, int level, int scale,
                                                    int status, int plugged);
     private static native long decodeWindowInsets(Object insetEvent);
+    private static native int checkBackgroundPolicy(Context context, Object wrong, boolean restricted,
+                                                     int standbyBucket);
     private static native long decodeWindowGestureInsets(Object insetEvent);
     private static native int checkWindowInsetsAnimation(Object value, int types, long durationMs,
                                                          float fraction, float interpolated);
@@ -491,11 +495,27 @@ public final class TelecomBindingProbe extends Instrumentation {
         return nativeStatus;
     }
 
+    private static int compareBackgroundPolicy(Context context) {
+        final ActivityManager activity = context.getSystemService(ActivityManager.class);
+        final UsageStatsManager usage = context.getSystemService(UsageStatsManager.class);
+        if (activity == null) return 27;
+        int status = 28;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            status = checkBackgroundPolicy(context, new Object(), activity.isBackgroundRestricted(),
+                                           usage == null ? Integer.MIN_VALUE : usage.getAppStandbyBucket());
+            if (status == 0) return 0;
+        }
+        return status;
+    }
+
     private boolean checkNativeResourceContracts(Bundle output, Context context) throws InterruptedException {
         // The snapshot runs on the instrumentation thread after the listener was retired.
         return reportStep(output, "lutinrs_battery_snapshot",
                           "verified read-only sticky battery snapshot against the Android SDK without a receiver",
                           compareBatterySnapshot(context))
+            && reportStep(output, "lutinrs_app_background_policy",
+                          "verified own background restrictions and standby bucket via public SDK without policy changes",
+                          compareBackgroundPolicy(context))
             && reportStep(output, "lutinrs_borrowed_window_insets",
                           "verified exact app-view WindowInsets and gesture geometries without changing listener return",
                           checkWindowInsetsEvent(context))

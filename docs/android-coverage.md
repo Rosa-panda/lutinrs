@@ -1060,3 +1060,13 @@ level and the scale is not presumed to be 100. Plugged state is kept
 separate from charge status. No power settings or battery conditions
 are changed. See [Android battery monitoring](https://developer.android.com/training/monitoring-device-state/battery-monitoring)
 and [BatteryManager](https://developer.android.com/reference/android/os/BatteryManager).
+
+`Env::app_background_policy` (API 28+) pairs the calling app's
+`ActivityManager.isBackgroundRestricted` result with its
+`UsageStatsManager.getAppStandbyBucket` result. It does not consult
+other apps, events, global usage, exemptions, or modify restrictions.
+The two observations are independent and do not certify that a job,
+alarm, or connection can proceed. See the SDK's
+[background restriction](https://developer.android.com/reference/android/app/ActivityManager#isBackgroundRestricted())
+and [calling-app standby bucket](https://developer.android.com/reference/android/app/usage/UsageStatsManager#getAppStandbyBucket())
+contracts.

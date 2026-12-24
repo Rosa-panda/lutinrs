@@ -43,6 +43,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_rust_service_unbind=verified 
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_app_trim=verified own Application synthetic trim callback and exact removal on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_app_config_payload=verified exact synthetic Application configuration payload on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_battery_snapshot=verified read-only sticky battery snapshot against the Android SDK without a receiver' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_app_background_policy=verified own background restrictions and standby bucket via public SDK without policy changes' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_borrowed_window_insets=verified exact app-view WindowInsets and gesture geometries without changing listener return' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_borrowed_window_animation=verified SDK animation progress, custom overshoot, unspecified duration and exception identity on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_audio_output_inventory=verified Android-delivered output categories and retired listener suppression on ART' <<< "$result")" = 1

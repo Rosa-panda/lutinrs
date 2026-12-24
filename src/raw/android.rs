@@ -87,6 +87,9 @@ pub use connectivity::{
     ConnectivityState, DefaultNetworkClose, DefaultNetworkRegistration, DefaultNetworkSubscription,
     NetworkAvailability,
 };
+#[path = "background_policy.rs"]
+mod background_policy;
+pub use background_policy::{AppBackgroundPolicy, AppStandbyBucket};
 #[path = "battery.rs"]
 mod battery;
 pub use battery::{AppBatteryChargeStatus, AppBatteryLevel, AppBatterySnapshot};
