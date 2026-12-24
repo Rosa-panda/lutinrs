@@ -7474,7 +7474,7 @@ fn verify_app_assets(
             let mut three = [0x55_u8; 3];
             let mut buffers = [IoSliceMut::new(&mut two), IoSliceMut::new(&mut []), IoSliceMut::new(&mut three)];
             if asset.read_exact_vectored_at(limit - 1, &mut buffers).err().map(|e| e.kind())
-                != Some(ErrorKind::InvalidInput) || &*buffers[0] != [0xaa; 2] || &*buffers[2] != [0x55; 3]
+                != Some(ErrorKind::InvalidInput) || *buffers[0] != [0xaa; 2] || *buffers[2] != [0x55; 3]
             {
                 return Err("compressed APK vectored read modified buffers for an out-of-bounds range".into());
             }
