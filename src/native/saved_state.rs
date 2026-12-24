@@ -15,10 +15,15 @@ pub struct NativeSavedState {
 }
 
 impl NativeSavedState {
-    /// Library-side ceiling, not a safe or recommended Binder payload size.
-    /// Keep instance state small; use app-private storage for durable data.
-    /// Binder overhead and concurrent transactions share a limited buffer.
-    pub const MAX_BYTES: usize = 1 << 20;
+    /// Outgoing native state is limited to 48 KiB, below the Android guide's
+    /// 50 kB recommendation for saved state. This is not a Binder guarantee:
+    /// other state, parcel overhead and concurrent transactions share space.
+    /// Keep durable or larger data in app-private storage.
+    pub const MAX_BYTES: usize = 48 * 1024;
+
+    /// Larger legacy state remains readable during creation. This is an
+    /// inbound memory bound, never permission to submit that many bytes.
+    pub const MAX_RESTORE_BYTES: usize = 1 << 20;
 
     fn allocate(len: usize, max_bytes: usize) -> Option<Self> {
         if len == 0 || len > max_bytes.min(Self::MAX_BYTES) {
@@ -127,6 +132,21 @@ mod tests {
             true
         }).unwrap();
         assert_eq!(take_test_bytes(encoded), b"ok");
+    }
+
+    #[test]
+    fn native_state_send_budget_is_independent_of_legacy_restore_limit() {
+        const LAST: usize = 48 * 1024;
+        assert_eq!(NativeSavedState::MAX_BYTES, LAST);
+        let boundary = NativeSavedState::encode_with_budget(LAST, usize::MAX, |out| {
+            assert_eq!(out.len(), LAST);
+            out[LAST - 1] = 1;
+            true
+        }).unwrap();
+        assert_eq!(take_test_bytes(boundary)[LAST - 1], 1);
+        assert!(NativeSavedState::encode_with_budget(LAST + 1, usize::MAX,
+            |_| panic!("oversized writer must not run")).is_none());
+        assert!(NativeSavedState::copy_from(&vec![0; LAST + 1]).is_none());
     }
 
     #[test]

@@ -349,10 +349,13 @@ teardown. See the [NDK NativeActivity lifecycle contract](https://developer.andr
 For state that travels with an Activity, prefer `encode_with_budget` or
 `copy_from_with_budget` to put a small app-selected cap on allocation
 and serialization. Keep only the fields or durable data keys needed to
-reopen a screen. `MAX_BYTES` is a Rust allocation ceiling, not a target
-size or a safe Android Binder payload: other state, parcel overhead, and
-concurrent transactions share the buffer. See Android's
-[transaction size guidance](https://developer.android.com/reference/android/os/TransactionTooLargeException).
+reopen a screen. `MAX_BYTES` caps outgoing native state at 48 KiB, below
+Android's [saved-state size guidance](https://developer.android.com/guide/components/activities/parcelables-and-bundles).
+Larger saves return no buffer before copying or invoking the encoder; do
+not rely on state to persist a draft or other durable data. Previously
+stored state remains readable at creation up to the separate
+`MAX_RESTORE_BYTES` ceiling of 1 MiB. The outgoing cap is not a guarantee:
+other state, parcel overhead and concurrent transactions share Binder space.
 
 The invalid-bootstrap CI fixture runs only on the disposable emulator.
 It uses an Android-supplied Activity pointer with a synthetic null

@@ -467,6 +467,17 @@ impl NativeActivityHandler for Demo {
             return self.save_state(ctx)
                 .and_then(|bytes| NativeSavedState::copy_from(&bytes));
         }
+        const ABOVE_SEND_CAP: usize = 48 * 1024 + 1;
+        if NativeSavedState::encode_with_budget(ABOVE_SEND_CAP, usize::MAX, |_| {
+            panic!("writer ran above the native state send cap");
+        }).is_some() {
+            return None;
+        }
+        if let Ok(message) = CString::new(format!(
+            "LutinRS refused oversized native saved state before encoder instance={}", self.id
+        )) {
+            log(&message);
+        }
         const TEST_BUDGET: usize = 24;
         if NativeSavedState::encode_with_budget(TEST_BUDGET + 1, TEST_BUDGET, |_| {
             panic!("oversized save-state writer was called");

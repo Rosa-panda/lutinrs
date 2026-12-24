@@ -683,7 +683,7 @@ unsafe extern "C" fn destroy<A: NativeActivityHandler>(raw: *mut RawActivity) {
 /// # Safety
 /// `activity` is the exact live NDK Activity argument, unclaimed by another
 /// bootstrap. A non-null `saved_state` whose positive size is within
-/// `NativeSavedState::MAX_BYTES` must be readable for that many bytes until
+/// `NativeSavedState::MAX_RESTORE_BYTES` must be readable for that many bytes until
 /// the call returns. A null buffer with positive size, or a size above the
 /// ceiling, is rejected without reading the buffer.
 /// If an unclaimed Activity cannot be installed, the bridge requests its

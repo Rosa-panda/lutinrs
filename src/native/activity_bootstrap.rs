@@ -17,7 +17,7 @@ pub(super) const fn disposition(
 ) -> BootstrapDisposition {
     if has_owner {
         BootstrapDisposition::AlreadyOwned
-    } else if saved_len > NativeSavedState::MAX_BYTES
+    } else if saved_len > NativeSavedState::MAX_RESTORE_BYTES
         || (saved_len != 0 && !has_saved_buffer)
     {
         BootstrapDisposition::RejectSavedState
@@ -35,7 +35,7 @@ mod tests {
     #[test]
     fn never_orders_retirement_for_an_already_owned_activity() {
         assert_eq!(
-            disposition(true, false, NativeSavedState::MAX_BYTES + 1, false),
+            disposition(true, false, NativeSavedState::MAX_RESTORE_BYTES + 1, false),
             BootstrapDisposition::AlreadyOwned,
         );
         assert_eq!(disposition(true, true, 0, false), BootstrapDisposition::AlreadyOwned);
@@ -47,11 +47,15 @@ mod tests {
         assert_eq!(disposition(false, true, 1, false), BootstrapDisposition::RejectSavedState);
         assert_eq!(disposition(false, false, 0, false), BootstrapDisposition::RejectCallbacks);
         assert_eq!(
-            disposition(false, true, NativeSavedState::MAX_BYTES, true),
+            disposition(false, true, NativeSavedState::MAX_BYTES + 1, true),
             BootstrapDisposition::Install,
         );
         assert_eq!(
-            disposition(false, true, NativeSavedState::MAX_BYTES + 1, true),
+            disposition(false, true, NativeSavedState::MAX_RESTORE_BYTES, true),
+            BootstrapDisposition::Install,
+        );
+        assert_eq!(
+            disposition(false, true, NativeSavedState::MAX_RESTORE_BYTES + 1, true),
             BootstrapDisposition::RejectSavedState,
         );
     }
