@@ -454,6 +454,26 @@ impl ConnectedUdpBatchSender {
     ) -> io::Result<Option<core::num::NonZeroUsize>> {
         send_connected_segments(&self.0, payload, segment_bytes)
     }
+
+    /// Offer two to eight already partitioned app datagrams through
+    /// the same UDP_SEGMENT operation, without joining their buffers.
+    /// Header plus payload lengths must match the first datagram except
+    /// for a possibly shorter nonempty final datagram. On kernel refusal
+    /// the caller can explicitly use `try_send_batch` on the same slices.
+    /// No retry or per-socket configuration change occurs here.
+    pub fn try_send_segmented_batch(
+        &mut self,
+        datagrams: &[DatagramParts<'_>],
+    ) -> io::Result<Option<core::num::NonZeroUsize>> {
+        let (segment, total) = segmented_batch_layout(datagrams)?;
+        let empty = Iovec { base: ptr::null_mut(), len: 0 };
+        let mut iov = [empty; 2 * MAX_CONNECTED_DATAGRAM_SEND_BATCH];
+        for (parts, packet) in iov.chunks_exact_mut(2).zip(datagrams) {
+            parts[0] = Iovec { base: packet.header.as_ptr().cast_mut().cast(), len: packet.header.len() };
+            parts[1] = Iovec { base: packet.payload.as_ptr().cast_mut().cast(), len: packet.payload.len() };
+        }
+        send_segmented_message(&self.0, &mut iov[..2 * datagrams.len()], total, segment, datagrams.len())
+    }
 }
 
 impl AsFd for ConnectedUdpBatchSender {
@@ -471,7 +491,40 @@ fn send_connected_segments(
     if payload.len() > 65_507 || !(2..=8).contains(&count) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected two to eight bounded UDP segments"));
     }
-    let mut iov = Iovec { base: payload.as_ptr().cast_mut().cast(), len: payload.len() };
+    let mut iov = [Iovec { base: payload.as_ptr().cast_mut().cast(), len: payload.len() }];
+    send_segmented_message(socket, &mut iov, payload.len(), segment_bytes, count)
+}
+
+fn segmented_batch_layout(datagrams: &[DatagramParts<'_>]) -> io::Result<(core::num::NonZeroU16, usize)> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid segmented datagram layout");
+    if !(2..=8).contains(&datagrams.len()) {
+        return Err(invalid());
+    }
+    let length = |packet: &DatagramParts<'_>| packet.header.len().checked_add(packet.payload.len()).ok_or_else(invalid);
+    let first = length(&datagrams[0])?;
+    let segment = u16::try_from(first).ok().and_then(core::num::NonZeroU16::new).ok_or_else(invalid)?;
+    let mut total = 0usize;
+    for (i, packet) in datagrams.iter().enumerate() {
+        let bytes = length(packet)?;
+        let last = i + 1 == datagrams.len();
+        if bytes == 0 || bytes > first || (!last && bytes != first) {
+            return Err(invalid());
+        }
+        total = total.checked_add(bytes).ok_or_else(invalid)?;
+    }
+    if total > 65_507 {
+        return Err(invalid());
+    }
+    Ok((segment, total))
+}
+
+fn send_segmented_message(
+    socket: &UdpSocket,
+    vectors: &mut [Iovec],
+    total: usize,
+    segment_bytes: core::num::NonZeroU16,
+    count: usize,
+) -> io::Result<Option<core::num::NonZeroUsize>> {
     // cmsghdr alignment is the native word. Each field is serialized
     // explicitly and padding initialized. CMSG_LEN and CMSG_SPACE differ.
     let mut control = [0_usize; 4];
@@ -486,8 +539,8 @@ fn send_connected_segments(
     bytes[word + 4..CMSG_HEADER].copy_from_slice(&UDP_SEGMENT.to_ne_bytes());
     bytes[CMSG_HEADER..CMSG_HEADER + 2].copy_from_slice(&segment_bytes.get().to_ne_bytes());
     let msg = Message {
-        iov: &mut iov,
-        iov_len: 1,
+        iov: vectors.as_mut_ptr(),
+        iov_len: vectors.len(),
         ancillary: control.as_mut_ptr().cast(),
         ancillary_len: control_len,
         ..Message::EMPTY
@@ -499,7 +552,7 @@ fn send_connected_segments(
         let error = io::Error::last_os_error();
         return if error.kind() == io::ErrorKind::WouldBlock { Ok(None) } else { Err(error) };
     }
-    if sent as usize != payload.len() {
+    if sent as usize != total {
         return Err(io::Error::other("unexpected partial UDP segmented send"));
     }
     Ok(core::num::NonZeroUsize::new(count))
@@ -1030,4 +1083,15 @@ mod tests {
             assert!(stamp.seconds.abs_diff(before.as_secs() as i64) < 3);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn segmented_scatter_requires_equal_full_packets_and_a_nonempty_tail() {
+    let packet = |header: &'static [u8], payload: &'static [u8]| DatagramParts { header, payload };
+    assert_eq!(segmented_batch_layout(&[packet(b"a", b"bc"), packet(b"XY", b"Z"), packet(b"", b"12")])
+        .map(|(size, bytes)| (size.get(), bytes)).unwrap(), (3, 8));
+    assert!(segmented_batch_layout(&[packet(b"a", b"bc"), packet(b"X", b"Y"), packet(b"", b"12")]).is_err());
+    assert!(segmented_batch_layout(&[packet(b"a", b"bc"), packet(b"", b"")]).is_err());
+    assert!(segmented_batch_layout(&[packet(b"a", b"bc"), packet(b"XYZ", b"1")]).is_err());
 }

@@ -800,3 +800,37 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateS
     };
     check().err().unwrap_or(0)
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateSegmentedScatter(
+    _: *mut c_void, _: *mut c_void,
+) -> i32 {
+    use std::{io::ErrorKind, net::UdpSocket, time::Duration};
+    use lutin_android_bridge::native::{ConnectedUdpBatchSender, DatagramParts};
+    let check = || -> Result<(), i32> {
+        let receiver = UdpSocket::bind("127.0.0.1:0").map_err(|_| 1)?;
+        let native = UdpSocket::bind("127.0.0.1:0").map_err(|_| 2)?;
+        native.connect(receiver.local_addr().map_err(|_| 3)?).map_err(|_| 4)?;
+        receiver.set_read_timeout(Some(Duration::from_secs(1))).map_err(|_| 5)?;
+        let mut sender = ConnectedUdpBatchSender::new(native).map_err(|_| 6)?;
+        let packets = [
+            DatagramParts { header: b"a", payload: b"bc" },
+            DatagramParts { header: b"XY", payload: b"Z" },
+            DatagramParts { header: b"", payload: b"12" },
+        ];
+        let invalid = [packets[0], packets[2], packets[1]];
+        if !matches!(sender.try_send_segmented_batch(&invalid), Err(e) if e.kind() == ErrorKind::InvalidInput) {
+            return Err(7);
+        }
+        if sender.try_send_segmented_batch(&packets).map_err(|_| 8)?.map(|n| n.get()) != Some(3) {
+            return Err(9);
+        }
+        let mut bytes = [0_u8; 16];
+        for expected in [b"abc".as_slice(), b"XYZ".as_slice(), b"12".as_slice()] {
+            let count = receiver.recv(&mut bytes).map_err(|_| 10)?;
+            if &bytes[..count] != expected { return Err(11); }
+        }
+        Ok(())
+    };
+    check().err().unwrap_or(0)
+}
