@@ -44,7 +44,7 @@ fn start_exit_history_fixture(
     source_pid: u32, instance: usize,
 ) -> Result<(), NativeActivityError> {
     use core::{num::NonZeroU32, ptr::NonNull};
-    use lutin_android_bridge::raw::{android::AppProcessExitQuery, Error, Vm};
+    use lutin_android_bridge::raw::{android::{AppProcessExitError, AppProcessExitQuery}, Error, Vm};
     use std::time::{Duration, Instant};
 
     let pid = NonZeroU32::new(source_pid).ok_or(NativeActivityError::AppRejected)?;
@@ -65,7 +65,7 @@ fn start_exit_history_fixture(
         .ok_or(NativeActivityError::AppRejected)?;
     let retained = vm.keep_instance(&application)?;
     let worker = std::thread::Builder::new().name("lutinrs-exit-check".into()).spawn(move || {
-        let result = vm.with_attached_env(|thread| -> Result<bool, Error> {
+        let result = vm.with_attached_env(|thread| -> Result<bool, AppProcessExitError> {
             let observed = (|| {
                 let local = retained.local(thread)?;
                 let app = NonNull::new(local.as_raw()).ok_or(Error::NullResult("Application ref"))?;
