@@ -47,6 +47,7 @@ unsafe extern "C" {
     fn AMediaMuxer_new(fd: i32, format: u32) -> *mut Muxer;
     fn AMediaMuxer_delete(muxer: *mut Muxer) -> i32;
     fn AMediaMuxer_addTrack(muxer: *mut Muxer, format: *const c_void) -> isize;
+    fn AMediaMuxer_setOrientationHint(muxer: *mut Muxer, degrees: i32) -> i32;
     fn AMediaMuxer_start(muxer: *mut Muxer) -> i32;
     fn AMediaMuxer_stop(muxer: *mut Muxer) -> i32;
     fn AMediaMuxer_writeSampleData(
@@ -193,7 +194,7 @@ pub struct AacMp4Muxer(Mp4Writer<1>);
 
 impl AacMp4Muxer {
     pub fn new(file: File, format: &CodecFormat) -> Result<Self, MediaContainerError> {
-        Mp4Writer::open(file, [format], || valid_aac_format(format)).map(Self)
+        Mp4Writer::open(file, [format], None, || valid_aac_format(format)).map(Self)
     }
 
     /// Write a complete encoded AAC sample with no Rust payload staging.
@@ -211,6 +212,16 @@ impl AacMp4Muxer {
     }
 }
 
+/// Clockwise playback orientation stored in an MP4 video track matrix.
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mp4VideoOrientation {
+    Deg0 = 0,
+    Deg90 = 90,
+    Deg180 = 180,
+    Deg270 = 270,
+}
+
 /// A single ordered AVC video track on an empty app-owned file.
 /// This first writer supports strictly increasing PTS and starts at a sync
 /// frame. Do not feed reordered B-frame output or a different codec format.
@@ -218,7 +229,17 @@ pub struct AvcMp4Muxer(Mp4Writer<1>);
 
 impl AvcMp4Muxer {
     pub fn new(file: File, format: &CodecFormat) -> Result<Self, MediaContainerError> {
-        Mp4Writer::open(file, [format], || valid_avc_format(format)).map(Self)
+        Mp4Writer::open(file, [format], None, || valid_avc_format(format)).map(Self)
+    }
+
+    /// Write a playback hint before native start; encoded samples are not
+    /// rotated or re-encoded. A player can choose to ignore the hint.
+    pub fn new_with_orientation(
+        file: File,
+        format: &CodecFormat,
+        orientation: Mp4VideoOrientation,
+    ) -> Result<Self, MediaContainerError> {
+        Mp4Writer::open(file, [format], Some(orientation), || valid_avc_format(format)).map(Self)
     }
 
     pub fn write_sample(
@@ -258,6 +279,7 @@ impl<const N: usize> Mp4Writer<N> {
     fn open(
         mut file: File,
         formats: [&CodecFormat; N],
+        orientation: Option<Mp4VideoOrientation>,
         validate: impl FnOnce() -> Result<(), MediaContainerError>,
     ) -> Result<Self, MediaContainerError> {
         let metadata = file.metadata()?;
@@ -290,6 +312,13 @@ impl<const N: usize> Mp4Writer<N> {
                 return Err(MediaContainerError::InvalidTrack);
             }
             result.tracks[index] = track;
+        }
+        if let Some(orientation) = orientation {
+            // SAFETY: this writer owns the live MP4 muxer, and the
+            // documented orientation value is set before native start.
+            check("AMediaMuxer_setOrientationHint", unsafe {
+                AMediaMuxer_setOrientationHint(raw.as_ptr(), orientation as i32)
+            })?;
         }
         check("AMediaMuxer_start", unsafe {
             AMediaMuxer_start(raw.as_ptr())
@@ -485,8 +514,32 @@ impl<'directory> AtomicAvcMp4Muxer<'directory> {
         target: &OsStr,
         format: &CodecFormat,
     ) -> Result<Self, MediaContainerError> {
+        Self::open(directory, target, format, None)
+    }
+
+    /// Stage a video track with a playback matrix. The destination still
+    /// changes only after successful native finalization.
+    pub fn new_with_orientation(
+        directory: &'directory File,
+        target: &OsStr,
+        format: &CodecFormat,
+        orientation: Mp4VideoOrientation,
+    ) -> Result<Self, MediaContainerError> {
+        Self::open(directory, target, format, Some(orientation))
+    }
+
+    fn open(
+        directory: &'directory File,
+        target: &OsStr,
+        format: &CodecFormat,
+        orientation: Option<Mp4VideoOrientation>,
+    ) -> Result<Self, MediaContainerError> {
         let stage = AtomicAppFile::begin(directory, target)?;
-        let muxer = AvcMp4Muxer::new(stage.try_clone_staging_file()?, format)?;
+        let file = stage.try_clone_staging_file()?;
+        let muxer = match orientation {
+            Some(orientation) => AvcMp4Muxer::new_with_orientation(file, format, orientation)?,
+            None => AvcMp4Muxer::new(file, format)?,
+        };
         Ok(Self { muxer, stage })
     }
 
@@ -528,8 +581,30 @@ impl<'directory> AtomicAvcAacMp4Muxer<'directory> {
         video: &CodecFormat,
         audio: &CodecFormat,
     ) -> Result<Self, MediaContainerError> {
+        Self::open(directory, target, video, audio, None)
+    }
+
+    /// Attach the orientation hint to video playback only. AAC timestamps
+    /// and bytes retain their normal independent track handling.
+    pub fn new_with_orientation(
+        directory: &'directory File,
+        target: &OsStr,
+        video: &CodecFormat,
+        audio: &CodecFormat,
+        orientation: Mp4VideoOrientation,
+    ) -> Result<Self, MediaContainerError> {
+        Self::open(directory, target, video, audio, Some(orientation))
+    }
+
+    fn open(
+        directory: &'directory File,
+        target: &OsStr,
+        video: &CodecFormat,
+        audio: &CodecFormat,
+        orientation: Option<Mp4VideoOrientation>,
+    ) -> Result<Self, MediaContainerError> {
         let stage = AtomicAppFile::begin(directory, target)?;
-        let writer = Mp4Writer::open(stage.try_clone_staging_file()?, [video, audio], || {
+        let writer = Mp4Writer::open(stage.try_clone_staging_file()?, [video, audio], orientation, || {
             valid_avc_format(video)?;
             valid_aac_format(audio)
         })?;

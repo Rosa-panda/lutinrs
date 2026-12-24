@@ -52,6 +52,7 @@ _Static_assert(sizeof(off64_t)==8 && sizeof(OutputFormat)==4,"container offset a
 TYPE(AMediaMuxer_new,AMediaMuxer*(*)(int,OutputFormat));
 TYPE(AMediaMuxer_delete,media_status_t(*)(AMediaMuxer*));
 TYPE(AMediaMuxer_addTrack,ssize_t(*)(AMediaMuxer*,const AMediaFormat*));
+TYPE(AMediaMuxer_setOrientationHint,media_status_t(*)(AMediaMuxer*,int));
 TYPE(AMediaMuxer_start,media_status_t(*)(AMediaMuxer*));
 TYPE(AMediaMuxer_stop,media_status_t(*)(AMediaMuxer*));
 TYPE(AMediaMuxer_writeSampleData,media_status_t(*)(AMediaMuxer*,size_t,const uint8_t*,const AMediaCodecBufferInfo*));

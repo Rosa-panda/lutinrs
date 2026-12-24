@@ -165,6 +165,17 @@ platform; the sample uses media-relative input timestamps, no display timing.
 
 ### Publish a finalized AVC MP4
 
+Use `new_with_orientation` on the AVC writer, atomic AVC writer, or paired
+AVC/AAC writer when a video needs a playback rotation hint.
+[AMediaMuxer_setOrientationHint](https://developer.android.com/ndk/reference/group/media#amediamuxer_setorientationhint)
+is called before start with one of 0, 90, 180 or 270 degrees, as declared in
+the [NDK header](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/main/media/ndk/include/media/NdkMediaMuxer.h).
+This changes a container matrix only; it neither rotates the encoded
+frames nor promises a particular player's behavior. The existing
+constructors do not set a hint. The Android fixtures extract 90 degrees
+from standalone AVC and 270 from the AVC track of a paired file while
+comparing payloads, sync status and timestamps.
+
 Use an encoder's AVC track format and output frames with strictly increasing
 presentation times. `AvcMp4Muxer` begins at a sync frame and borrows an existing
 encoded packet without a Rust staging buffer. Put codec-specific data in

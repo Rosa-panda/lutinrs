@@ -215,8 +215,8 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified exact Android-decoded F16 pixels through Vulkan foreign ownership and copy") { f16_gpu_pixels++ }
             $3 == pid && index($0, "LutinRS Vulkan decoder-backed F16 round trip unavailable") { f16_gpu_unavailable++ }
             $3 == pid && index($0, "LutinRS verified native AVC sync seek and clean output after flush") { native_avc_seek++ }
-            $3 == pid && index($0, "LutinRS verified native atomic AVC MP4 mux and exact extracted samples") { native_avc_mux++ }
-            $3 == pid && index($0, "LutinRS verified native atomic AVC AAC MP4 with independent track timestamps") { native_paired_mux++ }
+            $3 == pid && index($0, "LutinRS verified native atomic AVC MP4 mux and exact extracted samples with 90-degree metadata") { native_avc_mux++ }
+            $3 == pid && index($0, "LutinRS verified native atomic AVC AAC MP4 with independent track timestamps and 270-degree video metadata") { native_paired_mux++ }
             $3 == pid && index($0, "LutinRS verified native Looper eventfd worker counts and cancellable batch drain") { native_counter++ }
             $3 == pid && index($0, "LutinRS verified scoped native worker CPU allowance readback and restoration") { native_affinity++ }
             $3 == pid && index($0, "LutinRS verified resource delta for the same native worker") { native_thread_usage++ }
@@ -385,8 +385,8 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified exact Android-decoded F16 pixels through Vulkan foreign ownership and copy") { f16_gpu_pixels++ }
             $3 == pid && index($0, "LutinRS Vulkan decoder-backed F16 round trip unavailable") { f16_gpu_unavailable++ }
             $3 == pid && index($0, "LutinRS verified native AVC sync seek and clean output after flush") { native_avc_seek++ }
-            $3 == pid && index($0, "LutinRS verified native atomic AVC MP4 mux and exact extracted samples") { native_avc_mux++ }
-            $3 == pid && index($0, "LutinRS verified native atomic AVC AAC MP4 with independent track timestamps") { native_paired_mux++ }
+            $3 == pid && index($0, "LutinRS verified native atomic AVC MP4 mux and exact extracted samples with 90-degree metadata") { native_avc_mux++ }
+            $3 == pid && index($0, "LutinRS verified native atomic AVC AAC MP4 with independent track timestamps and 270-degree video metadata") { native_paired_mux++ }
             $3 == pid && index($0, "LutinRS verified native Looper eventfd worker counts and cancellable batch drain") { native_counter++ }
             $3 == pid && index($0, "LutinRS verified scoped native worker CPU allowance readback and restoration") { native_affinity++ }
             $3 == pid && index($0, "LutinRS verified resource delta for the same native worker") { native_thread_usage++ }
@@ -621,8 +621,8 @@ check_activity_replacement() {
             $3 == pid && index($0, "LutinRS verified exact Android-decoded F16 pixels through Vulkan foreign ownership and copy") { f16_gpu_pixels++ }
             $3 == pid && index($0, "LutinRS Vulkan decoder-backed F16 round trip unavailable") { f16_gpu_unavailable++ }
             $3 == pid && index($0, "LutinRS verified native AVC sync seek and clean output after flush") { native_avc_seek++ }
-            $3 == pid && index($0, "LutinRS verified native atomic AVC MP4 mux and exact extracted samples") { native_avc_mux++ }
-            $3 == pid && index($0, "LutinRS verified native atomic AVC AAC MP4 with independent track timestamps") { native_paired_mux++ }
+            $3 == pid && index($0, "LutinRS verified native atomic AVC MP4 mux and exact extracted samples with 90-degree metadata") { native_avc_mux++ }
+            $3 == pid && index($0, "LutinRS verified native atomic AVC AAC MP4 with independent track timestamps and 270-degree video metadata") { native_paired_mux++ }
             $3 == pid && index($0, "LutinRS verified native Looper eventfd worker counts and cancellable batch drain") { native_counter++ }
             $3 == pid && index($0, "LutinRS verified scoped native worker CPU allowance readback and restoration") { native_affinity++ }
             $3 == pid && index($0, "LutinRS verified resource delta for the same native worker") { native_thread_usage++ }
@@ -818,8 +818,8 @@ check_plain_cloud_launch() {
             $3 == pid && index($0, "LutinRS verified exact Android-decoded F16 pixels through Vulkan foreign ownership and copy") { f16_gpu_pixels++ }
             $3 == pid && index($0, "LutinRS Vulkan decoder-backed F16 round trip unavailable") { f16_gpu_unavailable++ }
             $3 == pid && index($0, "LutinRS verified native AVC sync seek and clean output after flush") { native_avc_seek++ }
-            $3 == pid && index($0, "LutinRS verified native atomic AVC MP4 mux and exact extracted samples") { native_avc_mux++ }
-            $3 == pid && index($0, "LutinRS verified native atomic AVC AAC MP4 with independent track timestamps") { native_paired_mux++ }
+            $3 == pid && index($0, "LutinRS verified native atomic AVC MP4 mux and exact extracted samples with 90-degree metadata") { native_avc_mux++ }
+            $3 == pid && index($0, "LutinRS verified native atomic AVC AAC MP4 with independent track timestamps and 270-degree video metadata") { native_paired_mux++ }
             $3 == pid && index($0, "LutinRS verified native Looper eventfd worker counts and cancellable batch drain") { native_counter++ }
             $3 == pid && index($0, "LutinRS verified scoped native worker CPU allowance readback and restoration") { native_affinity++ }
             $3 == pid && index($0, "LutinRS verified resource delta for the same native worker") { native_thread_usage++ }

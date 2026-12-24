@@ -885,7 +885,7 @@ fn verify_seek_resume(
 }
 
 pub fn verify_atomic_mux(cache: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::native::{AtomicAvcMp4Muxer, MediaContainerError};
+    use lutin_android_bridge::native::{AtomicAvcMp4Muxer, MediaContainerError, Mp4VideoOrientation};
     use std::{
         ffi::OsStr,
         fs,
@@ -955,7 +955,9 @@ pub fn verify_atomic_mux(cache: &std::path::Path) -> Result<(), Box<dyn std::err
         return Err("unfinalized AVC mux replaced the previous app file".into());
     }
 
-    let mut muxer = AtomicAvcMp4Muxer::new(&directory, OsStr::new(TARGET), &format)?;
+    let mut muxer = AtomicAvcMp4Muxer::new_with_orientation(
+        &directory, OsStr::new(TARGET), &format, Mp4VideoOrientation::Deg90,
+    )?;
     for (bytes, info) in &samples {
         muxer.write_sample(bytes, info.presentation_time_us, info.is_sync)?;
     }
@@ -972,7 +974,9 @@ pub fn verify_atomic_mux(cache: &std::path::Path) -> Result<(), Box<dyn std::err
     let file = fs::File::open(&target_path)?;
     let length = file.metadata()?.len();
     let mut check = AvcMediaExtractor::new(file, 0, length)?;
-    check.select_avc_track(0)?;
+    if check.select_avc_track(0)?.int(c"rotation-degrees") != Some(90) {
+        return Err("AVC MP4 did not retain its 90-degree playback matrix".into());
+    }
     let mut first_input = None;
     let mut first_output = None;
     for (input, expected) in &samples {
@@ -991,7 +995,7 @@ pub fn verify_atomic_mux(cache: &std::path::Path) -> Result<(), Box<dyn std::err
     if check.read_sample(&mut scratch)?.is_some() {
         return Err("unexpected AVC sample in finalized MP4".into());
     }
-    log::info!("LutinRS verified native atomic AVC MP4 mux and exact extracted samples");
+    log::info!("LutinRS verified native atomic AVC MP4 mux and exact extracted samples with 90-degree metadata");
     Ok(())
 }
 
@@ -1000,7 +1004,7 @@ pub fn verify_atomic_paired_mux(
     audio_format: &lutin_android_bridge::native::CodecFormat,
     audio_packets: &[(Vec<u8>, u64)],
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::native::{AacMediaExtractor, AtomicAvcAacMp4Muxer, AtomicAvcError};
+    use lutin_android_bridge::native::{AacMediaExtractor, AtomicAvcAacMp4Muxer, AtomicAvcError, Mp4VideoOrientation};
     use std::{
         ffi::OsStr,
         fs,
@@ -1079,8 +1083,9 @@ pub fn verify_atomic_paired_mux(
         samples.push((i64::try_from(relative)?, false, true, bytes.as_slice()));
     }
     samples.sort_by_key(|sample| sample.0);
-    let mut muxer =
-        AtomicAvcAacMp4Muxer::new(&parent, OsStr::new(TARGET), &video_format, audio_format)?;
+    let mut muxer = AtomicAvcAacMp4Muxer::new_with_orientation(
+        &parent, OsStr::new(TARGET), &video_format, audio_format, Mp4VideoOrientation::Deg270,
+    )?;
     for (time, is_video, sync, bytes) in samples {
         if is_video {
             muxer.write_video_sample(bytes, time, sync)?;
@@ -1103,7 +1108,12 @@ pub fn verify_atomic_paired_mux(
     let vi = (0..2)
         .find(|&index| video_out.select_avc_track(index).is_ok())
         .ok_or("missing AVC lane")?;
-    audio_out.select_aac_track(1 - vi)?;
+    if video_out.track_format(vi)?.int(c"rotation-degrees") != Some(270) {
+        return Err("paired MP4 did not retain its 270-degree video playback matrix".into());
+    }
+    if audio_out.select_aac_track(1 - vi)?.int(c"rotation-degrees").is_some_and(|degrees| degrees != 0) {
+        return Err("paired MP4 attached video rotation to the AAC track".into());
+    }
     for (bytes, expected) in &video {
         let actual = video_out
             .read_sample(&mut scratch)?
@@ -1130,7 +1140,7 @@ pub fn verify_atomic_paired_mux(
     {
         return Err("paired MP4 contained unexpected sample counts".into());
     }
-    log::info!("LutinRS verified native atomic AVC AAC MP4 with independent track timestamps");
+    log::info!("LutinRS verified native atomic AVC AAC MP4 with independent track timestamps and 270-degree video metadata");
     Ok(())
 }
 
