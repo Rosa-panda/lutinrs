@@ -1232,24 +1232,76 @@ impl<'thread> Env<'thread> {
         offset: usize,
         output: &mut [u8],
     ) -> Result<(), Error> {
+        // SAFETY: the caller guarantees a live reference in this frame.
+        let (table, start, count) = unsafe { self.checked_byte_region(array, offset, output.len())? };
+        if count != 0 {
+            // SAFETY: the slot was checked against the JNI layout and NDK header.
+            let copy = unsafe { core::ptr::addr_of!((*table).get_byte_array_region).read() }
+                .ok_or(Error::MissingFunction("GetByteArrayRegion"))?;
+            // SAFETY: range fits the Java array and output has count writable bytes.
+            unsafe {
+                copy(self.ptr.as_ptr(), array.as_ptr(), start, count, output.as_mut_ptr().cast());
+            }
+            if self.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        Ok(())
+    }
+
+    /// Copy Rust bytes directly into a bounded region of an existing Java
+    /// byte array. This does not allocate or pin a Java array or clear a
+    /// Java exception. Rejects wrong types and invalid ranges before writing.
+    /// A zero-length input at the end of the array is valid.
+    ///
+    /// # Safety
+    /// `array` must be a live app-owned strong reference valid in this
+    /// JNI frame. The caller must exclude concurrent access to the target
+    /// range and ensure `input` does not alias its storage.
+    pub unsafe fn byte_array_region_from(
+        &self,
+        array: NonNull<c_void>,
+        offset: usize,
+        input: &[u8],
+    ) -> Result<(), Error> {
+        // SAFETY: the caller guarantees a live reference in this frame.
+        let (table, start, count) = unsafe { self.checked_byte_region(array, offset, input.len())? };
+        if count != 0 {
+            // SAFETY: the slot was checked against the JNI layout and NDK header.
+            let copy = unsafe { core::ptr::addr_of!((*table).set_byte_array_region).read() }
+                .ok_or(Error::MissingFunction("SetByteArrayRegion"))?;
+            // SAFETY: bounds were checked, input is initialized and does not alias the array.
+            unsafe {
+                copy(self.ptr.as_ptr(), array.as_ptr(), start, count, input.as_ptr().cast());
+            }
+            if self.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        Ok(())
+    }
+
+    // JNI specification, Set/Get<PrimitiveType>ArrayRegion; ART
+    // runtime/jni/jni_internal.cc, SetPrimitiveArrayRegion.
+    // Caller must supply a live strong reference valid in this frame.
+    unsafe fn checked_byte_region(
+        &self,
+        array: NonNull<c_void>,
+        offset: usize,
+        count: usize,
+    ) -> Result<(*const NativeInterface, i32, i32), Error> {
         let start = i32::try_from(offset).map_err(|_| Error::ArrayTooLarge)?;
-        let count = i32::try_from(output.len()).map_err(|_| Error::ArrayTooLarge)?;
+        let count = i32::try_from(count).map_err(|_| Error::ArrayTooLarge)?;
         let end = start.checked_add(count).ok_or(Error::ArrayTooLarge)?;
         let class = self.find_class(c"[B")?;
-        // SAFETY: the caller supplies an app reference valid in this frame.
+        // SAFETY: the caller supplies a live strong reference valid in this frame.
         if !unsafe { class.is_instance(array) }? {
             return Err(Error::UnexpectedJavaType("byte[]"));
         }
         let table = self.ready_table()?;
-        // SAFETY: slots checked against the JNI layout and NDK header.
-        let (length, copy) = unsafe {
-            (
-                core::ptr::addr_of!((*table).get_array_length).read(),
-                core::ptr::addr_of!((*table).get_byte_array_region).read(),
-            )
-        };
-        let length = length.ok_or(Error::MissingFunction("GetArrayLength"))?;
-        let copy = copy.ok_or(Error::MissingFunction("GetByteArrayRegion"))?;
+        // SAFETY: the slot was checked against the JNI layout and NDK header.
+        let length = unsafe { core::ptr::addr_of!((*table).get_array_length).read() }
+            .ok_or(Error::MissingFunction("GetArrayLength"))?;
         // SAFETY: the strong [B instance was checked above.
         let length = unsafe { length(self.ptr.as_ptr(), array.as_ptr()) };
         if self.exception_pending()? {
@@ -1258,15 +1310,7 @@ impl<'thread> Env<'thread> {
         if end > length {
             return Err(Error::ArrayTooLarge);
         }
-        if count != 0 {
-            // SAFETY: range fits this fixed-length Java array, and output
-            // supplies exactly count writable bytes. Signed jbyte preserves bits.
-            unsafe { copy(self.ptr.as_ptr(), array.as_ptr(), start, count, output.as_mut_ptr().cast()) };
-            if self.exception_pending()? {
-                return Err(Error::PendingException);
-            }
-        }
-        Ok(())
+        Ok((table, start, count))
     }
 
     /// Copy an entire Java float array into caller storage. A short slice

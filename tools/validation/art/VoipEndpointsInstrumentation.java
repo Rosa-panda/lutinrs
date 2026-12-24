@@ -141,6 +141,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int verifyOwnKeyCharacter(Object mapped, Object unmapped, Object wrong);
     private static native int verifyOwnDeadKey();
     private static native int verifyAppByteRegion(Object bytes, Object ints);
+    private static native int verifyAppByteWrite(Object bytes, Object ints);
     private static native int verifyAppDirectBytes(Object direct, Object slice, Object heap,
                                                    Object empty, Object wrong);
 
@@ -1303,6 +1304,17 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                     new byte[]{0x55, 0, (byte) 0x80, (byte) 0xff, 0x41, 0x66}, new int[]{0});
             if (byteRegion == 0) result.putString("lutinrs_java_byte_region", "verified JNI byte array subsection copies into caller storage and preserves sentinel bytes");
             else result.putInt("lutinrs_java_byte_region_failure", byteRegion);
+            byte[] writeTarget = new byte[6];
+            Arrays.fill(writeTarget, (byte) 0x72);
+            int[] wrongTarget = new int[]{91};
+            int byteWrite = verifyAppByteWrite(writeTarget, wrongTarget);
+            if (byteWrite == 0
+                    && Arrays.equals(writeTarget, new byte[]{0x72, 0x72, 0, (byte) 0x80, (byte) 0xff, 0x72})
+                    && wrongTarget[0] == 91) {
+                result.putString("lutinrs_java_byte_write", "verified JNI byte array subsection writes only the requested Java bytes");
+            } else {
+                result.putInt("lutinrs_java_byte_write_failure", byteWrite);
+            }
             int directBytes = checkAppDirectBytes();
             if (directBytes == 0) result.putString("lutinrs_direct_bytes", "verified scoped direct ByteBuffer borrowing uses exact position and limit and rejects heap and wrong types");
             else result.putInt("lutinrs_direct_bytes_failure", directBytes);
