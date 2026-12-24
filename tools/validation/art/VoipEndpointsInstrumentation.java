@@ -149,6 +149,27 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
 
     private static native int exerciseBitmapUnwind(Object bitmap);
 
+    private static native int editOwnBitmapRows(Object writable, Object immutable);
+
+    private static int checkBitmapRowsEdit() {
+        android.graphics.Bitmap target = android.graphics.Bitmap.createBitmap(
+                2, 1, android.graphics.Bitmap.Config.ARGB_8888);
+        android.graphics.Bitmap immutable = null;
+        try {
+            target.setPixel(0, 0, 0xffff0000);
+            target.setPixel(1, 0, 0xff00ff00);
+            immutable = target.copy(android.graphics.Bitmap.Config.ARGB_8888, false);
+            if (immutable == null) return 10;
+            int status = editOwnBitmapRows(target, immutable);
+            if (status != 0) return status;
+            return target.getPixel(0, 0) == 0xffff0000 && target.getPixel(1, 0) == 0xff345678
+                    && immutable.getPixel(1, 0) == 0xff00ff00 ? 0 : 11;
+        } finally {
+            if (immutable != null) immutable.recycle();
+            target.recycle();
+        }
+    }
+
     private static int checkBitmapUnwind() {
         android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(
                 1, 1, android.graphics.Bitmap.Config.ARGB_8888);
@@ -1438,6 +1459,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             int bitmapUnwind = checkBitmapUnwind();
             if (bitmapUnwind == 0) result.putString("lutinrs_app_bitmap_unwind", "verified NDK Bitmap unlock during Rust unwind without changing pixel bytes");
             else result.putInt("lutinrs_app_bitmap_unwind_failure", bitmapUnwind);
+            int bitmapEdit = checkBitmapRowsEdit();
+            if (bitmapEdit == 0) result.putString("lutinrs_app_bitmap_edit", "verified exclusive software Bitmap row write with immutable and short-budget rejection");
+            else result.putInt("lutinrs_app_bitmap_edit_failure", bitmapEdit);
             int directBytes = checkAppDirectBytes();
             if (directBytes == 0) result.putString("lutinrs_direct_bytes", "verified scoped direct ByteBuffer borrowing uses exact position and limit and rejects heap and wrong types");
             else result.putInt("lutinrs_direct_bytes_failure", directBytes);

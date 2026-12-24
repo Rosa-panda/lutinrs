@@ -492,7 +492,7 @@ pub use java_shared_memory::JavaSharedMemoryError;
 #[cfg(target_os = "android")]
 mod java_bitmap;
 #[cfg(target_os = "android")]
-pub use java_bitmap::{AppBitmapError, AppBitmapRgbaRows};
+pub use java_bitmap::{AppBitmapError, AppBitmapRgbaRows, AppBitmapRgbaRowsMut};
 
 #[cfg(target_os = "android")]
 mod java_hardware_buffer;

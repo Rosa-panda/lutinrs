@@ -1,4 +1,5 @@
 //! Borrow visible rows from an app-supplied software bitmap using libjnigraphics.
+use super::calls::method_id;
 use super::super::{Env, Error, RawEnv};
 use crate::native::JavaHardwareBuffer;
 use core::{ffi::c_void, marker::PhantomData, ptr::NonNull, slice};
@@ -35,6 +36,7 @@ pub enum AppBitmapError {
     Bridge(Error),
     NotSoftwareRgba8888,
     NotHardware,
+    Immutable,
     InvalidLayout,
     ByteLimit,
     Native { function: &'static str, code: i32 },
@@ -48,6 +50,7 @@ impl core::fmt::Display for AppBitmapError {
             Self::Bridge(error) => error.fmt(f),
             Self::NotSoftwareRgba8888 => f.write_str("requires a software RGBA8888 bitmap"),
             Self::NotHardware => f.write_str("requires a hardware-backed bitmap"),
+            Self::Immutable => f.write_str("Bitmap does not permit writes"),
             Self::InvalidLayout => f.write_str("invalid native bitmap layout"),
             Self::ByteLimit => f.write_str("bitmap extent is larger than the caller's byte limit"),
             Self::Native { function, code } => write!(f, "{function} failed: {code}"),
@@ -82,6 +85,34 @@ impl AppBitmapRgbaRows<'_> {
         // validates the whole reachable extent and the caller excludes
         // mutation of initialized visible bytes.
         Some(unsafe { slice::from_raw_parts(self.pixels.as_ptr().add(offset), self.row_bytes) })
+    }
+}
+
+/// Exclusive view of initialized visible RGBA rows. Writes take effect
+/// immediately; returning an error or unwinding does not roll them back.
+pub struct AppBitmapRgbaRowsMut<'view> {
+    view: AppBitmapRgbaRows<'view>,
+    _exclusive: PhantomData<&'view mut [u8]>,
+}
+impl AppBitmapRgbaRowsMut<'_> {
+    pub const fn width(&self) -> u32 { self.view.width() }
+    pub const fn height(&self) -> u32 { self.view.height() }
+
+    pub fn row(&self, index: u32) -> Option<&[u8]> { self.view.row(index) }
+
+    /// Only the visible part of one row. Preserve the Bitmap's original
+    /// alpha convention (including premultiplication if configured).
+    pub fn row_mut(&mut self, index: u32) -> Option<&mut [u8]> {
+        if index >= self.view.height {
+            return None;
+        }
+        let offset = index as usize * self.view.stride;
+        // SAFETY: validated native layout, active lock and exclusive
+        // storage guaranteed by the unsafe entry point; no other safe row
+        // access can overlap this mutable borrow.
+        Some(unsafe {
+            slice::from_raw_parts_mut(self.view.pixels.as_ptr().add(offset), self.view.row_bytes)
+        })
     }
 }
 
@@ -151,8 +182,45 @@ impl Env<'_> {
         max_extent_bytes: usize,
         inspect: impl for<'view> FnOnce(AppBitmapRgbaRows<'view>) -> R,
     ) -> Result<R, AppBitmapError> {
+        // SAFETY: caller keeps this live Bitmap stable throughout the closure.
+        unsafe { self.with_app_rgba_rows(bitmap, max_extent_bytes, false, inspect) }
+    }
+
+    /// Write visible software RGBA8888 rows in place. The object must be
+    /// marked mutable by the Android SDK. Byte limits and row bounds are
+    /// identical to the read-only view, and no padding is exposed.
+    ///
+    /// # Safety
+    /// Pass a live JNI strong reference for an app-owned Bitmap with
+    /// initialized visible pixels. The caller excludes all other reads
+    /// and writes of the backing storage (including rendering, aliases,
+    /// recycling, and reconfiguration) for the callback's duration.
+    /// Do not call JNI or retain row pointers in the callback.
+    pub unsafe fn with_app_rgba_bitmap_rows_mut<R>(
+        &self,
+        bitmap: NonNull<c_void>,
+        max_extent_bytes: usize,
+        edit: impl for<'view> FnOnce(AppBitmapRgbaRowsMut<'view>) -> R,
+    ) -> Result<R, AppBitmapError> {
+        // SAFETY: caller guarantees exclusive initialized app storage;
+        // the helper rejects an immutable Bitmap before its NDK lock.
+        unsafe {
+            self.with_app_rgba_rows(bitmap, max_extent_bytes, true, |view| {
+                edit(AppBitmapRgbaRowsMut { view, _exclusive: PhantomData })
+            })
+        }
+    }
+
+    /// Internal: the caller satisfies the selected read/mutate contract.
+    unsafe fn with_app_rgba_rows<R>(
+        &self,
+        bitmap: NonNull<c_void>,
+        max_extent_bytes: usize,
+        require_mutable: bool,
+        inspect: impl for<'view> FnOnce(AppBitmapRgbaRows<'view>) -> R,
+    ) -> Result<R, AppBitmapError> {
         // SAFETY: the caller supplies a live app Bitmap with stable layout.
-        let info = unsafe { self.checked_app_bitmap_info(bitmap)? };
+        let info = unsafe { self.checked_app_bitmap_info(bitmap, require_mutable)? };
         if info.format != RGBA_8888 || info.flags & IS_HARDWARE != 0 {
             return Err(AppBitmapError::NotSoftwareRgba8888);
         }
@@ -199,7 +267,7 @@ impl Env<'_> {
             Some(unsafe { core::mem::transmute::<*mut c_void, Get>(symbol.as_ptr()) })
         }).ok_or(Error::MissingFunction("AndroidBitmap_getHardwareBuffer"))?;
         // SAFETY: caller supplies a live app Bitmap with stable layout.
-        let info = unsafe { self.checked_app_bitmap_info(bitmap)? };
+        let info = unsafe { self.checked_app_bitmap_info(bitmap, false)? };
         if info.flags & IS_HARDWARE == 0 {
             return Err(AppBitmapError::NotHardware);
         }
@@ -224,7 +292,11 @@ impl Env<'_> {
     }
 
     // Caller supplies a live JNI strong reference valid in this frame.
-    unsafe fn checked_app_bitmap_info(&self, bitmap: NonNull<c_void>) -> Result<BitmapInfo, AppBitmapError> {
+    unsafe fn checked_app_bitmap_info(
+        &self,
+        bitmap: NonNull<c_void>,
+        require_mutable: bool,
+    ) -> Result<BitmapInfo, AppBitmapError> {
         let class = self.find_class(c"android/graphics/Bitmap")?;
         // SAFETY: caller supplies a live strong reference in this JNI frame.
         if !unsafe { class.is_instance(bitmap)? } {
@@ -238,6 +310,23 @@ impl Env<'_> {
         }
         if status != 0 {
             return Err(AppBitmapError::Native { function: "AndroidBitmap_getInfo", code: status });
+        }
+        if require_mutable {
+            if info.format != RGBA_8888 || info.flags & IS_HARDWARE != 0 {
+                return Err(AppBitmapError::NotSoftwareRgba8888);
+            }
+            let table = self.ready_table()?;
+            let method = method_id(self, &class, c"isMutable", c"()Z", "Bitmap.isMutable")?;
+            // SAFETY: exact CallBooleanMethodA JNI slot and zero-argument SDK method.
+            let call = unsafe { core::ptr::addr_of!((*table).call_boolean_method_a).read() }
+                .ok_or(Error::MissingFunction("CallBooleanMethodA"))?;
+            let allowed = unsafe { call(self.ptr.as_ptr(), bitmap.as_ptr(), method.as_ptr(), core::ptr::null()) };
+            if self.exception_pending()? {
+                return Err(Error::PendingException.into());
+            }
+            if allowed == 0 {
+                return Err(AppBitmapError::Immutable);
+            }
         }
         Ok(info)
     }

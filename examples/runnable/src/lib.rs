@@ -776,6 +776,44 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_exerci
     }
 }
 
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_editOwnBitmapRows(
+    raw: *mut c_void,
+    _: *mut c_void,
+    writable: *mut c_void,
+    immutable: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::android::AppBitmapError;
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 1 };
+    let (Some(writable), Some(immutable)) = (NonNull::new(writable), NonNull::new(immutable)) else { return 2 };
+    let mut called = false;
+    if unsafe { env.with_app_rgba_bitmap_rows_mut(immutable, 64, |_| called = true) }
+        != Err(AppBitmapError::Immutable)
+        || called
+    {
+        return 3;
+    }
+    if unsafe { env.with_app_rgba_bitmap_rows_mut(writable, 7, |_| called = true) }
+        != Err(AppBitmapError::ByteLimit)
+        || called
+    {
+        return 4;
+    }
+    let outcome = unsafe {
+        env.with_app_rgba_bitmap_rows_mut(writable, 64, |mut view| {
+            if view.width() != 2 || view.height() != 1 || view.row_mut(1).is_some()
+                || view.row(0) != Some(&[255, 0, 0, 255, 0, 255, 0, 255][..])
+            {
+                return false;
+            }
+            let Some(row) = view.row_mut(0) else { return false };
+            row[4..].copy_from_slice(&[0x34, 0x56, 0x78, 0xff]);
+            true
+        })
+    };
+    if outcome == Ok(true) { 0 } else { 5 }
+}
+
 thread_local! {
     static RETAINED_BITMAP_METADATA: std::cell::RefCell<Option<lutin_android_bridge::native::JavaHardwareBuffer>> =
         const { std::cell::RefCell::new(None) };
