@@ -371,6 +371,8 @@ pub use capability::{ApiEligibility, NativeFacility, NativeRequirement};
 mod vulkan_queue_family;
 #[cfg(any(target_os = "android", test))]
 pub use vulkan_queue_family::VulkanQueueFamilyProperties;
+#[cfg(any(target_os = "android", test))]
+mod vulkan_memory_plan;
 #[cfg(target_os = "android")]
 mod vulkan;
 #[cfg(target_os = "android")]

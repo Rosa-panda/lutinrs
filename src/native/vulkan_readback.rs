@@ -1,7 +1,8 @@
-//! Private host-coherent Vulkan readback. No imports, shaders or raw handles.
+//! Private Vulkan readback. No imports, shaders or raw handles.
 use super::*;
 
-const HOST_VISIBLE_COHERENT: u32 = 0x2 | 0x4;
+const MAX_WHOLE_MAPPING: u64 = 1024 * 1024;
+const WHOLE_SIZE: u64 = u64::MAX;
 const TRANSFER_DST: u32 = 0x2;
 const TRANSFER_STAGE: u32 = 0x1000;
 const HOST_STAGE: u32 = 0x4000;
@@ -70,6 +71,15 @@ struct MemoryBarrier {
     destination_access: u32,
 }
 
+#[repr(C)]
+struct MappedRange {
+    stype: u32,
+    next: *const c_void,
+    memory: NonDispatch,
+    offset: u64,
+    size: u64,
+}
+
 #[link(name = "vulkan")]
 unsafe extern "C" {
     fn vkCreateBuffer(
@@ -103,6 +113,7 @@ unsafe extern "C" {
         out: *mut Handle,
     ) -> i32;
     fn vkUnmapMemory(device: Handle, memory: NonDispatch);
+    fn vkInvalidateMappedMemoryRanges(device: Handle, range_count: u32, ranges: *const MappedRange) -> i32;
     fn vkCmdFillBuffer(cmd: Handle, buffer: NonDispatch, offset: u64, size: u64, word: u32);
     fn vkCmdPipelineBarrier(
         cmd: Handle,
@@ -124,10 +135,20 @@ pub(super) struct Readback {
     memory: NonDispatch,
     mapped: Option<NonNull<u32>>,
     words: usize,
+    requires_invalidation: bool,
 }
 
 impl Readback {
     pub(super) fn new(device: Handle, physical: Handle, words: usize) -> Result<Self, VulkanError> {
+        Self::with_visibility(device, physical, words, false)
+    }
+
+    fn with_visibility(
+        device: Handle,
+        physical: Handle,
+        words: usize,
+        allow_invalidation: bool,
+    ) -> Result<Self, VulkanError> {
         if !(1..=MAX_WORDS).contains(&words) {
             return Err(VulkanError::ResourceLimit);
         }
@@ -148,6 +169,7 @@ impl Readback {
             memory: null_non_dispatch(),
             mapped: None,
             words,
+            requires_invalidation: false,
         };
         let mut buffer = null_non_dispatch();
         check("vkCreateBuffer readback", unsafe {
@@ -166,16 +188,17 @@ impl Readback {
         if requirements.size < size || properties.type_count > 32 || properties.heap_count > 16 {
             return Err(VulkanError::ResourceLimit);
         }
-        let kind = properties.types[..properties.type_count as usize]
-            .iter()
-            .enumerate()
-            .find(|(i, kind)| {
-                requirements.memory_types & (1 << i) != 0
-                    && kind.flags & HOST_VISIBLE_COHERENT == HOST_VISIBLE_COHERENT
-                    && kind.heap < properties.heap_count
-            })
-            .map(|(i, _)| i as u32)
-            .ok_or(VulkanError::Unavailable)?;
+        let (kind, requires_invalidation) = crate::native::vulkan_memory_plan::readback_memory_type(
+            requirements.memory_types,
+            properties.heap_count,
+            properties.types[..properties.type_count as usize]
+                .iter().map(|kind| (kind.flags, kind.heap)),
+            allow_invalidation,
+        ).ok_or(VulkanError::Unavailable)?;
+        if requires_invalidation && requirements.size > MAX_WHOLE_MAPPING {
+            return Err(VulkanError::ResourceLimit);
+        }
+        result.requires_invalidation = requires_invalidation;
         let allocation = Allocate {
             stype: 5,
             next: ptr::null(),
@@ -194,14 +217,32 @@ impl Readback {
             vkBindBufferMemory(device, buffer, memory, 0)
         })?;
         let mut mapped = ptr::null_mut();
+        // The non-coherent path maps its own whole allocation from zero.
+        // A later whole-range invalidate therefore needs no atom-size guess.
+        let mapped_size = if requires_invalidation { WHOLE_SIZE } else { size };
         check("vkMapMemory readback", unsafe {
-            vkMapMemory(device, memory, 0, size, 0, &mut mapped)
+            vkMapMemory(device, memory, 0, mapped_size, 0, &mut mapped)
         })?;
         result.mapped = NonNull::new(mapped.cast());
         if !mapped.cast::<u32>().is_aligned() || result.mapped.is_none() {
             return Err(VulkanError::NullResult);
         }
         Ok(result)
+    }
+
+    // This may only run after the owning queue observes a signaled fence.
+    pub(super) fn make_completed_transfer_visible(&self) -> Result<(), VulkanError> {
+        if !self.requires_invalidation {
+            return Ok(());
+        }
+        let range = MappedRange {
+            stype: 6, next: ptr::null(), memory: self.memory, offset: 0, size: WHOLE_SIZE,
+        };
+        // SAFETY: GPU fence and transfer-to-host barrier precede this
+        // read-only host operation; the entire private allocation is mapped.
+        check("vkInvalidateMappedMemoryRanges readback", unsafe {
+            vkInvalidateMappedMemoryRanges(self.device, 1, &range)
+        })
     }
 
     fn record(&self, command: Handle, word: u32) {
@@ -245,7 +286,7 @@ impl Readback {
 
     fn words(&self) -> &[u32] {
         // Caller has observed the owning queue fence for the complete fill;
-        // the host-coherent allocation stays mapped for the borrow.
+        // the allocation stays mapped, with invalidate complete if needed.
         unsafe {
             core::slice::from_raw_parts(self.mapped.expect("readback mapping").as_ptr(), self.words)
         }
@@ -276,6 +317,20 @@ impl NativeVulkanQueue {
         self.readback_image = None;
         self.readback_result = false;
         Ok(())
+    }
+
+    /// Prepare a readback even if the device lacks a compatible coherent
+    /// memory type. The fallback uses a bounded private whole allocation
+    /// and explicit host invalidation after the fence. Returns true if the
+    /// selected type needs this step. Existing coherent-only APIs are unchanged.
+    pub fn prepare_portable_readback(&mut self, words: usize) -> Result<bool, VulkanError> {
+        self.ensure_idle()?;
+        let buffer = Readback::with_visibility(self.device.as_ptr(), self.physical, words, true)?;
+        let invalidates = buffer.requires_invalidation;
+        self.readback_image = None;
+        self.readback = Some(buffer);
+        self.readback_result = false;
+        Ok(invalidates)
     }
 
     /// Submit a real GPU transfer across all words of the prepared buffer.

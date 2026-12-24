@@ -642,7 +642,19 @@ impl NativeVulkanQueue {
     }
     /// Explicit finite wait; work remains pending on timeout.
     pub fn wait(&mut self, timeout: Duration) -> Result<VulkanFenceWait, VulkanError> {
-        self.commands.as_mut().expect("returned queue has command resources").wait(timeout)
+        let status = self.commands.as_mut().expect("returned queue has command resources").wait(timeout)?;
+        let visibility = if status == VulkanFenceWait::Signaled && self.readback_result {
+            self.readback.as_ref().expect("submitted readback").make_completed_transfer_visible()
+        } else {
+            Ok(())
+        };
+        if let Err(error) = visibility {
+            // The fence alone cannot authorize host access after an
+            // unsuccessful cache invalidate. Do not expose stale bytes.
+            self.readback_result = false;
+            return Err(error);
+        }
+        Ok(status)
     }
     fn ensure_idle(&self) -> Result<(), VulkanError> {
         self.commands.as_ref().expect("returned queue has command resources").ensure_idle()

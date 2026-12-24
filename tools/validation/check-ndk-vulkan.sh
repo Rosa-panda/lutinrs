@@ -28,6 +28,16 @@ _Static_assert(sizeof(VkQueueFamilyProperties)==24 &&
 _Static_assert(sizeof(VkQueryPool)==8 && VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO==11 &&
     VK_QUERY_TYPE_TIMESTAMP==2 && VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT==0x2000 &&
     VK_QUERY_RESULT_64_BIT==1 && VK_NOT_READY==1,"Vulkan timestamp query constants");
+_Static_assert(VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE==6 &&
+    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT==2 && VK_MEMORY_PROPERTY_HOST_COHERENT_BIT==4 &&
+    VK_WHOLE_SIZE==UINT64_MAX,"Vulkan host invalidation constants");
+struct Mapped {uint32_t stype;const void* next;VkDeviceMemory memory;uint64_t offset,size;};
+SIZE(VkMappedMemoryRange,struct Mapped);
+FIELD(VkMappedMemoryRange,struct Mapped,pNext,next);
+FIELD(VkMappedMemoryRange,struct Mapped,memory,memory);
+FIELD(VkMappedMemoryRange,struct Mapped,offset,offset);
+FIELD(VkMappedMemoryRange,struct Mapped,size,size);
+TYPE(vkInvalidateMappedMemoryRanges);
 struct QueryPool {uint32_t stype;const void* next;uint32_t flags,kind,count,statistics;};
 SIZE(VkQueryPoolCreateInfo,struct QueryPool);
 FIELD(VkQueryPoolCreateInfo,struct QueryPool,pNext,next);
