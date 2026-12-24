@@ -78,6 +78,17 @@ protocol. Android's protection change does not affect existing mappings; that
 is why the writer is unmapped before protection and why the raw descriptor is
 not exposed. See the [NDK shared memory contract](https://developer.android.com/ndk/reference/group/memory).
 
+A worker can use `SharedSnapshotWriter::append_read(reader, max_bytes)`
+to read once directly into that same final mapping, avoiding an intermediate
+Rust buffer. The bounded suffix is zeroed before handing it to a safe
+[`Read` implementation](https://doc.rust-lang.org/std/io/trait.Read.html#tymethod.read).
+A short read advances only by the returned count; EOF advances by zero.
+An error or impossible length leaves the initialized prefix intact, but
+does not roll back external source side effects. The next attempt clears
+its own offered span again. The caller chooses its blocking and retry
+policy. This is the same app-private read-only publication path, not a
+Linux strictly sealed allocation or a measured performance claim.
+
 ### App Java shared-memory handoff (API 27+)
 
 `Env::duplicate_app_shared_memory` checks the app-supplied Java object,

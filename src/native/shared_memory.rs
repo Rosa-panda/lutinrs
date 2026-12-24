@@ -9,6 +9,7 @@ use core::{
 };
 use std::{
     ffi::CStr,
+    io,
     os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
     rc::Rc,
 };
@@ -371,6 +372,49 @@ impl SharedSnapshotWriter<'_, '_> {
         self.mapping.write_at(self.len, bytes)?;
         self.len += bytes.len();
         Ok(())
+    }
+
+    /// Read once directly into the final snapshot mapping, without an
+    /// intermediate buffer. The offered span is zeroed before calling the
+    /// reader. A short read appends only its returned prefix. A source
+    /// error or invalid byte count does not advance the snapshot prefix
+    /// or undo side effects on the source.
+    ///
+    /// Zero bytes requested is a no-op. An oversized span fails before
+    /// reading. This call does not retry or change the source's blocking
+    /// mode; use a worker for a potentially blocking reader.
+    pub fn append_read<R: io::Read + ?Sized>(
+        &mut self,
+        source: &mut R,
+        max_bytes: usize,
+    ) -> io::Result<usize> {
+        if max_bytes == 0 {
+            return Ok(0);
+        }
+        if max_bytes > self.remaining() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "requested read exceeds the shared snapshot capacity",
+            ));
+        }
+        let span = self.mapping.writable_region(self.len, max_bytes).map_err(io::Error::other)?;
+        let bytes = span.as_mut_ptr().cast::<u8>();
+        // SAFETY: span is the bounded exclusive writable suffix of our
+        // private mapping. Zero it even after earlier failed attempts,
+        // since a safe Read implementation can inspect any offered byte.
+        let bytes = unsafe {
+            ptr::write_bytes(bytes, 0, max_bytes);
+            core::slice::from_raw_parts_mut(bytes, max_bytes)
+        };
+        let count = source.read(bytes)?;
+        if count > max_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "reader returned more bytes than the shared snapshot offered",
+            ));
+        }
+        self.len += count;
+        Ok(count)
     }
 }
 

@@ -5087,6 +5087,69 @@ fn verify_shared_snapshot() -> Result<(), Box<dyn std::error::Error>> {
         return Err("generator failure did not abort snapshot publication".into());
     }
     log::info!("LutinRS verified sealed native shared snapshot on two reader threads");
+    verify_snapshot_direct_read()?;
+    Ok(())
+}
+
+fn verify_snapshot_direct_read() -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::SharedSnapshot;
+    use std::{io::{self, Write}, os::unix::net::UnixStream, time::Duration};
+    struct ReadFn<F>(F);
+    impl<F: FnMut(&mut [u8]) -> io::Result<usize>> io::Read for ReadFn<F> {
+        fn read(&mut self, destination: &mut [u8]) -> io::Result<usize> { (self.0)(destination) }
+    }
+    let (mut sender, mut source) = UnixStream::pair()?;
+    sender.write_all(b"mapped")?;
+    sender.shutdown(std::net::Shutdown::Write)?;
+    source.set_read_timeout(Some(Duration::from_millis(400)))?;
+    let snapshot = SharedSnapshot::try_generate(c"lutinrs-snapshot-direct-read", 24, |writer| -> io::Result<()> {
+        writer.append(b"tag:").map_err(io::Error::other)?;
+        let mut unused = ReadFn(|_: &mut [u8]| panic!("non-reading path consumed the source"));
+        if writer.append_read(&mut unused, 0)? != 0
+            || writer.append_read(&mut unused, 21).err().map(|e| e.kind()) != Some(io::ErrorKind::InvalidInput)
+        {
+            return Err(io::Error::other("snapshot did not reject invalid source spans"));
+        }
+        let mut failing = ReadFn(|bytes: &mut [u8]| {
+            bytes.fill(0xff);
+            Err(io::Error::from(io::ErrorKind::Interrupted))
+        });
+        if writer.append_read(&mut failing, 12).err().map(|e| e.kind()) != Some(io::ErrorKind::Interrupted)
+            || writer.remaining() != 20
+        {
+            return Err(io::Error::other("a failed read advanced the published snapshot prefix"));
+        }
+        let mut malformed = ReadFn(|bytes: &mut [u8]| {
+            if bytes.iter().any(|&b| b != 0) {
+                return Err(io::Error::other("retried read saw bytes from a failed attempt"));
+            }
+            bytes.fill(0xfb);
+            Ok(bytes.len() + 1)
+        });
+        if writer.append_read(&mut malformed, 12).err().map(|e| e.kind()) != Some(io::ErrorKind::InvalidData)
+            || writer.remaining() != 20
+        {
+            return Err(io::Error::other("snapshot trusted an invalid source byte count"));
+        }
+        // A closed writer guarantees an eventual EOF. Stream reads can
+        // split the payload even though the fixture already queued it.
+        let mut total = 0;
+        while total < b"mapped".len() {
+            let count = writer.append_read(&mut source, 12 - total)?;
+            if count == 0 || count > b"mapped".len() - total {
+                return Err(io::Error::other("incorrect mapped socket payload length"));
+            }
+            total += count;
+        }
+        if writer.append_read(&mut source, 4)? != 0 || writer.remaining() != 14 {
+            return Err(io::Error::other("EOF advanced the initialized snapshot prefix"));
+        }
+        writer.append(b".").map_err(io::Error::other)
+    })?;
+    if snapshot.len() != 11 || snapshot.read()?.bytes() != b"tag:mapped." {
+        return Err("direct shared snapshot read published the wrong bytes".into());
+    }
+    log::info!("LutinRS verified direct shared snapshot read excludes failed and excess bytes");
     Ok(())
 }
 
