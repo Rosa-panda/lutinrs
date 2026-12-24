@@ -84,6 +84,8 @@ type NewObjectArrayFn =
 type SetObjectArrayElementFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, *mut c_void);
 type NewPrimitiveArrayFn = unsafe extern "system" fn(*mut RawEnv, i32) -> *mut c_void;
+type GetCharArrayRegionFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *mut u16);
+type SetCharArrayRegionFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *const u16);
 type GetShortArrayRegionFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *mut i16);
 type SetShortArrayRegionFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *const i16);
 type GetIntArrayRegionFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *mut i32);
@@ -202,7 +204,7 @@ struct NativeInterface {
     new_long_array: Option<NewPrimitiveArrayFn>,
     _before_get_byte_array_region: [Slot; 19],
     get_byte_array_region: Option<GetByteArrayRegionFn>,
-    _get_char_array_region: Slot,
+    get_char_array_region: Option<GetCharArrayRegionFn>,
     get_short_array_region: Option<GetShortArrayRegionFn>,
     get_int_array_region: Option<GetIntArrayRegionFn>,
     get_long_array_region: Option<GetLongArrayRegionFn>,
@@ -210,7 +212,7 @@ struct NativeInterface {
     get_double_array_region: Option<GetDoubleArrayRegionFn>,
     _set_boolean_array_region: Slot,
     set_byte_array_region: Option<SetByteArrayRegionFn>,
-    _set_char_array_region: Slot,
+    set_char_array_region: Option<SetCharArrayRegionFn>,
     set_short_array_region: Option<SetShortArrayRegionFn>,
     set_int_array_region: Option<SetIntArrayRegionFn>,
     set_long_array_region: Option<SetLongArrayRegionFn>,
@@ -291,12 +293,14 @@ const _: () = {
         new_int_array = 179,
         new_long_array = 180,
         get_byte_array_region = 200,
+        get_char_array_region = 201,
         get_short_array_region = 202,
         get_int_array_region = 203,
         get_long_array_region = 204,
         get_float_array_region = 205,
         get_double_array_region = 206,
         set_byte_array_region = 208,
+        set_char_array_region = 209,
         set_short_array_region = 210,
         set_int_array_region = 211,
         set_long_array_region = 212,
@@ -1405,6 +1409,61 @@ impl<'thread> Env<'thread> {
         Ok(())
     }
 
+    /// Copy the requested Java char-array region into existing Rust storage.
+    /// Offsets count UTF-16 code units, not Unicode scalars or bytes.
+    /// Unpaired surrogates and embedded zero units are preserved.
+    ///
+    /// # Safety
+    /// `array` must be a live app-owned strong reference in this JNI frame.
+    /// Prevent concurrent source writes for a stable snapshot.
+    pub unsafe fn char_array_region_into(
+        &self,
+        array: NonNull<c_void>,
+        offset: usize,
+        output: &mut [u16],
+    ) -> Result<(), Error> {
+        // SAFETY: caller supplies a live JNI reference in this frame.
+        let (table, start, count) = unsafe { self.checked_primitive_region(array, offset, output.len(), c"[C", "char[]")? };
+        if count != 0 {
+            let copy = unsafe { core::ptr::addr_of!((*table).get_char_array_region).read() }
+                .ok_or(Error::MissingFunction("GetCharArrayRegion"))?;
+            // SAFETY: checked [C type and element range, plus a live count-element u16 destination.
+            unsafe { copy(self.ptr.as_ptr(), array.as_ptr(), start, count, output.as_mut_ptr()) };
+            if self.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        Ok(())
+    }
+
+    /// Copy Rust char code units directly into a bounded region on an
+    /// existing Java char array. End-of-array empty writes are valid.
+    /// No buffer is allocated or pinned, and Java exceptions are preserved.
+    ///
+    /// # Safety
+    /// `array` must be a live app-owned strong reference in this JNI frame.
+    /// Exclude concurrent access to the target region and do not alias it
+    /// with `input`.
+    pub unsafe fn char_array_region_from(
+        &self,
+        array: NonNull<c_void>,
+        offset: usize,
+        input: &[u16],
+    ) -> Result<(), Error> {
+        // SAFETY: caller supplies a live JNI reference in this frame.
+        let (table, start, count) = unsafe { self.checked_primitive_region(array, offset, input.len(), c"[C", "char[]")? };
+        if count != 0 {
+            let copy = unsafe { core::ptr::addr_of!((*table).set_char_array_region).read() }
+                .ok_or(Error::MissingFunction("SetCharArrayRegion"))?;
+            // SAFETY: checked [C type and element range, initialized, non-overlapping input.
+            unsafe { copy(self.ptr.as_ptr(), array.as_ptr(), start, count, input.as_ptr()) };
+            if self.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        Ok(())
+    }
+
     /// Copy the requested Java short-array region into existing Rust storage.
     /// Offset and length count 16-bit elements, not bytes. The source is
     /// type-checked and bounded before the direct JNI region copy.
@@ -2237,7 +2296,7 @@ mod tests {
             new_long_array: None,
             _before_get_byte_array_region: [None; 19],
             get_byte_array_region: None,
-            _get_char_array_region: None,
+            get_char_array_region: None,
             get_short_array_region: None,
             get_int_array_region: None,
             get_long_array_region: None,
@@ -2245,7 +2304,7 @@ mod tests {
             get_double_array_region: None,
             _set_boolean_array_region: None,
             set_byte_array_region: None,
-            _set_char_array_region: None,
+            set_char_array_region: None,
             set_short_array_region: None,
             set_int_array_region: None,
             set_long_array_region: None,
@@ -2367,7 +2426,7 @@ mod tests {
             new_long_array: None,
             _before_get_byte_array_region: [None; 19],
             get_byte_array_region: None,
-            _get_char_array_region: None,
+            get_char_array_region: None,
             get_short_array_region: None,
             get_int_array_region: None,
             get_long_array_region: None,
@@ -2375,7 +2434,7 @@ mod tests {
             get_double_array_region: None,
             _set_boolean_array_region: None,
             set_byte_array_region: None,
-            _set_char_array_region: None,
+            set_char_array_region: None,
             set_short_array_region: None,
             set_int_array_region: None,
             set_long_array_region: None,

@@ -2930,6 +2930,40 @@ extern "system" fn Java_JniSmoke_shortArrayRegion(
     0
 }
 
+#[no_mangle]
+extern "system" fn Java_JniSmoke_charArrayRegion(
+    ptr: *mut c_void, _: *mut c_void, values: *mut c_void, wrong: *mut c_void,
+) -> i32 {
+    
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 911 };
+    let (Some(values), Some(wrong)) = (NonNull::new(values), NonNull::new(wrong)) else { return 912 };
+    let mut region = [0xbbbb; 2];
+    if unsafe { env.char_array_region_into(wrong, 0, &mut region) } != Err(Error::UnexpectedJavaType("char[]"))
+        || unsafe { env.char_array_region_from(wrong, 0, &[9]) } != Err(Error::UnexpectedJavaType("char[]"))
+        || unsafe { env.char_array_region_into(values, 3, &mut region) } != Err(Error::ArrayTooLarge)
+        || region != [0xbbbb; 2]
+    {
+        return 913;
+    }
+    if unsafe { env.char_array_region_into(values, 1, &mut region) }.is_err()
+        || region != [0xd83d, 0xde80]
+    {
+        return 914;
+    }
+    let new_pair = [0xd800, 0];
+    if unsafe { env.char_array_region_from(values, 3, &new_pair) } != Err(Error::ArrayTooLarge)
+        || unsafe { env.char_array_region_from(values, 0, &[]) }.is_err()
+        || unsafe { env.char_array_region_from(values, 4, &[]) }.is_err()
+        || unsafe { env.char_array_region_into(values, 4, &mut []) }.is_err()
+        || unsafe { env.char_array_region_into(values, 5, &mut []) } != Err(Error::ArrayTooLarge)
+        || unsafe { env.char_array_region_from(values, 1, &new_pair) }.is_err()
+    {
+        return 915;
+    }
+    0
+}
+
+
 
 
 #[no_mangle]

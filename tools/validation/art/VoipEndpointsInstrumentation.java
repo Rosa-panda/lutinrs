@@ -653,6 +653,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int verifyLongArrayRegion(long[] values, Object wrong);
     private static native int verifyIntArrayRegion(int[] values, Object wrong);
     private static native int verifyShortArrayRegion(short[] values, Object wrong);
+    private static native int verifyCharArrayRegion(char[] values, Object wrong);
     private static native int verifyFloatBitsRegion(float[] values, Object wrong);
     private static native int verifyDoubleBitsRegion(double[] values, Object wrong);
 
@@ -1037,6 +1038,15 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 throw new IllegalStateException("JNI exact double region changed bits or surrounding values");
             }
             result.putString("lutinrs_jni_float_double_regions", "verified bounded float and double array regions preserve signed zero and exact payload bits on ART");
+            char[] charRegion = {11, 0xd83d, 0xde80, 33};
+            short[] wrongChar = {4, 6};
+            int charStatus = verifyCharArrayRegion(charRegion, wrongChar);
+            if (charStatus != 0
+                    || !java.util.Arrays.equals(charRegion, new char[] {11, 0xd800, 0, 33})
+                    || !java.util.Arrays.equals(wrongChar, new short[] {4, 6})) {
+                throw new IllegalStateException("Rust char array region " + charStatus);
+            }
+            result.putString("lutinrs_jni_char_region", "verified bounded Java char array regions preserve surrogate and zero code units on ART");
             result.putString("lutinrs_own_stable_window_layout", "verified stable system-bar and cutout insets from the current bounds snapshot against Android SDK");
             result.putString("lutinrs_own_window_bounds", "verified current and maximum app window bounds independently against the Android SDK");
             result.putString("lutinrs_own_display_modes",

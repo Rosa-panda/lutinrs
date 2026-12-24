@@ -44,6 +44,7 @@ public final class JniSmoke {
     private static native int longArrayRegion(long[] values, Object wrong);
     private static native int intArrayRegion(int[] values, Object wrong);
     private static native int shortArrayRegion(short[] values, Object wrong);
+    private static native int charArrayRegion(char[] values, Object wrong);
     private static native int floatBitsRegion(float[] values, Object wrong);
     private static native int doubleBitsRegion(double[] values, Object wrong);
     private static native int voipCallId(Object control, boolean throwing);
@@ -883,6 +884,13 @@ public final class JniSmoke {
                 || Double.doubleToRawLongBits(doubleBits[2]) != 0x7ff8000000005678L
                 || !java.util.Arrays.equals(notDouble, new int[] {4, 6})) {
             throw new AssertionError("JNI exact double region changed bits or surrounding values");
+        }
+        char[] chars = {11, 0xd83d, 0xde80, 33};
+        short[] notChar = {4, 6};
+        if (charArrayRegion(chars, notChar) != 0
+                || !java.util.Arrays.equals(chars, new char[] {11, 0xd800, 0, 33})
+                || !java.util.Arrays.equals(notChar, new short[] {4, 6})) {
+            throw new AssertionError("JNI char region did not preserve raw UTF-16 units and adjacent values");
         }
         System.out.println("Direct JNI smoke passed");
     }
