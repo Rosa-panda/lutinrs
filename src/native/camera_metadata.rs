@@ -117,6 +117,40 @@ impl CameraSensorTestPattern {
     }
 }
 
+/// Errors preparing the SDK's one solid-color test pixel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CameraSolidColorError {
+    NotAdvertised,
+    InvalidSensorBits,
+    ChannelOutOfRange { index: usize },
+}
+
+/// Sensor-ordered [R, G_even, G_odd, B] metadata words. Calling this
+/// encoder never writes a camera request or enables a sensor pattern.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CameraSolidColorTestPixel([i32; 4]);
+
+impl CameraSolidColorTestPixel {
+    /// Pack four raw sensor codes into Android's unsigned high bits of
+    /// each signed int32 metadata word. Supply the actual Bayer code
+    /// width independently; it is not inferred from the white level or
+    /// output container. Channel order is not the Bayer mosaic order.
+    pub fn encode(sensor_bits: u8, channels: [u32; 4]) -> Result<Self, CameraSolidColorError> {
+        if !(1..=32).contains(&sensor_bits) {
+            return Err(CameraSolidColorError::InvalidSensorBits);
+        }
+        let shift = 32 - u32::from(sensor_bits);
+        let maximum = u32::MAX >> shift;
+        if let Some(index) = channels.iter().position(|&value| value > maximum) {
+            return Err(CameraSolidColorError::ChannelOutOfRange { index });
+        }
+        Ok(Self(channels.map(|value| (value << shift) as i32)))
+    }
+
+    pub const fn metadata_words(self) -> [i32; 4] { self.0 }
+}
+
 /// A validated, borrowed list in device order. No allocation is needed.
 pub struct CameraSensorTestPatterns<'a>(&'a [i32]);
 impl CameraSensorTestPatterns<'_> {
@@ -126,6 +160,17 @@ impl CameraSensorTestPatterns<'_> {
 
     pub fn contains(&self, pattern: CameraSensorTestPattern) -> bool {
         self.0.contains(&pattern.raw())
+    }
+
+    /// Check the device's advertised solid-color mode before encoding.
+    /// Success neither applies a request nor proves the camera accepted it.
+    pub fn encode_solid_color(
+        &self, sensor_bits: u8, channels: [u32; 4],
+    ) -> Result<CameraSolidColorTestPixel, CameraSolidColorError> {
+        if !self.contains(CameraSensorTestPattern::SolidColor) {
+            return Err(CameraSolidColorError::NotAdvertised);
+        }
+        CameraSolidColorTestPixel::encode(sensor_bits, channels)
     }
 }
 
@@ -2099,6 +2144,24 @@ pub use android::{CameraCharacteristicsSource, CameraMetadataRef, CameraMetadata
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn solid_color_keeps_native_order_and_unsigned_most_significant_bits() {
+        use CameraMetadataValues::Int32;
+        let actual = CameraSolidColorTestPixel::encode(10, [1, 512, 1023, 0]).unwrap();
+        assert_eq!(actual.metadata_words().map(|word| word as u32),
+            [0x0040_0000, 0x8000_0000, 0xffc0_0000, 0]);
+        assert_eq!(CameraSolidColorTestPixel::encode(32, [0, 1, 2, u32::MAX]).unwrap()
+            .metadata_words(), [0, 1, 2, -1]);
+        assert_eq!(CameraSolidColorTestPixel::encode(0, [0; 4]), Err(CameraSolidColorError::InvalidSensorBits));
+        assert_eq!(CameraSolidColorTestPixel::encode(33, [0; 4]), Err(CameraSolidColorError::InvalidSensorBits));
+        assert_eq!(CameraSolidColorTestPixel::encode(10, [0, 0, 1024, 0]),
+            Err(CameraSolidColorError::ChannelOutOfRange { index: 2 }));
+        let off = available_test_patterns(Some(Int32(&[0]))).unwrap().unwrap();
+        let solid = available_test_patterns(Some(Int32(&[0, 1]))).unwrap().unwrap();
+        assert_eq!(off.encode_solid_color(10, [0; 4]), Err(CameraSolidColorError::NotAdvertised));
+        assert_eq!(solid.encode_solid_color(10, [0; 4]).unwrap().metadata_words(), [0; 4]);
+    }
 
     #[test]
     fn test_pattern_catalog_is_bounded_and_preserves_device_order() {

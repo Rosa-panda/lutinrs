@@ -674,3 +674,20 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         _ => 194,
     }
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifySolidColorMetadataWords(
+    _: *mut c_void, _: *mut c_void, red: i32, green_even: i32, green_odd: i32, blue: i32,
+) -> i32 {
+    use lutin_android_bridge::native::{CameraSolidColorError, CameraSolidColorTestPixel};
+    let Ok(pixel) = CameraSolidColorTestPixel::encode(10, [3, 341, 512, 1023]) else { return 1 };
+    if pixel.metadata_words() != [red, green_even, green_odd, blue] {
+        return 2;
+    }
+    if CameraSolidColorTestPixel::encode(10, [1024, 0, 0, 0])
+        != Err(CameraSolidColorError::ChannelOutOfRange { index: 0 })
+    {
+        return 3;
+    }
+    0
+}

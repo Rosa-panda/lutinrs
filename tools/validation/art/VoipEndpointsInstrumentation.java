@@ -86,6 +86,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int verifyRawStaticLevels(int id, int filter, int white, int a, int b, int c, int d);
     private static native int verifyStaticBayerRange();
     private static native int verifySensorTestPattern(int id, int count, int index, int value);
+    private static native int verifySolidColorMetadataWords(int r, int ge, int go, int b);
     private static native AudioManager.OnCommunicationDeviceChangedListener newCommunicationRouteFixture(ClassLoader loader);
     private static native int communicationRouteFixtureCount();
     private static native AudioManager.OnAudioFocusChangeListener newAudioFocusFixture(ClassLoader loader);
@@ -1526,6 +1527,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 result.putString("lutinrs_camera_focus_limits", "verified native lens focus limits and calibration against Camera2 without capture");
                 result.putString("lutinrs_camera_raw_static_levels", "verified native static RAW sensor metadata against Camera2 without opening a camera");
                 result.putString("lutinrs_camera_test_patterns", "verified native sensor test pattern catalog agrees with Camera2 without enabling a pattern");
+                int solid = verifySolidColorMetadataWords(0x00c00000, 0x55400000, 0x80000000, 0xffc00000);
+                if (solid == 0) result.putString("lutinrs_camera_solid_words", "verified unsigned RAW10 solid-color words in Android channel order without a camera request");
+                else result.putInt("lutinrs_camera_solid_words_failure", solid);
                 int bayer = verifyStaticBayerRange();
                 if (bayer == 0) result.putString("lutinrs_camera_static_bayer_range", "verified Bayer static black code lookup with odd RAW subcrop parity and invalid white refusal");
                 else result.putInt("lutinrs_camera_static_bayer_range_failure", bayer);
