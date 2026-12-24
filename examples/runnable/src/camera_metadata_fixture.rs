@@ -450,6 +450,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         Err(CameraMetadataError::MalformedRequestCapabilities) => 47,
         Err(CameraMetadataError::MalformedAeCompensation) => 146,
         Err(CameraMetadataError::MalformedAutoLockAvailability) => 154,
+        Err(CameraMetadataError::MalformedStabilizationModes) => 164,
     }
 }
 
@@ -528,5 +529,45 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         entry.control != CameraAutoLockControl::WhiteBalance || entry.control.request_tag() != 0x0001_000a || entry.value != 0
     }) { return 158; }
     if items.next().is_some() { return 159; }
+    0
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyStabilization(
+    _: *mut c_void, _: *mut c_void, camera: i32, sdk_video_count: i32, sdk_video_bits: i64,
+    sdk_optical_count: i32, sdk_optical_bits: i64,
+) -> i32 {
+    use lutin_android_bridge::native::{
+        AdvertisedStabilizationModes, CameraOpticalStabilization, CameraStabilizationRequest,
+        CameraVideoStabilization,
+    };
+    let Ok(id) = std::ffi::CString::new(camera.to_string()) else { return 161 };
+    let Ok(mut source) = CameraCharacteristicsSource::new() else { return 162 };
+    let Ok(mut metadata) = source.characteristics(&id) else { return 163 };
+    let Ok(known) = metadata.view().stabilization() else { return 164 };
+    let pack = |list: Option<AdvertisedStabilizationModes>| {
+        list.map_or((-1, 0), |list| {
+            let bits = list.raw_modes().iter().enumerate().fold(0_u64, |bits, (i, &raw)| {
+                bits | (u64::from(raw) << (i * 8))
+            });
+            (list.raw_modes().len() as i32, bits as i64)
+        })
+    };
+    if pack(known.video) != (sdk_video_count, sdk_video_bits)
+        || pack(known.optical) != (sdk_optical_count, sdk_optical_bits) { return 165; }
+    let video_off = known.video.is_some_and(|list| list.raw_modes().contains(&0));
+    let optical_off = known.optical.is_some_and(|list| list.raw_modes().contains(&0));
+    let Ok(plan) = known.plan(CameraStabilizationRequest {
+        video: video_off.then_some(CameraVideoStabilization::Off),
+        optical: optical_off.then_some(CameraOpticalStabilization::Off),
+    }) else { return 166 };
+    let mut items = plan.entries();
+    if video_off && items.next().is_none_or(|entry| entry.tag != 0x0001_0011 || entry.value != 0) {
+        return 167;
+    }
+    if optical_off && items.next().is_none_or(|entry| entry.tag != 0x0008_0004 || entry.value != 0) {
+        return 168;
+    }
+    if items.next().is_some() { return 169; }
     0
 }

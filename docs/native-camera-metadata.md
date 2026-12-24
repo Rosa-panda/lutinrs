@@ -487,3 +487,21 @@ bytes for supported controls. No physical camera or permission was used.
 See [NDK camera metadata](https://developer.android.com/ndk/reference/group/camera),
 [AE lock](https://developer.android.com/reference/android/hardware/camera2/CaptureRequest#CONTROL_AE_LOCK)
 and [AWB lock](https://developer.android.com/reference/android/hardware/camera2/CaptureRequest#CONTROL_AWB_LOCK).
+
+### Video and optical stabilization
+
+`CameraMetadataValues` lists are copied into two bounded mode catalogs:
+electronic/video and optical. Unknown byte values are retained as
+metadata, not guessed into supported controls. The request planner
+checks each explicit mode against its exact list and refuses an
+explicit optical choice with preview stabilization because preview can
+override OIS. Other explicitly advertised modes are not proof that
+their combination or a given stream will stabilize frames. No camera
+session is created or request applied by this preflight.
+
+On API 35 the same virtual camera is queried through Camera2 and NDK;
+ordered mode bytes and optional absence match, and supported OFF
+entries are checked. The conflict and unsupported paths also have
+host tests. No capture or physical stabilization is tested.
+See [Camera2 video stabilization](https://developer.android.com/reference/android/hardware/camera2/CaptureRequest#CONTROL_VIDEO_STABILIZATION_MODE)
+and the [NDK optical stabilization contract](https://developer.android.com/ndk/reference/group/camera).

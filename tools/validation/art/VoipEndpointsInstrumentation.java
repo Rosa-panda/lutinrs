@@ -80,6 +80,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int verifyNativeCameraPair(Context context, int fixtureId, boolean advertised);
     private static native int verifyLogicalCamera(int fixtureId, int sdkMembers);
     private static native int verifyAutoLocks(int id, int ae, int awb);
+    private static native int verifyStabilization(int id, int videoCount, long videoBits,
+                                                  int opticalCount, long opticalBits);
     private static native AudioManager.OnCommunicationDeviceChangedListener newCommunicationRouteFixture(ClassLoader loader);
     private static native int communicationRouteFixtureCount();
     private static native AudioManager.OnAudioFocusChangeListener newAudioFocusFixture(ClassLoader loader);
@@ -546,6 +548,18 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         }
     }
 
+    private static long packedStabilizationModes(int[] modes) {
+        if (modes == null) return 0L;
+        if (modes.length > 8) throw new IllegalStateException("fixture stabilization modes exceed cap");
+        long packed = 0;
+        for (int i = 0; i < modes.length; i++) {
+            if (modes[i] < 0 || modes[i] > 255)
+                throw new IllegalStateException("fixture stabilization mode does not fit a byte");
+            packed |= ((long) modes[i]) << (8 * i);
+        }
+        return packed;
+    }
+
     private int verifyConfiguredCamera() throws CameraAccessException {
         CameraManager manager = getTargetContext().getSystemService(CameraManager.class);
         if (manager == null) return 21;
@@ -587,6 +601,11 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         int locks = verifyAutoLocks(id, aeLock == null ? -1 : aeLock ? 1 : 0,
                                    awbLock == null ? -1 : awbLock ? 1 : 0);
         if (locks != 0) return locks;
+        int[] video = characteristics.get(android.hardware.camera2.CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES);
+        int[] optical = characteristics.get(android.hardware.camera2.CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION);
+        int stabilization = verifyStabilization(id, video == null ? -1 : video.length,
+            packedStabilizationModes(video), optical == null ? -1 : optical.length, packedStabilizationModes(optical));
+        if (stabilization != 0) return stabilization;
         return verifyStaticCameraMetadata(id, ae == null ? -1 : ae,
                 awb == null ? -1 : awb, af == null ? -1 : af);
     }
@@ -1240,6 +1259,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 result.putString("lutinrs_camera_zoom", "verified native camera zoom and crop preflight on copied metadata without capture");
                 result.putString("lutinrs_camera_ae_compensation", "verified native AE compensation range and rational step against Camera2 without capture");
                 result.putString("lutinrs_camera_auto_locks", "verified native AE and AWB lock availability and exact request bytes without capture");
+                result.putString("lutinrs_camera_stabilization", "verified separate native video and optical stabilization modes against Camera2 without capture");
                 result.putString("lutinrs_camera_metering", "verified native camera metering limits against Camera2 and packed caller-owned request words without capture");
                 result.putString("lutinrs_camera_manual_limits", "verified native manual sensor limits survived metadata copy without capture");
                 result.putString("lutinrs_camera_sensor_arrays", "verified native sensor array bounds survived metadata copy without capture");

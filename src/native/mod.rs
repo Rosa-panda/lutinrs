@@ -233,6 +233,12 @@ mod camera_metadata;
 mod camera_ae_compensation;
 #[cfg(any(target_os = "android", test))]
 pub use camera_ae_compensation::CameraAeCompensation;
+mod camera_stabilization;
+pub use camera_stabilization::{
+    AdvertisedStabilizationModes, CameraOpticalStabilization, CameraStabilization,
+    CameraStabilizationEntry, CameraStabilizationPlan, CameraStabilizationPlanError,
+    CameraStabilizationRequest, CameraVideoStabilization, StabilizationAxis,
+};
 mod camera_auto_lock;
 pub use camera_auto_lock::{
     CameraAutoLockCapabilities, CameraAutoLockControl, CameraAutoLockEntry,

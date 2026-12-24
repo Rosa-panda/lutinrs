@@ -55,6 +55,7 @@ pub enum CameraMetadataError {
     MalformedAeRates,
     MalformedAeCompensation,
     MalformedAutoLockAvailability,
+    MalformedStabilizationModes,
     MalformedOutputCapacity,
     MalformedDynamicRangeProfiles,
     MalformedPipelineMetadata,
@@ -1633,6 +1634,17 @@ mod android {
             &mut self,
         ) -> Result<Option<super::super::CameraMeteringLimits>, CameraMetadataError> {
             super::super::CameraMeteringLimits::decode(self.entry(CONTROL_MAX_REGIONS)?)
+        }
+
+        /// Read advertised video and optical stabilization mode lists.
+        /// Missing is not an implied OFF; unknown vendor bytes are kept.
+        pub fn stabilization(&mut self) -> Result<super::super::CameraStabilization, CameraMetadataError> {
+            use super::super::camera_stabilization::{
+                decode_stabilization_modes, OPTICAL_STABILIZATION_MODES, VIDEO_STABILIZATION_MODES,
+            };
+            let video = decode_stabilization_modes(self.entry(VIDEO_STABILIZATION_MODES)?)?;
+            let optical = decode_stabilization_modes(self.entry(OPTICAL_STABILIZATION_MODES)?)?;
+            Ok(super::super::CameraStabilization { video, optical })
         }
 
         /// Read separately advertised AE and AWB lock capabilities.
