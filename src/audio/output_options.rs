@@ -91,6 +91,36 @@ impl OutputContentType {
     }
 }
 
+/// Content type observed from an opened stream, separate from a request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum ReportedOutputContentType {
+    Unspecified,
+    Known(OutputContentType),
+    Other(i32),
+}
+
+impl ReportedOutputContentType {
+    pub const fn from_ndk(raw: i32) -> Self {
+        match raw {
+            0 => Self::Unspecified,
+            1 => Self::Known(OutputContentType::Speech),
+            2 => Self::Known(OutputContentType::Music),
+            3 => Self::Known(OutputContentType::Movie),
+            4 => Self::Known(OutputContentType::Sonification),
+            raw => Self::Other(raw),
+        }
+    }
+
+    pub const fn as_ndk(self) -> i32 {
+        match self {
+            Self::Unspecified => 0,
+            Self::Known(content) => content as i32,
+            Self::Other(raw) => raw,
+        }
+    }
+}
+
 /// Independent opt-ins for one app-owned AAudio output. Unspecified options
 /// do not request Android policy or route changes.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -289,4 +319,15 @@ fn sharing_request_keeps_platform_fallback_distinct_from_grant() {
     assert!(Request::PreferExclusive.accepts(Shared));
     assert!(Request::PreferExclusive.accepts(Exclusive));
     assert!(!Request::PreferExclusive.accepts(Unknown(-1)));
+}
+
+#[cfg(test)]
+#[test]
+fn reported_content_keeps_native_unspecified_known_and_future_values() {
+    use ReportedOutputContentType::{Known, Other, Unspecified};
+    assert_eq!(ReportedOutputContentType::from_ndk(0), Unspecified);
+    assert_eq!(ReportedOutputContentType::from_ndk(1), Known(OutputContentType::Speech));
+    assert_eq!(ReportedOutputContentType::from_ndk(4), Known(OutputContentType::Sonification));
+    assert_eq!(ReportedOutputContentType::from_ndk(11), Other(11));
+    assert_eq!(ReportedOutputContentType::from_ndk(-17).as_ndk(), -17);
 }

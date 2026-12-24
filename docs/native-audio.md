@@ -494,6 +494,17 @@ thread. The result is the attribute AAudio reports, not a promise about
 physical routing, a carrier call, or audio focus. Nothing starts the stream
 or changes communication mode.
 
+### Distinguish opened content type from a builder request
+
+`AudioOutputStream::content_type` is the verified explicit setting
+retained at open. `reported_content_type` calls the
+[AAudio stream getter](https://developer.android.com/ndk/reference/group/audio#AAudioStream_getContentType)
+on the live app stream and can observe attributes established implicitly.
+For example, the voice preset may report Speech even without an explicit
+content-type option. An unavailable symbol, explicit unspecified value,
+and future values remain distinct. This reads an attribute, not PCM,
+audio routing, focus, or evidence of playback.
+
 ### Retire old PCM admission before reopening a stream
 
 A consumer drop, native terminal callback fault, or AAudio close retires

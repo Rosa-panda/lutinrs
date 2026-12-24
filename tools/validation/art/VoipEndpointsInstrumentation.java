@@ -1015,6 +1015,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             int streamUsage = verifyNativeStreamUsage();
             if (streamUsage != 0) throw new IllegalStateException("Rust AAudio usage " + streamUsage);
             result.putString("lutinrs_native_output_usage", "verified unstarted AAudio reports media voice communication then media on separate app streams");
+            result.putString("lutinrs_native_reported_content", "verified native explicit movie implicit voice speech and explicit music without starting playback");
             result.putString("lutinrs_native_focus_only_request",
                     "verified Rust app focus-only prepare request and abandon on the foreground emulator Activity");
             result.putString("lutinrs_native_focus_pcm_gate",

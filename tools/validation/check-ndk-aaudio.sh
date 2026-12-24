@@ -41,6 +41,9 @@ SET(AAudioStreamBuilder_setUsage);
 TYPE(AAudioStream_getUsage, aaudio_usage_t (*)(AAudioStream*));
 _Static_assert(AAUDIO_UNSPECIFIED==0 && AAUDIO_USAGE_MEDIA==1 && AAUDIO_USAGE_VOICE_COMMUNICATION==2, "AAudio usage values");
 SET(AAudioStreamBuilder_setContentType);
+TYPE(AAudioStream_getContentType, aaudio_content_type_t (*)(AAudioStream*));
+_Static_assert(AAUDIO_CONTENT_TYPE_SPEECH==1 && AAUDIO_CONTENT_TYPE_MUSIC==2 &&
+               AAUDIO_CONTENT_TYPE_MOVIE==3 && AAUDIO_CONTENT_TYPE_SONIFICATION==4, "AAudio content type values");
 SET(AAudioStreamBuilder_setSessionId);
 TYPE(AAudioStream_getSessionId,int32_t (*)(AAudioStream*));
 _Static_assert(AAUDIO_SESSION_ID_NONE == -1 && AAUDIO_SESSION_ID_ALLOCATE == 0, "audio effects allocation constants");

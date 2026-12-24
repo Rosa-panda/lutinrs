@@ -6,12 +6,12 @@ use super::{output_device::classify_device, OutputDeviceId, OutputDeviceStatus, 
 use super::ring::{pcm_ring, PcmConsumer, PcmInputClose, PcmProducer, PcmRingError, PcmSample};
 use super::{
     stream_notices::{self, Publisher},
-    AudioCallbackFault, AudioOutputNotices, AudioOutputOptions, HardwareOutputFormat, OutputCaptureRestriction,
+    AudioCallbackFault, AudioOutputNotices, AudioOutputOptions, HardwareOutputFormat, OutputCaptureRestriction, ReportedOutputContentType,
     OutputChannelLayout, OutputContentType, OutputPerformanceMode, OutputPerformancePreference, OutputSharingMode, OutputSharingPreference, OutputSpatialization, PlaybackTimestamp,
 };
 use core::{
     cell::UnsafeCell,
-    ffi::{c_char, c_void},
+    ffi::{c_char, c_void, CStr},
     marker::PhantomData,
     num::NonZeroI32,
     ptr::{self, NonNull},
@@ -27,6 +27,7 @@ struct Stream {
 struct Builder {
     _opaque: [u8; 0],
 }
+type ReadOutputAttribute = unsafe extern "C" fn(*mut Stream) -> i32;
 type DataCallback = unsafe extern "C" fn(*mut Stream, *mut c_void, *mut c_void, i32) -> i32;
 type ErrorCallback = unsafe extern "C" fn(*mut Stream, *mut c_void, i32);
 #[link(name = "aaudio")]
@@ -808,18 +809,35 @@ impl<T: PcmSample> AudioOutputStream<T> {
     /// Android's explicit unspecified value is returned separately.
     /// This is a control-thread observation; it does not change policy or start playback.
     pub fn reported_usage(&self) -> Result<Option<ReportedOutputUsage>, AudioError> {
-        use std::sync::OnceLock;
-        type GetUsage = unsafe extern "C" fn(*mut Stream) -> i32;
-        static API: OnceLock<Option<GetUsage>> = OnceLock::new();
+        static API: std::sync::OnceLock<Option<ReadOutputAttribute>> = std::sync::OnceLock::new();
+        self.read_attribute(c"AAudioStream_getUsage", &API)
+            .map(|value| value.map(ReportedOutputUsage::from_ndk))
+    }
+
+    /// Read the exact content type reported by AAudio (API 28+), including
+    /// default or implicit voice attributes when no explicit application
+    /// override was supplied. This does not start or reroute playback.
+    /// None means the symbol is unavailable, not that Android returned zero.
+    pub fn reported_content_type(&self) -> Result<Option<ReportedOutputContentType>, AudioError> {
+        static API: std::sync::OnceLock<Option<ReadOutputAttribute>> = std::sync::OnceLock::new();
+        self.read_attribute(c"AAudioStream_getContentType", &API)
+            .map(|value| value.map(ReportedOutputContentType::from_ndk))
+    }
+
+    fn read_attribute(
+        &self,
+        getter: &'static CStr,
+        cache: &std::sync::OnceLock<Option<ReadOutputAttribute>>,
+    ) -> Result<Option<i32>, AudioError> {
         let stream = self.pointer()?;
-        let getter = API.get_or_init(|| {
-            let symbol = crate::native::lookup_native_symbol(c"libaaudio.so", c"AAudioStream_getUsage")?;
-            // SAFETY: exact public aaudio_usage_t (*)(AAudioStream*) ABI;
-            // the shared symbol loader retains the native library.
-            Some(unsafe { core::mem::transmute::<*mut c_void, GetUsage>(symbol.as_ptr()) })
+        let resolved = cache.get_or_init(|| {
+            let symbol = crate::native::lookup_native_symbol(c"libaaudio.so", getter)?;
+            // SAFETY: the private call sites supply exact public int32
+            // stream attribute getters. The symbol loader retains libaaudio.
+            Some(unsafe { core::mem::transmute::<*mut c_void, ReadOutputAttribute>(symbol.as_ptr()) })
         });
-        // SAFETY: self owns the native stream throughout this read.
-        Ok(getter.map(|get| ReportedOutputUsage::from_ndk(unsafe { get(stream.as_ptr()) })))
+        // SAFETY: this stream is still owned during the non-mutating query.
+        Ok(resolved.map(|get| unsafe { get(stream.as_ptr()) }))
     }
 
     /// AAudio's negotiated fixed callback size, or None if sizes can vary.

@@ -202,19 +202,31 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkAudioOutpu
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyNativeStreamUsage(
     _: *mut c_void, _: *mut c_void,
 ) -> i32 {
-    use lutin_android_bridge::audio::{open_output, AudioUsage, OutputConfig, PlaybackState, ReportedOutputUsage};
-    for (usage, expected) in [
-        (AudioUsage::Media, ReportedOutputUsage::Media),
-        (AudioUsage::VoiceCommunication, ReportedOutputUsage::VoiceCommunication),
-        (AudioUsage::Media, ReportedOutputUsage::Media),
+    use lutin_android_bridge::audio::{
+        open_output_with_options, AudioOutputOptions, AudioUsage, OutputConfig, OutputContentType,
+        PlaybackState, ReportedOutputContentType, ReportedOutputUsage,
+    };
+    for (usage, expected, requested_content, native_content) in [
+        (AudioUsage::Media, ReportedOutputUsage::Media, Some(OutputContentType::Movie), OutputContentType::Movie),
+        (AudioUsage::VoiceCommunication, ReportedOutputUsage::VoiceCommunication, None, OutputContentType::Speech),
+        (AudioUsage::Media, ReportedOutputUsage::Media, Some(OutputContentType::Music), OutputContentType::Music),
     ] {
-        let Ok((_producer, stream)) = open_output::<i16>(OutputConfig {
+        let options = requested_content.map_or_else(AudioOutputOptions::new, |content| {
+            AudioOutputOptions::new().with_content_type(content)
+        });
+        let Ok(opened) = open_output_with_options::<i16>(OutputConfig {
             sample_rate_hz: 48_000, channels: 1, ring_frames: 4_096, usage,
-        }) else { return 831 };
+        }, options) else { return 831 };
+        let stream = opened.stream;
         if stream.state() != Ok(PlaybackState::Open) { return 832; }
         let Ok(reported) = stream.reported_usage() else { return 833 };
         if reported != Some(expected) {
             return 834;
+        }
+        if stream.content_type() != requested_content
+            || stream.reported_content_type() != Ok(Some(ReportedOutputContentType::Known(native_content)))
+        {
+            return 836;
         }
         if stream.close().is_err() { return 835; }
     }

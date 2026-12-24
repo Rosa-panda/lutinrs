@@ -14,7 +14,7 @@ pub use spatialization::OutputSpatialization;
 #[cfg(any(target_os = "android", test))]
 pub use output_options::{
     AudioOutputOptions, OutputContentType, OutputPerformanceMode, OutputPerformancePreference,
-    OutputSharingMode, OutputSharingPreference,
+    OutputSharingMode, OutputSharingPreference, ReportedOutputContentType,
 };
 #[cfg(any(target_os = "android", test))]
 mod capture_restriction;
