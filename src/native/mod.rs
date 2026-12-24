@@ -2,6 +2,10 @@
 #[cfg(target_os = "android")]
 mod activity;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+mod saved_state;
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+pub use saved_state::NativeSavedState;
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 mod atomic_file;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 pub use atomic_file::{

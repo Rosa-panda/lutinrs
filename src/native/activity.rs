@@ -1,6 +1,6 @@
 //! Direct ANativeActivity ABI and Rust-owned main-thread lifecycle state.
 //! The application chooses its rendering/input/audio worker ownership.
-use super::{AppInputQueue, BorrowedInputEvent, InputError, NextInput};
+use super::{AppInputQueue, BorrowedInputEvent, InputError, NativeSavedState, NextInput};
 use crate::raw::{Env, Vm};
 use core::{
     cell::{Cell, RefCell},
@@ -67,12 +67,6 @@ const _: () = {
 unsafe extern "C" {
     fn ANativeActivity_finish(activity: *mut RawActivity);
 }
-#[link(name = "c")]
-unsafe extern "C" {
-    fn malloc(size: usize) -> *mut c_void;
-}
-const MAX_SAVED: usize = 1 << 20;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativeActivityError {
     NullActivity,
@@ -249,10 +243,18 @@ pub trait NativeActivityHandler: Sized + 'static {
     /// recreated. This hook does not receive input contents.
     fn input_error(&mut self, _context: &NativeActivityContext<'_>, _error: InputError) {}
 
-    /// Persist bytes only, never pointers/file descriptors. The framework
-    /// receives a separate C malloc allocation (bounded to MAX_SAVED).
+    /// Persist bytes only, never pointers or file descriptors. Existing
+    /// implementations remain supported; the default native path copies
+    /// their returned Vec into a C allocator buffer.
     fn save_state(&mut self, _context: &NativeActivityContext<'_>) -> Option<Vec<u8>> {
         None
+    }
+
+    /// Override this to encode directly into the buffer Android will take
+    /// ownership of. The Android framework can still copy that buffer.
+    fn save_native_state(&mut self, context: &NativeActivityContext<'_>) -> Option<NativeSavedState> {
+        self.save_state(context)
+            .and_then(|bytes| NativeSavedState::copy_from(&bytes))
     }
 }
 struct State<A> {
@@ -570,27 +572,21 @@ unsafe extern "C" fn save<A: NativeActivityHandler>(
         let mut app = state.app.try_borrow_mut().ok()?;
         let app = app.as_mut()?;
         let ctx = state.context(raw);
-        let bytes = match catch_unwind(AssertUnwindSafe(|| app.save_state(&ctx))) {
+        let owned = match catch_unwind(AssertUnwindSafe(|| app.save_native_state(&ctx))) {
             Ok(value) => value?,
             Err(_) => {
                 state.poisoned.set(true);
                 return None;
             }
         };
-        if bytes.is_empty() || bytes.len() > MAX_SAVED {
+        if !state.alive.get() {
             return None;
         }
-        // SAFETY: NDK transfers this C malloc allocation to framework free().
-        let allocation = NonNull::new(unsafe { malloc(bytes.len()) })?;
-        unsafe {
-            ptr::copy_nonoverlapping(
-                bytes.as_ptr(),
-                allocation.as_ptr().cast::<u8>(),
-                bytes.len(),
-            );
-            out.write(bytes.len());
-        }
-        Some(allocation.as_ptr())
+        // From this point the live C allocation is returned to Android.
+        let (allocation, len) = owned.into_platform_parts();
+        // SAFETY: same framework-owned writable slot cleared at entry.
+        unsafe { out.write(len) };
+        Some(allocation)
     }))
     .ok()
     .flatten()
@@ -639,7 +635,7 @@ pub unsafe fn install_native_activity<A: NativeActivityHandler>(
 ) -> Result<(), NativeActivityError> {
     let mut raw =
         NonNull::new(activity.cast::<RawActivity>()).ok_or(NativeActivityError::NullActivity)?;
-    if size > MAX_SAVED || (size != 0 && saved_state.is_null()) {
+    if size > NativeSavedState::MAX_BYTES || (size != 0 && saved_state.is_null()) {
         return Err(NativeActivityError::InvalidSavedState);
     }
     // SAFETY: framework-owned live Activity and writable callback table.

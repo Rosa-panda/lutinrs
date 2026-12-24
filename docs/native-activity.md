@@ -185,3 +185,18 @@ bridge](https://android.googlesource.com/platform/frameworks/base/+/cfbfafe/core
 copies the bytes into framework state and frees the native allocation.
 This is not a claim of application-durable storage or no-copy framework
 transport.
+
+### Optional direct serialization into Android's native buffer
+
+Override `NativeActivityHandler::save_native_state` and use
+`NativeSavedState::encode` to write a small serialized payload directly
+into the allocation Android will take. It is initialized before the Rust
+writer runs, sized and bounded up front, and freed on rejection, unwind
+or a destroyed Activity before handoff. The old `save_state` Vec callback
+still works unchanged through one copy into a C allocation. This avoids
+the intermediate Rust Vec when the application opts in, not the
+framework's own JNI copy; execution time was not benchmarked.
+
+The ABI is the [NDK NativeActivity callback](https://android.googlesource.com/platform/frameworks/base/+/9e836a7/native/include/android/native_activity.h)
+and the same pinned JNI implementation above. The test checks the
+direct-encoding marker and the exact binary state in the new app process.

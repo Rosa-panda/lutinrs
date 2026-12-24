@@ -6,7 +6,7 @@ mod surface_fixture;
 use lutin_android_bridge::native::{
     ActivityEvent, BorrowedInputEvent, FrameRateCompatibility, FrameRateHint, FrameRateSwitch,
     InputError, InputQueueEvent, MotionAction, NativeActivityContext, NativeActivityError,
-    NativeActivityHandler, NativeWindow, PixelFormat, SurfaceEvent,
+    NativeActivityHandler, NativeSavedState, NativeWindow, PixelFormat, SurfaceEvent,
 };
 use lutin_android_bridge::raw::android::{
     ConfigurationChanges, NativeConfiguration, NativeConfigurationTracker, ResourceDensity,
@@ -111,11 +111,15 @@ const SAVED_TAIL: [u8; 4] = [0, 0xff, 0x5a, 0xa5];
 
 fn saved_payload(source_pid: u32, source_id: u64) -> [u8; 24] {
     let mut data = [0; 24];
-    data[..8].copy_from_slice(SAVED_MAGIC);
-    data[8..12].copy_from_slice(&source_pid.to_le_bytes());
-    data[12..20].copy_from_slice(&source_id.to_le_bytes());
-    data[20..].copy_from_slice(&SAVED_TAIL);
+    write_saved_payload(&mut data, source_pid, source_id);
     data
+}
+
+fn write_saved_payload(out: &mut [u8], source_pid: u32, source_id: u64) {
+    out[..8].copy_from_slice(SAVED_MAGIC);
+    out[8..12].copy_from_slice(&source_pid.to_le_bytes());
+    out[12..20].copy_from_slice(&source_id.to_le_bytes());
+    out[20..].copy_from_slice(&SAVED_TAIL);
 }
 
 fn decode_saved_payload(bytes: &[u8]) -> Option<(u32, u64)> {
@@ -352,11 +356,25 @@ impl NativeActivityHandler for Demo {
 
     fn save_state(&mut self, _: &NativeActivityContext<'_>) -> Option<Vec<u8>> {
         log_instance(self.id, "save");
-        if self.check_save {
-            Some(saved_payload(std::process::id(), self.id as u64).to_vec())
-        } else {
-            Some(b"lutinrs-native-state".to_vec())
+        Some(b"lutinrs-native-state".to_vec())
+    }
+
+    fn save_native_state(&mut self, ctx: &NativeActivityContext<'_>) -> Option<NativeSavedState> {
+        if !self.check_save {
+            return self.save_state(ctx)
+                .and_then(|bytes| NativeSavedState::copy_from(&bytes));
         }
+        let state = NativeSavedState::encode(24, |out| {
+            write_saved_payload(out, std::process::id(), self.id as u64);
+            true
+        })?;
+        log_instance(self.id, "save");
+        if let Ok(message) = CString::new(format!(
+            "LutinRS wrote native saved state directly into platform buffer instance={}", self.id
+        )) {
+            log(&message);
+        }
+        Some(state)
     }
 }
 // Post a synthetic opaque parent frame before exercising its child or

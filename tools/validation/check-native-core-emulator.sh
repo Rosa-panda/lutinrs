@@ -256,6 +256,7 @@ verify_native_state_after_process_death() {
     for ((attempt=0;attempt<24;attempt++)); do
         logs=$(adb_cmd logcat -d -v threadtime --pid="$old" -s 'lutinrs-native:I' '*:S')
         if grep -Eq "LutinRS direct NativeActivity save instance=$instance$" <<< "$logs" \
+            && grep -Eq "^\S+\s+\S+\s+$old\s+$old\s+I\s+lutinrs-native:\s+LutinRS wrote native saved state directly into platform buffer instance=$instance$" <<< "$logs" \
             && grep -Eq "LutinRS direct NativeActivity stop instance=$instance$" <<< "$logs" \
             && ! grep -Eq "LutinRS direct NativeActivity destroy instance=$instance$" <<< "$logs"; then
             saved=1
