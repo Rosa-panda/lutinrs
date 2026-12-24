@@ -84,6 +84,8 @@ type NewObjectArrayFn =
 type SetObjectArrayElementFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, *mut c_void);
 type NewPrimitiveArrayFn = unsafe extern "system" fn(*mut RawEnv, i32) -> *mut c_void;
+type GetShortArrayRegionFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *mut i16);
+type SetShortArrayRegionFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *const i16);
 type GetIntArrayRegionFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *mut i32);
 type GetLongArrayRegionFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *mut i64);
 type GetFloatArrayRegionFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *mut f32);
@@ -197,13 +199,15 @@ struct NativeInterface {
     new_long_array: Option<NewPrimitiveArrayFn>,
     _before_get_byte_array_region: [Slot; 19],
     get_byte_array_region: Option<GetByteArrayRegionFn>,
-    _before_get_int_array_region: [Slot; 2],
+    _get_char_array_region: Slot,
+    get_short_array_region: Option<GetShortArrayRegionFn>,
     get_int_array_region: Option<GetIntArrayRegionFn>,
     get_long_array_region: Option<GetLongArrayRegionFn>,
     get_float_array_region: Option<GetFloatArrayRegionFn>,
     _before_set_byte_array_region: [Slot; 2],
     set_byte_array_region: Option<SetByteArrayRegionFn>,
-    _before_set_int_array_region: [Slot; 2],
+    _set_char_array_region: Slot,
+    set_short_array_region: Option<SetShortArrayRegionFn>,
     set_int_array_region: Option<SetIntArrayRegionFn>,
     set_long_array_region: Option<SetLongArrayRegionFn>,
     _before_register_natives: [Slot; 2],
@@ -282,10 +286,12 @@ const _: () = {
         new_int_array = 179,
         new_long_array = 180,
         get_byte_array_region = 200,
+        get_short_array_region = 202,
         get_int_array_region = 203,
         get_long_array_region = 204,
         get_float_array_region = 205,
         set_byte_array_region = 208,
+        set_short_array_region = 210,
         set_int_array_region = 211,
         set_long_array_region = 212,
         register_natives = 215,
@@ -1391,6 +1397,61 @@ impl<'thread> Env<'thread> {
         Ok(())
     }
 
+    /// Copy the requested Java short-array region into existing Rust storage.
+    /// Offset and length count 16-bit elements, not bytes. The source is
+    /// type-checked and bounded before the direct JNI region copy.
+    ///
+    /// # Safety
+    /// `array` must be a live app-owned strong reference in this JNI frame.
+    /// Prevent concurrent source writes for a stable snapshot.
+    pub unsafe fn short_array_region_into(
+        &self,
+        array: NonNull<c_void>,
+        offset: usize,
+        output: &mut [i16],
+    ) -> Result<(), Error> {
+        // SAFETY: caller supplies a live JNI reference in this frame.
+        let (table, start, count) = unsafe { self.checked_primitive_region(array, offset, output.len(), c"[S", "short[]")? };
+        if count != 0 {
+            let copy = unsafe { core::ptr::addr_of!((*table).get_short_array_region).read() }
+                .ok_or(Error::MissingFunction("GetShortArrayRegion"))?;
+            // SAFETY: checked [S type and element range, plus a live count-element i16 destination.
+            unsafe { copy(self.ptr.as_ptr(), array.as_ptr(), start, count, output.as_mut_ptr()) };
+            if self.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        Ok(())
+    }
+
+    /// Copy Rust short elements directly into a bounded region on an
+    /// existing Java short array. End-of-array empty writes are valid.
+    /// No buffer is allocated or pinned, and Java exceptions are preserved.
+    ///
+    /// # Safety
+    /// `array` must be a live app-owned strong reference in this JNI frame.
+    /// Exclude concurrent access to the target region and do not alias it
+    /// with `input`.
+    pub unsafe fn short_array_region_from(
+        &self,
+        array: NonNull<c_void>,
+        offset: usize,
+        input: &[i16],
+    ) -> Result<(), Error> {
+        // SAFETY: caller supplies a live JNI reference in this frame.
+        let (table, start, count) = unsafe { self.checked_primitive_region(array, offset, input.len(), c"[S", "short[]")? };
+        if count != 0 {
+            let copy = unsafe { core::ptr::addr_of!((*table).set_short_array_region).read() }
+                .ok_or(Error::MissingFunction("SetShortArrayRegion"))?;
+            // SAFETY: checked [S type and element range, initialized, non-overlapping input.
+            unsafe { copy(self.ptr.as_ptr(), array.as_ptr(), start, count, input.as_ptr()) };
+            if self.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        Ok(())
+    }
+
     // JNI specification, Set/Get<PrimitiveType>ArrayRegion; ART
     // runtime/jni/jni_internal.cc, Get/SetPrimitiveArrayRegion.
     // Caller supplies a live strong ref and a fixed primitive array descriptor.
@@ -2058,13 +2119,15 @@ mod tests {
             new_long_array: None,
             _before_get_byte_array_region: [None; 19],
             get_byte_array_region: None,
-            _before_get_int_array_region: [None; 2],
+            _get_char_array_region: None,
+            get_short_array_region: None,
             get_int_array_region: None,
             get_long_array_region: None,
             get_float_array_region: None,
             _before_set_byte_array_region: [None; 2],
             set_byte_array_region: None,
-            _before_set_int_array_region: [None; 2],
+            _set_char_array_region: None,
+            set_short_array_region: None,
             set_int_array_region: None,
             set_long_array_region: None,
             _before_register_natives: [None; 2],
@@ -2184,13 +2247,15 @@ mod tests {
             new_long_array: None,
             _before_get_byte_array_region: [None; 19],
             get_byte_array_region: None,
-            _before_get_int_array_region: [None; 2],
+            _get_char_array_region: None,
+            get_short_array_region: None,
             get_int_array_region: None,
             get_long_array_region: None,
             get_float_array_region: None,
             _before_set_byte_array_region: [None; 2],
             set_byte_array_region: None,
-            _before_set_int_array_region: [None; 2],
+            _set_char_array_region: None,
+            set_short_array_region: None,
             set_int_array_region: None,
             set_long_array_region: None,
             _before_register_natives: [None; 2],

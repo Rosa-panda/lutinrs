@@ -43,6 +43,7 @@ public final class JniSmoke {
     }
     private static native int longArrayRegion(long[] values, Object wrong);
     private static native int intArrayRegion(int[] values, Object wrong);
+    private static native int shortArrayRegion(short[] values, Object wrong);
     private static native int voipCallId(Object control, boolean throwing);
     private static native int voipControl(
             android.telecom.CallControl control, java.util.concurrent.Executor executor,
@@ -857,6 +858,13 @@ public final class JniSmoke {
                 || !java.util.Arrays.equals(ints, new int[] {11, Integer.MIN_VALUE + 9, 0x70000007, 33})
                 || !java.util.Arrays.equals(notInt, new long[] {4L, 6L})) {
             throw new AssertionError("JNI int region copy changed the wrong elements");
+        }
+        short[] shorts = {11, 0x6001, -0x5002, 33};
+        int[] notShort = {4, 6};
+        if (shortArrayRegion(shorts, notShort) != 0
+                || !java.util.Arrays.equals(shorts, new short[] {11, Short.MIN_VALUE + 9, 0x7007, 33})
+                || !java.util.Arrays.equals(notShort, new int[] {4, 6})) {
+            throw new AssertionError("JNI short region copy changed the wrong elements");
         }
         System.out.println("Direct JNI smoke passed");
     }
