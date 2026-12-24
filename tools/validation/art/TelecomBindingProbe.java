@@ -9,6 +9,9 @@ import android.app.NotificationManager;
 import android.app.role.RoleManager;
 import android.content.pm.PackageManager;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.os.BatteryManager;
 import android.content.ComponentName;
 import android.content.ServiceConnection;
 import android.content.res.Configuration;
@@ -30,6 +33,8 @@ import java.util.concurrent.TimeUnit;
 /** Read-only Telecom preflight plus an isolated, same-app private service round trip. */
 public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkProtectedBinding(Context context);
+    private static native int checkBatterySnapshot(Context context, int level, int scale,
+                                                   int status, int plugged);
     private static native long decodeWindowInsets(Object insetEvent);
     private static native long decodeWindowGestureInsets(Object insetEvent);
     private static native int checkWindowInsetsAnimation(Object value, int types, long durationMs,
@@ -469,9 +474,29 @@ public final class TelecomBindingProbe extends Instrumentation {
         return result[0];
     }
 
+    private static int compareBatterySnapshot(Context context) {
+        // A real broadcast can change between samples. Retry a bounded number
+        // of SDK/native comparisons rather than changing any battery setting.
+        int nativeStatus = 24;
+        for (int retry = 0; retry < 3; retry++) {
+            final Intent value = context.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (value == null) return 25;
+            nativeStatus = checkBatterySnapshot(context,
+                value.getIntExtra(BatteryManager.EXTRA_LEVEL, Integer.MIN_VALUE),
+                value.getIntExtra(BatteryManager.EXTRA_SCALE, Integer.MIN_VALUE),
+                value.getIntExtra(BatteryManager.EXTRA_STATUS, Integer.MIN_VALUE),
+                value.getIntExtra(BatteryManager.EXTRA_PLUGGED, Integer.MIN_VALUE));
+            if (nativeStatus == 0) return 0;
+        }
+        return nativeStatus;
+    }
+
     private boolean checkNativeResourceContracts(Bundle output, Context context) throws InterruptedException {
         // The snapshot runs on the instrumentation thread after the listener was retired.
-        return reportStep(output, "lutinrs_borrowed_window_insets",
+        return reportStep(output, "lutinrs_battery_snapshot",
+                          "verified read-only sticky battery snapshot against the Android SDK without a receiver",
+                          compareBatterySnapshot(context))
+            && reportStep(output, "lutinrs_borrowed_window_insets",
                           "verified exact app-view WindowInsets and gesture geometries without changing listener return",
                           checkWindowInsetsEvent(context))
             && reportStep(output, "lutinrs_borrowed_window_animation",

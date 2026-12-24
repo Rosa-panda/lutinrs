@@ -1052,3 +1052,11 @@ sleep when the app is backgrounded. The emulator checks the exact window
 flag and restores it; it does not measure screen-on time or power.
 See [Android's app-window screen-retention guidance](https://developer.android.com/develop/background-work/background-tasks/awake/screen-on)
 and [Window.setFlags](https://developer.android.com/reference/android/view/Window#setFlags(int,%20int)).
+
+`Env::app_battery_snapshot` reads Android's current protected battery
+announcement using a null-receiver sticky query. It installs no
+listener, and reports a checked raw level/scale pair: zero is a valid
+level and the scale is not presumed to be 100. Plugged state is kept
+separate from charge status. No power settings or battery conditions
+are changed. See [Android battery monitoring](https://developer.android.com/training/monitoring-device-state/battery-monitoring)
+and [BatteryManager](https://developer.android.com/reference/android/os/BatteryManager).

@@ -87,6 +87,9 @@ pub use connectivity::{
     ConnectivityState, DefaultNetworkClose, DefaultNetworkRegistration, DefaultNetworkSubscription,
     NetworkAvailability,
 };
+#[path = "battery.rs"]
+mod battery;
+pub use battery::{AppBatteryChargeStatus, AppBatteryLevel, AppBatterySnapshot};
 #[path = "power.rs"]
 mod power;
 pub use power::{AppPowerInfo, ThermalStatus};
