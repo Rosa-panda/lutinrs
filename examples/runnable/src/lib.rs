@@ -2362,7 +2362,7 @@ fn verify_hardware_rgba_decode(encoded: &[u8]) -> Result<(), Box<dyn std::error:
     Ok(())
 }
 
-fn verify_native_png_encode() -> Result<(), Box<dyn std::error::Error>> {
+fn verify_native_png_encode(sealed_supported: bool) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{encode_native_png, ImageEncodeError, NativeImageDecoder};
     use std::io::{self, Write};
     // App-owned synthetic premultiplied rows, including initialized stride padding.
@@ -2406,8 +2406,11 @@ fn verify_native_png_encode() -> Result<(), Box<dyn std::error::Error>> {
     }
     verify_native_jpeg_webp_encode()?;
     verify_native_png16_encode()?;
-    encoded_shared_fixture::verify()?;
-    log::info!("LutinRS verified native PNG PNG16 JPEG WebP and sealed codec handoff");
+    log::info!("LutinRS verified native PNG PNG16 JPEG WebP");
+    if sealed_supported {
+        encoded_shared_fixture::verify()?;
+        log::info!("LutinRS verified native sealed PNG codec handoff");
+    }
     Ok(())
 }
 
@@ -7276,7 +7279,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 }
                 if env.android_api_level()? >= 30 {
                     verify_native_image_decode(env.android_api_level()?)?;
-                    verify_native_png_encode()?;
+                    verify_native_png_encode(sealed_supported)?;
                     verify_native_sampled_decode()?;
                     verify_native_srgb_decode()?;
                     if env.android_api_level()? >= 31 {
