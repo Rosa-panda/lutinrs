@@ -513,7 +513,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     let Ok(id) = std::ffi::CString::new(camera.to_string()) else { return 151 };
     let Ok(mut source) = CameraCharacteristicsSource::new() else { return 152 };
     let Ok(mut metadata) = source.characteristics(&id) else { return 153 };
-    let Ok(support) = metadata.auto_lock_capabilities() else { return 154 };
+    let Ok(support) = metadata.view().auto_lock_capabilities() else { return 154 };
     let to_sdk = |value: Option<bool>| value.map_or(-1, i32::from);
     if to_sdk(support.exposure) != sdk_ae || to_sdk(support.white_balance) != sdk_awb { return 155; }
     let Ok(plan) = support.plan(CameraAutoLockRequest {
