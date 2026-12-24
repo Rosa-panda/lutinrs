@@ -15,6 +15,17 @@ pub struct MainThread<'env, 'thread> {
     env: &'env Env<'thread>,
 }
 
+/// Separate observations of one app Activity window. Focus is not
+/// equivalent to resumed, visible, top-resumed, or focused-view state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ActivityWindowSnapshot {
+    pub window_focused: bool,
+    pub finishing: bool,
+    pub destroyed: bool,
+    pub in_multi_window: bool,
+    pub in_picture_in_picture: bool,
+}
+
 /// Public Android ActivityInfo screen orientation constants.
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +115,44 @@ impl MainThread<'_, '_> {
     /// Borrow the verified thread's Env.
     pub fn env(&self) -> &Env<'_> {
         self.env
+    }
+
+    /// Read public window/mode and lifecycle booleans on Android's main
+    /// thread. All are sequential observations of this exact Activity,
+    /// not a global foreground signal or transition notification.
+    /// No window flags, modes, visibility or lifecycle are changed.
+    ///
+    /// # Safety
+    /// `activity` is a live strong reference for the calling app, valid
+    /// in this JNI frame and on this thread through the call.
+    pub unsafe fn activity_window_snapshot(
+        &self, activity: NonNull<c_void>,
+    ) -> Result<ActivityWindowSnapshot, Error> {
+        let env = self.env();
+        let class = env.find_class(c"android/app/Activity")?;
+        if !unsafe { class.is_instance(activity) }? {
+            return Err(Error::UnexpectedJavaType("Activity"));
+        }
+        let table = env.ready_table()?;
+        // SAFETY: a typed CallBooleanMethodA slot from the checked environment.
+        let call = unsafe { addr_of!((*table).call_boolean_method_a).read() }
+            .ok_or(Error::MissingFunction("CallBooleanMethodA"))?;
+        let read = |getter: &CStr, reported: &'static str| -> Result<bool, Error> {
+            let id = method_id(env, &class, getter, c"()Z", reported)?;
+            // SAFETY: exact public Activity bool getter and live receiver.
+            let raw = unsafe {
+                call(env.ptr.as_ptr(), activity.as_ptr(), id.as_ptr(), core::ptr::null())
+            };
+            if env.exception_pending()? { return Err(Error::PendingException); }
+            Ok(raw != 0)
+        };
+        Ok(ActivityWindowSnapshot {
+            window_focused: read(c"hasWindowFocus", "Activity.hasWindowFocus")?,
+            finishing: read(c"isFinishing", "Activity.isFinishing")?,
+            destroyed: read(c"isDestroyed", "Activity.isDestroyed")?,
+            in_multi_window: read(c"isInMultiWindowMode", "Activity.isInMultiWindowMode")?,
+            in_picture_in_picture: read(c"isInPictureInPictureMode", "Activity.isInPictureInPictureMode")?,
+        })
     }
 
     /// Android's finishing state for this Activity.

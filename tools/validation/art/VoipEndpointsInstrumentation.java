@@ -617,6 +617,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int installOwnBack(Activity activity, ClassLoader loader);
     private static native int prepareDormantBack(Activity activity, ClassLoader loader);
     private static native int activateRetiredBack();
+    private static native int verifyActivityWindowSnapshot(Object activity, int sdkBits);
     private static native int uninstallOwnBack();
     private static native int dropOwnBackWithPending(Activity activity);
     private static native int ownBackDeliveries();
@@ -859,6 +860,14 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         }
     }
 
+    private static int activityWindowBits(Activity window) {
+        return (window.hasWindowFocus() ? 1 : 0)
+            | (window.isFinishing() ? 2 : 0)
+            | (window.isDestroyed() ? 4 : 0)
+            | (window.isInMultiWindowMode() ? 8 : 0)
+            | (window.isInPictureInPictureMode() ? 16 : 0);
+    }
+
     private void runBackFixture() {
         Bundle result = new Bundle();
         int code = Activity.RESULT_CANCELED;
@@ -876,8 +885,14 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 final int[] status = {-1};
                 runOnMainSync(new Runnable() {
                     @Override public void run() {
-                        status[0] = window.hasWindowFocus() && !window.isDestroyed() && !window.isFinishing()
-                            ? installOwnBack(window, window.getClassLoader()) : -2;
+                        if (!window.hasWindowFocus() || window.isDestroyed() || window.isFinishing()) {
+                            status[0] = -2;
+                        } else if (verifyActivityWindowSnapshot(window, activityWindowBits(window)) != 0
+                                   || verifyActivityWindowSnapshot(new Object(), -1) != 0) {
+                            status[0] = -4;
+                        } else {
+                            status[0] = installOwnBack(window, window.getClassLoader());
+                        }
                     }
                 });
                 if (status[0] != 0) throw new IllegalStateException("Back install " + status[0]);
@@ -942,7 +957,10 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 waitForIdleSync();
                 if (!useDrop) {
                     runOnMainSync(new Runnable() {
-                        @Override public void run() { status[0] = activateRetiredBack(); }
+                        @Override public void run() {
+                            status[0] = verifyActivityWindowSnapshot(window, activityWindowBits(window)) == 0
+                                ? activateRetiredBack() : -5;
+                        }
                     });
                     if (status[0] != 0) throw new IllegalStateException("Back allowed retired window: " + status[0]);
                 }
@@ -951,6 +969,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             result.putString("lutinrs_committed_app_back",
                     "verified default Back after explicit unregister and Drop preserving the original Java throwable");
             result.putString("lutinrs_back_weak_window", "verified dormant Back registration refuses activation after Activity destruction");
+            result.putString("lutinrs_activity_window_snapshot", "verified exact Activity window state before and after destruction without mode changes");
             code = Activity.RESULT_OK;
         } catch (Throwable failure) {
             result.putString("error", failure.toString());

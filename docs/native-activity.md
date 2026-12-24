@@ -426,3 +426,16 @@ unregister, Drop with the original Java throwable, and refusal to
 activate a still-held dormant guard after its Activity was destroyed.
 It does not force collection or measure heap retention on a physical
 device.
+
+### Read the Activity window's current state
+
+`MainThread::activity_window_snapshot` reads the supplied app Activity's
+window focus, finishing, destruction, multi-window and picture-in-picture
+indicators. It never requests focus or switches a window mode. A false
+focus value does not prove the Activity is hidden or inactive, and the
+five observations are not an atomic lifecycle transition.
+
+API 35 compares these exact bool fields with Android on the main Looper
+while the disposable Activity is focused and after it is destroyed.
+No real device, multi-window mode change or PiP launch is tested.
+See the [Android Activity reference](https://developer.android.com/reference/android/app/Activity).

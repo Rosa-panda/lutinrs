@@ -125,3 +125,25 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_ownBac
 ) -> i32 {
     DELIVERIES.load(Ordering::Acquire)
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyActivityWindowSnapshot(
+    raw: *mut c_void, _: *mut c_void, activity: *mut c_void, sdk: i32,
+) -> i32 {
+    use lutin_android_bridge::raw::Error;
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 1 };
+    let Ok(Some(main)) = env.android_main_thread() else { return 2 };
+    let Some(activity) = NonNull::new(activity) else { return 3 };
+    match unsafe { main.activity_window_snapshot(activity) } {
+        Err(Error::UnexpectedJavaType("Activity")) if sdk == -1 => 0,
+        Ok(state) => {
+            let bits = i32::from(state.window_focused)
+                | (i32::from(state.finishing) << 1)
+                | (i32::from(state.destroyed) << 2)
+                | (i32::from(state.in_multi_window) << 3)
+                | (i32::from(state.in_picture_in_picture) << 4);
+            if bits == sdk { 0 } else { 4 }
+        }
+        _ => 5,
+    }
+}
