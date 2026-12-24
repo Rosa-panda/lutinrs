@@ -566,6 +566,58 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_discard_handoff_keeps_each_generation_with_its_own_receipt() {
+        use std::{sync::mpsc, time::Duration};
+        const ROUNDS: usize = 192;
+        const LIMIT: Duration = Duration::from_secs(5);
+        let (mut producer, mut consumer) = pcm_ring::<i16>(4, 1).unwrap();
+        // Channels are test-only. Receive deadlines prevent a failing
+        // endpoint from leaving the other endpoint blocked indefinitely.
+        let (go, command) = mpsc::channel();
+        let (done, completed) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(move || {
+                for _ in 0..ROUNDS {
+                    // The first render races either a newer cutoff or
+                    // receipt abandonment. The second finishes any newer
+                    // distinct cutoff before the next generation starts.
+                    for _ in 0..2 {
+                        command.recv_timeout(LIMIT).unwrap();
+                        assert_eq!(consumer.render(&mut []).unwrap(), 0);
+                        done.send(()).unwrap();
+                    }
+                }
+            });
+            let mut cached = 0;
+            for round in 0..ROUNDS {
+                assert_eq!(producer.push(&[11]).unwrap(), 1);
+                let mut ticket = Some(producer.request_tracked_discard().unwrap());
+                assert_eq!(producer.push(&[22]).unwrap(), 1);
+                go.send(()).unwrap();
+                if round.is_multiple_of(2) {
+                    producer.request_discard_queued().unwrap();
+                } else {
+                    // Abandon during the consumer's handoff, then publish
+                    // the later cutoff; neither erases queued work.
+                    drop(ticket.take());
+                    producer.request_discard_queued().unwrap();
+                }
+                completed.recv_timeout(LIMIT).unwrap();
+                go.send(()).unwrap();
+                completed.recv_timeout(LIMIT).unwrap();
+                cached += 2;
+                assert_eq!(producer.software_discarded_frames(), cached);
+                assert_eq!(producer.free_frames(), 4);
+                if let Some(mut receipt) = ticket {
+                    assert!(matches!(receipt.poll(),
+                        PcmDiscardObservation::Applied { skipped_frames: 1 | 2 }));
+                }
+            }
+            worker.join().unwrap();
+        });
+    }
+
+    #[test]
     fn software_discard_coalesces_across_cursor_wrap_without_dropping_new_pcm() {
         let (mut producer, mut consumer) = pcm_ring::<i16>(8, 2).unwrap();
         let origin = usize::MAX - 2;
