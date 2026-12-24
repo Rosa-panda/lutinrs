@@ -340,7 +340,7 @@ pub use vulkan::{NativeVulkanF16Transfer, VulkanF16TransferError, NativeVulkanIm
 #[cfg(target_os = "android")]
 mod surface_control;
 #[cfg(target_os = "android")]
-pub use surface_control::{AppSurfaceLayer, RetiredSurfaceBuffer, SurfaceCommit, SurfaceLayerError, SurfacePresentationReport, SurfaceReclaim, SurfaceSubmitError};
+pub use surface_control::{AppSurfaceLayer, RetiredSurfaceBuffer, SurfaceCommit, SurfaceLayerError, SurfaceLayerVisibility, SurfacePresentationReport, SurfaceReclaim, SurfaceSubmitError};
 #[cfg(any(target_os = "android", test))]
 mod surface_commit_state;
 #[cfg(any(target_os = "android", test))]

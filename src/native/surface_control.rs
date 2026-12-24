@@ -220,6 +220,7 @@ pub enum SurfaceLayerError {
     Closed,
     Pending,
     InvalidBuffer,
+    NoCurrentBuffer,
     InvalidDamage,
     DamageUnavailable,
     TransformUnavailable,
@@ -456,6 +457,13 @@ struct Pending {
     state: Arc<State>,
     previous: Option<(HardwareBuffer, Arc<ReleaseSlot>)>,
 }
+/// An explicit visibility request for an app-owned child layer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SurfaceLayerVisibility {
+    Hidden,
+    Shown,
+}
+
 /// A child layer of this app's own live producer window. Holds the parent
 /// exclusively, and owns one pending transaction and its current immutable
 /// buffer. An optional previous release token never exposes the current buffer.
@@ -488,6 +496,34 @@ impl<'window> AppSurfaceLayer<'window> {
             _owned_parent: None,
         })
     }
+    /// Change visibility of this child without submitting another buffer or
+    /// taking ownership of any fence. Showing requires an existing buffer;
+    /// a buffer transaction still pending rejects the request. No previous
+    /// release receipt is consumed, and the next buffer submission shows
+    /// the layer as usual. Success means submitted, not displayed.
+    pub fn request_visibility(
+        &mut self,
+        visibility: SurfaceLayerVisibility,
+    ) -> Result<(), SurfaceLayerError> {
+        let control = self.control.ok_or(SurfaceLayerError::Closed)?;
+        if self.pending.as_ref().is_some_and(|p| p.state.status() == SurfaceCommitStatus::Pending) {
+            return Err(SurfaceLayerError::Pending);
+        }
+        let state = match visibility {
+            SurfaceLayerVisibility::Hidden => 0,
+            SurfaceLayerVisibility::Shown if self.current.is_some() => 1,
+            SurfaceLayerVisibility::Shown => return Err(SurfaceLayerError::NoCurrentBuffer),
+        };
+        let tx = Tx::new(self.api)?;
+        // SAFETY: both handles belong to this app's child and live through
+        // submission. These are property-only transactions on its owner thread.
+        unsafe {
+            (self.api.visibility)(tx.raw.as_ptr(), control.as_ptr(), state);
+            (self.api.apply)(tx.raw.as_ptr());
+        }
+        Ok(())
+    }
+
     /// Submit a private immutable app buffer for this child layer.
     /// # Safety
     /// The buffer is app-owned and has no unsynchronized CPU/GPU writer.

@@ -11,7 +11,7 @@ use lutin_android_bridge::native::{
     LayerOpacity, LayerPlacement, NativeFrameBudgetResult, NativeFrameBudgetTicket,
     NativePresentationTarget, NativeSyncFence, NativeWindow, PixelFormat, PixelRect,
     RetiredSurfaceBuffer, SurfaceBufferStyle, SurfaceCommit, SurfaceCommitStatus,
-    SurfaceComposition, SurfaceLayerError, SurfaceReclaim, SurfaceReleaseStatus, SyncFenceStatus,
+    SurfaceComposition, SurfaceLayerError, SurfaceLayerVisibility, SurfaceReclaim, SurfaceReleaseStatus, SyncFenceStatus,
     TimerClock,
 };
 use std::{
@@ -293,6 +293,14 @@ impl Probe {
                     self.phase = Phase::Finished;
                     return false;
                 }
+                if self.layer.request_visibility(SurfaceLayerVisibility::Hidden).is_err()
+                    || self.layer.request_visibility(SurfaceLayerVisibility::Shown).is_err()
+                {
+                    log(c"LutinRS own SurfaceControl property-only visibility submission failed");
+                    self.phase = Phase::Finished;
+                    return false;
+                }
+                marker("verified own SurfaceControl visibility submitted without replacing its buffer", self.instance);
                 if self.attach_timeline {
                     match NativeFrameBudgetTicket::request(u64::MAX) {
                         Ok(ticket) => {
@@ -695,6 +703,11 @@ pub(crate) fn start(
         .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
         .map_err(|_| ())?;
     let mut layer = AppSurfaceLayer::from_owned_window(window).map_err(|_| ())?;
+    if layer.request_visibility(SurfaceLayerVisibility::Shown)
+        != Err(SurfaceLayerError::NoCurrentBuffer)
+    {
+        return Err(());
+    }
     let buffer = fresh_buffer()?;
     let first_allocation = buffer.as_raw().as_ptr().addr();
     let damage = PixelRect::new(0, 0, 1, 1).ok_or(())?;

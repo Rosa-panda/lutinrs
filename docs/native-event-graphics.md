@@ -704,3 +704,18 @@ The API 35 fixture imports a terminal app EGL fence and rejects a local
 ordinary descriptor, verifying descriptor identity on both paths.
 Sources: [Linux sync-file UAPI and driver](https://github.com/torvalds/linux/blob/v6.6/drivers/dma-buf/sync_file.c)
 and [Bionic fcntl](https://android.googlesource.com/platform/bionic/+/3623d80675e5321b92c2d88a7b7ec6bd998d81d5/libc/include/fcntl.h).
+
+### Hide or show the app's existing child layer without re-uploading it
+
+`AppSurfaceLayer::request_visibility` submits a property-only transaction
+on the same owner thread. It does not create a buffer, transfer a fence,
+or consume a previous release receipt. It rejects showing an empty
+layer and refuses changes while a buffer transaction is pending. A
+subsequent buffer submission shows the layer as before. Success is not
+evidence that a particular frame became visible on a real display.
+The API 35 fixture hides and shows its own completed child and later
+verifies that the original allocation still follows the normal release
+and reuse route.
+
+See Android's [SurfaceControl NDK transaction contracts](https://developer.android.com/ndk/reference/group/native-activity)
+and the [Android SurfaceComposerClient layer visibility implementation](https://github.com/LineageOS/android_frameworks_native/blob/lineage-22.1/libs/gui/SurfaceComposerClient.cpp).

@@ -157,6 +157,7 @@ if (( api >= 29 )); then
         [[ "$observed" == "$pid" ]] || break
         output=$(adb_cmd logcat -d -v threadtime --pid="$pid" -s 'lutinrs-native:I' '*:S')
         if grep -Eq "LutinRS verified own SurfaceControl completion instance=$instance$" <<< "$output" \
+            && grep -Eq "LutinRS verified own SurfaceControl visibility submitted without replacing its buffer instance=$instance$" <<< "$output" \
             && grep -Eq "LutinRS verified own SurfaceControl replacement instance=$instance$" <<< "$output" \
             && grep -Eq "LutinRS verified own SurfaceControl full after partial completed instance=$instance$" <<< "$output" \
             && { (( api < 31 )) || grep -Eq "LutinRS verified own SurfaceControl opaque default restored instance=$instance$" <<< "$output"; }; then
@@ -175,6 +176,7 @@ if (( api >= 29 )); then
     done
     if (( ! composed )); then printf '%s\n' "$output" >&2; exit 1; fi
     grep -E "LutinRS (received own previous SurfaceControl release fence|received no reusable previous SurfaceControl buffer|verified own previous SurfaceControl fence signaled|verified own SurfaceControl buffer reused) instance=$instance$" <<< "$output"
+    grep -E "LutinRS verified own SurfaceControl visibility submitted without replacing its buffer instance=$instance$" <<< "$output"
     grep -E "LutinRS verified own SurfaceControl first partial damage rejected instance=$instance$" <<< "$output" ||
         { printf '%s\n' "$output" >&2; exit 1; }
     grep -E "LutinRS verified own SurfaceControl partial damage completed instance=$instance$" <<< "$output" ||
