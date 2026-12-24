@@ -68,3 +68,14 @@ fd afterward. No descriptor or raw channel ID is exported. Neither
 sampling configuration, a shared-memory reader, nor a high sampling rate
 is implied. The virtual fixture distinguishes a created channel from
 unavailable transport or native refusal.
+
+### Read only the last value in a bounded motion batch
+
+`read_latest_batch` is for update loops that do not need every sample.
+One native read consumes at most 32 records and retains each enabled
+kind's last valid timestamp, value and accuracy. Replaced readings
+count as coalesced; invalid or stale records count as skipped. Zero is
+a no-op. The call neither caches older readings nor implies the two
+sensor values are simultaneous. Use the full batch for integration
+and other work that relies on every sample. See
+[the Android sensor queue ABI](https://developer.android.com/ndk/reference/group/sensor#asensoreventqueue_getevents).

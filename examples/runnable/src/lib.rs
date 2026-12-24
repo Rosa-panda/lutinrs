@@ -1500,10 +1500,38 @@ fn verify_virtual_motion_sensor(
                 }
             }
         }
-        queue.close().map_err(|e| e.to_string())?;
         if !restarted {
             return Err("virtual sensor restart produced no current boot-time samples".into());
         }
+        let empty = queue.read_latest_batch(0).map_err(|e| e.to_string())?;
+        if empty != lutin_android_bridge::native::LatestMotionBatch::default() {
+            return Err("zero-budget motion read returned a record".into());
+        }
+        let cutoff = Instant::now() + Duration::from_millis(1500);
+        let mut found = false;
+        while Instant::now() < cutoff {
+            let _ = queue.poll_once(Duration::from_millis(100)).map_err(|e| e.to_string())?;
+            let batch = queue.read_latest_batch(4).map_err(|e| e.to_string())?;
+            let records = usize::from(batch.accelerometer.is_some()) + batch.coalesced + batch.skipped;
+            if batch.gyroscope.is_some() || records > 4 {
+                return Err("latest motion read did not honor the enabled sensor and batch budget".into());
+            }
+            if let Some(reading) = batch.accelerometer {
+                if reading.sample.timestamp_nanos < start || reading.sample.sensor != MotionSensor::Accelerometer {
+                    return Err("latest motion read accepted stale sensor data".into());
+                }
+                found = true;
+                break;
+            }
+        }
+        if !found || !queue.disable(MotionSensor::Accelerometer).map_err(|e| e.to_string())? {
+            return Err("latest motion fixture did not receive a current reading".into());
+        }
+        let disabled = queue.read_latest_batch(4).map_err(|e| e.to_string())?;
+        if disabled.accelerometer.is_some() || disabled.gyroscope.is_some() || disabled.coalesced != 0 {
+            return Err("latest motion read replayed a disabled sensor".into());
+        }
+        queue.close().map_err(|e| e.to_string())?;
         Ok(())
     })
     .join()
@@ -1511,6 +1539,7 @@ fn verify_virtual_motion_sensor(
     log::info!("LutinRS verified virtual NDK sensor event batches with timing request");
     log::info!("LutinRS verified native virtual sensor restart with boot-time sample boundary");
     log::info!("LutinRS verified native sensor period update without reregistering");
+    log::info!("LutinRS verified bounded last motion readings from enabled virtual sensor only");
     log::info!("LutinRS verified native motion status alongside virtual samples");
     Ok(())
 }

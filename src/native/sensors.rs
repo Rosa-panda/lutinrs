@@ -6,7 +6,7 @@ pub use proximity::ProximitySensorQueue;
 
 use super::sensor_types::SensorEpoch;
 use super::{
-    FdToken, LoopError, MotionAccuracy, MotionSample, MotionSampleWithAccuracy, MotionSampling,
+    FdToken, LatestMotionBatch, LoopError, MotionAccuracy, MotionSample, MotionSampleWithAccuracy, MotionSampling,
     MotionSensor, MotionSensorCapabilities, MotionSensorProperties, NativeLooper, PollOutcome, SensorBatch, SensorError,
     SharedMemory, SharedMemoryError, TimerClock,
 };
@@ -468,6 +468,21 @@ impl MotionSensorQueue<'_> {
             let accuracy = MotionAccuracy::from_native(unsafe { raw_accuracy.read() });
             out[index] = MotionSampleWithAccuracy { sample, accuracy };
         })
+    }
+
+    /// Consume one read of at most 32 native records, retaining only the
+    /// latest accepted value per kind in that batch. Zero requests no
+    /// records, and additional samples may be left pending. Use read_batch
+    /// for workloads that require every sample in order.
+    pub fn read_latest_batch(&mut self, max_native_records: usize) -> Result<LatestMotionBatch, SensorError> {
+        let mut latest = LatestMotionBatch::default();
+        let batch = self.read_motion_batch(max_native_records, |_, sample, raw_accuracy| {
+            // SAFETY: synchronously borrowed from a checked native motion vector.
+            let accuracy = MotionAccuracy::from_native(unsafe { raw_accuracy.read() });
+            latest.accept(MotionSampleWithAccuracy { sample, accuracy });
+        })?;
+        latest.skipped = batch.skipped;
+        Ok(latest)
     }
 
     fn read_motion_batch(

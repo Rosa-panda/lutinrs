@@ -92,6 +92,29 @@ pub struct SensorBatch {
     pub samples: usize,
     pub skipped: usize,
 }
+/// The last accepted record per sensor in one bounded read. It is not
+/// a synchronized pair or a cache of previous batches.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct LatestMotionBatch {
+    pub accelerometer: Option<MotionSampleWithAccuracy>,
+    pub gyroscope: Option<MotionSampleWithAccuracy>,
+    /// Valid records superseded within this batch.
+    pub coalesced: usize,
+    /// Native records rejected by the queue's existing validation.
+    pub skipped: usize,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl LatestMotionBatch {
+    pub(super) fn accept(&mut self, reading: MotionSampleWithAccuracy) {
+        let slot = match reading.sample.sensor {
+            MotionSensor::Accelerometer => &mut self.accelerometer,
+            MotionSensor::Gyroscope => &mut self.gyroscope,
+        };
+        self.coalesced += usize::from(slot.replace(reading).is_some());
+    }
+}
+
 /// Sampling and the maximum reporting delay requested of Android.
 /// A zero reporting delay means streaming. Registering a batching request
 /// does not guarantee hardware FIFO delivery.
@@ -319,6 +342,24 @@ impl std::error::Error for SensorError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn coalesces_each_enabled_kind_without_changing_its_accuracy() {
+        let sample = |sensor, timestamp_nanos, accuracy| MotionSampleWithAccuracy {
+            sample: MotionSample { sensor, timestamp_nanos, xyz: [0.0, 1.0, 2.0] },
+            accuracy,
+        };
+        let accel = sample(MotionSensor::Accelerometer, 3, MotionAccuracy::Medium);
+        let gyro = sample(MotionSensor::Gyroscope, 2, MotionAccuracy::Low);
+        let mut batch = LatestMotionBatch::default();
+        batch.accept(sample(MotionSensor::Accelerometer, 1, MotionAccuracy::Low));
+        batch.accept(gyro);
+        batch.accept(accel);
+        assert_eq!(batch.accelerometer, Some(accel));
+        assert_eq!(batch.gyroscope, Some(gyro));
+        assert_eq!((batch.coalesced, batch.skipped), (1, 0));
+        assert_eq!(LatestMotionBatch::default().accelerometer, None);
+    }
+
     #[test]
     fn static_sensor_metadata_does_not_invent_rate_or_resolution() {
         for invalid in [f32::NAN, f32::INFINITY, 0.0, -1.0] {

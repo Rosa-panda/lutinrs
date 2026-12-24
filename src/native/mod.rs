@@ -56,7 +56,7 @@ pub use sealed_memory::{
 #[cfg(target_os = "android")]
 mod shared_memory;
 pub use sensor_types::{
-    MotionAccuracy, MotionDirectRate, MotionReportingMode, MotionSample, MotionSampleWithAccuracy,
+    LatestMotionBatch, MotionAccuracy, MotionDirectRate, MotionReportingMode, MotionSample, MotionSampleWithAccuracy,
     MotionSampling, MotionSensor, MotionSensorCapabilities, MotionSensorProperties, SensorBatch,
     ProximityProperties, ProximitySample, ProximityWakePolicy, SensorError,
 };
