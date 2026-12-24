@@ -626,6 +626,35 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     0
 }
 
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyAppByteRegion(
+    raw: *mut c_void,
+    _: *mut c_void,
+    bytes: *mut c_void,
+    ints: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::Error;
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 1 };
+    let (Some(bytes), Some(ints)) = (NonNull::new(bytes), NonNull::new(ints)) else { return 2 };
+    let mut out = [0x7b_u8; 8];
+    if unsafe { env.byte_array_region_into(ints, 0, &mut out[..1]) }
+        != Err(Error::UnexpectedJavaType("byte[]"))
+        || unsafe { env.byte_array_region_into(bytes, 4, &mut out[..3]) } != Err(Error::ArrayTooLarge)
+        || unsafe { env.byte_array_region_into(bytes, usize::MAX, &mut out[..1]) } != Err(Error::ArrayTooLarge)
+        || out != [0x7b; 8]
+    {
+        return 3;
+    }
+    if unsafe { env.byte_array_region_into(bytes, 1, &mut out[1..5]) }.is_err()
+        || unsafe { env.byte_array_region_into(bytes, 6, &mut []) }.is_err()
+        || unsafe { env.byte_array_region_into(bytes, 7, &mut []) } != Err(Error::ArrayTooLarge)
+        || out != [0x7b, 0, 0x80, 0xff, 0x41, 0x7b, 0x7b, 0x7b]
+    {
+        return 4;
+    }
+    0
+}
+
 thread_local! {
     static RETAINED_JAVA_MOTION: std::cell::RefCell<Option<lutin_android_bridge::native::AppMotionSnapshot>> =
         const { std::cell::RefCell::new(None) };

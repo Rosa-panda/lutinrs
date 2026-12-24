@@ -140,6 +140,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int verifyOwnKeyEvent(Object event, Object wrong);
     private static native int verifyOwnKeyCharacter(Object mapped, Object unmapped, Object wrong);
     private static native int verifyOwnDeadKey();
+    private static native int verifyAppByteRegion(Object bytes, Object ints);
     private static native int verifyAppDirectBytes(Object direct, Object slice, Object heap,
                                                    Object empty, Object wrong);
 
@@ -1298,6 +1299,10 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             int deadKey = verifyOwnDeadKey();
             if (deadKey == 0) result.putString("lutinrs_java_dead_key", "verified native calls to Android dead-key composition distinguish composed and uncombined characters");
             else result.putInt("lutinrs_java_dead_key_failure", deadKey);
+            int byteRegion = verifyAppByteRegion(
+                    new byte[]{0x55, 0, (byte) 0x80, (byte) 0xff, 0x41, 0x66}, new int[]{0});
+            if (byteRegion == 0) result.putString("lutinrs_java_byte_region", "verified JNI byte array subsection copies into caller storage and preserves sentinel bytes");
+            else result.putInt("lutinrs_java_byte_region_failure", byteRegion);
             int directBytes = checkAppDirectBytes();
             if (directBytes == 0) result.putString("lutinrs_direct_bytes", "verified scoped direct ByteBuffer borrowing uses exact position and limit and rejects heap and wrong types");
             else result.putInt("lutinrs_direct_bytes_failure", directBytes);

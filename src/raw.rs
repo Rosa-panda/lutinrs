@@ -1218,6 +1218,57 @@ impl<'thread> Env<'thread> {
         Ok(same != 0)
     }
 
+    /// Copy exactly the requested Java byte-array region to existing
+    /// Rust storage. The output length is the byte bound. JNI writes
+    /// directly into that slice; no temporary vector or pinned view is kept.
+    /// Wrong types and invalid ranges are rejected before any copy.
+    ///
+    /// # Safety
+    /// `array` must be a live app-owned strong reference valid in this
+    /// JNI frame. Prevent concurrent writes for a stable snapshot.
+    pub unsafe fn byte_array_region_into(
+        &self,
+        array: NonNull<c_void>,
+        offset: usize,
+        output: &mut [u8],
+    ) -> Result<(), Error> {
+        let start = i32::try_from(offset).map_err(|_| Error::ArrayTooLarge)?;
+        let count = i32::try_from(output.len()).map_err(|_| Error::ArrayTooLarge)?;
+        let end = start.checked_add(count).ok_or(Error::ArrayTooLarge)?;
+        let class = self.find_class(c"[B")?;
+        // SAFETY: the caller supplies an app reference valid in this frame.
+        if !unsafe { class.is_instance(array) }? {
+            return Err(Error::UnexpectedJavaType("byte[]"));
+        }
+        let table = self.ready_table()?;
+        // SAFETY: slots checked against the JNI layout and NDK header.
+        let (length, copy) = unsafe {
+            (
+                core::ptr::addr_of!((*table).get_array_length).read(),
+                core::ptr::addr_of!((*table).get_byte_array_region).read(),
+            )
+        };
+        let length = length.ok_or(Error::MissingFunction("GetArrayLength"))?;
+        let copy = copy.ok_or(Error::MissingFunction("GetByteArrayRegion"))?;
+        // SAFETY: the strong [B instance was checked above.
+        let length = unsafe { length(self.ptr.as_ptr(), array.as_ptr()) };
+        if self.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        if end > length {
+            return Err(Error::ArrayTooLarge);
+        }
+        if count != 0 {
+            // SAFETY: range fits this fixed-length Java array, and output
+            // supplies exactly count writable bytes. Signed jbyte preserves bits.
+            unsafe { copy(self.ptr.as_ptr(), array.as_ptr(), start, count, output.as_mut_ptr().cast()) };
+            if self.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        Ok(())
+    }
+
     /// Copy an entire Java float array into caller storage. A short slice
     /// is rejected before copying; storage after the array is untouched.
     /// No Java buffer elements are pinned or kept after this call.
