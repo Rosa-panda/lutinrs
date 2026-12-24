@@ -14,6 +14,10 @@ cat > "$src" <<'C'
 #include <fcntl.h>
 #include <sys/sendfile.h>
 #include <sys/uio.h>
+#include <sys/mman.h>
+static_assert(PROT_READ==1 && MAP_PRIVATE==2);
+static_assert(std::is_same_v<decltype(&mmap64),void*(*)(void*,size_t,int,int,int,off64_t)>);
+static_assert(std::is_same_v<decltype(&munmap),int(*)(void*,size_t)>);
 #include <unistd.h>
 #include <errno.h>
 #include <linux/fs.h>

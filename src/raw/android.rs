@@ -12,6 +12,8 @@ pub use assets::{AppAsset, AppAssetBuffer, AppAssetDir, AppAssets, AssetMode, Na
 #[cfg(target_os = "android")]
 pub use asset_region::AssetRegion;
 #[cfg(target_os = "android")]
+pub use asset_region::AssetReadMapping;
+#[cfg(target_os = "android")]
 #[path = "native_configuration.rs"]
 mod native_configuration;
 #[cfg(target_os = "android")]

@@ -10,7 +10,7 @@ use std::{
     all(test, target_os = "linux", target_env = "gnu")
 ))]
 use {
-    core::ffi::c_void,
+    core::{ffi::c_void, marker::PhantomData, ptr::NonNull},
     std::{io::IoSliceMut, os::fd::AsRawFd},
 };
 
@@ -40,6 +40,38 @@ const _: () = {
 #[link(name = "c")]
 unsafe extern "C" {
     fn preadv64(fd: i32, iov: *const NativeIoVec, count: i32, offset: i64) -> isize;
+    fn mmap64(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut c_void;
+    fn munmap(addr: *mut c_void, len: usize) -> i32;
+}
+
+/// Scoped read-only mapping exposing exactly one stored APK asset extent.
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+pub struct AssetReadMapping<'region> {
+    base: Option<NonNull<u8>>,
+    mapped_len: usize,
+    prefix: usize,
+    length: usize,
+    _region: PhantomData<&'region AssetRegion>,
+}
+
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+impl AssetReadMapping<'_> {
+    pub fn as_bytes(&self) -> &[u8] {
+        let Some(base) = self.base else { return &[]; };
+        // SAFETY: the checked slice excludes alignment padding and stays
+        // in an immutable backing file for the lifetime of this mapping.
+        unsafe { core::slice::from_raw_parts(base.as_ptr().add(self.prefix), self.length) }
+    }
+}
+
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+impl Drop for AssetReadMapping<'_> {
+    fn drop(&mut self) {
+        if let Some(base) = self.base {
+            // SAFETY: exact mmap origin and length, exclusively owned.
+            unsafe { munmap(base.as_ptr().cast(), self.mapped_len) };
+        }
+    }
 }
 
 /// Independent positional reader for a single packaged asset. The underlying
@@ -105,6 +137,53 @@ impl AssetRegion {
             length,
             position: 0,
         })
+    }
+
+    /// Map only this stored window as a read-only slice without moving
+    /// the cursor. Kernel page alignment can include padding, but the
+    /// slice exposes only the checked extent. Empty windows map nothing.
+    ///
+    /// # Safety
+    /// The backing file must remain immutable, including through other
+    /// handles or processes, for the lifetime of the mapping. It must not
+    /// be truncated or hole-punched. If this is uncertain, use reads instead.
+    #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+    pub unsafe fn map_read(&self, max_bytes: usize) -> io::Result<AssetReadMapping<'_>> {
+        let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "asset mapping exceeds bound");
+        let length = usize::try_from(self.length).map_err(|_| invalid())?;
+        if length > max_bytes {
+            return Err(invalid());
+        }
+        if length == 0 {
+            return Ok(AssetReadMapping {
+                base: None, mapped_len: 0, prefix: 0, length: 0, _region: PhantomData,
+            });
+        }
+        if self.file.metadata()?.len() < self.start + self.length {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "APK asset backing file became shorter"));
+        }
+        let page = crate::native::NativePageSize::current()?.bytes() as u64;
+        let prefix = (self.start % page) as usize;
+        let mapped_len = length.checked_add(prefix)
+            .filter(|&len| len <= isize::MAX as usize)
+            .ok_or_else(invalid)?;
+        let aligned = (self.start - prefix as u64) as i64;
+        const PROT_READ: i32 = 1;
+        const MAP_PRIVATE: i32 = 2;
+        // SAFETY: bounded aligned file offset, private non-executable
+        // mapping, and the caller guarantees backing file immutability.
+        let raw = unsafe {
+            mmap64(core::ptr::null_mut(), mapped_len, PROT_READ, MAP_PRIVATE, self.file.as_raw_fd(), aligned)
+        };
+        if raw as usize == usize::MAX {
+            return Err(io::Error::last_os_error());
+        }
+        let Some(base) = NonNull::new(raw.cast::<u8>()) else {
+            // SAFETY: successful mapping at zero cannot back a Rust slice.
+            unsafe { munmap(raw, mapped_len) };
+            return Err(io::Error::other("asset mmap returned address zero"));
+        };
+        Ok(AssetReadMapping { base: Some(base), mapped_len, prefix, length, _region: PhantomData })
     }
 
     /// Read relative to this asset's beginning, independently of its
@@ -293,6 +372,27 @@ mod tests {
         drop(region);
         assert_eq!(child.read_at(0, &mut rest).unwrap(), 2);
         assert_eq!(rest, [b't', b'e', b'n', 0x55]);
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn maps_an_unaligned_nested_window_across_pages_above_four_gib() {
+        let file = fixture();
+        let page = crate::native::NativePageSize::current().unwrap().bytes() as u64;
+        let boundary = (0x1_0000_0000_u64 / page + 1) * page;
+        let start = boundary - 3;
+        file.write_all_at(b"XabcdeY", start).unwrap();
+        let parent = AssetRegion::new(file, start as i64, 7).unwrap();
+        let mut child = parent.subregion(1, 5).unwrap();
+        child.seek(SeekFrom::Start(1)).unwrap();
+        // SAFETY: unlinked test file; no writer is used after setup.
+        assert_eq!(unsafe { child.map_read(4) }.err().unwrap().kind(), io::ErrorKind::InvalidInput);
+        let mapping = unsafe { child.map_read(5) }.unwrap();
+        assert_eq!(mapping.as_bytes(), b"abcde");
+        drop(mapping);
+        assert_eq!(child.stream_position().unwrap(), 1);
+        let empty = child.subregion(5, 0).unwrap();
+        assert!(unsafe { empty.map_read(0) }.unwrap().as_bytes().is_empty());
     }
 
     fn fixture() -> File {

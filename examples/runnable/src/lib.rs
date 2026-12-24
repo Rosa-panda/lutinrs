@@ -7226,6 +7226,21 @@ fn verify_app_assets(
             return Err("APK subregion escaped the parent or moved its cursor".into());
         }
         drop(view);
+        // SAFETY: this is a stored fixture in the immutable installed test APK.
+        if unsafe { nested.map_read(2) }.is_ok() {
+            return Err("asset mapping accepted an undersized budget".into());
+        }
+        {
+            let mapped = unsafe { nested.map_read(3) }?;
+            if mapped.as_bytes() != &FIXTURE[FIXTURE.len() - 5..FIXTURE.len() - 2] {
+                return Err("mapped asset window exposed adjacent APK bytes".into());
+            }
+        }
+        let empty = nested.subregion(3, 0)?;
+        if !unsafe { empty.map_read(0) }?.as_bytes().is_empty() || nested.stream_position()? != 0 {
+            return Err("mapping an asset changed its cursor or exposed bytes for an empty window".into());
+        }
+        log::info!("LutinRS verified read-only mapping of a bounded immutable APK asset window");
         let mut guarded = [0x77; 6];
         if nested.read(&mut guarded)? != 3
             || guarded[..3] != FIXTURE[FIXTURE.len() - 5..FIXTURE.len() - 2]

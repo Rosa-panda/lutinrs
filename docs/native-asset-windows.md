@@ -25,3 +25,14 @@ descriptor to the caller, and positional transfer preserves the asset
 cursor. This avoids a Rust payload buffer, not necessarily all kernel
 copying. The Android fixture checks budget refusal, abort, previous-file
 visibility until commit and checked output bytes.
+
+### Map a stored asset window in place
+
+On Android, `AssetRegion::map_read(max_bytes)` borrows a read-only slice
+of just the selected stored extent using `mmap64`. The mapping aligns
+its file offset to the native page size, but the slice excludes padding.
+It does not copy the payload or move the logical cursor. An empty window
+maps nothing. This requires an immutable backing file, not just a
+read-only descriptor; if that is uncertain, use `read_at`. Compressed
+entries cannot use this descriptor path. See [`mmap(2)`](https://man7.org/linux/man-pages/man2/mmap.2.html)
+and [the Android asset descriptor ABI](https://developer.android.com/ndk/reference/group/asset#aasset_openfiledescriptor64).
