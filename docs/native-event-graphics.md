@@ -195,6 +195,17 @@ counter returns explicit backpressure without dropping any previously
 added count. The kernel reserves the all-ones value. Dropping the senders
 does not signal EOF; arrange shutdown separately.
 
+A worker that owns its wait rather than a Looper can call
+`wait_take_cancellable`. It observes two private FDs in one poll
+and performs one coalescing kernel read for an accepted batch.
+When both are ready in the same observation it returns cancellation
+without draining either FD. Resume by explicitly draining the cancel
+signal; cancellation arriving after the observation is not a rollback.
+See the [Linux eventfd contract](https://man7.org/linux/man-pages/man2/eventfd.2.html)
+and [Bionic read implementation](https://android.googlesource.com/platform/bionic/+/4d233147a032374f91a56ad3dda6594cc7c8f2d7/libc/bionic/eventfd.cpp).
+The Android fixture checks two cancelled calls, exact retained work
+and cancellation counts, and an empty zero-timeout wait.
+
 Host Linux tests use the actual eventfd for concurrent counters, exact
 drain and saturation. The disposable Android fixture checks Looper
 readiness for two Rust workers totaling seven notifications and a

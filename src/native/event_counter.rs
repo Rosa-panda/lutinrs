@@ -38,6 +38,14 @@ pub enum NativePermitWait {
     TimedOut,
 }
 
+/// Result of waiting on a coalescing app-owned eventfd.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeCounterWait {
+    Count(NonZeroU64),
+    Cancelled,
+    TimedOut,
+}
+
 /// An independently owned producer for the same counter. Can move to a
 /// different Rust thread and never blocks on a full counter.
 pub struct NativeEventSender(OwnedFd);
@@ -75,6 +83,19 @@ impl NativeEventCounter {
     /// Dropping all senders does not generate EOF; use a separate shutdown signal.
     pub fn try_take(&mut self) -> io::Result<Option<NonZeroU64>> {
         read_count(&self.0)
+    }
+
+    /// Wait on a worker, then drain the accumulated count in one read.
+    /// If cancellation and work are both ready in the same observation,
+    /// neither is consumed. Drain the separate cancellation counter before
+    /// resuming. A cancellation arriving after work was observed may affect
+    /// the next wait instead. Zero timeout checks readiness without blocking.
+    pub fn wait_take_cancellable(
+        &mut self,
+        timeout: std::time::Duration,
+        cancellation: &NativeEventCounter,
+    ) -> io::Result<NativeCounterWait> {
+        wait_eventfd(&self.0, timeout, cancellation)
     }
 }
 
@@ -116,21 +137,37 @@ impl NativeEventSemaphore {
         timeout: std::time::Duration,
         cancellation: &NativeEventCounter,
     ) -> io::Result<NativePermitWait> {
-        use super::fence_wait::{read_or_cancel_once, wait_until_ready, CancellableReadiness};
-        use std::time::Instant;
-
-        let mut outcome = NativePermitWait::TimedOut;
-        let cancel_fd = cancellation.borrowed_poll_fd();
-        wait_until_ready(timeout, Instant::now, |millis| {
-            match read_or_cancel_once(self.0.as_fd(), cancel_fd, millis)? {
-                CancellableReadiness::Cancelled => outcome = NativePermitWait::Cancelled,
-                CancellableReadiness::Ready if self.try_acquire()? => outcome = NativePermitWait::Acquired,
-                _ => return Ok(false),
-            }
-            Ok(true)
-        })?;
-        Ok(outcome)
+        match wait_eventfd(&self.0, timeout, cancellation)? {
+            NativeCounterWait::Count(count) if count == NonZeroU64::MIN => Ok(NativePermitWait::Acquired),
+            NativeCounterWait::Count(_) => Err(io::Error::other("eventfd semaphore returned more than one permit")),
+            NativeCounterWait::Cancelled => Ok(NativePermitWait::Cancelled),
+            NativeCounterWait::TimedOut => Ok(NativePermitWait::TimedOut),
+        }
     }
+}
+
+fn wait_eventfd(
+    descriptor: &OwnedFd,
+    timeout: std::time::Duration,
+    cancellation: &NativeEventCounter,
+) -> io::Result<NativeCounterWait> {
+    use super::fence_wait::{read_or_cancel_once, wait_until_ready, CancellableReadiness};
+    use std::time::Instant;
+
+    let mut outcome = NativeCounterWait::TimedOut;
+    let cancel_fd = cancellation.borrowed_poll_fd();
+    wait_until_ready(timeout, Instant::now, |millis| {
+        outcome = match read_or_cancel_once(descriptor.as_fd(), cancel_fd, millis)? {
+            CancellableReadiness::Cancelled => NativeCounterWait::Cancelled,
+            CancellableReadiness::Ready => match read_count(descriptor)? {
+                Some(count) => NativeCounterWait::Count(count),
+                None => return Ok(false),
+            },
+            _ => return Ok(false),
+        };
+        Ok(true)
+    })?;
+    Ok(outcome)
 }
 
 fn read_count(fd: &OwnedFd) -> io::Result<Option<NonZeroU64>> {
@@ -233,6 +270,31 @@ mod tests {
             assert_eq!(semaphore.wait_acquire_cancellable(Duration::ZERO, &cancel).unwrap(), NativePermitWait::Acquired);
         }
         assert_eq!(semaphore.wait_acquire_cancellable(Duration::ZERO, &cancel).unwrap(), NativePermitWait::TimedOut);
+    }
+
+    #[test]
+    fn cancelled_coalesced_wait_preserves_later_batches_and_times_out() {
+        use std::time::Duration;
+        let mut work = NativeEventCounter::new().unwrap();
+        let tx = work.sender().unwrap();
+        let mut cancel = NativeEventCounter::new().unwrap();
+        assert_eq!(tx.notify(count(7)).unwrap(), EventNotify::Added);
+        assert_eq!(cancel.sender().unwrap().notify(count(3)).unwrap(), EventNotify::Added);
+        for _ in 0..2 {
+            assert_eq!(work.wait_take_cancellable(Duration::ZERO, &cancel).unwrap(), NativeCounterWait::Cancelled);
+        }
+        assert_eq!(tx.notify(count(2)).unwrap(), EventNotify::Added);
+        assert_eq!(cancel.try_take().unwrap(), Some(count(3)));
+        assert_eq!(work.wait_take_cancellable(Duration::ZERO, &cancel).unwrap(), NativeCounterWait::Count(count(9)));
+        assert_eq!(work.wait_take_cancellable(Duration::ZERO, &cancel).unwrap(), NativeCounterWait::TimedOut);
+
+        let producer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(5));
+            tx.notify(count(21)).unwrap()
+        });
+        assert_eq!(work.wait_take_cancellable(Duration::from_secs(1), &cancel).unwrap(), NativeCounterWait::Count(count(21)));
+        assert_eq!(producer.join().unwrap(), EventNotify::Added);
+        assert_eq!(work.try_take().unwrap(), None);
     }
 
     #[test]

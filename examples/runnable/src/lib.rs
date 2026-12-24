@@ -5845,7 +5845,33 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
             return Err("native eventfd did not coalesce and drain exactly once".into());
         }
         owner.remove(counter_token).map_err(|e| e.to_string())?;
-        log::info!("LutinRS verified native Looper eventfd worker counts");
+        use lutin_android_bridge::native::NativeCounterWait;
+        let mut cancel_counter = NativeEventCounter::new().map_err(|e| e.to_string())?;
+        let batch = std::num::NonZeroU64::new(13).unwrap();
+        let cancel_value = std::num::NonZeroU64::new(3).unwrap();
+        if counter.sender().and_then(|sender| sender.notify(batch)).map_err(|e| e.to_string())?
+            != EventNotify::Added
+            || cancel_counter.sender().and_then(|sender| sender.notify(cancel_value))
+                .map_err(|e| e.to_string())? != EventNotify::Added
+        {
+            return Err("could not queue app worker batch and its cancellation".into());
+        }
+        for _ in 0..2 {
+            if counter.wait_take_cancellable(Duration::ZERO, &cancel_counter).map_err(|e| e.to_string())?
+                != NativeCounterWait::Cancelled
+            {
+                return Err("cancelled worker wait consumed pending signals".into());
+            }
+        }
+        if cancel_counter.try_take().map_err(|e| e.to_string())? != Some(cancel_value)
+            || counter.wait_take_cancellable(Duration::ZERO, &cancel_counter).map_err(|e| e.to_string())?
+                != NativeCounterWait::Count(batch)
+            || counter.wait_take_cancellable(Duration::ZERO, &cancel_counter).map_err(|e| e.to_string())?
+                != NativeCounterWait::TimedOut
+        {
+            return Err("worker wait lost the exact batch or returned spurious work".into());
+        }
+        log::info!("LutinRS verified native Looper eventfd worker counts and cancellable batch drain");
 
         let mut permits = lutin_android_bridge::native::NativeEventSemaphore::new(1)
             .map_err(|e| e.to_string())?;
