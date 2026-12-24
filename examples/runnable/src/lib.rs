@@ -8256,14 +8256,27 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 }
                 log::info!("LutinRS verified app color contrast");
                 // No timing claim: exercise all three distinct clock getters.
+                use lutin_android_bridge::raw::android::AndroidClockSnapshot;
+                let native_before = AndroidClockSnapshot::native()?;
                 let first = env.android_clocks()?;
                 let second = env.android_clocks()?;
+                let native_after = AndroidClockSnapshot::native()?;
                 if second.elapsed_realtime_nanos < first.elapsed_realtime_nanos
                     || second.uptime_millis < first.uptime_millis
                     || second.current_thread_cpu_millis < first.current_thread_cpu_millis
                 {
                     return Err("Android monotonic clock regression".into());
                 }
+                if first.elapsed_realtime_nanos < native_before.elapsed_realtime_nanos
+                    || second.elapsed_realtime_nanos > native_after.elapsed_realtime_nanos
+                    || first.uptime_millis < native_before.uptime_millis
+                    || second.uptime_millis > native_after.uptime_millis
+                    || first.current_thread_cpu_millis < native_before.current_thread_cpu_millis
+                    || second.current_thread_cpu_millis > native_after.current_thread_cpu_millis
+                {
+                    return Err("SDK fields disagreed with their same-thread native clock brackets".into());
+                }
+                log::info!("LutinRS verified all three Android clock values against native clock brackets");
                 log::info!("LutinRS verified Android clock domains");
                 // Query only current app display; mode refresh is not FPS.
                 if let Some(display) = unsafe { env.app_display_info(activity) }? {

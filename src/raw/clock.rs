@@ -12,6 +12,56 @@ pub struct AndroidClockSnapshot {
     pub uptime_millis: u64,
     pub current_thread_cpu_millis: u64,
 }
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_pointer_width = "64")))]
+impl AndroidClockSnapshot {
+    /// Read the same three clock domains and units as SystemClock without
+    /// using JNI or attaching a Java thread. The readings are separate,
+    /// not an atomic snapshot. Thread CPU time belongs only to the caller.
+    pub fn native() -> std::io::Result<Self> {
+        use crate::native::{current_thread_cpu_time, TimerClock};
+        Self::from_native(
+            TimerClock::BootTime.now()?,
+            TimerClock::Monotonic.now()?,
+            current_thread_cpu_time()?,
+        )
+    }
+
+    fn from_native(
+        boot: std::time::Duration, uptime: std::time::Duration, thread: std::time::Duration,
+    ) -> std::io::Result<Self> {
+        fn units(value: u128) -> std::io::Result<u64> {
+            u64::try_from(value)
+                .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "native clock exceeds Android units"))
+        }
+        Ok(Self {
+            elapsed_realtime_nanos: units(boot.as_nanos())?,
+            uptime_millis: units(uptime.as_millis())?,
+            current_thread_cpu_millis: units(thread.as_millis())?,
+        })
+    }
+}
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod native_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn native_android_clock_units_preserve_nanos_and_floor_millis() {
+        let sample = AndroidClockSnapshot::from_native(Duration::from_nanos(3_500_007),
+            Duration::from_nanos(2_999_999), Duration::from_nanos(1_999_999)).unwrap();
+        assert_eq!(sample.elapsed_realtime_nanos, 3_500_007);
+        assert_eq!(sample.uptime_millis, 2);
+        assert_eq!(sample.current_thread_cpu_millis, 1);
+        assert!(AndroidClockSnapshot::from_native(Duration::MAX, Duration::ZERO, Duration::ZERO).is_err());
+        let before = AndroidClockSnapshot::native().unwrap();
+        let after = AndroidClockSnapshot::native().unwrap();
+        assert!(after.elapsed_realtime_nanos >= before.elapsed_realtime_nanos);
+        assert!(after.uptime_millis >= before.uptime_millis);
+        assert!(after.current_thread_cpu_millis >= before.current_thread_cpu_millis);
+    }
+}
+
 impl Env<'_> {
     pub fn android_clocks(&self) -> Result<AndroidClockSnapshot, Error> {
         let class = self.find_class(c"android/os/SystemClock")?;

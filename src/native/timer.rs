@@ -70,6 +70,11 @@ fn clock_now(clock: i32) -> io::Result<Duration> {
     Ok(decode(value)?.unwrap_or_default())
 }
 
+pub(crate) fn current_thread_cpu_time() -> io::Result<Duration> {
+    const CLOCK_THREAD_CPUTIME_ID: i32 = 3;
+    clock_now(CLOCK_THREAD_CPUTIME_ID)
+}
+
 /// Paired clocks for one synchronous scope on the calling native thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NativeWorkTiming {
@@ -87,13 +92,12 @@ pub struct NativeWorkTiming {
 /// measure work on any other thread. If the result is a future, its polling
 /// is not measured. The before/after probes have a small nonzero cost.
 pub fn measure_native_work<T>(work: impl FnOnce() -> T) -> (T, io::Result<NativeWorkTiming>) {
-    const CLOCK_THREAD_CPUTIME_ID: i32 = 3;
     let start = TimerClock::Monotonic
         .now()
-        .and_then(|elapsed| clock_now(CLOCK_THREAD_CPUTIME_ID).map(|cpu| (elapsed, cpu)));
+        .and_then(|elapsed| current_thread_cpu_time().map(|cpu| (elapsed, cpu)));
     let result = work();
     let measurement = start.and_then(|(elapsed_start, cpu_start)| {
-        let cpu_end = clock_now(CLOCK_THREAD_CPUTIME_ID)?;
+        let cpu_end = current_thread_cpu_time()?;
         let elapsed_end = TimerClock::Monotonic.now()?;
         Ok(NativeWorkTiming {
             monotonic_start: elapsed_start,

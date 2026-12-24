@@ -405,6 +405,8 @@ pub use sync_fence::{
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_pointer_width = "64")))]
 mod timer;
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_pointer_width = "64")))]
+pub(crate) use timer::current_thread_cpu_time;
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_pointer_width = "64")))]
 pub use timer::{measure_native_work, NativeTimer, NativeTimerWait, NativeWorkTiming, PeriodicTimerBatch, PeriodicTimerWait, PhaseAlignedTimer, ProcessCpuInterval, ProcessCpuSample, TimerClock, TimerDeadline, TimerSchedule, WallClockTimer, WallClockTimerEvent};
 #[cfg(any(target_os = "android", all(target_os = "linux", test)))]
 mod process_usage;
