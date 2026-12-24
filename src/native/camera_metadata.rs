@@ -68,6 +68,7 @@ pub enum CameraMetadataError {
     MalformedLensIntrinsics,
     MalformedFocusLimits,
     MalformedRawStaticLevels,
+    MalformedTestPatternModes,
     MalformedLegacyLensDistortion,
     MalformedZoomCapabilities,
     MalformedMeteringLimits,
@@ -84,6 +85,61 @@ pub enum CameraMetadataValues<'a> {
     Int64(&'a [i64]),
     Double(&'a [f64]),
     Rational(&'a [CameraRational]),
+}
+
+/// A camera's advertised sensor test pattern. Unknown values are
+/// preserved but not interpreted or enabled by this read-only API.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CameraSensorTestPattern {
+    Off,
+    SolidColor,
+    ColorBars,
+    FadingColorBars,
+    Pn9,
+    Custom1,
+    Other(i32),
+}
+impl CameraSensorTestPattern {
+    pub const fn raw(self) -> i32 {
+        match self {
+            Self::Off => 0, Self::SolidColor => 1, Self::ColorBars => 2,
+            Self::FadingColorBars => 3, Self::Pn9 => 4, Self::Custom1 => 256,
+            Self::Other(n) => n,
+        }
+    }
+    const fn from_raw(n: i32) -> Self {
+        match n {
+            0 => Self::Off, 1 => Self::SolidColor, 2 => Self::ColorBars,
+            3 => Self::FadingColorBars, 4 => Self::Pn9, 256 => Self::Custom1,
+            other => Self::Other(other),
+        }
+    }
+}
+
+/// A validated, borrowed list in device order. No allocation is needed.
+pub struct CameraSensorTestPatterns<'a>(&'a [i32]);
+impl CameraSensorTestPatterns<'_> {
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = CameraSensorTestPattern> + '_ {
+        self.0.iter().copied().map(CameraSensorTestPattern::from_raw)
+    }
+
+    pub fn contains(&self, pattern: CameraSensorTestPattern) -> bool {
+        self.0.contains(&pattern.raw())
+    }
+}
+
+fn available_test_patterns(
+    value: Option<CameraMetadataValues<'_>>,
+) -> Result<Option<CameraSensorTestPatterns<'_>>, CameraMetadataError> {
+    let Some(value) = value else { return Ok(None) };
+    let CameraMetadataValues::Int32(modes) = value else {
+        return Err(CameraMetadataError::MalformedTestPatternModes);
+    };
+    if modes.len() > 64 || !modes.contains(&0) || modes.iter().any(|&mode| mode < 0) {
+        return Err(CameraMetadataError::MalformedTestPatternModes);
+    }
+    Ok(Some(CameraSensorTestPatterns(modes)))
 }
 
 /// Static RAW sensor codes. This does not establish RAW capture support.
@@ -1674,6 +1730,13 @@ mod android {
             }
         }
 
+        /// Read static advertised sensor test patterns. Neither opens the
+        /// camera nor applies any pattern. None means the key is absent.
+        pub fn sensor_test_patterns(&mut self) -> Result<Option<CameraSensorTestPatterns<'_>>, CameraMetadataError> {
+            const MODES: u32 = 0x000e_0019;
+            available_test_patterns(self.entry(MODES)?)
+        }
+
         /// Read static RAW sensor metadata without opening the camera,
         /// requesting permission or taking a capture. Per-frame dynamic
         /// black and white levels remain distinct.
@@ -2036,6 +2099,21 @@ pub use android::{CameraCharacteristicsSource, CameraMetadataRef, CameraMetadata
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_pattern_catalog_is_bounded_and_preserves_device_order() {
+        use CameraMetadataValues::Int32;
+        let values = [4, 0, 256, 512, 2];
+        let list = available_test_patterns(Some(Int32(&values))).unwrap().unwrap();
+        assert!(list.contains(CameraSensorTestPattern::Off));
+        assert!(list.contains(CameraSensorTestPattern::Custom1));
+        assert!(!list.contains(CameraSensorTestPattern::SolidColor));
+        assert!(list.iter().map(CameraSensorTestPattern::raw).eq(values));
+        assert!(available_test_patterns(None).unwrap().is_none());
+        assert!(available_test_patterns(Some(Int32(&[2, 4]))).is_err());
+        assert!(available_test_patterns(Some(Int32(&[0, -1]))).is_err());
+        assert!(available_test_patterns(Some(Int32(&[0; 65]))).is_err());
+    }
 
     #[test]
     fn bayer_range_rejects_missing_or_non_bayer_data_and_preserves_parity() {

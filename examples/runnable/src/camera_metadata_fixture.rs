@@ -453,6 +453,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         Err(CameraMetadataError::MalformedStabilizationModes) => 164,
         Err(CameraMetadataError::MalformedFocusLimits) => 174,
         Err(CameraMetadataError::MalformedRawStaticLevels) => 184,
+        Err(CameraMetadataError::MalformedTestPatternModes) => 191,
     }
 }
 
@@ -654,4 +655,22 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         return 3;
     }
     0
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifySensorTestPattern(
+    _: *mut c_void, _: *mut c_void, camera: i32, count: i32, index: i32, value: i32,
+) -> i32 {
+    use lutin_android_bridge::native::CameraSensorTestPattern;
+    let Ok(id) = std::ffi::CString::new(camera.to_string()) else { return 191 };
+    let Ok(mut source) = CameraCharacteristicsSource::new() else { return 192 };
+    let Ok(mut metadata) = source.characteristics(&id) else { return 193 };
+    let mut view = metadata.view();
+    match view.sensor_test_patterns() {
+        Ok(None) if count == -1 => 0,
+        Ok(Some(list)) if usize::try_from(count).ok() == Some(list.iter().len())
+            && list.contains(CameraSensorTestPattern::Off)
+            && usize::try_from(index).ok().and_then(|i| list.iter().nth(i)).map(CameraSensorTestPattern::raw) == Some(value) => 0,
+        _ => 194,
+    }
 }

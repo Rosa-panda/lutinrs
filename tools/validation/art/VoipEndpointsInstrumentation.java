@@ -85,6 +85,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int verifyFocusLimits(int id, float minimum, float hyperfocal, int calibration);
     private static native int verifyRawStaticLevels(int id, int filter, int white, int a, int b, int c, int d);
     private static native int verifyStaticBayerRange();
+    private static native int verifySensorTestPattern(int id, int count, int index, int value);
     private static native AudioManager.OnCommunicationDeviceChangedListener newCommunicationRouteFixture(ClassLoader loader);
     private static native int communicationRouteFixtureCount();
     private static native AudioManager.OnAudioFocusChangeListener newAudioFocusFixture(ClassLoader loader);
@@ -784,6 +785,17 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         int rawLevels = verifyRawStaticLevels(id, colorFilter == null ? -1 : colorFilter,
                 white == null ? -1 : white, black[0], black[1], black[2], black[3]);
         if (rawLevels != 0) return rawLevels;
+        int[] patterns = characteristics.get(android.hardware.camera2.CameraCharacteristics.SENSOR_AVAILABLE_TEST_PATTERN_MODES);
+        if (patterns == null) {
+            int matched = verifySensorTestPattern(id, -1, -1, -1);
+            if (matched != 0) return matched;
+        } else {
+            if (patterns.length == 0 || patterns.length > 64) return 195;
+            for (int i = 0; i < patterns.length; i++) {
+                int matched = verifySensorTestPattern(id, patterns.length, i, patterns[i]);
+                if (matched != 0) return matched;
+            }
+        }
         return verifyStaticCameraMetadata(id, ae == null ? -1 : ae,
                 awb == null ? -1 : awb, af == null ? -1 : af);
     }
@@ -1513,6 +1525,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 result.putString("lutinrs_camera_auto_locks", "verified native AE and AWB lock availability and exact request bytes without capture");
                 result.putString("lutinrs_camera_focus_limits", "verified native lens focus limits and calibration against Camera2 without capture");
                 result.putString("lutinrs_camera_raw_static_levels", "verified native static RAW sensor metadata against Camera2 without opening a camera");
+                result.putString("lutinrs_camera_test_patterns", "verified native sensor test pattern catalog agrees with Camera2 without enabling a pattern");
                 int bayer = verifyStaticBayerRange();
                 if (bayer == 0) result.putString("lutinrs_camera_static_bayer_range", "verified Bayer static black code lookup with odd RAW subcrop parity and invalid white refusal");
                 else result.putInt("lutinrs_camera_static_bayer_range_failure", bayer);
