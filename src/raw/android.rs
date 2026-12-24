@@ -57,6 +57,10 @@ pub use main_thread::{MainThread, RequestedOrientation};
 #[path = "clock.rs"]
 mod clock;
 pub use clock::AndroidClockSnapshot;
+#[path = "app_process_exit.rs"]
+mod app_process_exit;
+pub use app_process_exit::{AppProcessExit, AppProcessExitError, AppProcessExitQuery, AppProcessExitReason, AppProcessExitStatus};
+
 #[path = "memory.rs"]
 mod memory;
 pub use memory::AppMemoryInfo;

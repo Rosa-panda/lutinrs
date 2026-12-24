@@ -203,6 +203,24 @@ can have already posted work. Explicitly close when the app no longer
 handles Back or when its Activity exits. Do not assume that masking a
 late callback cancels an already committed system navigation.
 
+### Read one prior exit record for this app
+
+`Env::previous_app_process_exit` asks
+[ActivityManager](https://developer.android.com/reference/android/app/ActivityManager#getHistoricalProcessExitReasons(java.lang.String,int,int))
+for at most one specified nonzero PID in the app's own package. The
+bridge verifies the exact PID and both package and defining UIDs
+before reading diagnostic fields, because Android can include an
+externally bound service in the returned list. No process name,
+description, stack trace, or broad process history is fetched.
+
+An unavailable API and a missing record are separate results. A returned
+[ApplicationExitInfo](https://developer.android.com/reference/android/app/ApplicationExitInfo)
+contains a wall-clock time and typed reason; only explicit self exit
+and signal termination interpret the status field. This is a diagnostic,
+not a liveness check: the OS can drop records, and PIDs can be reused.
+Call off the main thread. The disposable emulator state-restore test
+queries the specific old PID after Android stops that app process.
+
 ### Saved-state handoff across process death
 
 The direct NativeActivity fixture uses an opt-in synthetic binary payload

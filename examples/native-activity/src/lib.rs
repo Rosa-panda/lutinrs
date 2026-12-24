@@ -215,6 +215,36 @@ impl NativeActivityHandler for Demo {
         }
         log_instance(id, "create");
         if let Some((source_pid, source_id)) = restored {
+            if source_pid != std::process::id() && env.android_api_level()? >= 30 {
+                use core::num::NonZeroU32;
+                use lutin_android_bridge::raw::android::AppProcessExitQuery;
+                let pid = NonZeroU32::new(source_pid).ok_or(NativeActivityError::AppRejected)?;
+                // Disposable acceptance only: allow the OS's async record
+                // to arrive after am kill. Normal apps should query off UI.
+                let mut received = false;
+                for _ in 0..30 {
+                    match unsafe { env.previous_app_process_exit(activity, pid) } {
+                        Ok(AppProcessExitQuery::Recorded(record)) if record.timestamp_ms != 0 => {
+                            received = true;
+                            break;
+                        }
+                        Ok(AppProcessExitQuery::NotRecorded) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                        _ => {
+                            log(c"LutinRS app exit query rejected the synthetic old PID");
+                            return Err(NativeActivityError::AppRejected);
+                        }
+                    }
+                }
+                if !received {
+                    log(c"LutinRS app exit query did not find the synthetic old PID");
+                    return Err(NativeActivityError::AppRejected);
+                }
+                if let Ok(message) = CString::new(format!(
+                    "LutinRS verified own prior process exit record source_pid={source_pid}"
+                )) {
+                    log(&message);
+                }
+            }
             if let Ok(message) = CString::new(format!(
                 "LutinRS restored exact native saved state source_pid={source_pid} source_instance={source_id} instance={id}"
             )) {
