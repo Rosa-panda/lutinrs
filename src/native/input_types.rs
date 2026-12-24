@@ -38,6 +38,16 @@ impl MotionAction {
         }
     }
 }
+/// Contact transition carried by one app MotionEvent. The pointer ID
+/// can be tracked through a gesture; the index is local to this event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MotionContactChange {
+    Pressed { pointer_id: i32, index: usize },
+    Released { pointer_id: i32, index: usize },
+    PointerCancelled { pointer_id: i32, index: usize },
+    GestureCancelled,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyDetails {
     pub action: i32,
@@ -198,6 +208,33 @@ impl core::fmt::Display for InputError {
 }
 impl std::error::Error for InputError {}
 
+// Public MotionEvent.FLAG_CANCELED is 0x20 in Android 13 and shares
+// INPUT_EVENT_FLAG_CANCELED with Android 15's native input event.
+#[cfg(any(target_os = "android", test))]
+pub(super) fn decode_motion_contact_change(
+    action: MotionAction,
+    flags: i32,
+    id_at: impl FnOnce(usize) -> Option<i32>,
+) -> Result<Option<MotionContactChange>, InputError> {
+    const FLAG_CANCELED: i32 = 0x20;
+    let (index, pressed, cancelled) = match action {
+        MotionAction::Down => (0, true, false),
+        MotionAction::Up => (0, false, false),
+        MotionAction::PointerDown(index) => (index, true, false),
+        MotionAction::PointerUp(index) => (index, false, flags & FLAG_CANCELED != 0),
+        MotionAction::Cancel => return Ok(Some(MotionContactChange::GestureCancelled)),
+        _ => return Ok(None),
+    };
+    let pointer_id = id_at(index).ok_or(InputError::PointerOutOfRange)?;
+    Ok(Some(if pressed {
+        MotionContactChange::Pressed { pointer_id, index }
+    } else if cancelled {
+        MotionContactChange::PointerCancelled { pointer_id, index }
+    } else {
+        MotionContactChange::Released { pointer_id, index }
+    }))
+}
+
 // Android guarantees stable pointer IDs while active, not stable event array
 // positions. https://developer.android.com/develop/ui/views/touch-and-input/gestures/multi
 #[cfg(any(target_os = "android", test))]
@@ -264,6 +301,21 @@ impl ManagedInputReadFailures {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn contact_change_distinguishes_pointer_and_gesture_cancellation() {
+        let id_at = |index: usize| [2, 8].get(index).copied();
+        let action = MotionAction::from_raw(0x106);
+        assert_eq!(decode_motion_contact_change(action, 0, id_at),
+            Ok(Some(MotionContactChange::Released { pointer_id: 8, index: 1 })));
+        assert_eq!(decode_motion_contact_change(action, 0x20, id_at),
+            Ok(Some(MotionContactChange::PointerCancelled { pointer_id: 8, index: 1 })));
+        assert_eq!(decode_motion_contact_change(MotionAction::Cancel, 0, |_| panic!("gesture cancel has no index")),
+            Ok(Some(MotionContactChange::GestureCancelled)));
+        assert_eq!(decode_motion_contact_change(MotionAction::Move, 0, |_| panic!("move has no action index")), Ok(None));
+        assert_eq!(decode_motion_contact_change(MotionAction::PointerUp(2), 0, id_at),
+            Err(InputError::PointerOutOfRange));
+    }
+
     #[test]
     fn motion_ids_resolve_in_requested_order_without_assuming_event_index() {
         assert_eq!(resolve_motion_pointer_ids(&[8, 2, 8], [2, 8]), Some([1, 0, 1]));

@@ -159,6 +159,46 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     }
 
     private static native int inspectMultiMotionEvent(boolean reversed);
+    private static native int inspectContactChange(int kind, int pointerId, int index);
+
+    private static int checkMotionContactChanges() {
+        final int second = 1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT;
+        // action, pointer count, flags, expected transition, changed ID, index
+        int[][] cases = {
+            {MotionEvent.ACTION_DOWN, 1, 0, 1, 2, 0},
+            {MotionEvent.ACTION_POINTER_DOWN | second, 2, 0, 1, 8, 1},
+            {MotionEvent.ACTION_POINTER_UP | second, 2, 0, 2, 8, 1},
+            {MotionEvent.ACTION_POINTER_UP | second, 2, MotionEvent.FLAG_CANCELED, 3, 8, 1},
+            {MotionEvent.ACTION_UP, 1, 0, 2, 2, 0},
+            {MotionEvent.ACTION_CANCEL, 2, MotionEvent.FLAG_CANCELED, 4, -1, -1},
+            {MotionEvent.ACTION_MOVE, 2, 0, 0, -1, -1}
+        };
+        int fixture = 0;
+        for (int[] test : cases) {
+            fixture++;
+            MotionEvent.PointerProperties[] properties = new MotionEvent.PointerProperties[test[1]];
+            MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[test[1]];
+            for (int i = 0; i < test[1]; i++) {
+                properties[i] = new MotionEvent.PointerProperties();
+                properties[i].id = i == 0 ? 2 : 8;
+                properties[i].toolType = MotionEvent.TOOL_TYPE_FINGER;
+                coords[i] = pointerCoords(1.0f + i, 2.0f, 0.5f);
+            }
+            MotionEvent event = MotionEvent.obtain(2000L, 2010L, test[0], test[1],
+                    properties, coords, 0, 0, 1.0f, 1.0f, 0, 0,
+                    android.view.InputDevice.SOURCE_TOUCHSCREEN, test[2]);
+            try {
+                int copied = copyOwnMotionEvent(event, new Object());
+                if (copied != 0) return fixture * 100 + copied;
+            } finally {
+                event.recycle();
+            }
+            int status = inspectContactChange(test[3], test[4], test[5]);
+            if (status != 0) return fixture * 100 + 50 + status;
+        }
+        return 0;
+    }
+
 
     private static MotionEvent.PointerCoords pointerCoords(float x, float y, float pressure) {
         MotionEvent.PointerCoords value = new MotionEvent.PointerCoords();
@@ -1063,6 +1103,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             int multiMotion = checkMultiMotionEventCopy();
             if (multiMotion == 0) result.putString("lutinrs_java_multi_motion", "verified stable pointer IDs across both event orders, coordinate history and native gesture metadata on ART");
             else result.putInt("lutinrs_java_multi_motion_error", multiMotion);
+            int contactChanges = checkMotionContactChanges();
+            if (contactChanges == 0) result.putString("lutinrs_java_contact_changes", "verified app contact edges distinguish pointer cancellation from a normal release and gesture cancellation on ART");
+            else result.putInt("lutinrs_java_contact_changes_error", contactChanges);
             if (hardware == 0) {
                 result.putString("lutinrs_java_hardware_buffer", "verified independent app HardwareBuffer owners across JNI on ART");
                 result.putString("lutinrs_hardware_buffer_identity", "same allocation across JNI handoffs with different identity for a separate allocation");

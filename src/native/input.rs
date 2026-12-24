@@ -2,7 +2,7 @@
 //! event injection, key logging or other-window access.
 use super::{
     AppKeySnapshot, NativeMotionMetadata, FdToken, InputError, KeyDetails, LoopError, MotionAction, MotionAxesSample, MotionAxis,
-    MotionBatchPointer, MotionCoordinateSpaces, MotionSampleTime, NativeLooper, PointerSample,
+    MotionBatchPointer, MotionContactChange, MotionCoordinateSpaces, MotionSampleTime, NativeLooper, PointerSample,
     PointerTool, PollOutcome,
 };
 use core::{
@@ -196,6 +196,24 @@ impl MotionEvent<'_> {
     pub fn action(&self) -> MotionAction {
         MotionAction::from_raw(unsafe { AMotionEvent_getAction(self.ptr.as_ptr()) })
     }
+    /// Decode this app event's contact edge without dispatching or tracking a
+    /// gesture. A cancelled pointer release is not a normal release. A
+    /// gesture-wide cancellation has no pointer index, even if coordinates
+    /// are present. Move and other non-contact actions return None.
+    pub fn contact_change(&self) -> Result<Option<MotionContactChange>, InputError> {
+        let action = self.action();
+        let event = self.ptr.as_ptr();
+        // SAFETY: native motion event remains live and immutable.
+        let flags = if matches!(action, MotionAction::PointerUp(_)) {
+            unsafe { AMotionEvent_getFlags(event) }
+        } else {
+            0
+        };
+        super::input_types::decode_motion_contact_change(action, flags, |index| {
+            (index < self.pointer_count()).then(|| unsafe { AMotionEvent_getPointerId(event, index) })
+        })
+    }
+
     /// Copy event-wide gesture metadata without walking pointer samples.
     pub fn metadata(&self) -> NativeMotionMetadata {
         let event = self.ptr.as_ptr();

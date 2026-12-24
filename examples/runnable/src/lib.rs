@@ -588,6 +588,30 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspec
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspectContactChange(
+    _: *mut c_void,
+    _: *mut c_void,
+    kind: i32,
+    pointer_id: i32,
+    index: i32,
+) -> i32 {
+    use lutin_android_bridge::native::MotionContactChange;
+    let Some(owner) = RETAINED_JAVA_MOTION.with(|state| state.take()) else { return 1; };
+    let borrowed = owner.event();
+    let Some(event) = borrowed.motion() else { return 2; };
+    let index = index as usize;
+    let expected = match kind {
+        0 => None,
+        1 => Some(MotionContactChange::Pressed { pointer_id, index }),
+        2 => Some(MotionContactChange::Released { pointer_id, index }),
+        3 => Some(MotionContactChange::PointerCancelled { pointer_id, index }),
+        4 => Some(MotionContactChange::GestureCancelled),
+        _ => return 3,
+    };
+    if event.contact_change() == Ok(expected) { 0 } else { 4 }
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspectMultiMotionEvent(
     _: *mut c_void,
     _: *mut c_void,

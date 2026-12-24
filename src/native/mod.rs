@@ -78,7 +78,7 @@ pub use sensors::{
     AppMotionSensors, DirectMotionChannel, DirectMotionChannelError, MotionSensorQueue, ProximitySensorQueue,
 };
 mod input_types;
-pub use input_types::{AppKeySnapshot, NativeMotionMetadata, InputError, KeyDetails, MotionAction, MotionAxesSample, MotionAxis, MotionBatchPointer, MotionCoordinateSpaces, MotionSampleTime, PointerSample, PointerTool};
+pub use input_types::{AppKeySnapshot, NativeMotionMetadata, InputError, KeyDetails, MotionAction, MotionAxesSample, MotionAxis, MotionBatchPointer, MotionContactChange, MotionCoordinateSpaces, MotionSampleTime, PointerSample, PointerTool};
 #[cfg(target_os = "android")]
 mod input;
 #[cfg(target_os = "android")]
