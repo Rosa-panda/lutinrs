@@ -57,6 +57,12 @@ pub use main_thread::{MainThread, RequestedOrientation};
 #[path = "clock.rs"]
 mod clock;
 pub use clock::AndroidClockSnapshot;
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+#[path = "app_startup.rs"]
+mod app_startup;
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+pub use app_startup::{AppStartupError, AppStartupQuery, AppStartupTiming};
+
 #[path = "app_process_exit.rs"]
 mod app_process_exit;
 pub use app_process_exit::{AppProcessExit, AppProcessExitError, AppProcessExitQuery, AppProcessExitReason, AppProcessExitStatus};

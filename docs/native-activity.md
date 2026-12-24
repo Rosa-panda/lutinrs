@@ -221,6 +221,20 @@ not a liveness check: the OS can drop records, and PIDs can be reused.
 Call off the main thread. The disposable emulator state-restore test
 queries the specific old PID after Android stops that app process.
 
+### Read Android launch timing for this process
+
+On API 35+, `app_startup_timing` looks at at most eight of this app's
+[ApplicationStartInfo records](https://developer.android.com/reference/android/app/ApplicationStartInfo)
+from the system and keeps the newest launch timestamp matching the current
+PID and UID. It does not request the launch Intent or descriptions. This
+is historical platform data: PIDs may be reused and a record may arrive
+incomplete. The native launch timestamp uses the monotonic clock.
+The first-frame and fully-drawn markers are optional, and negative
+intervals are not presented as durations. These are not measurements of
+display presentation, perceived latency, or rendering throughput. The
+disposable API 35 fixture verifies a cold process launch timestamp against
+the native monotonic clock, separate from the previous-process exit record.
+
 ### Saved-state handoff across process death
 
 The direct NativeActivity fixture uses an opt-in synthetic binary payload

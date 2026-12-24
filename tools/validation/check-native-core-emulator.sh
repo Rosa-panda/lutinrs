@@ -279,10 +279,14 @@ verify_native_state_after_process_death() {
             logs=$(adb_cmd logcat -d -v threadtime --pid="$observed" -s 'lutinrs-native:I' '*:S')
             if python3 "$validator" settled "$observed" <<< "$logs" >/dev/null \
                 && grep -Eq "^\S+\s+\S+\s+$observed\s+$observed\s+I\s+lutinrs-native:\s+LutinRS restored exact native saved state source_pid=$old source_instance=$instance instance=[1-9][0-9]*$" <<< "$logs" \
-                && { (( api < 30 )) || grep -Eq "^\S+\s+\S+\s+$observed\s+$observed\s+I\s+lutinrs-native:\s+LutinRS verified own prior process exit record source_pid=$old$" <<< "$logs"; }; then
+                && { (( api < 30 )) || grep -Eq "^\S+\s+\S+\s+$observed\s+$observed\s+I\s+lutinrs-native:\s+LutinRS verified own prior process exit record source_pid=$old$" <<< "$logs"; } \
+                && { (( api < 35 )) || grep -Eq "^\S+\s+\S+\s+$observed\s+$observed\s+I\s+lutinrs-native:\s+LutinRS verified own cold process startup on the monotonic clock$" <<< "$logs"; }; then
                 grep -E "LutinRS restored exact native saved state source_pid=$old source_instance=$instance " <<< "$logs"
                 if (( api >= 30 )); then
                     grep -E "LutinRS verified own prior process exit record source_pid=$old$" <<< "$logs"
+                fi
+                if (( api >= 35 )); then
+                    grep -F "LutinRS verified own cold process startup on the monotonic clock" <<< "$logs"
                 fi
                 printf 'NativeActivity verified saved state after process death: %s -> %s.\n' "$old" "$observed"
                 return 0

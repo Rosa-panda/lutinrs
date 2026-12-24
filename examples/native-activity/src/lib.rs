@@ -244,6 +244,33 @@ impl NativeActivityHandler for Demo {
                 )) {
                     log(&message);
                 }
+                if env.android_api_level()? >= 35 {
+                    use lutin_android_bridge::{native::TimerClock, raw::android::AppStartupQuery};
+                    let mut observed_start = false;
+                    for _ in 0..30 {
+                        match unsafe { env.app_startup_timing(activity) } {
+                            Ok(AppStartupQuery::Recorded(timing)) => {
+                                let now = TimerClock::Monotonic.now().map_err(|_| NativeActivityError::AppRejected)?;
+                                if timing.launch.is_zero() || timing.launch > now {
+                                    log(c"LutinRS app startup timing was outside the monotonic clock");
+                                    return Err(NativeActivityError::AppRejected);
+                                }
+                                observed_start = true;
+                                break;
+                            }
+                            Ok(AppStartupQuery::NotRecorded) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                            _ => {
+                                log(c"LutinRS app startup timing query failed");
+                                return Err(NativeActivityError::AppRejected);
+                            }
+                        }
+                    }
+                    if !observed_start {
+                        log(c"LutinRS app startup record was unavailable");
+                        return Err(NativeActivityError::AppRejected);
+                    }
+                    log(c"LutinRS verified own cold process startup on the monotonic clock");
+                }
             }
             if let Ok(message) = CString::new(format!(
                 "LutinRS restored exact native saved state source_pid={source_pid} source_instance={source_id} instance={id}"
