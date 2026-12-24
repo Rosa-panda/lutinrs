@@ -224,6 +224,71 @@ for ((attempt=0;attempt<16;attempt++)); do
 done
 if (( ! input_verified )); then printf '%s\n' "$output" >&2; exit 1; fi
 printf 'Own native input projection and managed queue teardown verified PID %s instance %s.\n' "$pid" "$instance"
+# Preserve the task while killing only its stopped app process. Force-stop
+# is used only before this independent scenario, never between save/restore.
+verify_native_state_after_process_death() {
+    local old="" instance="" state="" logs="" observed="" saved=0 killed=0
+    local -a launch_state=(shell am start -W -a android.intent.action.MAIN
+        -c android.intent.category.LAUNCHER -f 0x10200000 -n "$launch"
+        --ez lutinrs-native-check-save true)
+    adb_cmd shell am force-stop "$package"
+    adb_cmd "${launch_state[@]}"
+    for ((attempt=0;attempt<20;attempt++)); do
+        old=$(adb_cmd shell pidof -s "$package" | tr -d '\r' || true)
+        if [[ "$old" =~ ^[0-9]+$ ]]; then
+            logs=$(adb_cmd logcat -d -v threadtime --pid="$old" -s 'lutinrs-native:I' '*:S')
+            if state=$(python3 "$validator" settled "$old" <<< "$logs"); then
+                read -r instance _ <<< "$state"
+                # A no-op wait for a second settled sample rejects transient
+                # first windows during launch-time Activity recreation.
+                sleep 0.5
+                logs=$(adb_cmd logcat -d -v threadtime --pid="$old" -s 'lutinrs-native:I' '*:S')
+                if [[ "$(python3 "$validator" settled "$old" <<< "$logs")" == "$state" ]]; then
+                    break
+                fi
+                instance=""
+            fi
+        fi
+        sleep 0.5
+    done
+    [[ "$old" =~ ^[0-9]+$ && "$instance" =~ ^[0-9]+$ ]] || return 1
+    adb_cmd shell input keyevent KEYCODE_HOME
+    for ((attempt=0;attempt<24;attempt++)); do
+        logs=$(adb_cmd logcat -d -v threadtime --pid="$old" -s 'lutinrs-native:I' '*:S')
+        if grep -Eq "LutinRS direct NativeActivity save instance=$instance$" <<< "$logs" \
+            && grep -Eq "LutinRS direct NativeActivity stop instance=$instance$" <<< "$logs" \
+            && ! grep -Eq "LutinRS direct NativeActivity destroy instance=$instance$" <<< "$logs"; then
+            saved=1
+            break
+        fi
+        sleep 0.5
+    done
+    if (( ! saved )); then printf '%s\n' "$logs" >&2; return 1; fi
+    for ((attempt=0;attempt<12;attempt++)); do
+        adb_cmd shell am kill "$package"
+        observed=$(adb_cmd shell pidof -s "$package" | tr -d '\r' || true)
+        if [[ -z "$observed" ]]; then killed=1; break; fi
+        sleep 0.5
+    done
+    if (( ! killed )); then printf 'Saved task process did not exit: %s\n' "$old" >&2; return 1; fi
+    adb_cmd "${launch_state[@]}"
+    for ((attempt=0;attempt<24;attempt++)); do
+        observed=$(adb_cmd shell pidof -s "$package" | tr -d '\r' || true)
+        if [[ "$observed" =~ ^[0-9]+$ && "$observed" != "$old" ]]; then
+            logs=$(adb_cmd logcat -d -v threadtime --pid="$observed" -s 'lutinrs-native:I' '*:S')
+            if python3 "$validator" settled "$observed" <<< "$logs" >/dev/null \
+                && grep -Eq "^\S+\s+\S+\s+$observed\s+$observed\s+I\s+lutinrs-native:\s+LutinRS restored exact native saved state source_pid=$old source_instance=$instance instance=[1-9][0-9]*$" <<< "$logs"; then
+                grep -E "LutinRS restored exact native saved state source_pid=$old source_instance=$instance " <<< "$logs"
+                printf 'NativeActivity verified saved state after process death: %s -> %s.\n' "$old" "$observed"
+                return 0
+            fi
+        fi
+        sleep 0.5
+    done
+    printf '%s\n' "$logs" >&2
+    return 1
+}
+
 before_finish=$(adb_cmd logcat -d -v threadtime -s 'lutinrs-native:I' '*:S' | python3 "$validator" pids "$pid")
 adb_cmd shell am force-stop "$package"
 adb_cmd shell am start -W -n "$launch" --ez lutinrs-native-finish true
@@ -231,6 +296,7 @@ for ((attempt=0;attempt<20;attempt++)); do
     output=$(adb_cmd logcat -d -v threadtime -s 'lutinrs-native:I' '*:S')
     if finished=$(python3 "$validator" finished "$pid" --exclude "$before_finish" <<<"$output"); then
         printf 'Direct Rust NativeActivity owns destroy lifecycle in process %s.\n' "$finished"
+        verify_native_state_after_process_death
         exit 0
     fi
     sleep 1

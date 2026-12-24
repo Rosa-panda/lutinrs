@@ -106,8 +106,28 @@ fn verify_resource_matching(configuration: &NativeConfiguration) -> std::io::Res
     Ok(true)
 }
 
+const SAVED_MAGIC: &[u8; 8] = b"LRS\0ST\xff1";
+const SAVED_TAIL: [u8; 4] = [0, 0xff, 0x5a, 0xa5];
+
+fn saved_payload(source_pid: u32, source_id: u64) -> [u8; 24] {
+    let mut data = [0; 24];
+    data[..8].copy_from_slice(SAVED_MAGIC);
+    data[8..12].copy_from_slice(&source_pid.to_le_bytes());
+    data[12..20].copy_from_slice(&source_id.to_le_bytes());
+    data[20..].copy_from_slice(&SAVED_TAIL);
+    data
+}
+
+fn decode_saved_payload(bytes: &[u8]) -> Option<(u32, u64)> {
+    let source_pid = u32::from_le_bytes(bytes.get(8..12)?.try_into().ok()?);
+    let source_id = u64::from_le_bytes(bytes.get(12..20)?.try_into().ok()?);
+    (source_pid != 0 && source_id != 0 && bytes == saved_payload(source_pid, source_id).as_slice())
+        .then_some((source_pid, source_id))
+}
+
 struct Demo {
     id: usize,
+    check_save: bool,
     finish_on_resume: bool,
     finish_on_touch: bool,
     configuration: NativeConfigurationTracker,
@@ -161,16 +181,21 @@ impl NativeActivityHandler for Demo {
         if package != "dev.lutinrs.nativecore" || env.android_main_thread()?.is_none() {
             return Err(NativeActivityError::AppRejected);
         }
-        let (finish_on_resume, finish_on_touch) = match unsafe { env.activity_intent(activity) }? {
+        let (finish_on_resume, finish_on_touch, check_save) = match unsafe { env.activity_intent(activity) }? {
             Some(intent) => (
                 intent.bool_extra("lutinrs-native-finish", false)?,
                 intent.bool_extra("lutinrs-native-finish-on-touch", false)?,
+                intent.bool_extra("lutinrs-native-check-save", false)?,
             ),
-            None => (false, false),
+            None => (false, false, false),
         };
-        if !saved.is_empty() && saved != b"lutinrs-native-state" {
+        let restored = if saved.is_empty() || (!check_save && saved == b"lutinrs-native-state") {
+            None
+        } else if check_save {
+            Some(decode_saved_payload(saved).ok_or(NativeActivityError::AppRejected)?)
+        } else {
             return Err(NativeActivityError::AppRejected);
-        }
+        };
         let id = NEXT_INSTANCE
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| NativeActivityError::AppRejected)?;
@@ -185,8 +210,16 @@ impl NativeActivityHandler for Demo {
             log(&message);
         }
         log_instance(id, "create");
+        if let Some((source_pid, source_id)) = restored {
+            if let Ok(message) = CString::new(format!(
+                "LutinRS restored exact native saved state source_pid={source_pid} source_instance={source_id} instance={id}"
+            )) {
+                log(&message);
+            }
+        }
         Ok(Self {
             id,
+            check_save,
             finish_on_resume,
             finish_on_touch,
             configuration,
@@ -319,7 +352,11 @@ impl NativeActivityHandler for Demo {
 
     fn save_state(&mut self, _: &NativeActivityContext<'_>) -> Option<Vec<u8>> {
         log_instance(self.id, "save");
-        Some(b"lutinrs-native-state".to_vec())
+        if self.check_save {
+            Some(saved_payload(std::process::id(), self.id as u64).to_vec())
+        } else {
+            Some(b"lutinrs-native-state".to_vec())
+        }
     }
 }
 // Post a synthetic opaque parent frame before exercising its child or

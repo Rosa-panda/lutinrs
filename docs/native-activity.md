@@ -168,3 +168,20 @@ keeps the raw transform separate from local offset. The Android fixture
 constructs its own two-pointer event, offsets the local transform, checks
 the public Java coordinate reads, then compares Rust's direct NDK reads
 after recycling the Java input object. No event is injected or intercepted.
+
+### Saved-state handoff across process death
+
+The direct NativeActivity fixture uses an opt-in synthetic binary payload
+with a source process and Activity identity. The disposable emulator
+waits for Android to save the stopped Activity, kills only the cached
+fixture process without force-stopping the task, and restores the task
+using the same launcher intent. The new process must receive the exact
+bytes on Android's main thread and reach a settled Activity. A fresh
+cold launch with an empty state, or a recreation within the old process,
+cannot satisfy the check.
+
+The native callback gives Android a C-allocator buffer. [AOSP's Java
+bridge](https://android.googlesource.com/platform/frameworks/base/+/cfbfafe/core/jni/android_app_NativeActivity.cpp)
+copies the bytes into framework state and frees the native allocation.
+This is not a claim of application-durable storage or no-copy framework
+transport.
