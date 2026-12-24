@@ -31,3 +31,12 @@ descriptor. An outcome is a snapshot of the name at lookup, not a promise
 about later replacements or in-place writes.
 See [open(2), O_PATH and O_NOFOLLOW](https://man7.org/linux/man-pages/man2/open.2.html)
 and [rename(2)](https://man7.org/linux/man-pages/man2/rename.2.html).
+
+For one to eight distinct names, use `read_targets_batch` or
+`wait_targets_cancellable` to distribute a single inotify batch in caller
+order. A slot with no notice is empty. Overflow and directory-wide lifecycle
+notices affect every slot. Duplicates, invalid names and empty selections
+fail before the watch is read. As with a single target, the wait returns the
+first relevant batch, not a promise that all targets have an event. The API 35
+fixture retains both rename sides after a pending cancellation, in the
+requested order, with an empty slot for the unrelated target.

@@ -5581,6 +5581,37 @@ fn verify_native_directory_watch(
                     log::info!(
                         "LutinRS verified app-file reload after atomic publish notification"
                     );
+                    use lutin_android_bridge::native::DirectoryTargetsWait;
+                    let mut pair_watch = NativeDirectoryWatch::new(&root)?;
+                    let destination = OsStr::new(BEFORE);
+                    let origin = OsStr::new(AFTER);
+                    fs::rename(path.join(origin), path.join(destination))?;
+                    if pair_watch.read_targets_batch(&[origin, origin], &mut scratch)
+                        .err().map(|error| error.kind()) != Some(std::io::ErrorKind::InvalidInput)
+                    {
+                        return Err("directory batch accepted duplicate targets".into());
+                    }
+                    let targets = [destination, origin, OsStr::new("not-present")];
+                    cancel.sender()?.notify(one)?;
+                    if pair_watch.wait_targets_cancellable(&targets, &mut scratch, Duration::ZERO, &cancel)?
+                        != DirectoryTargetsWait::Cancelled || cancel.try_take()? != Some(one)
+                    {
+                        return Err("directory multi-target wait drained a cancelled batch".into());
+                    }
+                    let DirectoryTargetsWait::Refresh([moved_in, moved_out, unused]) =
+                        pair_watch.wait_targets_cancellable(&targets, &mut scratch, Duration::ZERO, &cancel)?
+                    else {
+                        return Err("directory multi-target rename batch was lost".into());
+                    };
+                    if moved_in.observed_events != 1
+                        || !moved_in.flags.is_some_and(|flags| flags.raw() == DirectoryChangeFlags::MOVED_TO)
+                        || moved_out.observed_events != 1
+                        || !moved_out.flags.is_some_and(|flags| flags.raw() == DirectoryChangeFlags::MOVED_FROM)
+                        || unused.needs_refresh() || moved_in.rescan_required || moved_out.directory_changed
+                    {
+                        return Err("directory rename notifications were misattributed".into());
+                    }
+                    log::info!("LutinRS verified single-watch multi-target rename after cancellation");
                     log::info!("LutinRS verified native app directory watch and rename cookie");
                     return Ok(());
                 }

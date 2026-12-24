@@ -39,7 +39,7 @@ pub use event_counter::{
 mod directory_watch;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 pub use directory_watch::{
-    DirectoryChange, DirectoryChangeFlags, DirectoryChanges, DirectoryTargetBatch, DirectoryTargetWait, NativeDirectoryWatch,
+    DirectoryChange, DirectoryChangeFlags, DirectoryChanges, DirectoryTargetBatch, DirectoryTargetWait, DirectoryTargetsWait, NativeDirectoryWatch,
     MIN_DIRECTORY_EVENT_BYTES,
 };
 mod sensor_types;

@@ -85,6 +85,15 @@ pub enum DirectoryTargetWait {
     TimedOut,
 }
 
+/// One batch of refresh notices in the caller's target order. A
+/// directory-wide barrier applies to every selected name.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DirectoryTargetsWait<const N: usize> {
+    Refresh([DirectoryTargetBatch; N]),
+    Cancelled,
+    TimedOut,
+}
+
 /// One watch over a caller-owned directory. Nonrecursive, and only watches
 /// the inode already opened by the caller; no scan or background thread.
 pub struct NativeDirectoryWatch {
@@ -162,8 +171,20 @@ impl NativeDirectoryWatch {
         target: &OsStr,
         buffer: &mut [u8],
     ) -> io::Result<DirectoryTargetBatch> {
-        validate_target(target)?;
-        summarize_target(target, self.read_batch(buffer)?)
+        Ok(self.read_targets_batch(&[target], buffer)?[0])
+    }
+
+    /// Consume one batch for one to eight distinct child names. Results
+    /// follow caller order, even for names with no notice. Other names are
+    /// consumed; overflow and lifecycle notices affect every slot.
+    /// Invalid selections are rejected before reading the watch.
+    pub fn read_targets_batch<const N: usize>(
+        &mut self,
+        targets: &[&OsStr; N],
+        buffer: &mut [u8],
+    ) -> io::Result<[DirectoryTargetBatch; N]> {
+        validate_targets(targets)?;
+        summarize_targets(targets, self.read_batch(buffer)?)
     }
 
     /// Wait for the named entry or a directory lifecycle/overflow notice.
@@ -180,29 +201,59 @@ impl NativeDirectoryWatch {
         timeout: std::time::Duration,
         cancellation: &super::event_counter::NativeEventCounter,
     ) -> io::Result<DirectoryTargetWait> {
+        Ok(match self.wait_targets_cancellable(&[target], buffer, timeout, cancellation)? {
+            DirectoryTargetsWait::Refresh([batch]) => DirectoryTargetWait::Refresh(batch),
+            DirectoryTargetsWait::Cancelled => DirectoryTargetWait::Cancelled,
+            DirectoryTargetsWait::TimedOut => DirectoryTargetWait::TimedOut,
+        })
+    }
+
+    /// Wait until a single batch reports at least one selected name or a
+    /// directory barrier. Cancellation observed in the same poll wins
+    /// without consuming either descriptor. Does not wait for every name.
+    pub fn wait_targets_cancellable<const N: usize>(
+        &mut self,
+        targets: &[&OsStr; N],
+        buffer: &mut [u8],
+        timeout: std::time::Duration,
+        cancellation: &super::event_counter::NativeEventCounter,
+    ) -> io::Result<DirectoryTargetsWait<N>> {
         use super::fence_wait::{read_or_cancel_once, wait_until_ready, CancellableReadiness};
         use std::time::Instant;
 
-        validate_target(target)?;
+        validate_targets(targets)?;
         validate_scratch(buffer)?;
-        let mut result = DirectoryTargetWait::TimedOut;
+        let mut result = DirectoryTargetsWait::TimedOut;
         let cancel = cancellation.borrowed_poll_fd();
         wait_until_ready(timeout, Instant::now, |millis| {
             result = match read_or_cancel_once(self.fd.as_fd(), cancel, millis)? {
                 CancellableReadiness::Pending => return Ok(false),
-                CancellableReadiness::Cancelled => DirectoryTargetWait::Cancelled,
+                CancellableReadiness::Cancelled => DirectoryTargetsWait::Cancelled,
                 CancellableReadiness::Ready => {
-                    let batch = summarize_target(target, self.read_batch(buffer)?)?;
-                    if !batch.needs_refresh() {
+                    let batch = summarize_targets(targets, self.read_batch(buffer)?)?;
+                    if !batch.iter().any(|target| target.needs_refresh()) {
                         return Ok(false);
                     }
-                    DirectoryTargetWait::Refresh(batch)
+                    DirectoryTargetsWait::Refresh(batch)
                 }
             };
             Ok(true)
         })?;
         Ok(result)
     }
+}
+
+fn validate_targets(targets: &[&OsStr]) -> io::Result<()> {
+    if !(1..=8).contains(&targets.len()) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected one to eight directory targets"));
+    }
+    for (index, &target) in targets.iter().enumerate() {
+        validate_target(target)?;
+        if targets[..index].contains(&target) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "duplicate directory target"));
+        }
+    }
+    Ok(())
 }
 
 fn validate_scratch(buffer: &[u8]) -> io::Result<()> {
@@ -284,27 +335,35 @@ impl<'buffer> Iterator for DirectoryChanges<'buffer> {
     }
 }
 
-fn summarize_target(
-    target: &OsStr,
+fn summarize_targets<const N: usize>(
+    targets: &[&OsStr; N],
     events: DirectoryChanges<'_>,
-) -> io::Result<DirectoryTargetBatch> {
-    let mut result = DirectoryTargetBatch {
+) -> io::Result<[DirectoryTargetBatch; N]> {
+    let mut result = [DirectoryTargetBatch {
         flags: None,
         observed_events: 0,
         rescan_required: false,
         directory_changed: false,
-    };
+    }; N];
+    let mut overflow = false;
+    let mut changed = false;
     for event in events {
         match event? {
-            DirectoryChange::Entry { name, flags, .. } if name == target => {
-                let combined = result.flags.map_or(0, DirectoryChangeFlags::raw) | flags.raw();
-                result.flags = Some(DirectoryChangeFlags(combined));
-                result.observed_events = result.observed_events.saturating_add(1);
+            DirectoryChange::Entry { name, flags, .. } => {
+                if let Some(index) = targets.iter().position(|&target| name == target) {
+                    let slot = &mut result[index];
+                    let combined = slot.flags.map_or(0, DirectoryChangeFlags::raw) | flags.raw();
+                    slot.flags = Some(DirectoryChangeFlags(combined));
+                    slot.observed_events = slot.observed_events.saturating_add(1);
+                }
             }
-            DirectoryChange::Entry { .. } => {}
-            DirectoryChange::RescanRequired => result.rescan_required = true,
-            DirectoryChange::DirectoryChanged => result.directory_changed = true,
+            DirectoryChange::RescanRequired => overflow = true,
+            DirectoryChange::DirectoryChanged => changed = true,
         }
+    }
+    for slot in &mut result {
+        slot.rescan_required = overflow;
+        slot.directory_changed = changed;
     }
     Ok(result)
 }
@@ -327,8 +386,8 @@ mod tests {
         let mut bytes = record(1, DirectoryChangeFlags::MOVED_TO, 31, b"other\0");
         bytes.extend(record(-1, OVERFLOW, 0, &[]));
         bytes.extend(record(1, IGNORED, 0, &[]));
-        let changes = summarize_target(
-            OsStr::new("target"),
+        let [changes, missed] = summarize_targets(
+            &[OsStr::new("target"), OsStr::new("also-missing")],
             DirectoryChanges {
                 remaining: &bytes,
                 watch: 1,
@@ -337,13 +396,14 @@ mod tests {
         .unwrap();
         assert!(changes.needs_refresh() && changes.rescan_required && changes.directory_changed);
         assert_eq!((changes.flags, changes.observed_events), (None, 0));
+        assert_eq!(missed, changes);
         let bytes = [
             record(9, DirectoryChangeFlags::CREATED, 0, &[0xef, 0]),
             record(9, DirectoryChangeFlags::CLOSED_AFTER_WRITE, 0, &[0xef, 0]),
         ]
         .concat();
-        let changes = summarize_target(
-            OsStr::from_bytes(&[0xef]),
+        let [changes] = summarize_targets(
+            &[OsStr::from_bytes(&[0xef])],
             DirectoryChanges {
                 remaining: &bytes,
                 watch: 9,
@@ -426,6 +486,7 @@ mod tests {
             fn drop(&mut self) {
                 let _ = std::fs::remove_file(self.0.join("only-fixture"));
                 let _ = std::fs::remove_file(self.0.join("unrelated"));
+                let _ = std::fs::remove_file(self.0.join("second-fixture"));
                 let _ = std::fs::remove_dir(&self.0);
             }
         }
@@ -465,5 +526,24 @@ mod tests {
             DirectoryTargetWait::Refresh(batch)
                 if batch.flags.is_some_and(|flags| flags.raw() & DirectoryChangeFlags::CLOSED_AFTER_WRITE != 0)
         ));
+
+        let second = OsStr::new("second-fixture");
+        std::fs::write(path.join(name), b"one").unwrap();
+        std::fs::write(path.join(second), b"two").unwrap();
+        assert_eq!(watcher.read_targets_batch(&[name, name], &mut scratch).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput);
+        assert_eq!(watcher.read_targets_batch(&[], &mut scratch).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput);
+        cancel.sender().unwrap().notify(NonZeroU64::MIN).unwrap();
+        assert_eq!(watcher.wait_targets_cancellable(&[second, name], &mut scratch, Duration::ZERO, &cancel).unwrap(),
+            DirectoryTargetsWait::Cancelled);
+        assert_eq!(cancel.try_take().unwrap(), Some(NonZeroU64::MIN));
+        let DirectoryTargetsWait::Refresh([right, left]) =
+            watcher.wait_targets_cancellable(&[second, name], &mut scratch, Duration::ZERO, &cancel).unwrap()
+        else { panic!("both app-private notifications were not retained"); };
+        assert!(right.flags.is_some_and(|flags| flags.raw() & DirectoryChangeFlags::CREATED != 0));
+        assert!(left.flags.is_some_and(|flags| flags.raw() & DirectoryChangeFlags::CLOSED_AFTER_WRITE != 0
+            && flags.raw() & DirectoryChangeFlags::CREATED == 0));
+        assert!(watcher.read_targets_batch(&[second, name], &mut scratch).unwrap().iter().all(|batch| !batch.needs_refresh()));
     }
 }
