@@ -3717,14 +3717,17 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                     // is added to the feature's calling (CPU) thread.
                     let fence = texture.completion_sync_fence()?;
 
-                    // A fresh worker owns this duplicate and waits for its
-                    // signal through the existing direct native Looper.
+                    // A fresh worker moves the original merged descriptor
+                    // into its direct native Looper, with no second owner.
                     let combined = early.merge(c"lutinrs-frame-ready", &fence)?;
                     let completed = std::thread::spawn(move || -> Result<lutin_android_bridge::native::NativeSyncFence, String> {
                         use lutin_android_bridge::native::{FdInterest, NativeLooper, PollEvent, SyncFenceStatus};
                         let result = (|| -> Result<lutin_android_bridge::native::NativeSyncFence, Box<dyn std::error::Error>> {
+                            use std::os::fd::{AsFd, AsRawFd, OwnedFd};
                             let mut looper = NativeLooper::prepare()?;
-                            let token = looper.register(combined.try_clone()?.into_fd(), FdInterest::Read)?;
+                            let original = combined.into_fd();
+                            let number = original.as_raw_fd();
+                            let token = looper.register(original, FdInterest::Read)?;
                             for _ in 0..20 {
                                 let event =
                                     looper.poll_once(std::time::Duration::from_millis(100))?;
@@ -3734,13 +3737,21 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                                 } = event.event
                                 {
                                     if found == token && events.readable() && !events.error() {
-                                        looper.remove(token)?;
-                                        if combined.wait_for_signal(std::time::Duration::ZERO)? != SyncFenceStatus::Signaled
+                                        let borrowed = looper.descriptor(token).ok_or("native fence registration missing")?;
+                                        if borrowed.as_raw_fd() != number
+                                            || lutin_android_bridge::native::NativeSyncFence::status_of(borrowed)? != SyncFenceStatus::Signaled
+                                        {
+                                            return Err("borrowed native fence status lost descriptor ownership or completion".into());
+                                        }
+                                        let original = looper.remove(token)?.ok_or("native fence owner not returned by Looper")?;
+                                        let (combined, status) = lutin_android_bridge::native::NativeSyncFence::adopt(original)?;
+                                        if combined.as_fd().as_raw_fd() != number || status != SyncFenceStatus::Signaled
                                             || early.wait_for_signal(std::time::Duration::from_millis(80))? != SyncFenceStatus::Signaled
                                             || fence.status()? != SyncFenceStatus::Signaled
                                         {
                                             return Err("merged GPU sync-file did not preserve both dependencies".into());
                                         }
+                                        log::info!("LutinRS verified original GPU fence status borrowed from its Looper registration");
                                         use lutin_android_bridge::native::{NativeEventCounter, NativeSyncFence, SyncFenceAnyWait, SyncFenceGroupWait};
                                         let mut cancel = NativeEventCounter::new()?;
                                         let one = std::num::NonZeroU64::MIN;
@@ -3769,7 +3780,6 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                                             return Err("first native fence readiness did not honor the bounded group".into());
                                         }
                                         log::info!("LutinRS verified waiting for one original EGL fence with cancellation priority");
-                                        use std::os::fd::{AsFd, AsRawFd, OwnedFd};
                                         let external = early.try_clone()?.into_fd();
                                         let number = external.as_raw_fd();
                                         let (adopted, status) = NativeSyncFence::adopt(external)?;
@@ -3777,6 +3787,9 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                                             return Err("valid sync file adoption replaced the supplied descriptor or lost status".into());
                                         }
                                         let ordinary: OwnedFd = std::fs::File::open("/dev/null")?.into();
+                                        if NativeSyncFence::status_of(ordinary.as_fd()).is_ok() {
+                                            return Err("borrowed fence query accepted an ordinary device file".into());
+                                        }
                                         let number = ordinary.as_raw_fd();
                                         let rejected = match NativeSyncFence::adopt(ordinary) {
                                             Ok(_) => return Err("sync-file adoption accepted an ordinary device file".into()),

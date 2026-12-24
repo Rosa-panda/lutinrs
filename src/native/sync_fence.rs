@@ -315,13 +315,17 @@ impl NativeSyncFence {
     /// Query the modern Linux sync-file header without requesting per-fence
     /// information. A kernel missing this ioctl returns its native error.
     pub fn kernel_summary(&self) -> io::Result<NativeSyncFenceSummary> {
+        Self::kernel_summary_of(self.as_fd())
+    }
+
+    fn kernel_summary_of(fd: BorrowedFd<'_>) -> io::Result<NativeSyncFenceSummary> {
         // The zero count and null UAPI pointer request only the header.
         let mut info = SyncFileInfo {
             name: [0; 32], status: 0, flags: 0, num_fences: 0, pad: 0, fence_infos: 0,
         };
         // SAFETY: exact Android UAPI layout and live writable header. A
         // zero count tells the kernel not to write any pointed-to array.
-        let status = unsafe { ioctl(self.0.as_raw_fd(), SYNC_IOC_FILE_INFO, &mut info as *mut SyncFileInfo) };
+        let status = unsafe { ioctl(fd.as_raw_fd(), SYNC_IOC_FILE_INFO, &mut info as *mut SyncFileInfo) };
         if status != 0 {
             return Err(io::Error::last_os_error());
         }
@@ -334,12 +338,20 @@ impl NativeSyncFence {
     /// Query aggregate status without blocking for signal. Use one header
     /// ioctl on modern kernels; fall back to libsync only for legacy ENOTTY.
     pub fn status(&self) -> io::Result<SyncFenceStatus> {
-        match self.kernel_summary() {
+        Self::status_of(self.as_fd())
+    }
+
+    /// Read status from a borrowed app-owned sync file, for example from
+    /// a native Looper registration. This does not wait, duplicate or
+    /// take ownership of the descriptor, or read per-fence driver data on
+    /// a kernel that supports the header-only query.
+    pub fn status_of(fd: BorrowedFd<'_>) -> io::Result<SyncFenceStatus> {
+        match Self::kernel_summary_of(fd) {
             Ok(info) => return Ok(info.status),
             Err(error) if error.raw_os_error() == Some(ENOTTY) => {}
             Err(error) => return Err(error),
         }
-        let info = NonNull::new(unsafe { sync_file_info(self.0.as_raw_fd()) })
+        let info = NonNull::new(unsafe { sync_file_info(fd.as_raw_fd()) })
             .ok_or_else(io::Error::last_os_error)?;
         // SAFETY: live libsync result, copy only the initialized field.
         let status = unsafe { ptr::addr_of!((*info.as_ptr()).status).read() };

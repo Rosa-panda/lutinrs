@@ -719,3 +719,11 @@ and reuse route.
 
 See Android's [SurfaceControl NDK transaction contracts](https://developer.android.com/ndk/reference/group/native-activity)
 and the [Android SurfaceComposerClient layer visibility implementation](https://github.com/LineageOS/android_frameworks_native/blob/lineage-22.1/libs/gui/SurfaceComposerClient.cpp).
+
+When a Looper owns the descriptor, `NativeSyncFence::status_of` can check
+its `BorrowedFd` without cloning, waiting, or claiming ownership. This
+uses the same [Linux sync-file status path](https://github.com/torvalds/linux/blob/v6.6/drivers/dma-buf/sync_file.c)
+as the owned wrapper. The API 35 fixture moves the original EGL merge
+result into its private Looper, checks that exact fd in place, then
+recovers the same numeric descriptor on deregistration. Readiness is
+still not a guarantee of successful terminal status.
