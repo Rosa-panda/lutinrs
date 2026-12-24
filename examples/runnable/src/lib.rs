@@ -7041,8 +7041,14 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
         return Err("native smoke PCM generation lost stereo order around wrap".into());
     }
     log::info!("LutinRS verified direct PCM generation across wrap and bounded stereo publication");
+    use lutin_android_bridge::audio::{PcmDiscardObservation, PcmDiscardRequestError};
     generated.push(&[21, -21, 22, -22])?;
-    generated.request_discard_queued()?;
+    let mut receipt = generated.request_tracked_discard()?;
+    if receipt.poll() != PcmDiscardObservation::Pending
+        || !matches!(generated.request_tracked_discard(), Err(PcmDiscardRequestError::Busy))
+    {
+        return Err("software PCM discard receipt admitted overlapping waits".into());
+    }
     generated.push(&[23, -23])?;
     generated.request_discard_queued()?;
     generated.push(&[24, -24])?;
@@ -7055,6 +7061,16 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
     {
         return Err("software PCM discard did not preserve the post-cutoff stereo frame".into());
     }
+    if receipt.poll() != (PcmDiscardObservation::Applied { skipped_frames: 3 }) {
+        return Err("PCM receipt did not acknowledge the coalesced cutoff".into());
+    }
+    let mut empty = generated.request_tracked_discard()?;
+    if consume.render(&mut produced)? != 0
+        || empty.poll() != (PcmDiscardObservation::Applied { skipped_frames: 0 })
+    {
+        return Err("PCM receipt treated a no-op as still pending".into());
+    }
+    log::info!("LutinRS verified PCM discard receipt distinguishes applied and acknowledged zero");
     log::info!("LutinRS verified software PCM discard preserves frames after its cutoff and counts applied frames");
     stream.request_start()?;
     let started = stream.wait_for_start(Duration::from_millis(750))?;

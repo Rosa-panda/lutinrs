@@ -34,7 +34,10 @@ mod render_gate;
 pub use render_gate::{AppOutputPermit, AudioRenderControl};
 #[cfg(target_os = "android")]
 pub(crate) use render_gate::SessionRenderGate;
-pub use ring::{pcm_ring, PcmConsumer, PcmGenerateError, PcmProducer, PcmRingError, PcmSample};
+pub use ring::{
+    pcm_ring, PcmConsumer, PcmDiscardObservation, PcmDiscardReceipt, PcmDiscardRequestError,
+    PcmGenerateError, PcmProducer, PcmRingError, PcmSample,
+};
 
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 mod stream_notices;

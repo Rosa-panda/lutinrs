@@ -89,7 +89,12 @@ struct Cursor(AtomicUsize);
 // Zero means no request. A tag and the low cursor bits fit in a single
 // native word even on LP32. The live queue is far shorter than the modulus.
 const DISCARD_TAG: usize = 1 << (usize::BITS - 1);
-const DISCARD_CURSOR_MASK: usize = DISCARD_TAG - 1;
+const DISCARD_TRACKED: usize = DISCARD_TAG >> 1;
+const DISCARD_CURSOR_MASK: usize = DISCARD_TRACKED - 1;
+const RECEIPT_IDLE: usize = 0;
+const RECEIPT_WAITING: usize = 1;
+const RECEIPT_DONE: usize = 2;
+const RECEIPT_ABANDONED: usize = 3;
 struct Ring<T: PcmSample> {
     data: Box<[UnsafeCell<T>]>,
     frames: usize,
@@ -98,6 +103,8 @@ struct Ring<T: PcmSample> {
     tail: Cursor,
     discard: Cursor,
     software_discarded: AtomicUsize,
+    receipt_state: AtomicUsize,
+    receipt_frames: AtomicUsize,
     input_closed: AtomicBool,
 }
 // SAFETY: only one Producer writes slots and one Consumer reads them. Head
@@ -109,6 +116,83 @@ unsafe impl<T: PcmSample> Sync for Ring<T> {}
 
 pub struct PcmProducer<T: PcmSample>(Arc<Ring<T>>);
 pub struct PcmConsumer<T: PcmSample>(Arc<Ring<T>>);
+
+/// An observed result for software discard in this exact ring generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PcmDiscardObservation {
+    Pending,
+    /// The consumer passed this request's cutoff. Count is what this
+    /// render discarded, including any coalesced later untracked request.
+    /// A zero result is acknowledged too.
+    Applied { skipped_frames: usize },
+    /// The ring closed before this receipt could observe an acknowledgement.
+    /// An in-flight callback may already have rendered or discarded frames.
+    Retired,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PcmDiscardRequestError {
+    Busy,
+    InputClosed,
+}
+
+impl core::fmt::Display for PcmDiscardRequestError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Busy => "a PCM discard receipt is still outstanding",
+            Self::InputClosed => "PCM input has retired",
+        })
+    }
+}
+impl std::error::Error for PcmDiscardRequestError {}
+
+/// Nonblocking receipt for one app-owned software discard request.
+/// Neither holding nor polling this changes the native device buffer.
+pub struct PcmDiscardReceipt<T: PcmSample> {
+    ring: Arc<Ring<T>>,
+    result: Option<PcmDiscardObservation>,
+}
+
+impl<T: PcmSample> PcmDiscardReceipt<T> {
+    pub fn poll(&mut self) -> PcmDiscardObservation {
+        use PcmDiscardObservation::*;
+        if let Some(result) = self.result {
+            return result;
+        }
+        let ring = &self.ring;
+        let done = ring.receipt_state.load(Ordering::Acquire) == RECEIPT_DONE;
+        let result = if done {
+            Applied { skipped_frames: ring.receipt_frames.load(Ordering::Relaxed) }
+        } else if ring.input_closed.load(Ordering::Acquire) {
+            if ring.receipt_state.compare_exchange(RECEIPT_WAITING, RECEIPT_ABANDONED,
+                Ordering::AcqRel, Ordering::Acquire) == Err(RECEIPT_DONE)
+            {
+                // The callback published after the initial load.
+                Applied { skipped_frames: ring.receipt_frames.load(Ordering::Relaxed) }
+            } else {
+                Retired
+            }
+        } else {
+            return Pending;
+        };
+        if matches!(result, Applied { .. }) {
+            // Finish reading count before letting the producer reuse it.
+            ring.receipt_state.store(RECEIPT_IDLE, Ordering::Release);
+        }
+        self.result = Some(result);
+        result
+    }
+}
+
+impl<T: PcmSample> Drop for PcmDiscardReceipt<T> {
+    fn drop(&mut self) {
+        if self.result.is_none() && self.ring.receipt_state.compare_exchange(
+            RECEIPT_WAITING, RECEIPT_ABANDONED, Ordering::AcqRel, Ordering::Acquire,
+        ) == Err(RECEIPT_DONE) {
+            self.ring.receipt_state.store(RECEIPT_IDLE, Ordering::Release);
+        }
+    }
+}
 
 /// Restrict future producer batches without touching consumer memory.
 #[cfg(any(target_os = "android", test))]
@@ -150,6 +234,8 @@ pub fn pcm_ring<T: PcmSample>(
         tail: Cursor(AtomicUsize::new(0)),
         discard: Cursor(AtomicUsize::new(0)),
         software_discarded: AtomicUsize::new(0),
+        receipt_state: AtomicUsize::new(RECEIPT_IDLE),
+        receipt_frames: AtomicUsize::new(0),
         input_closed: AtomicBool::new(false),
     });
     Ok((PcmProducer(Arc::clone(&inner)), PcmConsumer(inner)))
@@ -205,8 +291,34 @@ impl<T: PcmSample> PcmProducer<T> {
         }
         let ring = &self.0;
         let head = ring.head.0.load(Ordering::Relaxed);
-        ring.discard.0.store(DISCARD_TAG | (head & DISCARD_CURSOR_MASK), Ordering::Release);
+        let next = DISCARD_TAG | (head & DISCARD_CURSOR_MASK);
+        let previous = ring.discard.0.load(Ordering::Relaxed);
+        if previous & DISCARD_TRACKED == 0
+            || ring.discard.0.compare_exchange(previous, next | DISCARD_TRACKED,
+                Ordering::Release, Ordering::Relaxed).is_err()
+        {
+            // Only the consumer can race, and it can only clear the word.
+            // If it already took the receipt, this is a fresh ordinary discard.
+            ring.discard.0.store(next, Ordering::Release);
+        }
         Ok(())
+    }
+
+    /// Request discard of already published frames and observe its
+    /// application later. Only one receipt is outstanding at a time.
+    /// The consumer need not run just because this was requested. Dropping
+    /// the receipt never cancels the discard, and a paused render can keep
+    /// a receipt pending. This does not flush AAudio hardware.
+    pub fn request_tracked_discard(&mut self) -> Result<PcmDiscardReceipt<T>, PcmDiscardRequestError> {
+        if self.is_input_closed() {
+            return Err(PcmDiscardRequestError::InputClosed);
+        }
+        let ring = &self.0;
+        ring.receipt_state.compare_exchange(RECEIPT_IDLE, RECEIPT_WAITING,
+            Ordering::AcqRel, Ordering::Acquire).map_err(|_| PcmDiscardRequestError::Busy)?;
+        let head = ring.head.0.load(Ordering::Relaxed);
+        ring.discard.0.store(DISCARD_TAG | DISCARD_TRACKED | (head & DISCARD_CURSOR_MASK), Ordering::Release);
+        Ok(PcmDiscardReceipt { ring: Arc::clone(ring), result: None })
     }
 
     /// Accept a prefix of whole frames, up to available capacity. The
@@ -394,6 +506,16 @@ impl<T: PcmSample> PcmConsumer<T> {
             ring.software_discarded
                 .store(previous.wrapping_add(skipped), Ordering::Release);
         }
+        if discard & DISCARD_TRACKED != 0 {
+            let state = &ring.receipt_state;
+            ring.receipt_frames.store(skipped, Ordering::Relaxed);
+            if state.compare_exchange(RECEIPT_WAITING, RECEIPT_DONE,
+                Ordering::Release, Ordering::Relaxed) == Err(RECEIPT_ABANDONED)
+            {
+                // The sole receipt dropped before observing this render.
+                state.store(RECEIPT_IDLE, Ordering::Release);
+            }
+        }
         output[count * ring.channels..].fill(T::ZERO);
         Ok(count)
     }
@@ -401,6 +523,48 @@ impl<T: PcmSample> PcmConsumer<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tracked_discard_reports_coalesced_cutoff_without_consuming_new_pcm() {
+        let (mut producer, mut consumer) = pcm_ring::<i16>(4, 1).unwrap();
+        let origin = usize::MAX - 1;
+        producer.0.head.0.store(origin, Ordering::Relaxed);
+        producer.0.tail.0.store(origin, Ordering::Relaxed);
+        producer.push(&[1, 2]).unwrap();
+        let mut receipt = producer.request_tracked_discard().unwrap();
+        assert!(matches!(producer.request_tracked_discard(), Err(PcmDiscardRequestError::Busy)));
+        producer.push(&[3]).unwrap();
+        producer.request_discard_queued().unwrap();
+        producer.push(&[4]).unwrap();
+        assert_eq!(receipt.poll(), PcmDiscardObservation::Pending);
+
+        let mut output = [9; 4];
+        std::thread::scope(|scope| {
+            scope.spawn(|| assert_eq!(consumer.render(&mut output).unwrap(), 1)).join().unwrap();
+        });
+        assert_eq!(output, [4, 0, 0, 0]);
+        assert_eq!(receipt.poll(), PcmDiscardObservation::Applied { skipped_frames: 3 });
+        assert_eq!(producer.software_discarded_frames(), 3);
+        let mut next = producer.request_tracked_discard().unwrap();
+        assert_eq!(receipt.poll(), PcmDiscardObservation::Applied { skipped_frames: 3 });
+        assert_eq!(consumer.render(&mut output).unwrap(), 0);
+        assert_eq!(next.poll(), PcmDiscardObservation::Applied { skipped_frames: 0 });
+    }
+
+    #[test]
+    fn abandoned_receipt_still_discards_and_retired_generation_stays_closed() {
+        let (mut producer, mut consumer) = pcm_ring::<i16>(2, 1).unwrap();
+        producer.push(&[1]).unwrap();
+        drop(producer.request_tracked_discard().unwrap());
+        assert!(matches!(producer.request_tracked_discard(), Err(PcmDiscardRequestError::Busy)));
+        let mut output = [9; 1];
+        assert_eq!(consumer.render(&mut output).unwrap(), 0);
+        assert_eq!(producer.software_discarded_frames(), 1);
+        let mut receipt = producer.request_tracked_discard().unwrap();
+        drop(consumer);
+        assert_eq!(receipt.poll(), PcmDiscardObservation::Retired);
+        assert!(matches!(producer.request_tracked_discard(), Err(PcmDiscardRequestError::InputClosed)));
+    }
+
     #[test]
     fn software_discard_coalesces_across_cursor_wrap_without_dropping_new_pcm() {
         let (mut producer, mut consumer) = pcm_ring::<i16>(8, 2).unwrap();
