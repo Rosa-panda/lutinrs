@@ -19,6 +19,7 @@ pub enum NativeFacility {
     SurfaceTextureProducer,
     NativeInputQueue,
     NativeMotionBatch,
+    NativeMotionButtonTransition,
     JavaMotionEventCopy,
     SharedMemory,
     JavaSharedMemoryDuplication,
@@ -84,6 +85,7 @@ pub enum NativeFacility {
     AAudioPlatformChosenSampleRate,
     AAudioOutputSpatialization,
     AAudioOutputContentType,
+    AAudioReportedOutputUsage,
     AAudioStartupObservation,
     AAudioControlNotices,
     AAudioFixedCallbackQuantum,
@@ -116,6 +118,7 @@ pub enum NativeFacility {
     AppOwnedVoipRegistrationObservation,
     AppOwnedVoipMuteObservation,
     AppOwnedVoipEndpointIdentity,
+    AppOwnedVoipCallIdentity,
     AppOwnedVoipDisconnectReason,
     AppOwnedVoipCallbackBudget,
     CommunicationOutputGate,
@@ -124,6 +127,7 @@ pub enum NativeFacility {
     AppSocketRouting,
     DefaultNetworkPolicyCallback,
     CameraMetadata,
+    CameraLensPose,
     AppProximityOnChange,
     CameraLogicalTopology,
     CameraConcurrentPair,
@@ -176,6 +180,7 @@ impl NativeFacility {
         Self::SurfaceTextureProducer,
         Self::NativeInputQueue,
         Self::NativeMotionBatch,
+        Self::NativeMotionButtonTransition,
         Self::JavaMotionEventCopy,
         Self::SharedMemory,
         Self::JavaSharedMemoryDuplication,
@@ -241,6 +246,7 @@ impl NativeFacility {
         Self::AAudioPlatformChosenSampleRate,
         Self::AAudioOutputSpatialization,
         Self::AAudioOutputContentType,
+        Self::AAudioReportedOutputUsage,
         Self::AAudioStartupObservation,
         Self::AAudioControlNotices,
         Self::AAudioFixedCallbackQuantum,
@@ -273,6 +279,7 @@ impl NativeFacility {
         Self::AppOwnedVoipRegistrationObservation,
         Self::AppOwnedVoipMuteObservation,
         Self::AppOwnedVoipEndpointIdentity,
+        Self::AppOwnedVoipCallIdentity,
         Self::AppOwnedVoipDisconnectReason,
         Self::AppOwnedVoipCallbackBudget,
         Self::CommunicationOutputGate,
@@ -281,6 +288,7 @@ impl NativeFacility {
         Self::AppSocketRouting,
         Self::DefaultNetworkPolicyCallback,
         Self::CameraMetadata,
+        Self::CameraLensPose,
         Self::AppProximityOnChange,
         Self::CameraLogicalTopology,
         Self::CameraConcurrentPair,
@@ -318,6 +326,7 @@ impl NativeFacility {
             Self::SurfaceTextureProducer => "surface-texture-producer",
             Self::NativeInputQueue => "native-input-queue",
             Self::NativeMotionBatch => "native-motion-batch",
+            Self::NativeMotionButtonTransition => "native-motion-button-transition",
             Self::JavaMotionEventCopy => "java-motion-event-copy",
             Self::SharedMemory => "shared-memory",
             Self::JavaSharedMemoryDuplication => "java-shared-memory-duplication",
@@ -383,6 +392,7 @@ impl NativeFacility {
             Self::AAudioPlatformChosenSampleRate => "aaudio-platform-chosen-sample-rate",
             Self::AAudioOutputSpatialization => "aaudio-output-spatialization",
             Self::AAudioOutputContentType => "aaudio-output-content-type",
+            Self::AAudioReportedOutputUsage => "aaudio-reported-output-usage",
             Self::AAudioStartupObservation => "aaudio-startup-observation",
             Self::AAudioControlNotices => "aaudio-control-notices",
             Self::AAudioFixedCallbackQuantum => "aaudio-fixed-callback-quantum",
@@ -415,6 +425,7 @@ impl NativeFacility {
             Self::AppOwnedVoipRegistrationObservation => "app-owned-voip-registration-observation",
             Self::AppOwnedVoipMuteObservation => "app-owned-voip-mute-observation",
             Self::AppOwnedVoipEndpointIdentity => "app-owned-voip-endpoint-identity",
+            Self::AppOwnedVoipCallIdentity => "app-owned-voip-call-identity",
             Self::AppOwnedVoipDisconnectReason => "app-owned-voip-disconnect-reason",
             Self::AppOwnedVoipCallbackBudget => "app-owned-voip-callback-budget",
             Self::CommunicationOutputGate => "communication-output-gate",
@@ -423,6 +434,7 @@ impl NativeFacility {
             Self::AppSocketRouting => "app-socket-routing",
             Self::DefaultNetworkPolicyCallback => "default-network-policy-callback",
             Self::CameraMetadata => "camera-metadata",
+            Self::CameraLensPose => "camera-lens-pose",
             Self::AppProximityOnChange => "app-proximity-on-change",
             Self::CameraLogicalTopology => "camera-logical-topology",
             Self::CameraConcurrentPair => "camera-concurrent-pair",
@@ -483,7 +495,7 @@ impl NativeFacility {
             OwnSurfaceLayerRotation | OwnSurfaceLayerPlacement => (31, true),
             HardwareTexture | GpuCompletionFence | GpuFenceWait => (26, true),
             FrameTimestamp => (if lp64 { 24 } else { 29 }, true),
-            PreferredFrameTimeline | BudgetedFrameTimeline | CodecSurfaceRenderObservation => {
+            PreferredFrameTimeline | BudgetedFrameTimeline | CodecSurfaceRenderObservation | NativeMotionButtonTransition => {
                 (33, true)
             }
             RgbaImageQueue | NativeYuvBufferRemovals | NativeYuvAsyncAcquire => (26, true),
@@ -509,7 +521,7 @@ impl NativeFacility {
             | NativePngEncode
             | NativeJpegWebpEncode
             | AAudioResourceRelease => (30, true),
-            AAudioCommunicationAttributes | AAudioEffectSessionAllocation | AAudioOutputContentType => (28, true),
+            AAudioCommunicationAttributes | AAudioEffectSessionAllocation | AAudioOutputContentType | AAudioReportedOutputUsage => (28, true),
             AacCodec | AacMp4Muxer => (21, true),
             Mp4ExplicitTrackEnd => (30, true),
             AvcLiveEncoderControls | AvcDecoderSurfaceHandoff => (26, true),
@@ -539,9 +551,12 @@ impl NativeFacility {
             | AppOwnedVoipRegistrationObservation
             | AppOwnedVoipMuteObservation
             | AppOwnedVoipEndpointIdentity
+            | AppOwnedVoipCallIdentity
             | AppOwnedVoipDisconnectReason
             | AppOwnedVoipCallbackBudget => (34, true),
-            DefaultNetworkCallback | CameraMetadata | SelectedCameraAvailability
+            // The lens pose reader uses the standard characteristics surface.
+            // Its individual optional keys (including the reference) can be absent.
+            DefaultNetworkCallback | CameraMetadata | CameraLensPose | SelectedCameraAvailability
             | SelectedCameraAvailabilityWake => (24, true),
             CameraLogicalTopology | SelectedCameraPriorityWake => (29, true),
             CameraConcurrentPair | CameraMandatoryConcurrentStreams => (30, true),
@@ -588,6 +603,10 @@ mod tests {
             (AppTcpSocketMemory, "app-tcp-socket-memory", 26, true),
             (AppTcpQueueDepth, "app-tcp-queue-depth", 26, true),
             (AppUdpDatagramSize, "app-udp-datagram-size", 26, true),
+            (NativeMotionButtonTransition, "native-motion-button-transition", 33, true),
+            (AAudioReportedOutputUsage, "aaudio-reported-output-usage", 28, true),
+            (AppOwnedVoipCallIdentity, "app-owned-voip-call-identity", 34, true),
+            (CameraLensPose, "camera-lens-pose", 24, true),
             (HardwareBufferWriteFenceGate, "hardware-buffer-write-fence-gate", 26, true),
             (HardwareBufferPackedRegion, "hardware-buffer-packed-region", 26, true),
         ] {
