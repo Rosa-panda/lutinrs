@@ -1654,3 +1654,35 @@ fn check_decoded_codec_sdr(cache: &std::path::Path) -> Result<(), i32> {
     decoder.close().map_err(|_| 9)?;
     Ok(())
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkFullRangeYuvSdr(
+    _: *mut c_void, _: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::native::{CodecColorRange, CodecColorStandard, CodecColorTransfer, CodecVideoColor, YuvPlaneBytes};
+    let plane = |bytes, row_stride| YuvPlaneBytes { bytes, row_stride, pixel_stride: 1 };
+    let Ok(view) = Yuv420View::new(
+        4, 2, YuvCrop { left: 1, top: 1, right: 4, bottom: 2 },
+        plane(&[0, 1, 2, 3, 91, 120, 0, 255], 4),
+        plane(&[96, 128], 2),
+        plane(&[176, 128], 2),
+    ) else { return 861 };
+    for (standard, color) in [
+        (CodecColorStandard::Bt601Ntsc, [187, 97, 63, 255]),
+        (CodecColorStandard::Bt709, [196, 104, 61, 255]),
+    ] {
+        let metadata = CodecVideoColor {
+            standard: Some(standard), transfer: Some(CodecColorTransfer::SdrVideo), range: Some(CodecColorRange::Full),
+        };
+        if metadata.limited_sdr_matrix().is_some() { return 862; }
+        let Some(matrix) = metadata.explicit_sdr_matrix() else { return 863 };
+        let mut rgba = [0x55_u8; 21];
+        if view.convert_rgba_into(matrix, &mut rgba, 21) != Ok(12)
+            || rgba[..4] != color || rgba[4..8] != [0, 0, 0, 255]
+            || rgba[8..12] != [255; 4] || rgba[12..] != [0x55; 9]
+        {
+            return 864;
+        }
+    }
+    0
+}

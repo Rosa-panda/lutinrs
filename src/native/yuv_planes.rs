@@ -125,12 +125,14 @@ impl<'a> YuvPlane<'a> {
     }
 }
 
-/// Explicit limited-range Y′CbCr matrix. This choice is not inferred
-/// from plane strides or native storage format.
+/// Explicit 8-bit Y′CbCr matrix and range. Neither is inferred from
+/// plane strides or native storage format; transfer conversion is separate.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum YuvRgbaMatrix {
     Bt601Limited,
     Bt709Limited,
+    Bt601Full,
+    Bt709Full,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -176,14 +178,24 @@ impl ConvertedYuvRgba<'_> {
 }
 
 impl YuvRgbaMatrix {
+    fn luma_scale_bias(self) -> (i32, i32) {
+        match self {
+            Self::Bt601Limited | Self::Bt709Limited => (298, 128 - 298 * 16),
+            Self::Bt601Full | Self::Bt709Full => (256, 128),
+        }
+    }
+
     fn offsets(self, cb: u8, cr: u8) -> [i32; 3] {
         let u = i32::from(cb) - 128;
         let v = i32::from(cr) - 128;
         // Rounded 8-bit fixed point coefficients derived from each luma
-        // definition and the 219/224 limited-range signal scales.
+        // definition and its signal range. See libyuv row_common.cc's
+        // full-range BT.601 and BT.709 equations for the reference terms.
         match self {
             Self::Bt601Limited => [409 * v, -100 * u - 208 * v, 516 * u],
             Self::Bt709Limited => [459 * v, -55 * u - 136 * v, 541 * u],
+            Self::Bt601Full => [359 * v, -88 * u - 183 * v, 454 * u],
+            Self::Bt709Full => [403 * v, -48 * u - 120 * v, 475 * u],
         }
     }
 }
@@ -344,6 +356,7 @@ impl<'a> Yuv420View<'a> {
             .ok_or(YuvRgbaError::DestinationTooSmall { required: span })?;
         let x_phase = self.crop.left & 1;
         let y_phase = self.crop.top & 1;
+        let (luma_scale, luma_bias) = matrix.luma_scale_bias();
         for row in 0..self.y.height {
             let y = self.y.row(row).ok_or(YuvRgbaError::InconsistentSource)?;
             let chroma_row = (row + y_phase) / 2;
@@ -371,7 +384,7 @@ impl<'a> Yuv420View<'a> {
                         .map(next_offsets)
                         .ok_or(YuvRgbaError::InconsistentSource)?;
                 }
-                let luma = 298 * (i32::from(y) - 16) + 128;
+                let luma = luma_scale * i32::from(y) + luma_bias;
                 let channel = |bias: i32| ((luma + bias) >> 8i32).clamp(0, 255) as u8;
                 *pixel = [
                     channel(offsets[0]),
@@ -815,5 +828,37 @@ fn nested_yuv_subcrop_preserves_absolute_odd_phase_for_nonuniform_strided_chroma
         let start = (row + 2) * 24 + 8;
         assert_eq!(&output[row * 20..row * 20 + 16], &whole[start..start + 16]);
         assert_eq!(&output[row * 20 + 16..row * 20 + 20], &[0xa5; 4]);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn full_range_yuv_preserves_endpoints_and_matches_reference_chroma() {
+    use YuvRgbaMatrix::{Bt601Full, Bt709Full};
+    for (matrix, kr, kb) in [(Bt601Full, 0.299_f64, 0.114_f64), (Bt709Full, 0.2126, 0.0722)] {
+        let (scale, bias) = matrix.luma_scale_bias();
+        let kg = 1.0 - kr - kb;
+        for y in [0_u8, 1, 16, 120, 235, 254, 255] {
+            for cb in [0_u8, 16, 96, 128, 239, 255] {
+                for cr in [0_u8, 16, 128, 176, 239, 255] {
+                    let u = f64::from(cb) - 128.0;
+                    let v = f64::from(cr) - 128.0;
+                    let expected = [
+                        2.0 * (1.0 - kr) * v,
+                        -(2.0 * kb * (1.0 - kb) * u + 2.0 * kr * (1.0 - kr) * v) / kg,
+                        2.0 * (1.0 - kb) * u,
+                    ].map(|delta| (f64::from(y) + delta).round().clamp(0.0, 255.0) as i32);
+                    let produced = matrix.offsets(cb, cr).map(|delta| {
+                        ((scale * i32::from(y) + bias + delta) >> 8).clamp(0, 255)
+                    });
+                    for (actual, reference) in produced.into_iter().zip(expected) {
+                        assert!((actual - reference).abs() <= 1, "{matrix:?} {y}/{cb}/{cr}: {actual} vs {reference}");
+                    }
+                    if cb == 128 && cr == 128 {
+                        assert_eq!(produced, [i32::from(y); 3]);
+                    }
+                }
+            }
+        }
     }
 }

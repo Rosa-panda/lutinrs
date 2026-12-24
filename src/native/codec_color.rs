@@ -51,6 +51,18 @@ impl CodecVideoColor {
         }
     }
 
+    /// Return a matrix only for explicit BT.601/BT.709 SDR and range.
+    /// This selects Y′CbCr coefficients only; no buffer layout, transfer
+    /// transform or tone mapping is implied.
+    pub const fn explicit_sdr_matrix(self) -> Option<YuvRgbaMatrix> {
+        use {CodecColorRange as R, CodecColorStandard as S, CodecColorTransfer as T};
+        match (self.standard, self.transfer, self.range) {
+            (Some(S::Bt709), Some(T::SdrVideo), Some(R::Full)) => Some(YuvRgbaMatrix::Bt709Full),
+            (Some(S::Bt601Pal | S::Bt601Ntsc), Some(T::SdrVideo), Some(R::Full)) => Some(YuvRgbaMatrix::Bt601Full),
+            _ => self.limited_sdr_matrix(),
+        }
+    }
+
     /// This crate's available YUV conversion matrix, only for explicitly
     /// reported limited-range BT.601/BT.709 SDR video. This does not perform
     /// transfer or HDR conversion and must not be read as codec buffer layout.
@@ -99,6 +111,12 @@ mod tests {
         ] {
             assert_eq!(value.limited_sdr_matrix(), None);
         }
+        assert_eq!(map(Some(1), Some(3), Some(1)).explicit_sdr_matrix(), Some(YuvRgbaMatrix::Bt709Full));
+        assert_eq!(map(Some(2), Some(3), Some(1)).explicit_sdr_matrix(), Some(YuvRgbaMatrix::Bt601Full));
+        assert_eq!(map(Some(4), Some(3), Some(1)).explicit_sdr_matrix(), Some(YuvRgbaMatrix::Bt601Full));
+        assert_eq!(map(Some(1), Some(3), Some(2)).explicit_sdr_matrix(), Some(YuvRgbaMatrix::Bt709Limited));
+        assert_eq!(map(Some(1), Some(6), Some(1)).explicit_sdr_matrix(), None);
+        assert_eq!(map(Some(1), Some(3), None).explicit_sdr_matrix(), None);
         assert_eq!(
             map(Some(0), Some(-1), None),
             CodecVideoColor {

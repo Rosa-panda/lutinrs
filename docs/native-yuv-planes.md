@@ -96,6 +96,24 @@ or closing a reader with a live slot must fail for the expected Rust
 borrow-checker error. These tests never open a camera or allocate a device
 resource.
 
+## Explicit full-range SDR input
+
+For 8-bit planes known to hold full-range BT.601 or BT.709 samples, pass
+`YuvRgbaMatrix::Bt601Full` or `Bt709Full` to the existing caller-buffer
+conversion. Full-range neutral luma uses the full zero-to-255 interval,
+rather than treating levels 16 and 235 as black and white. The packed
+output geometry, caller memory, and crop/padding rules are unchanged.
+
+For metadata from this exact decoded frame, `CodecVideoColor::explicit_sdr_matrix`
+selects only an explicit supported standard, SDR transfer and full/limited
+range. The previous limited-only helpers still reject full-range
+metadata. Neither the matrix nor a full-range flag applies transfer-function
+conversion, HDR tone mapping, or infers color from the layout.
+
+Reference: the full-range equations in
+[pinned libyuv row conversion source](https://chromium.googlesource.com/libyuv/libyuv/+/d445250d8b5804acba20f10e20463289993715a1/source/row_common.cc).
+The emulator test uses synthetic pixels, not camera or codec calibration.
+
 ## P010 ten-bit input
 
 `P010View` reads app-owned initialized bytes for a full even-sized P010
