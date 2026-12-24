@@ -249,11 +249,13 @@ and [POSIX rename](https://pubs.opengroup.org/onlinepubs/9799919799/functions/re
 #### Stage a complete file generation by reflink when supported
 
 `AtomicAppFile::begin_app_generation` takes an already-open immutable
-app file and a byte budget. When the mounted filesystem supports
-[Linux FICLONERANGE](https://www.man7.org/linux/man-pages/man2/FICLONE.2const.html),
-it requests a bounded copy-on-write clone. Explicit unsupported and
-cross-mount results select a fresh file for the existing exact native
-copy. Permission, space and other errors fail without publication.
+app file and a byte budget. On Linux/GNU it requests a bounded
+[copy-on-write clone](https://www.man7.org/linux/man-pages/man2/FICLONE.2const.html).
+Unsupported and cross-mount requests select a fresh file for the exact
+native byte copy. The Android app sandbox can refuse the clone ioctl
+even in private app storage; Android selects native copying directly
+without attempting that ioctl. Permission, space and other errors from
+the selected path fail without publication.
 The result identifies the path actually used; neither the source cursor
 nor the published name changes before commit. Keep the source stable
 during the operation: the non-clone path does not take a concurrent

@@ -227,7 +227,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified private file lease contention and stable anchor") { native_app_lease++ }
             $3 == pid && index($0, "LutinRS verified native app pipe staging distinguishes partial progress and EOF") { native_atomic_pipe++ }
             $3 == pid && index($0, "LutinRS verified Looper app pipe hangup still drains staged bytes") { native_pipe_looper++ }
-            $3 == pid && index($0, "LutinRS verified direct native app-file range publication and bounded generation staging:") { native_file_range++ }
+            $3 == pid && index($0, "LutinRS verified direct native app-file range publication and bounded generation staging: Copied") { native_file_range++ }
             $3 == pid && index($0, "LutinRS verified reserved native source range before exact publication") { native_reserved_copy++ }
             $3 == pid && index($0, "LutinRS verified app-file reload after atomic publish notification") { native_atomic_reload++ }
             $3 == pid && index($0, "LutinRS verified native AAudio silence output") { audio++ }
@@ -397,7 +397,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified private file lease contention and stable anchor") { native_app_lease++ }
             $3 == pid && index($0, "LutinRS verified native app pipe staging distinguishes partial progress and EOF") { native_atomic_pipe++ }
             $3 == pid && index($0, "LutinRS verified Looper app pipe hangup still drains staged bytes") { native_pipe_looper++ }
-            $3 == pid && index($0, "LutinRS verified direct native app-file range publication and bounded generation staging:") { native_file_range++ }
+            $3 == pid && index($0, "LutinRS verified direct native app-file range publication and bounded generation staging: Copied") { native_file_range++ }
             $3 == pid && index($0, "LutinRS verified reserved native source range before exact publication") { native_reserved_copy++ }
             $3 == pid && index($0, "LutinRS verified app-file reload after atomic publish notification") { native_atomic_reload++ }
             $3 == pid && index($0, "LutinRS verified native AAudio silence output") { audio++ }
@@ -633,7 +633,7 @@ check_activity_replacement() {
             $3 == pid && index($0, "LutinRS verified private file lease contention and stable anchor") { native_app_lease++ }
             $3 == pid && index($0, "LutinRS verified native app pipe staging distinguishes partial progress and EOF") { native_atomic_pipe++ }
             $3 == pid && index($0, "LutinRS verified Looper app pipe hangup still drains staged bytes") { native_pipe_looper++ }
-            $3 == pid && index($0, "LutinRS verified direct native app-file range publication and bounded generation staging:") { native_file_range++ }
+            $3 == pid && index($0, "LutinRS verified direct native app-file range publication and bounded generation staging: Copied") { native_file_range++ }
             $3 == pid && index($0, "LutinRS verified reserved native source range before exact publication") { native_reserved_copy++ }
             $3 == pid && index($0, "LutinRS verified app-file reload after atomic publish notification") { native_atomic_reload++ }
             $3 == pid && index($0, "LutinRS verified native AAudio silence output") { audio++ }
@@ -830,7 +830,7 @@ check_plain_cloud_launch() {
             $3 == pid && index($0, "LutinRS verified private file lease contention and stable anchor") { native_app_lease++ }
             $3 == pid && index($0, "LutinRS verified native app pipe staging distinguishes partial progress and EOF") { native_atomic_pipe++ }
             $3 == pid && index($0, "LutinRS verified Looper app pipe hangup still drains staged bytes") { native_pipe_looper++ }
-            $3 == pid && index($0, "LutinRS verified direct native app-file range publication and bounded generation staging:") { native_file_range++ }
+            $3 == pid && index($0, "LutinRS verified direct native app-file range publication and bounded generation staging: Copied") { native_file_range++ }
             $3 == pid && index($0, "LutinRS verified reserved native source range before exact publication") { native_reserved_copy++ }
             $3 == pid && index($0, "LutinRS verified app-file reload after atomic publish notification") { native_atomic_reload++ }
             $3 == pid && index($0, "LutinRS verified native AAudio silence output") { audio++ }

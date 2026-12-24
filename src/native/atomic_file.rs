@@ -20,15 +20,19 @@ const PATH_ONLY: i32 = 0x20_0000;
 const NO_FOLLOW: i32 = 0x8000;
 #[cfg(not(any(target_arch = "arm", target_arch = "aarch64")))]
 const NO_FOLLOW: i32 = 0x2_0000;
-#[cfg(target_os = "android")]
-type CloneIoctlCommand = i32;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 type CloneIoctlCommand = core::ffi::c_ulong;
 
-#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 const FICLONERANGE: CloneIoctlCommand = 0x4020_940d;
 
-#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[link(name = "c")]
+unsafe extern "C" {
+    fn ioctl(fd: i32, command: CloneIoctlCommand, ...) -> i32;
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 #[repr(C)]
 struct CFileCloneRange {
     source_fd: i64,
@@ -36,7 +40,7 @@ struct CFileCloneRange {
     source_length: u64,
     destination_offset: u64,
 }
-#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 const _: () = {
     assert!(core::mem::size_of::<CFileCloneRange>() == 32);
     assert!(core::mem::offset_of!(CFileCloneRange, source_length) == 16);
@@ -56,7 +60,6 @@ unsafe extern "C" {
 #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
 #[link(name = "c")]
 unsafe extern "C" {
-    fn ioctl(fd: i32, command: CloneIoctlCommand, ...) -> i32;
     fn sendfile64(out: i32, input: i32, offset: *mut i64, count: usize) -> isize;
     fn fallocate64(fd: i32, mode: i32, offset: i64, length: i64) -> i32;
     fn splice(
@@ -325,7 +328,7 @@ pub enum FileGenerationTransfer {
     Copied,
 }
 
-#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn try_clone_generation(source: &File, destination: &File, length: u64) -> io::Result<()> {
     // A nonzero source length is explicit: zero means "through EOF" to
     // the kernel and would defeat the byte budget if a source grows.
@@ -761,15 +764,15 @@ impl<'directory> AtomicAppFile<'directory> {
         Self::begin_range_inner(directory, target, source, offset, len, false)
     }
 
-    /// Stage one complete immutable regular-file generation, preferring a
-    /// kernel copy-on-write clone. Both files must belong to the app. The
-    /// caller must prevent source writes during this operation; the
-    /// fallback byte copy is not a concurrent snapshot. The destination
-    /// cursor sits at EOF; the source cursor and published name do not move.
+    /// Stage a bounded immutable regular file without moving its cursor or
+    /// publishing the destination. The returned staging cursor is at EOF.
+    /// The caller must keep the source stable throughout; the byte copy is
+    /// not a concurrent snapshot.
     ///
-    /// Falls back to a new staging inode only on explicit unsupported
-    /// filesystem/ioctl or cross-mount errors. Budget, access, space and
-    /// other I/O errors are reported, not silently bypassed.
+    /// Linux/GNU tries a native reflink before falling back for unsupported
+    /// or cross-mount requests. Android directly uses native file copying:
+    /// its app sandbox can refuse the reflink ioctl. Access and I/O errors
+    /// from the selected path are reported, not ignored.
     #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
     pub fn begin_app_generation(
         directory: &'directory File,
@@ -777,10 +780,43 @@ impl<'directory> AtomicAppFile<'directory> {
         source: &File,
         max_bytes: u64,
     ) -> io::Result<(Self, FileGenerationTransfer)> {
-        Self::begin_app_generation_using(directory, target, source, max_bytes, try_clone_generation)
+        #[cfg(target_os = "android")]
+        {
+            let length = Self::validate_app_generation(source, max_bytes)?;
+            let stage = Self::begin_from_range(directory, target, source, 0, length)?;
+            Self::check_app_generation_length(source, &stage.file, length)?;
+            let method = if length == 0 {
+                FileGenerationTransfer::Empty
+            } else {
+                FileGenerationTransfer::Copied
+            };
+            Ok((stage, method))
+        }
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        {
+            Self::begin_app_generation_using(directory, target, source, max_bytes, try_clone_generation)
+        }
     }
 
     #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+    fn validate_app_generation(source: &File, max_bytes: u64) -> io::Result<u64> {
+        let info = source.metadata()?;
+        let length = info.len();
+        if !info.is_file() || length > max_bytes || length > i64::MAX as u64 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "app file generation or byte budget"));
+        }
+        Ok(length)
+    }
+
+    #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+    fn check_app_generation_length(source: &File, stage: &File, length: u64) -> io::Result<()> {
+        if source.metadata()?.len() != length || stage.metadata()?.len() != length {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "file generation changed length"));
+        }
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
     fn begin_app_generation_using(
         directory: &'directory File,
         target: &OsStr,
@@ -789,11 +825,7 @@ impl<'directory> AtomicAppFile<'directory> {
         clone: impl FnOnce(&File, &File, u64) -> io::Result<()>,
     ) -> io::Result<(Self, FileGenerationTransfer)> {
         use std::io::{Seek, SeekFrom};
-        let source_info = source.metadata()?;
-        let length = source_info.len();
-        if !source_info.is_file() || length > max_bytes || length > i64::MAX as u64 {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "app file generation or byte budget"));
-        }
+        let length = Self::validate_app_generation(source, max_bytes)?;
         let mut stage = Self::begin(directory, target)?;
         if length == 0 {
             return Ok((stage, FileGenerationTransfer::Empty));
@@ -809,9 +841,7 @@ impl<'directory> AtomicAppFile<'directory> {
             }
             Err(error) => return Err(error),
         };
-        if source.metadata()?.len() != length || stage.file.metadata()?.len() != length {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "file generation changed length"));
-        }
+        Self::check_app_generation_length(source, &stage.file, length)?;
         stage.file.seek(SeekFrom::Start(length))?;
         Ok((stage, method))
     }

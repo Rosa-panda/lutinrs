@@ -5518,7 +5518,7 @@ fn verify_native_directory_watch(
                     let generated = OsStr::new("generation.pub");
                     let size = source.metadata()?.len();
                     let (mut full, transfer) = AtomicAppFile::begin_app_generation(&root, generated, &source, size)?;
-                    if transfer == FileGenerationTransfer::Empty || source.stream_position()? != 2
+                    if transfer != FileGenerationTransfer::Copied || source.stream_position()? != 2
                         || path.join(generated).exists()
                     {
                         return Err("native generation staged incorrect length, cursor or publication state".into());
