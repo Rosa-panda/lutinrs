@@ -97,6 +97,7 @@ struct Ring<T: PcmSample> {
     head: Cursor,
     tail: Cursor,
     discard: Cursor,
+    software_discarded: AtomicUsize,
     input_closed: AtomicBool,
 }
 // SAFETY: only one Producer writes slots and one Consumer reads them. Head
@@ -148,6 +149,7 @@ pub fn pcm_ring<T: PcmSample>(
         head: Cursor(AtomicUsize::new(0)),
         tail: Cursor(AtomicUsize::new(0)),
         discard: Cursor(AtomicUsize::new(0)),
+        software_discarded: AtomicUsize::new(0),
         input_closed: AtomicBool::new(false),
     });
     Ok((PcmProducer(Arc::clone(&inner)), PcmConsumer(inner)))
@@ -177,6 +179,19 @@ impl<T: PcmSample> PcmProducer<T> {
         let tail = self.0.tail.0.load(Ordering::Acquire);
         self.0.frames.saturating_sub(head.wrapping_sub(tail))
     }
+    /// Cumulative frames removed from this ring by explicit software discard
+    /// requests. This advances only after the consumer reclaims that space.
+    /// It wraps at `usize::MAX`; sample deltas with `wrapping_sub` if the
+    /// number of newly discarded frames is at most `usize::MAX` between samples.
+    ///
+    /// This is not a per-request acknowledgement: requests can coalesce or
+    /// apply after their old frames were already consumed. Frames dropped by
+    /// a playback gate, underrun padding, and Android device buffers are not
+    /// included.
+    pub fn software_discarded_frames(&self) -> usize {
+        self.0.software_discarded.load(Ordering::Acquire)
+    }
+
     /// Ask the consumer to drop only software frames published so far.
     /// Requests may coalesce to the newest producer cursor. Frames pushed
     /// after that cursor remain eligible for rendering. This is not a
@@ -341,12 +356,14 @@ impl<T: PcmSample> PcmConsumer<T> {
         };
         let head = ring.head.0.load(Ordering::Acquire);
         let queued = head.wrapping_sub(tail).min(ring.frames);
+        let mut skipped = 0;
         if discard != 0 {
             let skip = (discard & DISCARD_CURSOR_MASK).wrapping_sub(tail) & DISCARD_CURSOR_MASK;
             // Do not move backwards if a previous render or an app gate
             // already passed the cutoff. Never advance beyond published head.
             if skip <= queued {
                 tail = tail.wrapping_add(skip);
+                skipped = skip;
             }
         }
         let count = (output.len() / ring.channels).min(head.wrapping_sub(tail).min(ring.frames));
@@ -371,6 +388,12 @@ impl<T: PcmSample> PcmConsumer<T> {
         ring.tail
             .0
             .store(tail.wrapping_add(count), Ordering::Release);
+        if skipped != 0 {
+            // Only this consumer writes the counter; publish after space.
+            let previous = ring.software_discarded.load(Ordering::Relaxed);
+            ring.software_discarded
+                .store(previous.wrapping_add(skipped), Ordering::Release);
+        }
         output[count * ring.channels..].fill(T::ZERO);
         Ok(count)
     }
@@ -390,10 +413,29 @@ mod tests {
         producer.request_discard_queued().unwrap(); // cutoff encoded at cursor zero
         assert_eq!(producer.push(&[4, -4, 5, -5]), Ok(2));
         assert_eq!(producer.free_frames(), 3);
+        assert_eq!(producer.software_discarded_frames(), 0);
         let mut output = [9_i16; 8];
         assert_eq!(consumer.render(&mut output), Ok(2));
         assert_eq!(output, [4, -4, 5, -5, 0, 0, 0, 0]);
         assert_eq!(producer.free_frames(), 8);
+        assert_eq!(producer.software_discarded_frames(), 3);
+        assert_eq!(consumer.render(&mut output), Ok(0));
+        assert_eq!(producer.software_discarded_frames(), 3);
+    }
+
+    #[test]
+    fn software_discard_count_wraps_with_no_busy_work_on_no_op() {
+        let (mut producer, mut consumer) = pcm_ring::<i16>(4, 1).unwrap();
+        let previous = usize::MAX - 1;
+        producer.0.software_discarded.store(previous, Ordering::Relaxed);
+        producer.request_discard_queued().unwrap();
+        assert_eq!(consumer.render(&mut []), Ok(0));
+        assert_eq!(producer.software_discarded_frames(), previous);
+        assert_eq!(producer.push(&[1, 2, 3]), Ok(3));
+        producer.request_discard_queued().unwrap();
+        assert_eq!(consumer.render(&mut []), Ok(0));
+        assert_eq!(producer.software_discarded_frames(), 1);
+        assert_eq!(producer.software_discarded_frames().wrapping_sub(previous), 3);
     }
 
     #[test]
@@ -407,10 +449,12 @@ mod tests {
         let mut output = [9_i16; 3];
         assert_eq!(consumer.render(&mut output), Ok(1));
         assert_eq!(output, [4, 0, 0]);
+        assert_eq!(producer.software_discarded_frames(), 0);
         assert_eq!(producer.push(&[5, 6, 7, 8]), Ok(4));
         producer.request_discard_queued().unwrap();
         assert_eq!(consumer.render(&mut []), Ok(0));
         assert_eq!(producer.free_frames(), 4);
+        assert_eq!(producer.software_discarded_frames(), 4);
         drop(consumer);
         assert_eq!(producer.request_discard_queued(), Err(PcmRingError::InputClosed));
     }

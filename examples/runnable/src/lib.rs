@@ -6784,13 +6784,15 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
     generated.request_discard_queued()?;
     generated.push(&[24, -24])?;
     if generated.free_frames() != 0
+        || generated.software_discarded_frames() != 0
         || consume.render(&mut produced)? != 1
         || produced != [24, -24, 0, 0, 0, 0, 0, 0]
         || generated.free_frames() != 4
+        || generated.software_discarded_frames() != 3
     {
         return Err("software PCM discard did not preserve the post-cutoff stereo frame".into());
     }
-    log::info!("LutinRS verified software PCM discard preserves frames after its cutoff");
+    log::info!("LutinRS verified software PCM discard preserves frames after its cutoff and counts applied frames");
     stream.request_start()?;
     let started = stream.wait_for_start(Duration::from_millis(750))?;
     if started != PlaybackStartOutcome::Started {

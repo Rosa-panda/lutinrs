@@ -526,3 +526,14 @@ not a pointer borrowed from a `Box` that the controller then moves.
 The controller does not reconstruct that Box until native close
 succeeds. An uncertain close intentionally keeps the allocation instead
 of guessing that the callback can no longer arrive.
+
+### Observe applied software discards
+
+`PcmProducer::software_discarded_frames()` is an opt-in, wrapping count
+of frames actually removed from that Rust ring by explicit discard
+requests. A paused consumer leaves it unchanged until it renders; a
+coalesced request that has already been passed may remove zero frames.
+Use wrapping subtraction for samples less than one counter cycle apart.
+This is not a per-request acknowledgement, and it excludes playback
+gate cleanup, underrun padding, and native playback buffers. Do not use
+it as an [AAudio hardware read position or xrun counter](https://developer.android.com/ndk/reference/group/audio).

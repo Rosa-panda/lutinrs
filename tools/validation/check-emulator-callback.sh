@@ -260,7 +260,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified native AAudio output-buffer tuning baseline") { audio_tuning++ }
             $3 == pid && index($0, "LutinRS verified AAudio hardware format query separate from app PCM") { audio_hardware++ }
             $3 == pid && index($0, "LutinRS verified bounded AAudio startup reached Started") { audio_started++ }
-            $3 == pid && index($0, "LutinRS verified software PCM discard preserves frames after its cutoff") { pcm_discard_cutoff++ }
+            $3 == pid && index($0, "LutinRS verified software PCM discard preserves frames after its cutoff and counts applied frames") { pcm_discard_cutoff++ }
             $3 == pid && index($0, "LutinRS verified native AAudio control notification on clean retirement") { audio_retired_notice++ }
             $3 == pid && index($0, "LutinRS verified exact native AAudio stereo position mask") { audio_channel_mask++ }
             $3 == pid && index($0, "LutinRS verified native AAudio playback capture opt-out") { audio_capture_optout++ }
@@ -450,7 +450,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified native AAudio output-buffer tuning baseline") { audio_tuning++ }
             $3 == pid && index($0, "LutinRS verified AAudio hardware format query separate from app PCM") { audio_hardware++ }
             $3 == pid && index($0, "LutinRS verified bounded AAudio startup reached Started") { audio_started++ }
-            $3 == pid && index($0, "LutinRS verified software PCM discard preserves frames after its cutoff") { pcm_discard_cutoff++ }
+            $3 == pid && index($0, "LutinRS verified software PCM discard preserves frames after its cutoff and counts applied frames") { pcm_discard_cutoff++ }
             $3 == pid && index($0, "LutinRS verified native AAudio control notification on clean retirement") { audio_retired_notice++ }
             $3 == pid && index($0, "LutinRS verified exact native AAudio stereo position mask") { audio_channel_mask++ }
             $3 == pid && index($0, "LutinRS verified native AAudio playback capture opt-out") { audio_capture_optout++ }
@@ -690,7 +690,7 @@ check_activity_replacement_log() {
             $3 == pid && index($0, "LutinRS verified native AAudio output-buffer tuning baseline") { audio_tuning++ }
             $3 == pid && index($0, "LutinRS verified AAudio hardware format query separate from app PCM") { audio_hardware++ }
             $3 == pid && index($0, "LutinRS verified bounded AAudio startup reached Started") { audio_started++ }
-            $3 == pid && index($0, "LutinRS verified software PCM discard preserves frames after its cutoff") { pcm_discard_cutoff++ }
+            $3 == pid && index($0, "LutinRS verified software PCM discard preserves frames after its cutoff and counts applied frames") { pcm_discard_cutoff++ }
             $3 == pid && index($0, "LutinRS verified native AAudio control notification on clean retirement") { audio_retired_notice++ }
             $3 == pid && index($0, "LutinRS verified exact native AAudio stereo position mask") { audio_channel_mask++ }
             $3 == pid && index($0, "LutinRS verified native AAudio playback capture opt-out") { audio_capture_optout++ }
@@ -974,7 +974,7 @@ check_plain_cloud_launch() {
             $3 == pid && index($0, "LutinRS verified native AAudio output-buffer tuning baseline") { audio_tuning++ }
             $3 == pid && index($0, "LutinRS verified AAudio hardware format query separate from app PCM") { audio_hardware++ }
             $3 == pid && index($0, "LutinRS verified bounded AAudio startup reached Started") { audio_started++ }
-            $3 == pid && index($0, "LutinRS verified software PCM discard preserves frames after its cutoff") { pcm_discard_cutoff++ }
+            $3 == pid && index($0, "LutinRS verified software PCM discard preserves frames after its cutoff and counts applied frames") { pcm_discard_cutoff++ }
             $3 == pid && index($0, "LutinRS verified native AAudio control notification on clean retirement") { audio_retired_notice++ }
             $3 == pid && index($0, "LutinRS verified exact native AAudio stereo position mask") { audio_channel_mask++ }
             $3 == pid && index($0, "LutinRS verified native AAudio playback capture opt-out") { audio_capture_optout++ }
