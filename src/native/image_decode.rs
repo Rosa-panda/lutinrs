@@ -1,0 +1,1703 @@
+//! Bounded first-frame RGBA decoding into application-owned storage.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum ImageDecodeError {
+    Unavailable,
+    InvalidInput,
+    AssetSeekFailed,
+    FileMetadataFailed(std::io::ErrorKind),
+    FileSeekFailed(std::io::ErrorKind),
+    InvalidGeometry,
+    InvalidSourceMime,
+    InvalidCrop,
+    IncompatibleHardwareDestination,
+    NotAnimated,
+    FrameInfoAllocationFailed,
+    InvalidFrameDuration(i64),
+    TargetSpaceRequiresF16,
+    AnimationFaulted,
+    AnimationRequiresPremultipliedAlpha,
+    InvalidStride,
+    ExceedsOutputBudget,
+    ExceedsSourcePixelBudget,
+    DestinationTooSmall {
+        required: usize,
+    },
+    Native {
+        operation: &'static str,
+        status: i32,
+    },
+}
+impl core::fmt::Display for ImageDecodeError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for ImageDecodeError {}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RgbaDecodeLayout {
+    width: usize,
+    height: usize,
+    row_bytes: usize,
+    bytes_per_pixel: usize,
+    byte_limit: usize,
+}
+impl RgbaDecodeLayout {
+    fn new(width: i32, height: i32, byte_limit: usize) -> Result<Self, ImageDecodeError> {
+        Self::with_pixel_bytes(width, height, byte_limit, 4)
+    }
+
+    fn with_pixel_bytes(
+        width: i32,
+        height: i32,
+        byte_limit: usize,
+        bytes_per_pixel: usize,
+    ) -> Result<Self, ImageDecodeError> {
+        if width <= 0 || height <= 0 {
+            return Err(ImageDecodeError::InvalidGeometry);
+        }
+        let (width, height) = (width as usize, height as usize);
+        let row_bytes = width
+            .checked_mul(bytes_per_pixel)
+            .ok_or(ImageDecodeError::InvalidGeometry)?;
+        let shape = Self {
+            width,
+            height,
+            row_bytes,
+            bytes_per_pixel,
+            byte_limit,
+        };
+        shape.required_bytes(row_bytes)?;
+        Ok(shape)
+    }
+
+    pub fn width(self) -> usize {
+        self.width
+    }
+    pub fn height(self) -> usize {
+        self.height
+    }
+    pub fn row_bytes(self) -> usize {
+        self.row_bytes
+    }
+
+    /// Minimum addressable span at this stride. Padding after the final
+    /// visible row is optional and does not count against the output budget.
+    pub fn required_bytes(self, stride: usize) -> Result<usize, ImageDecodeError> {
+        if stride < self.row_bytes || !stride.is_multiple_of(self.bytes_per_pixel) {
+            return Err(ImageDecodeError::InvalidStride);
+        }
+        if stride > isize::MAX as usize {
+            return Err(ImageDecodeError::ExceedsOutputBudget);
+        }
+        (self.height - 1)
+            .checked_mul(stride)
+            .and_then(|start| start.checked_add(self.row_bytes))
+            .filter(|len| *len <= self.byte_limit && *len <= isize::MAX as usize)
+            .ok_or(ImageDecodeError::ExceedsOutputBudget)
+    }
+}
+
+/// The Android decoder's default alpha handling for its first frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageHeaderAlpha {
+    Opaque,
+    MayContainAlpha,
+    Other(i32),
+}
+
+impl ImageHeaderAlpha {
+    fn from_native_flags(flags: i32) -> Self {
+        match flags {
+            0 => Self::MayContainAlpha,
+            1 => Self::Opaque,
+            other => Self::Other(other),
+        }
+    }
+}
+
+/// Native decoder output defaults, before a target size, crop or color
+/// conversion is selected. This describes the header, not decoded pixels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeImageSourceHeader {
+    pub width: u32,
+    pub height: u32,
+    pub mime: Box<str>,
+    pub first_frame_alpha: ImageHeaderAlpha,
+    /// Exact AndroidBitmapFormat code for the default output, not the
+    /// encoded format or a guarantee about any configured decoder.
+    pub default_bitmap_format: i32,
+    /// Exact default output tag; UNKNOWN is meaningful and not sRGB.
+    pub default_data_space: super::AndroidDataSpace,
+}
+
+fn header_size_within_limit(
+    width: i32,
+    height: i32,
+    max_pixels: u64,
+) -> Result<(u32, u32), ImageDecodeError> {
+    if width <= 0 || height <= 0 {
+        return Err(ImageDecodeError::InvalidGeometry);
+    }
+    let (width, height) = (width as u32, height as u32);
+    if u64::from(width) * u64::from(height) > max_pixels {
+        return Err(ImageDecodeError::ExceedsSourcePixelBudget);
+    }
+    Ok((width, height))
+}
+
+/// Bounds and subsampling rate for a native first-frame thumbnail.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SampledImageDecode {
+    /// Android's sample ratio, e.g. 2 selects around half width/height.
+    pub sample_size: u32,
+    /// Maximum encoded image area before configuring native scaling.
+    pub max_source_pixels: u64,
+    /// Maximum addressable caller output including inter-row padding.
+    pub max_output_bytes: usize,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl SampledImageDecode {
+    fn checked_sample(self) -> Result<i32, ImageDecodeError> {
+        if self.sample_size == 0 || self.max_source_pixels == 0 || self.max_output_bytes == 0 {
+            return Err(ImageDecodeError::InvalidInput);
+        }
+        i32::try_from(self.sample_size).map_err(|_| ImageDecodeError::InvalidInput)
+    }
+
+    fn check_source(self, width: i32, height: i32) -> Result<(), ImageDecodeError> {
+        header_size_within_limit(width, height, self.max_source_pixels).map(|_| ())
+    }
+
+    fn layout(
+        self,
+        source: (i32, i32),
+        sampled: (i32, i32),
+    ) -> Result<RgbaDecodeLayout, ImageDecodeError> {
+        if sampled.0 > source.0 || sampled.1 > source.1 {
+            return Err(ImageDecodeError::InvalidGeometry);
+        }
+        RgbaDecodeLayout::new(sampled.0, sampled.1, self.max_output_bytes)
+    }
+}
+
+/// Nonempty half-open bounds in native output coordinates after subsampling.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ImageCrop {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl ImageCrop {
+    fn dimensions(self, (width, height): (i32, i32)) -> Result<(i32, i32), ImageDecodeError> {
+        if self.left < 0
+            || self.top < 0
+            || self.right <= self.left
+            || self.bottom <= self.top
+            || self.right > width
+            || self.bottom > height
+        {
+            return Err(ImageDecodeError::InvalidCrop);
+        }
+        Ok((self.right - self.left, self.bottom - self.top))
+    }
+}
+
+/// Channel codes from Android's packed RGBA_1010102 format. Alpha has
+/// only four representable values; these are not 8-bit samples or nits.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PackedRgba10 {
+    pub red: u16,
+    pub green: u16,
+    pub blue: u16,
+    pub alpha: u8,
+}
+
+impl PackedRgba10 {
+    /// Explicit numeric packing from IEEE binary16 RGBA channel words.
+    /// Clamp finite values to [0,1], use ties-to-even rounding, map NaNs
+    /// to zero and infinities to the corresponding endpoint. This is not
+    /// color management, alpha association, tone mapping or decoder fallback.
+    pub const fn word_from_f16([r, g, b, a]: [u16; 4]) -> u32 {
+        quantize_half_unorm(r, 1023)
+            | (quantize_half_unorm(g, 1023) << 10)
+            | (quantize_half_unorm(b, 1023) << 20)
+            | (quantize_half_unorm(a, 3) << 30)
+    }
+
+    pub const fn from_word(word: u32) -> Self {
+        Self {
+            red: (word & 0x3ff) as u16,
+            green: ((word >> 10) & 0x3ff) as u16,
+            blue: ((word >> 20) & 0x3ff) as u16,
+            alpha: (word >> 30) as u8,
+        }
+    }
+}
+
+const fn quantize_half_unorm(bits: u16, maximum: u32) -> u32 {
+    let exponent = ((bits >> 10) & 0x1f) as u32;
+    let fraction = (bits & 0x3ff) as u32;
+    if bits & 0x8000 != 0 || exponent == 31 && fraction != 0 {
+        return 0;
+    }
+    if exponent >= 15 {
+        return maximum;
+    }
+    // Keep the precision of the exact binary input until the only rounding.
+    // Binary16 subnormals are fraction * 2^-24; normals have an implicit 1.
+    let (significand, shift) = if exponent == 0 { (fraction, 24) }
+        else { (1024 + fraction, 25 - exponent) };
+    let product = significand * maximum;
+    let whole = product >> shift;
+    let half = 1_u32 << (shift - 1);
+    let remainder = product & ((1_u32 << shift) - 1);
+    whole + ((remainder > half || remainder == half && whole & 1 == 1) as u32)
+}
+
+/// Interpretation of decoded RGBA samples.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DecodedColorSpace {
+    /// The Android decoder selected its default output. Do not assume sRGB.
+    Native,
+    /// Explicitly converted by Android to sRGB.
+    Srgb,
+    /// Explicitly converted by Android to Display P3 with its transfer curve.
+    DisplayP3,
+    /// Extended-range linear sRGB (scRGB linear), not gamma encoded.
+    ExtendedLinearSrgb,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ImageDecodeTargetSpace {
+    Srgb,
+    DisplayP3,
+    ExtendedLinearSrgb,
+}
+
+#[cfg(target_os = "android")]
+impl DecodedColorSpace {
+    fn explicit_dataspace(self) -> Option<i32> {
+        match self {
+            Self::Native => None,
+            Self::Srgb => Some(142_671_872),
+            Self::DisplayP3 => Some(143_261_696),
+            Self::ExtendedLinearSrgb => Some(406_913_024),
+        }
+    }
+}
+
+/// Relationship between RGB and alpha in the returned RGBA samples.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DecodedAlphaMode {
+    Premultiplied,
+    Straight,
+}
+
+/// Interpretation of successfully written native hardware-buffer pixels.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DecodedHardwareRgba {
+    pub color_space: DecodedColorSpace,
+    pub alpha_mode: DecodedAlphaMode,
+}
+
+/// Number of repeats *after* the first play-through. Does not auto-loop.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AnimatedImageRepeat {
+    Finite(u32),
+    Infinite,
+}
+
+#[cfg(target_os = "android")]
+mod android {
+    use super::{
+        AnimatedImageRepeat, DecodedAlphaMode, DecodedColorSpace, DecodedHardwareRgba, ImageCrop,
+        ImageDecodeError, ImageDecodeTargetSpace, PackedRgba10, RgbaDecodeLayout,
+        SampledImageDecode, ImageHeaderAlpha, NativeImageSourceHeader, header_size_within_limit,
+    };
+    use crate::native::{HardwareWrite, PixelFormat};
+    use crate::raw::android::AppAsset;
+    use core::{
+        ffi::{c_char, c_void, CStr},
+        marker::PhantomData,
+        ptr::NonNull,
+    };
+    use std::{
+        fs::File,
+        io::{Seek, SeekFrom},
+        os::fd::AsRawFd,
+        rc::Rc,
+        sync::OnceLock,
+        time::Duration,
+    };
+
+    type Open = unsafe extern "C" fn(*const c_void, usize, *mut *mut c_void) -> i32;
+    type OpenFd = unsafe extern "C" fn(i32, *mut *mut c_void) -> i32;
+    type OpenAsset = unsafe extern "C" fn(*mut c_void, *mut *mut c_void) -> i32;
+    type Delete = unsafe extern "C" fn(*mut c_void);
+    type Header = unsafe extern "C" fn(*const c_void) -> *const c_void;
+    type Dimension = unsafe extern "C" fn(*const c_void) -> i32;
+    type HeaderMime = unsafe extern "C" fn(*const c_void) -> *const c_char;
+    type SetFormat = unsafe extern "C" fn(*mut c_void, i32) -> i32;
+    type ComputeSample = unsafe extern "C" fn(*const c_void, i32, *mut i32, *mut i32) -> i32;
+    type SetTarget = unsafe extern "C" fn(*mut c_void, i32, i32) -> i32;
+    const _: () = {
+        assert!(core::mem::size_of::<ImageCrop>() == 16);
+        assert!(core::mem::align_of::<ImageCrop>() == 4);
+        assert!(core::mem::offset_of!(ImageCrop, bottom) == 12);
+    };
+    type SetAlpha = unsafe extern "C" fn(*mut c_void, bool) -> i32;
+    type SetCrop = unsafe extern "C" fn(*mut c_void, ImageCrop) -> i32;
+    type MinStride = unsafe extern "C" fn(*mut c_void) -> usize;
+    type Decode = unsafe extern "C" fn(*mut c_void, *mut c_void, usize, usize) -> i32;
+
+    type IsAnimated = unsafe extern "C" fn(*mut c_void) -> bool;
+    type AnimationOp = unsafe extern "C" fn(*mut c_void) -> i32;
+    type NewFrameInfo = unsafe extern "C" fn() -> *mut c_void;
+    type GetFrameInfo = unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32;
+    type FrameDuration = unsafe extern "C" fn(*const c_void) -> i64;
+
+    struct AnimationApi {
+        animated: IsAnimated,
+        repeat: AnimationOp,
+        advance: AnimationOp,
+        rewind: AnimationOp,
+        create_info: NewFrameInfo,
+        delete_info: Delete,
+        get_info: GetFrameInfo,
+        duration: FrameDuration,
+    }
+
+    struct Api {
+        open: Open,
+        open_asset: Option<OpenAsset>,
+        open_fd: Option<OpenFd>,
+        delete: Delete,
+        header: Header,
+        width: Dimension,
+        height: Dimension,
+        header_mime: Option<HeaderMime>,
+        header_alpha: Option<Dimension>,
+        header_bitmap_format: Option<Dimension>,
+        header_data_space: Option<Dimension>,
+        set_format: SetFormat,
+        set_dataspace: Option<SetFormat>,
+        set_alpha: Option<SetAlpha>,
+        compute_sample: Option<ComputeSample>,
+        set_target: Option<SetTarget>,
+        set_crop: Option<SetCrop>,
+        min_stride: MinStride,
+        decode: Decode,
+        animation: Option<AnimationApi>,
+    }
+
+    #[link(name = "dl")]
+    unsafe extern "C" {
+        fn dlopen(name: *const c_char, flags: i32) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+        fn dlclose(handle: *mut c_void) -> i32;
+    }
+
+    fn api() -> Result<&'static Api, ImageDecodeError> {
+        static API: OnceLock<Option<Api>> = OnceLock::new();
+        API.get_or_init(|| {
+            let lib = NonNull::new(unsafe { dlopen(c"libjnigraphics.so".as_ptr(), 2) })?;
+            struct Loaded(NonNull<c_void>);
+            impl Drop for Loaded {
+                fn drop(&mut self) {
+                    unsafe { dlclose(self.0.as_ptr()) };
+                }
+            }
+            let guard = Loaded(lib);
+            macro_rules! sym {
+                ($name:expr, $kind:ty) => {{
+                    let symbol = NonNull::new(unsafe { dlsym(lib.as_ptr(), $name.as_ptr()) })?;
+                    unsafe { core::mem::transmute::<*mut c_void, $kind>(symbol.as_ptr()) }
+                }};
+            }
+            macro_rules! opt_sym {
+                ($name:expr, $kind:ty) => {{
+                    NonNull::new(unsafe { dlsym(lib.as_ptr(), $name.as_ptr()) }).map(
+                        |symbol| unsafe {
+                            core::mem::transmute::<*mut c_void, $kind>(symbol.as_ptr())
+                        },
+                    )
+                }};
+            }
+            let animation = (|| {
+                Some(AnimationApi {
+                    animated: opt_sym!(c"AImageDecoder_isAnimated", IsAnimated)?,
+                    repeat: opt_sym!(c"AImageDecoder_getRepeatCount", AnimationOp)?,
+                    advance: opt_sym!(c"AImageDecoder_advanceFrame", AnimationOp)?,
+                    rewind: opt_sym!(c"AImageDecoder_rewind", AnimationOp)?,
+                    create_info: opt_sym!(c"AImageDecoderFrameInfo_create", NewFrameInfo)?,
+                    delete_info: opt_sym!(c"AImageDecoderFrameInfo_delete", Delete)?,
+                    get_info: opt_sym!(c"AImageDecoder_getFrameInfo", GetFrameInfo)?,
+                    duration: opt_sym!(c"AImageDecoderFrameInfo_getDuration", FrameDuration)?,
+                })
+            })();
+            let result = Api {
+                open: sym!(c"AImageDecoder_createFromBuffer", Open),
+                open_asset: NonNull::new(unsafe {
+                    dlsym(lib.as_ptr(), c"AImageDecoder_createFromAAsset".as_ptr())
+                })
+                .map(|p| unsafe { core::mem::transmute::<*mut c_void, OpenAsset>(p.as_ptr()) }),
+                open_fd: opt_sym!(c"AImageDecoder_createFromFd", OpenFd),
+                delete: sym!(c"AImageDecoder_delete", Delete),
+                header: sym!(c"AImageDecoder_getHeaderInfo", Header),
+                width: sym!(c"AImageDecoderHeaderInfo_getWidth", Dimension),
+                height: sym!(c"AImageDecoderHeaderInfo_getHeight", Dimension),
+                header_mime: opt_sym!(c"AImageDecoderHeaderInfo_getMimeType", HeaderMime),
+                header_alpha: opt_sym!(c"AImageDecoderHeaderInfo_getAlphaFlags", Dimension),
+                header_bitmap_format: opt_sym!(c"AImageDecoderHeaderInfo_getAndroidBitmapFormat", Dimension),
+                header_data_space: opt_sym!(c"AImageDecoderHeaderInfo_getDataSpace", Dimension),
+                set_format: sym!(c"AImageDecoder_setAndroidBitmapFormat", SetFormat),
+                set_dataspace: opt_sym!(c"AImageDecoder_setDataSpace", SetFormat),
+                set_alpha: opt_sym!(c"AImageDecoder_setUnpremultipliedRequired", SetAlpha),
+                compute_sample: opt_sym!(c"AImageDecoder_computeSampledSize", ComputeSample),
+                set_target: opt_sym!(c"AImageDecoder_setTargetSize", SetTarget),
+                set_crop: opt_sym!(c"AImageDecoder_setCrop", SetCrop),
+                min_stride: sym!(c"AImageDecoder_getMinimumStride", MinStride),
+                decode: sym!(c"AImageDecoder_decodeImage", Decode),
+                animation,
+            };
+            // Function pointers are process-lifetime once resolved.
+            core::mem::forget(guard);
+            Some(result)
+        })
+        .as_ref()
+        .ok_or(ImageDecodeError::Unavailable)
+    }
+
+    fn check(operation: &'static str, status: i32) -> Result<(), ImageDecodeError> {
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(ImageDecodeError::Native { operation, status })
+        }
+    }
+
+    struct DecoderHandle {
+        api: &'static Api,
+        raw: NonNull<c_void>,
+    }
+    impl Drop for DecoderHandle {
+        fn drop(&mut self) {
+            unsafe { (self.api.delete)(self.raw.as_ptr()) };
+        }
+    }
+
+    struct DecodePlan {
+        options: SampledImageDecode,
+        sample: i32,
+        crop: Option<ImageCrop>,
+    }
+
+    impl DecodePlan {
+        fn new(
+            options: SampledImageDecode,
+            crop: Option<ImageCrop>,
+        ) -> Result<Self, ImageDecodeError> {
+            Ok(Self {
+                sample: options.checked_sample()?,
+                options,
+                crop,
+            })
+        }
+    }
+
+    /// Read Android image-header defaults without decoding a pixel buffer.
+    /// Available on API 30+. The input is borrowed only for this call.
+    /// `max_source_pixels` limits accepted dimensions, not work Android
+    /// may already have done to parse the encoded input.
+    pub fn probe_native_image_source_header(
+        encoded: &[u8],
+        max_source_pixels: u64,
+    ) -> Result<NativeImageSourceHeader, ImageDecodeError> {
+        NativeImageSource::open(encoded, max_source_pixels).map(|source| source.header)
+    }
+
+    /// An Android decoder not yet configured for output, whose bytes stay
+    /// borrowed. Inspect its source header, then consume the same handle
+    /// to configure output without creating a second native decoder.
+    pub struct NativeImageSource<'encoded> {
+        decoder: DecoderHandle,
+        header: NativeImageSourceHeader,
+        _input: PhantomData<&'encoded [u8]>,
+        _thread: PhantomData<Rc<()>>,
+    }
+
+    impl<'encoded> NativeImageSource<'encoded> {
+        /// Read the header and reject source geometry over the caller's limit.
+        pub fn open(
+            encoded: &'encoded [u8],
+            max_source_pixels: u64,
+        ) -> Result<Self, ImageDecodeError> {
+            if encoded.is_empty() || max_source_pixels == 0 {
+                return Err(ImageDecodeError::InvalidInput);
+            }
+            let api = api()?;
+            let (mime, alpha, bitmap_format, data_space) = (
+                api.header_mime.ok_or(ImageDecodeError::Unavailable)?,
+                api.header_alpha.ok_or(ImageDecodeError::Unavailable)?,
+                api.header_bitmap_format.ok_or(ImageDecodeError::Unavailable)?,
+                api.header_data_space.ok_or(ImageDecodeError::Unavailable)?,
+            );
+            let mut raw = core::ptr::null_mut();
+            // SAFETY: the immutable source and out parameter live for this call,
+            // and the owner keeps its borrow until the handle is dropped.
+            check("AImageDecoder_createFromBuffer", unsafe {
+                (api.open)(encoded.as_ptr().cast(), encoded.len(), &mut raw)
+            })?;
+            let decoder = DecoderHandle {
+                api,
+                raw: NonNull::new(raw).ok_or(ImageDecodeError::InvalidInput)?,
+            };
+            // SAFETY: the native header is borrowed from this live decoder.
+            let header = unsafe { (api.header)(decoder.raw.as_ptr()) };
+            if header.is_null() {
+                return Err(ImageDecodeError::InvalidGeometry);
+            }
+            let (width, height) = header_size_within_limit(
+                unsafe { (api.width)(header) },
+                unsafe { (api.height)(header) },
+                max_source_pixels,
+            )?;
+            let mime = unsafe { mime(header) };
+            if mime.is_null() {
+                return Err(ImageDecodeError::InvalidSourceMime);
+            }
+            // SAFETY: the NDK returns a NUL-terminated MIME literal. Keep only
+            // an owned text copy here, not a decoder- or library-bound pointer.
+            let mime = unsafe { CStr::from_ptr(mime) }
+                .to_str()
+                .ok()
+                .filter(|mime| !mime.is_empty() && mime.len() <= 127 && mime.is_ascii())
+                .ok_or(ImageDecodeError::InvalidSourceMime)?;
+            let header = NativeImageSourceHeader {
+                width,
+                height,
+                mime: mime.into(),
+                first_frame_alpha: ImageHeaderAlpha::from_native_flags(unsafe { alpha(header) }),
+                default_bitmap_format: unsafe { bitmap_format(header) },
+                default_data_space: crate::native::AndroidDataSpace::from_raw(unsafe {
+                    data_space(header)
+                }),
+            };
+            Ok(Self {
+                decoder,
+                header,
+                _input: PhantomData,
+                _thread: PhantomData,
+            })
+        }
+
+        pub fn header(&self) -> &NativeImageSourceHeader {
+            &self.header
+        }
+
+        /// Configure full-size premultiplied RGBA output on the same handle.
+        pub fn into_rgba(
+            self,
+            max_output_bytes: usize,
+        ) -> Result<NativeImageDecoder<'encoded>, ImageDecodeError> {
+            if max_output_bytes == 0 {
+                return Err(ImageDecodeError::InvalidInput);
+            }
+            NativeImageDecoder::configure(self.decoder, max_output_bytes, None)
+        }
+
+        /// Configure sampled and optionally cropped premultiplied RGBA
+        /// output on this handle. The options may impose a stricter source
+        /// cap than the one applied when opening.
+        pub fn into_sampled_rgba(
+            self,
+            options: SampledImageDecode,
+            crop: Option<ImageCrop>,
+        ) -> Result<NativeImageDecoder<'encoded>, ImageDecodeError> {
+            let plan = DecodePlan::new(options, crop)?;
+            NativeImageDecoder::configure(self.decoder, options.max_output_bytes, Some(plan))
+        }
+    }
+
+    /// First-frame Android NDK image decoder on API30+. The input bytes or
+    /// native asset stay borrowed for its full lifetime. No Java Bitmap or
+    /// extra Rust payload buffer.
+    pub struct NativeImageDecoder<'encoded> {
+        handle: DecoderHandle,
+        layout: RgbaDecodeLayout,
+        color_space: DecodedColorSpace,
+        alpha_mode: DecodedAlphaMode,
+        _input: PhantomData<&'encoded [u8]>,
+        _thread: PhantomData<Rc<()>>,
+    }
+    impl<'encoded> NativeImageDecoder<'encoded> {
+        /// Select premultiplied RGBA8888, preserving the native decoder's
+        /// color-space behavior. max_output_bytes bounds caller output,
+        /// not memory the Android codec may allocate internally.
+        pub fn from_bytes(
+            encoded: &'encoded [u8],
+            max_output_bytes: usize,
+        ) -> Result<Self, ImageDecodeError> {
+            Self::open_bytes(encoded, max_output_bytes, None)
+        }
+
+        /// Choose codec-recommended dimensions, then decode directly into
+        /// the smaller caller buffer; no full-size image is allocated by Rust.
+        /// Native codecs may still allocate private working memory.
+        pub fn sampled_from_bytes(
+            encoded: &'encoded [u8],
+            options: SampledImageDecode,
+        ) -> Result<Self, ImageDecodeError> {
+            Self::open_bytes(
+                encoded,
+                options.max_output_bytes,
+                Some(DecodePlan::new(options, None)?),
+            )
+        }
+
+        /// Decode the requested region directly into the caller's smaller
+        /// output. Crop coordinates are measured after Android subsampling.
+        /// The source-pixel cap still covers the full encoded image. A crop
+        /// does not bound Android's internal working allocation.
+        pub fn cropped_from_bytes(
+            encoded: &'encoded [u8],
+            options: SampledImageDecode,
+            crop: ImageCrop,
+        ) -> Result<Self, ImageDecodeError> {
+            Self::open_bytes(
+                encoded,
+                options.max_output_bytes,
+                Some(DecodePlan::new(options, Some(crop))?),
+            )
+        }
+
+        fn open_bytes(
+            encoded: &'encoded [u8],
+            max_output_bytes: usize,
+            sampled: Option<DecodePlan>,
+        ) -> Result<Self, ImageDecodeError> {
+            if encoded.is_empty() || max_output_bytes == 0 {
+                return Err(ImageDecodeError::InvalidInput);
+            }
+            let api = api()?;
+            let mut raw = core::ptr::null_mut();
+            // SAFETY: immutable input storage is tied to the decoder lifetime.
+            check("AImageDecoder_createFromBuffer", unsafe {
+                (api.open)(encoded.as_ptr().cast(), encoded.len(), &mut raw)
+            })?;
+            Self::finish_open(api, raw, max_output_bytes, sampled)
+        }
+
+        /// Decode using the already-open native APK asset as a seekable
+        /// stream, without obtaining a full asset buffer in Rust. The asset
+        /// is rewound first and is unavailable for other access while the
+        /// decoder is live. Its cursor is unspecified after decoder drop.
+        pub fn from_asset(
+            asset: &'encoded mut AppAsset<'_>,
+            max_output_bytes: usize,
+        ) -> Result<Self, ImageDecodeError> {
+            Self::open_asset(asset, max_output_bytes, None)
+        }
+
+        /// The sampled path over an exclusively borrowed, seekable APK asset.
+        pub fn sampled_from_asset(
+            asset: &'encoded mut AppAsset<'_>,
+            options: SampledImageDecode,
+        ) -> Result<Self, ImageDecodeError> {
+            Self::open_asset(
+                asset,
+                options.max_output_bytes,
+                Some(DecodePlan::new(options, None)?),
+            )
+        }
+
+        /// Apply native sampling and cropping to a borrowed APK asset.
+        pub fn cropped_from_asset(
+            asset: &'encoded mut AppAsset<'_>,
+            options: SampledImageDecode,
+            crop: ImageCrop,
+        ) -> Result<Self, ImageDecodeError> {
+            Self::open_asset(
+                asset,
+                options.max_output_bytes,
+                Some(DecodePlan::new(options, Some(crop))?),
+            )
+        }
+
+        fn open_asset(
+            asset: &'encoded mut AppAsset<'_>,
+            max_output_bytes: usize,
+            sampled: Option<DecodePlan>,
+        ) -> Result<Self, ImageDecodeError> {
+            if max_output_bytes == 0 {
+                return Err(ImageDecodeError::InvalidInput);
+            }
+            let api = api()?;
+            let open = api.open_asset.ok_or(ImageDecodeError::Unavailable)?;
+            asset
+                .seek(SeekFrom::Start(0))
+                .map_err(|_| ImageDecodeError::AssetSeekFailed)?;
+            let mut raw = core::ptr::null_mut();
+            // SAFETY: the exact live AAsset stays exclusively borrowed until
+            // our decoder is deleted. Android does not own the AAsset handle.
+            check("AImageDecoder_createFromAAsset", unsafe {
+                open(asset.native_input_ptr().as_ptr(), &mut raw)
+            })?;
+            Self::finish_open(api, raw, max_output_bytes, sampled)
+        }
+
+        /// Decode from an open, readable, caller-owned regular file. The
+        /// file is rewound and remains borrowed until this decoder drops.
+        /// The final offset is unspecified. Do not seek/write concurrently
+        /// through cloned handles; the platform may share the file offset.
+        pub fn from_file(
+            file: &'encoded mut File,
+            max_output_bytes: usize,
+        ) -> Result<Self, ImageDecodeError> {
+            Self::open_file(file, max_output_bytes, None)
+        }
+
+        /// Stream a thumbnail from the file with the same source, ratio
+        /// and output budgets as `sampled_from_bytes`.
+        pub fn sampled_from_file(
+            file: &'encoded mut File,
+            options: SampledImageDecode,
+        ) -> Result<Self, ImageDecodeError> {
+            Self::open_file(
+                file,
+                options.max_output_bytes,
+                Some(DecodePlan::new(options, None)?),
+            )
+        }
+
+        /// Apply native sampling and cropping to a borrowed regular file.
+        pub fn cropped_from_file(
+            file: &'encoded mut File,
+            options: SampledImageDecode,
+            crop: ImageCrop,
+        ) -> Result<Self, ImageDecodeError> {
+            Self::open_file(
+                file,
+                options.max_output_bytes,
+                Some(DecodePlan::new(options, Some(crop))?),
+            )
+        }
+
+        fn open_file(
+            file: &'encoded mut File,
+            max_output_bytes: usize,
+            sampled: Option<DecodePlan>,
+        ) -> Result<Self, ImageDecodeError> {
+            if max_output_bytes == 0 {
+                return Err(ImageDecodeError::InvalidInput);
+            }
+            let metadata = file
+                .metadata()
+                .map_err(|error| ImageDecodeError::FileMetadataFailed(error.kind()))?;
+            if !metadata.is_file() || metadata.len() == 0 {
+                return Err(ImageDecodeError::InvalidInput);
+            }
+            let api = api()?;
+            let open = api.open_fd.ok_or(ImageDecodeError::Unavailable)?;
+            file.seek(SeekFrom::Start(0))
+                .map_err(|error| ImageDecodeError::FileSeekFailed(error.kind()))?;
+            let mut raw = core::ptr::null_mut();
+            // SAFETY: this regular file is borrowed while the decoder is live.
+            // No foreign descriptor or ownership transfer is used.
+            check("AImageDecoder_createFromFd", unsafe {
+                open(file.as_raw_fd(), &mut raw)
+            })?;
+            Self::finish_open(api, raw, max_output_bytes, sampled)
+        }
+
+        fn finish_open(
+            api: &'static Api,
+            raw: *mut c_void,
+            max_output_bytes: usize,
+            sampled: Option<DecodePlan>,
+        ) -> Result<Self, ImageDecodeError> {
+            let handle = DecoderHandle {
+                api,
+                raw: NonNull::new(raw).ok_or(ImageDecodeError::InvalidInput)?,
+            };
+            Self::configure(handle, max_output_bytes, sampled)
+        }
+
+        fn configure(
+            handle: DecoderHandle,
+            max_output_bytes: usize,
+            sampled: Option<DecodePlan>,
+        ) -> Result<Self, ImageDecodeError> {
+            let api = handle.api;
+            let decoder = handle.raw.as_ptr();
+            let header = unsafe { (api.header)(decoder) };
+            if header.is_null() {
+                return Err(ImageDecodeError::InvalidGeometry);
+            }
+            let width = unsafe { (api.width)(header) };
+            let height = unsafe { (api.height)(header) };
+            let layout = if let Some(DecodePlan {
+                options,
+                sample,
+                crop,
+            }) = sampled
+            {
+                options.check_source(width, height)?;
+                let compute = api.compute_sample.ok_or(ImageDecodeError::Unavailable)?;
+                let target = api.set_target.ok_or(ImageDecodeError::Unavailable)?;
+                let (mut out_width, mut out_height) = (0, 0);
+                check("AImageDecoder_computeSampledSize", unsafe {
+                    compute(decoder, sample, &mut out_width, &mut out_height)
+                })?;
+                let sampled = (out_width, out_height);
+                if sampled.0 <= 0 || sampled.1 <= 0 || sampled.0 > width || sampled.1 > height {
+                    return Err(ImageDecodeError::InvalidGeometry);
+                }
+                let layout = if let Some(crop) = crop {
+                    let (w, h) = crop.dimensions(sampled)?;
+                    RgbaDecodeLayout::new(w, h, options.max_output_bytes)?
+                } else {
+                    options.layout((width, height), sampled)?
+                };
+                if (width, height) != sampled {
+                    check("AImageDecoder_setTargetSize", unsafe {
+                        target(decoder, out_width, out_height)
+                    })?;
+                }
+                if let Some(crop) = crop {
+                    let set = api.set_crop.ok_or(ImageDecodeError::Unavailable)?;
+                    // SAFETY: exact by-value ARect ABI and an in-bounds rectangle
+                    // in the Android decoder's current target dimensions.
+                    check("AImageDecoder_setCrop", unsafe { set(decoder, crop) })?;
+                }
+                layout
+            } else {
+                RgbaDecodeLayout::new(width, height, max_output_bytes)?
+            };
+            const RGBA_8888: i32 = 1;
+            check("AImageDecoder_setAndroidBitmapFormat", unsafe {
+                (api.set_format)(decoder, RGBA_8888)
+            })?;
+            if unsafe { (api.min_stride)(decoder) } != layout.row_bytes() {
+                return Err(ImageDecodeError::InvalidGeometry);
+            }
+            Ok(Self {
+                handle,
+                layout,
+                color_space: DecodedColorSpace::Native,
+                alpha_mode: DecodedAlphaMode::Premultiplied,
+                _input: PhantomData,
+                _thread: PhantomData,
+            })
+        }
+
+        pub fn layout(&self) -> RgbaDecodeLayout {
+            self.layout
+        }
+
+        /// Select Android's explicit sRGB transform without a Rust heap
+        /// image or a second pixel pass. If native configuration fails, the
+        /// consumed decoder is dropped rather than returned in an unknown state.
+        pub fn into_srgb(self) -> Result<Self, ImageDecodeError> {
+            self.into_target_space(ImageDecodeTargetSpace::Srgb)
+        }
+
+        /// Select an explicit native decode target. Extended linear sRGB
+        /// can only be requested on the floating-point output type below;
+        /// a byte-format consumer must not silently clamp that range.
+        pub fn into_target_space(
+            self,
+            target: ImageDecodeTargetSpace,
+        ) -> Result<Self, ImageDecodeError> {
+            if target == ImageDecodeTargetSpace::ExtendedLinearSrgb {
+                return Err(ImageDecodeError::TargetSpaceRequiresF16);
+            }
+            self.select_native_space(target)
+        }
+
+        fn select_native_space(
+            mut self,
+            target: ImageDecodeTargetSpace,
+        ) -> Result<Self, ImageDecodeError> {
+            let space = match target {
+                ImageDecodeTargetSpace::Srgb => DecodedColorSpace::Srgb,
+                ImageDecodeTargetSpace::DisplayP3 => DecodedColorSpace::DisplayP3,
+                ImageDecodeTargetSpace::ExtendedLinearSrgb => DecodedColorSpace::ExtendedLinearSrgb,
+            };
+            if self.color_space != space {
+                self.apply_native_dataspace(
+                    space
+                        .explicit_dataspace()
+                        .ok_or(ImageDecodeError::InvalidInput)?,
+                )?;
+                self.color_space = space;
+            }
+            Ok(self)
+        }
+
+        fn apply_native_dataspace(&self, dataspace: i32) -> Result<(), ImageDecodeError> {
+            let set = self
+                .handle
+                .api
+                .set_dataspace
+                .ok_or(ImageDecodeError::Unavailable)?;
+            // SAFETY: sole decoder owner and one of the fixed public data spaces.
+            check("AImageDecoder_setDataSpace", unsafe {
+                set(self.handle.raw.as_ptr(), dataspace)
+            })
+        }
+
+        /// Require native straight-alpha RGBA before decoding. Android can
+        /// reject this when the selected scaling needs premultiplied samples.
+        /// No fallback silently changes the requested alpha interpretation.
+        pub fn into_straight_alpha(mut self) -> Result<Self, ImageDecodeError> {
+            if self.alpha_mode == DecodedAlphaMode::Straight {
+                return Ok(self);
+            }
+            let set = self
+                .handle
+                .api
+                .set_alpha
+                .ok_or(ImageDecodeError::Unavailable)?;
+            // SAFETY: sole owner of an API30+ first-frame decoder.
+            check("AImageDecoder_setUnpremultipliedRequired", unsafe {
+                set(self.handle.raw.as_ptr(), true)
+            })?;
+            self.alpha_mode = DecodedAlphaMode::Straight;
+            Ok(self)
+        }
+
+        /// Require the native eight-byte RGBA_F16 output format. This keeps
+        /// the existing source borrow, crop, target size and output budget
+        /// but returns a separate type so bytes cannot be mistaken for RGBA8.
+        pub fn into_f16(self) -> Result<NativeF16ImageDecoder<'encoded>, ImageDecodeError> {
+            let layout = RgbaDecodeLayout::with_pixel_bytes(
+                self.layout.width as i32,
+                self.layout.height as i32,
+                self.layout.byte_limit,
+                8,
+            )?;
+            const RGBA_F16: i32 = 9;
+            self.apply_output_format(
+                RGBA_F16,
+                "AImageDecoder_setAndroidBitmapFormat RGBA_F16",
+                layout,
+            )?;
+            Ok(NativeF16ImageDecoder {
+                inner: self,
+                layout,
+            })
+        }
+
+        /// Select Android's packed 10-bit RGB + 2-bit alpha format. Native
+        /// decoder refusal is propagated; there is no conversion through RGBA8.
+        pub fn into_rgba10(self) -> Result<NativePackedImageDecoder<'encoded>, ImageDecodeError> {
+            const RGBA_1010102: i32 = 10;
+            self.apply_output_format(
+                RGBA_1010102,
+                "AImageDecoder_setAndroidBitmapFormat RGBA_1010102",
+                self.layout,
+            )?;
+            Ok(NativePackedImageDecoder { inner: self })
+        }
+
+        fn apply_output_format(
+            &self,
+            format: i32,
+            operation: &'static str,
+            layout: RgbaDecodeLayout,
+        ) -> Result<(), ImageDecodeError> {
+            let decoder = self.handle.raw.as_ptr();
+            let api = self.handle.api;
+            check(operation, unsafe { (api.set_format)(decoder, format) })?;
+            // Preserve explicit choices, and fail rather than claiming a
+            // color/alpha transform the platform cannot supply for this format.
+            if let Some(dataspace) = self.color_space.explicit_dataspace() {
+                self.apply_native_dataspace(dataspace)?;
+            }
+            if self.alpha_mode == DecodedAlphaMode::Straight {
+                let set = api.set_alpha.ok_or(ImageDecodeError::Unavailable)?;
+                check("AImageDecoder_setUnpremultipliedRequired", unsafe {
+                    set(decoder, true)
+                })?;
+            }
+            if unsafe { (api.min_stride)(decoder) } != layout.row_bytes() {
+                return Err(ImageDecodeError::InvalidGeometry);
+            }
+            Ok(())
+        }
+
+        /// Switch to sequential API31+ animation decoding. The exact same
+        /// caller-owned storage is kept exclusively borrowed across dependent
+        /// frames. Android handles disposal of previous frames by default.
+        /// This can allocate Android-owned scratch memory; the output limit
+        /// still bounds only the caller's pixel span.
+        pub fn into_animation<'output>(
+            self,
+            destination: &'output mut [u8],
+            stride: usize,
+        ) -> Result<NativeImageAnimation<'encoded, 'output>, ImageDecodeError> {
+            if self.alpha_mode != DecodedAlphaMode::Premultiplied {
+                return Err(ImageDecodeError::AnimationRequiresPremultipliedAlpha);
+            }
+            let required = self.layout.required_bytes(stride)?;
+            let output = destination
+                .get_mut(..required)
+                .ok_or(ImageDecodeError::DestinationTooSmall { required })?;
+            let api = self
+                .handle
+                .api
+                .animation
+                .as_ref()
+                .ok_or(ImageDecodeError::Unavailable)?;
+            let decoder = self.handle.raw.as_ptr();
+            if !unsafe { (api.animated)(decoder) } {
+                return Err(ImageDecodeError::NotAnimated);
+            }
+            let repeat = match unsafe { (api.repeat)(decoder) } {
+                i32::MAX => AnimatedImageRepeat::Infinite,
+                n if n >= 0 => AnimatedImageRepeat::Finite(n as u32),
+                status => {
+                    return Err(ImageDecodeError::Native {
+                        operation: "AImageDecoder_getRepeatCount",
+                        status,
+                    })
+                }
+            };
+            check("AImageDecoder_rewind", unsafe { (api.rewind)(decoder) })?;
+            let info = AnimationFrameInfo {
+                raw: NonNull::new(unsafe { (api.create_info)() })
+                    .ok_or(ImageDecodeError::FrameInfoAllocationFailed)?,
+                delete: api.delete_info,
+            };
+            Ok(NativeImageAnimation {
+                info,
+                decoder: self,
+                api,
+                output,
+                stride,
+                repeat,
+                state: AnimationState::First,
+            })
+        }
+
+        /// Decode straight into matching RGBA8888 app hardware-buffer rows
+        /// while its exclusive CPU write lock is held. No Rust pixel buffer
+        /// is allocated. This does not publish the buffer or unlock/fence it.
+        /// A native error may leave partial pixels; discard or fully rewrite
+        /// them before making the allocation visible to consumers.
+        pub fn decode_into_hardware(
+            &mut self,
+            destination: &mut HardwareWrite<'_>,
+        ) -> Result<DecodedHardwareRgba, ImageDecodeError> {
+            let layout = destination.layout();
+            if layout.format() != PixelFormat::Rgba8888
+                || layout.width() != self.layout.width()
+                || layout.height() != self.layout.height()
+            {
+                return Err(ImageDecodeError::IncompatibleHardwareDestination);
+            }
+            let stride = layout.stride_bytes();
+            let required = self.layout.required_bytes(stride)?;
+            let output = destination
+                .native_write_bytes(required)
+                .ok_or(ImageDecodeError::IncompatibleHardwareDestination)?;
+            // SAFETY: the lock guarantees exclusive packed CPU access. The NDK
+            // writes to a checked span and need not read preexisting pixels.
+            check("AImageDecoder_decodeImage AHardwareBuffer", unsafe {
+                (self.handle.api.decode)(
+                    self.handle.raw.as_ptr(),
+                    output.as_mut_ptr().cast(),
+                    stride,
+                    required,
+                )
+            })?;
+            Ok(DecodedHardwareRgba {
+                color_space: self.color_space,
+                alpha_mode: self.alpha_mode,
+            })
+        }
+
+        /// Decode directly into the declared visible output span. Invalid
+        /// destination geometry is rejected before the native decode. A
+        /// native decode error can leave partial bytes but returns no view.
+        pub fn decode_into<'output>(
+            &mut self,
+            destination: &'output mut [u8],
+            stride: usize,
+        ) -> Result<DecodedRgba<'output>, ImageDecodeError> {
+            let required = self.layout.required_bytes(stride)?;
+            let output = destination
+                .get_mut(..required)
+                .ok_or(ImageDecodeError::DestinationTooSmall { required })?;
+            // SAFETY: output is uniquely borrowed, initialized and checked;
+            // decoding is synchronous and cannot overlap borrowed source bytes.
+            check("AImageDecoder_decodeImage", unsafe {
+                (self.handle.api.decode)(
+                    self.handle.raw.as_ptr(),
+                    output.as_mut_ptr().cast(),
+                    stride,
+                    required,
+                )
+            })?;
+            Ok(DecodedRgba {
+                output,
+                stride,
+                layout: self.layout,
+                color_space: self.color_space,
+                alpha_mode: self.alpha_mode,
+            })
+        }
+    }
+
+    struct AnimationFrameInfo {
+        raw: NonNull<c_void>,
+        delete: Delete,
+    }
+    impl Drop for AnimationFrameInfo {
+        fn drop(&mut self) {
+            unsafe { (self.delete)(self.raw.as_ptr()) }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum AnimationState {
+        First,
+        Advance,
+        Ended,
+        Faulted,
+    }
+
+    /// Sequential native animation cursor. A returned frame borrows the
+    /// cursor so the next decode cannot overwrite pixels still in use.
+    pub struct NativeImageAnimation<'encoded, 'output> {
+        info: AnimationFrameInfo,
+        decoder: NativeImageDecoder<'encoded>,
+        api: &'static AnimationApi,
+        output: &'output mut [u8],
+        stride: usize,
+        repeat: AnimatedImageRepeat,
+        state: AnimationState,
+    }
+
+    pub struct NativeAnimatedImageFrame<'frame> {
+        pub duration: Duration,
+        pub pixels: DecodedRgba<'frame>,
+    }
+
+    impl NativeImageAnimation<'_, '_> {
+        pub fn repeat(&self) -> AnimatedImageRepeat {
+            self.repeat
+        }
+
+        /// Explicitly go back to the first frame, including after an error.
+        pub fn rewind(&mut self) -> Result<(), ImageDecodeError> {
+            self.state = AnimationState::Faulted;
+            check("AImageDecoder_rewind", unsafe {
+                (self.api.rewind)(self.decoder.handle.raw.as_ptr())
+            })?;
+            self.state = AnimationState::First;
+            Ok(())
+        }
+
+        /// Decode and yield the next frame, or None until explicitly rewound.
+        /// A native error faults this cursor rather than exposing partial
+        /// composited pixels or advancing across a broken frame dependency.
+        pub fn next_frame(
+            &mut self,
+        ) -> Result<Option<NativeAnimatedImageFrame<'_>>, ImageDecodeError> {
+            let decoder = self.decoder.handle.raw.as_ptr();
+            match self.state {
+                AnimationState::Ended => return Ok(None),
+                AnimationState::Faulted => return Err(ImageDecodeError::AnimationFaulted),
+                AnimationState::First => self.state = AnimationState::Faulted,
+                AnimationState::Advance => {
+                    self.state = AnimationState::Faulted;
+                    let status = unsafe { (self.api.advance)(decoder) };
+                    const FINISHED: i32 = -10;
+                    if status == FINISHED {
+                        self.state = AnimationState::Ended;
+                        return Ok(None);
+                    }
+                    check("AImageDecoder_advanceFrame", status)?;
+                }
+            }
+            check("AImageDecoder_getFrameInfo", unsafe {
+                (self.api.get_info)(decoder, self.info.raw.as_ptr())
+            })?;
+            let nanos = unsafe { (self.api.duration)(self.info.raw.as_ptr()) };
+            let duration = u64::try_from(nanos)
+                .map(Duration::from_nanos)
+                .map_err(|_| ImageDecodeError::InvalidFrameDuration(nanos))?;
+            let pixels = self.decoder.decode_into(self.output, self.stride)?;
+            self.state = AnimationState::Advance;
+            Ok(Some(NativeAnimatedImageFrame { duration, pixels }))
+        }
+    }
+
+    /// First-frame packed 10-bit decoder, separate from the byte RGBA and
+    /// F16 decoder types. One aligned output word holds a native pixel.
+    pub struct NativePackedImageDecoder<'encoded> {
+        inner: NativeImageDecoder<'encoded>,
+    }
+
+    impl NativePackedImageDecoder<'_> {
+        pub fn layout(&self) -> RgbaDecodeLayout {
+            self.inner.layout
+        }
+
+        pub fn into_target_space(
+            mut self,
+            target: ImageDecodeTargetSpace,
+        ) -> Result<Self, ImageDecodeError> {
+            if target == ImageDecodeTargetSpace::ExtendedLinearSrgb {
+                return Err(ImageDecodeError::TargetSpaceRequiresF16);
+            }
+            self.inner = self.inner.select_native_space(target)?;
+            Ok(self)
+        }
+
+        pub fn decode_into<'output>(
+            &mut self,
+            destination: &'output mut [u32],
+            stride: usize,
+        ) -> Result<DecodedPackedRgba<'output>, ImageDecodeError> {
+            let layout = self.inner.layout;
+            let span = layout.required_bytes(stride)?;
+            let output = destination
+                .get_mut(..span / 4)
+                .ok_or(ImageDecodeError::DestinationTooSmall { required: span })?;
+            // SAFETY: unique aligned output covering the exact bounded span.
+            check("AImageDecoder_decodeImage RGBA_1010102", unsafe {
+                (self.inner.handle.api.decode)(
+                    self.inner.handle.raw.as_ptr(),
+                    output.as_mut_ptr().cast(),
+                    stride,
+                    span,
+                )
+            })?;
+            Ok(DecodedPackedRgba {
+                output,
+                stride_words: stride / 4,
+                layout,
+                color_space: self.inner.color_space,
+                alpha_mode: self.inner.alpha_mode,
+            })
+        }
+    }
+
+    pub struct DecodedPackedRgba<'output> {
+        output: &'output [u32],
+        stride_words: usize,
+        layout: RgbaDecodeLayout,
+        color_space: DecodedColorSpace,
+        alpha_mode: DecodedAlphaMode,
+    }
+
+    impl DecodedPackedRgba<'_> {
+        pub fn color_space(&self) -> DecodedColorSpace {
+            self.color_space
+        }
+        pub fn alpha_mode(&self) -> DecodedAlphaMode {
+            self.alpha_mode
+        }
+        pub fn row_words(&self, y: usize) -> Option<&[u32]> {
+            if y >= self.layout.height() {
+                return None;
+            }
+            let start = y * self.stride_words;
+            self.output.get(start..start + self.layout.width())
+        }
+        pub fn pixel(&self, x: usize, y: usize) -> Option<PackedRgba10> {
+            self.row_words(y)?
+                .get(x)
+                .copied()
+                .map(PackedRgba10::from_word)
+        }
+    }
+
+    /// First-frame half-float RGBA output into aligned caller storage.
+    pub struct NativeF16ImageDecoder<'encoded> {
+        inner: NativeImageDecoder<'encoded>,
+        layout: RgbaDecodeLayout,
+    }
+
+    impl NativeF16ImageDecoder<'_> {
+        /// Select a native F16 color target, including extended linear
+        /// sRGB. Android performs the transform, without a Rust pixel pass.
+        pub fn into_target_space(
+            mut self,
+            target: ImageDecodeTargetSpace,
+        ) -> Result<Self, ImageDecodeError> {
+            self.inner = self.inner.select_native_space(target)?;
+            Ok(self)
+        }
+
+        pub fn layout(&self) -> RgbaDecodeLayout {
+            self.layout
+        }
+
+        /// Decode directly into exactly sized, exclusively CPU-locked
+        /// Android RGBA_F16 storage. Opt into alignment, span and native
+        /// format checks; this performs no alternate format or pixel copy.
+        pub fn decode_hardware(
+            &mut self,
+            destination: &mut HardwareWrite<'_>,
+        ) -> Result<DecodedHardwareRgba, ImageDecodeError> {
+            let layout = destination.layout();
+            if layout.format() != PixelFormat::RgbaF16
+                || (layout.width(), layout.height()) != (self.layout.width(), self.layout.height())
+            {
+                return Err(ImageDecodeError::IncompatibleHardwareDestination);
+            }
+            let stride = layout.stride_bytes();
+            let span = self.layout.required_bytes(stride)?;
+            let bytes = destination.native_write_bytes(span)
+                .ok_or(ImageDecodeError::IncompatibleHardwareDestination)?;
+            if bytes.as_mut_ptr().align_offset(8) != 0 {
+                return Err(ImageDecodeError::IncompatibleHardwareDestination);
+            }
+            // SAFETY: the target is exclusively CPU-mapped and provides
+            // the complete checked native F16 span, stride and alignment.
+            check("AImageDecoder_decodeImage RGBA_F16 hardware", unsafe {
+                (self.inner.handle.api.decode)(
+                    self.inner.handle.raw.as_ptr(), bytes.as_mut_ptr().cast(), stride, span,
+                )
+            })?;
+            Ok(DecodedHardwareRgba {
+                color_space: self.inner.color_space,
+                alpha_mode: self.inner.alpha_mode,
+            })
+        }
+
+        /// Each destination word has room for one 8-byte pixel. Stride
+        /// remains in bytes, and both the limit and addressable span are
+        /// checked before invoking the platform.
+        pub fn decode_into<'output>(
+            &mut self,
+            destination: &'output mut [u64],
+            stride: usize,
+        ) -> Result<DecodedRgbaF16<'output>, ImageDecodeError> {
+            let span = self.layout.required_bytes(stride)?;
+            let output = destination
+                .get_mut(..span / 8)
+                .ok_or(ImageDecodeError::DestinationTooSmall { required: span })?;
+            // SAFETY: initialized exclusive and aligned output; each native
+            // pixel writes exactly two bytes per channel into the checked span.
+            check("AImageDecoder_decodeImage RGBA_F16", unsafe {
+                (self.inner.handle.api.decode)(
+                    self.inner.handle.raw.as_ptr(),
+                    output.as_mut_ptr().cast(),
+                    stride,
+                    span,
+                )
+            })?;
+            Ok(DecodedRgbaF16 {
+                output,
+                stride_words: stride / 8,
+                layout: self.layout,
+                color_space: self.inner.color_space,
+                alpha_mode: self.inner.alpha_mode,
+            })
+        }
+    }
+
+    /// Borrowed visible half-float pixels. Values are exact binary16 bits,
+    /// not synthesized HDR/color data or converted Rust floating-point values.
+    pub struct DecodedRgbaF16<'output> {
+        output: &'output [u64],
+        stride_words: usize,
+        layout: RgbaDecodeLayout,
+        color_space: DecodedColorSpace,
+        alpha_mode: DecodedAlphaMode,
+    }
+
+    impl DecodedRgbaF16<'_> {
+        pub fn color_space(&self) -> DecodedColorSpace {
+            self.color_space
+        }
+        pub fn alpha_mode(&self) -> DecodedAlphaMode {
+            self.alpha_mode
+        }
+
+        pub fn row_words(&self, y: usize) -> Option<&[u64]> {
+            if y >= self.layout.height() {
+                return None;
+            }
+            let start = y * self.stride_words;
+            self.output.get(start..start + self.layout.width())
+        }
+
+        /// Explicitly pack visible F16 channel codes into caller-owned
+        /// R10G10B10A2 words. It leaves padding alone and makes no promise
+        /// about target color space or a changed alpha representation.
+        /// Returns the number of addressable words including inter-row stride.
+        pub fn write_packed_rgba10(&self, output: &mut [u32], stride_words: usize) -> Result<usize, ImageDecodeError> {
+            let stride = stride_words.checked_mul(4).ok_or(ImageDecodeError::ExceedsOutputBudget)?;
+            let layout = RgbaDecodeLayout::new(self.layout.width() as i32, self.layout.height() as i32, self.layout.byte_limit)?;
+            let span = layout.required_bytes(stride)?;
+            let output = output.get_mut(..span / 4)
+                .ok_or(ImageDecodeError::DestinationTooSmall { required: span })?;
+            for y in 0..layout.height() {
+                let start = y * stride_words;
+                let source = self.row_words(y).ok_or(ImageDecodeError::InvalidGeometry)?;
+                for (dst, word) in output[start..start + layout.width()].iter_mut().zip(source) {
+                    *dst = PackedRgba10::word_from_f16(f16_channel_words(*word));
+                }
+            }
+            Ok(span / 4)
+        }
+
+        /// Pack numeric F16 codes directly into an exclusively CPU-locked,
+        /// exactly sized Android R10G10B10A2 buffer. This allocates no
+        /// temporary packed frame and does not initialize row padding.
+        /// The caller still controls color interpretation and unlocks the buffer.
+        pub fn write_hardware_rgba10(
+            &self,
+            destination: &mut HardwareWrite<'_>,
+        ) -> Result<(), ImageDecodeError> {
+            let layout = destination.layout();
+            if layout.format() != PixelFormat::Rgba1010102
+                || (layout.width(), layout.height()) != (self.layout.width(), self.layout.height())
+            {
+                return Err(ImageDecodeError::IncompatibleHardwareDestination);
+            }
+            let stride = layout.stride_bytes();
+            let length = (layout.height() - 1).checked_mul(stride)
+                .and_then(|offset| offset.checked_add(layout.row_bytes()))
+                .ok_or(ImageDecodeError::ExceedsOutputBudget)?;
+            if length > self.layout.byte_limit {
+                return Err(ImageDecodeError::ExceedsOutputBudget);
+            }
+            let bytes = destination.native_write_bytes(length)
+                .ok_or(ImageDecodeError::IncompatibleHardwareDestination)?;
+            for y in 0..layout.height() {
+                let start = y * stride;
+                let source = self.row_words(y).ok_or(ImageDecodeError::InvalidGeometry)?;
+                let row = &mut bytes[start..start + layout.row_bytes()];
+                for (packed, source) in row.as_chunks_mut::<4>().0.iter_mut().zip(source) {
+                    let word = PackedRgba10::word_from_f16(f16_channel_words(*source));
+                    for (slot, byte) in packed.iter_mut().zip(word.to_le_bytes()) {
+                        slot.write(byte);
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        pub fn pixel_bits(&self, x: usize, y: usize) -> Option<[u16; 4]> {
+            self.row_words(y)?.get(x).copied().map(f16_channel_words)
+        }
+    }
+    fn f16_channel_words(word: u64) -> [u16; 4] {
+        let bytes = word.to_ne_bytes();
+        core::array::from_fn(|channel| {
+            let i = channel * 2;
+            u16::from_ne_bytes([bytes[i], bytes[i + 1]])
+        })
+    }
+
+    /// Borrowed decoded visible rows; never includes row padding.
+    pub struct DecodedRgba<'output> {
+        output: &'output [u8],
+        stride: usize,
+        layout: RgbaDecodeLayout,
+        color_space: DecodedColorSpace,
+        alpha_mode: DecodedAlphaMode,
+    }
+    impl DecodedRgba<'_> {
+        pub fn color_space(&self) -> DecodedColorSpace {
+            self.color_space
+        }
+
+        pub fn alpha_mode(&self) -> DecodedAlphaMode {
+            self.alpha_mode
+        }
+
+        pub fn row(&self, index: usize) -> Option<&[u8]> {
+            if index >= self.layout.height() {
+                return None;
+            }
+            let start = index * self.stride;
+            self.output.get(start..start + self.layout.row_bytes())
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+pub use android::{
+    DecodedPackedRgba, DecodedRgba, DecodedRgbaF16, NativeAnimatedImageFrame,
+    NativeF16ImageDecoder, NativeImageAnimation, NativeImageDecoder, NativeImageSource, NativePackedImageDecoder,
+    probe_native_image_source_header,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_source_headers_preserve_alpha_and_bound_unsigned_area() {
+        assert_eq!(ImageHeaderAlpha::from_native_flags(0), ImageHeaderAlpha::MayContainAlpha);
+        assert_eq!(ImageHeaderAlpha::from_native_flags(1), ImageHeaderAlpha::Opaque);
+        assert_eq!(ImageHeaderAlpha::from_native_flags(2), ImageHeaderAlpha::Other(2));
+        assert_eq!(header_size_within_limit(3, 5, 15), Ok((3, 5)));
+        assert_eq!(header_size_within_limit(i32::MAX, i32::MAX, u32::MAX.into()),
+            Err(ImageDecodeError::ExceedsSourcePixelBudget));
+        assert_eq!(header_size_within_limit(0, -1, u64::MAX),
+            Err(ImageDecodeError::InvalidGeometry));
+    }
+
+    #[test]
+    fn rejects_empty_unordered_and_outside_crop_rectangles() {
+        let crop = ImageCrop {
+            left: 2,
+            top: 1,
+            right: 5,
+            bottom: 4,
+        };
+        assert_eq!(crop.dimensions((5, 4)), Ok((3, 3)));
+        assert_eq!(crop.dimensions((4, 4)), Err(ImageDecodeError::InvalidCrop));
+        assert_eq!(
+            ImageCrop { top: -1, ..crop }.dimensions((5, 4)),
+            Err(ImageDecodeError::InvalidCrop)
+        );
+        assert_eq!(
+            ImageCrop { right: 2, ..crop }.dimensions((5, 4)),
+            Err(ImageDecodeError::InvalidCrop)
+        );
+        assert_eq!(
+            ImageCrop {
+                left: i32::MIN,
+                ..crop
+            }
+            .dimensions((5, 4)),
+            Err(ImageDecodeError::InvalidCrop)
+        );
+    }
+
+    #[test]
+    fn packed_ten_bit_values_keep_low_red_and_top_alpha() {
+        assert_eq!(
+            PackedRgba10::from_word(0x8000_0fff),
+            PackedRgba10 {
+                red: 1023,
+                green: 3,
+                blue: 0,
+                alpha: 2,
+            }
+        );
+    }
+
+    #[test]
+    fn half_float_layout_requires_eight_bytes_per_pixel_and_exact_span() {
+        let shape = RgbaDecodeLayout::with_pixel_bytes(3, 2, 56, 8).unwrap();
+        assert_eq!(shape.row_bytes(), 24);
+        assert_eq!(shape.required_bytes(24), Ok(48));
+        assert_eq!(shape.required_bytes(32), Ok(56));
+        assert_eq!(
+            shape.required_bytes(28),
+            Err(ImageDecodeError::InvalidStride)
+        );
+        assert_eq!(
+            shape.required_bytes(40),
+            Err(ImageDecodeError::ExceedsOutputBudget)
+        );
+    }
+
+    #[test]
+    fn checks_layout_stride_and_budget() {
+        let shape = RgbaDecodeLayout::new(3, 2, 28).unwrap();
+        assert_eq!(shape.required_bytes(12), Ok(24));
+        assert_eq!(shape.required_bytes(16), Ok(28));
+        assert_eq!(
+            shape.required_bytes(11),
+            Err(ImageDecodeError::InvalidStride)
+        );
+        assert_eq!(
+            shape.required_bytes(13),
+            Err(ImageDecodeError::InvalidStride)
+        );
+        assert_eq!(
+            shape.required_bytes(20),
+            Err(ImageDecodeError::ExceedsOutputBudget)
+        );
+        assert_eq!(
+            RgbaDecodeLayout::new(3, 2, 23),
+            Err(ImageDecodeError::ExceedsOutputBudget)
+        );
+        assert!(RgbaDecodeLayout::new(0, 4, 100).is_err());
+        assert_eq!(
+            shape.required_bytes(usize::MAX & !3),
+            Err(ImageDecodeError::ExceedsOutputBudget)
+        );
+    }
+    #[test]
+    fn sampled_source_and_destination_have_independent_checked_budgets() {
+        let options = SampledImageDecode {
+            sample_size: 2,
+            max_source_pixels: 192,
+            max_output_bytes: 212,
+        };
+        assert_eq!(options.checked_sample(), Ok(2));
+        assert_eq!(
+            SampledImageDecode {
+                sample_size: u32::MAX,
+                ..options
+            }
+            .checked_sample(),
+            Err(ImageDecodeError::InvalidInput)
+        );
+        assert_eq!(options.check_source(16, 12), Ok(()));
+        assert_eq!(
+            options.check_source(17, 12),
+            Err(ImageDecodeError::ExceedsSourcePixelBudget)
+        );
+        assert_eq!(
+            options.layout((16, 12), (8, 6)).unwrap().required_bytes(36),
+            Ok(212)
+        );
+        assert_eq!(
+            options.layout((16, 12), (17, 6)),
+            Err(ImageDecodeError::InvalidGeometry)
+        );
+        assert_eq!(
+            options.layout((16, 12), (0, 6)),
+            Err(ImageDecodeError::InvalidGeometry)
+        );
+        assert_eq!(
+            SampledImageDecode {
+                max_output_bytes: 191,
+                ..options
+            }
+            .layout((16, 12), (8, 6)),
+            Err(ImageDecodeError::ExceedsOutputBudget)
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn exact_half_quantization_matches_reference_for_all_bit_patterns() {
+    for bits in 0..=u16::MAX {
+        let e = i32::from((bits >> 10) & 31);
+        let m = f64::from(bits & 1023);
+        let unsigned = if e == 31 {
+            if m == 0.0 { f64::INFINITY } else { f64::NAN }
+        } else if e == 0 { m * 2.0_f64.powi(-24) }
+        else { (1.0 + m / 1024.0) * 2.0_f64.powi(e - 15) };
+        let value = if bits & 0x8000 != 0 { -unsigned } else { unsigned };
+        for maximum in [3, 1023] {
+            let expected = if value.is_nan() { 0 }
+                else { (value.clamp(0.0, 1.0) * f64::from(maximum)).round_ties_even() as u32 };
+            assert_eq!(quantize_half_unorm(bits, maximum), expected, "{bits:04x}");
+        }
+    }
+    assert_eq!(PackedRgba10::from_word(PackedRgba10::word_from_f16([0x3c00, 0x3800, 0x7e00, 0x3800])),
+        PackedRgba10 { red: 1023, green: 512, blue: 0, alpha: 2 });
+}

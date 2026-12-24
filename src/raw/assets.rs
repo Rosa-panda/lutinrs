@@ -1,0 +1,531 @@
+//! Read-only APK asset access; direct Android NDK, no third-party bridge.
+fn valid_path(path: &str, directory: bool) -> bool {
+    if path.is_empty() {
+        return directory;
+    }
+    !path.contains(['\\', '\0'])
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && !matches!(part, "." | ".."))
+}
+
+#[cfg(any(target_os = "android", test))]
+fn buffer_length(length: u64, max_bytes: u64) -> Option<usize> {
+    if length > max_bytes {
+        return None;
+    }
+    usize::try_from(length)
+        .ok()
+        .filter(|&n| n <= isize::MAX as usize)
+}
+
+#[cfg(any(target_os = "android", test))]
+fn asset_extent_capacity(total: u64, offset: u64, length: u64, maximum: u64) -> Option<usize> {
+    let end = offset.checked_add(length)?;
+    if end > total || end > i64::MAX as u64 {
+        return None;
+    }
+    buffer_length(length, maximum)
+}
+
+#[cfg(target_os = "android")]
+mod platform {
+    use super::super::super::{Env, Error, OwnedRef, RawEnv};
+    use super::super::asset_region::AssetRegion;
+    use super::super::calls::object_no_args;
+    use super::super::native_configuration::{
+        ConfigurationChanges, NativeConfiguration, NativeConfigurationTracker,
+    };
+    use super::{asset_extent_capacity, buffer_length, valid_path};
+    use crate::native::{SealedAppMemory, SealedMemoryGenerationError};
+    use core::{
+        ffi::{c_char, c_void, CStr},
+        marker::PhantomData,
+        ptr::NonNull,
+    };
+    use std::{
+        ffi::CString,
+        fs::File,
+        io::{self, Read, Seek, SeekFrom},
+        os::fd::{FromRawFd, OwnedFd},
+        rc::Rc,
+    };
+
+    // Public Android NDK <android/asset_manager.h> and asset_manager_jni.h.
+    #[link(name = "android")]
+    extern "C" {
+        fn AAssetManager_fromJava(env: *mut RawEnv, asset_manager: *mut c_void) -> *mut c_void;
+        fn AAssetManager_open(
+            manager: *mut c_void,
+            filename: *const c_char,
+            mode: i32,
+        ) -> *mut c_void;
+        fn AAssetManager_openDir(manager: *mut c_void, dirname: *const c_char) -> *mut c_void;
+        fn AAssetDir_getNextFileName(dir: *mut c_void) -> *const c_char;
+        fn AAssetDir_rewind(dir: *mut c_void);
+        fn AAssetDir_close(dir: *mut c_void);
+        fn AAsset_read(asset: *mut c_void, buffer: *mut c_void, count: usize) -> i32;
+        fn AAsset_seek64(asset: *mut c_void, offset: i64, whence: i32) -> i64;
+        fn AAsset_getBuffer(asset: *mut c_void) -> *const c_void;
+        fn AAsset_isAllocated(asset: *mut c_void) -> i32;
+        fn AAsset_getLength64(asset: *mut c_void) -> i64;
+        fn AAsset_openFileDescriptor64(
+            asset: *mut c_void,
+            start: *mut i64,
+            length: *mut i64,
+        ) -> i32;
+        fn AAsset_close(asset: *mut c_void);
+    }
+
+    /// Android access-pattern hints; Stream is the normal default.
+    #[repr(i32)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum AssetMode {
+        Unknown = 0,
+        Random = 1,
+        Streaming = 2,
+        Buffer = 3,
+    }
+
+    /// AssetManager whose Java owner is held in this exact JNI frame.
+    /// An opened asset/dir borrows this guard, so it must close first.
+    pub struct AppAssets<'env, 'thread> {
+        _java: OwnedRef<'env, 'thread>,
+        native: NonNull<c_void>,
+    }
+
+    /// Borrowed native manager of this application's current Activity.
+    /// Unlike AppAssets, this path needs no Java object lookup or JNI frame.
+    /// The Activity callback owns the native manager; open children cannot
+    /// outlive the borrowed context.
+    pub struct NativeAssets<'activity> {
+        native: NonNull<c_void>,
+        _context: PhantomData<&'activity ()>,
+        _thread: PhantomData<Rc<()>>,
+    }
+
+    impl NativeAssets<'_> {
+        /// Only the native Activity implementation constructs this guard.
+        /// SAFETY: the raw manager is live for the returned borrow and belongs
+        /// to the app's current callback scope.
+        pub(crate) unsafe fn from_activity(native: NonNull<c_void>) -> Self {
+            Self {
+                native,
+                _context: PhantomData,
+                _thread: PhantomData,
+            }
+        }
+    }
+
+    /// Open read-only APK asset. Not shared across threads; close on Drop.
+    pub struct AppAsset<'manager> {
+        native: NonNull<c_void>,
+        _manager: PhantomData<&'manager ()>,
+        _thread: PhantomData<Rc<()>>,
+    }
+
+    /// A read-only view of Android's asset backing, tied to the open asset.
+    pub struct AppAssetBuffer<'asset> {
+        bytes: &'asset [u8],
+        allocated: bool,
+    }
+
+    impl<'asset> AppAssetBuffer<'asset> {
+        /// All bytes of the asset, including any preceding stream position.
+        pub fn as_bytes(&self) -> &'asset [u8] {
+            self.bytes
+        }
+
+        /// Whether Android reports a buffer allocated in RAM rather than a
+        /// file mapping. False also represents an empty asset.
+        pub fn is_allocated(&self) -> bool {
+            self.allocated
+        }
+    }
+
+    /// Exclusive native APK asset directory iterator. Borrow native names
+    /// for one step, or use Iterator for owned UTF-8 names.
+    pub struct AppAssetDir<'manager> {
+        native: NonNull<c_void>,
+        _manager: PhantomData<&'manager ()>,
+        _thread: PhantomData<Rc<()>>,
+    }
+
+    impl<'thread> Env<'thread> {
+        /// Obtain the app's packaged asset manager, retaining its Java owner
+        /// locally for all uses of the native manager and its children.
+        /// # Safety
+        /// Context is a live app-owned Android Context in this VM, usable
+        /// on the current JNI thread through this call.
+        pub unsafe fn app_assets(
+            &self,
+            context: NonNull<c_void>,
+        ) -> Result<AppAssets<'_, 'thread>, Error> {
+            let class = self.find_class(c"android/content/Context")?;
+            // SAFETY: caller supplies a live Context and exact AssetManager getter.
+            let java = unsafe {
+                object_no_args(
+                    self,
+                    context,
+                    &class,
+                    c"getAssets",
+                    c"()Landroid/content/res/AssetManager;",
+                    "Context.getAssets",
+                )
+            }?;
+            // SAFETY: NDK receives a live JNIEnv and a Java AssetManager.
+            // The local ref is kept by AppAssets, per NDK's lifetime contract.
+            let native = unsafe { AAssetManager_fromJava(self.ptr.as_ptr(), java.ptr.as_ptr()) };
+            let native = self.checked_pointer(native, "AAssetManager_fromJava")?;
+            Ok(AppAssets {
+                _java: java,
+                native,
+            })
+        }
+    }
+
+    fn name(path: &str, directory: bool) -> io::Result<CString> {
+        if !valid_path(path, directory) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a relative APK asset path",
+            ));
+        }
+        CString::new(path)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid asset name"))
+    }
+
+    fn open_asset<'manager>(
+        manager: &'manager NonNull<c_void>,
+        path: &str,
+        mode: AssetMode,
+    ) -> io::Result<AppAsset<'manager>> {
+        let path = name(path, false)?;
+        // SAFETY: callers borrow a live platform manager and valid path.
+        let native = unsafe { AAssetManager_open(manager.as_ptr(), path.as_ptr(), mode as i32) };
+        let native = NonNull::new(native).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "APK asset could not be opened")
+        })?;
+        Ok(AppAsset {
+            native,
+            _manager: PhantomData,
+            _thread: PhantomData,
+        })
+    }
+
+    fn open_asset_dir<'manager>(
+        manager: &'manager NonNull<c_void>,
+        path: &str,
+    ) -> io::Result<AppAssetDir<'manager>> {
+        let path = name(path, true)?;
+        // SAFETY: callers borrow a live platform manager and valid path.
+        let native = unsafe { AAssetManager_openDir(manager.as_ptr(), path.as_ptr()) };
+        let native = NonNull::new(native).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "APK asset directory could not be opened",
+            )
+        })?;
+        Ok(AppAssetDir {
+            native,
+            _manager: PhantomData,
+            _thread: PhantomData,
+        })
+    }
+
+    macro_rules! asset_access {
+        () => {
+            pub fn open(&self, path: &str) -> io::Result<AppAsset<'_>> {
+                self.open_with_mode(path, AssetMode::Streaming)
+            }
+
+            pub fn open_with_mode(&self, path: &str, mode: AssetMode) -> io::Result<AppAsset<'_>> {
+                open_asset(&self.native, path, mode)
+            }
+
+            /// Copy the current app resource configuration using the public NDK.
+            pub fn configuration(&self) -> io::Result<NativeConfiguration> {
+                // SAFETY: borrowed guard preserves its manager's lifetime.
+                unsafe { NativeConfiguration::from_manager(self.native) }
+            }
+
+            /// Refresh a preallocated snapshot; no native heap allocation by
+            /// this wrapper. Keep the previous snapshot separately for diff.
+            pub fn refresh_configuration(&self, snapshot: &mut NativeConfiguration) {
+                // SAFETY: borrowed manager, unique mutable snapshot.
+                unsafe {
+                    snapshot.refresh_from_manager(self.native);
+                }
+            }
+
+            /// Capture the initial configuration and allocate a reusable comparison slot.
+            pub fn configuration_tracker(&self) -> io::Result<NativeConfigurationTracker> {
+                // SAFETY: the guard preserves the manager throughout the native copy.
+                unsafe { NativeConfigurationTracker::from_manager(self.native) }
+            }
+
+            /// Replace the current snapshot and report the full NDK diff without
+            /// allocating a new snapshot. Use the same resource scope as at construction.
+            pub fn refresh_configuration_tracker(
+                &self,
+                tracker: &mut NativeConfigurationTracker,
+            ) -> ConfigurationChanges {
+                // SAFETY: the guard preserves the manager; the tracker is borrowed uniquely.
+                unsafe { tracker.refresh_from_manager(self.native) }
+            }
+
+            /// Iterate filenames directly in an asset directory (empty string = root).
+            pub fn open_dir(&self, path: &str) -> io::Result<AppAssetDir<'_>> {
+                open_asset_dir(&self.native, path)
+            }
+        };
+    }
+
+    impl AppAssets<'_, '_> {
+        asset_access!();
+    }
+
+    impl NativeAssets<'_> {
+        asset_access!();
+    }
+
+    impl AppAsset<'_> {
+        /// For crate-owned native decoders that exclusively borrow this guard.
+        pub(crate) fn native_input_ptr(&mut self) -> NonNull<c_void> {
+            self.native
+        }
+
+        pub fn len(&self) -> io::Result<u64> {
+            // SAFETY: this guard owns the live asset.
+            u64::try_from(unsafe { AAsset_getLength64(self.native.as_ptr()) })
+                .map_err(|_| io::Error::other("invalid APK asset length"))
+        }
+
+        /// Stream only this APK asset range into newly sealed anonymous
+        /// memory, without requesting a whole-asset buffer. This also works
+        /// for a compressed asset without a file descriptor extent. Android
+        /// may still decompress internally; this avoids an intermediate
+        /// full-size app buffer, not the act of decompression or copying.
+        ///
+        /// The current cursor is restored before a result is exposed. If
+        /// Android cannot restore it, return the seek error and discard any
+        /// new descriptor. This requires runtime support for full seals.
+        pub fn seal_range(
+            &mut self, name: &CStr, offset: u64, length: u64, max_bytes: u64,
+        ) -> io::Result<SealedAppMemory> {
+            let capacity = asset_extent_capacity(self.len()?, offset, length, max_bytes)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "APK asset extent or byte limit"))?;
+            let saved = self.stream_position()?;
+            let mut touched_cursor = false;
+            let sealed = SealedAppMemory::try_generate(name, capacity, |target| {
+                touched_cursor = true;
+                if self.seek(SeekFrom::Start(offset))? != offset {
+                    return Err(io::Error::other("APK asset did not reach requested extent"));
+                }
+                self.read_exact(target)?;
+                Ok(target.len())
+            });
+            if touched_cursor && self.seek(SeekFrom::Start(saved))? != saved {
+                return Err(io::Error::other("APK asset cursor could not be restored"));
+            }
+            sealed.map_err(|failure| match failure {
+                SealedMemoryGenerationError::Generate(error)
+                | SealedMemoryGenerationError::Native(error) => error,
+                SealedMemoryGenerationError::LengthOutOfBounds =>
+                    io::Error::new(io::ErrorKind::InvalidInput, "APK asset sealed extent is too large"),
+            })
+        }
+
+        /// Borrow Android's whole asset buffer without copying into Rust.
+        ///
+        /// Android can allocate and decompress into RAM on the first call.
+        /// A size beyond `max_bytes` or Rust's slice limit is rejected before
+        /// requesting the buffer. For larger assets prefer streaming or
+        /// [the independent descriptor reader](Self::try_region).
+        /// The exclusive borrow prevents Read, Seek or close while any view
+        /// or slice is live. No pointer escapes the asset's lifetime.
+        pub fn borrow_buffer(&mut self, max_bytes: u64) -> io::Result<AppAssetBuffer<'_>> {
+            let length = buffer_length(self.len()?, max_bytes).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "APK asset exceeds buffer limit",
+                )
+            })?;
+            if length == 0 {
+                return Ok(AppAssetBuffer {
+                    bytes: &[],
+                    allocated: false,
+                });
+            }
+            // SAFETY: exclusive live AAsset. The NDK returns a read-only
+            // buffer of its total length, or null on failure.
+            let ptr = unsafe { AAsset_getBuffer(self.native.as_ptr()) }.cast::<u8>();
+            if ptr.is_null() {
+                return Err(io::Error::other("APK asset buffer unavailable"));
+            }
+            // SAFETY: non-null initialized NDK buffer, len <= isize::MAX,
+            // alignment 1; Android retains backing until this asset closes.
+            // The status query does not modify or release the backing.
+            let allocated = unsafe { AAsset_isAllocated(self.native.as_ptr()) != 0 };
+            let bytes = unsafe { core::slice::from_raw_parts(ptr, length) };
+            Ok(AppAssetBuffer { bytes, allocated })
+        }
+
+        /// Obtain an independent bounded positional reader for an uncompressed
+        /// asset. Compressed assets have no direct descriptor; keep using Read.
+        pub fn try_region(&self) -> io::Result<Option<AssetRegion>> {
+            let (mut start, mut length) = (-1i64, -1i64);
+            // SAFETY: live asset; both output slots match off64_t. Android
+            // returns a newly owned descriptor on success.
+            let fd = unsafe {
+                AAsset_openFileDescriptor64(self.native.as_ptr(), &mut start, &mut length)
+            };
+            if fd < 0 {
+                return Ok(None);
+            }
+            // SAFETY: successful native return transfers a fresh descriptor.
+            let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+            let region = AssetRegion::new(File::from(fd), start, length)?;
+            if region.len() != self.len()? {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "APK asset extent length mismatch",
+                ));
+            }
+            Ok(Some(region))
+        }
+
+        pub fn is_empty(&self) -> io::Result<bool> {
+            self.len().map(|length| length == 0)
+        }
+    }
+
+    impl Read for AppAsset<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if buffer.is_empty() {
+                return Ok(0);
+            }
+            let count = buffer.len().min(i32::MAX as usize);
+            // SAFETY: exclusive access to the native asset, writable buffer
+            // of at least count bytes, count within the NDK int return range.
+            let result =
+                unsafe { AAsset_read(self.native.as_ptr(), buffer.as_mut_ptr().cast(), count) };
+            if result < 0 || result as usize > count {
+                Err(io::Error::other("APK asset read failed"))
+            } else {
+                Ok(result as usize)
+            }
+        }
+    }
+
+    impl Seek for AppAsset<'_> {
+        fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+            let (offset, whence) = match position {
+                SeekFrom::Start(n) => (
+                    i64::try_from(n).map_err(|_| {
+                        io::Error::new(io::ErrorKind::InvalidInput, "asset offset exceeds i64")
+                    })?,
+                    0,
+                ),
+                SeekFrom::Current(n) => (n, 1),
+                SeekFrom::End(n) => (n, 2),
+            };
+            // SAFETY: exclusive live asset, whence as specified by NDK stdio.
+            let result = unsafe { AAsset_seek64(self.native.as_ptr(), offset, whence) };
+            u64::try_from(result).map_err(|_| io::Error::other("APK asset seek failed"))
+        }
+    }
+
+    impl Drop for AppAsset<'_> {
+        fn drop(&mut self) {
+            // SAFETY: sole owner closes asset before the borrowed manager drops.
+            unsafe { AAsset_close(self.native.as_ptr()) };
+        }
+    }
+
+    impl AppAssetDir<'_> {
+        /// Borrow the next regular-file name as native bytes without a copy.
+        /// The exclusive borrow prevents advancing, rewinding or dropping
+        /// this iterator while the native filename scratch slot is live.
+        pub fn next_name(&mut self) -> Option<&CStr> {
+            // SAFETY: exclusive native iterator, and the NDK result remains
+            // a valid C string until the next operation on this same owner.
+            let ptr = unsafe { AAssetDir_getNextFileName(self.native.as_ptr()) };
+            if ptr.is_null() {
+                None
+            } else {
+                Some(unsafe { CStr::from_ptr(ptr) })
+            }
+        }
+
+        /// Reset the native position. Asset-directory enumeration is
+        /// packaged APK data, not filesystem traversal or recursive listing.
+        pub fn rewind(&mut self) {
+            // SAFETY: unique borrow keeps all returned names out of scope.
+            unsafe { AAssetDir_rewind(self.native.as_ptr()) };
+        }
+    }
+
+    impl Iterator for AppAssetDir<'_> {
+        type Item = io::Result<String>;
+        fn next(&mut self) -> Option<Self::Item> {
+            self.next_name().map(|name| {
+                name.to_str().map(str::to_owned).map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 APK asset name")
+                })
+            })
+        }
+    }
+
+    impl Drop for AppAssetDir<'_> {
+        fn drop(&mut self) {
+            // SAFETY: sole owner closes iterator before manager drops.
+            unsafe { AAssetDir_close(self.native.as_ptr()) };
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+pub use platform::{AppAsset, AppAssetBuffer, AppAssetDir, AppAssets, AssetMode, NativeAssets};
+
+#[cfg(test)]
+mod tests {
+    use super::{buffer_length, valid_path};
+    #[test]
+    fn buffer_cap_is_inclusive_and_checks_rust_slice_limit() {
+        assert_eq!(buffer_length(0, 0), Some(0));
+        assert_eq!(buffer_length(7, 7), Some(7));
+        assert_eq!(buffer_length(8, 7), None);
+        let slice_max = isize::MAX as u64;
+        assert_eq!(
+            buffer_length(slice_max, u64::MAX),
+            Some(isize::MAX as usize)
+        );
+        assert_eq!(buffer_length(slice_max + 1, u64::MAX), None);
+    }
+
+    #[test]
+    fn asset_names_stay_relative() {
+        assert!(valid_path("", true));
+        for good in ["file.txt", "nested/文件", "a/b/c"] {
+            assert!(valid_path(good, false));
+        }
+        for bad in [
+            "", "/a", "../a", "a/../b", "./a", "a//b", "a/", "a\\b", "a\0b",
+        ] {
+            assert!(!valid_path(bad, false));
+        }
+    }
+}
+
+
+#[cfg(test)]
+#[test]
+fn sealed_asset_extent_checks_source_and_size_before_allocation() {
+    assert_eq!(asset_extent_capacity(30, 7, 14, 14), Some(14));
+    assert_eq!(asset_extent_capacity(30, 30, 0, 1), Some(0));
+    assert_eq!(asset_extent_capacity(30, 30, 1, 5), None);
+    assert_eq!(asset_extent_capacity(30, 7, 14, 13), None);
+    assert_eq!(asset_extent_capacity(u64::MAX, u64::MAX, 1, u64::MAX), None);
+    assert_eq!(asset_extent_capacity(u64::MAX, i64::MAX as u64, 1, u64::MAX), None);
+}

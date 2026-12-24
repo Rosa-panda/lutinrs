@@ -1,0 +1,935 @@
+package dev.lutinrs.runnable;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.os.Bundle;
+import android.os.SharedMemory;
+import android.system.ErrnoException;
+import android.system.OsConstants;
+import java.nio.ByteBuffer;
+import android.content.Context;
+import android.hardware.HardwareBuffer;
+import android.hardware.SyncFence;
+import android.graphics.ImageFormat;
+import android.media.Image;
+import android.media.ImageWriter;
+import android.media.AudioManager;
+import android.media.AudioDeviceInfo;
+import android.media.AudioFormat;
+import android.media.AudioProfile;
+import android.opengl.EGL14;
+import android.opengl.EGL15;
+import android.opengl.EGLConfig;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLExt;
+import android.opengl.EGLSurface;
+import android.opengl.EGLSync;
+import android.opengl.GLES20;
+import java.io.IOException;
+import android.graphics.SurfaceTexture;
+import android.hardware.camera2.CameraAccessException;
+import android.hardware.camera2.CameraManager;
+import android.net.ConnectivityManager;
+import android.os.ParcelUuid;
+import android.telecom.CallEndpoint;
+import android.telecom.CallAttributes;
+import android.telecom.CallControl;
+import android.telecom.CallControlCallback;
+import android.telecom.CallEventCallback;
+import android.telecom.TelecomManager;
+import android.telecom.CallException;
+import android.telecom.DisconnectCause;
+import android.telecom.ConnectionService;
+import android.view.MotionEvent;
+import android.view.Surface;
+import java.lang.reflect.Modifier;
+import android.os.OutcomeReceiver;
+import java.util.concurrent.Executor;
+import java.util.function.Consumer;
+import java.util.Arrays;
+import java.util.List;
+
+/** Disposable API 34+ fixture: no Telecom service, permissions or call. */
+public final class VoipEndpointsInstrumentation extends Instrumentation implements Consumer<Boolean> {
+    private int disconnectAcks;
+
+    // Use this fixture instance so the Android-stub javac and one-class
+    // packaging path need neither LambdaMetafactory nor an inner class.
+    @Override public void accept(Boolean value) {
+        disconnectAcks += Boolean.TRUE.equals(value) ? 1 : 100;
+    }
+
+    private static native int verifyChoices(List<?> available, List<?> replacement, CallEndpoint first,
+            CallEndpoint second, CallEndpoint third, CallEndpoint reported, CallEndpoint unmatched,
+            List<?> duplicateIds);
+
+    private static native int verifyDisconnectRequest(DisconnectCause cause, Consumer<Boolean> result,
+            Object wrong);
+
+    private static native int verifyFailureCodes(CallException notTracked, CallException timedOut);
+
+    private static native int verifyNetworkRefusal(Context context,
+            ConnectivityManager.NetworkCallback callback);
+
+    private static native ConnectivityManager.NetworkCallback newNetworkFixture(ClassLoader loader);
+    private static native int networkFixtureCount();
+    private static native int verifyStaticCameraMetadata(int fixtureId, int exposure, int whiteBalance, int focus);
+    private static native int verifyMandatoryCameraStreams(Context context, int fixtureId, int rowCount);
+    private static native int verifyNativeCameraPair(Context context, int fixtureId, boolean advertised);
+    private static native int verifyLogicalCamera(int fixtureId, int sdkMembers);
+    private static native AudioManager.OnCommunicationDeviceChangedListener newCommunicationRouteFixture(ClassLoader loader);
+    private static native int communicationRouteFixtureCount();
+    private static native AudioManager.OnAudioFocusChangeListener newAudioFocusFixture(ClassLoader loader);
+    private static native int audioFocusFixtureCount();
+    private static native int verifyIncomingDial(android.content.Intent intent, int scenario);
+    private static native int verifyOutputProfiles(android.content.Context context, int sinks, int profiles,
+            int pcm16, int pcmFloat, int noEncapsulation, int stereo, int back51, int side51);
+    private static native int verifyMissingDocumentGrant(Context context, android.content.Intent intent);
+    private static native int verifySharedMemory(Object memory, Object wrong);
+
+    private static int checkSharedMemoryHandoff() throws ErrnoException {
+        try (SharedMemory source = SharedMemory.create("lutinrs-java-smoke", 32)) {
+            ByteBuffer writable = source.mapReadWrite();
+            try {
+                writable.put(new byte[]{17, 34, 51, 68});
+            } finally {
+                SharedMemory.unmap(writable);
+            }
+            if (!source.setProtect(OsConstants.PROT_READ)) return 31;
+            int verified = verifySharedMemory(source, new Object());
+            if (verified != 0) return verified;
+            ByteBuffer stillOpen = source.mapReadOnly();
+            try {
+                if (stillOpen.get(0) != 17 || stillOpen.get(3) != 68) return 32;
+            } finally {
+                SharedMemory.unmap(stillOpen);
+            }
+            return 0;
+        }
+    }
+
+    private static native int holdOwnHardwareBuffer(Object buffer, Object wrong);
+    private static native int verifyHardwareWriteRegion();
+    private static native int inspectRetainedHardwareBuffer();
+    private static native HardwareBuffer exportOwnHardwareBuffer();
+    private static native int inspectExportedHardwareIdentity(Object buffer);
+
+    private static int checkHardwareBufferHandoff() {
+        try (HardwareBuffer original = HardwareBuffer.create(7, 3, HardwareBuffer.RGBA_8888, 1,
+                HardwareBuffer.USAGE_CPU_READ_RARELY | HardwareBuffer.USAGE_CPU_WRITE_RARELY)) {
+            int hold = holdOwnHardwareBuffer(original, new Object());
+            if (hold != 0) return hold;
+        }
+        int retained = inspectRetainedHardwareBuffer();
+        if (retained != 0) return retained;
+        try (HardwareBuffer exported = exportOwnHardwareBuffer()) {
+            if (exported == null || exported.getWidth() != 9 || exported.getHeight() != 5
+                    || exported.getLayers() != 1 || exported.getFormat() != HardwareBuffer.RGBA_8888) {
+                return 9;
+            }
+            return inspectExportedHardwareIdentity(exported);
+        }
+    }
+
+    private static native int verifyOwnKeyEvent(Object event, Object wrong);
+
+    private static int checkOwnKeyEventCopy() {
+        android.view.KeyEvent event = new android.view.KeyEvent(1100L, 1125L,
+                android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_CENTER,
+                2, android.view.KeyEvent.META_SHIFT_ON | android.view.KeyEvent.META_CTRL_ON,
+                7, 42, android.view.KeyEvent.FLAG_LONG_PRESS, android.view.InputDevice.SOURCE_KEYBOARD);
+        return verifyOwnKeyEvent(event, new Object());
+    }
+
+    private static native int copyOwnMotionEvent(Object event, Object wrong);
+    private static native int inspectCopiedMotionEvent();
+
+    private static int checkMotionEventCopy() {
+        MotionEvent sample = MotionEvent.obtain(1000L, 1010L, MotionEvent.ACTION_MOVE, 3.5f, 4.25f, 0);
+        try {
+            sample.addBatch(1020L, 5.25f, 6.5f, 0.75f, 1.0f, 0);
+            int copied = copyOwnMotionEvent(sample, new Object());
+            if (copied != 0) return copied;
+        } finally {
+            sample.recycle();
+        }
+        return inspectCopiedMotionEvent();
+    }
+
+    private static native int inspectMultiMotionEvent();
+
+    private static MotionEvent.PointerCoords pointerCoords(float x, float y, float pressure) {
+        MotionEvent.PointerCoords value = new MotionEvent.PointerCoords();
+        value.x = x;
+        value.y = y;
+        value.pressure = pressure;
+        value.size = 1.0f;
+        return value;
+    }
+
+    private static int checkMultiMotionEventCopy() {
+        MotionEvent.PointerProperties first = new MotionEvent.PointerProperties();
+        first.id = 2;
+        first.toolType = MotionEvent.TOOL_TYPE_FINGER;
+        MotionEvent.PointerProperties second = new MotionEvent.PointerProperties();
+        second.id = 8;
+        second.toolType = MotionEvent.TOOL_TYPE_FINGER;
+        MotionEvent sample = MotionEvent.obtain(2000L, 2010L, MotionEvent.ACTION_MOVE, 2,
+                new MotionEvent.PointerProperties[] {first, second},
+                new MotionEvent.PointerCoords[] {
+                    pointerCoords(1.5f, 2.25f, 0.25f), pointerCoords(11.5f, 12.25f, 0.5f)
+                }, 0, 0, 1.0f, 1.0f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
+        try {
+            sample.addBatch(2020L, new MotionEvent.PointerCoords[] {
+                pointerCoords(3.5f, 4.25f, 0.75f), pointerCoords(13.5f, 14.25f, 0.625f)
+            }, 0);
+            // Only the local transform changes. Do not inject the fixture.
+            sample.offsetLocation(32.0f, -4.0f);
+            if (sample.getRawX(0) != 3.5f || sample.getRawY(0) != 4.25f
+                    || sample.getRawX(1) != 13.5f || sample.getRawY(1) != 14.25f
+                    || sample.getX(1) != 45.5f || sample.getY(1) != 10.25f) return 18;
+            int copied = copyOwnMotionEvent(sample, new Object());
+            if (copied != 0) return copied;
+        } finally {
+            sample.recycle();
+        }
+        return inspectMultiMotionEvent();
+    }
+
+    private static native Surface exportOwnSurface();
+    private static native int checkOwnSurfaceImport(Object surface, Object wrong);
+    private static native int closeOwnSurfaceFixture();
+
+    private static int verifySurfaceHandoff() {
+        Surface surface = exportOwnSurface();
+        if (surface == null) return 1;
+        int status;
+        int closed;
+        try {
+            status = surface.isValid() ? checkOwnSurfaceImport(surface, new Object()) : 2;
+        } finally {
+            try {
+                surface.release();
+            } finally {
+                closed = closeOwnSurfaceFixture();
+            }
+        }
+        return status != 0 ? status : closed;
+    }
+
+    private static native int verifyFencedOwnYuvImage();
+    private static native Surface exportOwnP010Surface();
+    private static native int verifyOwnP010Image();
+    private static native void closeOwnP010Fixture();
+
+    static int checkOwnP010Producer() {
+        if (!HardwareBuffer.isSupported(32, 32, HardwareBuffer.YCBCR_P010, 1,
+                HardwareBuffer.USAGE_CPU_READ_OFTEN | HardwareBuffer.USAGE_CPU_WRITE_OFTEN)) {
+            return 100; // Explicitly unavailable before any queue allocation.
+        }
+        Surface surface = exportOwnP010Surface();
+        if (surface == null) return 11;
+        try (ImageWriter writer = new ImageWriter.Builder(surface)
+                .setImageFormat(ImageFormat.YCBCR_P010)
+                .setMaxImages(2).setUsage(HardwareBuffer.USAGE_CPU_WRITE_OFTEN).build()) {
+            Image frame = writer.dequeueInputImage();
+            boolean queued = false;
+            try {
+                Image.Plane[] planes = frame.getPlanes();
+                if (planes.length != 3) return 12;
+                for (int i = 0; i < 3; i++) {
+                    ByteBuffer bytes = planes[i].getBuffer();
+                    int side = i == 0 ? 32 : 16;
+                    for (int y = 0; y < side; y++) {
+                        for (int x = 0; x < side; x++) {
+                            int code = i == 0 ? 64 + 3 * x + 5 * y
+                                    : i == 1 ? 512 + 3 * x + y : 512 + x - 2 * y;
+                            int off = y * planes[i].getRowStride() + x * planes[i].getPixelStride();
+                            int word = code << 6;
+                            bytes.put(off, (byte) word);
+                            bytes.put(off + 1, (byte) (word >> 8));
+                        }
+                    }
+                }
+                frame.setTimestamp(1235000000L);
+                writer.queueInputImage(frame);
+                queued = true;
+                return verifyOwnP010Image();
+            } finally {
+                if (!queued) frame.close();
+            }
+        } finally {
+            surface.release();
+            closeOwnP010Fixture();
+        }
+    }
+
+
+    // Test-only SDK producer. Java's public EGL<->SyncFence handoff is used
+    // deliberately: SyncFence fd import/export helpers are hidden Android APIs.
+    private static int checkOwnYuvProducerFence() throws IOException {
+        final int eglSyncNativeFenceAndroid = 0x3144;
+        Surface surface = exportOwnSurface();
+        if (surface == null) return 21;
+        EGLDisplay display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+        EGLContext context = EGL14.EGL_NO_CONTEXT;
+        EGLSurface pbuffer = EGL14.EGL_NO_SURFACE;
+        EGLSync sync = EGL15.EGL_NO_SYNC;
+        boolean initialized = false;
+        try {
+            int[] version = new int[2];
+            if (display == EGL14.EGL_NO_DISPLAY
+                    || !EGL14.eglInitialize(display, version, 0, version, 1)) return 22;
+            initialized = true;
+            int[] configAttributes = {
+                    EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+                    EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                    EGL14.EGL_RED_SIZE, 8, EGL14.EGL_NONE,
+            };
+            EGLConfig[] configs = new EGLConfig[1];
+            int[] count = new int[1];
+            if (!EGL14.eglChooseConfig(display, configAttributes, 0, configs, 0, 1, count, 0)
+                    || count[0] == 0) return 23;
+            context = EGL14.eglCreateContext(display, configs[0], EGL14.EGL_NO_CONTEXT,
+                    new int[] { EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE }, 0);
+            pbuffer = EGL14.eglCreatePbufferSurface(display, configs[0],
+                    new int[] { EGL14.EGL_WIDTH, 4, EGL14.EGL_HEIGHT, 4, EGL14.EGL_NONE }, 0);
+            if (context == EGL14.EGL_NO_CONTEXT || pbuffer == EGL14.EGL_NO_SURFACE
+                    || !EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)) return 24;
+            // Private offscreen work; nothing obtained from the display.
+            GLES20.glClearColor(0, 1, 0, 1);
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+            sync = EGL15.eglCreateSync(display, eglSyncNativeFenceAndroid,
+                    new long[] { EGL14.EGL_NONE }, 0);
+            if (sync == EGL15.EGL_NO_SYNC) return 25;
+            GLES20.glFlush();
+            try (SyncFence fence = EGLExt.eglDupNativeFenceFDANDROID(display, sync);
+                 ImageWriter writer = ImageWriter.newInstance(surface, 2, ImageFormat.YUV_420_888)) {
+                if (!fence.isValid()) return 26;
+                Image frame = writer.dequeueInputImage();
+                boolean queued = false;
+                try {
+                    Image.Plane[] planes = frame.getPlanes();
+                    byte[] synthetic = {41, 119, (byte) 173};
+                    if (planes.length != synthetic.length) return 27;
+                    for (int i = 0; i < planes.length; i++) {
+                        ByteBuffer bytes = planes[i].getBuffer();
+                        // Chroma planes can overlap in a semiplanar image.
+                        // Write only actual samples, not all bytes of the view.
+                        int width = i == 0 ? 12 : 6;
+                        int height = i == 0 ? 8 : 4;
+                        for (int row = 0; row < height; row++) {
+                            for (int col = 0; col < width; col++) {
+                                int offset = row * planes[i].getRowStride()
+                                        + col * planes[i].getPixelStride();
+                                bytes.put(offset, synthetic[i]);
+                            }
+                        }
+                    }
+                    frame.setFence(fence);
+                    writer.queueInputImage(frame);
+                    queued = true;
+                    return verifyFencedOwnYuvImage();
+                } finally {
+                    if (!queued) frame.close();
+                }
+            }
+        } finally {
+            if (initialized) {
+                if (sync != EGL15.EGL_NO_SYNC) EGL15.eglDestroySync(display, sync);
+                EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE,
+                        EGL14.EGL_NO_CONTEXT);
+                if (pbuffer != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, pbuffer);
+                if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context);
+                EGL14.eglTerminate(display);
+            }
+            try {
+                surface.release();
+            } finally {
+                closeOwnSurfaceFixture();
+            }
+        }
+    }
+
+    private static native int checkSurfaceTextureProducer(Object texture, Object wrong);
+
+    private static int verifySurfaceTextureProducer() {
+        SurfaceTexture texture = new SurfaceTexture(false);
+        try {
+            texture.setDefaultBufferSize(14, 10);
+            int observed = checkSurfaceTextureProducer(texture, new Object());
+            if (observed != 0) return observed;
+            // Rust released the native producer and wrapper references.
+            // Java's original detached consumer must still be usable.
+            Surface owner = new Surface(texture);
+            try {
+                return owner.isValid() ? 0 : 6;
+            } finally {
+                owner.release();
+            }
+        } finally {
+            texture.release();
+        }
+    }
+
+    private int verifyConfiguredCamera() throws CameraAccessException {
+        CameraManager manager = getTargetContext().getSystemService(CameraManager.class);
+        if (manager == null) return 21;
+        String[] fixtures = manager.getCameraIdList();
+        if (fixtures.length != 1) return fixtures.length == 0 ? 22 : 23;
+        // A single, non-removable emulated camera has a canonical numeric ID.
+        // Test-only selection; the library never enumerates devices.
+        String fixture = fixtures[0];
+        if (!fixture.matches("0|[1-9][0-9]{0,4}")) return 24;
+        int id = Integer.parseInt(fixture);
+        int topology = verifyLogicalCamera(id, manager.getCameraCharacteristics(fixture).getPhysicalCameraIds().size());
+        if (topology != 0) return topology;
+        boolean advertised = false;
+        for (java.util.Set<String> group : manager.getConcurrentCameraIds()) {
+            if (group.contains(fixture) && group.contains("lutinrs-absent-camera")) advertised = true;
+        }
+        int pair = verifyNativeCameraPair(getTargetContext(), id, advertised);
+        if (pair != 0) return pair;
+        android.hardware.camera2.params.MandatoryStreamCombination[] rows =
+                manager.getCameraCharacteristics(fixture).get(
+                        android.hardware.camera2.CameraCharacteristics.SCALER_MANDATORY_CONCURRENT_STREAM_COMBINATIONS);
+        int observed = verifyMandatoryCameraStreams(getTargetContext(), id, rows == null ? -1 : rows.length);
+        if (observed != 0) return observed;
+        android.hardware.camera2.CameraCharacteristics characteristics = manager.getCameraCharacteristics(fixture);
+        Integer ae = characteristics.get(android.hardware.camera2.CameraCharacteristics.CONTROL_MAX_REGIONS_AE);
+        Integer awb = characteristics.get(android.hardware.camera2.CameraCharacteristics.CONTROL_MAX_REGIONS_AWB);
+        Integer af = characteristics.get(android.hardware.camera2.CameraCharacteristics.CONTROL_MAX_REGIONS_AF);
+        return verifyStaticCameraMetadata(id, ae == null ? -1 : ae,
+                awb == null ? -1 : awb, af == null ? -1 : af);
+    }
+
+    private String documentGrantPhase;
+    private boolean proximityFixture;
+    private boolean liveAudioFocusFixture;
+    private static native AudioManager.OnAudioFocusChangeListener newLiveAudioFocusFixture(ClassLoader loader);
+    private static native void armLiveAudioFocusFixture(int handlerTid);
+    private static native int liveAudioFocusPhase();
+    private static native int verifyRustFocusOnlyRequest(Context context, ClassLoader loader);
+    private static native int verifyProximityFixture(Context context);
+
+    @Override public void onCreate(Bundle arguments) {
+        super.onCreate(arguments);
+        documentGrantPhase = arguments == null ? null : arguments.getString("documentGrantPhase");
+        liveAudioFocusFixture = arguments != null && "true".equals(arguments.getString("liveAudioFocusFixture"));
+        proximityFixture = arguments != null && "true".equals(arguments.getString("proximityFixture"));
+        start();
+    }
+
+    private static void requireNoDocumentAccess(Context context) throws IOException {
+        try (android.os.ParcelFileDescriptor ignored = context.getContentResolver()
+                .openFileDescriptor(DocumentGrantClientFixture.DOCUMENT, "r")) {
+            throw new IllegalStateException("private fixture URI was accessible without a grant");
+        } catch (SecurityException expected) {
+            // Only an OS authorization refusal satisfies this fixture gate.
+        }
+    }
+
+    private void runDocumentGrantPhase() {
+        Bundle result = new Bundle();
+        int code = Activity.RESULT_CANCELED;
+        try {
+            System.loadLibrary("lutinrs_runnable_demo");
+            Context context = getTargetContext();
+            if ("take".equals(documentGrantPhase)) {
+                requireNoDocumentAccess(context);
+                DocumentGrantClientFixture.reset();
+                startActivitySync(new android.content.Intent(context, DocumentGrantClientFixture.class)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+                int status = DocumentGrantClientFixture.awaitFinished();
+                if (status != 0) throw new IllegalStateException("persisted READ take: " + status);
+                result.putString("lutinrs_document_actual_take", "one delivered cross-app READ grant persisted");
+            } else if ("recover".equals(documentGrantPhase)) {
+                int status = DocumentGrantClientFixture.readAndReleaseDocument(context);
+                if (status != 0) throw new IllegalStateException("persisted READ recover/release: " + status);
+                requireNoDocumentAccess(context);
+                result.putString("lutinrs_document_actual_recover",
+                        "persisted READ reopened synthetic bytes in new process, released, and denied");
+            } else {
+                throw new IllegalArgumentException("unexpected document grant phase");
+            }
+            result.putInt("lutinrs_document_pid", android.os.Process.myPid());
+            code = Activity.RESULT_OK;
+        } catch (Throwable failure) {
+            result.putString("error", failure.toString());
+        }
+        finish(code, result);
+    }
+
+    private static final class QuietFocusFixtureListener implements AudioManager.OnAudioFocusChangeListener {
+        @Override public void onAudioFocusChange(int ignored) { }
+    }
+
+    private static void awaitNativeFocusPhase(int phase) throws InterruptedException {
+        long until = android.os.SystemClock.elapsedRealtime() + 4_000;
+        int observed;
+        do {
+            observed = liveAudioFocusPhase();
+            if (observed == phase) return;
+            if (observed == 255 || observed > phase) break;
+            Thread.sleep(20);
+        } while (android.os.SystemClock.elapsedRealtime() < until);
+        throw new IllegalStateException("audio focus phase " + phase + ", observed " + observed);
+    }
+
+    private void runLiveAudioFocusFixture() {
+        Bundle result = new Bundle();
+        int code = Activity.RESULT_CANCELED;
+        AudioFocusFixtureActivity visible = null;
+        android.os.HandlerThread handlerThread = null;
+        AudioManager manager = null;
+        android.media.AudioFocusRequest requestA = null;
+        android.media.AudioFocusRequest requestB = null;
+        android.media.AudioFocusRequest requestC = null;
+        boolean heldA = false, heldB = false, heldC = false;
+        try {
+            System.loadLibrary("lutinrs_runnable_demo");
+            AudioManager.OnAudioFocusChangeListener listener = newLiveAudioFocusFixture(getClass().getClassLoader());
+            if (listener == null) throw new IllegalStateException("live-focus fixture must use an emulator");
+            Context context = getTargetContext();
+            visible = (AudioFocusFixtureActivity) startActivitySync(
+                    new android.content.Intent(context, AudioFocusFixtureActivity.class)
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+            if (!visible.awaitWindowFocus())
+                throw new IllegalStateException("fixture Activity did not become the top window");
+
+            final AudioFocusFixtureActivity foreground = visible;
+            final int[] rustFocus = {-1};
+            runOnMainSync(new Runnable() {
+                @Override public void run() {
+                    rustFocus[0] = verifyRustFocusOnlyRequest(foreground, foreground.getClassLoader());
+                }
+            });
+            if (rustFocus[0] != 0) throw new IllegalStateException("Rust focus-only request " + rustFocus[0]);
+            result.putString("lutinrs_native_output_generation",
+                    "verified old unstarted PCM input and notices retire without affecting a fresh AAudio stream");
+            result.putString("lutinrs_native_output_content_type",
+                    "verified unstarted media speech readback and refusal to change voice preset to music");
+            result.putString("lutinrs_native_output_spatialization",
+                    "verified unstarted stream-specific never policy and untouched default");
+            result.putString("lutinrs_native_output_sample_rate",
+                    "verified platform-chosen positive rate and exact reopen before playback");
+            result.putString("lutinrs_native_output_performance",
+                    "verified native none preference and negotiated none for an unstarted output");
+            result.putString("lutinrs_native_focus_only_request",
+                    "verified Rust app focus-only prepare request and abandon on the foreground emulator Activity");
+            result.putString("lutinrs_native_focus_pcm_gate",
+                    "verified focus-owned AAudio gate stays pending before start and is retired on abandon");
+
+            manager = visible.getSystemService(AudioManager.class);
+            if (manager == null) throw new IllegalStateException("missing AudioManager");
+            handlerThread = new android.os.HandlerThread("lutinrs-live-focus-fixture");
+            handlerThread.start();
+            android.os.Handler handler = new android.os.Handler(handlerThread.getLooper());
+            android.media.AudioAttributes attributes = new android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build();
+            requestA = new android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(attributes).setOnAudioFocusChangeListener(listener, handler).build();
+            requestB = new android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(attributes)
+                    .setOnAudioFocusChangeListener(new QuietFocusFixtureListener(), handler).build();
+
+            requestC = new android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(attributes)
+                    .setOnAudioFocusChangeListener(new QuietFocusFixtureListener(), handler).build();
+
+            int grantedA = manager.requestAudioFocus(requestA);
+            heldA = grantedA != AudioManager.AUDIOFOCUS_REQUEST_FAILED;
+            if (grantedA != AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+                throw new IllegalStateException("foreground request A not granted: " + grantedA);
+            armLiveAudioFocusFixture(handlerThread.getThreadId());
+            int grantedB = manager.requestAudioFocus(requestB);
+            heldB = grantedB != AudioManager.AUDIOFOCUS_REQUEST_FAILED;
+            if (grantedB != AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+                throw new IllegalStateException("transient request B not granted: " + grantedB);
+
+            awaitNativeFocusPhase(1);
+            if (manager.abandonAudioFocusRequest(requestB) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+                throw new IllegalStateException("could not abandon fixture request B");
+            heldB = false;
+            awaitNativeFocusPhase(2);
+            int grantedC = manager.requestAudioFocus(requestC);
+            heldC = grantedC != AudioManager.AUDIOFOCUS_REQUEST_FAILED;
+            if (grantedC != AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+                throw new IllegalStateException("permanent request C not granted: " + grantedC);
+            awaitNativeFocusPhase(3);
+            if (manager.abandonAudioFocusRequest(requestC) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+                throw new IllegalStateException("could not abandon fixture request C");
+            heldC = false;
+
+            // Bound the negative observation. Any further callback to A,
+            // including a spurious gain, is recorded as an invalid phase.
+            long observeUntil = android.os.SystemClock.elapsedRealtime() + 350;
+            do {
+                if (liveAudioFocusPhase() != 3)
+                    throw new IllegalStateException("permanently lost request received another callback");
+                Thread.sleep(20);
+            } while (android.os.SystemClock.elapsedRealtime() < observeUntil);
+            if (liveAudioFocusPhase() != 3)
+                throw new IllegalStateException("unexpected callback at the end of permanent-loss check");
+            result.putString("lutinrs_live_audio_focus_permanent",
+                    "verified native permanent loss and no regain in a bounded check after replacement release");
+            if (manager.abandonAudioFocusRequest(requestA) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+                throw new IllegalStateException("could not abandon fixture request A");
+            heldA = false;
+            result.putString("lutinrs_live_audio_focus",
+                    "verified Android loss and regain on the intended native listener Handler without playback");
+            code = Activity.RESULT_OK;
+        } catch (Throwable failure) {
+            result.putString("error", failure.toString());
+        } finally {
+            armLiveAudioFocusFixture(0);
+            try {
+                try {
+                    if (heldC && manager != null) manager.abandonAudioFocusRequest(requestC);
+                } finally {
+                    if (heldB && manager != null) manager.abandonAudioFocusRequest(requestB);
+                }
+            } finally {
+                try {
+                    if (heldA && manager != null) manager.abandonAudioFocusRequest(requestA);
+                } finally {
+                    if (handlerThread != null) {
+                        handlerThread.quitSafely();
+                        try { handlerThread.join(2000); } catch (InterruptedException ignored) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                    if (visible != null) {
+                        final AudioFocusFixtureActivity window = visible;
+                        runOnMainSync(new Runnable() {
+                            @Override public void run() { window.finish(); }
+                        });
+                    }
+                }
+            }
+        }
+        finish(code, result);
+    }
+
+    @Override public void onStart() {
+        if (liveAudioFocusFixture) {
+            runLiveAudioFocusFixture();
+            return;
+        }
+        if (proximityFixture) {
+            Bundle result = new Bundle();
+            int code = Activity.RESULT_CANCELED;
+            try {
+                System.loadLibrary("lutinrs_runnable_demo");
+                int status = verifyProximityFixture(getTargetContext());
+                if (status != 0) throw new IllegalStateException("native proximity fixture " + status);
+                result.putString("lutinrs_native_proximity",
+                        "verified ordered injected proximity centimeters on a native app Looper and explicit disable");
+                code = Activity.RESULT_OK;
+            } catch (Throwable failure) {
+                result.putString("error", failure.toString());
+            }
+            finish(code, result);
+            return;
+        }
+        if (documentGrantPhase != null) {
+            runDocumentGrantPhase();
+            return;
+        }
+        Bundle result = new Bundle();
+        int code = Activity.RESULT_CANCELED;
+        try {
+            CallEndpoint first = new CallEndpoint("test speaker 1", CallEndpoint.TYPE_SPEAKER,
+                    ParcelUuid.fromString("00000000-0000-0000-0000-000000000001"));
+            CallEndpoint second = new CallEndpoint("test speaker 2", CallEndpoint.TYPE_SPEAKER,
+                    ParcelUuid.fromString("00000000-0000-0000-0000-000000000002"));
+            CallEndpoint third = new CallEndpoint("test handset", CallEndpoint.TYPE_EARPIECE,
+                    ParcelUuid.fromString("00000000-0000-0000-0000-000000000003"));
+            if (CallControl.class.getMethod("setActive", Executor.class, OutcomeReceiver.class)
+                        .getReturnType() != void.class
+                    || CallControl.class.getMethod("setInactive", Executor.class, OutcomeReceiver.class)
+                        .getReturnType() != void.class
+                    || CallControl.class.getMethod("requestCallEndpointChange", CallEndpoint.class,
+                            Executor.class, OutcomeReceiver.class).getReturnType() != void.class
+                    || CallControl.class.getMethod("disconnect", DisconnectCause.class,
+                            Executor.class, OutcomeReceiver.class).getReturnType() != void.class
+                    || new DisconnectCause(DisconnectCause.LOCAL).getCode() != DisconnectCause.LOCAL
+                    || CallControl.class.getMethod("answer", int.class, Executor.class,
+                            OutcomeReceiver.class).getReturnType() != void.class
+                    || CallEventCallback.class.getMethod("onMuteStateChanged", boolean.class)
+                            .getReturnType() != void.class
+                    || CallAttributes.class.getField("AUDIO_CALL").getInt(null) != CallAttributes.AUDIO_CALL
+                    || TelecomManager.class.getMethod("addCall", CallAttributes.class, Executor.class,
+                            OutcomeReceiver.class, CallControlCallback.class, CallEventCallback.class)
+                            .getReturnType() != void.class) {
+                throw new IllegalStateException("CallControl signatures");
+            }
+            if (AudioManager.OnCommunicationDeviceChangedListener.class
+                    .getMethod("onCommunicationDeviceChanged", AudioDeviceInfo.class)
+                    .getReturnType() != void.class
+                    || AudioManager.class.getMethod("getCommunicationDevice")
+                            .getReturnType() != AudioDeviceInfo.class
+                    || AudioDeviceInfo.class.getMethod("getId").getReturnType() != int.class
+                    || AudioDeviceInfo.class.getMethod("getType").getReturnType() != int.class) {
+                throw new IllegalStateException("app communication route ABI");
+            }
+            Class<?> service = Class.forName("dev.lutinrs.runnable.InertTelecomBindingService",
+                    true, getContext().getClassLoader());
+            if (service.getSuperclass() != ConnectionService.class || Modifier.isAbstract(service.getModifiers())
+                    || !Modifier.isPublic(service.getConstructor().getModifiers())
+                    || service.getDeclaredMethods().length != 0
+                    || service.getDeclaredConstructors().length != 1) {
+                throw new IllegalStateException("inert binding service class shape");
+            }
+            Class<?> pfd = android.os.ParcelFileDescriptor.class;
+            if (android.content.ContentResolver.class.getMethod("openFileDescriptor",
+                        android.net.Uri.class, String.class).getReturnType() != pfd
+                    || pfd.getMethod("getFd").getReturnType() != int.class
+                    || pfd.getMethod("close").getReturnType() != void.class
+                    || pfd.getMethod("closeWithError", String.class).getReturnType() != void.class) {
+                throw new IllegalStateException("created document write descriptor ABI");
+            }
+            result.putString("lutinrs_document_writer", "verified platform resolver and reliable close ABI; no provider opened");
+            System.loadLibrary("lutinrs_runnable_demo");
+            AudioManager profileManager = getTargetContext().getSystemService(AudioManager.class);
+            int sinks = 0;
+            int profiles = 0;
+            for (AudioDeviceInfo output : profileManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                if (output.isSink()) {
+                    sinks++;
+                    profiles += output.getAudioProfiles().size();
+                }
+            }
+            int side51 = AudioFormat.CHANNEL_OUT_STEREO | AudioFormat.CHANNEL_OUT_FRONT_CENTER
+                    | AudioFormat.CHANNEL_OUT_LOW_FREQUENCY
+                    | AudioFormat.CHANNEL_OUT_SIDE_LEFT | AudioFormat.CHANNEL_OUT_SIDE_RIGHT;
+            AudioManager.OnCommunicationDeviceChangedListener routeListener =
+                    newCommunicationRouteFixture(getClass().getClassLoader());
+            if (routeListener == null) throw new IllegalStateException("generated route listener not loaded");
+            AudioDeviceInfo fixtureOutput = null;
+            for (AudioDeviceInfo output : profileManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                if (output.isSink()) { fixtureOutput = output; break; }
+            }
+            if (fixtureOutput == null) throw new IllegalStateException("missing virtual output device");
+            // Exact native ABI calls, independently of any real route event.
+            routeListener.onCommunicationDeviceChanged(null);
+            routeListener.onCommunicationDeviceChanged(fixtureOutput);
+            if (communicationRouteFixtureCount() != 2)
+                throw new IllegalStateException("wrong generated route callback arguments");
+            // Register and remove this exact object. Do not request focus or a route.
+            profileManager.addOnCommunicationDeviceChangedListener(getTargetContext().getMainExecutor(), routeListener);
+            profileManager.removeOnCommunicationDeviceChangedListener(routeListener);
+            result.putString("lutinrs_generated_communication_listener",
+                    "verified Rust-generated route callback ABI and exact SDK add/remove without route changes");
+
+            AudioManager.OnAudioFocusChangeListener focusListener = newAudioFocusFixture(getClass().getClassLoader());
+            if (focusListener == null) throw new IllegalStateException("generated focus listener not loaded");
+            android.media.AudioFocusRequest focusRequest = new android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setOnAudioFocusChangeListener(focusListener).build();
+            if (focusRequest == null) throw new IllegalStateException("SDK rejected listener in AudioFocusRequest");
+            focusListener.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN);
+            focusListener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT);
+            focusListener.onAudioFocusChange(Integer.MIN_VALUE);
+            if (audioFocusFixtureCount() != 3) throw new IllegalStateException("wrong signed focus callback values");
+            result.putString("lutinrs_generated_audio_focus_listener",
+                    "verified Rust-generated signed focus callback and SDK request construction without requesting focus");
+
+            String[] dialFixtureUris = { "tel:%2B12025550123", "tel:2025550123", null, "tel:2025550123",
+                    "tel:*%2306%23", "tel:2025550123#", "tel://2025550123", "tel:%252B12025550123",
+                    "content://fixture/2025550123", "tel:" + new String(new char[96]).replace('\0', '1'),
+                    "tel:2025550123;ext=12", "tel:%00" };
+            for (int scenario = 0; scenario < dialFixtureUris.length; ++scenario) {
+                android.net.Uri data = dialFixtureUris[scenario] == null ? null : android.net.Uri.parse(dialFixtureUris[scenario]);
+                android.content.Intent dial = new android.content.Intent(
+                        scenario == 3 ? "android.intent.action.CALL" : "android.intent.action.DIAL", data);
+                if (verifyIncomingDial(dial, scenario) != 0)
+                    throw new IllegalStateException("incoming dial classification " + scenario);
+            }
+            result.putString("lutinrs_incoming_dial_prefill",
+                    "verified platform URI plain dial prefill classification without launching a dialer");
+            int outputProfileStatus = verifyOutputProfiles(getTargetContext(), sinks, profiles,
+                    AudioFormat.ENCODING_PCM_16BIT, AudioFormat.ENCODING_PCM_FLOAT,
+                    AudioProfile.AUDIO_ENCAPSULATION_TYPE_NONE, AudioFormat.CHANNEL_OUT_STEREO,
+                    AudioFormat.CHANNEL_OUT_5POINT1, side51);
+            if (outputProfileStatus != 0) throw new IllegalStateException("audio output profile snapshot: " + outputProfileStatus);
+            result.putString("lutinrs_audio_output_profiles", "verified connected output profile snapshot without capture or routing on ART");
+            result.putString("lutinrs_pcm_output_profile_request", "verified Rust PCM encoding and stereo/back/side positions against Android SDK without playback");
+            android.net.Uri neverGranted = android.net.Uri.parse(
+                    "content://dev.lutinrs.runnable.fixture.save/never-granted");
+            android.content.Intent syntheticGrant = new android.content.Intent().setData(neverGranted)
+                    .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            | android.content.Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            boolean refusedGrant = false;
+            try {
+                int status = verifyMissingDocumentGrant(getTargetContext(), syntheticGrant);
+                throw new IllegalStateException("unoffered platform grant was not refused: " + status);
+            } catch (SecurityException expected) {
+                refusedGrant = true;
+            }
+            if (!refusedGrant) throw new IllegalStateException("unoffered platform grant was accepted");
+            for (android.content.UriPermission permission :
+                    getTargetContext().getContentResolver().getPersistedUriPermissions()) {
+                if (permission.getUri().equals(neverGranted))
+                    throw new IllegalStateException("synthetic result altered platform grant state");
+            }
+            result.putString("lutinrs_document_persist_refusal",
+                    "verified ART refuses unoffered document READ even when an Intent advertises flags");
+            DocumentSaveFixtureProvider.verify(getTargetContext(), false);
+            DocumentSaveFixtureProvider.verify(getTargetContext(), true);
+            result.putString("lutinrs_reliable_document_save", "verified exact synthetic write and provider error on ART");
+            DocumentSaveFixtureProvider.verifyImports(getTargetContext());
+            DocumentSaveFixtureProvider.verifyPipeReads(getTargetContext());
+            result.putString("lutinrs_document_pipe_cancel", "verified exact-limit EOF, overflow, peer error, deadline and cancel before writer release on ART");
+            DocumentSaveFixtureProvider.verifyPreCanceledOpen(getTargetContext());
+            DocumentSaveFixtureProvider.verifyPendingOpenCancel(getTargetContext());
+            result.putString("lutinrs_document_import_session", "verified one Rust cancel session across provider open and FIFO read on ART");
+            result.putString("lutinrs_document_open_cancel", "verified pre-cancel, cancel during provider open and one-shot reuse rejection on ART");
+            result.putString("lutinrs_reliable_document_import", "verified exact bounded staged import, failed pipe and no replacement on ART");
+            // A different object, label and ParcelUuid object with the same
+            // value models independently parceled callback metadata.
+            CallEndpoint reported = new CallEndpoint("reported speaker", CallEndpoint.TYPE_SPEAKER,
+                    ParcelUuid.fromString("00000000-0000-0000-0000-000000000002"));
+            CallEndpoint unmatched = new CallEndpoint("unknown speaker", CallEndpoint.TYPE_SPEAKER,
+                    ParcelUuid.fromString("00000000-0000-0000-0000-000000000004"));
+            disconnectAcks = 0;
+            int disconnectVerification = verifyDisconnectRequest(
+                    new DisconnectCause(DisconnectCause.REMOTE), this, new Object());
+            if (disconnectVerification == 0 && disconnectAcks != 1) disconnectVerification = 6;
+            int verification = verifyChoices(Arrays.asList(first, second, third),
+                    Arrays.asList(second, first, third), first, second, third, reported, unmatched,
+                    Arrays.asList(second, reported));
+            int failureVerification = verifyFailureCodes(
+                    new CallException(null, CallException.CODE_CALL_IS_NOT_BEING_TRACKED),
+                    new CallException(null, CallException.CODE_OPERATION_TIMED_OUT));
+            if (ConnectivityManager.class.getMethod("registerDefaultNetworkCallback",
+                        ConnectivityManager.NetworkCallback.class).getReturnType() != void.class
+                    || ConnectivityManager.class.getMethod("unregisterNetworkCallback",
+                        ConnectivityManager.NetworkCallback.class).getReturnType() != void.class) {
+                throw new IllegalStateException("default network callback ABI");
+            }
+            ConnectivityManager.NetworkCallback callback = newNetworkFixture(getContext().getClassLoader());
+            if (callback == null || callback.getClass().getSuperclass() != ConnectivityManager.NetworkCallback.class) {
+                throw new IllegalStateException("generated network superclass or JNI construction");
+            }
+            // Deliberately synthetic: verify only virtual dispatch and ABI
+            // order, not a network or framework callback delivery.
+            callback.onAvailable(null);
+            callback.onCapabilitiesChanged(null, null);
+            callback.onLost(null);
+            if (networkFixtureCount() != 3) {
+                throw new IllegalStateException("generated network dispatch");
+            }
+            int network = verifyNetworkRefusal(getTargetContext(), callback);
+            int camera = verifyConfiguredCamera();
+            final boolean hasIntrinsics = camera == 0 || camera == 53;
+            final boolean hasLegacyLensFit = camera == 0 || camera == 52;
+            final boolean cameraVerified = hasIntrinsics || hasLegacyLensFit || camera == 54;
+            int memory = checkSharedMemoryHandoff();
+            int hardware = checkHardwareBufferHandoff();
+            int motion = checkMotionEventCopy();
+            int surface = verifySurfaceHandoff();
+            int texture = verifySurfaceTextureProducer();
+            int producerFence = checkOwnYuvProducerFence();
+            int p010 = checkOwnP010Producer();
+            if (p010 == 0) {
+                result.putString("lutinrs_native_p010_queue", "verified actual app-written P010 slot on ART");
+            } else if (p010 == 100) {
+                result.putString("lutinrs_native_p010_queue_unavailable", "CPU allocation not advertised");
+            } else result.putInt("lutinrs_native_p010_queue_failure", p010);
+            if (producerFence == 0) {
+                result.putString("lutinrs_yuv_producer_fence", "received a real producer sync-file before accessing the app YUV frame");
+                result.putString("lutinrs_yuv_cancel_wait", "verified cancelled YUV wait retains the same producer fence and exact frame bytes");
+            } else result.putInt("lutinrs_yuv_producer_fence_failure", producerFence);
+
+            if (texture == 0) result.putString("lutinrs_surface_texture", "verified retained app SurfaceTexture producer and Java lifetime on ART");
+            else result.putInt("lutinrs_surface_texture_failure", texture);
+            if (surface == 0) {
+                result.putString("lutinrs_java_surface", "verified independent app Surface references across JNI on ART");
+                result.putString("lutinrs_native_buffer_rotation", "applied and cleared native rotation on a private producer");
+            }
+            else result.putInt("lutinrs_java_surface_failure", surface);
+            if (motion == 0) result.putString("lutinrs_java_motion", "verified native app MotionEvent copy and batched axes after recycle on ART");
+            else result.putInt("lutinrs_java_motion_failure", motion);
+            int ownKey = checkOwnKeyEventCopy();
+            if (ownKey == 0) result.putString("lutinrs_java_key", "verified app key metadata including device scan and flags with wrong Java type refusal on ART");
+            else result.putInt("lutinrs_java_key_failure", ownKey);
+            int multiMotion = checkMultiMotionEventCopy();
+            if (multiMotion == 0) result.putString("lutinrs_java_multi_motion", "verified two reordered app pointers, historical axes and distinct current coordinate spaces on ART");
+            else result.putInt("lutinrs_java_multi_motion_error", multiMotion);
+            if (hardware == 0) {
+                result.putString("lutinrs_java_hardware_buffer", "verified independent app HardwareBuffer owners across JNI on ART");
+                result.putString("lutinrs_hardware_buffer_identity", "same allocation across JNI handoffs with different identity for a separate allocation");
+            } else result.putInt("lutinrs_java_hardware_buffer_failure", hardware);
+            int hardwareRegion = verifyHardwareWriteRegion();
+            if (hardwareRegion == 0) {
+                result.putString("lutinrs_native_hardware_write_region",
+                        "verified packed app buffer region writes and unchanged outside pixels");
+                result.putString("lutinrs_native_hardware_read_region",
+                        "verified initialized rectangle-only reads and padded output with no partial copy");
+                result.putString("lutinrs_native_hardware_strided_region",
+                        "verified strided row copy without padding and no writes from truncated input");
+            } else result.putInt("lutinrs_native_hardware_write_region_failure", hardwareRegion);
+            if (memory == 0) result.putString("lutinrs_java_shared_memory", "verified independent native duplicate of app-owned Java SharedMemory on ART");
+            else result.putInt("lutinrs_java_shared_memory_failure", memory);
+            if (cameraVerified) {
+                result.putString("lutinrs_camera_ae_rates", "verified advertised native auto-exposure FPS ranges survived copy without capture");
+                result.putString("lutinrs_camera_output_capacity", "verified native output stream count limits survived copy without capture");
+                result.putString("lutinrs_camera_pipeline", "verified native request pipeline limits survived copy without capture");
+                result.putString("lutinrs_camera_timing", "verified native camera output timing by format and size on copied metadata");
+                result.putString("lutinrs_camera_placement", "verified lens facing sensor orientation and hardware level on copied native metadata");
+                result.putString("lutinrs_camera_manual_preflight", "verified native manual capability and exact stream preflight without capture");
+                result.putString("lutinrs_camera_zoom", "verified native camera zoom and crop preflight on copied metadata without capture");
+                result.putString("lutinrs_camera_metering", "verified native camera metering limits against Camera2 and packed caller-owned request words without capture");
+                result.putString("lutinrs_camera_manual_limits", "verified native manual sensor limits survived metadata copy without capture");
+                result.putString("lutinrs_camera_sensor_arrays", "verified native sensor array bounds survived metadata copy without capture");
+                result.putString("lutinrs_camera_sensor_origin", "verified synthetic pinhole pixel centers with virtual sensor bounds without capture");
+                result.putString("lutinrs_camera_timestamp_domain", "verified native sensor timestamp source survived metadata copy");
+                result.putString("lutinrs_camera_metadata", "verified native virtual camera static metadata copy and stream tuples without capture");
+                result.putString("lutinrs_camera_availability", "verified selected virtual camera readiness after native unsubscribe and resubscribe");
+                result.putString("lutinrs_camera_mandatory_stream_catalog",
+                        "verified virtual camera concurrent template availability against the SDK without opening it");
+                result.putString("lutinrs_camera_concurrent_pair", "verified public concurrent camera pair advertisement against the API 35 virtual device without opening cameras");
+                result.putString("lutinrs_camera_logical_topology", "verified native and SDK virtual camera logical membership count without opening it");
+                result.putString("lutinrs_camera_extended_wake",
+                        "verified extended NDK readiness wake and re-registration without opening a camera");
+                result.putString("lutinrs_camera_wake", "verified selected virtual camera readiness woke the owned native Looper");
+                result.putString("lutinrs_camera_intrinsics", hasIntrinsics
+                    ? "verified copied virtual camera intrinsics and pinhole projection without capture"
+                    : "verified pinhole projection; calibration not visible to the permission-free test app");
+                result.putString("lutinrs_camera_legacy_fit", hasLegacyLensFit
+                    ? "verified copied virtual legacy lens fit and corrected-to-source mapping"
+                    : "verified legacy mapping; fit not visible to the permission-free test app");
+            } else {
+                result.putInt("camera_metadata_verification_status", camera);
+            }
+            if (verification == 0 && failureVerification == 0 && disconnectVerification == 0 && network == 0 && producerFence == 0 && (p010 == 0 || p010 == 100)) {
+                if (cameraVerified && memory == 0 && hardware == 0 && hardwareRegion == 0 && motion == 0 && surface == 0 && texture == 0) code = Activity.RESULT_OK;
+                result.putString("lutinrs_network_dex", "verified Rust-generated NetworkCallback construction and dispatch on ART");
+                result.putString("lutinrs_network_callback", "verified default-network ABI and permission refusal on ART");
+                result.putString("lutinrs_voip", "verified exact native VoIP endpoint choices on ART");
+                result.putString("lutinrs_communication_route_abi", "verified public AudioManager route observation signatures without audio");
+                result.putString("lutinrs_voip_control_abi", "verified CallControl descriptors on ART");
+                result.putString("lutinrs_voip_catalog", "verified fresh app VoIP route choices on ART");
+                result.putString("lutinrs_voip_current_endpoint", "matched opaque endpoint identity across wrappers and rejected ambiguous choices");
+                result.putString("lutinrs_voip_route_abi", "verified CallEndpoint request descriptor on ART");
+                result.putString("lutinrs_voip_disconnect_reason", "verified actual Android DisconnectCause and once-only synthetic acknowledgement");
+                result.putString("lutinrs_voip_callback_budget", "expired own Consumer was not invoked on ART");
+                result.putString("lutinrs_voip_disconnect_abi", "verified local VoIP disconnect descriptor on ART");
+                result.putString("lutinrs_voip_failure", "verified native CallException codes on ART");
+                result.putString("lutinrs_voip_answer_abi", "verified audio-only VoIP answer descriptor on ART");
+                result.putString("lutinrs_voip_admission_abi", "verified app-call admission descriptor on ART");
+                result.putString("lutinrs_voip_inert_service", "verified inert Telecom binding class on ART");
+            } else {
+                result.putInt("native_verification_status", verification);
+                result.putInt("network_verification_status", network);
+                result.putInt("failure_verification_status", failureVerification);
+                result.putInt("disconnect_verification_status", disconnectVerification);
+            }
+        } catch (ReflectiveOperationException | CameraAccessException | IOException | ErrnoException | RuntimeException | LinkageError exception) {
+            result.putString("failure", exception.getClass().getSimpleName());
+        }
+        finish(code, result);
+    }
+}

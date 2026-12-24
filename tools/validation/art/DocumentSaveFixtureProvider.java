@@ -1,0 +1,325 @@
+package dev.lutinrs.runnable;
+
+// A non-exported ART fixture. Both ends of this synthetic pipe belong to the test app.
+import android.content.ContentProvider;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.Intent;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.ParcelFileDescriptor;
+
+import java.io.ByteArrayOutputStream;
+import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+
+public final class DocumentSaveFixtureProvider extends ContentProvider {
+    private static final Uri URI = Uri.parse("content://dev.lutinrs.runnable.fixture.save/synthetic");
+    private static final String EXPECTED_ERROR = "Rust document write did not complete";
+    private static final byte[] PAYLOAD = "LutinRS pipe fixture".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] PARTIAL = "LutinRS pipe".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] IMPORT_BYTES = "LutinRS import fixture".getBytes(StandardCharsets.UTF_8);
+    private static final AtomicReference<Probe> ACTIVE = new AtomicReference<>();
+
+    private static final class Probe {
+        final AtomicBoolean opened = new AtomicBoolean();
+        final AtomicBoolean pending = new AtomicBoolean();
+        final String mode;
+        final int importScenario;
+        final java.util.concurrent.CountDownLatch releaseWriter = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.CountDownLatch payloadReady = new java.util.concurrent.CountDownLatch(1);
+        volatile ParcelFileDescriptor workerSide;
+        volatile FutureTask<Receipt> reader;
+        volatile FutureTask<Boolean> importWriter;
+        Probe(String mode, int importScenario) {
+            this.mode = mode;
+            this.importScenario = importScenario;
+        }
+    }
+
+    private static final class Receipt {
+        final byte[] bytes;
+        final IOException error;
+        Receipt(byte[] bytes, IOException error) { this.bytes = bytes; this.error = error; }
+    }
+
+    private static native int writeFixture(Context context, Intent result, boolean fail);
+    private static native int readFixture(Context context, Intent result, int scenario);
+    private static native void announcePendingOpen();
+
+    static void verify(Context context, boolean fail) {
+        Probe probe = new Probe("wt", -1);
+        if (!ACTIVE.compareAndSet(null, probe)) throw new IllegalStateException("fixture already active");
+        try {
+            // User picker is synthetic: no picker, URI grant or real file is involved.
+            Intent data = new Intent().setData(URI);
+            int status = writeFixture(context, data, fail);
+            if (status != 0 || !probe.opened.get() || probe.reader == null) {
+                throw new IllegalStateException("document fixture did not write: " + status);
+            }
+            Receipt receipt = probe.reader.get(5, TimeUnit.SECONDS);
+            if (!Arrays.equals(receipt.bytes, fail ? PARTIAL : PAYLOAD)) {
+                throw new IllegalStateException("provider pipe received unexpected bytes");
+            }
+            if (fail) {
+                if (receipt.error == null || !String.valueOf(receipt.error.getMessage()).contains(EXPECTED_ERROR)) {
+                    throw new IllegalStateException("provider did not observe Rust's reliable write error");
+                }
+            } else if (receipt.error != null) {
+                throw new IllegalStateException("successful save produced a pipe error", receipt.error);
+            }
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("document reader interrupted", error);
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException error) {
+            throw new IllegalStateException("document reader did not finish", error);
+        } finally {
+            ACTIVE.compareAndSet(probe, null);
+            FutureTask<Receipt> reader = probe.reader;
+            ParcelFileDescriptor readSide = probe.workerSide;
+            if (readSide != null && (reader == null || !reader.isDone())) {
+                try { readSide.close(); } catch (IOException ignored) { }
+            }
+        }
+    }
+
+    static void verifyImports(Context context) {
+        for (int scenario = 0; scenario <= 5; scenario++) {
+            if (scenario == 4) continue; // Pre-cancel is checked separately below.
+            Probe probe = new Probe("r", scenario);
+            if (!ACTIVE.compareAndSet(null, probe)) throw new IllegalStateException("fixture already active");
+            try {
+                int status = readFixture(context, new Intent().setData(URI), scenario);
+                if (status != 0 || !probe.opened.get() || probe.importWriter == null
+                        || !probe.importWriter.get(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("atomic read fixture failed: case " + scenario + " code " + status);
+                }
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("import fixture interrupted", error);
+            } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException error) {
+                throw new IllegalStateException("import fixture writer did not finish", error);
+            } finally {
+                ACTIVE.compareAndSet(probe, null);
+                if (probe.workerSide != null && (probe.importWriter == null || !probe.importWriter.isDone())) {
+                    try { probe.workerSide.close(); } catch (IOException ignored) { }
+                }
+            }
+        }
+    }
+
+    static void verifyPipeReads(Context context) {
+        for (int scenario = 7; scenario <= 12; scenario++) {
+            Probe probe = new Probe("r", scenario);
+            if (!ACTIVE.compareAndSet(null, probe)) throw new IllegalStateException("fixture already active");
+            try {
+                int status = readFixture(context, new Intent().setData(URI), scenario);
+                if (status != 0 || !probe.opened.get() || probe.importWriter == null) {
+                    throw new IllegalStateException("reliable pipe fixture failed: case " + scenario + " code " + status);
+                }
+                if (scenario >= 10 && probe.importWriter.isDone()) {
+                    throw new IllegalStateException("reader must return while the exact-limit provider writer remains open");
+                }
+                probe.releaseWriter.countDown();
+                if (!probe.importWriter.get(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("provider could not complete synthetic pipe cleanup");
+                }
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("pipe fixture interrupted", error);
+            } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException error) {
+                throw new IllegalStateException("pipe fixture writer did not finish", error);
+            } finally {
+                probe.releaseWriter.countDown();
+                ACTIVE.compareAndSet(probe, null);
+                if (probe.workerSide != null && (probe.importWriter == null || !probe.importWriter.isDone())) {
+                    try { probe.workerSide.close(); } catch (IOException ignored) { }
+                }
+            }
+        }
+    }
+
+    static void verifyPreCanceledOpen(Context context) {
+        Probe probe = new Probe("r", 4);
+        if (!ACTIVE.compareAndSet(null, probe)) throw new IllegalStateException("fixture already active");
+        try {
+            int status = readFixture(context, new Intent().setData(URI), 4);
+            throw new IllegalStateException("pre-canceled provider open did not throw: " + status);
+        } catch (android.os.OperationCanceledException expected) {
+            if (probe.opened.get() || probe.importWriter != null) {
+                throw new IllegalStateException("pre-canceled request reached provider");
+            }
+        } finally {
+            ACTIVE.compareAndSet(probe, null);
+        }
+    }
+
+    static void verifyPendingOpenCancel(Context context) {
+        Probe probe = new Probe("r", 6);
+        if (!ACTIVE.compareAndSet(null, probe)) throw new IllegalStateException("fixture already active");
+        try {
+            int status = readFixture(context, new Intent().setData(URI), 6);
+            throw new IllegalStateException("pending provider open did not cancel: " + status);
+        } catch (android.os.OperationCanceledException expected) {
+            if (!probe.pending.get() || probe.opened.get() || probe.importWriter != null) {
+                throw new IllegalStateException("cancel must reach the waiting provider before any fd is created");
+            }
+        } finally {
+            ACTIVE.compareAndSet(probe, null);
+        }
+    }
+
+    @Override public android.content.res.AssetFileDescriptor openTypedAssetFile(
+            Uri uri, String mime, android.os.Bundle opts, android.os.CancellationSignal signal)
+            throws FileNotFoundException {
+        Probe probe = ACTIVE.get();
+        if (probe == null || probe.importScenario != 6) {
+            return super.openTypedAssetFile(uri, mime, opts, signal);
+        }
+        if (!URI.equals(uri) || signal == null || !probe.pending.compareAndSet(false, true)) {
+            throw new IllegalStateException("invalid waiting provider open");
+        }
+        java.util.concurrent.CountDownLatch canceled = new java.util.concurrent.CountDownLatch(1);
+        signal.setOnCancelListener(new android.os.CancellationSignal.OnCancelListener() {
+            @Override public void onCancel() { canceled.countDown(); }
+        });
+        try {
+            announcePendingOpen(); // Signal is installed before the Rust control thread can cancel.
+            if (!canceled.await(5, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("provider never received cancellation");
+            }
+            signal.throwIfCanceled();
+            throw new IllegalStateException("provider cancellation callback without canceled signal");
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("pending provider fixture was interrupted", error);
+        } finally {
+            signal.setOnCancelListener(null);
+        }
+    }
+
+    @Override public boolean onCreate() { return true; }
+
+    @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        Probe probe = ACTIVE.get();
+        if (!URI.equals(uri) || probe == null || !probe.mode.equals(mode)
+                || !probe.opened.compareAndSet(false, true)) {
+            throw new FileNotFoundException("not an active test save");
+        }
+        try {
+            ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createReliablePipe();
+            if ("r".equals(probe.mode)) {
+                probe.workerSide = pipe[1];
+                probe.importWriter = new FutureTask<>(new java.util.concurrent.Callable<Boolean>() {
+                    @Override public Boolean call() throws IOException {
+                        boolean fail = probe.importScenario == 1 || probe.importScenario == 9;
+                        int length = fail ? 7 : IMPORT_BYTES.length;
+                        try {
+                            int offset = 0;
+                            while (offset < length) {
+                                int count = android.system.Os.write(pipe[1].getFileDescriptor(),
+                                        IMPORT_BYTES, offset, length - offset);
+                                if (count <= 0) throw new IOException("synthetic import writer made no progress");
+                                offset += count;
+                            }
+                        } catch (android.system.ErrnoException | IOException error) {
+                            try { pipe[1].closeWithError("synthetic import fixture write failed"); }
+                            catch (IOException close) { error.addSuppressed(close); }
+                            throw new IOException("synthetic import provider could not write", error);
+                        }
+                        if (probe.importScenario >= 10) {
+                            probe.payloadReady.countDown();
+                            try {
+                                if (!probe.releaseWriter.await(6, TimeUnit.SECONDS)) {
+                                    pipe[1].closeWithError("fixture timed out waiting for the reader");
+                                    return Boolean.FALSE;
+                                }
+                            } catch (InterruptedException error) {
+                                Thread.currentThread().interrupt();
+                                pipe[1].closeWithError("fixture writer interrupted");
+                                throw new IOException("interrupted fixture writer", error);
+                            }
+                        }
+                        if (fail) {
+                            pipe[1].closeWithError("synthetic import aborted after prefix");
+                        } else {
+                            pipe[1].close();
+                        }
+                        return Boolean.TRUE;
+                    }
+                });
+                Thread writer = new Thread(probe.importWriter, "lutinrs-import-fixture");
+                writer.setDaemon(true);
+                writer.start();
+                if (probe.importScenario >= 10) {
+                    // Tiny fixture bytes fit the pipe. Don't let a slow
+                    // scheduler test "nothing has arrived" instead of
+                    // the intended exact-limit stall.
+                    try {
+                        if (!probe.payloadReady.await(3, TimeUnit.SECONDS)) {
+                            probe.releaseWriter.countDown();
+                            pipe[0].close();
+                            throw new IOException("fixture payload was not ready");
+                        }
+                    } catch (InterruptedException error) {
+                        Thread.currentThread().interrupt();
+                        probe.releaseWriter.countDown();
+                        try { pipe[0].close(); } catch (IOException close) { error.addSuppressed(close); }
+                        throw new IOException("interrupted before fixture payload", error);
+                    }
+                }
+                return pipe[0];
+            }
+            probe.workerSide = pipe[0];
+            // android.jar is the Java 8 bootclasspath for this test; use an
+            // explicit Callable so javac doesn't require LambdaMetafactory.
+            probe.reader = new FutureTask<>(new java.util.concurrent.Callable<Receipt>() {
+                @Override public Receipt call() throws IOException {
+                    return readPipeReceipt(pipe[0]);
+                }
+            });
+            Thread thread = new Thread(probe.reader, "lutinrs-save-fixture");
+            thread.setDaemon(true);
+            thread.start();
+            return pipe[1];
+        } catch (IOException error) {
+            FileNotFoundException problem = new FileNotFoundException("cannot open synthetic pipe");
+            problem.initCause(error);
+            throw problem;
+        }
+    }
+
+    private static Receipt readPipeReceipt(ParcelFileDescriptor readSide) throws IOException {
+        ByteArrayOutputStream collected = new ByteArrayOutputStream();
+        IOException pipeError = null;
+        try (ParcelFileDescriptor.AutoCloseInputStream input = new ParcelFileDescriptor.AutoCloseInputStream(readSide)) {
+            byte[] chunk = new byte[32];
+            try {
+                for (int count; (count = input.read(chunk)) != -1;) {
+                    if (collected.size() + count > 64) throw new IOException("unexpected oversized test payload");
+                    collected.write(chunk, 0, count);
+                }
+                readSide.checkError();
+            } catch (IOException error) {
+                pipeError = error;
+            }
+        }
+        return new Receipt(collected.toByteArray(), pipeError);
+    }
+
+    @Override public String getType(Uri uri) { return URI.equals(uri) ? "application/octet-stream" : null; }
+    @Override public Cursor query(Uri uri, String[] projection, String selection, String[] args, String sortOrder) {
+        throw new UnsupportedOperationException("fixture is pipe-only");
+    }
+    @Override public Uri insert(Uri uri, ContentValues values) { throw new UnsupportedOperationException("fixture"); }
+    @Override public int delete(Uri uri, String selection, String[] args) { throw new UnsupportedOperationException("fixture"); }
+    @Override public int update(Uri uri, ContentValues values, String selection, String[] args) {
+        throw new UnsupportedOperationException("fixture");
+    }
+}

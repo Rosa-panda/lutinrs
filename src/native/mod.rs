@@ -1,0 +1,374 @@
+//! Direct public Android NDK resource ownership. No Java UI or private service.
+#[cfg(target_os = "android")]
+mod activity;
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+mod atomic_file;
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+pub use atomic_file::{
+    AppFileLease, AtomicAppFile, AtomicFileCommitError, PublishedAppFileUpdate,
+    open_published_app_file, refresh_published_app_file, try_app_file_lease,
+};
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+pub use atomic_file::{CancellableStagedPipe, StagedPipeProgress};
+#[cfg(target_os = "android")]
+pub(crate) use atomic_file::BoundedPipeCopy;
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+mod sparse_file;
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+pub use sparse_file::{AppFileDataRange, PublishedSparseFile};
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_arch = "x86_64", target_pointer_width = "64", target_env = "gnu")))]
+mod file_volume;
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_arch = "x86_64", target_pointer_width = "64", target_env = "gnu")))]
+pub use file_volume::AppFileVolume;
+#[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
+mod pipe_occupancy;
+#[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
+pub use pipe_occupancy::{request_pipe_capacity, PipeOccupancy, MAX_APP_PIPE_CAPACITY_REQUEST};
+mod event;
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+mod event_counter;
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+pub use event_counter::{
+    EventNotify, NativeEventCounter, NativeEventSemaphore, NativeEventSender, NativePermitWait,
+};
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+mod directory_watch;
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+pub use directory_watch::{
+    DirectoryChange, DirectoryChangeFlags, DirectoryChanges, DirectoryTargetBatch, DirectoryTargetWait, NativeDirectoryWatch,
+    MIN_DIRECTORY_EVENT_BYTES,
+};
+mod sensor_types;
+#[cfg(any(target_os = "android", all(target_os = "linux", test)))]
+mod page_size;
+#[cfg(any(target_os = "android", all(target_os = "linux", test)))]
+pub use page_size::NativePageSize;
+#[cfg(any(target_os = "android", all(target_os = "linux", test)))]
+mod sealed_memory;
+#[cfg(any(target_os = "android", all(target_os = "linux", test)))]
+pub use sealed_memory::{SealedAppMemory, SealedAppMemoryView, SealedMemoryGenerationError};
+#[cfg(target_os = "android")]
+mod shared_memory;
+pub use sensor_types::{
+    MotionAccuracy, MotionDirectRate, MotionReportingMode, MotionSample, MotionSampleWithAccuracy,
+    MotionSampling, MotionSensor, MotionSensorCapabilities, MotionSensorProperties, SensorBatch,
+    ProximityProperties, ProximitySample, ProximityWakePolicy, SensorError,
+};
+#[cfg(target_os = "android")]
+pub use shared_memory::{
+    JavaSharedMemory, SharedMapping, SharedMemory, SharedMemoryError, SharedSnapshot, SharedSnapshotError,
+    SharedSnapshotRead, SharedSnapshotWriter,
+};
+#[cfg(target_os = "android")]
+mod sensors;
+#[cfg(target_os = "android")]
+pub use activity::{
+    install_native_activity, ActivityEvent, ActivityInputQueue, ActivityWindow, ContentRect,
+    InputQueueEvent, NativeActivityContext, NativeActivityError, NativeActivityHandler,
+    SurfaceEvent,
+};
+#[cfg(target_os = "android")]
+pub use sensors::{
+    AppMotionSensors, DirectMotionChannel, DirectMotionChannelError, MotionSensorQueue, ProximitySensorQueue,
+};
+mod input_types;
+pub use input_types::{AppKeySnapshot, InputError, KeyDetails, MotionAction, MotionAxesSample, MotionAxis, MotionBatchPointer, MotionCoordinateSpaces, MotionSampleTime, PointerSample, PointerTool};
+#[cfg(target_os = "android")]
+mod input;
+#[cfg(target_os = "android")]
+pub use input::{
+    AppInputQueue, BorrowedInputEvent, InputEventGuard, InputRegistration, MotionEvent, NextInput,
+    AppMotionSnapshot,
+};
+#[cfg(target_os = "android")]
+pub(crate) use input::OwnedInputCopy;
+#[cfg(target_os = "android")]
+mod hardware_buffer;
+mod surface_layout;
+mod frame_rate;
+pub use frame_rate::{FrameRateCompatibility, FrameRateHint, FrameRateSwitch};
+#[cfg(target_os = "android")]
+pub use hardware_buffer::{
+    app_hardware_buffer_channel, AppHardwareBufferReceiver, AppHardwareBufferSender,
+    HardwareAllocationSupport, HardwareBuffer, HardwareBufferError, HardwareBufferUsage, HardwareRead, HardwareReadRegion, HardwareWrite, HardwareWriteRegion,
+    HardwareBufferId, JavaHardwareBuffer, JavaHardwareBufferDescription,
+    P010HardwareBuffer, P010HardwareError, P010HardwareRead,
+};
+pub use surface_layout::{BufferLayout, BufferRotation, LayerColorSpace, LayerOpacity, LayerPlacement, SurfaceComposition, SurfaceBufferStyle, LayoutError, PixelFormat, PixelRect};
+#[cfg(target_os = "android")]
+mod window;
+pub use event::{FdInterest, FdToken, LoopError, PollEvent, PollOutcome, ReadyFlags};
+#[cfg(target_os = "android")]
+pub use window::{NativeWindow, WindowBuffer, WindowError};
+#[cfg(target_os = "android")]
+mod looper;
+#[cfg(target_os = "android")]
+pub use looper::{NativeLooper, RearmError, RegisterError, WakeHandle};
+#[cfg(target_os = "android")]
+mod egl;
+#[cfg(any(target_os = "android", test))]
+mod egl_damage;
+#[cfg(any(target_os = "android", test))]
+mod egl_redraw;
+#[cfg(any(target_os = "android", test))]
+pub use egl_redraw::{EglPartialRedraw, EglRedrawPlan, EglRedrawRegion};
+#[cfg(any(target_os = "android", test))]
+mod egl_timestamp_value;
+#[cfg(any(target_os = "android", test))]
+pub use egl_timestamp_value::EglFrameStageTime;
+#[cfg(target_os = "android")]
+pub use egl::{CurrentEgl, EglCompositorTiming, EglConfig, EglContext, EglDisplay, EglError, EglFrameTicket, EglFrameTimeReport, EglFrameTimes, EglSurface, EglSurfaceKind, EglSwapDamage};
+#[cfg(any(target_os = "android", test))]
+mod codec_color;
+#[cfg(any(target_os = "android", test))]
+pub use codec_color::{CodecColorRange, CodecColorStandard, CodecColorTransfer, CodecVideoColor};
+#[cfg(any(target_os = "android", test))]
+mod codec_geometry;
+#[cfg(any(target_os = "android", test))]
+pub use codec_geometry::{VideoCropBounds, VideoFrameGeometry, VideoFrameGeometryError};
+#[cfg(target_os = "android")]
+mod media_codec;
+#[cfg(target_os = "android")]
+pub use media_codec::{
+    AacAudioConfig, AvcEncoderControls, AvcSurfaceConfig, AvcSurfaceEncodeConfig, AvcSurfaceEncoderOutput, CodecComponentName, CodecFormat, CodecOutput, CodecPacket, CodecPacketInfo, CodecRenderReports,
+    InputResult, MediaCodecError, NativeAudioCodec, NativeAvcSurfaceDecoder, NativeAvcSurfaceEncoder,
+    SurfaceVideoFrame, SurfaceVideoOutput,
+};
+mod font_text;
+pub use font_text::{FontText, FontTextError};
+#[cfg(target_os = "android")]
+mod font_matcher;
+#[cfg(target_os = "android")]
+pub use font_matcher::{
+    FontFamilyVariant, FontMatchError, FontPrefixMatch, FontVariationAxis, GenericFontFamily,
+    SystemFontRun, SystemFontRuns, SystemUtf8FontRun, SystemUtf8FontRuns,
+    SystemFontFace, SystemFontMatcher,
+};
+#[cfg(any(target_os = "android", test))]
+mod codec_render_state;
+#[cfg(target_os = "android")]
+pub use codec_render_state::{CodecRenderSample, CodecRenderSnapshot};
+#[cfg(any(target_os = "android", test))]
+mod frame_ticket;
+#[cfg(target_os = "android")]
+mod choreographer;
+#[cfg(any(target_os = "android", test))]
+pub use frame_ticket::{FrameError, FrameTiming, PreferredFrameTimeline};
+#[cfg(target_os = "android")]
+pub use choreographer::{NativeFrameBudgetResult, NativeFrameBudgetTicket, NativeFrameTicket, NativeRefreshSubscription};
+#[cfg(target_os = "android")]
+pub use frame_ticket::NativePresentationTarget;
+#[cfg(any(target_os = "android", test))]
+mod refresh_slot;
+#[cfg(any(target_os = "android", test))]
+pub use refresh_slot::NativeRefreshPeriod;
+
+#[cfg(target_os = "android")]
+mod egl_image;
+#[cfg(target_os = "android")]
+pub use egl_image::{EglHardwareTexture, EglImageError};
+#[cfg(any(target_os = "android", test))]
+mod image_encode;
+#[cfg(target_os = "android")]
+pub use image_encode::{encode_native_image, encode_native_linear_png16, encode_native_png};
+#[cfg(any(target_os = "android", test))]
+pub use image_encode::{ImageCompressionLevel, ImageEncodeError, NativeImageEncoding};
+mod data_space;
+pub use data_space::{AndroidDataSpace, ColorRange, ColorStandard, ColorTransfer, DataSpaceDescription, ProducerDataSpace};
+mod yuv_planes;
+#[cfg(target_os = "android")]
+mod yuv_reader;
+#[cfg(any(target_os = "android", test))]
+mod buffer_removal_state;
+#[cfg(target_os = "android")]
+mod buffer_removals;
+#[cfg(target_os = "android")]
+pub use buffer_removals::{BufferRemovalBatch, ImageBufferRemovals};
+#[cfg(target_os = "android")]
+pub use yuv_reader::{
+    AppYuvFrame, AppYuvReader, BorrowedYuvHardwareBuffer, PendingYuvFrame, YuvConsumer,
+    YuvFrameWaitError, YuvReaderError,
+};
+#[cfg(any(target_os = "android", test))]
+mod acquire_fence_status;
+#[cfg(any(target_os = "android", all(target_os = "linux", test)))]
+mod positive_fd;
+
+mod p010;
+pub use p010::{P010Error, P010RgbaMatrix, P010Rows, P010View};
+#[cfg(target_os = "android")]
+mod p010_image;
+#[cfg(target_os = "android")]
+pub use p010_image::{P010ImageError, P010ImageView};
+pub use yuv_planes::{ConvertedYuvRgba, Yuv420View, YuvCrop, YuvPlane, YuvPlaneBytes, YuvPlaneError, YuvRgbaError, YuvRgbaMatrix};
+#[cfg(any(target_os = "android", test))]
+mod camera_dynamic_range;
+#[cfg(any(target_os = "android", test))]
+pub use camera_dynamic_range::{CameraDynamicRangeCatalog, CameraDynamicRangeCheck, CameraDynamicRangeProfile};
+#[cfg(any(target_os = "android", test))]
+mod camera_availability;
+#[cfg(target_os = "android")]
+pub use camera_availability::{
+    CameraAvailability, CameraAvailabilityChanges, CameraAvailabilityError, CameraAvailabilityStatus,
+};
+#[cfg(any(target_os = "android", test))]
+mod camera_metadata;
+#[cfg(any(target_os = "android", test))]
+mod camera_metering;
+#[cfg(any(target_os = "android", test))]
+pub use camera_metering::{
+    CameraMeteringControl, CameraMeteringError, CameraMeteringLimits, CameraMeteringRegion,
+};
+#[cfg(any(target_os = "android", test))]
+mod camera_topology;
+#[cfg(any(target_os = "android", test))]
+pub use camera_topology::{CameraLogicalTopology, PhysicalCameraIds};
+#[cfg(any(target_os = "android", test))]
+pub use camera_metadata::{
+    CameraAeRateRange, CameraAeRateRanges, CameraAeTargetAssessment, CameraCaptureProgress, CameraCaptureSync, CameraControlSyncLatency, CameraHardwareLevel, CameraLegacyBrownConrady, CameraLensFacing, CameraLensIntrinsics, CameraManualPreflight, CameraManualSensorAssessment, CameraManualSensorLimits, CameraManualSensorTarget, CameraMetadataError, CameraMetadataValues,
+    CameraCroppingType, CameraZoomCapabilities, CameraZoomPlan, CameraZoomPlanError,
+    CameraOutputCapacityCheck, CameraOutputCounts, CameraOutputTiming, CameraPlacement, CameraRational, CameraRequestPipeline, CameraSensorArrays, CameraSensorOrientation, CameraSensorRegion, CameraStreamCatalog,
+    CameraTimestampSource,
+    CameraStreamDirection, CameraStreamMode,
+};
+#[cfg(target_os = "android")]
+pub use camera_metadata::{CameraCharacteristicsSource, CameraMetadataRef, CameraMetadataSnapshot, VisibleCameraIds};
+#[cfg(any(target_os = "android", test))]
+mod image_decode;
+#[cfg(any(target_os = "android", test))]
+pub use image_decode::{AnimatedImageRepeat, DecodedAlphaMode, DecodedColorSpace, DecodedHardwareRgba, ImageCrop, ImageDecodeError, ImageDecodeTargetSpace, ImageHeaderAlpha, NativeImageSourceHeader, PackedRgba10, RgbaDecodeLayout, SampledImageDecode};
+#[cfg(target_os = "android")]
+pub use image_decode::{DecodedPackedRgba, DecodedRgba, DecodedRgbaF16, NativeAnimatedImageFrame, NativeF16ImageDecoder, NativeImageAnimation, NativeImageDecoder, NativeImageSource, NativePackedImageDecoder, probe_native_image_source_header};
+#[cfg(any(target_os = "android", test))]
+mod image_rows;
+#[cfg(any(target_os = "android", test))]
+pub use image_rows::RgbaRows;
+#[cfg(any(target_os = "android", all(test, unix)))]
+mod image_readiness;
+#[cfg(any(target_os = "android", all(test, unix)))]
+pub use image_readiness::{ImageReadiness, ImageReadinessEvent};
+#[cfg(target_os = "android")]
+mod image_reader;
+#[cfg(target_os = "android")]
+mod ndk_symbols;
+#[cfg(target_os = "android")]
+pub(crate) use ndk_symbols::resolve_ndk_table;
+#[cfg(target_os = "android")]
+pub(crate) use image_reader::lookup_optional as lookup_native_symbol;
+#[cfg(target_os = "android")]
+pub use image_reader::{AppRgbaFrame, AppRgbaImage, AppRgbaQueue, ImageQueueError, RgbaColorTag, RgbaFrameInfo};
+#[cfg(target_os = "android")]
+mod media_container;
+#[cfg(target_os = "android")]
+pub use media_container::{
+    AacDecodeInput, AacMediaExtractor, AacMp4Muxer, AtomicAacError, AtomicAacMp4Muxer, AtomicAvcAacMp4Muxer, AtomicAvcError, AtomicAvcMp4Muxer, AvcDecodeInput, AvcMediaExtractor, AvcMp4Muxer, AvcSyncSeek, ExtractedSample, MediaContainerError,
+};
+#[cfg(target_os = "android")]
+mod local_binder;
+#[cfg(target_os = "android")]
+pub(crate) use local_binder::{call_scoped_app_binder, exchange_scoped_app_binder_memory};
+#[cfg(target_os = "android")]
+pub use local_binder::{AppLocalBinder, AppLocalBinderBuilder, LocalBinderError, WeakAppLocalBinder};
+#[cfg(any(target_os = "android", test))]
+mod thermal_state;
+#[cfg(any(target_os = "android", test))]
+mod thermal_thresholds;
+#[cfg(any(target_os = "android", test))]
+pub use thermal_thresholds::{NativeThermalThresholds, ThermalThresholdError};
+#[cfg(any(target_os = "android", test))]
+pub use thermal_state::{NativeThermalSnapshot, NativeThermalStatus};
+#[cfg(target_os = "android")]
+mod thermal;
+#[cfg(target_os = "android")]
+pub use thermal::{NativeThermalError, NativeThermalMonitor, NativeThermalThresholdReport, ThermalObserver};
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+mod work_breakdown;
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+pub use work_breakdown::{NativeWorkBreakdown, WorkBreakdownError};
+#[cfg(target_os = "android")]
+mod performance_hint;
+#[cfg(target_os = "android")]
+pub use performance_hint::{with_current_hint_worker, AppHintWorker, AppHintWorkerGroup, AppPerformanceHintSession, HintPowerPreference, PerformanceHintError};
+#[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
+mod datagram_timestamp;
+#[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
+pub use datagram_timestamp::{next_udp_datagram_size, ConnectedUdpBatchSender, DatagramParts, MAX_CONNECTED_DATAGRAM_SEND_BATCH, DatagramQueueDrops, DatagramRealtime, DatagramStamp, ReceivedDatagram, TimestampedUdp, TcpInqRead, TcpInqReader, TcpReceiveQueueHint, MAX_TCP_INQ_READ_VECTORS, MAX_TIMESTAMPED_DATAGRAM_BATCH};
+#[cfg(any(target_os = "android", target_os = "linux"))]
+mod udp_path_mtu;
+#[cfg(any(target_os = "android", target_os = "linux"))]
+pub use udp_path_mtu::{connected_udp_path_mtu, ConnectedUdpPathMtu, UdpPathFamily};
+#[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
+mod tcp_transport_info;
+#[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
+pub use tcp_transport_info::{
+    set_tcp_keepalive, set_tcp_notsent_low_watermark, set_tcp_user_timeout, tcp_keepalive,
+    tcp_notsent_low_watermark, tcp_queue_depth, tcp_socket_buffer_limits, tcp_socket_memory,
+    tcp_transport_info,
+    tcp_user_timeout, TcpKeepalive, TcpKeepaliveOption, TcpQueueDepth, TcpSocketBufferLimits,
+    TcpSocketMemory,
+    TcpTransportInfo,
+};
+#[cfg(any(target_os = "android", target_os = "linux"))]
+mod worker_affinity;
+#[cfg(any(target_os = "android", target_os = "linux"))]
+pub use worker_affinity::{current_worker_cpu_mask, with_narrowed_worker_affinity, WorkerAffinityOutcome, WorkerAffinityStartError, WorkerCpuMask};
+mod capability;
+pub use capability::{ApiEligibility, NativeFacility, NativeRequirement};
+#[cfg(target_os = "android")]
+mod vulkan;
+#[cfg(target_os = "android")]
+pub use vulkan::{NativeVulkanF16Transfer, VulkanF16TransferError, NativeVulkanImageDevice, NativeVulkanInstance, NativeVulkanQueue, VulkanError, VulkanFenceWait, VulkanHardwareImage};
+#[cfg(target_os = "android")]
+mod surface_control;
+#[cfg(target_os = "android")]
+pub use surface_control::{AppSurfaceLayer, RetiredSurfaceBuffer, SurfaceCommit, SurfaceLayerError, SurfacePresentationReport, SurfaceReclaim, SurfaceSubmitError};
+#[cfg(any(target_os = "android", test))]
+mod surface_commit_state;
+#[cfg(any(target_os = "android", test))]
+pub use surface_commit_state::{SurfaceCommitStatus, SyncFenceStatus, SyncFenceStatus as SurfaceReleaseStatus};
+#[cfg(any(target_os = "android", test))]
+mod fence_wait;
+#[cfg(target_os = "android")]
+mod sync_fence;
+#[cfg(target_os = "android")]
+pub use sync_fence::{
+    CancellableSyncFenceWait, NativeSyncFence, NativeSyncFenceSummary, SyncFenceGroupWait,
+    MAX_NATIVE_SYNC_FENCE_GROUP,
+};
+
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_pointer_width = "64")))]
+mod timer;
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_pointer_width = "64")))]
+pub use timer::{measure_native_work, NativeTimer, NativeWorkTiming, PeriodicTimerBatch, PeriodicTimerWait, PhaseAlignedTimer, ProcessCpuInterval, ProcessCpuSample, TimerClock, TimerDeadline, TimerSchedule};
+#[cfg(any(target_os = "android", all(target_os = "linux", test)))]
+mod process_usage;
+#[cfg(any(target_os = "android", all(target_os = "linux", test)))]
+mod process_memory;
+#[cfg(any(target_os = "android", all(target_os = "linux", test)))]
+pub use process_memory::ProcessMemorySnapshot;
+#[cfg(any(target_os = "android", all(target_os = "linux", test)))]
+pub use process_usage::{ProcessResourceDelta, ProcessResourceUsage, WorkerResourceDelta, WorkerResourceUsage};
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_pointer_width = "64")))]
+mod clock_correlation;
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_pointer_width = "64")))]
+pub use clock_correlation::{
+    BootTimestampRange, CameraTimestampProjectionError, ClockOffsetChange, MonotonicTimestampRange,
+    NativeClockCorrelation,
+};
+
+#[cfg(any(target_os = "android", test))]
+mod trace;
+#[cfg(target_os = "android")]
+pub use trace::{
+    NativeAsyncTrace, begin_native_async_trace, native_trace_counter, native_trace_enabled,
+    with_native_trace,
+};
+
+
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+mod descriptor_channel;
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+pub use descriptor_channel::{
+    app_fd_batch_channel, app_fd_channel, AppFdBatch, AppFdBatchReceiver, AppFdBatchSender, AppFdBatchWait,
+    AppFdReceiver, AppFdSender, ReceivedAppFd, ReceivedAppFdBatch, MAX_APP_FD_BATCH,
+};

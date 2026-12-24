@@ -1,0 +1,390 @@
+//! Owned read-only view of one uncompressed asset, not its containing APK.
+use std::{
+    fs::File,
+    io::{self, Read, Seek, SeekFrom},
+    os::unix::fs::FileExt,
+};
+
+#[cfg(any(
+    target_os = "android",
+    all(test, target_os = "linux", target_env = "gnu")
+))]
+use {
+    core::ffi::c_void,
+    std::{io::IoSliceMut, os::fd::AsRawFd},
+};
+
+#[cfg(any(
+    target_os = "android",
+    all(test, target_os = "linux", target_env = "gnu")
+))]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativeIoVec {
+    base: *mut c_void,
+    length: usize,
+}
+
+#[cfg(any(
+    target_os = "android",
+    all(test, target_os = "linux", target_env = "gnu")
+))]
+const _: () = {
+    assert!(core::mem::size_of::<NativeIoVec>() == 2 * core::mem::size_of::<usize>());
+};
+
+#[cfg(any(
+    target_os = "android",
+    all(test, target_os = "linux", target_env = "gnu")
+))]
+#[link(name = "c")]
+unsafe extern "C" {
+    fn preadv64(fd: i32, iov: *const NativeIoVec, count: i32, offset: i64) -> isize;
+}
+
+/// Independent positional reader for a single packaged asset. The underlying
+/// descriptor may contain other entries, so it is never exposed by this API.
+pub struct AssetRegion {
+    file: File,
+    start: u64,
+    length: u64,
+    position: u64,
+}
+
+impl AssetRegion {
+    pub(super) fn new(file: File, start: i64, length: i64) -> io::Result<Self> {
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid APK asset extent");
+        let start = u64::try_from(start).map_err(|_| invalid())?;
+        let length = u64::try_from(length).map_err(|_| invalid())?;
+        let end = start.checked_add(length).ok_or_else(invalid)?;
+        if end > i64::MAX as u64 || end > file.metadata()?.len() {
+            return Err(invalid());
+        }
+        Ok(Self {
+            file,
+            start,
+            length,
+            position: 0,
+        })
+    }
+
+    /// Transfer the validated extent only to in-crate native consumers.
+    #[cfg(target_os = "android")]
+    pub(crate) fn into_file_extent(self) -> (File, u64, u64) {
+        (self.file, self.start, self.length)
+    }
+
+    /// Keep the actual APK descriptor private to in-crate native staging.
+    #[cfg(target_os = "android")]
+    pub(crate) fn borrow_file_extent(&self) -> (&File, u64, u64) {
+        (&self.file, self.start, self.length)
+    }
+
+    pub fn len(&self) -> u64 {
+        self.length
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.length == 0
+    }
+
+    /// Open an independently owned, bounded window of this stored asset.
+    /// Offsets are relative to this view; nested windows can never expand
+    /// into the parent prefix, suffix or adjacent APK entries.
+    /// No payload is copied and the parent's logical cursor does not move.
+    pub fn subregion(&self, offset: u64, length: u64) -> io::Result<Self> {
+        if offset > self.length || length > self.length - offset {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "subregion outside APK asset extent"));
+        }
+        // The parent established start + length <= i64::MAX. The child
+        // stays within that checked window. Both use positional I/O even
+        // though the duplicated descriptor shares an open description.
+        Ok(Self {
+            file: self.file.try_clone()?,
+            start: self.start + offset,
+            length,
+            position: 0,
+        })
+    }
+
+    /// Read relative to this asset's beginning, independently of its
+    /// sequential cursor. At or beyond EOF, return zero without a syscall.
+    pub fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
+        let remaining = self.length.saturating_sub(offset);
+        let count = buffer
+            .len()
+            .min(usize::try_from(remaining).unwrap_or(usize::MAX));
+        if count == 0 {
+            return Ok(0);
+        }
+        // Validated at construction, and offset < length here.
+        self.file.read_at(&mut buffer[..count], self.start + offset)
+    }
+
+    /// Scatter a positional read into up to sixteen nonempty slices.
+    /// Reads at most this asset's remaining bytes and leaves suffix
+    /// destination bytes untouched, even if another ZIP entry follows.
+    /// This shares the usual blocking file-I/O semantics of `read_at`.
+    #[cfg(any(
+        target_os = "android",
+        all(test, target_os = "linux", target_env = "gnu")
+    ))]
+    pub fn read_vectored_at(
+        &self,
+        offset: u64,
+        output: &mut [IoSliceMut<'_>],
+    ) -> io::Result<usize> {
+        let bound = usize::try_from(self.length.saturating_sub(offset))
+            .unwrap_or(usize::MAX)
+            .min(isize::MAX as usize);
+        if bound == 0 {
+            return Ok(0);
+        }
+        let mut vectors = [NativeIoVec {
+            base: core::ptr::null_mut(),
+            length: 0,
+        }; 16];
+        let (mut reserved, mut entries) = (0, 0);
+        for slice in output.iter_mut().filter(|s| !s.is_empty()) {
+            let size = (bound - reserved).min(slice.len());
+            if size == 0 || entries == vectors.len() {
+                break;
+            }
+            vectors[entries] = NativeIoVec {
+                base: slice.as_mut_ptr().cast(),
+                length: size,
+            };
+            entries += 1;
+            reserved += size;
+        }
+        if entries == 0 {
+            return Ok(0);
+        }
+        // SAFETY: at least one checked nonempty disjoint output slice,
+        // cumulative native lengths are in-extent, and construction
+        // checked start + length <= i64::MAX. The file remains owned.
+        let read = unsafe {
+            preadv64(
+                self.file.as_raw_fd(),
+                vectors.as_ptr(),
+                entries as i32,
+                (self.start + offset) as i64,
+            )
+        };
+        if read < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let read = read as usize;
+        if read > reserved {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "native scatter read exceeded extent",
+            ));
+        }
+        Ok(read)
+    }
+}
+
+impl Read for AssetRegion {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.read_at(self.position, buffer)?;
+        self.position += count as u64;
+        Ok(count)
+    }
+
+    #[cfg(any(
+        target_os = "android",
+        all(test, target_os = "linux", target_env = "gnu")
+    ))]
+    fn read_vectored(&mut self, output: &mut [IoSliceMut<'_>]) -> io::Result<usize> {
+        let count = self.read_vectored_at(self.position, output)?;
+        self.position += count as u64;
+        Ok(count)
+    }
+}
+
+impl Seek for AssetRegion {
+    fn seek(&mut self, seek: SeekFrom) -> io::Result<u64> {
+        let position = match seek {
+            SeekFrom::Start(n) => Some(n),
+            SeekFrom::End(n) => self.length.checked_add_signed(n),
+            SeekFrom::Current(n) => self.position.checked_add_signed(n),
+        };
+        let position = position.filter(|n| *n <= self.length).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "seek outside APK asset extent")
+        })?;
+        self.position = position;
+        Ok(position)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs::OpenOptions,
+        io::Write,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn scatter_stops_at_asset_boundary_and_preserves_positional_cursor() {
+        let mut region = AssetRegion::new(fixture(), 6, 5).unwrap();
+        let mut first = [0x55; 2];
+        let mut tail = [0x55; 4];
+        let mut extra = [0x77; 2];
+        let mut empty = [0; 0];
+        region.seek(SeekFrom::Start(1)).unwrap();
+        assert_eq!(
+            region
+                .read_vectored_at(
+                    2,
+                    &mut [
+                        IoSliceMut::new(&mut empty),
+                        IoSliceMut::new(&mut first),
+                        IoSliceMut::new(&mut tail),
+                        IoSliceMut::new(&mut extra),
+                    ]
+                )
+                .unwrap(),
+            3
+        );
+        assert_eq!(&first, b"SE");
+        assert_eq!(tail, [b'T', 0x55, 0x55, 0x55]);
+        assert_eq!(extra, [0x77; 2]);
+        assert_eq!(region.stream_position().unwrap(), 1);
+        assert_eq!(
+            region
+                .read_vectored(&mut [IoSliceMut::new(&mut first), IoSliceMut::new(&mut tail)])
+                .unwrap(),
+            4
+        );
+        assert_eq!(region.stream_position().unwrap(), 5);
+        assert_eq!(
+            region
+                .read_vectored_at(u64::MAX, &mut [IoSliceMut::new(&mut extra)])
+                .unwrap(),
+            0
+        );
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn scatter_retains_full_64_bit_asset_offset() {
+        let file = fixture();
+        let start = 0x1_0000_0010_u64;
+        file.write_all_at(b"extent-tail", start).unwrap();
+        let region = AssetRegion::new(file, start as i64 + 1, 4).unwrap();
+        let mut first = [0x55; 1];
+        let mut rest = [0x55; 4];
+        assert_eq!(
+            region
+                .read_vectored_at(
+                    0,
+                    &mut [IoSliceMut::new(&mut first), IoSliceMut::new(&mut rest)]
+                )
+                .unwrap(),
+            4
+        );
+        assert_eq!(&first, b"x");
+        assert_eq!(rest, [b't', b'e', b'n', 0x55]);
+        let child = region.subregion(1, 2).unwrap();
+        drop(region);
+        assert_eq!(child.read_at(0, &mut rest).unwrap(), 2);
+        assert_eq!(rest, [b't', b'e', b'n', 0x55]);
+    }
+
+    fn fixture() -> File {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "lutinrs-asset-region-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        std::fs::remove_file(path).unwrap();
+        f.write_all(b"prefixASSETsuffix").unwrap();
+        f
+    }
+
+    #[test]
+    fn positional_read_never_crosses_extent() {
+        let mut region = AssetRegion::new(fixture(), 6, 5).unwrap();
+        assert_eq!(region.len(), 5);
+        let mut buffer = [0x55; 16];
+        assert_eq!(region.read_at(3, &mut buffer).unwrap(), 2);
+        assert_eq!(&buffer[..2], b"ET");
+        assert_eq!(&buffer[2..], &[0x55; 14]);
+        assert_eq!(region.read_at(u64::MAX, &mut buffer).unwrap(), 0);
+        assert_eq!(region.stream_position().unwrap(), 0);
+        let mut bytes = Vec::new();
+        region.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"ASSET");
+    }
+
+    #[test]
+    fn parallel_reads_preserve_the_sequential_cursor() {
+        let mut region = AssetRegion::new(fixture(), 6, 5).unwrap();
+        region.seek(SeekFrom::Start(2)).unwrap();
+        std::thread::scope(|scope| {
+            let reader = &region;
+            let left = scope.spawn(move || {
+                let mut bytes = [0u8; 2];
+                assert_eq!(reader.read_at(0, &mut bytes).unwrap(), 2);
+                assert_eq!(&bytes, b"AS");
+            });
+            let right = scope.spawn(move || {
+                let mut bytes = [0u8; 3];
+                assert_eq!(reader.read_at(2, &mut bytes).unwrap(), 3);
+                assert_eq!(&bytes, b"SET");
+            });
+            left.join().unwrap();
+            right.join().unwrap();
+        });
+        assert_eq!(region.stream_position().unwrap(), 2);
+        let mut bytes = Vec::new();
+        region.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"SET");
+    }
+
+    #[test]
+    fn nested_asset_windows_cannot_expand_and_outlive_the_parent() {
+        let mut parent = AssetRegion::new(fixture(), 6, 5).unwrap();
+        parent.seek(SeekFrom::Start(1)).unwrap();
+        let child = parent.subregion(1, 3).unwrap();
+        let mut nested = child.subregion(1, 2).unwrap();
+        assert_eq!(parent.stream_position().unwrap(), 1);
+        assert_eq!(child.subregion(3, 0).unwrap().read_at(0, &mut [0; 4]).unwrap(), 0);
+        assert!(child.subregion(3, 1).is_err());
+        assert!(child.subregion(4, 0).is_err());
+        assert!(child.subregion(1, u64::MAX).is_err());
+        assert!(child.subregion(u64::MAX, 0).is_err());
+        drop(parent);
+        drop(child);
+        let mut bytes = [0x55; 4];
+        assert_eq!(nested.read(&mut bytes).unwrap(), 2);
+        assert_eq!(bytes, [b'S', b'E', 0x55, 0x55]);
+        assert_eq!(nested.read(&mut bytes).unwrap(), 0);
+    }
+
+    #[test]
+    fn invalid_extent_and_seek_are_rejected() {
+        for (start, length) in [(-1, 1), (1, -1), (i64::MAX, 1), (15, 3)] {
+            assert!(AssetRegion::new(fixture(), start, length).is_err());
+        }
+        let mut region = AssetRegion::new(fixture(), 6, 5).unwrap();
+        assert_eq!(region.seek(SeekFrom::End(-1)).unwrap(), 4);
+        assert!(region.seek(SeekFrom::Current(2)).is_err());
+        assert!(region.seek(SeekFrom::Start(u64::MAX)).is_err());
+        assert_eq!(region.stream_position().unwrap(), 4);
+        let mut empty = AssetRegion::new(fixture(), 6, 0).unwrap();
+        assert!(empty.is_empty());
+        assert_eq!(empty.read(&mut [0; 2]).unwrap(), 0);
+    }
+}

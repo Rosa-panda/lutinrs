@@ -1,0 +1,25 @@
+package dev.lutinrs.document.fixture;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Bundle;
+
+/** Disposable fixture only. Returns only fixed synthetic data to the CI client. */
+public final class OfferActivity extends Activity {
+    static final Uri DOCUMENT = Uri.parse("content://dev.lutinrs.document.fixture.provider/synthetic");
+    static final String ACTION = "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_DOCUMENT";
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        if ("dev.lutinrs.runnable".equals(getCallingPackage())
+                && ACTION.equals(getIntent().getAction())) {
+            Intent offer = new Intent().setData(DOCUMENT).addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            setResult(RESULT_OK, offer);
+        } else {
+            setResult(RESULT_CANCELED);
+        }
+        finish();
+    }
+}

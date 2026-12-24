@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Only the fixed app installed in the CI emulator. No physical phone or audio.
+set -euo pipefail
+readonly component=dev.lutinrs.runnable/dev.lutinrs.runnable.VoipEndpointsInstrumentation
+adb_ci() { timeout 35 adb -s emulator-5554 "$@"; }
+[[ $(adb_ci shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
+[[ $(adb_ci shell getprop ro.build.version.sdk | tr -d '\r') == 35 ]]
+result=$(adb_ci shell am instrument -w -r -e liveAudioFocusFixture true "$component" | tr -d '\r')
+printf '%s\n' "$result"
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_live_audio_focus=verified Android loss and regain on the intended native listener Handler without playback' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_focus_only_request=verified Rust app focus-only prepare request and abandon on the foreground emulator Activity' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_focus_pcm_gate=verified focus-owned AAudio gate stays pending before start and is retired on abandon' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_live_audio_focus_permanent=verified native permanent loss and no regain in a bounded check after replacement release' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_output_performance=verified native none preference and negotiated none for an unstarted output' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_output_sample_rate=verified platform-chosen positive rate and exact reopen before playback' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_output_spatialization=verified unstarted stream-specific never policy and untouched default' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_output_content_type=verified unstarted media speech readback and refusal to change voice preset to music' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_output_generation=verified old unstarted PCM input and notices retire without affecting a fresh AAudio stream' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1

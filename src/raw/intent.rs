@@ -1,0 +1,780 @@
+//! Scoped Intent metadata and UTF-16 decoding for the typed Android API.
+use super::super::{Env, Error, JValue, LocalClass, OwnedRef};
+use super::calls::{copy_string, copy_string_array, method_id, object_no_args};
+use core::{
+    ffi::{c_void, CStr},
+    ptr::{addr_of, NonNull},
+};
+
+/// The current Intent returned by a live Android Activity.
+/// This reference is local to the current JNI frame and not a snapshot
+/// of extras if another part of the app mutates that same Java object.
+pub struct ActivityIntent<'env, 'thread> {
+    reader: NamedExtras<'env, 'thread>,
+    intent: OwnedRef<'env, 'thread>,
+}
+
+impl ActivityIntent<'_, '_> {
+    /// Android returns the supplied default when no int extra matches.
+    pub fn int_extra(&self, name: &str, default: i32) -> Result<i32, Error> {
+        self.reader.int_extra(name, default)
+    }
+
+    /// None for an absent, null or non-string extra; Some("") for an empty
+    /// string. Unpaired UTF-16 surrogates return an error rather than
+    /// silently changing input. Java exceptions remain pending.
+    pub fn string_extra(&self, name: &str) -> Result<Option<String>, Error> {
+        self.reader.string_extra(name)
+    }
+
+    /// Android returns the default when no boolean extra of this name matches.
+    pub fn bool_extra(&self, name: &str, default: bool) -> Result<bool, Error> {
+        let env = self.reader.env;
+        let class = env.find_class(c"android/content/Intent")?;
+        // SAFETY: the owned live Intent matches the platform declaration.
+        unsafe { read_bool_extra(env, self.intent.ptr, &class, name, Some(default)) }
+    }
+
+    /// Test whether the key exists, independent of the extra's type or value.
+    pub fn has_extra(&self, name: &str) -> Result<bool, Error> {
+        let env = self.reader.env;
+        let class = env.find_class(c"android/content/Intent")?;
+        // SAFETY: the owned live Intent matches the platform declaration.
+        unsafe { read_bool_extra(env, self.intent.ptr, &class, name, None) }
+    }
+
+    /// Read the signed 64-bit Android long value or the supplied default.
+    pub fn long_extra(&self, name: &str, default: i64) -> Result<i64, Error> {
+        let env = self.reader.env;
+        let class = env.find_class(c"android/content/Intent")?;
+        // SAFETY: the owned live Intent matches the platform declaration.
+        unsafe { read_long_extra(env, self.intent.ptr, &class, name, default) }
+    }
+
+    /// Read the typed float extra without integer conversion or coercion.
+    pub fn float_extra(&self, name: &str, default: f32) -> Result<f32, Error> {
+        let env = self.reader.env;
+        let class = env.find_class(c"android/content/Intent")?;
+        let id = method_id(
+            env,
+            &class,
+            c"getFloatExtra",
+            c"(Ljava/lang/String;F)F",
+            "Intent float extra",
+        )?;
+        let key = new_key(env, name)?;
+        let table = env.ready_table()?;
+        // SAFETY: exact CallFloatMethodA signature and matching live Intent.
+        let call = unsafe { addr_of!((*table).call_float_method_a).read() }
+            .ok_or(Error::MissingFunction("CallFloatMethodA"))?;
+        let args = [
+            JValue {
+                object: key.ptr.as_ptr(),
+            },
+            JValue { float: default },
+        ];
+        // SAFETY: exact String/float method signature and live arguments.
+        let value = unsafe {
+            call(
+                env.ptr.as_ptr(),
+                self.intent.ptr.as_ptr(),
+                id.as_ptr(),
+                args.as_ptr(),
+            )
+        };
+        if env.exception_pending()? {
+            Err(Error::PendingException)
+        } else {
+            Ok(value)
+        }
+    }
+
+    /// Read the typed double extra without integer conversion or coercion.
+    pub fn double_extra(&self, name: &str, default: f64) -> Result<f64, Error> {
+        let env = self.reader.env;
+        let class = env.find_class(c"android/content/Intent")?;
+        let id = method_id(
+            env,
+            &class,
+            c"getDoubleExtra",
+            c"(Ljava/lang/String;D)D",
+            "Intent double extra",
+        )?;
+        let key = new_key(env, name)?;
+        let table = env.ready_table()?;
+        // SAFETY: exact CallDoubleMethodA signature and matching live Intent.
+        let call = unsafe { addr_of!((*table).call_double_method_a).read() }
+            .ok_or(Error::MissingFunction("CallDoubleMethodA"))?;
+        let args = [
+            JValue {
+                object: key.ptr.as_ptr(),
+            },
+            JValue { double: default },
+        ];
+        // SAFETY: exact String/double method signature and live arguments.
+        let value = unsafe {
+            call(
+                env.ptr.as_ptr(),
+                self.intent.ptr.as_ptr(),
+                id.as_ptr(),
+                args.as_ptr(),
+            )
+        };
+        if env.exception_pending()? {
+            Err(Error::PendingException)
+        } else {
+            Ok(value)
+        }
+    }
+
+    /// Copy an optional byte-array extra, rejecting arrays larger than
+    /// max_bytes before allocating. Missing and empty arrays are distinct.
+    /// No object deserialization is performed.
+    pub fn byte_array_extra(&self, name: &str, max_bytes: usize) -> Result<Option<Vec<u8>>, Error> {
+        let env = self.reader.env;
+        let class = env.find_class(c"android/content/Intent")?;
+        let id = method_id(
+            env,
+            &class,
+            c"getByteArrayExtra",
+            c"(Ljava/lang/String;)[B",
+            "Intent.getByteArrayExtra",
+        )?;
+        let key = new_key(env, name)?;
+        let table = env.ready_table()?;
+        // SAFETY: exact object, length, byte-region and delete slots.
+        let (call, length, get, delete) = unsafe {
+            (
+                addr_of!((*table).call_object_method_a).read(),
+                addr_of!((*table).get_array_length).read(),
+                addr_of!((*table).get_byte_array_region).read(),
+                addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
+        let length = length.ok_or(Error::MissingFunction("GetArrayLength"))?;
+        let get = get.ok_or(Error::MissingFunction("GetByteArrayRegion"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        let args = [JValue {
+            object: key.ptr.as_ptr(),
+        }];
+        // SAFETY: exact String -> byte[] signature and owned receiver.
+        let raw = unsafe {
+            call(
+                env.ptr.as_ptr(),
+                self.intent.ptr.as_ptr(),
+                id.as_ptr(),
+                args.as_ptr(),
+            )
+        };
+        let array = match env.owned_ref(raw, delete, "Intent.getByteArrayExtra") {
+            Ok(array) => array,
+            Err(Error::NullResult(_)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        // SAFETY: framework method returned a live byte[].
+        let len = unsafe { length(env.ptr.as_ptr(), array.ptr.as_ptr()) };
+        if env.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        let len = usize::try_from(len).map_err(|_| Error::ArrayTooLarge)?;
+        if len > max_bytes {
+            return Err(Error::ArrayTooLarge);
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(len)
+            .map_err(|_| Error::ArrayAllocationFailed)?;
+        out.resize(len, 0u8);
+        if len != 0 {
+            // SAFETY: destination and source each have len bytes and JNI
+            // copies synchronously; uint8 and jbyte have the same bits.
+            unsafe {
+                get(
+                    env.ptr.as_ptr(),
+                    array.ptr.as_ptr(),
+                    0,
+                    len as i32,
+                    out.as_mut_ptr().cast(),
+                )
+            };
+            if env.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// Copy an optional int-array extra, rejecting arrays larger than
+    /// max_elements before allocating. Missing and empty arrays are distinct.
+    /// No object deserialization is performed.
+    pub fn int_array_extra(
+        &self,
+        name: &str,
+        max_elements: usize,
+    ) -> Result<Option<Vec<i32>>, Error> {
+        let env = self.reader.env;
+        let class = env.find_class(c"android/content/Intent")?;
+        let id = method_id(
+            env,
+            &class,
+            c"getIntArrayExtra",
+            c"(Ljava/lang/String;)[I",
+            "Intent.getIntArrayExtra",
+        )?;
+        let key = new_key(env, name)?;
+        let table = env.ready_table()?;
+        // SAFETY: exact object, length, int-region and delete slots.
+        let (call, length, get, delete) = unsafe {
+            (
+                addr_of!((*table).call_object_method_a).read(),
+                addr_of!((*table).get_array_length).read(),
+                addr_of!((*table).get_int_array_region).read(),
+                addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
+        let length = length.ok_or(Error::MissingFunction("GetArrayLength"))?;
+        let get = get.ok_or(Error::MissingFunction("GetIntArrayRegion"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        let args = [JValue {
+            object: key.ptr.as_ptr(),
+        }];
+        // SAFETY: exact String -> int[] signature and owned receiver.
+        let raw = unsafe {
+            call(
+                env.ptr.as_ptr(),
+                self.intent.ptr.as_ptr(),
+                id.as_ptr(),
+                args.as_ptr(),
+            )
+        };
+        let array = match env.owned_ref(raw, delete, "Intent.getIntArrayExtra") {
+            Ok(array) => array,
+            Err(Error::NullResult(_)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        // SAFETY: framework method returned a live int[].
+        let len = unsafe { length(env.ptr.as_ptr(), array.ptr.as_ptr()) };
+        if env.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        let len = usize::try_from(len).map_err(|_| Error::ArrayTooLarge)?;
+        if len > max_elements {
+            return Err(Error::ArrayTooLarge);
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(len)
+            .map_err(|_| Error::ArrayAllocationFailed)?;
+        out.resize(len, 0i32);
+        if len != 0 {
+            // SAFETY: destination and source each have len elements and JNI
+            // copies synchronously using the exact fixed-width element type.
+            unsafe {
+                get(
+                    env.ptr.as_ptr(),
+                    array.ptr.as_ptr(),
+                    0,
+                    len as i32,
+                    out.as_mut_ptr(),
+                )
+            };
+            if env.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// Copy an optional long-array extra, rejecting arrays larger than
+    /// max_elements before allocating. Missing and empty arrays are distinct.
+    /// No object deserialization is performed.
+    pub fn long_array_extra(
+        &self,
+        name: &str,
+        max_elements: usize,
+    ) -> Result<Option<Vec<i64>>, Error> {
+        let env = self.reader.env;
+        let class = env.find_class(c"android/content/Intent")?;
+        let id = method_id(
+            env,
+            &class,
+            c"getLongArrayExtra",
+            c"(Ljava/lang/String;)[J",
+            "Intent.getLongArrayExtra",
+        )?;
+        let key = new_key(env, name)?;
+        let table = env.ready_table()?;
+        // SAFETY: exact object, length, long-region and delete slots.
+        let (call, length, get, delete) = unsafe {
+            (
+                addr_of!((*table).call_object_method_a).read(),
+                addr_of!((*table).get_array_length).read(),
+                addr_of!((*table).get_long_array_region).read(),
+                addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
+        let length = length.ok_or(Error::MissingFunction("GetArrayLength"))?;
+        let get = get.ok_or(Error::MissingFunction("GetLongArrayRegion"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        let args = [JValue {
+            object: key.ptr.as_ptr(),
+        }];
+        // SAFETY: exact String -> long[] signature and owned receiver.
+        let raw = unsafe {
+            call(
+                env.ptr.as_ptr(),
+                self.intent.ptr.as_ptr(),
+                id.as_ptr(),
+                args.as_ptr(),
+            )
+        };
+        let array = match env.owned_ref(raw, delete, "Intent.getLongArrayExtra") {
+            Ok(array) => array,
+            Err(Error::NullResult(_)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        // SAFETY: framework method returned a live long[].
+        let len = unsafe { length(env.ptr.as_ptr(), array.ptr.as_ptr()) };
+        if env.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        let len = usize::try_from(len).map_err(|_| Error::ArrayTooLarge)?;
+        if len > max_elements {
+            return Err(Error::ArrayTooLarge);
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(len)
+            .map_err(|_| Error::ArrayAllocationFailed)?;
+        out.resize(len, 0i64);
+        if len != 0 {
+            // SAFETY: destination and source each have len elements and JNI
+            // copies synchronously using the exact fixed-width element type.
+            unsafe {
+                get(
+                    env.ptr.as_ptr(),
+                    array.ptr.as_ptr(),
+                    0,
+                    len as i32,
+                    out.as_mut_ptr(),
+                )
+            };
+            if env.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// Copy a String[] extra into Rust, preserving null elements and empty
+    /// arrays. Both element count and aggregate UTF-16 length are bounded
+    /// before allocation/copy. No arbitrary object decoding is performed.
+    pub fn string_array_extra(
+        &self,
+        name: &str,
+        max_elements: usize,
+        max_utf16_units: usize,
+    ) -> Result<Option<Vec<Option<String>>>, Error> {
+        let env = self.reader.env;
+        let class = env.find_class(c"android/content/Intent")?;
+        let id = method_id(
+            env,
+            &class,
+            c"getStringArrayExtra",
+            c"(Ljava/lang/String;)[Ljava/lang/String;",
+            "Intent.getStringArrayExtra",
+        )?;
+        let key = new_key(env, name)?;
+        let table = env.ready_table()?;
+        // SAFETY: exact typed JNI array and object call slots.
+        let (call, delete) = unsafe {
+            (
+                addr_of!((*table).call_object_method_a).read(),
+                addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        let args = [JValue {
+            object: key.ptr.as_ptr(),
+        }];
+        // SAFETY: exact String[] result descriptor and live Intent.
+        let raw = unsafe {
+            call(
+                env.ptr.as_ptr(),
+                self.intent.ptr.as_ptr(),
+                id.as_ptr(),
+                args.as_ptr(),
+            )
+        };
+        let array = match env.owned_ref(raw, delete, "Intent.getStringArrayExtra") {
+            Ok(array) => array,
+            Err(Error::NullResult(_)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        // SAFETY: exact getStringArrayExtra return descriptor is String[].
+        unsafe { copy_string_array(array, max_elements, max_utf16_units) }.map(Some)
+    }
+
+    /// Read the optional action assigned to the current Intent.
+    pub fn action(&self) -> Result<Option<String>, Error> {
+        self.text_metadata(c"getAction")
+    }
+
+    /// Read the optional data URI as supplied by Android, without opening it,
+    /// resolving providers, or interpreting it as a trusted input.
+    pub fn data_string(&self) -> Result<Option<String>, Error> {
+        self.text_metadata(c"getDataString")
+    }
+
+    /// Inspect an incoming ACTION_DIAL as a plain, untrusted dial-screen
+    /// prefill. Does not launch the dialer, resolve contacts, or place calls.
+    pub fn incoming_plain_dial(&self) -> Result<super::dialer::IncomingDialIntent, Error> {
+        super::dialer::inspect_incoming_dial(self.reader.env, self.intent.ptr)
+    }
+
+    /// Read the flags returned on this exact Intent without granting access.
+    pub fn flags(&self) -> Result<i32, Error> {
+        let env = self.reader.env;
+        let class = env.find_class(c"android/content/Intent")?;
+        let id = method_id(env, &class, c"getFlags", c"()I", "Intent flags")?;
+        let table = env.ready_table()?;
+        // SAFETY: exact JNI slot for a no-argument int method; this owns
+        // the live Intent receiver in the current frame.
+        let call = unsafe { addr_of!((*table).call_int_method_a).read() }
+            .ok_or(Error::MissingFunction("CallIntMethodA"))?;
+        let value = unsafe { call(env.ptr.as_ptr(), self.intent.ptr.as_ptr(), id.as_ptr(), core::ptr::null()) };
+        if env.exception_pending()? { Err(Error::PendingException) } else { Ok(value) }
+    }
+
+    /// Read the explicit MIME type without resolving a content provider.
+    pub fn mime_type(&self) -> Result<Option<String>, Error> {
+        self.text_metadata(c"getType")
+    }
+
+    fn text_metadata(&self, getter: &CStr) -> Result<Option<String>, Error> {
+        let env = self.reader.env;
+        let class = env.find_class(c"android/content/Intent")?;
+        // SAFETY: the Intent guard owns the matching live receiver; only
+        // the three known zero-argument String getters are passed here.
+        unsafe { read_text_metadata(env, self.intent.ptr, &class, getter) }
+    }
+}
+
+impl<'thread> Env<'thread> {
+    /// Borrow any live Android Intent received in this JNI frame (e.g.
+    /// a receiver callback), creating a distinct local reference.
+    /// The returned typed view never takes ownership of the caller's handle.
+    /// # Safety
+    /// intent must be a live android.content.Intent reference usable on this
+    /// thread and VM throughout this call.
+    pub unsafe fn borrow_intent(
+        &self,
+        intent: NonNull<c_void>,
+    ) -> Result<ActivityIntent<'_, 'thread>, Error> {
+        let table = self.ready_table()?;
+        // SAFETY: exact NewLocalRef and DeleteLocalRef slots.
+        let (new, delete) = unsafe {
+            (
+                addr_of!((*table).new_local_ref).read(),
+                addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let new = new.ok_or(Error::MissingFunction("NewLocalRef"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        // SAFETY: caller supplied a live Intent.
+        let ptr = unsafe { new(self.ptr.as_ptr(), intent.as_ptr()) };
+        let intent = self.owned_ref(ptr, delete, "NewLocalRef Intent")?;
+        let class = self.find_class(c"android/content/Intent")?;
+        // SAFETY: owned Intent matches the exact Java class.
+        let reader = unsafe { NamedExtras::new(self, intent.ptr, &class) }?;
+        Ok(ActivityIntent { reader, intent })
+    }
+
+    /// Read Activity.getIntent() without transferring ownership of Activity.
+    ///
+    /// # Safety
+    /// The argument must be a live JNI reference to android.app.Activity in
+    /// this VM, valid and usable on this thread through this call.
+    pub unsafe fn activity_intent(
+        &self,
+        activity: NonNull<c_void>,
+    ) -> Result<Option<ActivityIntent<'_, 'thread>>, Error> {
+        let class = self.find_class(c"android/app/Activity")?;
+        let method = method_id(
+            self,
+            &class,
+            c"getIntent",
+            c"()Landroid/content/Intent;",
+            "Activity.getIntent method ID",
+        )?;
+        let table = self.table()?;
+        // SAFETY: read the stable, typed JNI table entries.
+        let (call, delete) = unsafe {
+            (
+                addr_of!((*table).call_object_method_a).read(),
+                addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        // SAFETY: caller guarantees the receiver; getIntent takes no args.
+        let value = unsafe {
+            call(
+                self.ptr.as_ptr(),
+                activity.as_ptr(),
+                method.as_ptr(),
+                core::ptr::null(),
+            )
+        };
+        let intent = match self.owned_ref(value, delete, "Activity.getIntent") {
+            Ok(intent) => intent,
+            Err(Error::NullResult(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let class = self.find_class(c"android/content/Intent")?;
+        // SAFETY: owned local Intent outlives reader use and matches class.
+        let reader = unsafe { NamedExtras::new(self, intent.ptr, &class) }?;
+        Ok(Some(ActivityIntent { reader, intent }))
+    }
+}
+
+/// Caller supplies a live receiver matching the Intent boolean getter declarations.
+/// Some(default) selects getBooleanExtra; None selects hasExtra.
+pub(crate) unsafe fn read_bool_extra(
+    env: &Env<'_>,
+    receiver: NonNull<c_void>,
+    class: &LocalClass<'_, '_>,
+    name: &str,
+    default: Option<bool>,
+) -> Result<bool, Error> {
+    let key = new_key(env, name)?;
+    let (method, signature) = if default.is_some() {
+        (c"getBooleanExtra", c"(Ljava/lang/String;Z)Z")
+    } else {
+        (c"hasExtra", c"(Ljava/lang/String;)Z")
+    };
+    let id = method_id(
+        env,
+        class,
+        method,
+        signature,
+        "Intent boolean extra method ID",
+    )?;
+    let table = env.table()?;
+    // SAFETY: slot 39 is CallBooleanMethodA with a JNI jboolean result.
+    let call = unsafe { addr_of!((*table).call_boolean_method_a).read() }
+        .ok_or(Error::MissingFunction("CallBooleanMethodA"))?;
+    let args = [
+        JValue {
+            object: key.ptr.as_ptr(),
+        },
+        JValue {
+            boolean: u8::from(default.unwrap_or(false)),
+        },
+    ];
+    // SAFETY: the method descriptor matches the first argument and, for
+    // getBooleanExtra only, the second. hasExtra reads only one argument.
+    let result = unsafe {
+        call(
+            env.ptr.as_ptr(),
+            receiver.as_ptr(),
+            id.as_ptr(),
+            args.as_ptr(),
+        )
+    };
+    if env.exception_pending()? {
+        Err(Error::PendingException)
+    } else {
+        Ok(result != 0)
+    }
+}
+
+/// Caller supplies a live receiver matching Intent.getLongExtra.
+pub(crate) unsafe fn read_long_extra(
+    env: &Env<'_>,
+    receiver: NonNull<c_void>,
+    class: &LocalClass<'_, '_>,
+    name: &str,
+    default: i64,
+) -> Result<i64, Error> {
+    let key = new_key(env, name)?;
+    let id = method_id(
+        env,
+        class,
+        c"getLongExtra",
+        c"(Ljava/lang/String;J)J",
+        "Intent long extra method ID",
+    )?;
+    let table = env.table()?;
+    // SAFETY: slot 54 is CallLongMethodA with a signed 64-bit JNI result.
+    let call = unsafe { addr_of!((*table).call_long_method_a).read() }
+        .ok_or(Error::MissingFunction("CallLongMethodA"))?;
+    let args = [
+        JValue {
+            object: key.ptr.as_ptr(),
+        },
+        JValue { long: default },
+    ];
+    // SAFETY: the caller's receiver and exact String/long signature match.
+    let result = unsafe {
+        call(
+            env.ptr.as_ptr(),
+            receiver.as_ptr(),
+            id.as_ptr(),
+            args.as_ptr(),
+        )
+    };
+    if env.exception_pending()? {
+        Err(Error::PendingException)
+    } else {
+        Ok(result)
+    }
+}
+
+/// Caller supplies a live receiver with the matching zero-argument String getter.
+pub(crate) unsafe fn read_text_metadata(
+    env: &Env<'_>,
+    receiver: NonNull<c_void>,
+    class: &LocalClass<'_, '_>,
+    getter: &CStr,
+) -> Result<Option<String>, Error> {
+    // SAFETY: caller guarantees the receiver, method name and exact descriptor.
+    match unsafe {
+        object_no_args(
+            env,
+            receiver,
+            class,
+            getter,
+            c"()Ljava/lang/String;",
+            "Intent string metadata",
+        )
+    } {
+        Ok(value) => copy_string(value).map(Some),
+        Err(Error::NullResult(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+// Shared with the desktop JVM fixture, which supplies its own compatible Java receiver.
+pub(crate) struct NamedExtras<'env, 'thread> {
+    env: &'env Env<'thread>,
+    receiver: NonNull<c_void>,
+    int: NonNull<c_void>,
+    string: NonNull<c_void>,
+}
+
+impl<'env, 'thread> NamedExtras<'env, 'thread> {
+    /// Caller guarantees a live instance of the given class in env for
+    /// all uses of this object. Method descriptors are resolved once.
+    pub(crate) unsafe fn new(
+        env: &'env Env<'thread>,
+        receiver: NonNull<c_void>,
+        class: &LocalClass<'_, 'thread>,
+    ) -> Result<Self, Error> {
+        let int = method_id(
+            env,
+            class,
+            c"getIntExtra",
+            c"(Ljava/lang/String;I)I",
+            "getIntExtra method ID",
+        )?;
+        let string = method_id(
+            env,
+            class,
+            c"getStringExtra",
+            c"(Ljava/lang/String;)Ljava/lang/String;",
+            "getStringExtra method ID",
+        )?;
+        Ok(Self {
+            env,
+            receiver,
+            int,
+            string,
+        })
+    }
+
+    pub(crate) fn int_extra(&self, name: &str, default: i32) -> Result<i32, Error> {
+        let env = self.env;
+        let key = new_key(env, name)?;
+        let table = env.table()?;
+        // SAFETY: slot 51 is CallIntMethodA.
+        let call = unsafe { addr_of!((*table).call_int_method_a).read() }
+            .ok_or(Error::MissingFunction("CallIntMethodA"))?;
+        let args = [
+            JValue {
+                object: key.ptr.as_ptr(),
+            },
+            JValue { int: default },
+        ];
+        // SAFETY: new guarantees receiver; the fixed descriptor requires String and int.
+        let result = unsafe {
+            call(
+                env.ptr.as_ptr(),
+                self.receiver.as_ptr(),
+                self.int.as_ptr(),
+                args.as_ptr(),
+            )
+        };
+        if env.exception_pending()? {
+            Err(Error::PendingException)
+        } else {
+            Ok(result)
+        }
+    }
+
+    pub(crate) fn string_extra(&self, name: &str) -> Result<Option<String>, Error> {
+        let env = self.env;
+        let key = new_key(env, name)?;
+        let table = env.table()?;
+        // SAFETY: read the stable, typed entries.
+        let (call, delete) = unsafe {
+            (
+                addr_of!((*table).call_object_method_a).read(),
+                addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        let args = [JValue {
+            object: key.ptr.as_ptr(),
+        }];
+        // SAFETY: new guarantees receiver; exact descriptor requires a String argument
+        // and returns java.lang.String or null.
+        let value = unsafe {
+            call(
+                env.ptr.as_ptr(),
+                self.receiver.as_ptr(),
+                self.string.as_ptr(),
+                args.as_ptr(),
+            )
+        };
+        match env.owned_ref(value, delete, "getStringExtra") {
+            Ok(value) => copy_string(value).map(Some),
+            Err(Error::NullResult(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+pub(super) fn new_key<'env, 'thread>(
+    env: &'env Env<'thread>,
+    name: &str,
+) -> Result<OwnedRef<'env, 'thread>, Error> {
+    let table = env.ready_table()?;
+    let key: Vec<_> = name.encode_utf16().collect();
+    let len = i32::try_from(key.len()).map_err(|_| Error::StringTooLong)?;
+    // SAFETY: stable entries NewString and DeleteLocalRef.
+    let (new, delete) = unsafe {
+        (
+            addr_of!((*table).new_string).read(),
+            addr_of!((*table).delete_local_ref).read(),
+        )
+    };
+    let new = new.ok_or(Error::MissingFunction("NewString"))?;
+    let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+    // SAFETY: live input has exactly len UTF-16 units. Even an empty Vec
+    // has a non-null aligned pointer and no units are read at length zero.
+    let value = unsafe { new(env.ptr.as_ptr(), key.as_ptr(), len) };
+    env.owned_ref(value, delete, "NewString")
+}

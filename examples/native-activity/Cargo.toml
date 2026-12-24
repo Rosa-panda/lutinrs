@@ -1,0 +1,30 @@
+[package]
+name = "lutinrs-native-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+lutin-android-bridge = { path = "../.." }
+
+[package.metadata.android]
+package = "dev.lutinrs.nativecore"
+assets = "assets"
+build_targets = ["aarch64-linux-android"]
+
+[package.metadata.android.sdk]
+min_sdk_version = 26
+target_sdk_version = 35
+
+[package.metadata.android.application]
+label = "LutinRS Native Core"
+uses_cleartext_traffic = false
+
+[package.metadata.android.application.activity]
+config_changes = "orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density"
+
+[workspace]

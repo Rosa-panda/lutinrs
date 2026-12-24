@@ -1,0 +1,459 @@
+//! App-owned window inset queries and explicit keyboard visibility requests.
+use super::super::{Error, JValue};
+use super::{
+    app_info::int_field,
+    calls::{method_id, object_no_args},
+    MainThread,
+};
+use core::{
+    ffi::{c_void, CStr},
+    ptr::{addr_of, NonNull},
+};
+
+/// Edge distances in physical pixels, as reported by Android.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Insets {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppWindowInsets {
+    pub system_bars: Insets,
+    pub display_cutout: Insets,
+    pub keyboard: Insets,
+    pub keyboard_visible: bool,
+}
+/// Dark icons suitable for a light system bar background. Android decides
+/// the rendered contrast and can enforce edge-to-edge policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppSystemBarIcons {
+    pub dark_status_icons: bool,
+    pub dark_navigation_icons: bool,
+}
+const LIGHT_STATUS: i32 = 8;
+const LIGHT_NAVIGATION: i32 = 16;
+
+impl MainThread<'_, '_> {
+    fn inset_type(&self, name: &CStr) -> Result<i32, Error> {
+        let env = self.env();
+        let class = env.find_class(c"android/view/WindowInsets$Type")?;
+        let table = env.ready_table()?;
+        // SAFETY: exact GetStaticMethodID and CallStaticIntMethodA slots.
+        let (get, call) = unsafe {
+            (
+                addr_of!((*table).get_static_method_id).read(),
+                addr_of!((*table).call_static_int_method_a).read(),
+            )
+        };
+        let get = get.ok_or(Error::MissingFunction("GetStaticMethodID"))?;
+        let call = call.ok_or(Error::MissingFunction("CallStaticIntMethodA"))?;
+        // SAFETY: only documented zero-arg int Type getters call this helper.
+        let id = unsafe {
+            get(
+                env.ptr.as_ptr(),
+                class.0.ptr.as_ptr(),
+                name.as_ptr(),
+                c"()I".as_ptr(),
+            )
+        };
+        let id = env.checked_pointer(id, "WindowInsets.Type")?;
+        let value = unsafe {
+            call(
+                env.ptr.as_ptr(),
+                class.0.ptr.as_ptr(),
+                id.as_ptr(),
+                core::ptr::null(),
+            )
+        };
+        if env.exception_pending()? {
+            Err(Error::PendingException)
+        } else {
+            Ok(value)
+        }
+    }
+
+    /// Root insets for this app's own attached Activity window. None if
+    /// unavailable (not attached, or framework API below 30).
+    /// # Safety
+    /// activity must be a live app-owned Activity in the current frame.
+    pub unsafe fn app_window_insets(
+        &self,
+        activity: NonNull<c_void>,
+    ) -> Result<Option<AppWindowInsets>, Error> {
+        let env = self.env();
+        if env.android_api_level()? < 30 {
+            return Ok(None);
+        }
+        let activity_class = env.find_class(c"android/app/Activity")?;
+        // SAFETY: caller owns live Activity; exact framework getters.
+        let window = unsafe {
+            object_no_args(
+                env,
+                activity,
+                &activity_class,
+                c"getWindow",
+                c"()Landroid/view/Window;",
+                "Activity.getWindow",
+            )
+        }?;
+        let window_class = env.find_class(c"android/view/Window")?;
+        let decor = unsafe {
+            object_no_args(
+                env,
+                window.ptr,
+                &window_class,
+                c"getDecorView",
+                c"()Landroid/view/View;",
+                "Window.getDecorView",
+            )
+        }?;
+        let view_class = env.find_class(c"android/view/View")?;
+        let root = match unsafe {
+            object_no_args(
+                env,
+                decor.ptr,
+                &view_class,
+                c"getRootWindowInsets",
+                c"()Landroid/view/WindowInsets;",
+                "View.getRootWindowInsets",
+            )
+        } {
+            Ok(value) => value,
+            Err(Error::NullResult(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let class = env.find_class(c"android/view/WindowInsets")?;
+        let insets_class = env.find_class(c"android/graphics/Insets")?;
+        let get = method_id(
+            env,
+            &class,
+            c"getInsets",
+            c"(I)Landroid/graphics/Insets;",
+            "WindowInsets.getInsets",
+        )?;
+        let visible = method_id(env, &class, c"isVisible", c"(I)Z", "WindowInsets.isVisible")?;
+        let table = env.ready_table()?;
+        // SAFETY: exact JNI entries.
+        let (call, boolean, delete) = unsafe {
+            (
+                addr_of!((*table).call_object_method_a).read(),
+                addr_of!((*table).call_boolean_method_a).read(),
+                addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
+        let boolean = boolean.ok_or(Error::MissingFunction("CallBooleanMethodA"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        let read = |kind| -> Result<Insets, Error> {
+            let args = [JValue { int: kind }];
+            // SAFETY: exact int mask to a live WindowInsets, result is Insets.
+            let raw = unsafe {
+                call(
+                    env.ptr.as_ptr(),
+                    root.ptr.as_ptr(),
+                    get.as_ptr(),
+                    args.as_ptr(),
+                )
+            };
+            let value = env.owned_ref(raw, delete, "WindowInsets.getInsets")?;
+            // SAFETY: matching Insets fields and live result.
+            Ok(unsafe {
+                Insets {
+                    left: int_field(env, value.ptr, &insets_class, c"left")?,
+                    top: int_field(env, value.ptr, &insets_class, c"top")?,
+                    right: int_field(env, value.ptr, &insets_class, c"right")?,
+                    bottom: int_field(env, value.ptr, &insets_class, c"bottom")?,
+                }
+            })
+        };
+        let system_bars = read(self.inset_type(c"systemBars")?)?;
+        let display_cutout = read(self.inset_type(c"displayCutout")?)?;
+        let ime = self.inset_type(c"ime")?;
+        let keyboard = read(ime)?;
+        let args = [JValue { int: ime }];
+        // SAFETY: exact boolean mask query and live WindowInsets.
+        let keyboard_visible = unsafe {
+            boolean(
+                env.ptr.as_ptr(),
+                root.ptr.as_ptr(),
+                visible.as_ptr(),
+                args.as_ptr(),
+            )
+        } != 0;
+        if env.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        Ok(Some(AppWindowInsets {
+            system_bars,
+            display_cutout,
+            keyboard,
+            keyboard_visible,
+        }))
+    }
+
+    /// Request normal IME show/hide for this Activity's own window, e.g.
+    /// after the user focuses an editor. Returns false when no controller
+    /// exists or API < 30; true means the request was submitted, not that
+    /// the IME is already visible. No input contents or events are read.
+    /// # Safety
+    /// activity must be a live app-owned Activity in the current frame;
+    /// caller is responsible for app focus and lifecycle.
+    pub unsafe fn request_ime_visibility(
+        &self,
+        activity: NonNull<c_void>,
+        show: bool,
+    ) -> Result<bool, Error> {
+        let env = self.env();
+        if env.android_api_level()? < 30 {
+            return Ok(false);
+        }
+        let activity_class = env.find_class(c"android/app/Activity")?;
+        // SAFETY: live caller-owned Activity.
+        let window = unsafe {
+            object_no_args(
+                env,
+                activity,
+                &activity_class,
+                c"getWindow",
+                c"()Landroid/view/Window;",
+                "Activity.getWindow",
+            )
+        }?;
+        let window_class = env.find_class(c"android/view/Window")?;
+        let controller = match unsafe {
+            object_no_args(
+                env,
+                window.ptr,
+                &window_class,
+                c"getInsetsController",
+                c"()Landroid/view/WindowInsetsController;",
+                "Window.getInsetsController",
+            )
+        } {
+            Ok(value) => value,
+            Err(Error::NullResult(_)) => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        let class = env.find_class(c"android/view/WindowInsetsController")?;
+        let id = method_id(
+            env,
+            &class,
+            if show { c"show" } else { c"hide" },
+            c"(I)V",
+            "WindowInsetsController IME request",
+        )?;
+        let args = [JValue {
+            int: self.inset_type(c"ime")?,
+        }];
+        let table = env.ready_table()?;
+        // SAFETY: exact CallVoidMethodA slot and fixed IME-only mask.
+        let call = unsafe { addr_of!((*table).call_void_method_a).read() }
+            .ok_or(Error::MissingFunction("CallVoidMethodA"))?;
+        unsafe {
+            call(
+                env.ptr.as_ptr(),
+                controller.ptr.as_ptr(),
+                id.as_ptr(),
+                args.as_ptr(),
+            )
+        };
+        if env.exception_pending()? {
+            Err(Error::PendingException)
+        } else {
+            Ok(true)
+        }
+    }
+
+    /// Read only the app window's ordinary status/navigation icon appearance.
+    /// None on older framework APIs or when the window has no controller.
+    /// # Safety
+    /// activity is a live app-owned Activity in the current JNI frame.
+    pub unsafe fn app_system_bar_icons(
+        &self,
+        activity: NonNull<c_void>,
+    ) -> Result<Option<AppSystemBarIcons>, Error> {
+        let env = self.env();
+        // SAFETY: caller owns the Activity.
+        let Some(controller) = (unsafe { self.own_insets_controller(activity) })? else {
+            return Ok(None);
+        };
+        let class = env.find_class(c"android/view/WindowInsetsController")?;
+        let id = method_id(
+            env,
+            &class,
+            c"getSystemBarsAppearance",
+            c"()I",
+            "WindowInsetsController.getSystemBarsAppearance",
+        )?;
+        let table = env.ready_table()?;
+        let call = unsafe { addr_of!((*table).call_int_method_a).read() }
+            .ok_or(Error::MissingFunction("CallIntMethodA"))?;
+        // SAFETY: live controller and exact no-argument int getter.
+        let value = unsafe {
+            call(
+                env.ptr.as_ptr(),
+                controller.ptr.as_ptr(),
+                id.as_ptr(),
+                core::ptr::null(),
+            )
+        };
+        if env.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        Ok(Some(AppSystemBarIcons {
+            dark_status_icons: value & LIGHT_STATUS != 0,
+            dark_navigation_icons: value & LIGHT_NAVIGATION != 0,
+        }))
+    }
+
+    /// Update selected icon colors on the app's own window without hiding
+    /// bars or modifying unrelated appearance flags. None leaves that bar
+    /// unchanged. Android may enforce contrast or other OS policy.
+    /// # Safety
+    /// activity is a live app-owned Activity on its current main thread.
+    pub unsafe fn set_app_system_bar_icons(
+        &self,
+        activity: NonNull<c_void>,
+        dark_status: Option<bool>,
+        dark_navigation: Option<bool>,
+    ) -> Result<bool, Error> {
+        let env = self.env();
+        let Some(controller) = (unsafe { self.own_insets_controller(activity) })? else {
+            return Ok(false);
+        };
+        let (mut appearance, mut mask) = (0, 0);
+        for (requested, bit) in [
+            (dark_status, LIGHT_STATUS),
+            (dark_navigation, LIGHT_NAVIGATION),
+        ] {
+            if let Some(dark) = requested {
+                mask |= bit;
+                if dark {
+                    appearance |= bit;
+                }
+            }
+        }
+        if mask == 0 {
+            return Ok(true);
+        }
+        let class = env.find_class(c"android/view/WindowInsetsController")?;
+        let id = method_id(
+            env,
+            &class,
+            c"setSystemBarsAppearance",
+            c"(II)V",
+            "WindowInsetsController.setSystemBarsAppearance",
+        )?;
+        let table = env.ready_table()?;
+        let call = unsafe { addr_of!((*table).call_void_method_a).read() }
+            .ok_or(Error::MissingFunction("CallVoidMethodA"))?;
+        let args = [JValue { int: appearance }, JValue { int: mask }];
+        // SAFETY: exact two-int method, mask is limited to ordinary icon color bits.
+        unsafe {
+            call(
+                env.ptr.as_ptr(),
+                controller.ptr.as_ptr(),
+                id.as_ptr(),
+                args.as_ptr(),
+            )
+        };
+        if env.exception_pending()? {
+            Err(Error::PendingException)
+        } else {
+            Ok(true)
+        }
+    }
+
+    /// Request that the app handle its own decor insets. Existing Android
+    /// edge-to-edge enforcement may override the request; caller must still
+    /// correctly consume root insets. This never hides system bars.
+    /// # Safety
+    /// activity is a live app-owned Activity on its current main thread.
+    pub unsafe fn set_app_decor_fits_system_windows(
+        &self,
+        activity: NonNull<c_void>,
+        fits: bool,
+    ) -> Result<bool, Error> {
+        let env = self.env();
+        if env.android_api_level()? < 30 {
+            return Ok(false);
+        }
+        let activity_class = env.find_class(c"android/app/Activity")?;
+        let window = unsafe {
+            object_no_args(
+                env,
+                activity,
+                &activity_class,
+                c"getWindow",
+                c"()Landroid/view/Window;",
+                "Activity.getWindow",
+            )
+        }?;
+        let class = env.find_class(c"android/view/Window")?;
+        let id = method_id(
+            env,
+            &class,
+            c"setDecorFitsSystemWindows",
+            c"(Z)V",
+            "Window.setDecorFitsSystemWindows",
+        )?;
+        let table = env.ready_table()?;
+        let call = unsafe { addr_of!((*table).call_void_method_a).read() }
+            .ok_or(Error::MissingFunction("CallVoidMethodA"))?;
+        let args = [JValue {
+            boolean: u8::from(fits),
+        }];
+        // SAFETY: exact bool argument and own window.
+        unsafe {
+            call(
+                env.ptr.as_ptr(),
+                window.ptr.as_ptr(),
+                id.as_ptr(),
+                args.as_ptr(),
+            )
+        };
+        if env.exception_pending()? {
+            Err(Error::PendingException)
+        } else {
+            Ok(true)
+        }
+    }
+
+    unsafe fn own_insets_controller(
+        &self,
+        activity: NonNull<c_void>,
+    ) -> Result<Option<super::super::OwnedRef<'_, '_>>, Error> {
+        let env = self.env();
+        if env.android_api_level()? < 30 {
+            return Ok(None);
+        }
+        let activity_class = env.find_class(c"android/app/Activity")?;
+        let window = unsafe {
+            object_no_args(
+                env,
+                activity,
+                &activity_class,
+                c"getWindow",
+                c"()Landroid/view/Window;",
+                "Activity.getWindow",
+            )
+        }?;
+        let class = env.find_class(c"android/view/Window")?;
+        match unsafe {
+            object_no_args(
+                env,
+                window.ptr,
+                &class,
+                c"getInsetsController",
+                c"()Landroid/view/WindowInsetsController;",
+                "Window.getInsetsController",
+            )
+        } {
+            Ok(controller) => Ok(Some(controller)),
+            Err(Error::NullResult(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}

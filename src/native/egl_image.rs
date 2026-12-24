@@ -1,0 +1,429 @@
+//! Zero-copy public GPU import of an app-allocated AHardwareBuffer.
+//! Does not obtain any display, camera, other-app, or externally owned buffer.
+use super::{CurrentEgl, HardwareBuffer, NativeSyncFence};
+use core::{
+    ffi::{c_char, c_void, CStr},
+    marker::PhantomData,
+    ptr,
+};
+use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
+
+type Handle = *mut c_void;
+type Proc = unsafe extern "C" fn();
+type GetNative = unsafe extern "C" fn(*const c_void) -> Handle;
+type CreateImage = unsafe extern "C" fn(Handle, Handle, u32, Handle, *const i32) -> Handle;
+type DestroyImage = unsafe extern "C" fn(Handle, Handle) -> u32;
+type BindImage = unsafe extern "C" fn(u32, Handle);
+type CreateSync = unsafe extern "C" fn(Handle, u32, *const i32) -> Handle;
+type DestroySync = unsafe extern "C" fn(Handle, Handle) -> u32;
+type DupFence = unsafe extern "C" fn(Handle, Handle) -> i32;
+type WaitSync = unsafe extern "C" fn(Handle, Handle, i32) -> i32;
+const EGL_SYNC_NATIVE_FENCE_ANDROID: u32 = 0x3144;
+const EGL_SYNC_NATIVE_FENCE_FD_ANDROID: i32 = 0x3145;
+
+const EGL_EXTENSIONS: i32 = 0x3055;
+const EGL_NATIVE_BUFFER_ANDROID: u32 = 0x3140;
+const EGL_IMAGE_PRESERVED_KHR: i32 = 0x30d2;
+const EGL_NONE: i32 = 0x3038;
+const GL_EXTENSIONS: u32 = 0x1f03;
+const GL_TEXTURE_2D: u32 = 0x0de1;
+const GL_TEXTURE_BINDING_2D: u32 = 0x8069;
+const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
+const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
+const GL_TEXTURE_WRAP_S: u32 = 0x2802;
+const GL_TEXTURE_WRAP_T: u32 = 0x2803;
+const GL_NEAREST: i32 = 0x2600;
+const GL_CLAMP_TO_EDGE: i32 = 0x812f;
+
+#[link(name = "EGL")]
+unsafe extern "C" {
+    fn eglGetProcAddress(name: *const c_char) -> Option<Proc>;
+    fn eglQueryString(display: Handle, name: i32) -> *const c_char;
+    fn eglGetError() -> i32;
+    fn eglGetCurrentContext() -> Handle;
+}
+#[link(name = "GLESv2")]
+unsafe extern "C" {
+    fn glGetString(name: u32) -> *const u8;
+    fn glGetError() -> u32;
+    fn glGetIntegerv(name: u32, value: *mut i32);
+    fn glGenTextures(count: i32, names: *mut u32);
+    fn glBindTexture(target: u32, name: u32);
+    fn glTexParameteri(target: u32, key: u32, value: i32);
+    fn glDeleteTextures(count: i32, names: *const u32);
+    fn glFinish();
+    fn glFlush();
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EglImageError {
+    Unsupported,
+    InvalidBuffer,
+    WrongContext,
+    OutstandingTexture,
+    DuplicateFence(Option<i32>),
+    Egl { operation: &'static str, code: i32 },
+    Gl { operation: &'static str, code: u32 },
+}
+impl core::fmt::Display for EglImageError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for EglImageError {}
+fn egl_error(operation: &'static str) -> EglImageError {
+    EglImageError::Egl {
+        operation,
+        code: unsafe { eglGetError() },
+    }
+}
+fn gl_check(operation: &'static str) -> Result<(), EglImageError> {
+    let code = unsafe { glGetError() };
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(EglImageError::Gl { operation, code })
+    }
+}
+fn extension(list: &[u8], name: &[u8]) -> bool {
+    list.split(|x| *x == b' ').any(|x| x == name)
+}
+fn proc(name: &CStr) -> Result<Proc, EglImageError> {
+    unsafe { eglGetProcAddress(name.as_ptr()) }.ok_or(EglImageError::Unsupported)
+}
+struct SyncGuard {
+    display: Handle,
+    sync: Handle,
+    destroy: DestroySync,
+}
+impl Drop for SyncGuard {
+    fn drop(&mut self) {
+        unsafe {
+            (self.destroy)(self.display, self.sync);
+        }
+    }
+}
+
+// Input is a fence furnished by this crate's app graphics APIs. Only a new
+// duplicate is transferred to EGL; the caller retains its original reference.
+fn enqueue_sync_wait(
+    display: Handle,
+    context: Handle,
+    fence: &NativeSyncFence,
+) -> Result<(), EglImageError> {
+    if context.is_null() || unsafe { eglGetCurrentContext() } != context {
+        return Err(EglImageError::WrongContext);
+    }
+    let egl = unsafe { eglQueryString(display, EGL_EXTENSIONS) };
+    let gl = unsafe { glGetString(GL_EXTENSIONS) };
+    if egl.is_null() || gl.is_null() {
+        return Err(EglImageError::Unsupported);
+    }
+    let egl = unsafe { CStr::from_ptr(egl) }.to_bytes();
+    let gl = unsafe { CStr::from_ptr(gl.cast()) }.to_bytes();
+    if !extension(egl, b"EGL_ANDROID_native_fence_sync")
+        || !extension(egl, b"EGL_KHR_fence_sync")
+        || !extension(egl, b"EGL_KHR_wait_sync")
+        || !extension(gl, b"GL_OES_EGL_sync")
+    {
+        return Err(EglImageError::Unsupported);
+    }
+    let create = unsafe { core::mem::transmute::<Proc, CreateSync>(proc(c"eglCreateSyncKHR")?) };
+    let destroy = unsafe { core::mem::transmute::<Proc, DestroySync>(proc(c"eglDestroySyncKHR")?) };
+    let wait = unsafe { core::mem::transmute::<Proc, WaitSync>(proc(c"eglWaitSyncKHR")?) };
+    let fd = fence
+        .try_clone()
+        .map_err(|e| EglImageError::DuplicateFence(e.raw_os_error()))?;
+    // The Android extension transfers descriptor ownership on the EGL call.
+    // No Rust owner closes this duplicate afterward, including on EGL error.
+    let attributes = [
+        EGL_SYNC_NATIVE_FENCE_FD_ANDROID,
+        fd.into_fd().into_raw_fd(),
+        EGL_NONE,
+    ];
+    let sync = unsafe { create(display, EGL_SYNC_NATIVE_FENCE_ANDROID, attributes.as_ptr()) };
+    if sync.is_null() {
+        return Err(egl_error("eglCreateSyncKHR (import fence)"));
+    }
+    let _sync = SyncGuard {
+        display,
+        sync,
+        destroy,
+    };
+    // KHR_wait_sync queues a server wait with flags zero, not a client wait.
+    // The server retains the synchronization required by the queued command.
+    if unsafe { wait(display, sync, 0) } != 1 {
+        return Err(egl_error("eglWaitSyncKHR"));
+    }
+    Ok(())
+}
+
+struct Image {
+    display: Handle,
+    raw: Handle,
+    destroy: DestroyImage,
+}
+impl Drop for Image {
+    fn drop(&mut self) {
+        unsafe {
+            (self.destroy)(self.display, self.raw);
+        }
+    }
+}
+pub(super) struct TextureOwner {
+    image: Image,
+    context: Handle,
+    texture: u32,
+}
+impl Drop for TextureOwner {
+    fn drop(&mut self) {
+        // A GL texture name is scoped to the current context's share group.
+        // Never delete it in a different context. Image then drops on its display.
+        if unsafe { eglGetCurrentContext() } == self.context {
+            unsafe { glDeleteTextures(1, &self.texture) };
+        }
+    }
+}
+
+/// An EGLImage-backed GLES2 texture in this app's current context. Retains
+/// exclusive Rust borrows of the original buffer and the bound context.
+/// Externally submitted GPU operations still require explicit synchronization.
+pub struct EglHardwareTexture<'current, 'buffer> {
+    owner: &'current mut Option<TextureOwner>,
+    _buffer: PhantomData<&'buffer mut HardwareBuffer>,
+}
+impl CurrentEgl<'_, '_, '_> {
+    /// Release an import whose borrow guard was forgotten. A live guard
+    /// prevents this exclusive call. This does not wait for GPU completion.
+    pub fn reclaim_unclaimed_texture(&mut self) -> Result<bool, EglImageError> {
+        let (_, context, _) = self.raw_handles();
+        if unsafe { eglGetCurrentContext() } != context {
+            return Err(EglImageError::WrongContext);
+        }
+        Ok(self.hardware_texture_slot().take().is_some())
+    }
+
+    /// Enqueue a GPU-side dependency on the current app GLES context.
+    /// The caller's typed fence is retained. No client-side wait is issued;
+    /// the app still coordinates the actual resources that the fence guards.
+    pub fn enqueue_sync_wait(&mut self, fence: &NativeSyncFence) -> Result<(), EglImageError> {
+        let (display, context, _) = self.raw_handles();
+        enqueue_sync_wait(display, context, fence)
+    }
+
+    /// Check advertised public EGL and GLES extension availability for this
+    /// current context, without allocating or importing any buffer.
+    pub fn supports_hardware_texture(&self) -> Result<bool, EglImageError> {
+        let (display, context, _) = self.raw_handles();
+        if unsafe { eglGetCurrentContext() } != context {
+            return Err(EglImageError::WrongContext);
+        }
+        let egl_extensions = unsafe { eglQueryString(display, EGL_EXTENSIONS) };
+        let gl_extensions = unsafe { glGetString(GL_EXTENSIONS) };
+        if egl_extensions.is_null() || gl_extensions.is_null() {
+            return Ok(false);
+        }
+        let egl_extensions = unsafe { CStr::from_ptr(egl_extensions) }.to_bytes();
+        let gl_extensions = unsafe { CStr::from_ptr(gl_extensions.cast()) }.to_bytes();
+        Ok(
+            extension(egl_extensions, b"EGL_ANDROID_get_native_client_buffer")
+                && extension(egl_extensions, b"EGL_ANDROID_image_native_buffer")
+                && extension(egl_extensions, b"EGL_KHR_image_base")
+                && extension(gl_extensions, b"GL_OES_EGL_image"),
+        )
+    }
+
+    /// Import an application-owned sampled HardwareBuffer without copying
+    /// its contents. Requires all public extension tokens and procedures.
+    /// # Safety
+    /// Caller has exclusive CPU/GPU producer ownership and has completed
+    /// every previous native write/fence. Do not externally rebind/destroy
+    /// this context, texture, image, or buffer while the guard is held.
+    pub unsafe fn import_hardware_texture<'current, 'buffer>(
+        &'current mut self,
+        buffer: &'buffer mut HardwareBuffer,
+    ) -> Result<EglHardwareTexture<'current, 'buffer>, EglImageError> {
+        let (display, context, _) = self.raw_handles();
+        if unsafe { eglGetCurrentContext() } != context {
+            return Err(EglImageError::WrongContext);
+        }
+        if self.hardware_texture_slot().is_some() {
+            return Err(EglImageError::OutstandingTexture);
+        }
+        if !buffer.gpu_importable() {
+            return Err(EglImageError::InvalidBuffer);
+        }
+        if !self.supports_hardware_texture()? {
+            return Err(EglImageError::Unsupported);
+        }
+        // Exact public Khronos extension prototypes, no arbitrary symbol API.
+        let get_native = unsafe {
+            core::mem::transmute::<Proc, GetNative>(proc(c"eglGetNativeClientBufferANDROID")?)
+        };
+        let create =
+            unsafe { core::mem::transmute::<Proc, CreateImage>(proc(c"eglCreateImageKHR")?) };
+        let destroy =
+            unsafe { core::mem::transmute::<Proc, DestroyImage>(proc(c"eglDestroyImageKHR")?) };
+        let bind_image = unsafe {
+            core::mem::transmute::<Proc, BindImage>(proc(c"glEGLImageTargetTexture2DOES")?)
+        };
+        let native = unsafe { get_native(buffer.as_raw().as_ptr().cast_const()) };
+        if native.is_null() {
+            return Err(egl_error("eglGetNativeClientBufferANDROID"));
+        }
+        let attrs = [EGL_IMAGE_PRESERVED_KHR, 1, EGL_NONE];
+        let raw = unsafe {
+            create(
+                display,
+                ptr::null_mut(),
+                EGL_NATIVE_BUFFER_ANDROID,
+                native,
+                attrs.as_ptr(),
+            )
+        };
+        if raw.is_null() {
+            return Err(egl_error("eglCreateImageKHR"));
+        }
+        let image = Image {
+            display,
+            raw,
+            destroy,
+        };
+        gl_check("existing GL error")?;
+        let mut previous = 0;
+        unsafe {
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &mut previous);
+        }
+        gl_check("glGetIntegerv texture binding")?;
+        let mut texture = 0;
+        unsafe {
+            glGenTextures(1, &mut texture);
+        }
+        if let Err(error) = gl_check("glGenTextures") {
+            if texture != 0 {
+                unsafe {
+                    glDeleteTextures(1, &texture);
+                }
+            }
+            return Err(error);
+        }
+        if texture == 0 {
+            return Err(EglImageError::InvalidBuffer);
+        }
+        unsafe {
+            glBindTexture(GL_TEXTURE_2D, texture);
+            bind_image(GL_TEXTURE_2D, image.raw);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        }
+        let result = gl_check("bind EGL image texture");
+        unsafe {
+            glBindTexture(GL_TEXTURE_2D, previous as u32);
+        }
+        let restore = gl_check("restore previous GL binding");
+        if let Err(error) = result.and(restore) {
+            unsafe {
+                glDeleteTextures(1, &texture);
+            }
+            return Err(error);
+        }
+        let owner = self.hardware_texture_slot();
+        *owner = Some(TextureOwner { image, context, texture });
+        Ok(EglHardwareTexture {
+            owner,
+            _buffer: PhantomData,
+        })
+    }
+}
+impl EglHardwareTexture<'_, '_> {
+    fn owner(&self) -> &TextureOwner {
+        self.owner.as_ref().expect("live EGL texture guard")
+    }
+
+    pub fn texture_name(&self) -> u32 {
+        self.owner().texture
+    }
+    /// Borrow the image handle; do not destroy or import it elsewhere without
+    /// implementing the corresponding ownership and synchronization protocol.
+    pub fn image_handle(&self) -> *mut c_void {
+        self.owner().image.raw
+    }
+    /// Export a newly duplicated native completion-fence FD, without
+    /// blocking the rendering thread. The caller owns it and can integrate
+    /// it into its own Looper before CPU access. No external FD is imported.
+    pub fn completion_fence(&mut self) -> Result<OwnedFd, EglImageError> {
+        if unsafe { eglGetCurrentContext() } != self.owner().context {
+            return Err(EglImageError::WrongContext);
+        }
+        let display = self.owner().image.display;
+        let extensions = unsafe { eglQueryString(display, EGL_EXTENSIONS) };
+        if extensions.is_null() {
+            return Err(EglImageError::Unsupported);
+        }
+        let extensions = unsafe { CStr::from_ptr(extensions) }.to_bytes();
+        if !extension(extensions, b"EGL_ANDROID_native_fence_sync")
+            || !extension(extensions, b"EGL_KHR_fence_sync")
+        {
+            return Err(EglImageError::Unsupported);
+        }
+        let create =
+            unsafe { core::mem::transmute::<Proc, CreateSync>(proc(c"eglCreateSyncKHR")?) };
+        let destroy =
+            unsafe { core::mem::transmute::<Proc, DestroySync>(proc(c"eglDestroySyncKHR")?) };
+        let dup =
+            unsafe { core::mem::transmute::<Proc, DupFence>(proc(c"eglDupNativeFenceFDANDROID")?) };
+        gl_check("existing GL error")?;
+        // EGL_NONE uses the default no-input-fence attribute. A following
+        // client flush materializes the new native fence for duplication.
+        let sync = unsafe { create(display, EGL_SYNC_NATIVE_FENCE_ANDROID, [EGL_NONE].as_ptr()) };
+        if sync.is_null() {
+            return Err(egl_error("eglCreateSyncKHR"));
+        }
+        let _guard = SyncGuard {
+            display,
+            sync,
+            destroy,
+        };
+        unsafe {
+            glFlush();
+        }
+        gl_check("glFlush native fence")?;
+        let fd = unsafe { dup(display, sync) };
+        if fd < 0 {
+            return Err(egl_error("eglDupNativeFenceFDANDROID"));
+        }
+        // SAFETY: extension transfers ownership of the newly duplicated fd.
+        // Destruction of the original EGLSync does not close this duplicate.
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+    /// Create a typed, app-owned native GPU completion fence that can be
+    /// queried for successful signal independently of readiness.
+    pub fn completion_sync_fence(&mut self) -> Result<super::NativeSyncFence, EglImageError> {
+        self.completion_fence()
+            .map(super::NativeSyncFence::from_native_owned)
+    }
+
+    /// Enqueue an app-owned fence dependency on this texture's bound GLES
+    /// context. Later GPU commands observe it without a CPU fence wait.
+    pub fn enqueue_sync_wait(&mut self, fence: &NativeSyncFence) -> Result<(), EglImageError> {
+        enqueue_sync_wait(self.owner().image.display, self.owner().context, fence)
+    }
+
+    /// Explicit synchronous GPU completion for CPU handoff. No implicit
+    /// per-frame stall; applications should prefer native fences where useful.
+    pub fn finish_gpu(&mut self) -> Result<(), EglImageError> {
+        if unsafe { eglGetCurrentContext() } != self.owner().context {
+            return Err(EglImageError::WrongContext);
+        }
+        unsafe {
+            glFinish();
+        }
+        gl_check("glFinish")
+    }
+}
+impl Drop for EglHardwareTexture<'_, '_> {
+    fn drop(&mut self) {
+        drop(self.owner.take());
+    }
+}

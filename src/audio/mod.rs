@@ -1,0 +1,55 @@
+//! Native audio data-plane primitives for app-owned media and calling.
+//! No telephony interception, network transport, or UI policy.
+#[cfg(any(target_os = "android", test))]
+mod buffer_growth;
+mod media_clock;
+mod output_device;
+pub use output_device::{OutputDeviceId, OutputDeviceStatus};
+#[cfg(any(target_os = "android", test))]
+mod output_options;
+#[cfg(any(target_os = "android", test))]
+mod spatialization;
+#[cfg(any(target_os = "android", test))]
+pub use spatialization::OutputSpatialization;
+#[cfg(any(target_os = "android", test))]
+pub use output_options::{
+    AudioOutputOptions, OutputContentType, OutputPerformanceMode, OutputPerformancePreference,
+    OutputSharingMode, OutputSharingPreference,
+};
+#[cfg(any(target_os = "android", test))]
+mod capture_restriction;
+#[cfg(any(target_os = "android", test))]
+pub use capture_restriction::OutputCaptureRestriction;
+mod channel_layout;
+#[cfg(any(target_os = "android", test))]
+mod profile_request;
+pub use channel_layout::OutputChannelLayout;
+pub use media_clock::{AudioMediaClock, ClockedPlaybackTimestamp, MediaClockError, PlaybackClock, PlaybackTimestamp};
+mod queue_depth;
+pub use queue_depth::{PendingFrameBounds, PlaybackQueueSample};
+mod ring;
+#[cfg(any(target_os = "android", test))]
+mod render_gate;
+#[cfg(target_os = "android")]
+pub use render_gate::{AppOutputPermit, AudioRenderControl};
+#[cfg(target_os = "android")]
+pub(crate) use render_gate::SessionRenderGate;
+pub use ring::{pcm_ring, PcmConsumer, PcmGenerateError, PcmProducer, PcmRingError, PcmSample};
+
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+mod stream_notices;
+#[cfg(target_os = "android")]
+pub use stream_notices::{AudioCallbackFault, AudioNoticeSnapshot, AudioOutputNotices};
+#[cfg(target_os = "android")]
+mod aaudio;
+#[cfg(any(target_os = "android", test))]
+mod hardware_format;
+#[cfg(target_os = "android")]
+pub use aaudio::{
+    open_output, open_output_with_effect_session, open_output_with_notices, open_output_with_channel_layout, open_output_with_capture_restriction, AudioError, AudioOutputStream, AudioUsage,
+    BufferTune, OutputBufferTuner, OutputConfig, OutputEffectSession, OutputFormat,
+    open_gated_output_with_options, open_output_with_options, OpenedAudioOutput, OutputResourceRelease, PlaybackStartOutcome,
+    PlaybackState, PlaybackStats, ReleasedAudioOutput,
+};
+#[cfg(target_os = "android")]
+pub use hardware_format::{HardwareOutputFormat, HardwareSampleFormat};

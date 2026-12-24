@@ -1,0 +1,10 @@
+# DEX emission only. Manifest registration and APK placement are separate.
+kind = "manifest-class"
+class = "Ldev/lutinrs/cli/ExampleReceiver;"
+superclass = "Landroid/content/BroadcastReceiver;"
+library = "example_bridge"
+
+[[methods]]
+name = "onReceive"
+params = ["Landroid/content/Context;", "Landroid/content/Intent;"]
+ret = "V"

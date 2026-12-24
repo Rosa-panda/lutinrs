@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Runs only against the already-installed, disposable local CI APK.
+set -euo pipefail
+readonly component=dev.lutinrs.runnable/dev.lutinrs.runnable.VoipEndpointsInstrumentation
+readonly camera_ae_marker='INSTRUMENTATION_RESULT: lutinrs_camera_ae_rates=verified advertised native auto-exposure FPS ranges survived copy without capture'
+readonly camera_output_capacity_marker='INSTRUMENTATION_RESULT: lutinrs_camera_output_capacity=verified native output stream count limits survived copy without capture'
+readonly camera_pipeline_marker='INSTRUMENTATION_RESULT: lutinrs_camera_pipeline=verified native request pipeline limits survived copy without capture'
+readonly camera_timing_marker='INSTRUMENTATION_RESULT: lutinrs_camera_timing=verified native camera output timing by format and size on copied metadata'
+readonly camera_placement_marker='INSTRUMENTATION_RESULT: lutinrs_camera_placement=verified lens facing sensor orientation and hardware level on copied native metadata'
+readonly camera_timestamp_domain_marker='INSTRUMENTATION_RESULT: lutinrs_camera_timestamp_domain=verified native sensor timestamp source survived metadata copy'
+readonly camera_marker='INSTRUMENTATION_RESULT: lutinrs_camera_metadata=verified native virtual camera static metadata copy and stream tuples without capture'
+readonly network_dex_marker='INSTRUMENTATION_RESULT: lutinrs_network_dex=verified Rust-generated NetworkCallback construction and dispatch on ART'
+readonly network_marker='INSTRUMENTATION_RESULT: lutinrs_network_callback=verified default-network ABI and permission refusal on ART'
+readonly service_marker='INSTRUMENTATION_RESULT: lutinrs_voip_inert_service=verified inert Telecom binding class on ART'
+readonly admission_marker='INSTRUMENTATION_RESULT: lutinrs_voip_admission_abi=verified app-call admission descriptor on ART'
+readonly answer_marker='INSTRUMENTATION_RESULT: lutinrs_voip_answer_abi=verified audio-only VoIP answer descriptor on ART'
+readonly failure_marker='INSTRUMENTATION_RESULT: lutinrs_voip_failure=verified native CallException codes on ART'
+readonly disconnect_marker='INSTRUMENTATION_RESULT: lutinrs_voip_disconnect_abi=verified local VoIP disconnect descriptor on ART'
+readonly route_marker='INSTRUMENTATION_RESULT: lutinrs_voip_route_abi=verified CallEndpoint request descriptor on ART'
+readonly current_endpoint_marker='INSTRUMENTATION_RESULT: lutinrs_voip_current_endpoint=matched opaque endpoint identity across wrappers and rejected ambiguous choices'
+readonly catalog_marker='INSTRUMENTATION_RESULT: lutinrs_voip_catalog=verified fresh app VoIP route choices on ART'
+readonly control_marker='INSTRUMENTATION_RESULT: lutinrs_voip_control_abi=verified CallControl descriptors on ART'
+readonly marker='INSTRUMENTATION_RESULT: lutinrs_voip=verified exact native VoIP endpoint choices on ART'
+result=$(timeout 30 adb -s emulator-5554 shell am instrument -w -r "$component" | tr -d '\r')
+printf '%s\n' "$result"
+test "$(grep -Fxc "$marker" <<< "$result")" = 1
+test "$(grep -Fxc "$control_marker" <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_communication_route_abi=verified public AudioManager route observation signatures without audio' <<< "$result")" = 1
+test "$(grep -Fxc "$catalog_marker" <<< "$result")" = 1
+test "$(grep -Fxc "$current_endpoint_marker" <<< "$result")" = 1
+test "$(grep -Fxc "$route_marker" <<< "$result")" = 1
+test "$(grep -Fxc "$disconnect_marker" <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_voip_disconnect_reason=verified actual Android DisconnectCause and once-only synthetic acknowledgement' <<< "$result")" = 1
+test "$(grep -Fxc "$failure_marker" <<< "$result")" = 1
+test "$(grep -Fxc "$answer_marker" <<< "$result")" = 1
+test "$(grep -Fxc "$admission_marker" <<< "$result")" = 1
+test "$(grep -Fxc "$camera_timing_marker" <<< "$result")" = 1
+test "$(grep -Fxc "$camera_pipeline_marker" <<< "$result")" = 1
+test "$(grep -Fxc "$camera_output_capacity_marker" <<< "$result")" = 1
+test "$(grep -Fxc "$camera_ae_marker" <<< "$result")" = 1
+test "$(grep -Fxc "$camera_placement_marker" <<< "$result")" = 1
+test "$(grep -Fxc "$camera_timestamp_domain_marker" <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_manual_preflight=verified native manual capability and exact stream preflight without capture' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_zoom=verified native camera zoom and crop preflight on copied metadata without capture' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_metering=verified native camera metering limits against Camera2 and packed caller-owned request words without capture' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_manual_limits=verified native manual sensor limits survived metadata copy without capture' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_sensor_arrays=verified native sensor array bounds survived metadata copy without capture' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_sensor_origin=verified synthetic pinhole pixel centers with virtual sensor bounds without capture' <<< "$result")" = 1
+test "$(grep -Fxc "$camera_marker" <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_availability=verified selected virtual camera readiness after native unsubscribe and resubscribe' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_mandatory_stream_catalog=verified virtual camera concurrent template availability against the SDK without opening it' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_concurrent_pair=verified public concurrent camera pair advertisement against the API 35 virtual device without opening cameras' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_logical_topology=verified native and SDK virtual camera logical membership count without opening it' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_extended_wake=verified extended NDK readiness wake and re-registration without opening a camera' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_wake=verified selected virtual camera readiness woke the owned native Looper' <<< "$result")" = 1
+test "$(grep -Ecx 'INSTRUMENTATION_RESULT: lutinrs_camera_intrinsics=(verified copied virtual camera intrinsics and pinhole projection without capture|verified pinhole projection; calibration not visible to the permission-free test app)' <<< "$result")" = 1
+test "$(grep -Ecx 'INSTRUMENTATION_RESULT: lutinrs_camera_legacy_fit=(verified copied virtual legacy lens fit and corrected-to-source mapping|verified legacy mapping; fit not visible to the permission-free test app)' <<< "$result")" = 1
+test "$(grep -Fxc "$network_dex_marker" <<< "$result")" = 1
+test "$(grep -Fxc "$network_marker" <<< "$result")" = 1
+test "$(grep -Fxc "$service_marker" <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_shared_memory=verified independent native duplicate of app-owned Java SharedMemory on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_hardware_buffer=verified independent app HardwareBuffer owners across JNI on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_hardware_buffer_identity=same allocation across JNI handoffs with different identity for a separate allocation' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_motion=verified native app MotionEvent copy and batched axes after recycle on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_key=verified app key metadata including device scan and flags with wrong Java type refusal on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_multi_motion=verified two reordered app pointers, historical axes and distinct current coordinate spaces on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_surface=verified independent app Surface references across JNI on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_buffer_rotation=applied and cleared native rotation on a private producer' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_surface_texture=verified retained app SurfaceTexture producer and Java lifetime on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_yuv_producer_fence=received a real producer sync-file before accessing the app YUV frame' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_yuv_cancel_wait=verified cancelled YUV wait retains the same producer fence and exact frame bytes' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_reliable_document_save=verified exact synthetic write and provider error on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_reliable_document_import=verified exact bounded staged import, failed pipe and no replacement on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_open_cancel=verified pre-cancel, cancel during provider open and one-shot reuse rejection on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_pipe_cancel=verified exact-limit EOF, overflow, peer error, deadline and cancel before writer release on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_import_session=verified one Rust cancel session across provider open and FIFO read on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_incoming_dial_prefill=verified platform URI plain dial prefill classification without launching a dialer' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_generated_audio_focus_listener=verified Rust-generated signed focus callback and SDK request construction without requesting focus' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_generated_communication_listener=verified Rust-generated route callback ABI and exact SDK add/remove without route changes' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_audio_output_profiles=verified connected output profile snapshot without capture or routing on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_persist_refusal=verified ART refuses unoffered document READ even when an Intent advertises flags' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1

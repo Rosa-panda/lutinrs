@@ -1,0 +1,7 @@
+kind = "interface"
+class = "Ldev/lutinrs/cli/ExampleCallback;"
+interface = "Ljava/lang/Runnable;"
+
+[[methods]]
+name = "run"
+ret = "V"

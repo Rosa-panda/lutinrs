@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Build a private fixed-data provider APK for disposable cross-UID checks."""
+import argparse
+from pathlib import Path
+import re
+import shutil
+import tempfile
+import zipfile
+
+from build_cloud_smoke_apk import run
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build-tools", type=Path, required=True)
+    parser.add_argument("--android-jar", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    sdk = args.build_tools.resolve()
+    platform = args.android_jar.resolve()
+    src = Path(__file__).resolve().with_name("art") / "document-grant-provider"
+    if args.output.exists():
+        parser.error("refusing to overwrite a fixture APK")
+    with tempfile.TemporaryDirectory(prefix="lutinrs-doc-grant-") as directory:
+        root = Path(directory)
+        compiled = root / "classes"
+        compiled.mkdir()
+        sources = [src / "OfferActivity.java", src / "SyntheticDocumentProvider.java"]
+        run("javac", "-source", "8", "-target", "8", "-bootclasspath", platform,
+            "-d", compiled, *sources)
+        run(sdk / "d8", "--min-api", "35", "--lib", platform, "--output", root,
+            *sorted(compiled.rglob("*.class")))
+        unsigned = root / "unsigned.apk"
+        run(sdk / "aapt", "package", "-f", "-M", src / "AndroidManifest.xml",
+            "-I", platform, "-F", unsigned)
+        with zipfile.ZipFile(unsigned, "a") as result:
+            result.write(root / "classes.dex", "classes.dex", compress_type=zipfile.ZIP_STORED)
+        aligned = root / "aligned.apk"
+        run(sdk / "zipalign", "-f", "4", unsigned, aligned)
+        key = root / "disposable.jks"
+        run("keytool", "-genkeypair", "-keystore", key, "-storepass", "android",
+            "-keypass", "android", "-alias", "fixture", "-dname",
+            "CN=LutinRS Disposable Grant Provider", "-keyalg", "RSA",
+            "-keysize", "2048", "-validity", "30", "-storetype", "JKS")
+        signed = root / "signed.apk"
+        run(sdk / "apksigner", "sign", "--ks", key, "--ks-key-alias", "fixture",
+            "--ks-pass", "pass:android", "--key-pass", "pass:android", "--out", signed, aligned)
+        run(sdk / "apksigner", "verify", signed)
+        tree = run(sdk / "aapt", "dump", "xmltree", signed, "AndroidManifest.xml", capture=True)
+        badging = run(sdk / "aapt", "dump", "badging", signed, capture=True)
+        if "package: name='dev.lutinrs.document.fixture'" not in badging or re.search(r"(?m)^uses-permission", badging):
+            raise ValueError("fixture APK package or permission mismatch")
+        providers = re.findall(r"(?m)^ *E: provider[^\n]*\n((?: +A:[^\n]*\n)*)", tree)
+        if len(providers) != 1 or not all(re.search(pattern, providers[0]) for pattern in (
+            r'android:exported[^=]*=\(type 0x12\)0x0(?:\s|$)',
+            r'android:grantUriPermissions[^=]*=\(type 0x12\)0xffffffff(?:\s|$)',
+            r'android:authorities[^=]*="dev\.lutinrs\.document\.fixture\.provider"',
+        )):
+            raise ValueError("test provider must be private and declare URI grants")
+        with signed.open("rb") as source, args.output.open("xb") as output:
+            shutil.copyfileobj(source, output)
+
+
+if __name__ == "__main__":
+    main()

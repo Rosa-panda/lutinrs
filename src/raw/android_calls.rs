@@ -1,0 +1,166 @@
+//! Shared helpers for Android APIs using known JNI signatures.
+use super::super::{Env, Error, LocalClass, OwnedRef};
+use core::{
+    ffi::{c_void, CStr},
+    ptr::{addr_of, NonNull},
+};
+
+pub(super) fn method_id(
+    env: &Env<'_>,
+    class: &LocalClass<'_, '_>,
+    name: &CStr,
+    signature: &CStr,
+    operation: &'static str,
+) -> Result<NonNull<c_void>, Error> {
+    let table = env.ready_table()?;
+    // SAFETY: slot 33 is GetMethodID and all private callers pass a class
+    // from this env with live JNI C strings for the known descriptors.
+    let get = unsafe { addr_of!((*table).get_method_id).read() }
+        .ok_or(Error::MissingFunction("GetMethodID"))?;
+    let id = unsafe {
+        get(
+            env.ptr.as_ptr(),
+            class.0.ptr.as_ptr(),
+            name.as_ptr(),
+            signature.as_ptr(),
+        )
+    };
+    env.checked_pointer(id, operation)
+}
+
+pub(super) fn copy_string(value: OwnedRef<'_, '_>) -> Result<String, Error> {
+    copy_string_bounded(value, usize::MAX).map(|(text, _)| text)
+}
+
+/// Return decoded text and the exact Java UTF-16 length.
+pub(super) fn copy_string_bounded(
+    value: OwnedRef<'_, '_>,
+    max_units: usize,
+) -> Result<(String, usize), Error> {
+    let env = value.env;
+    let table = env.ready_table()?;
+    // SAFETY: the caller obtained a String via an exact return descriptor.
+    let (len, copy) = unsafe {
+        (
+            addr_of!((*table).get_string_length).read(),
+            addr_of!((*table).get_string_region).read(),
+        )
+    };
+    let len = len.ok_or(Error::MissingFunction("GetStringLength"))?;
+    let len = unsafe { len(env.ptr.as_ptr(), value.ptr.as_ptr()) };
+    if env.exception_pending()? {
+        return Err(Error::PendingException);
+    }
+    let size = usize::try_from(len).map_err(|_| Error::StringTooLong)?;
+    if size > max_units {
+        return Err(Error::StringTooLong);
+    }
+    if size == 0 {
+        return Ok((String::new(), 0));
+    }
+    let copy = copy.ok_or(Error::MissingFunction("GetStringRegion"))?;
+    let mut units = Vec::new();
+    units
+        .try_reserve_exact(size)
+        .map_err(|_| Error::ArrayAllocationFailed)?;
+    units.resize(size, 0_u16);
+    // SAFETY: String is immutable; the region length just returned by the
+    // JVM fits in the live output buffer of size UTF-16 units.
+    unsafe {
+        copy(
+            env.ptr.as_ptr(),
+            value.ptr.as_ptr(),
+            0,
+            len,
+            units.as_mut_ptr(),
+        )
+    };
+    if env.exception_pending()? {
+        return Err(Error::PendingException);
+    }
+    String::from_utf16(&units)
+        .map(|text| (text, size))
+        .map_err(|_| Error::InvalidUtf16)
+}
+
+/// Caller supplies a live receiver with a matching zero-argument object signature.
+pub(super) unsafe fn object_no_args<'env, 'thread>(
+    env: &'env Env<'thread>,
+    receiver: NonNull<c_void>,
+    class: &LocalClass<'_, '_>,
+    name: &CStr,
+    signature: &CStr,
+    operation: &'static str,
+) -> Result<OwnedRef<'env, 'thread>, Error> {
+    let method = method_id(env, class, name, signature, operation)?;
+    let table = env.table()?;
+    // SAFETY: read the exact typed JNI slots already checked against the NDK.
+    let (call, delete) = unsafe {
+        (
+            addr_of!((*table).call_object_method_a).read(),
+            addr_of!((*table).delete_local_ref).read(),
+        )
+    };
+    let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
+    let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+    // SAFETY: callers supply a live receiver and a known zero-argument object signature.
+    let value = unsafe {
+        call(
+            env.ptr.as_ptr(),
+            receiver.as_ptr(),
+            method.as_ptr(),
+            core::ptr::null(),
+        )
+    };
+    env.owned_ref(value, delete, operation)
+}
+
+/// Copy an owned Java String[] through bounded local references.
+/// # Safety
+/// array must be a live Java String[] in its Env.
+pub(super) unsafe fn copy_string_array(
+    array: OwnedRef<'_, '_>,
+    max_elements: usize,
+    max_utf16_units: usize,
+) -> Result<Vec<Option<String>>, Error> {
+    let env = array.env;
+    let table = env.ready_table()?;
+    // SAFETY: exact array slots.
+    let (length, get, delete) = unsafe {
+        (
+            addr_of!((*table).get_array_length).read(),
+            addr_of!((*table).get_object_array_element).read(),
+            addr_of!((*table).delete_local_ref).read(),
+        )
+    };
+    let length = length.ok_or(Error::MissingFunction("GetArrayLength"))?;
+    let get = get.ok_or(Error::MissingFunction("GetObjectArrayElement"))?;
+    let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+    // SAFETY: caller guarantees live String[].
+    let len = unsafe { length(env.ptr.as_ptr(), array.ptr.as_ptr()) };
+    if env.exception_pending()? {
+        return Err(Error::PendingException);
+    }
+    let count = usize::try_from(len).map_err(|_| Error::ArrayTooLarge)?;
+    if count > max_elements {
+        return Err(Error::ArrayTooLarge);
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(count)
+        .map_err(|_| Error::ArrayAllocationFailed)?;
+    let mut remaining = max_utf16_units;
+    for index in 0..len {
+        // SAFETY: in-bounds index, valid String[] element or null.
+        let raw = unsafe { get(env.ptr.as_ptr(), array.ptr.as_ptr(), index) };
+        match env.owned_ref(raw, delete, "String[] element") {
+            Ok(value) => {
+                let (text, units) = copy_string_bounded(value, remaining)?;
+                remaining -= units;
+                out.push(Some(text));
+            }
+            Err(Error::NullResult(_)) => out.push(None),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(out)
+}

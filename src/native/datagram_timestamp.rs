@@ -1,0 +1,780 @@
+//! Bounded native datagram I/O for an application-owned, connected UDP socket.
+use core::{ffi::c_void, mem::size_of, ptr};
+use std::{
+    io,
+    net::UdpSocket,
+    os::fd::{AsFd, AsRawFd, BorrowedFd},
+};
+
+#[path = "tcp_inq.rs"]
+mod tcp_inq;
+pub use tcp_inq::{TcpInqRead, TcpInqReader, TcpReceiveQueueHint, MAX_TCP_INQ_READ_VECTORS};
+
+const SOL_SOCKET: i32 = 1;
+const SO_TIMESTAMPNS_NEW: i32 = 64;
+const SO_RXQ_OVFL: i32 = 40;
+const MSG_PEEK: i32 = 2;
+const MSG_CTRUNC: i32 = 8;
+const MSG_TRUNC: i32 = 0x20;
+const MSG_DONTWAIT: i32 = 0x40;
+const CMSG_HEADER: usize = size_of::<usize>() + 8;
+const CONTROL_WORDS: usize = 16;
+/// Maximum number of datagrams drained by one bounded native batch.
+pub const MAX_TIMESTAMPED_DATAGRAM_BATCH: usize = 8;
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Iovec {
+    base: *mut c_void,
+    len: usize,
+}
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Message {
+    name: *mut c_void,
+    name_len: u32,
+    iov: *mut Iovec,
+    iov_len: usize,
+    ancillary: *mut c_void,
+    ancillary_len: usize,
+    flags: i32,
+}
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct MultiMessage {
+    message: Message,
+    transferred: u32,
+}
+impl Message {
+    const EMPTY: Self = Self {
+        name: ptr::null_mut(),
+        name_len: 0,
+        iov: ptr::null_mut(),
+        iov_len: 0,
+        ancillary: ptr::null_mut(),
+        ancillary_len: 0,
+        flags: 0,
+    };
+}
+const _: () = {
+    let word = size_of::<usize>();
+    assert!(size_of::<Iovec>() == 2 * word);
+    assert!(size_of::<Message>() == 7 * word);
+    assert!(size_of::<MultiMessage>() == 8 * word);
+    assert!(core::mem::offset_of!(MultiMessage, transferred) == 7 * word);
+    assert!(core::mem::offset_of!(Message, iov) == 2 * word);
+    assert!(core::mem::offset_of!(Message, ancillary) == 4 * word);
+    assert!(core::mem::offset_of!(Message, flags) == 6 * word);
+};
+
+#[link(name = "c")]
+unsafe extern "C" {
+    fn setsockopt(fd: i32, level: i32, option: i32, value: *const c_void, length: u32) -> i32;
+    fn sendmmsg(fd: i32, messages: *const MultiMessage, count: u32, flags: i32) -> i32;
+    fn recvmsg(fd: i32, message: *mut Message, flags: i32) -> isize;
+    fn recv(fd: i32, buffer: *mut c_void, size: usize, flags: i32) -> isize;
+    // Only a null timeout is used: no platform time_t layout is assumed.
+    fn recvmmsg(
+        fd: i32,
+        messages: *mut MultiMessage,
+        count: u32,
+        flags: i32,
+        timeout: *mut c_void,
+    ) -> i32;
+}
+
+/// Observe the full payload length of the next datagram on an app-owned
+/// UDP socket. None means no packet was immediately available, distinct
+/// from Some(0), a queued zero-byte datagram. Does not consume the packet,
+/// return the sender address, allocate, or change the socket's mode.
+/// The result is a hint if another receiver uses this socket concurrently.
+pub fn next_udp_datagram_size(socket: &UdpSocket) -> io::Result<Option<usize>> {
+    let mut byte = 0_u8;
+    // SAFETY: Linux/Bionic will write at most this one-byte buffer.
+    // MSG_TRUNC supplies the complete UDP payload length as a return
+    // value, MSG_PEEK keeps the record queued, and DONTWAIT is per call.
+    let result = unsafe {
+        recv(
+            socket.as_raw_fd(),
+            (&mut byte as *mut u8).cast(),
+            1,
+            MSG_PEEK | MSG_TRUNC | MSG_DONTWAIT,
+        )
+    };
+    if result >= 0 {
+        return Ok(Some(result as usize));
+    }
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::WouldBlock {
+        Ok(None)
+    } else {
+        Err(error)
+    }
+}
+
+/// Software ingress timestamp in the kernel's realtime clock domain. It
+/// can step when wall time is adjusted; do not use as a media or boot clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DatagramRealtime {
+    pub seconds: i64,
+    pub nanoseconds: u32,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatagramStamp {
+    Realtime(DatagramRealtime),
+    Absent,
+    TruncatedControl,
+    InvalidControl,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatagramQueueDrops {
+    /// Cumulative kernel receive-queue count carried by this datagram.
+    /// This is a wrapping u32, not a delta or network loss estimate.
+    Cumulative(u32),
+    /// No count record: not equivalent to zero known drops.
+    Absent,
+    TruncatedControl,
+    InvalidControl,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReceivedDatagram {
+    /// Bytes written into the caller-supplied buffer.
+    pub copied: usize,
+    /// The native stack discarded the remainder of this datagram.
+    pub payload_truncated: bool,
+    pub stamp: DatagramStamp,
+    pub queue_drops: DatagramQueueDrops,
+}
+
+/// One application-owned, already-connected UDP socket with software
+/// ingress timestamps. Construction only sets a socket option; nothing is
+/// transmitted unless the application explicitly supplies a send batch.
+pub struct TimestampedUdp(UdpSocket);
+impl TimestampedUdp {
+    /// Opt in on a socket already connected by the application. The option
+    /// applies to its native descriptor and any duplicated aliases, which
+    /// must not concurrently reconfigure or receive from this socket.
+    /// No fallback to the legacy 32-bit timestamp layout is attempted.
+    pub fn new(socket: UdpSocket) -> Result<Self, (UdpSocket, io::Error)> {
+        if let Err(error) = socket.peer_addr() {
+            return Err((socket, error));
+        }
+        if let Err(error) = set_socket_int(&socket, SO_TIMESTAMPNS_NEW, 1) {
+            return Err((socket, error));
+        }
+        Ok(Self(socket))
+    }
+
+    /// Read the same socket's cached path MTU without changing its timestamp or queue options.
+    pub fn path_mtu(&self) -> io::Result<super::ConnectedUdpPathMtu> {
+        super::connected_udp_path_mtu(&self.0)
+    }
+
+    /// Opt in to kernel SO_RXQ_OVFL records on this socket. Changing this
+    /// option does not read, drain, resize, or otherwise alter its queue.
+    pub fn enable_queue_drop_count(&mut self) -> io::Result<()> {
+        set_socket_int(&self.0, SO_RXQ_OVFL, 1)
+    }
+
+    /// Send a bounded batch through this very same connected UDP socket.
+    /// Receive timestamping stays enabled, with no clone or extra descriptor.
+    /// See [ConnectedUdpBatchSender::try_send_batch] for prefix semantics.
+    pub fn try_send_batch(&mut self, datagrams: &[DatagramParts<'_>]) -> io::Result<usize> {
+        send_connected_batch(&self.0, datagrams)
+    }
+
+    /// Nonblocking for this receive only. None means there is no ready
+    /// datagram, not that the app received an empty valid datagram.
+    /// MSG_TRUNC and MSG_CTRUNC remain independent observations.
+    pub fn try_receive(&mut self, dest: &mut [u8]) -> io::Result<Option<ReceivedDatagram>> {
+        // A word-aligned, zero-initialized ancillary area: native padding
+        // is never interpreted as a timestamp or exposed to callers.
+        let mut ancillary = [0_usize; CONTROL_WORDS];
+        let mut iov = Iovec {
+            base: dest.as_mut_ptr().cast(),
+            len: dest.len(),
+        };
+        let mut message = Message {
+            name: ptr::null_mut(),
+            name_len: 0,
+            iov: &mut iov,
+            iov_len: 1,
+            ancillary: ancillary.as_mut_ptr().cast(),
+            ancillary_len: size_of_val(&ancillary),
+            flags: 0,
+        };
+        // SAFETY: exact native live layout and bounded current buffers.
+        // MSG_DONTWAIT does not turn the app's descriptor nonblocking.
+        let count = unsafe { recvmsg(self.0.as_raw_fd(), &mut message, MSG_DONTWAIT) };
+        if count < 0 {
+            let error = io::Error::last_os_error();
+            return if error.kind() == io::ErrorKind::WouldBlock {
+                Ok(None)
+            } else {
+                Err(error)
+            };
+        }
+        decode_datagram(count as usize, dest.len(), &message, &ancillary).map(Some)
+    }
+
+    /// Drain at most eight already-ready datagrams with one native
+    /// receive call. A valid request clears reports first; only the
+    /// returned prefix is filled. Each datagram keeps its own original
+    /// payload and ancillary truncation observations.
+    pub fn try_receive_batch(
+        &mut self,
+        buffers: &mut [&mut [u8]],
+        reports: &mut [Option<ReceivedDatagram>],
+    ) -> io::Result<usize> {
+        let count = buffers.len();
+        if count == 0 || count > MAX_TIMESTAMPED_DATAGRAM_BATCH || reports.len() != count {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected one to eight buffers and matching reports",
+            ));
+        }
+        reports.fill(None);
+        let mut vectors = [Iovec {
+            base: ptr::null_mut(),
+            len: 0,
+        }; MAX_TIMESTAMPED_DATAGRAM_BATCH];
+        let mut controls = [[0_usize; CONTROL_WORDS]; MAX_TIMESTAMPED_DATAGRAM_BATCH];
+        let mut batch = [MultiMessage {
+            message: Message::EMPTY,
+            transferred: 0,
+        }; MAX_TIMESTAMPED_DATAGRAM_BATCH];
+        for (i, buffer) in buffers.iter_mut().enumerate() {
+            vectors[i] = Iovec {
+                base: buffer.as_mut_ptr().cast(),
+                len: buffer.len(),
+            };
+            batch[i].message = Message {
+                iov: &mut vectors[i],
+                iov_len: 1,
+                ancillary: controls[i].as_mut_ptr().cast(),
+                ancillary_len: size_of_val(&controls[i]),
+                ..Message::EMPTY
+            };
+        }
+        // SAFETY: each disjoint caller buffer and each distinct stack
+        // control area remains live through this exact native ABI. A null
+        // timeout and MSG_DONTWAIT forbid waiting for additional packets.
+        let received = unsafe {
+            recvmmsg(
+                self.0.as_raw_fd(),
+                batch.as_mut_ptr(),
+                count as u32,
+                MSG_DONTWAIT,
+                ptr::null_mut(),
+            )
+        };
+        if received < 0 {
+            let error = io::Error::last_os_error();
+            return if error.kind() == io::ErrorKind::WouldBlock {
+                Ok(0)
+            } else {
+                Err(error)
+            };
+        }
+        let received = received as usize;
+        if received > count {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "native datagram batch count exceeded request",
+            ));
+        }
+        let mut decoded = [None; MAX_TIMESTAMPED_DATAGRAM_BATCH];
+        for i in 0..received {
+            decoded[i] = Some(decode_datagram(
+                batch[i].transferred as usize,
+                buffers[i].len(),
+                &batch[i].message,
+                &controls[i],
+            )?);
+        }
+        reports[..received].copy_from_slice(&decoded[..received]);
+        Ok(received)
+    }
+}
+impl AsFd for TimestampedUdp {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+/// Maximum number of messages per native send, independent of socket buffer size.
+pub const MAX_CONNECTED_DATAGRAM_SEND_BATCH: usize = 8;
+
+/// A single UDP datagram assembled by the OS from two borrowed slices.
+/// Two empty slices request a valid zero-length datagram.
+#[derive(Debug, Clone, Copy)]
+pub struct DatagramParts<'a> {
+    pub header: &'a [u8],
+    pub payload: &'a [u8],
+}
+
+/// Send only to the peer of an application-owned, already-connected socket.
+pub struct ConnectedUdpBatchSender(UdpSocket);
+
+impl ConnectedUdpBatchSender {
+    /// On failure returns the original socket. The wrapper does not connect,
+    /// change the socket's flags, capture traffic, or choose destinations.
+    pub fn new(socket: UdpSocket) -> Result<Self, (UdpSocket, io::Error)> {
+        if let Err(error) = socket.peer_addr() {
+            return Err((socket, error));
+        }
+        Ok(Self(socket))
+    }
+
+    /// Read the cached path MTU for this sender's existing connection.
+    pub fn path_mtu(&self) -> io::Result<super::ConnectedUdpPathMtu> {
+        super::connected_udp_path_mtu(&self.0)
+    }
+
+    /// Offer one to eight datagrams to the kernel with one nonblocking call.
+    ///
+    /// A success value is the accepted prefix (not remote delivery); offer
+    /// only the remaining suffix after partial progress. Zero means the
+    /// socket would block. A later error may be masked by a nonempty prefix.
+    /// Do not configure duplicated aliases (e.g. UDP cork/GSO) concurrently
+    /// or otherwise use settings that change datagram boundaries.
+    pub fn try_send_batch(&mut self, datagrams: &[DatagramParts<'_>]) -> io::Result<usize> {
+        send_connected_batch(&self.0, datagrams)
+    }
+}
+
+impl AsFd for ConnectedUdpBatchSender {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+fn send_connected_batch(socket: &UdpSocket, datagrams: &[DatagramParts<'_>]) -> io::Result<usize> {
+    let count = datagrams.len();
+    if count == 0 || count > MAX_CONNECTED_DATAGRAM_SEND_BATCH {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected one to eight datagrams",
+        ));
+    }
+    let empty = Iovec {
+        base: ptr::null_mut(),
+        len: 0,
+    };
+    let mut vectors = [[empty; 2]; MAX_CONNECTED_DATAGRAM_SEND_BATCH];
+    let mut batch = [MultiMessage {
+        message: Message::EMPTY,
+        transferred: 0,
+    }; MAX_CONNECTED_DATAGRAM_SEND_BATCH];
+    for (i, packet) in datagrams.iter().enumerate() {
+        for (vector, bytes) in vectors[i].iter_mut().zip([packet.header, packet.payload]) {
+            *vector = Iovec {
+                base: bytes.as_ptr().cast_mut().cast(),
+                len: bytes.len(),
+            };
+        }
+        batch[i].message.iov = vectors[i].as_mut_ptr();
+        batch[i].message.iov_len = 2;
+    }
+    // SAFETY: exact C layouts; the OS reads live iovecs and the immutable
+    // byte slices, and writes message counts into our writable stack batch.
+    // Bionic declares a const mmsghdr pointer despite this output.
+    let messages = batch.as_mut_ptr();
+    let accepted = unsafe {
+        sendmmsg(
+            socket.as_raw_fd(),
+            messages.cast_const(),
+            count as u32,
+            MSG_DONTWAIT,
+        )
+    };
+    if accepted < 0 {
+        let error = io::Error::last_os_error();
+        return if error.kind() == io::ErrorKind::WouldBlock {
+            Ok(0)
+        } else {
+            Err(error)
+        };
+    }
+    if accepted as usize > count {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "native datagram send exceeded request",
+        ));
+    }
+    Ok(accepted as usize)
+}
+
+fn decode_datagram(
+    copied: usize,
+    capacity: usize,
+    message: &Message,
+    ancillary: &[usize; CONTROL_WORDS],
+) -> io::Result<ReceivedDatagram> {
+    if copied > capacity || message.ancillary_len > size_of_val(ancillary) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "native datagram footprint exceeded its destination",
+        ));
+    }
+    let (stamp, queue_drops) = if message.flags & MSG_CTRUNC != 0 {
+        (
+            DatagramStamp::TruncatedControl,
+            DatagramQueueDrops::TruncatedControl,
+        )
+    } else {
+        // SAFETY: native reported a validated length in this initialized buffer.
+        let bytes = unsafe {
+            core::slice::from_raw_parts(ancillary.as_ptr().cast(), message.ancillary_len)
+        };
+        parse_ancillary(bytes)
+    };
+    Ok(ReceivedDatagram {
+        copied,
+        payload_truncated: message.flags & MSG_TRUNC != 0,
+        stamp,
+        queue_drops,
+    })
+}
+
+fn set_socket_int(socket: &UdpSocket, option: i32, value: i32) -> io::Result<()> {
+    // SAFETY: exact Linux/Bionic integer option, live own V4/V6 UDP fd.
+    let status = unsafe {
+        setsockopt(
+            socket.as_raw_fd(),
+            SOL_SOCKET,
+            option,
+            ptr::from_ref(&value).cast(),
+            size_of::<i32>() as u32,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn take_control_record<'a>(bytes: &mut &'a [u8]) -> Option<(i32, i32, &'a [u8])> {
+    let word = size_of::<usize>();
+    let current = *bytes;
+    let header = current.get(..CMSG_HEADER)?;
+    let len = usize::from_ne_bytes(header[..word].try_into().ok()?);
+    if len < CMSG_HEADER || len > current.len() {
+        return None;
+    }
+    let level = i32::from_ne_bytes(header[word..word + 4].try_into().ok()?);
+    let kind = i32::from_ne_bytes(header[word + 4..word + 8].try_into().ok()?);
+    let payload = &current[CMSG_HEADER..len];
+    let aligned = len.checked_add(word - 1)? & !(word - 1);
+    *bytes = &current[aligned.min(current.len())..];
+    Some((level, kind, payload))
+}
+
+fn parse_ancillary(mut bytes: &[u8]) -> (DatagramStamp, DatagramQueueDrops) {
+    let invalid = (
+        DatagramStamp::InvalidControl,
+        DatagramQueueDrops::InvalidControl,
+    );
+    let (mut stamp, mut drops) = (None, None);
+    while !bytes.is_empty() {
+        let Some((level, kind, payload)) = take_control_record(&mut bytes) else {
+            return invalid;
+        };
+        match (level, kind) {
+            (SOL_SOCKET, SO_TIMESTAMPNS_NEW) => {
+                if stamp.is_some() || payload.len() != 16 {
+                    return invalid;
+                }
+                let seconds = i64::from_ne_bytes(payload[..8].try_into().unwrap());
+                let nanoseconds = i64::from_ne_bytes(payload[8..].try_into().unwrap());
+                if !(0..1_000_000_000).contains(&nanoseconds) {
+                    return invalid;
+                }
+                stamp = Some(DatagramRealtime {
+                    seconds,
+                    nanoseconds: nanoseconds as u32,
+                });
+            }
+            (SOL_SOCKET, SO_RXQ_OVFL) => {
+                let Ok(raw) = payload.try_into() else {
+                    return invalid;
+                };
+                if drops.replace(u32::from_ne_bytes(raw)).is_some() {
+                    return invalid;
+                }
+            }
+            _ => {}
+        }
+    }
+    (
+        stamp.map_or(DatagramStamp::Absent, DatagramStamp::Realtime),
+        drops.map_or(DatagramQueueDrops::Absent, DatagramQueueDrops::Cumulative),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn udp_peek_distinguishes_empty_queue_and_empty_packet_without_consuming_either() {
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+        receiver.set_read_timeout(Some(std::time::Duration::from_secs(1))).unwrap();
+        sender.connect(receiver.local_addr().unwrap()).unwrap();
+        receiver.connect(sender.local_addr().unwrap()).unwrap();
+        let mut storage = [0_u8; 8];
+        assert_eq!(next_udp_datagram_size(&receiver).unwrap(), None);
+        sender.send(&[]).unwrap();
+        assert_eq!(receiver.peek(&mut storage).unwrap(), 0);
+        assert_eq!(next_udp_datagram_size(&receiver).unwrap(), Some(0));
+        assert_eq!(next_udp_datagram_size(&receiver).unwrap(), Some(0));
+        assert_eq!(receiver.recv(&mut storage).unwrap(), 0);
+        sender.send(b"peek").unwrap();
+        assert_eq!(receiver.peek(&mut storage[..1]).unwrap(), 1);
+        assert_eq!(next_udp_datagram_size(&receiver).unwrap(), Some(4));
+        assert_eq!(receiver.recv(&mut storage).unwrap(), 4);
+        assert_eq!(&storage[..4], b"peek");
+        assert_eq!(next_udp_datagram_size(&receiver).unwrap(), None);
+    }
+
+    #[test]
+    fn same_timestamped_socket_sends_and_receives_without_a_clone() {
+        use std::{net::Ipv4Addr, time::Duration};
+        let first = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        peer.connect(first.local_addr().unwrap()).unwrap();
+        first.connect(peer.local_addr().unwrap()).unwrap();
+        let mut first = TimestampedUdp::new(first).ok().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        assert_eq!(
+            first
+                .try_send_batch(&[DatagramParts {
+                    header: b"p",
+                    payload: b"ing"
+                }])
+                .unwrap(),
+            1
+        );
+        let mut request = [0_u8; 4];
+        assert_eq!(peer.recv(&mut request).unwrap(), 4);
+        assert_eq!(&request, b"ping");
+        assert_eq!(peer.send(b"pong").unwrap(), 4);
+        let receipt = first.try_receive(&mut request).unwrap().unwrap();
+        assert_eq!(&request, b"pong");
+        assert_eq!(receipt.copied, 4);
+        assert!(matches!(receipt.stamp, DatagramStamp::Realtime(_)));
+    }
+
+    #[test]
+    fn batch_send_keeps_scatter_gather_boundaries_and_exact_partial_prefix() {
+        use std::{net::Ipv4Addr, time::Duration};
+        let receiver = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        receiver
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let sender = match ConnectedUdpBatchSender::new(sender) {
+            Err((socket, _)) => socket,
+            Ok(_) => panic!("accepted unconnected UDP"),
+        };
+        let address = receiver.local_addr().unwrap();
+        sender.connect(address).unwrap();
+        let mut sender = ConnectedUdpBatchSender::new(sender).ok().unwrap();
+        let first = DatagramParts {
+            header: b"ab",
+            payload: b"c",
+        };
+        let empty = DatagramParts {
+            header: b"",
+            payload: b"",
+        };
+        let tail = DatagramParts {
+            header: b"d",
+            payload: b"ef",
+        };
+        assert!(sender.try_send_batch(&[]).is_err());
+        assert!(sender.try_send_batch(&[first; 9]).is_err());
+        assert_eq!(sender.try_send_batch(&[first, empty]).unwrap(), 2);
+        let oversized = vec![0; 65_536];
+        let invalid = DatagramParts {
+            header: b"",
+            payload: &oversized,
+        };
+        assert_eq!(sender.try_send_batch(&[tail, invalid, first]).unwrap(), 1);
+        assert!(sender.try_send_batch(&[invalid]).is_err());
+        let mut data = [0_u8; 4];
+        for expected in [b"abc".as_slice(), b"", b"def"] {
+            let len = receiver.recv(&mut data).unwrap();
+            assert_eq!(&data[..len], expected);
+        }
+        receiver.set_nonblocking(true).unwrap();
+        assert_eq!(
+            receiver.recv(&mut data).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn checks_ancillary_length_duplicates_and_timestamp_domain() {
+        let mut record = Vec::new();
+        record.extend((CMSG_HEADER + 16).to_ne_bytes());
+        record.extend(SOL_SOCKET.to_ne_bytes());
+        record.extend(SO_TIMESTAMPNS_NEW.to_ne_bytes());
+        // Preserve signed realtime and the 64-bit ABI independent of time_t.
+        record.extend((-1_i64).to_ne_bytes());
+        record.extend((999_999_999_i64).to_ne_bytes());
+        assert_eq!(
+            parse_ancillary(&record).0,
+            DatagramStamp::Realtime(DatagramRealtime {
+                seconds: -1,
+                nanoseconds: 999_999_999
+            })
+        );
+        assert_eq!(
+            parse_ancillary(&record[..record.len() - 1]).0,
+            DatagramStamp::InvalidControl
+        );
+        assert_eq!(
+            parse_ancillary(&[record.as_slice(), &record].concat()).0,
+            DatagramStamp::InvalidControl
+        );
+        let last = record.len() - 8;
+        record[last..].copy_from_slice(&1_000_000_000_i64.to_ne_bytes());
+        assert_eq!(parse_ancillary(&record).0, DatagramStamp::InvalidControl);
+        assert_eq!(parse_ancillary(&[]).0, DatagramStamp::Absent);
+    }
+
+    #[test]
+    fn queue_counter_is_optional_and_wrapping_metadata() {
+        let mut record = Vec::new();
+        record.extend((CMSG_HEADER + 4).to_ne_bytes());
+        record.extend(SOL_SOCKET.to_ne_bytes());
+        record.extend(SO_RXQ_OVFL.to_ne_bytes());
+        record.extend(u32::MAX.to_ne_bytes());
+        assert_eq!(
+            parse_ancillary(&record),
+            (
+                DatagramStamp::Absent,
+                DatagramQueueDrops::Cumulative(u32::MAX)
+            )
+        );
+        assert_eq!(parse_ancillary(&[]).1, DatagramQueueDrops::Absent);
+        assert_eq!(
+            parse_ancillary(&record[..record.len() - 1]).1,
+            DatagramQueueDrops::InvalidControl
+        );
+    }
+
+    #[test]
+    fn batch_native_call_handles_truncation_empty_payload_and_unwritten_suffix() {
+        use std::net::Ipv4Addr;
+        let receive = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let send = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        receive.connect(send.local_addr().unwrap()).unwrap();
+        send.connect(receive.local_addr().unwrap()).unwrap();
+        let mut receive = TimestampedUdp::new(receive).unwrap();
+        let mut a = [0_u8; 2];
+        let mut b = [0_u8; 3];
+        let mut c = [0_u8; 4];
+        let mut d = [0x77_u8; 4];
+        let mut reports = [None; 4];
+        send.send(b"short").unwrap();
+        send.send(b"").unwrap();
+        send.send(b"tail").unwrap();
+        assert_eq!(
+            receive
+                .try_receive_batch(&mut [&mut a, &mut b, &mut c, &mut d], &mut reports)
+                .unwrap(),
+            3
+        );
+        assert_eq!(a, *b"sh");
+        assert_eq!(c, *b"tail");
+        assert_eq!(d, [0x77; 4]);
+        assert_eq!(reports[0].unwrap().copied, 2);
+        assert!(reports[0].unwrap().payload_truncated);
+        assert_eq!(reports[1].unwrap().copied, 0);
+        assert_eq!(reports[2].unwrap().copied, 4);
+        assert!(reports[..3]
+            .iter()
+            .all(|r| matches!(r.unwrap().stamp, DatagramStamp::Realtime(_))));
+        assert_eq!(reports[3], None);
+        assert_eq!(
+            receive
+                .try_receive_batch(&mut [&mut a, &mut b, &mut c, &mut d], &mut reports)
+                .unwrap(),
+            0
+        );
+        assert_eq!(reports, [None; 4]);
+        assert!(receive
+            .try_receive_batch(&mut [&mut a], &mut reports)
+            .is_err());
+    }
+
+    #[test]
+    fn overflow_marker_from_bounded_private_loopback_queue() {
+        use std::net::Ipv4Addr;
+        let receive = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let send = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        receive.connect(send.local_addr().unwrap()).unwrap();
+        send.connect(receive.local_addr().unwrap()).unwrap();
+        set_socket_int(&receive, 8, 4096).unwrap(); // SO_RCVBUF; disposable test only.
+        let mut receive = TimestampedUdp::new(receive).unwrap();
+        receive.enable_queue_drop_count().unwrap();
+        for _ in 0..64 {
+            send.send(&[0; 64]).unwrap();
+        }
+        let mut data = [0_u8; 64];
+        for _ in 0..64 {
+            if receive.try_receive(&mut data).unwrap().is_none() {
+                break;
+            }
+        }
+        send.send(b"done").unwrap();
+        let last = receive.try_receive(&mut data).unwrap().unwrap();
+        assert_eq!(&data[..last.copied], b"done");
+        assert!(matches!(last.stamp, DatagramStamp::Realtime(_)));
+        assert!(matches!(last.queue_drops, DatagramQueueDrops::Cumulative(n) if n > 0));
+    }
+
+    #[test]
+    fn kernel_loopback_distinguishes_short_datagram_empty_and_would_block() {
+        use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+        let receive = UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let send = UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        receive.connect(send.local_addr().unwrap()).unwrap();
+        send.connect(receive.local_addr().unwrap()).unwrap();
+        let mut receive = TimestampedUdp::new(receive).unwrap();
+        let mut dest = [0_u8; 3];
+        assert_eq!(receive.try_receive(&mut dest).unwrap(), None);
+        let before = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        send.send(b"hello").unwrap();
+        send.send(b"").unwrap();
+        let mut next = |dest: &mut [u8]| {
+            let deadline = Instant::now() + Duration::from_secs(1);
+            loop {
+                if let Some(received) = receive.try_receive(dest).unwrap() {
+                    break received;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+        };
+        let short = next(&mut dest);
+        assert_eq!(
+            (short.copied, short.payload_truncated, &dest),
+            (3, true, b"hel")
+        );
+        let empty = next(&mut dest);
+        assert_eq!((empty.copied, empty.payload_truncated), (0, false));
+        for returned in [short, empty] {
+            let DatagramStamp::Realtime(stamp) = returned.stamp else {
+                panic!("{:?}", returned.stamp);
+            };
+            // Loose comparison corroborates the realtime domain without
+            // assuming the test runner's wall clock is monotonically ordered.
+            assert!(stamp.seconds.abs_diff(before.as_secs() as i64) < 3);
+        }
+    }
+}

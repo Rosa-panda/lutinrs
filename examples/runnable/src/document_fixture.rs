@@ -1,0 +1,361 @@
+//! The isolated ART fixture writes only fixed synthetic bytes to an app-owned pipe.
+use core::{ffi::c_void, ptr::NonNull};
+use lutin_android_bridge::raw::{
+    android::{CreatedDocumentWriteError, DocumentCreation},
+    Env,
+};
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static PROVIDER_OPEN_ENTERED: AtomicBool = AtomicBool::new(false);
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_announcePendingOpen(
+    _: *mut c_void,
+    _: *mut c_void,
+) {
+    // Only this process's private test provider calls the fixture symbol.
+    PROVIDER_OPEN_ENTERED.store(true, Ordering::Release);
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_writeFixture(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+    intent: *mut c_void,
+    fail: u8,
+) -> i32 {
+    // SAFETY: this JNI frame belongs to the non-exported test-only provider.
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else {
+        return 1;
+    };
+    let Some(context) = NonNull::new(context) else {
+        return 2;
+    };
+    // SAFETY: this fixture supplies the fixed app-owned synthetic save result.
+    let Ok(result) = (unsafe { env.borrow_activity_result(32, -1, NonNull::new(intent)) }) else {
+        return 3;
+    };
+    let Ok(DocumentCreation::Created(document)) = (unsafe { result.document_creation(32) }) else {
+        return 4;
+    };
+    // SAFETY: all URI/Context/descriptor data belong to this local fixture.
+    let written = unsafe {
+        env.write_created_document(context, document, |fd| {
+            let mut writer = std::fs::File::from(fd.try_clone_to_owned()?);
+            if fail != 0 {
+                writer.write_all(b"LutinRS pipe")?;
+                Err(std::io::Error::other("synthetic abort"))
+            } else {
+                writer.write_all(b"LutinRS pipe fixture")
+            }
+        })
+    };
+    match (fail != 0, written) {
+        (false, Ok(Some(()))) | (true, Err(CreatedDocumentWriteError::Write(_))) => 0,
+        _ => {
+            // A JNI exception is represented by a nonzero fixture status.
+            let _ = env.discard_pending_exception();
+            5
+        }
+    }
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readFixture(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+    intent: *mut c_void,
+    scenario: i32,
+) -> i32 {
+    use lutin_android_bridge::{native::AtomicFileCommitError, raw::{
+        android::{DocumentImportError, DocumentOpenCancellation, DocumentOpenCancelRequest, DocumentPipeImportLimits,
+            DocumentPipeImportSession, DocumentPipeReadControl, DocumentSelection},
+        Error,
+    }};
+    use std::{ffi::OsStr, fs, path::PathBuf, sync::atomic::AtomicUsize};
+    const PAYLOAD: &[u8] = b"LutinRS import fixture";
+    const SENTINEL: &[u8] = b"keep existing";
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    // SAFETY: live JNI frame in the private ART fixture.
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 10 };
+    let Some(context) = NonNull::new(context) else { return 11 };
+    // SAFETY: locally synthesized one-request selection; provider is in the test APK.
+    let Ok(result) = (unsafe { env.borrow_activity_result(31, -1, NonNull::new(intent)) }) else { return 12 };
+    let Ok(DocumentSelection::SelectedContentUri(document)) = result.document_selection(31) else { return 13 };
+    let Ok(cache) = (unsafe { env.app_cache_dir(context) }) else { return 14 };
+    let root = cache.join(format!("lutinrs-import-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    if fs::create_dir(&root).is_err() {
+        return 15;
+    }
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            // Only the two known synthetic files owned by this test.
+            let _ = fs::remove_file(self.0.join("old"));
+            let _ = fs::remove_file(self.0.join("new"));
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    let Ok(directory) = fs::File::open(&root) else { return 16 };
+    if fs::write(root.join("old"), SENTINEL).is_err() {
+        return 17;
+    }
+    let target = if scenario == 3 { "old" } else { "new" };
+    let limit = if matches!(scenario, 2 | 8) { 5 } else { PAYLOAD.len() as u64 };
+    let Ok(vm) = env.java_vm() else { return 23 };
+    let cancellation = if (4..=5).contains(&scenario) {
+        let Ok(signal) = DocumentOpenCancellation::new(&env, &vm) else { return 24 };
+        Some(signal)
+    } else {
+        None
+    };
+    let session = if matches!(scenario, 6 | 12) {
+        let Ok(session) = DocumentPipeImportSession::new(&env, &vm) else { return 33 };
+        Some(session)
+    } else { None };
+    if scenario == 4 {
+        // Real separate attached Rust thread targets this one signal.
+        let signal = cancellation.as_ref().unwrap();
+        let status = std::thread::scope(|threads| threads.spawn(|| signal.request_cancel()).join());
+        if !matches!(status, Ok(Ok(DocumentOpenCancelRequest::Requested))) {
+            return 25;
+        }
+    }
+    // SAFETY: ephemeral private directory and app's synthetic picker result.
+    let open = || unsafe {
+        match cancellation.as_ref() {
+            Some(signal) => env.stage_selected_document_import_with_open_cancel(
+                context, &document, &directory, OsStr::new(target), limit, signal,
+            ),
+            None => env.stage_selected_document_import(context, &document, &directory, OsStr::new(target), limit),
+        }
+    };
+    let open_session = |owner: &DocumentPipeImportSession<'_, '_>| {
+        // SAFETY: this fixture uses the private provider and disjoint stage.
+        unsafe { env.stage_selected_document_pipe_import_with_session(
+            context, &document, &directory, OsStr::new(target),
+            DocumentPipeImportLimits { byte_limit: limit, readiness_budget: std::time::Duration::from_secs(4) }, owner,
+        ) }
+    };
+    fn wait_until_staged(root: &std::path::Path, limit: u64) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            let full = fs::read_dir(root).is_ok_and(|entries| entries.filter_map(Result::ok).any(|entry| {
+                entry.file_name().to_str().is_some_and(|name| name.starts_with(".lutinrs-stage-"))
+                    && entry.metadata().is_ok_and(|info| info.len() == limit)
+            }));
+            if full {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                return true;
+            }
+            if std::time::Instant::now() >= deadline { return false; }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+    let staged = if scenario == 6 {
+        use std::time::{Duration, Instant};
+        PROVIDER_OPEN_ENTERED.store(false, Ordering::Release);
+        let session = session.as_ref().unwrap();
+        let (result, request) = std::thread::scope(|threads| {
+            let control = threads.spawn(|| {
+                let deadline = Instant::now() + Duration::from_secs(4);
+                while !PROVIDER_OPEN_ENTERED.load(Ordering::Acquire) {
+                    if Instant::now() >= deadline { return None; }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Some(session.request_cancel())
+            });
+            (open_session(session), control.join())
+        });
+        if !matches!(request, Ok(Some(receipt))
+                if receipt.pipe.is_ok() && receipt.open == Ok(DocumentOpenCancelRequest::Requested)) {
+            let _ = env.discard_pending_exception();
+            return 29;
+        }
+        result
+    } else if scenario == 12 {
+        let session = session.as_ref().unwrap();
+        let (result, request) = std::thread::scope(|threads| {
+            let control = threads.spawn(|| wait_until_staged(&root, limit).then(|| session.request_cancel()));
+            (open_session(session), control.join())
+        });
+        if !matches!(request, Ok(Some(receipt))
+                if receipt.pipe.is_ok() && receipt.open == Ok(DocumentOpenCancelRequest::OpenFinished)) {
+            let _ = env.discard_pending_exception();
+            return 34;
+        }
+        result
+    } else if (7..=11).contains(&scenario) {
+        use std::time::Duration;
+        let Ok(counter) = lutin_android_bridge::native::NativeEventCounter::new() else { return 30 };
+        let read_pipe = || {
+            // SAFETY: same private synthetic document and directory; only
+            // this fixture drains the read end of the reliable pipe.
+            unsafe { env.stage_selected_document_pipe_import(context, &document, &directory,
+                OsStr::new(target), DocumentPipeReadControl {
+                    byte_limit: limit,
+                    readiness_budget: Duration::from_millis(if scenario == 10 { 300 } else { 4_000 }),
+                    cancellation: &counter,
+                })
+            }
+        };
+        if scenario == 11 {
+            let Ok(sender) = counter.sender() else { return 31 };
+            let (result, notified) = std::thread::scope(|threads| {
+                let control = threads.spawn(|| {
+                    wait_until_staged(&root, limit)
+                    && sender.notify(core::num::NonZeroU64::MIN).is_ok()
+            });
+                (read_pipe(), control.join())
+            });
+            if !matches!(notified, Ok(true)) {
+                let _ = env.discard_pending_exception();
+                return 32;
+            }
+            result
+        } else {
+            read_pipe()
+        }
+    } else {
+        open()
+    };
+    match (scenario, staged) {
+        (0 | 5 | 7, Ok(Some(import))) => {
+            if root.join("new").exists() || import.bytes() != PAYLOAD.len() as u64
+                    || !import.reliable_provider_status() || import.commit_if_absent().is_err()
+                    || !fs::read(root.join("new")).is_ok_and(|bytes| bytes == PAYLOAD) {
+                return 18;
+            }
+        }
+        (1 | 9, Err(DocumentImportError::ProviderReportedReadError))
+        | (2 | 8, Err(DocumentImportError::ByteLimitExceeded))
+        | (10, Err(DocumentImportError::PipeReadTimedOut))
+        | (11 | 12, Err(DocumentImportError::PipeReadCancelled)) => {
+            if root.join("new").exists() {
+                return 19;
+            }
+        }
+        (3, Ok(Some(import))) => {
+            if !matches!(import.commit_if_absent(), Err(AtomicFileCommitError::BeforePublish(error))
+                if error.kind() == std::io::ErrorKind::AlreadyExists) {
+                return 20;
+            }
+        }
+        (4 | 6, Err(DocumentImportError::Bridge(Error::PendingException))) => {
+            // Preserve Android's OperationCanceledException for the
+            // Java test to check. No JNI work for the completed signal.
+            let after = cancellation.as_ref().map_or_else(
+                || session.as_ref().unwrap().request_cancel().open,
+                DocumentOpenCancellation::request_cancel,
+            );
+            if after != Ok(DocumentOpenCancelRequest::OpenFinished)
+                    || root.join("new").exists() || !env.exception_pending().unwrap_or(false) {
+                let _ = env.discard_pending_exception();
+                return 26;
+            }
+        }
+        _ => {
+            let _ = env.discard_pending_exception();
+            return 21;
+        }
+    }
+    if scenario == 5 {
+        let signal = cancellation.as_ref().unwrap();
+        if !matches!(signal.request_cancel(), Ok(DocumentOpenCancelRequest::OpenFinished)) {
+            return 27;
+        }
+        // SAFETY: same disposable test input; production code must use a new signal.
+        if !matches!(unsafe { env.stage_selected_document_import_with_open_cancel(
+                context, &document, &directory, OsStr::new("unused"), limit, signal) },
+                Err(DocumentImportError::OpenSignalAlreadyUsed)) {
+            let _ = env.discard_pending_exception();
+            return 28;
+        }
+    }
+    // New publication leaves two files; failure must clean up staging.
+    if !fs::read(root.join("old")).is_ok_and(|bytes| bytes == SENTINEL)
+            || !fs::read_dir(&root).is_ok_and(|entries| entries.count() == if matches!(scenario, 0 | 5 | 7) { 2 } else { 1 }) {
+        // Do not hide an actual assertion failure behind an expected Java exception.
+        let _ = env.discard_pending_exception();
+        return 22;
+    }
+    0
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyMissingDocumentGrant(
+    ptr: *mut c_void, _: *mut c_void, context: *mut c_void, intent: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::{android::PersistableDocumentSelection as S, Error};
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 1 };
+    let Some(context) = NonNull::new(context) else { return 2 };
+    const URI: &str = "content://dev.lutinrs.runnable.fixture.save/never-granted";
+    if !matches!(unsafe { env.find_persisted_document_read(context, URI) }, Ok(None)) {
+        return 3;
+    }
+    // Synthetic ABI fixture only: this Intent was never delivered by the
+    // picker. Its flags must not create an actual system permission.
+    let Ok(result) = (unsafe { env.borrow_activity_result(31, -1, NonNull::new(intent)) }) else { return 4 };
+    let Ok(S::Offered(offer)) = (unsafe { result.persistable_document_read(31) }) else { return 5 };
+    match unsafe { env.take_persistable_document_read(context, offer) } {
+        // Deliberately let Java observe the actual platform exception class.
+        Err(Error::PendingException) => 6,
+        _ => 7,
+    }
+}
+
+const PERSISTENCE_FIXTURE_URI: &str = "content://dev.lutinrs.document.fixture.provider/synthetic";
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_takeDocumentRead(
+    ptr: *mut c_void, _: *mut c_void, context: *mut c_void, intent: *mut c_void, result_code: i32,
+) -> i32 {
+    use lutin_android_bridge::raw::android::PersistableDocumentSelection as S;
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 1 };
+    let Some(context) = NonNull::new(context) else { return 2 };
+    // This is the actual framework-delivered activity result from the
+    // separate fixed-fixture package, not a reconstructed Intent.
+    let Ok(result) = (unsafe { env.borrow_activity_result(31, result_code, NonNull::new(intent)) }) else { return 3 };
+    let Ok(S::Offered(offer)) = (unsafe { result.persistable_document_read(31) }) else { return 4 };
+    let Ok(taken) = (unsafe { env.take_persistable_document_read(context, offer) }) else { return 5 };
+    if taken.as_uri() != PERSISTENCE_FIXTURE_URI { return 6; }
+    if !matches!(unsafe { env.find_persisted_document_read(context, PERSISTENCE_FIXTURE_URI) }, Ok(Some(_))) {
+        return 7;
+    }
+    0
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_readAndReleaseDocument(
+    ptr: *mut c_void, _: *mut c_void, context: *mut c_void,
+) -> i32 {
+    use std::io::Read;
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 1 };
+    let Some(context) = NonNull::new(context) else { return 2 };
+    let Ok(Some(token)) = (unsafe { env.find_persisted_document_read(context, PERSISTENCE_FIXTURE_URI) }) else { return 3 };
+    if !matches!(
+        unsafe { env.selected_document_size(context, token.selection()) },
+        Ok(lutin_android_bridge::raw::android::SelectedDocumentSize::Known(5))
+    ) {
+        return 8;
+    }
+    let Ok(Some(fd)) = (unsafe { env.open_selected_document_read(context, token.selection()) }) else { return 4 };
+    {
+        let mut data = [0; 5];
+        let mut file = std::fs::File::from(fd);
+        if !matches!(file.read_exact(&mut data), Ok(()))
+            || data != *b"LUTIN" || !matches!(file.read(&mut [0]), Ok(0)) {
+            return 5;
+        }
+    }
+    if unsafe { env.release_persisted_document_read(context, &token) }.is_err() { return 6; }
+    if !matches!(unsafe { env.find_persisted_document_read(context, PERSISTENCE_FIXTURE_URI) }, Ok(None)) {
+        return 7;
+    }
+    0
+}

@@ -1,0 +1,469 @@
+//! App-owned directory notifications via Linux/Android inotify.
+use std::{
+    ffi::{c_char, CString, OsStr},
+    fs::File,
+    io::{self, Read},
+    os::{
+        fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
+        unix::ffi::OsStrExt,
+    },
+};
+
+const NONBLOCK: i32 = 0x800;
+const CLOEXEC: i32 = 0x80000;
+const ONLYDIR: u32 = 0x0100_0000;
+const OVERFLOW: u32 = 0x0000_4000;
+const IGNORED: u32 = 0x0000_8000;
+const UNMOUNT: u32 = 0x0000_2000;
+const DELETE_SELF: u32 = 0x0000_0400;
+const MOVE_SELF: u32 = 0x0000_0800;
+const IS_DIR: u32 = 0x4000_0000;
+const HEADER: usize = 16;
+/// Headroom for a complete event carrying a maximum-length Linux entry name.
+pub const MIN_DIRECTORY_EVENT_BYTES: usize = HEADER + 256;
+
+#[link(name = "c")]
+unsafe extern "C" {
+    fn inotify_init1(flags: i32) -> i32;
+    fn inotify_add_watch(fd: i32, path: *const c_char, mask: u32) -> i32;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DirectoryChangeFlags(u32);
+impl DirectoryChangeFlags {
+    pub fn raw(self) -> u32 {
+        self.0
+    }
+    pub fn is_directory(self) -> bool {
+        self.0 & IS_DIR != 0
+    }
+
+    pub const CREATED: u32 = 0x100;
+    pub const REMOVED: u32 = 0x200;
+    pub const MOVED_FROM: u32 = 0x40;
+    pub const MOVED_TO: u32 = 0x80;
+    pub const CLOSED_AFTER_WRITE: u32 = 0x08;
+    pub const ATTRIBUTE_CHANGED: u32 = 0x04;
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum DirectoryChange<'buffer> {
+    /// Byte-preserving entry name relative to the watched directory. Move
+    /// cookies can correlate a pair, but events may be missing after overflow.
+    Entry {
+        name: &'buffer OsStr,
+        flags: DirectoryChangeFlags,
+        move_cookie: u32,
+    },
+    /// Kernel watch queue overflowed. Cached directory state must be rebuilt.
+    RescanRequired,
+    /// The watched inode moved, disappeared, unmounted or stopped being watched.
+    DirectoryChanged,
+}
+
+/// Summarized invalidation for one app-directory entry. Flags may have
+/// been coalesced in the kernel and are not proof of the current file state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DirectoryTargetBatch {
+    /// Bitwise union of flags on the selected name in this batch.
+    pub flags: Option<DirectoryChangeFlags>,
+    /// Number of matching records, not number of kernel operations.
+    pub observed_events: usize,
+    pub rescan_required: bool,
+    pub directory_changed: bool,
+}
+impl DirectoryTargetBatch {
+    pub const fn needs_refresh(self) -> bool {
+        self.observed_events != 0 || self.rescan_required || self.directory_changed
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DirectoryTargetWait {
+    Refresh(DirectoryTargetBatch),
+    Cancelled,
+    TimedOut,
+}
+
+/// One watch over a caller-owned directory. Nonrecursive, and only watches
+/// the inode already opened by the caller; no scan or background thread.
+pub struct NativeDirectoryWatch {
+    fd: File,
+    watch: i32,
+}
+
+impl NativeDirectoryWatch {
+    pub fn new(app_directory: &File) -> io::Result<Self> {
+        if !app_directory.metadata()?.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected app directory",
+            ));
+        }
+        // Resolve a live caller-owned descriptor instead of reopening a
+        // pathname whose directory or symlink could have changed.
+        let path = CString::new(format!("/proc/self/fd/{}", app_directory.as_raw_fd()))
+            .map_err(|_| io::Error::other("invalid app directory descriptor"))?;
+        // SAFETY: exact Linux/Bionic ABI, public nonblocking/close-on-exec flags.
+        let raw = unsafe { inotify_init1(NONBLOCK | CLOEXEC) };
+        if raw < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: successful creation transfers an independent descriptor.
+        let fd = unsafe { File::from_raw_fd(raw) };
+        use DirectoryChangeFlags as F;
+        let mask = ONLYDIR
+            | DELETE_SELF
+            | MOVE_SELF
+            | F::CREATED
+            | F::REMOVED
+            | F::MOVED_FROM
+            | F::MOVED_TO
+            | F::CLOSED_AFTER_WRITE
+            | F::ATTRIBUTE_CHANGED;
+        // SAFETY: both caller directory and inotify descriptor are live, and
+        // path is a NUL-terminated procfd reference for that exact directory.
+        let watch = unsafe { inotify_add_watch(fd.as_raw_fd(), path.as_ptr(), mask) };
+        if watch < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self { fd, watch })
+    }
+
+    /// Duplicate only for native poll registration.
+    pub fn try_clone_poll_fd(&self) -> io::Result<OwnedFd> {
+        self.fd.try_clone().map(OwnedFd::from)
+    }
+
+    /// Read one available kernel batch into caller-owned reusable storage.
+    /// Names borrow this buffer. WouldBlock yields an empty iterator.
+    pub fn read_batch<'buffer>(
+        &mut self,
+        buffer: &'buffer mut [u8],
+    ) -> io::Result<DirectoryChanges<'buffer>> {
+        validate_scratch(buffer)?;
+        let n = match self.fd.read(buffer) {
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => 0,
+            Err(e) => return Err(e),
+        };
+        Ok(DirectoryChanges {
+            remaining: &buffer[..n],
+            watch: self.watch,
+        })
+    }
+
+    /// Consume one available batch for an exact, byte-preserved child
+    /// name. The watcher is dedicated to this check: unrelated entry
+    /// notices in this batch are consumed, but overflow and directory
+    /// watch changes always survive filtering. No rescan is performed.
+    pub fn read_target_batch(
+        &mut self,
+        target: &OsStr,
+        buffer: &mut [u8],
+    ) -> io::Result<DirectoryTargetBatch> {
+        validate_target(target)?;
+        summarize_target(target, self.read_batch(buffer)?)
+    }
+
+    /// Wait for the named entry or a directory lifecycle/overflow notice.
+    /// Unrelated records are consumed, so dedicate the watch to this target.
+    /// Cancellation wins if both descriptors are ready in the same poll
+    /// and consumes neither descriptor then. Past batches may already have
+    /// been read. Drain cancellation explicitly before trying again.
+    /// A zero timeout performs one poll and at most one batch read. No
+    /// reopening or rescan happens automatically.
+    pub fn wait_target_cancellable(
+        &mut self,
+        target: &OsStr,
+        buffer: &mut [u8],
+        timeout: std::time::Duration,
+        cancellation: &super::event_counter::NativeEventCounter,
+    ) -> io::Result<DirectoryTargetWait> {
+        use super::fence_wait::{read_or_cancel_once, wait_until_ready, CancellableReadiness};
+        use std::time::Instant;
+
+        validate_target(target)?;
+        validate_scratch(buffer)?;
+        let mut result = DirectoryTargetWait::TimedOut;
+        let cancel = cancellation.borrowed_poll_fd();
+        wait_until_ready(timeout, Instant::now, |millis| {
+            result = match read_or_cancel_once(self.fd.as_fd(), cancel, millis)? {
+                CancellableReadiness::Pending => return Ok(false),
+                CancellableReadiness::Cancelled => DirectoryTargetWait::Cancelled,
+                CancellableReadiness::Ready => {
+                    let batch = summarize_target(target, self.read_batch(buffer)?)?;
+                    if !batch.needs_refresh() {
+                        return Ok(false);
+                    }
+                    DirectoryTargetWait::Refresh(batch)
+                }
+            };
+            Ok(true)
+        })?;
+        Ok(result)
+    }
+}
+
+fn validate_scratch(buffer: &[u8]) -> io::Result<()> {
+    if buffer.len() < MIN_DIRECTORY_EVENT_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "inotify scratch too small"));
+    }
+    Ok(())
+}
+
+fn validate_target(target: &OsStr) -> io::Result<()> {
+    let bytes = target.as_bytes();
+    if bytes.is_empty()
+        || bytes.len() > 255
+        || matches!(bytes, b"." | b"..")
+        || bytes.contains(&b'/')
+        || bytes.contains(&0)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected one app directory entry name",
+        ));
+    }
+    Ok(())
+}
+
+pub struct DirectoryChanges<'buffer> {
+    remaining: &'buffer [u8],
+    watch: i32,
+}
+impl<'buffer> Iterator for DirectoryChanges<'buffer> {
+    type Item = io::Result<DirectoryChange<'buffer>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let remaining = self.remaining;
+        if remaining.is_empty() {
+            return None;
+        }
+        let invalid =
+            || io::Error::new(io::ErrorKind::InvalidData, "invalid native directory event");
+        let parsed = (|| {
+            let (header, tail) = remaining.split_at_checked(HEADER).ok_or_else(invalid)?;
+            let word =
+                |at| u32::from_ne_bytes(header[at..at + 4].try_into().expect("checked header"));
+            let wd = word(0) as i32;
+            let flags = word(4);
+            let cookie = word(8);
+            let len = word(12) as usize;
+            let (name, rest) = tail.split_at_checked(len).ok_or_else(invalid)?;
+            let event = if flags & OVERFLOW != 0 && wd == -1 {
+                DirectoryChange::RescanRequired
+            } else if wd != self.watch {
+                return Err(invalid());
+            } else if flags & (IGNORED | UNMOUNT | DELETE_SELF | MOVE_SELF) != 0 {
+                DirectoryChange::DirectoryChanged
+            } else {
+                let end = name
+                    .iter()
+                    .position(|b| *b == 0)
+                    .filter(|n| *n > 0)
+                    .ok_or_else(invalid)?;
+                DirectoryChange::Entry {
+                    name: OsStr::from_bytes(&name[..end]),
+                    flags: DirectoryChangeFlags(flags),
+                    move_cookie: cookie,
+                }
+            };
+            Ok((event, rest))
+        })();
+        match parsed {
+            Ok((event, rest)) => {
+                self.remaining = rest;
+                Some(Ok(event))
+            }
+            Err(error) => {
+                self.remaining = &[];
+                Some(Err(error))
+            }
+        }
+    }
+}
+
+fn summarize_target(
+    target: &OsStr,
+    events: DirectoryChanges<'_>,
+) -> io::Result<DirectoryTargetBatch> {
+    let mut result = DirectoryTargetBatch {
+        flags: None,
+        observed_events: 0,
+        rescan_required: false,
+        directory_changed: false,
+    };
+    for event in events {
+        match event? {
+            DirectoryChange::Entry { name, flags, .. } if name == target => {
+                let combined = result.flags.map_or(0, DirectoryChangeFlags::raw) | flags.raw();
+                result.flags = Some(DirectoryChangeFlags(combined));
+                result.observed_events = result.observed_events.saturating_add(1);
+            }
+            DirectoryChange::Entry { .. } => {}
+            DirectoryChange::RescanRequired => result.rescan_required = true,
+            DirectoryChange::DirectoryChanged => result.directory_changed = true,
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(wd: i32, mask: u32, cookie: u32, name: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for word in [wd as u32, mask, cookie, name.len() as u32] {
+            out.extend_from_slice(&word.to_ne_bytes());
+        }
+        out.extend_from_slice(name);
+        out
+    }
+
+    #[test]
+    fn target_filter_preserves_barriers_even_with_no_matching_names() {
+        let mut bytes = record(1, DirectoryChangeFlags::MOVED_TO, 31, b"other\0");
+        bytes.extend(record(-1, OVERFLOW, 0, &[]));
+        bytes.extend(record(1, IGNORED, 0, &[]));
+        let changes = summarize_target(
+            OsStr::new("target"),
+            DirectoryChanges {
+                remaining: &bytes,
+                watch: 1,
+            },
+        )
+        .unwrap();
+        assert!(changes.needs_refresh() && changes.rescan_required && changes.directory_changed);
+        assert_eq!((changes.flags, changes.observed_events), (None, 0));
+        let bytes = [
+            record(9, DirectoryChangeFlags::CREATED, 0, &[0xef, 0]),
+            record(9, DirectoryChangeFlags::CLOSED_AFTER_WRITE, 0, &[0xef, 0]),
+        ]
+        .concat();
+        let changes = summarize_target(
+            OsStr::from_bytes(&[0xef]),
+            DirectoryChanges {
+                remaining: &bytes,
+                watch: 9,
+            },
+        )
+        .unwrap();
+        assert!(changes.needs_refresh());
+        assert_eq!(changes.observed_events, 2);
+        assert_eq!(
+            changes.flags.unwrap().raw(),
+            DirectoryChangeFlags::CREATED | DirectoryChangeFlags::CLOSED_AFTER_WRITE
+        );
+    }
+
+    #[test]
+    fn parser_distinguishes_overflow_lifecycle_and_byte_preserving_names() {
+        let mut bytes = record(1, DirectoryChangeFlags::MOVED_TO, 9, &[0xe2, 0x00, 0, 0]);
+        bytes.extend(record(-1, OVERFLOW, 0, &[]));
+        bytes.extend(record(1, IGNORED, 0, &[]));
+        let mut batch = DirectoryChanges {
+            remaining: &bytes,
+            watch: 1,
+        };
+        let event = batch.next().unwrap().unwrap();
+        assert_eq!(
+            event,
+            DirectoryChange::Entry {
+                name: OsStr::from_bytes(&[0xe2]),
+                flags: DirectoryChangeFlags(DirectoryChangeFlags::MOVED_TO),
+                move_cookie: 9,
+            }
+        );
+        assert_eq!(
+            batch.next().unwrap().unwrap(),
+            DirectoryChange::RescanRequired
+        );
+        assert_eq!(
+            batch.next().unwrap().unwrap(),
+            DirectoryChange::DirectoryChanged
+        );
+        assert!(batch.next().is_none());
+    }
+
+    #[test]
+    fn parser_rejects_wrong_watch_and_truncated_records() {
+        let mut truncated = record(1, DirectoryChangeFlags::CREATED, 0, b"xyz\0");
+        truncated.pop();
+        for bad in [
+            vec![0; 15],
+            record(2, DirectoryChangeFlags::CREATED, 0, b"x\0"),
+            truncated,
+        ] {
+            let mut batch = DirectoryChanges {
+                remaining: &bad,
+                watch: 1,
+            };
+            assert_eq!(
+                batch.next().unwrap().unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert!(batch.next().is_none());
+        }
+    }
+
+    #[test]
+    fn linux_watch_reads_real_filesystem_event_and_drains() {
+        use std::{
+            path::PathBuf,
+            sync::atomic::{AtomicUsize, Ordering},
+        };
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "lutinrs-watch-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&path).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(self.0.join("only-fixture"));
+                let _ = std::fs::remove_file(self.0.join("unrelated"));
+                let _ = std::fs::remove_dir(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let root = File::open(&path).unwrap();
+        let mut watcher = NativeDirectoryWatch::new(&root).unwrap();
+        let mut scratch = [0; 4096];
+        assert!(watcher.read_batch(&mut scratch).unwrap().next().is_none());
+        std::fs::write(path.join("only-fixture"), b"data").unwrap();
+        let entries: Vec<_> = watcher
+            .read_batch(&mut scratch)
+            .unwrap()
+            .collect::<io::Result<_>>()
+            .unwrap();
+        assert!(entries.iter().any(|event| matches!(event, DirectoryChange::Entry { name, flags, .. }
+            if *name == "only-fixture" && flags.raw() & DirectoryChangeFlags::CLOSED_AFTER_WRITE != 0)));
+        assert!(watcher.read_batch(&mut scratch).unwrap().next().is_none());
+
+        use crate::native::NativeEventCounter;
+        use std::{num::NonZeroU64, time::Duration};
+        let mut cancel = NativeEventCounter::new().unwrap();
+        let name = OsStr::new("only-fixture");
+        std::fs::write(path.join("unrelated"), b"noise").unwrap();
+        assert_eq!(
+            watcher.wait_target_cancellable(name, &mut scratch, Duration::from_millis(5), &cancel).unwrap(),
+            DirectoryTargetWait::TimedOut,
+        );
+        std::fs::write(path.join(name), b"update").unwrap();
+        cancel.sender().unwrap().notify(NonZeroU64::MIN).unwrap();
+        assert_eq!(
+            watcher.wait_target_cancellable(name, &mut scratch, Duration::ZERO, &cancel).unwrap(),
+            DirectoryTargetWait::Cancelled,
+        );
+        assert_eq!(cancel.try_take().unwrap(), Some(NonZeroU64::MIN));
+        assert!(matches!(
+            watcher.wait_target_cancellable(name, &mut scratch, Duration::ZERO, &cancel).unwrap(),
+            DirectoryTargetWait::Refresh(batch)
+                if batch.flags.is_some_and(|flags| flags.raw() & DirectoryChangeFlags::CLOSED_AFTER_WRITE != 0)
+        ));
+    }
+}

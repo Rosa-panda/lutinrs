@@ -1,0 +1,53 @@
+package dev.lutinrs.document.fixture;
+
+import android.content.ContentProvider;
+import android.content.ContentValues;
+import android.database.Cursor;
+import android.database.MatrixCursor;
+import android.provider.OpenableColumns;
+import android.net.Uri;
+import android.os.ParcelFileDescriptor;
+import java.io.FileNotFoundException;
+import java.io.IOException;
+
+/** Private provider with a single fixed read-only synthetic byte stream. */
+public final class SyntheticDocumentProvider extends ContentProvider {
+    private static final byte[] PAYLOAD = {76, 85, 84, 73, 78};
+
+    @Override public boolean onCreate() { return true; }
+    @Override public String getType(Uri uri) {
+        return OfferActivity.DOCUMENT.equals(uri) ? "application/octet-stream" : null;
+    }
+    @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        if (!OfferActivity.DOCUMENT.equals(uri) || !"r".equals(mode))
+            throw new FileNotFoundException("fixture serves only the fixed document in read mode");
+        ParcelFileDescriptor read = null;
+        try {
+            ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
+            read = pipe[0];
+            try (ParcelFileDescriptor.AutoCloseOutputStream write = new ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])) {
+                write.write(PAYLOAD);
+            }
+            return read;
+        } catch (IOException failure) {
+            if (read != null) {
+                try { read.close(); } catch (IOException ignored) { }
+            }
+            FileNotFoundException error = new FileNotFoundException("fixture could not produce fixed data");
+            error.initCause(failure);
+            throw error;
+        }
+    }
+
+    @Override public Cursor query(Uri uri, String[] projection, String selection, String[] args, String sort) {
+        if (!OfferActivity.DOCUMENT.equals(uri) || projection == null || projection.length != 1
+                || !OpenableColumns.SIZE.equals(projection[0]) || selection != null || args != null || sort != null)
+            throw new UnsupportedOperationException("fixture only serves one exact size projection");
+        MatrixCursor result = new MatrixCursor(projection, 1);
+        result.addRow(new Object[] {Long.valueOf(PAYLOAD.length)});
+        return result;
+    }
+    @Override public Uri insert(Uri u, ContentValues v) { throw new UnsupportedOperationException(); }
+    @Override public int delete(Uri u, String a, String[] b) { throw new UnsupportedOperationException(); }
+    @Override public int update(Uri u, ContentValues v, String a, String[] b) { throw new UnsupportedOperationException(); }
+}

@@ -1,0 +1,478 @@
+name: Android emulator smoke
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'examples/runnable/**'
+      - 'examples/native-activity/**'
+      - 'tools/validation/check-native-core-emulator.sh'
+      - 'tools/validation/native_lifecycle.py'
+      - 'tools/validation/test_native_lifecycle.py'
+      - 'tools/validation/check-ndk-activity.sh'
+      - 'tools/validation/check-emulator-callback.sh'
+      - 'tools/validation/check_callback_apk.py'
+      - 'tools/validation/check-ndk-aaudio.sh'
+      - 'tools/validation/check-ndk-looper.sh'
+      - 'tools/validation/check-ndk-timer.sh'
+      - 'tools/validation/check-ndk-window.sh'
+      - 'tools/validation/check-ndk-input.sh'
+      - 'tools/validation/check-ndk-sensor.sh'
+      - 'tools/validation/check-ndk-memory.sh'
+      - 'tools/validation/check-ndk-egl.sh'
+      - 'tools/validation/check-ndk-codec.sh'
+      - 'tools/validation/check-ndk-image-reader.sh'
+      - 'tools/validation/check-yuv-lifetimes.sh'
+      - 'tools/validation/check-aaudio-session-lifetime.sh'
+      - 'tools/validation/check-asset-dir-lifetime.sh'
+      - 'tools/validation/check-jni-resource-lifetimes.sh'
+      - 'tools/validation/check-ndk-local-binder.sh'
+      - 'tools/validation/check-ndk-font.sh'
+      - 'tools/validation/check-ndk-adpf.sh'
+      - 'tools/validation/check-ndk-vulkan.sh'
+      - 'tools/validation/check-ndk-surface-control.sh'
+      - 'tools/validation/check-ndk-asset-region.sh'
+      - 'tools/validation/check-ndk-configuration.sh'
+      - 'tools/validation/check-ndk-trace.sh'
+      - 'tools/validation/check-ndk-network-socket.sh'
+      - 'tools/validation/check-ndk-choreographer.sh'
+      - 'tools/validation/check-ndk-camera-metadata.sh'
+      - 'tools/validation/build_cloud_smoke_apk.py'
+      - 'tools/validation/test_build_cloud_smoke_apk.py'
+      - 'tools/validation/art/**'
+      - 'tools/validation/build_binding_probe_apk.py'
+      - 'tools/validation/build_document_grant_fixture_apk.py'
+      - 'tools/validation/build_network_probe_apk.py'
+      - 'tools/validation/check-android-page-size.py'
+      - 'tools/lutinrs/specs/cloud-*.toml'
+      - 'tools/lutinrs/src/**'
+      - 'tools/lutinrs/templates/**'
+      - 'tools/validation/check-consumer-emulator.sh'
+      - 'tools/validation/consumer/**'
+      - 'tools/validation/test_check_callback_apk.py'
+      - '.github/workflows/android-emulator.yml'
+  workflow_dispatch:
+    inputs:
+      api:
+        description: Android emulator API (26 only on demand)
+        type: choice
+        options: ["35", "26"]
+        default: "35"
+      test_16k:
+        description: Also run the 16 KiB API 35 direct-consumer smoke
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: android-emulator-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  callback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ANDROID_TEST_API: ${{ inputs.api || '35' }}
+      RUSTUP_TOOLCHAIN: 1.100.1
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_DEV_STRIP: debuginfo
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install Android and Rust toolchains
+        run: |
+          test -c /dev/kvm
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          # The hosted runner has KVM but does not guarantee an SDK on PATH.
+          sdk="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$sdk/cmdline-tools"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://dl.google.com/android/repository/commandlinetools-linux-14742923_latest.zip \
+            -o "$RUNNER_TEMP/android-tools.zip"
+          echo "48833c34b761c10cb20bcd16582129395d121b27  $RUNNER_TEMP/android-tools.zip" | sha1sum --check
+          unzip -q "$RUNNER_TEMP/android-tools.zip" -d "$RUNNER_TEMP/android-tools"
+          mv "$RUNNER_TEMP/android-tools/cmdline-tools" "$sdk/cmdline-tools/20.0"
+          manager="$sdk/cmdline-tools/20.0/bin/sdkmanager"
+          (set +o pipefail; yes | "$manager" --sdk_root="$sdk" --licenses > /dev/null)
+          "$manager" --sdk_root="$sdk" --install 'ndk;27.2.12479018' 'platforms;android-35' 'build-tools;35.0.0' \
+            platform-tools emulator "system-images;android-${ANDROID_TEST_API};google_apis;x86_64"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk" "$sdk" >> "$GITHUB_ENV"
+          printf '%s\n' "$sdk/platform-tools" "$sdk/cmdline-tools/20.0/bin" >> "$GITHUB_PATH"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target x86_64-linux-android
+          cargo install cargo-apk --version 0.10.0 --locked
+      - name: Build the x86-64 APK
+        working-directory: examples/runnable
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          sh ../../tools/validation/check-ndk-aaudio.sh
+          sh ../../tools/validation/check-ndk-looper.sh
+          sh ../../tools/validation/check-ndk-timer.sh
+          sh ../../tools/validation/check-ndk-window.sh
+          sh ../../tools/validation/check-ndk-input.sh
+          sh ../../tools/validation/check-ndk-sensor.sh
+          sh ../../tools/validation/check-ndk-memory.sh
+          sh ../../tools/validation/check-ndk-egl.sh
+          sh ../../tools/validation/check-ndk-codec.sh
+          sh ../../tools/validation/check-ndk-image-reader.sh
+          sh ../../tools/validation/check-ndk-local-binder.sh
+          sh ../../tools/validation/check-ndk-font.sh
+          sh ../../tools/validation/check-ndk-adpf.sh
+          sh ../../tools/validation/check-ndk-vulkan.sh
+          sh ../../tools/validation/check-ndk-surface-control.sh
+          sh ../../tools/validation/check-ndk-asset-region.sh
+          sh ../../tools/validation/check-ndk-configuration.sh
+          sh ../../tools/validation/check-ndk-trace.sh
+          sh ../../tools/validation/check-ndk-network-socket.sh
+          sh ../../tools/validation/check-ndk-choreographer.sh
+          sh ../../tools/validation/check-ndk-camera-metadata.sh
+          sh ../../tools/validation/check-ndk-activity.sh
+          cargo fetch --locked --target x86_64-linux-android
+          CARGO_NET_OFFLINE=true cargo apk build --target x86_64-linux-android
+          # cargo-apk caches hashed intermediates under a private build layout.
+          # Build the real target library into a dedicated, known artifact path
+          # for the compile-fail checks, using the same emulator ABI.
+          lifetime_target="$RUNNER_TEMP/yuv-lifetime-artifacts"
+          # This is a different lockfile from the APK example's. Resolve
+          # workspace development dependencies before the isolated offline build.
+          cargo fetch --manifest-path ../../Cargo.toml --locked --target x86_64-linux-android
+          CARGO_TARGET_DIR="$lifetime_target" CARGO_NET_OFFLINE=true cargo build \
+            --manifest-path ../../Cargo.toml --locked --lib -p lutin-android-bridge --target x86_64-linux-android
+          sh ../../tools/validation/check-yuv-lifetimes.sh x86_64-linux-android \
+            "$lifetime_target/x86_64-linux-android/debug/liblutin_android_bridge.rlib"
+          sh ../../tools/validation/check-aaudio-session-lifetime.sh x86_64-linux-android \
+            "$lifetime_target/x86_64-linux-android/debug/liblutin_android_bridge.rlib"
+          sh ../../tools/validation/check-asset-dir-lifetime.sh x86_64-linux-android \
+            "$lifetime_target/x86_64-linux-android/debug/liblutin_android_bridge.rlib"
+          sh ../../tools/validation/check-jni-resource-lifetimes.sh x86_64-linux-android \
+            "$lifetime_target/x86_64-linux-android/debug/liblutin_android_bridge.rlib"
+          mapfile -t dex_files < <(find target/x86_64-linux-android/debug/build -type f -path '*/out/callback.dex')
+          if [[ ${#dex_files[@]} != 1 ]]; then
+            echo 'Expected exactly one fresh callback.dex in the emulator build.' >&2
+            exit 1
+          fi
+          python3 -m unittest discover -s ../../tools/validation -p 'test_*apk.py'
+          python3 ../../tools/validation/check_callback_apk.py \
+            --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --apk target/debug/apk/lutinrs-runnable-demo.apk --package dev.lutinrs.runnable \
+            --min-api 26 --abi x86_64 --library liblutinrs_runnable_demo.so --dex "${dex_files[0]}"
+          mapfile -t frame_dex < <(find target/x86_64-linux-android/debug/build -type f -path '*/out/frame.dex')
+          test "${#frame_dex[@]}" = 1
+          python3 ../../tools/validation/check_callback_apk.py \
+            --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --apk target/debug/apk/lutinrs-runnable-demo.apk --package dev.lutinrs.runnable \
+            --min-api 26 --abi x86_64 --library liblutinrs_runnable_demo.so --dex "${frame_dex[0]}"
+          mapfile -t handler_dex < <(find target/x86_64-linux-android/debug/build -type f -path '*/out/handler.dex')
+          test "${#handler_dex[@]}" = 1
+          python3 ../../tools/validation/check_callback_apk.py \
+            --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --apk target/debug/apk/lutinrs-runnable-demo.apk --package dev.lutinrs.runnable \
+            --min-api 26 --abi x86_64 --library liblutinrs_runnable_demo.so --dex "${handler_dex[0]}"
+      - name: Package the generated app-local manifest receiver
+        run: |
+          cargo build --locked -p lutinrs
+          mapfile -t dex_files < <(find examples/runnable/target/x86_64-linux-android/debug/build -type f -path '*/out/callback.dex')
+          test "${#dex_files[@]}" = 1
+          python3 tools/validation/build_cloud_smoke_apk.py \
+            --source-apk examples/runnable/target/debug/apk/lutinrs-runnable-demo.apk \
+            --callback-dex "${dex_files[0]}" --lutinrs target/debug/lutinrs \
+            --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
+            --abi x86_64 --voip-art --output "$RUNNER_TEMP/cloud-smoke.apk"
+      - name: Package the standalone document-grant provider fixture
+        if: env.ANDROID_TEST_API == '35'
+        run: |
+          python3 tools/validation/build_document_grant_fixture_apk.py \
+            --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
+            --output "$RUNNER_TEMP/document-grant-provider.apk"
+      - name: Package isolated protected binding preflight probe
+        if: env.ANDROID_TEST_API == '35'
+        run: |
+          python3 tools/validation/build_binding_probe_apk.py \
+            --source-apk examples/runnable/target/debug/apk/lutinrs-runnable-demo.apk \
+            --lutinrs target/debug/lutinrs --abi x86_64 \
+            --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
+            --output "$RUNNER_TEMP/binding-probe.apk"
+      - name: Package an isolated read-only default-network probe
+        if: env.ANDROID_TEST_API == '35'
+        run: |
+          python3 tools/validation/build_network_probe_apk.py \
+            --source-apk examples/runnable/target/debug/apk/lutinrs-runnable-demo.apk \
+            --abi x86_64 --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
+            --output "$RUNNER_TEMP/network-probe.apk"
+          python3 tools/validation/build_network_probe_apk.py \
+            --source-apk examples/runnable/target/debug/apk/lutinrs-runnable-demo.apk \
+            --abi x86_64 --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
+            --socket-routing --output "$RUNNER_TEMP/socket-probe.apk"
+      - name: Build and test a separate physical-acceptance driver
+        if: env.ANDROID_TEST_API == '35'
+        run: |
+          python3 -m unittest discover -s tools/validation/consumer -p 'test_check_launch_driver.py'
+          python3 tools/validation/consumer/build_launch_driver.py \
+            --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
+            --output "$RUNNER_TEMP/lutinrs-consumer-launch-driver.apk"
+      - name: Build independent generated consumer
+        env:
+          CONSUMER_REV: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          target/debug/lutinrs new consumer-smoke --rev "$CONSUMER_REV" \
+            --package-id dev.example.consumer -o "$RUNNER_TEMP/consumer-smoke"
+          if (( ANDROID_TEST_API >= 35 )); then
+            python3 tools/validation/consumer/prepare.py "$RUNNER_TEMP/consumer-smoke"
+          fi
+          cd "$RUNNER_TEMP/consumer-smoke"
+          cargo generate-lockfile
+          cargo fetch --locked --target x86_64-linux-android
+          CARGO_NET_OFFLINE=true cargo apk build --target x86_64-linux-android
+          mapfile -t dex_files < <(find target/x86_64-linux-android/debug/build -type f -path '*/out/callback.dex')
+          test "${#dex_files[@]}" = 1
+          python3 "$GITHUB_WORKSPACE/tools/validation/check_callback_apk.py" \
+            --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --apk target/debug/apk/consumer-smoke.apk --package dev.example.consumer \
+            --min-api 26 --abi x86_64 --library libconsumer_smoke.so --dex "${dex_files[0]}"
+      - name: Build independent consumer with the Rust-owned NativeActivity entry
+        if: env.ANDROID_TEST_API == '35'
+        env:
+          CONSUMER_REV: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          target/debug/lutinrs new consumer-smoke --rev "$CONSUMER_REV" --direct-native \
+            --package-id dev.example.consumer.direct -o "$RUNNER_TEMP/direct-consumer"
+          python3 tools/validation/consumer/prepare.py "$RUNNER_TEMP/direct-consumer"
+          cd "$RUNNER_TEMP/direct-consumer"
+          cargo generate-lockfile
+          python3 -c 'import tomllib; lock=tomllib.load(open("Cargo.lock", "rb")); assert all(p["name"] != "android-activity" for p in lock["package"])'
+          # Both ABIs use the same unbuilt source and locked dependency graph.
+          cp -a . "$RUNNER_TEMP/consumer-arm64"
+          cargo fetch --locked --target x86_64-linux-android
+          CARGO_NET_OFFLINE=true cargo apk build --target x86_64-linux-android
+          mapfile -t dex_files < <(find target/x86_64-linux-android/debug/build -type f -path '*/out/callback.dex')
+          test "${#dex_files[@]}" = 1
+          python3 "$GITHUB_WORKSPACE/tools/validation/check_callback_apk.py" \
+            --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --apk target/debug/apk/consumer-smoke.apk --package dev.example.consumer.direct \
+            --min-api 26 --abi x86_64 --library libconsumer_smoke.so --dex "${dex_files[0]}"
+      - name: Build and verify the same direct consumer for ARM64
+        if: env.ANDROID_TEST_API == '35'
+        working-directory: ${{ runner.temp }}/consumer-arm64
+        env:
+          CONSUMER_REV: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          rustup target add --toolchain "$RUSTUP_TOOLCHAIN" aarch64-linux-android
+          cmp Cargo.lock "$RUNNER_TEMP/direct-consumer/Cargo.lock"
+          cargo fetch --locked --target aarch64-linux-android
+          CARGO_NET_OFFLINE=true cargo apk build --target aarch64-linux-android
+          cmp Cargo.lock "$RUNNER_TEMP/direct-consumer/Cargo.lock"
+          mapfile -t dex_files < <(find target/aarch64-linux-android/debug/build -type f -path '*/out/callback.dex')
+          test "${#dex_files[@]}" = 1
+          apk=target/debug/apk/consumer-smoke.apk
+          build_tools="$ANDROID_HOME/build-tools/35.0.0"
+          python3 "$GITHUB_WORKSPACE/tools/validation/check_callback_apk.py" \
+            --build-tools "$build_tools" --apk "$apk" --package dev.example.consumer.direct \
+            --min-api 26 --abi arm64-v8a --library libconsumer_smoke.so --dex "${dex_files[0]}"
+          "$build_tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/consumer-arm64-badging"
+          grep -F "launchable-activity: name='android.app.NativeActivity'" "$RUNNER_TEMP/consumer-arm64-badging"
+          python3 "$GITHUB_WORKSPACE/tools/validation/check-android-page-size.py" \
+            "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" \
+            "$build_tools/zipalign" arm64-v8a "$apk"
+          sha256sum "$apk" Cargo.lock
+          evidence="$RUNNER_TEMP/lutinrs-arm64-smoke"
+          mkdir "$evidence"
+          cp "$apk" "$evidence/consumer-arm64-smoke.apk"
+          cp Cargo.lock "$evidence/Cargo.lock"
+          printf '%s\n' "${CONSUMER_REV}" > "$evidence/LUTINRS_REVISION"
+          (cd "$evidence" && sha256sum consumer-arm64-smoke.apk Cargo.lock LUTINRS_REVISION > SHA256SUMS)
+      - name: Build independent Rust-only NativeActivity
+        working-directory: examples/native-activity
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          cargo fetch --locked --target x86_64-linux-android
+          CARGO_NET_OFFLINE=true cargo apk build --target x86_64-linux-android
+      - name: Check 64-bit APK load and ZIP alignment
+        run: |
+          readelf="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          zipalign="$ANDROID_HOME/build-tools/35.0.0/zipalign"
+          python3 tools/validation/check-android-page-size.py "$readelf" "$zipalign" x86_64 \
+            examples/runnable/target/debug/apk/lutinrs-runnable-demo.apk \
+            "$RUNNER_TEMP/consumer-smoke/target/debug/apk/consumer-smoke.apk" \
+            examples/native-activity/target/debug/apk/lutinrs-native-core.apk
+      - name: Verify native producer transform provider in packaged Rust library
+        run: |
+          readelf="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          so="$RUNNER_TEMP/runnable-native-provider.so"
+          unzip -p examples/runnable/target/debug/apk/lutinrs-runnable-demo.apk \
+            lib/x86_64/liblutinrs_runnable_demo.so > "$so"
+          "$readelf" --dynamic "$so" > "$RUNNER_TEMP/runnable-native-dynamic.txt"
+          grep -F 'Shared library: [libnativewindow.so]' "$RUNNER_TEMP/runnable-native-dynamic.txt"
+          "$readelf" --dyn-syms --wide "$so" > "$RUNNER_TEMP/runnable-native-symbols.txt"
+          grep -E 'UND[[:space:]]+ANativeWindow_setBuffersTransform@LIBNATIVEWINDOW' \
+            "$RUNNER_TEMP/runnable-native-symbols.txt"
+      - name: Verify Activity and app-local receiver callbacks
+        run: |
+          # Make avdmanager and the emulator resolve the same SDK user and
+          # AVD paths, independent of the runner's preexisting environment.
+          export ANDROID_USER_HOME="$RUNNER_TEMP/lutinrs-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          unset ANDROID_SDK_HOME
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | avdmanager create avd -n lutinrs-smoke \
+            --path "$ANDROID_AVD_HOME/lutinrs-smoke.avd" \
+            -k "system-images;android-${ANDROID_TEST_API};google_apis;x86_64" --force
+          emulator="$ANDROID_HOME/emulator/emulator"
+          test -s "$ANDROID_AVD_HOME/lutinrs-smoke.ini"
+          "$emulator" -list-avds | grep -Fxq lutinrs-smoke
+          # One software camera supplies static NDK metadata; no webcam or capture.
+          "$emulator" -avd lutinrs-smoke -port 5554 -camera-back emulated -camera-front none \
+            -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on > emulator.log 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
+          # Independent fixtures should all report evidence even when one
+          # fails. Keep the final job failed if any required check fails.
+          failed=0
+          if ! bash tools/validation/check-emulator-callback.sh "$RUNNER_TEMP/cloud-smoke.apk" cloud "$ANDROID_TEST_API"; then
+            failed=1
+          fi
+          if (( ANDROID_TEST_API >= 34 )); then
+            if ! bash tools/validation/art/check-voip-endpoints.sh; then
+              failed=1
+            fi
+            if ! bash tools/validation/art/check-binding-probe.sh "$RUNNER_TEMP/binding-probe.apk"; then
+              failed=1
+            fi
+          fi
+          if (( ANDROID_TEST_API >= 35 )); then
+            if ! bash tools/validation/art/check-proximity.sh; then
+              failed=1
+            fi
+            if ! bash tools/validation/art/check-live-audio-focus.sh; then
+              failed=1
+            fi
+            if ! bash tools/validation/art/check-persisted-document.sh "$RUNNER_TEMP/document-grant-provider.apk"; then
+              failed=1
+            fi
+            if ! bash tools/validation/art/check-network-delivery.sh "$RUNNER_TEMP/network-probe.apk"; then
+              failed=1
+            fi
+            if ! bash tools/validation/art/check-network-delivery.sh "$RUNNER_TEMP/socket-probe.apk" socket; then
+              failed=1
+            fi
+          fi
+          if ! bash tools/validation/check-consumer-emulator.sh \
+            "$RUNNER_TEMP/consumer-smoke/target/debug/apk/consumer-smoke.apk" "$ANDROID_TEST_API"; then
+            failed=1
+          fi
+          if (( ANDROID_TEST_API >= 35 )); then
+            if ! bash tools/validation/check-consumer-emulator.sh \
+              "$RUNNER_TEMP/direct-consumer/target/debug/apk/consumer-smoke.apk" "$ANDROID_TEST_API" dev.example.consumer.direct; then
+              failed=1
+            fi
+            if ! (
+              set -o pipefail
+              driver_apk="$RUNNER_TEMP/lutinrs-consumer-launch-driver.apk"
+              consume_apk="$RUNNER_TEMP/direct-consumer/target/debug/apk/consumer-smoke.apk"
+              original=$(sha256sum "$consume_apk") || exit 1
+              [[ $(timeout 25 adb -s emulator-5554 shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]] || exit 1
+              timeout 25 adb -s emulator-5554 install -r "$driver_apk" || exit 1
+              timeout 55 adb -s emulator-5554 shell am instrument -w -r \
+                dev.lutinrs.consumerdriver/dev.lutinrs.consumerdriver.ConsumerLaunchDriver \
+                > "$RUNNER_TEMP/lutinrs-launch-driver.log" || exit 1
+              [[ "$original" == "$(sha256sum "$consume_apk")" ]] || exit 1
+              if ! python3 tools/validation/consumer/check_launch_driver.py --api "$ANDROID_TEST_API" \
+                --arch x86_64 --page 4096 "$RUNNER_TEMP/lutinrs-launch-driver.log"; then
+                grep -E '^INSTRUMENTATION_(CODE|RESULT: lutinrs_driver_error|FAILED)' \
+                  "$RUNNER_TEMP/lutinrs-launch-driver.log" >&2 || true
+                exit 1
+              fi
+            ); then
+              failed=1
+            fi
+          fi
+          if ! bash tools/validation/check-native-core-emulator.sh \
+            "$GITHUB_WORKSPACE/examples/native-activity/target/debug/apk/lutinrs-native-core.apk"; then
+            failed=1
+          fi
+          if (( failed )); then
+            tail -60 emulator.log
+            exit 1
+          fi
+      - name: Retain verified disposable ARM64 smoke package
+        if: env.ANDROID_TEST_API == '35'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lutinrs-direct-consumer-arm64-smoke
+          path: ${{ runner.temp }}/lutinrs-arm64-smoke/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Retain separate consumer launch driver
+        if: env.ANDROID_TEST_API == '35'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lutinrs-independent-consumer-launch-driver
+          path: ${{ runner.temp }}/lutinrs-consumer-launch-driver.apk
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Run the independent consumer with 16 KiB guest pages
+        if: >-
+          env.ANDROID_TEST_API == '35' &&
+          (inputs.test_16k || contains(github.event.pull_request.labels.*.name, 'android-16k-smoke'))
+        run: |
+          export ANDROID_USER_HOME="$RUNNER_TEMP/lutinrs-android-16k-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          unset ANDROID_SDK_HOME
+          mkdir -p "$ANDROID_AVD_HOME"
+          image='system-images;android-35;google_apis_ps16k;x86_64'
+          sdkmanager --sdk_root="$ANDROID_HOME" --install "$image"
+          printf 'no\n' | avdmanager create avd -n lutinrs-16k \
+            --path "$ANDROID_AVD_HOME/lutinrs-16k.avd" -k "$image" --force
+          # The runner can recreate /dev/kvm after the ordinary guest exits.
+          # Restore only this ephemeral runner user's ACL for this launch.
+          test -c /dev/kvm
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          test -r /dev/kvm
+          test -w /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -avd lutinrs-16k -port 5556 -verbose \
+            -camera-back none -camera-front none -no-window -no-audio -no-boot-anim \
+            -no-snapshot -gpu swiftshader -accel on > emulator-16k.log 2>&1 &
+          emulator_pid=$!
+          cleanup() {
+            local rc=$?
+            if (( rc != 0 )); then
+              tail -150 emulator-16k.log >&2 || true
+              timeout 10 adb devices -l >&2 || true
+            fi
+            kill "$emulator_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          export LUTINRS_TEST_EMULATOR=emulator-5556
+          boot=0
+          boot_deadline=$((SECONDS + 180))
+          while (( SECONDS < boot_deadline )); do
+            if ! kill -0 "$emulator_pid" 2>/dev/null; then
+              wait "$emulator_pid" || true
+              echo '16 KiB emulator exited before Android boot.' >&2
+              exit 1
+            fi
+            boot=$(timeout 5 adb -s "$LUTINRS_TEST_EMULATOR" shell getprop sys.boot_completed | tr -d '\r' || true)
+            if [[ $boot == 1 ]]; then break; fi
+            sleep 2
+          done
+          if [[ $boot != 1 ]]; then
+            echo '16 KiB Android guest did not finish booting within 180 seconds.' >&2
+            exit 1
+          fi
+          bash tools/validation/check-consumer-emulator.sh \
+            "$RUNNER_TEMP/direct-consumer/target/debug/apk/consumer-smoke.apk" \
+            35 dev.example.consumer.direct 16384

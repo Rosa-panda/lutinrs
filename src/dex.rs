@@ -18,6 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A `public native` method of the class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Method<'a> {
     pub name: &'a str,
     /// Type descriptors of the parameters, as in `Landroid/window/BackEvent;` or `I`.
@@ -222,6 +223,21 @@ pub fn native_class(class: &str, interface: &str, methods: &[Method]) -> Vec<u8>
 /// `classes.dex` (build.rs and pack-dex.sh); no Java source, compiler or d8.
 #[cfg_attr(not(test), allow(dead_code))] // Used by build.rs, which includes this file.
 pub fn loading_class(class: &str, superclass: &str, library: &str, methods: &[Method]) -> Vec<u8> {
+    component_class(class, superclass, Some(library), methods)
+}
+
+/// A manifest component whose only method calls its superclass constructor.
+/// No class initializer, native methods, loader or other bytecode are emitted.
+pub fn constructor_only_class(class: &str, superclass: &str) -> Vec<u8> {
+    component_class(class, superclass, None, &[])
+}
+
+/// App-owned subclass whose native methods are explicitly registered by Rust.
+pub(crate) fn registered_subclass(class: &str, superclass: &str, methods: &[Method]) -> Vec<u8> {
+    component_class(class, superclass, None, methods)
+}
+
+fn component_class(class: &str, superclass: &str, library: Option<&str>, methods: &[Method]) -> Vec<u8> {
     const SYSTEM: &str = "Ljava/lang/System;";
     const STRING: &str = "Ljava/lang/String;";
     const ACC_STATIC: u32 = 0x8;
@@ -235,17 +251,21 @@ pub fn loading_class(class: &str, superclass: &str, library: &str, methods: &[Me
     // Every method the file names: (class, name, return, parameters).
     let mut refs: Vec<(&str, &str, &str, Vec<&str>)> = vec![
         (superclass, "<init>", "V", vec![]),
-        (class, "<clinit>", "V", vec![]),
         (class, "<init>", "V", vec![]),
-        (SYSTEM, "loadLibrary", "V", vec![STRING]),
     ];
+    if library.is_some() {
+        refs.push((class, "<clinit>", "V", vec![]));
+        refs.push((SYSTEM, "loadLibrary", "V", vec![STRING]));
+    }
     for method in methods {
         refs.push((class, method.name, method.ret, method.params.to_vec()));
     }
 
     let mut strings = BTreeSet::new();
     let mut types = BTreeSet::new();
-    strings.insert(library.to_string());
+    if let Some(library) = library {
+        strings.insert(library.to_string());
+    }
     for (owner, name, ret, params) in &refs {
         strings.insert(name.to_string());
         strings.insert(shorty(ret, params));
@@ -305,12 +325,14 @@ pub fn loading_class(class: &str, superclass: &str, library: &str, methods: &[Me
         }
         at
     };
-    let library_string = string_id(library);
-    assert!(library_string <= 0xffff, "a 16-bit string index");
-    let load = method_id(SYSTEM, "loadLibrary", "V", &[STRING]) as u16;
     let super_init = method_id(superclass, "<init>", "V", &[]) as u16;
     let code_items_off = out.len() as u32;
-    let clinit_code = code(&mut out, 1, 0, &[0x001a, library_string as u16, 0x1071, load, 0x0000, 0x000e]);
+    let clinit_code = library.map(|library| {
+        let library_string = string_id(library);
+        assert!(library_string <= 0xffff, "a 16-bit string index");
+        let load = method_id(SYSTEM, "loadLibrary", "V", &[STRING]) as u16;
+        code(&mut out, 1, 0, &[0x001a, library_string as u16, 0x1071, load, 0x0000, 0x000e])
+    });
     let init_code = code(&mut out, 1, 1, &[0x1070, super_init, 0x0000, 0x000e]);
 
     // Type lists: each prototype's parameters, each once, 4-aligned.
@@ -341,10 +363,10 @@ pub fn loading_class(class: &str, superclass: &str, library: &str, methods: &[Me
     // Class data: no fields; the two direct methods, then the native ones, each list by
     // method id, each id as the difference from the one before it in its list.
     let class_data_off = out.len() as u32;
-    let mut direct = [
-        (method_id(class, "<clinit>", "V", &[]), ACC_STATIC | ACC_CONSTRUCTOR, clinit_code),
-        (method_id(class, "<init>", "V", &[]), ACC_PUBLIC | ACC_CONSTRUCTOR, init_code),
-    ];
+    let mut direct = vec![(method_id(class, "<init>", "V", &[]), ACC_PUBLIC | ACC_CONSTRUCTOR, init_code)];
+    if let Some(clinit_code) = clinit_code {
+        direct.push((method_id(class, "<clinit>", "V", &[]), ACC_STATIC | ACC_CONSTRUCTOR, clinit_code));
+    }
     direct.sort_unstable();
     let mut virtual_methods: Vec<(u32, u32, u32)> =
         methods.iter().map(|m| (method_id(class, m.name, m.ret, m.params), ACC_PUBLIC | ACC_NATIVE, 0)).collect();
@@ -371,7 +393,7 @@ pub fn loading_class(class: &str, superclass: &str, library: &str, methods: &[Me
         (0x0003, protos.len() as u32, proto_ids_off),
         (0x0005, method_ids.len() as u32, method_ids_off),
         (0x0006, 1, class_defs_off),
-        (0x2001, 2, code_items_off),
+        (0x2001, direct.len() as u32, code_items_off),
     ];
     if !lists.is_empty() {
         map.push((0x1001, lists.len() as u32, type_lists_off));
@@ -682,6 +704,46 @@ mod tests {
             }
         }
         value
+    }
+
+    #[test]
+    fn constructor_only_component_has_no_library_load_or_initializer() {
+        let class = "Ldev/test/Binding;";
+        let parent = "Landroid/telecom/ConnectionService;";
+        let dex = constructor_only_class(class, parent);
+        header_describes(&dex);
+        let string = |id: u32| {
+            let at = u32_at(&dex, u32_at(&dex, 60) as usize + 4 * id as usize) as usize;
+            let len = dex[at] as usize;
+            &dex[at + 1..at + 1 + len]
+        };
+        let type_name = |index: u32| string(u32_at(&dex, u32_at(&dex, 68) as usize + 4 * index as usize));
+        let def = u32_at(&dex, 100) as usize;
+        assert_eq!(type_name(u32_at(&dex, def)), class.as_bytes());
+        assert_eq!(type_name(u32_at(&dex, def + 8)), parent.as_bytes());
+        assert_eq!(u32_at(&dex, 88), 2); // superclass constructor + own constructor only.
+        let mut data = u32_at(&dex, def + 24) as usize;
+        let counts: Vec<u32> = (0..4).map(|_| uleb_at(&dex, &mut data)).collect();
+        assert_eq!(counts, [0, 0, 1, 0]);
+        let index = uleb_at(&dex, &mut data);
+        assert_eq!(uleb_at(&dex, &mut data), ACC_PUBLIC | 0x1_0000);
+        let offset = uleb_at(&dex, &mut data) as usize;
+        assert_eq!(offset % 4, 0);
+        assert_eq!(u32_at(&dex, offset + 12), 4);
+        let u16_at = |at| u16::from_le_bytes([dex[at], dex[at + 1]]);
+        assert_eq!(u16_at(offset + 16), 0x1070); // invoke-direct { v0 }
+        let invoked = u32::from(u16_at(offset + 18));
+        assert_ne!(invoked, index);
+        let methods = u32_at(&dex, 92) as usize;
+        let invoked = methods + 8 * invoked as usize;
+        assert_eq!(type_name(u32::from(u16_at(invoked))), parent.as_bytes());
+        assert_eq!(string(u32_at(&dex, invoked + 4)), b"<init>");
+        assert_eq!(u16_at(offset + 20), 0);
+        assert_eq!(u16_at(offset + 22), 0x000e); // return-void
+        let all_strings: Vec<_> = (0..u32_at(&dex, 56)).map(string).collect();
+        for forbidden in [b"<clinit>".as_slice(), b"loadLibrary", b"Ljava/lang/System;"] {
+            assert!(!all_strings.contains(&forbidden));
+        }
     }
 
     /// The receiver read back: the class, what it extends, its two methods with code and the

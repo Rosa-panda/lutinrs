@@ -1,0 +1,1453 @@
+//! Stream a new app-local file and publish it with directory-relative rename.
+use core::sync::atomic::{AtomicUsize, Ordering};
+use std::{
+    ffi::{c_char, CString, OsStr},
+    fs::{File, Metadata},
+    io::{self, Write},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::{ffi::OsStrExt, fs::MetadataExt},
+    },
+};
+
+const READ_WRITE: i32 = 2;
+const CREATE: i32 = 0x40;
+const EXCLUSIVE: i32 = 0x80;
+const CLOSE_ON_EXEC: i32 = 0x80000;
+const PATH_ONLY: i32 = 0x20_0000;
+// Bionic uses the ARM fcntl flag layout on both ARM32 and ARM64.
+#[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
+const NO_FOLLOW: i32 = 0x8000;
+#[cfg(not(any(target_arch = "arm", target_arch = "aarch64")))]
+const NO_FOLLOW: i32 = 0x2_0000;
+const PREFIX: &str = ".lutinrs-stage-";
+const ATTEMPTS: usize = 16;
+static NEXT: AtomicUsize = AtomicUsize::new(1);
+
+#[link(name = "c")]
+unsafe extern "C" {
+    fn openat(dir: i32, path: *const c_char, flags: i32, ...) -> i32;
+    fn flock(fd: i32, operation: i32) -> i32;
+    fn renameat(old_dir: i32, from: *const c_char, new_dir: i32, to: *const c_char) -> i32;
+    fn unlinkat(dir: i32, path: *const c_char, flags: i32) -> i32;
+}
+
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+#[link(name = "c")]
+unsafe extern "C" {
+    fn sendfile64(out: i32, input: i32, offset: *mut i64, count: usize) -> isize;
+    fn fallocate64(fd: i32, mode: i32, offset: i64, length: i64) -> i32;
+    fn splice(
+        input: i32,
+        input_offset: *mut i64,
+        output: i32,
+        output_offset: *mut i64,
+        length: usize,
+        flags: u32,
+    ) -> isize;
+}
+
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+const RENAME_NOREPLACE: u32 = 1;
+
+#[cfg(target_os = "android")]
+fn rename_noreplace_api(
+) -> Option<unsafe extern "C" fn(i32, *const c_char, i32, *const c_char, u32) -> i32> {
+    use core::ffi::c_void;
+    use std::sync::OnceLock;
+    type Rename = unsafe extern "C" fn(i32, *const c_char, i32, *const c_char, u32) -> i32;
+    static API: OnceLock<Option<Rename>> = OnceLock::new();
+    *API.get_or_init(|| {
+        super::image_reader::lookup_optional(c"libc.so", c"renameat2")
+            // SAFETY: fixed API 30 public Bionic symbol with checked ABI.
+            .map(|symbol| unsafe { core::mem::transmute::<*mut c_void, Rename>(symbol.as_ptr()) })
+    })
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[link(name = "c")]
+unsafe extern "C" {
+    fn renameat2(old: i32, from: *const c_char, new: i32, to: *const c_char, flags: u32) -> i32;
+}
+
+fn entry_name(target: &OsStr) -> io::Result<CString> {
+    let bytes = target.as_bytes();
+    if bytes.is_empty()
+        || bytes.len() > 255
+        || matches!(bytes, b"." | b"..")
+        || bytes.contains(&b'/')
+        || bytes.starts_with(PREFIX.as_bytes())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a single app file name",
+        ));
+    }
+    CString::new(bytes)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid app file name"))
+}
+
+/// Open a read-only inode snapshot for one published regular file in
+/// a caller-controlled app directory. A later atomic replacement changes
+/// the name but not this open descriptor. This does not freeze in-place
+/// writes; use atomically replaced entries for immutable generations.
+///
+/// Reject symbolic links and nonregular entries before opening content.
+/// If the platform cannot reopen this process's verified path descriptor,
+/// return the error rather than fall back to a second lookup of the name.
+pub fn open_published_app_file(directory: &File, name: &OsStr) -> io::Result<File> {
+    let name = entry_name(name)?;
+    let (anchored, metadata) = anchor_regular_app_file(directory, &name)?;
+    reopen_anchored_app_file(anchored, &metadata)
+}
+
+#[derive(Debug)]
+pub enum PublishedAppFileUpdate {
+    /// The name still points to the same device/inode as the retained file.
+    Unchanged,
+    /// No entry was present at the anchored lookup.
+    Missing,
+    /// An independently opened, read-only snapshot of the observed new inode.
+    Replaced(File),
+}
+
+/// Recheck one atomically published entry against an open prior generation.
+/// Same-inode checks avoid opening contents again. On replacement, retain
+/// an exact path descriptor while opening the new snapshot and never look
+/// the entry up again by its name. Neither operation changes the prior
+/// file's offset. In-place modifications are not detected; use this only
+/// for entries whose publishers replace complete immutable generations.
+pub fn refresh_published_app_file(
+    directory: &File,
+    name: &OsStr,
+    previous: &File,
+) -> io::Result<PublishedAppFileUpdate> {
+    let name = entry_name(name)?;
+    let previous = previous.metadata()?;
+    if !previous.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected a regular prior file"));
+    }
+    let (anchored, metadata) = match anchor_regular_app_file(directory, &name) {
+        Ok(result) => result,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(PublishedAppFileUpdate::Missing),
+        Err(error) => return Err(error),
+    };
+    if (previous.dev(), previous.ino()) == (metadata.dev(), metadata.ino()) {
+        return Ok(PublishedAppFileUpdate::Unchanged);
+    }
+    reopen_anchored_app_file(anchored, &metadata).map(PublishedAppFileUpdate::Replaced)
+}
+
+fn anchor_regular_app_file(directory: &File, name: &std::ffi::CStr) -> io::Result<(File, Metadata)> {
+    if !directory.metadata()?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected an app directory",
+        ));
+    }
+    // SAFETY: exact directory-relative ABI; the path is one validated
+    // component. O_PATH does not open file contents, devices or FIFOs.
+    let raw = unsafe {
+        openat(
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            PATH_ONLY | NO_FOLLOW | CLOSE_ON_EXEC,
+        )
+    };
+    if raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: successful native call transferred an owned descriptor.
+    let anchored = unsafe { File::from_raw_fd(raw) };
+    let metadata = anchored.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected a regular published file",
+        ));
+    }
+    Ok((anchored, metadata))
+}
+
+fn reopen_anchored_app_file(anchored: File, metadata: &Metadata) -> io::Result<File> {
+    // This fixed procfs name only describes the live descriptor we opened
+    // above. Its descriptor slot cannot be reused while anchored is alive.
+    // Linux still checks read access when reopening the file.
+    let opened = File::open(format!("/proc/self/fd/{}", anchored.as_raw_fd()))?;
+    let confirmed = opened.metadata()?;
+    if !confirmed.is_file()
+        || (confirmed.dev(), confirmed.ino()) != (metadata.dev(), metadata.ino())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "published inode changed while opening",
+        ));
+    }
+    Ok(opened)
+}
+
+/// Exclusive advisory lease on a persistent application-owned lock inode.
+/// Dropping this owner unlocks and closes its open file description. The lock
+/// file remains in place. Rust never exposes or duplicates its descriptor.
+#[must_use = "dropping this value releases the application's advisory file lease"]
+pub struct AppFileLease {
+    file: File,
+}
+impl Drop for AppFileLease {
+    fn drop(&mut self) {
+        const LOCK_UN: i32 = 8;
+        // SAFETY: this is the exact descriptor acquired by the guard.
+        // Explicit unlock also removes the lock while a concurrent child
+        // temporarily inherits a close-on-exec alias before exec.
+        let _ = unsafe { flock(self.file.as_raw_fd(), LOCK_UN) };
+    }
+}
+
+/// Try to acquire a separate, stable lock file under an app-controlled
+/// local directory. All cooperating participants must use the same entry,
+/// and must never rename, replace, or unlink it while it is in use.
+/// Do not use the atomically replaced data file itself as the lock anchor.
+///
+/// None means another independently opened description owns the lease.
+/// This only arbitrates cooperating callers, not arbitrary writes or file
+/// access. It never waits on another owner; filesystem operations may block.
+/// Use only for app-owned local storage, not a network filesystem.
+pub fn try_app_file_lease(directory: &File, name: &OsStr) -> io::Result<Option<AppFileLease>> {
+    const LOCK_EX: i32 = 2;
+    const LOCK_NB: i32 = 4;
+    let name_c = entry_name(name)?;
+    if !directory.metadata()?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected an app directory",
+        ));
+    }
+    // SAFETY: if successful this exclusively creates one ordinary 0600
+    // inode, never opening a preexisting name during the creating call.
+    let fd = unsafe {
+        openat(
+            directory.as_raw_fd(),
+            name_c.as_ptr(),
+            READ_WRITE | CREATE | EXCLUSIVE | CLOSE_ON_EXEC,
+            0o600_i32,
+        )
+    };
+    let file = if fd >= 0 {
+        // SAFETY: successful openat transferred a unique fd.
+        unsafe { File::from_raw_fd(fd) }
+    } else {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::AlreadyExists {
+            return Err(error);
+        }
+        // A separately opened and confirmed ordinary inode. The helper
+        // refuses symlinks and special entries without reading content.
+        open_published_app_file(directory, name)?
+    };
+    // SAFETY: the live local descriptor is never exposed, and each attempt
+    // owns a separate open file description. No unlocking from an alias.
+    if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } == 0 {
+        return Ok(Some(AppFileLease { file }));
+    }
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::WouldBlock {
+        Ok(None)
+    } else {
+        Err(error)
+    }
+}
+
+/// A failure either prevented publication or occurred while syncing the
+/// directory after the new name was already made visible.
+#[derive(Debug)]
+pub enum AtomicFileCommitError {
+    BeforePublish(io::Error),
+    PublishedButUnsynced(io::Error),
+}
+impl core::fmt::Display for AtomicFileCommitError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::BeforePublish(error) => write!(f, "app file not published: {error}"),
+            Self::PublishedButUnsynced(error) => {
+                write!(f, "app file published, directory not synced: {error}")
+            }
+        }
+    }
+}
+impl std::error::Error for AtomicFileCommitError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        let (Self::BeforePublish(error) | Self::PublishedButUnsynced(error)) = self;
+        Some(error)
+    }
+}
+
+/// Exclusive private staging file for a single entry in an already-open
+/// app-owned local directory. The application must control that directory's
+/// entries; callers should serialize competing writers if last-writer-wins
+/// is not acceptable. Dropping without commit removes only the staging file.
+/// A process crash can leave a staging file, never a half-written target.
+pub struct AtomicAppFile<'directory> {
+    directory: &'directory File,
+    stage: CString,
+    target: CString,
+    file: File,
+    unpublished: bool,
+}
+
+/// Result of one bounded pipe transfer into an unpublished stage.
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StagedPipeProgress {
+    Bytes(core::num::NonZeroUsize),
+    /// The kernel couldn't make progress without waiting. This is not EOF.
+    WouldBlock,
+    /// The pipe is drained and all its write handles have closed.
+    EndOfStream,
+}
+
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancellableStagedPipe {
+    Bytes(core::num::NonZeroUsize),
+    EndOfStream,
+    TimedOut,
+    Cancelled,
+}
+
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+fn validate_splice_limit(limit: usize) -> io::Result<()> {
+    if !(1..=1024 * 1024).contains(&limit) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected one byte to one MiB",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BoundedPipeCopy {
+    Complete(u64),
+    ByteLimitExceeded,
+    TimedOut,
+    Cancelled,
+}
+
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+fn probe_pipe_after_limit(
+    source: &io::PipeReader,
+    timeout: std::time::Duration,
+    cancellation: &super::event_counter::NativeEventCounter,
+) -> io::Result<CancellableStagedPipe> {
+    use super::fence_wait::{read_or_cancel_once, wait_until_ready, CancellableReadiness};
+    use core::{num::NonZeroUsize, ptr};
+    use std::{os::fd::AsFd, time::Instant};
+    const SPLICE_F_NONBLOCK: u32 = 2;
+    // Keep both ends alive. The single-byte probe never touches the stage.
+    let (_readback, sink) = io::pipe()?;
+    let mut observed = None;
+    wait_until_ready(timeout, Instant::now, |millis| {
+        observed = match read_or_cancel_once(source.as_fd(), cancellation.borrowed_poll_fd(), millis)? {
+            CancellableReadiness::Pending => None,
+            CancellableReadiness::Cancelled => Some(CancellableStagedPipe::Cancelled),
+            CancellableReadiness::Ready => {
+                // SAFETY: two live pipes, live scratch read end, both implicit offsets.
+                let n = unsafe { splice(source.as_raw_fd(), ptr::null_mut(),
+                    sink.as_raw_fd(), ptr::null_mut(), 1, SPLICE_F_NONBLOCK) };
+                match n {
+                    0 => Some(CancellableStagedPipe::EndOfStream),
+                    1 => Some(CancellableStagedPipe::Bytes(NonZeroUsize::MIN)),
+                    -1 => {
+                        let error = io::Error::last_os_error();
+                        if error.kind() == io::ErrorKind::WouldBlock { None } else { return Err(error) }
+                    }
+                    _ => return Err(io::Error::other("invalid one-byte pipe probe result")),
+                }
+            }
+        };
+        Ok(observed.is_some())
+    })?;
+    Ok(observed.unwrap_or(CancellableStagedPipe::TimedOut))
+}
+
+impl<'directory> AtomicAppFile<'directory> {
+    /// Stream to a new private file without opening the target for writing.
+    /// Target is one relative entry, never a path or a followed symlink.
+    pub fn begin(directory: &'directory File, target: &OsStr) -> io::Result<Self> {
+        let target = entry_name(target)?;
+        if !directory.metadata()?.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected an app directory",
+            ));
+        }
+        for _ in 0..ATTEMPTS {
+            let sequence = NEXT
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                .map_err(|_| io::Error::other("staging file IDs exhausted"))?;
+            let stage = CString::new(format!("{PREFIX}{}-{sequence}", std::process::id()))
+                .map_err(|_| io::Error::other("invalid staging file name"))?;
+            // SAFETY: both descriptors/names are live, O_CREAT|O_EXCL refuses
+            // any existing entry without following it; mode is a promoted int.
+            let fd = unsafe {
+                openat(
+                    directory.as_raw_fd(),
+                    stage.as_ptr(),
+                    READ_WRITE | CREATE | EXCLUSIVE | CLOSE_ON_EXEC,
+                    0o600_i32,
+                )
+            };
+            if fd >= 0 {
+                return Ok(Self {
+                    directory,
+                    stage,
+                    target,
+                    file: unsafe { File::from_raw_fd(fd) },
+                    unpublished: true,
+                });
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::AlreadyExists {
+                return Err(error);
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "no unused app staging name",
+        ))
+    }
+
+    /// Ask the filesystem to reserve space for a nonempty range on this
+    /// unpublished app file. This preserves both the logical file length
+    /// and the current write cursor. It can block; use an app worker.
+    ///
+    /// Unsupported filesystems and allocation errors are returned as-is.
+    /// No zero-writing fallback or publication takes place. A failed native
+    /// request is not an allocation rollback; dropping the stage discards it.
+    /// Reserve only an application-bounded, intentionally sized range.
+    #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+    pub fn reserve_range(&mut self, offset: u64, length: u64) -> io::Result<()> {
+        const FALLOC_FL_KEEP_SIZE: i32 = 1;
+        if length == 0
+            || offset
+                .checked_add(length)
+                .is_none_or(|end| end > i64::MAX as u64)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid stage reservation range",
+            ));
+        }
+        // SAFETY: exact off64_t ABI and checked extent; this fd is the
+        // live privately owned stage, not a previously published inode.
+        if unsafe {
+            fallocate64(
+                self.file.as_raw_fd(),
+                FALLOC_FL_KEEP_SIZE,
+                offset as i64,
+                length as i64,
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Zero a nonempty range wholly within this unpublished stage, allowing
+    /// the filesystem to deallocate fully covered blocks. Bytes outside the
+    /// range, logical length, and the write cursor are unchanged on success.
+    /// Call on a worker. The filesystem may retain partially covered blocks.
+    ///
+    /// Unsupported operations and I/O failures are returned without a
+    /// zero-writing fallback. On failure, discard the unpublished stage
+    /// unless the caller can verify and safely continue.
+    #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+    pub fn clear_staged_range(&mut self, offset: u64, length: u64) -> io::Result<()> {
+        const KEEP_SIZE_AND_PUNCH_HOLE: i32 = 1 | 2;
+        let end = offset
+            .checked_add(length)
+            .filter(|&end| length != 0 && end <= i64::MAX as u64)
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "invalid stage clear range")
+            })?;
+        if end > self.file.metadata()?.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "stage clear range exceeds file length",
+            ));
+        }
+        // SAFETY: exact Bionic/Linux ABI, valid signed offsets, and this fd
+        // is the app's exclusive unpublished stage, never the old target.
+        let status = unsafe {
+            fallocate64(
+                self.file.as_raw_fd(),
+                KEEP_SIZE_AND_PUNCH_HOLE,
+                offset as i64,
+                length as i64,
+            )
+        };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
+    /// Move up to one MiB from an application-owned anonymous pipe at
+    /// the stage's current cursor. No payload passes through a Rust buffer
+    /// and no publication is implied. A positive result may be short.
+    ///
+    /// This does not wait for pipe input, but the filesystem write itself
+    /// can block. Call only on a worker and serialize readers of any pipe
+    /// aliases. On error the app still owns both the stage and the pipe.
+    #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+    pub fn try_stage_pipe(
+        &mut self,
+        source: &mut io::PipeReader,
+        limit: usize,
+    ) -> io::Result<StagedPipeProgress> {
+        use core::{num::NonZeroUsize, ptr};
+        const SPLICE_F_NONBLOCK: u32 = 2;
+        validate_splice_limit(limit)?;
+        // SAFETY: valid live pipe and stage fds; null offsets specify
+        // consumption from the pipe and use the stage's current cursor.
+        let moved = unsafe {
+            splice(
+                source.as_raw_fd(),
+                ptr::null_mut(),
+                self.file.as_raw_fd(),
+                ptr::null_mut(),
+                limit,
+                SPLICE_F_NONBLOCK,
+            )
+        };
+        if moved < 0 {
+            let error = io::Error::last_os_error();
+            return if error.kind() == io::ErrorKind::WouldBlock {
+                Ok(StagedPipeProgress::WouldBlock)
+            } else {
+                Err(error)
+            };
+        }
+        if moved as usize > limit {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "splice returned more than requested",
+            ));
+        }
+        Ok(NonZeroUsize::new(moved as usize)
+            .map_or(StagedPipeProgress::EndOfStream, StagedPipeProgress::Bytes))
+    }
+
+    /// Wait for one bounded pipe splice or app cancellation on a worker.
+    /// Cancellation wins if both FDs are ready in the same poll: it
+    /// consumes neither pipe bytes nor the event counter. Already staged
+    /// bytes remain private. The timeout bounds only readiness waiting;
+    /// an admitted filesystem write cannot be recalled and may block.
+    #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+    pub fn stage_pipe_cancellable(
+        &mut self,
+        source: &mut io::PipeReader,
+        limit: usize,
+        timeout: std::time::Duration,
+        cancellation: &super::event_counter::NativeEventCounter,
+    ) -> io::Result<CancellableStagedPipe> {
+        use super::fence_wait::{read_or_cancel_once, wait_until_ready, CancellableReadiness};
+        use std::{os::fd::AsFd, time::Instant};
+
+        validate_splice_limit(limit)?;
+        let cancel = cancellation.borrowed_poll_fd();
+        let mut outcome = None;
+        wait_until_ready(timeout, Instant::now, |millis| {
+            outcome = match read_or_cancel_once(source.as_fd(), cancel, millis)? {
+                CancellableReadiness::Pending => None,
+                CancellableReadiness::Cancelled => Some(CancellableStagedPipe::Cancelled),
+                CancellableReadiness::Ready => match self.try_stage_pipe(source, limit)? {
+                    StagedPipeProgress::WouldBlock => None,
+                    StagedPipeProgress::EndOfStream => Some(CancellableStagedPipe::EndOfStream),
+                    StagedPipeProgress::Bytes(bytes) => Some(CancellableStagedPipe::Bytes(bytes)),
+                },
+            };
+            Ok(outcome.is_some())
+        })?;
+        Ok(outcome.unwrap_or(CancellableStagedPipe::TimedOut))
+    }
+
+    #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+    pub(crate) fn stage_bounded_pipe(
+        &mut self,
+        source: &mut io::PipeReader,
+        max_bytes: u64,
+        readiness_budget: std::time::Duration,
+        cancellation: &super::event_counter::NativeEventCounter,
+    ) -> io::Result<BoundedPipeCopy> {
+        use std::time::Instant;
+        let started = Instant::now();
+        let mut copied = 0;
+        loop {
+            let Some(remaining) = readiness_budget.checked_sub(started.elapsed()) else {
+                return Ok(BoundedPipeCopy::TimedOut);
+            };
+            if remaining.is_zero() {
+                return Ok(BoundedPipeCopy::TimedOut);
+            }
+            let at_limit = copied == max_bytes;
+            let result = if at_limit {
+                probe_pipe_after_limit(source, remaining, cancellation)?
+            } else {
+                let bytes = (max_bytes - copied).min(1024 * 1024) as usize;
+                self.stage_pipe_cancellable(source, bytes, remaining, cancellation)?
+            };
+            match result {
+                CancellableStagedPipe::Bytes(_) if at_limit => return Ok(BoundedPipeCopy::ByteLimitExceeded),
+                CancellableStagedPipe::Bytes(n) => copied += n.get() as u64,
+                CancellableStagedPipe::EndOfStream => return Ok(BoundedPipeCopy::Complete(copied)),
+                CancellableStagedPipe::Cancelled => return Ok(BoundedPipeCopy::Cancelled),
+                CancellableStagedPipe::TimedOut => return Ok(BoundedPipeCopy::TimedOut),
+            }
+        }
+    }
+
+    /// Stage a sparse published generation in a new private file, using
+    /// native range copy for each filesystem-reported data extent. Holes
+    /// reported by the source are not written. Unchanged logical length
+    /// and an end-positioned write cursor allow normal append and commit.
+    ///
+    /// The app must keep the source generation immutable. Unsupported
+    /// extent queries, exceeded caller budgets and partial copy errors
+    /// discard the stage, never the current destination. Do not assume
+    /// physical allocation savings: filesystems may report holes as data.
+    /// Call on a worker; regular file I/O can block.
+    #[cfg(any(
+        target_os = "android",
+        all(test, target_os = "linux", target_env = "gnu")
+    ))]
+    pub fn begin_from_sparse_generation(
+        directory: &'directory File,
+        target: &OsStr,
+        source: &mut super::PublishedSparseFile,
+        max_logical_bytes: u64,
+        max_data_extents: usize,
+    ) -> io::Result<Self> {
+        use super::AppFileDataRange;
+        use std::io::{Seek, SeekFrom};
+
+        let length = source.len();
+        if length > max_logical_bytes || max_data_extents == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "sparse stage budget exceeded",
+            ));
+        }
+        if source.source_file().metadata()?.len() != length {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "source generation length changed",
+            ));
+        }
+        let mut stage = Self::begin(directory, target)?;
+        let mut position = 0;
+        let mut remaining_extents = max_data_extents;
+        loop {
+            match source.next_data_range(position)? {
+                AppFileDataRange::End => break,
+                AppFileDataRange::Unsupported => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "source does not report sparse extents",
+                    ));
+                }
+                AppFileDataRange::Data(range) => {
+                    if remaining_extents == 0 {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "sparse stage extent budget exceeded",
+                        ));
+                    }
+                    stage.file.seek(SeekFrom::Start(range.start))?;
+                    stage.copy_exact_native_range(
+                        source.source_file(),
+                        range.start,
+                        range.end - range.start,
+                    )?;
+                    position = range.end;
+                    remaining_extents -= 1;
+                }
+            }
+        }
+        if source.source_file().metadata()?.len() != length {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "source generation length changed",
+            ));
+        }
+        stage.file.set_len(length)?;
+        stage.file.seek(SeekFrom::Start(length))?;
+        Ok(stage)
+    }
+
+    /// Stage exactly a byte range from a stable app-owned regular file via
+    /// the kernel, without a userspace payload buffer. The source cursor is
+    /// unchanged. The caller must prevent writes to the range during the call
+    /// and should use a worker thread (regular file I/O may block).
+    ///
+    /// On failure any partial staging file is discarded. On success the
+    /// caller can append more bytes, then explicitly commit as usual.
+    #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+    pub fn begin_from_range(
+        directory: &'directory File,
+        target: &OsStr,
+        source: &File,
+        offset: u64,
+        len: u64,
+    ) -> io::Result<Self> {
+        Self::begin_range_inner(directory, target, source, offset, len, false)
+    }
+
+    /// Copy one exact stored APK asset window into a private app file
+    /// using a native file-to-file transfer, without a Rust payload buffer.
+    /// The caller supplies the byte budget before any stage is created.
+    /// The asset's cursor is unchanged, and publication is still explicit.
+    /// No compressed asset stream or raw APK descriptor is exposed.
+    #[cfg(target_os = "android")]
+    pub fn begin_from_asset_region(
+        directory: &'directory File,
+        target: &OsStr,
+        source: &crate::raw::android::AssetRegion,
+        max_bytes: u64,
+    ) -> io::Result<Self> {
+        let (file, start, length) = source.borrow_file_extent();
+        if length > max_bytes {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "stored APK window exceeds stage byte budget"));
+        }
+        Self::begin_from_range(directory, target, file, start, length)
+    }
+
+    /// Like `begin_from_range`, but reserve the nonempty destination
+    /// range before any source bytes move. A failed reservation drops the
+    /// private stage and never changes the published name.
+    ///
+    /// This does not guarantee other allocations or make the source
+    /// immutable. Source cursor and explicit commit semantics are unchanged.
+    #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+    pub fn begin_reserved_from_range(
+        directory: &'directory File,
+        target: &OsStr,
+        source: &File,
+        offset: u64,
+        len: u64,
+    ) -> io::Result<Self> {
+        Self::begin_range_inner(directory, target, source, offset, len, true)
+    }
+
+    #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+    fn begin_range_inner(
+        directory: &'directory File,
+        target: &OsStr,
+        source: &File,
+        offset: u64,
+        len: u64,
+        preallocate: bool,
+    ) -> io::Result<Self> {
+        let metadata = source.metadata()?;
+        if !metadata.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected an app regular file",
+            ));
+        }
+        let end = offset
+            .checked_add(len)
+            .filter(|end| *end <= i64::MAX as u64)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "file range overflow"))?;
+        if end > metadata.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "source range past EOF",
+            ));
+        }
+        let mut stage = Self::begin(directory, target)?;
+        if preallocate && len != 0 {
+            stage.reserve_range(0, len)?;
+        }
+        stage.copy_exact_native_range(source, offset, len)?;
+        Ok(stage)
+    }
+
+    #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+    fn copy_exact_native_range(&mut self, source: &File, offset: u64, len: u64) -> io::Result<()> {
+        const MAX_TRANSFER: u64 = 0x7fff_f000;
+        let mut cursor = offset as i64;
+        let mut left = len;
+        while left != 0 {
+            let count = left.min(MAX_TRANSFER) as usize;
+            // SAFETY: both descriptors are live for the call, the output is a
+            // newly opened private staging file, and cursor is a live off64_t.
+            let copied = unsafe {
+                sendfile64(
+                    self.file.as_raw_fd(),
+                    source.as_raw_fd(),
+                    &mut cursor,
+                    count,
+                )
+            };
+            match copied {
+                0 => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "source shortened during copy",
+                    ))
+                }
+                n if n < 0 => {
+                    let err = io::Error::last_os_error();
+                    if err.kind() != io::ErrorKind::Interrupted {
+                        return Err(err);
+                    }
+                }
+                n if n as usize <= count => left -= n as u64,
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "sendfile returned too many bytes",
+                    ))
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// In-crate native writers hold this private staging inode, never the
+    /// published destination. They must finish before the stage is committed.
+    #[cfg(target_os = "android")]
+    pub(super) fn try_clone_staging_file(&self) -> io::Result<File> {
+        self.file.try_clone()
+    }
+
+    /// Sync the staged bytes, atomically publish the directory entry, then
+    /// sync the directory. A post-publication error must not be treated as
+    /// a rollback. This uses the local filesystem's guarantees.
+    pub fn commit(self) -> Result<(), AtomicFileCommitError> {
+        self.commit_using(|directory, from, to| {
+            // SAFETY: relative names in a live caller-owned directory.
+            unsafe { renameat(directory, from, directory, to) }
+        })
+    }
+
+    /// Publish only when the destination does not exist, enforced by the
+    /// single kernel rename. An existing entry (including a symlink) is
+    /// left untouched. Android API or filesystem refusal fails closed;
+    /// a separate existence check and replacing rename are never used.
+    #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+    pub fn commit_if_absent(self) -> Result<(), AtomicFileCommitError> {
+        #[cfg(target_os = "android")]
+        let rename = rename_noreplace_api().ok_or_else(|| {
+            AtomicFileCommitError::BeforePublish(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "renameat2 unavailable",
+            ))
+        })?;
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        let rename = renameat2;
+        self.commit_using(|directory, from, to| {
+            // SAFETY: same-directory validated entries and the fixed
+            // public NDK flag. The target itself is not followed.
+            unsafe { rename(directory, from, directory, to, RENAME_NOREPLACE) }
+        })
+    }
+
+    fn commit_using(
+        mut self,
+        rename: impl FnOnce(i32, *const c_char, *const c_char) -> i32,
+    ) -> Result<(), AtomicFileCommitError> {
+        self.file
+            .sync_all()
+            .map_err(AtomicFileCommitError::BeforePublish)?;
+        let directory = self.directory.as_raw_fd();
+        if rename(directory, self.stage.as_ptr(), self.target.as_ptr()) != 0 {
+            return Err(AtomicFileCommitError::BeforePublish(
+                io::Error::last_os_error(),
+            ));
+        }
+        self.unpublished = false;
+        self.directory
+            .sync_all()
+            .map_err(AtomicFileCommitError::PublishedButUnsynced)
+    }
+}
+impl Write for AtomicAppFile<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.file.write(data)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+impl Drop for AtomicAppFile<'_> {
+    fn drop(&mut self) {
+        if self.unpublished {
+            // SAFETY: only the uniquely created staging entry in the
+            // caller-controlled directory can be removed, never the target.
+            unsafe { unlinkat(self.directory.as_raw_fd(), self.stage.as_ptr(), 0) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, io::Read, path::PathBuf};
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn bounded_pipe_preserves_staging_ceiling_and_cancellation_priority() {
+        use core::num::NonZeroU64;
+        use std::{io::Write, time::Duration};
+        let path = std::env::temp_dir().join(format!("lutinrs-bounded-pipe-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let dir = File::open(&path).unwrap();
+        let name = OsStr::new("untouched");
+        fs::write(path.join(name), b"original").unwrap();
+        for (bytes, limit, expected, staged) in [
+            (&b""[..], 0, BoundedPipeCopy::Complete(0), 0),
+            (&b"x"[..], 0, BoundedPipeCopy::ByteLimitExceeded, 0),
+            (&b"abc"[..], 3, BoundedPipeCopy::Complete(3), 3),
+            (&b"abcd"[..], 3, BoundedPipeCopy::ByteLimitExceeded, 3),
+        ] {
+            let cancel = crate::native::NativeEventCounter::new().unwrap();
+            let (mut read, mut write) = io::pipe().unwrap();
+            write.write_all(bytes).unwrap();
+            drop(write);
+            let mut file = AtomicAppFile::begin(&dir, name).unwrap();
+            assert_eq!(file.stage_bounded_pipe(&mut read, limit, Duration::from_secs(1), &cancel).unwrap(), expected);
+            assert_eq!(file.file.metadata().unwrap().len(), staged);
+        }
+        {
+            let cancel = crate::native::NativeEventCounter::new().unwrap();
+            let (mut read, mut write) = io::pipe().unwrap();
+            write.write_all(b"ready").unwrap();
+            cancel.sender().unwrap().notify(NonZeroU64::MIN).unwrap();
+            let mut file = AtomicAppFile::begin(&dir, name).unwrap();
+            assert_eq!(file.stage_bounded_pipe(&mut read, 0, Duration::from_secs(1), &cancel).unwrap(),
+                BoundedPipeCopy::Cancelled);
+            let mut bytes = [0; 5];
+            read.read_exact(&mut bytes).unwrap();
+            assert_eq!(&bytes, b"ready");
+            assert_eq!(file.file.metadata().unwrap().len(), 0);
+        }
+        {
+            let cancel = crate::native::NativeEventCounter::new().unwrap();
+            let (mut read, _idle_writer) = io::pipe().unwrap();
+            let mut file = AtomicAppFile::begin(&dir, name).unwrap();
+            assert_eq!(file.stage_bounded_pipe(&mut read, 1, Duration::from_millis(15), &cancel).unwrap(),
+                BoundedPipeCopy::TimedOut);
+        }
+        assert_eq!(fs::read(path.join(name)).unwrap(), b"original");
+        assert_eq!(fs::read_dir(path).unwrap().count(), 1);
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn reserved_copy_keeps_offsets_and_publishes_only_exact_requested_range() {
+        use std::io::{Seek, SeekFrom};
+        let path =
+            std::env::temp_dir().join(format!("lutinrs-reserved-copy-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let dir = File::open(&path).unwrap();
+        let name = OsStr::new("record");
+        fs::write(path.join(name), b"already published").unwrap();
+        fs::write(path.join("source"), b"headerBODYtail").unwrap();
+        let mut source = File::open(path.join("source")).unwrap();
+        source.seek(SeekFrom::Start(2)).unwrap();
+        assert!(AtomicAppFile::begin_reserved_from_range(&dir, name, &source, 6, 99).is_err());
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 2);
+        {
+            let empty =
+                AtomicAppFile::begin_reserved_from_range(&dir, name, &source, 14, 0).unwrap();
+            assert_eq!(empty.file.metadata().unwrap().len(), 0);
+        }
+        let mut exact =
+            AtomicAppFile::begin_reserved_from_range(&dir, name, &source, 6, 4).unwrap();
+        assert_eq!(exact.file.metadata().unwrap().len(), 4);
+        assert_eq!(source.stream_position().unwrap(), 2);
+        assert_eq!(fs::read(path.join(name)).unwrap(), b"already published");
+        exact.write_all(b"!").unwrap();
+        exact.commit().unwrap();
+        assert_eq!(fs::read(path.join(name)).unwrap(), b"BODY!");
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn private_file_lease_contends_across_host_processes() {
+        const CHILD_PID: &str = "LUTINRS_PRIVATE_LEASE_HOST_FIXTURE_PARENT_PID";
+        const CHILD_EXPECTED: &str = "LUTINRS_PRIVATE_LEASE_HOST_FIXTURE_EXPECTED";
+        const SAME_TEST: &str =
+            "native::atomic_file::tests::private_file_lease_contends_across_host_processes";
+        let test_dir = |pid| std::env::temp_dir().join(format!("lutinrs-lease-process-{pid}"));
+        let name = OsStr::new("anchor");
+        if let Ok(pid) = std::env::var(CHILD_PID) {
+            let pid = pid.parse::<u32>().unwrap();
+            let directory = File::open(test_dir(pid)).unwrap();
+            let expected = std::env::var(CHILD_EXPECTED).unwrap();
+            let acquired = try_app_file_lease(&directory, name).unwrap();
+            assert_eq!(acquired.is_some(), expected == "owner");
+            if expected == "owner" {
+                // Keep the lease alive across process exit. This verifies
+                // kernel descriptor cleanup, independently of Rust Drop.
+                std::process::exit(0);
+            }
+            return;
+        }
+        let pid = std::process::id();
+        let path = test_dir(pid);
+        fs::create_dir(&path).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let directory = File::open(&path).unwrap();
+        let local = try_app_file_lease(&directory, name).unwrap().unwrap();
+        let child = |expected: &str| {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg(SAME_TEST)
+                .arg("--nocapture")
+                .env(CHILD_PID, pid.to_string())
+                .env(CHILD_EXPECTED, expected)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("running 1 test"));
+        };
+        child("busy");
+        drop(local);
+        child("owner");
+        let _after_child_exit = try_app_file_lease(&directory, name).unwrap().unwrap();
+    }
+
+    #[test]
+    fn independently_opened_local_file_leases_contend_and_anchor_survives_release() {
+        let path = std::env::temp_dir().join(format!("lutinrs-app-lease-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let directory = File::open(&path).unwrap();
+        let name = OsStr::new("lease");
+        let lease = try_app_file_lease(&directory, name).unwrap().unwrap();
+        let anchor = fs::metadata(path.join(name)).unwrap().ino();
+        assert!(try_app_file_lease(&directory, name).unwrap().is_none());
+        assert!(try_app_file_lease(&directory, OsStr::new("other"))
+            .unwrap()
+            .is_some());
+        drop(lease);
+        let _next = try_app_file_lease(&directory, name).unwrap().unwrap();
+        assert_eq!(fs::metadata(path.join(name)).unwrap().ino(), anchor);
+        std::os::unix::fs::symlink(name, path.join("linked")).unwrap();
+        assert!(try_app_file_lease(&directory, OsStr::new("linked")).is_err());
+        assert!(try_app_file_lease(&directory, OsStr::new("../lease")).is_err());
+    }
+
+    #[test]
+    fn app_pipe_stage_distinguishes_would_block_short_transfer_and_eof() {
+        let path = std::env::temp_dir().join(format!("lutinrs-pipe-stage-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let directory = File::open(&path).unwrap();
+        let target = OsStr::new("target");
+        fs::write(path.join(target), b"published").unwrap();
+        let (mut reader, mut writer) = io::pipe().unwrap();
+        let mut stage = AtomicAppFile::begin(&directory, target).unwrap();
+        assert!(stage.try_stage_pipe(&mut reader, 0).is_err());
+        assert!(stage.try_stage_pipe(&mut reader, 1024 * 1024 + 1).is_err());
+        assert_eq!(
+            stage.try_stage_pipe(&mut reader, 8).unwrap(),
+            StagedPipeProgress::WouldBlock
+        );
+        stage.write_all(b"[").unwrap();
+        writer.write_all(b"rust").unwrap();
+        for limit in [2, 8] {
+            assert!(
+                matches!(stage.try_stage_pipe(&mut reader, limit).unwrap(), StagedPipeProgress::Bytes(n) if n.get() == 2)
+            );
+        }
+        assert_eq!(
+            stage.try_stage_pipe(&mut reader, 8).unwrap(),
+            StagedPipeProgress::WouldBlock
+        );
+        drop(writer);
+        // In the parallel suite a subprocess may briefly hold an
+        // inherited writer until exec closes its close-on-exec descriptor.
+        // Require EOF, but allow the kernel to publish that readiness.
+        let cancellation = crate::native::NativeEventCounter::new().unwrap();
+        assert_eq!(
+            stage.stage_pipe_cancellable(
+                &mut reader, 8, std::time::Duration::from_millis(250), &cancellation,
+            ).unwrap(),
+            CancellableStagedPipe::EndOfStream
+        );
+        stage.write_all(b"]").unwrap();
+        assert_eq!(fs::read(path.join(target)).unwrap(), b"published");
+        stage.commit().unwrap();
+        assert_eq!(fs::read(path.join(target)).unwrap(), b"[rust]");
+    }
+
+    #[test]
+    fn cancelled_pipe_splice_preserves_visible_file_and_resumes_exact_bytes() {
+        use crate::native::NativeEventCounter;
+        use core::num::NonZeroU64;
+        use std::time::Duration;
+        let path = std::env::temp_dir().join(format!("lutinrs-pipe-cancel-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let directory = File::open(&path).unwrap();
+        let name = OsStr::new("published");
+        fs::write(path.join(name), b"old").unwrap();
+        let (mut reader, mut writer) = io::pipe().unwrap();
+        let mut cancel = NativeEventCounter::new().unwrap();
+        let notify = cancel.sender().unwrap();
+        let mut stage = AtomicAppFile::begin(&directory, name).unwrap();
+        stage.write_all(b"prefix:").unwrap();
+        assert_eq!(
+            stage
+                .stage_pipe_cancellable(&mut reader, 8, Duration::ZERO, &cancel)
+                .unwrap(),
+            CancellableStagedPipe::TimedOut
+        );
+        writer.write_all(b"body").unwrap();
+        drop(writer);
+        notify.notify(NonZeroU64::MIN).unwrap();
+        assert_eq!(
+            stage
+                .stage_pipe_cancellable(&mut reader, 0, Duration::ZERO, &cancel)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            stage
+                .stage_pipe_cancellable(&mut reader, 8, Duration::ZERO, &cancel)
+                .unwrap(),
+            CancellableStagedPipe::Cancelled
+        );
+        assert_eq!(fs::read(path.join(name)).unwrap(), b"old");
+        assert_eq!(cancel.try_take().unwrap(), Some(NonZeroU64::MIN));
+        assert!(
+            matches!(stage.stage_pipe_cancellable(&mut reader, 8, Duration::from_millis(200), &cancel).unwrap(),
+            CancellableStagedPipe::Bytes(n) if n.get() == 4)
+        );
+        assert_eq!(
+            stage
+                .stage_pipe_cancellable(&mut reader, 8, Duration::from_millis(200), &cancel)
+                .unwrap(),
+            CancellableStagedPipe::EndOfStream
+        );
+        stage.commit().unwrap();
+        assert_eq!(fs::read(path.join(name)).unwrap(), b"prefix:body");
+    }
+
+    #[test]
+    fn stage_reservation_never_moves_cursor_extends_eof_or_touches_the_published_inode() {
+        use std::io::Seek;
+        let path =
+            std::env::temp_dir().join(format!("lutinrs-stage-reservations-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let directory = File::open(&path).unwrap();
+        let target = OsStr::new("target");
+        fs::write(path.join(target), b"original").unwrap();
+        let mut stage = AtomicAppFile::begin(&directory, target).unwrap();
+        stage.write_all(b"ab").unwrap();
+        assert!(stage.reserve_range(0, 0).is_err());
+        assert!(stage.reserve_range(i64::MAX as u64, 1).is_err());
+        assert!(stage.reserve_range(u64::MAX, 2).is_err());
+        stage.reserve_range(0, 8192).unwrap();
+        assert_eq!(stage.file.stream_position().unwrap(), 2);
+        assert_eq!(stage.file.metadata().unwrap().len(), 2);
+        assert_eq!(fs::read(path.join(target)).unwrap(), b"original");
+        stage.write_all(b"cd").unwrap();
+        stage.commit().unwrap();
+        assert_eq!(fs::read(path.join(target)).unwrap(), b"abcd");
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
+    }
+
+    #[cfg(target_env = "gnu")]
+    #[test]
+    fn stage_clear_preserves_bytes_outside_range_and_published_inode() {
+        use std::io::Seek;
+        let path = std::env::temp_dir().join(format!("lutinrs-stage-hole-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let dir = File::open(&path).unwrap();
+        let name = OsStr::new("published");
+        let file_path = path.join(name);
+        fs::write(&file_path, b"old").unwrap();
+        let mut stage = AtomicAppFile::begin(&dir, name).unwrap();
+        let mut expected = vec![0x6b; 128 * 1024];
+        stage.write_all(&expected).unwrap();
+        for (offset, length) in [(0, 0), (expected.len() as u64, 1), (u64::MAX, 2)] {
+            assert_eq!(
+                stage.clear_staged_range(offset, length).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        let clear = 17..expected.len() - 13;
+        let result = stage.clear_staged_range(clear.start as u64, clear.len() as u64);
+        if result
+            .as_ref()
+            .err()
+            .is_some_and(|err| err.kind() == io::ErrorKind::Unsupported)
+        {
+            assert_eq!(fs::read(&file_path).unwrap(), b"old");
+            return;
+        }
+        result.unwrap();
+        assert_eq!(stage.file.metadata().unwrap().len(), expected.len() as u64);
+        assert_eq!(stage.file.stream_position().unwrap(), expected.len() as u64);
+        assert_eq!(fs::read(&file_path).unwrap(), b"old");
+        stage.write_all(b"!").unwrap();
+        stage.commit().unwrap();
+        expected[clear].fill(0);
+        expected.push(b'!');
+        assert_eq!(fs::read(&file_path).unwrap(), expected);
+    }
+
+    #[test]
+    fn rejects_paths_and_the_reserved_staging_namespace() {
+        for name in ["", ".", "..", "a/b", "/a", "a\0b", ".lutinrs-stage-X"] {
+            assert!(entry_name(OsStr::new(name)).is_err());
+        }
+        assert!(entry_name(OsStr::from_bytes(&[0xff])).is_ok());
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn no_replace_has_one_winner_and_refuses_to_follow_a_target_symlink() {
+        let path = std::env::temp_dir().join(format!("lutinrs-no-replace-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let directory = File::open(&path).unwrap();
+        let mut a = AtomicAppFile::begin(&directory, OsStr::new("winner")).unwrap();
+        let mut b = AtomicAppFile::begin(&directory, OsStr::new("winner")).unwrap();
+        a.write_all(b"one").unwrap();
+        b.write_all(b"two").unwrap();
+        let together = std::sync::Barrier::new(2);
+        let (first, second) = std::thread::scope(|s| {
+            let first = s.spawn(|| {
+                together.wait();
+                a.commit_if_absent()
+            });
+            let second = s.spawn(|| {
+                together.wait();
+                b.commit_if_absent()
+            });
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        let contents = fs::read(path.join("winner")).unwrap();
+        match (first, second) {
+            (Ok(()), Err(AtomicFileCommitError::BeforePublish(e))) => {
+                assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+                assert_eq!(&contents, b"one");
+            }
+            (Err(AtomicFileCommitError::BeforePublish(e)), Ok(())) => {
+                assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+                assert_eq!(&contents, b"two");
+            }
+            result => panic!("unexpected atomic race result: {result:?}"),
+        }
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
+        std::os::unix::fs::symlink("missing", path.join("link")).unwrap();
+        let mut rejected = AtomicAppFile::begin(&directory, OsStr::new("link")).unwrap();
+        rejected.write_all(b"not published").unwrap();
+        assert!(matches!(rejected.commit_if_absent(),
+            Err(AtomicFileCommitError::BeforePublish(e)) if e.kind() == io::ErrorKind::AlreadyExists));
+        assert_eq!(
+            fs::read_link(path.join("link")).unwrap(),
+            PathBuf::from("missing")
+        );
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn published_snapshot_rejects_symlinks_and_holds_the_original_inode() {
+        let path =
+            std::env::temp_dir().join(format!("lutinrs-inode-snapshot-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        struct Clean(PathBuf);
+        impl Drop for Clean {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Clean(path.clone());
+        let directory = File::open(&path).unwrap();
+        fs::write(path.join("record"), b"before").unwrap();
+        std::os::unix::fs::symlink("record", path.join("pretend")).unwrap();
+        fs::create_dir(path.join("folder")).unwrap();
+        assert!(open_published_app_file(&directory, OsStr::new("pretend")).is_err());
+        assert!(open_published_app_file(&directory, OsStr::new("folder")).is_err());
+        assert!(open_published_app_file(&directory, OsStr::new("../record")).is_err());
+        let mut old = open_published_app_file(&directory, OsStr::new("record")).unwrap();
+        let record = OsStr::new("record");
+        assert!(matches!(refresh_published_app_file(&directory, record, &old).unwrap(), PublishedAppFileUpdate::Unchanged));
+        assert!(matches!(refresh_published_app_file(&directory, OsStr::new("missing"), &old).unwrap(), PublishedAppFileUpdate::Missing));
+        assert!(refresh_published_app_file(&directory, OsStr::new("pretend"), &old).is_err());
+        assert!(refresh_published_app_file(&directory, OsStr::new("folder"), &old).is_err());
+        let mut stage = AtomicAppFile::begin(&directory, record).unwrap();
+        stage.write_all(b"after").unwrap();
+        stage.commit().unwrap();
+        let PublishedAppFileUpdate::Replaced(mut new) =
+            refresh_published_app_file(&directory, record, &old).unwrap()
+        else { panic!("new inode was not observed") };
+        assert!(matches!(refresh_published_app_file(&directory, record, &new).unwrap(), PublishedAppFileUpdate::Unchanged));
+        let mut retained = Vec::new();
+        old.read_to_end(&mut retained).unwrap();
+        assert_eq!(&retained, b"before");
+        let mut latest = Vec::new();
+        new.read_to_end(&mut latest).unwrap();
+        assert_eq!(&latest, b"after");
+    }
+
+    #[test]
+    fn abort_and_publish_have_distinct_reader_visibility() {
+        let path = std::env::temp_dir().join(format!("lutinrs-atomic-test-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(self.0.join("record"));
+                let _ = fs::remove_file(self.0.join("referent"));
+                let _ = fs::remove_dir(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let target = path.join("record");
+        fs::write(&target, b"original").unwrap();
+        let mut old = File::open(&target).unwrap();
+        let dir = File::open(&path).unwrap();
+        {
+            let mut staged = AtomicAppFile::begin(&dir, OsStr::new("record")).unwrap();
+            staged.write_all(b"incomplete").unwrap();
+        }
+        assert_eq!(fs::read(&target).unwrap(), b"original");
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
+        {
+            let mut staged = AtomicAppFile::begin(&dir, OsStr::new("record")).unwrap();
+            staged.write_all(b"complete").unwrap();
+            assert_eq!(fs::read(&target).unwrap(), b"original");
+            staged.commit().unwrap();
+        }
+        let mut old_bytes = Vec::new();
+        old.read_to_end(&mut old_bytes).unwrap();
+        assert_eq!(old_bytes, b"original");
+        assert_eq!(fs::read(&target).unwrap(), b"complete");
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
+
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        {
+            use std::io::{Seek, SeekFrom};
+            let source_path = path.join("referent");
+            fs::write(&source_path, b"before-PAYLOAD-after").unwrap();
+            let mut source = File::open(source_path).unwrap();
+            source.seek(SeekFrom::Start(2)).unwrap();
+            let error = AtomicAppFile::begin_from_range(&dir, OsStr::new("record"), &source, 7, 80)
+                .err()
+                .unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+            assert_eq!(fs::read_dir(&path).unwrap().count(), 2);
+            let mut stage =
+                AtomicAppFile::begin_from_range(&dir, OsStr::new("record"), &source, 7, 7).unwrap();
+            stage.write_all(b"!").unwrap();
+            assert_eq!(source.stream_position().unwrap(), 2);
+            assert_eq!(fs::read(&target).unwrap(), b"complete");
+            stage.commit().unwrap();
+            assert_eq!(fs::read(&target).unwrap(), b"PAYLOAD!");
+            // A sparse source catches an accidental narrow off_t without
+            // writing or allocating the gap before the chosen bytes.
+            use std::os::unix::fs::FileExt;
+            let sparse = fs::OpenOptions::new()
+                .write(true)
+                .open(path.join("referent"))
+                .unwrap();
+            let large_offset = (1_u64 << 31) + 9;
+            sparse.write_all_at(b"upper", large_offset).unwrap();
+            let stage = AtomicAppFile::begin_from_range(
+                &dir,
+                OsStr::new("record"),
+                &source,
+                large_offset,
+                5,
+            )
+            .unwrap();
+            stage.commit().unwrap();
+            assert_eq!(fs::read(&target).unwrap(), b"upper");
+        }
+
+        // Replacing a symlink changes that entry, not the referenced inode.
+        let referent = path.join("referent");
+        fs::write(&referent, b"leave intact").unwrap();
+        fs::remove_file(&target).unwrap();
+        std::os::unix::fs::symlink(&referent, &target).unwrap();
+        let mut staged = AtomicAppFile::begin(&dir, OsStr::new("record")).unwrap();
+        staged.write_all(b"regular data").unwrap();
+        staged.commit().unwrap();
+        assert!(!fs::symlink_metadata(&target).unwrap().is_symlink());
+        assert_eq!(fs::read(&referent).unwrap(), b"leave intact");
+    }
+}

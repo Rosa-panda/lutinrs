@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Installs only the isolated disposable observer on the CI emulator.
+set -euo pipefail
+apk=${1:?Pass the isolated network probe APK}
+mode=${2:-observer}
+case "$mode" in
+    observer) package=dev.lutinrs.networkprobe ;;
+    socket) package=dev.lutinrs.socketprobe ;;
+    *) exit 2 ;;
+esac
+readonly component="$package/dev.lutinrs.runnable.NetworkDeliveryProbe"
+readonly marker='INSTRUMENTATION_RESULT: lutinrs_network_delivery=received Android default-network capabilities and unregistered on ART'
+timeout 30 adb -s emulator-5554 install -r "$apk"
+result=$(timeout 35 adb -s emulator-5554 shell am instrument -w -r "$component" | tr -d '\r')
+printf '%s\n' "$result"
+test "$(grep -Fxc "$marker" <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_network_policy=received Android app default-network policy on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1
+
+binding='INSTRUMENTATION_RESULT: lutinrs_network_socket=bound and cleared one idle app socket through the NDK'
+timestamp='INSTRUMENTATION_RESULT: lutinrs_udp_ingress_clock=verified time64 ingress on private loopback only'
+overflow='INSTRUMENTATION_RESULT: lutinrs_udp_queue_overflow=verified cumulative overflow on private loopback only'
+batch='INSTRUMENTATION_RESULT: lutinrs_udp_receive_batch=verified bounded recvmmsg on private loopback only'
+send_batch='INSTRUMENTATION_RESULT: lutinrs_udp_send_batch=verified scatter-gather datagrams and accepted prefix on private loopback only'
+tcp='INSTRUMENTATION_RESULT: lutinrs_tcp_info=verified TCP_INFO byte delta and send limitation times on private loopback only'
+tcp_timeout='INSTRUMENTATION_RESULT: lutinrs_tcp_timeout=verified TCP_USER_TIMEOUT readback and reset on private loopback only'
+tcp_lowat='INSTRUMENTATION_RESULT: lutinrs_tcp_lowat=verified unsigned TCP_NOTSENT_LOWAT and inheritance on private loopback only'
+tcp_keepalive='INSTRUMENTATION_RESULT: lutinrs_tcp_keepalive=verified isolated TCP keepalive policy and nonimplicit enabling on private loopback only'
+tcp_memory='INSTRUMENTATION_RESULT: lutinrs_tcp_memory=verified kernel SO_MEMINFO for both app-owned TCP loopback endpoints'
+tcp_queue_depth='INSTRUMENTATION_RESULT: lutinrs_tcp_queue_depth=verified nonconsuming TCP receive queue observation on private loopback only'
+udp_size='INSTRUMENTATION_RESULT: lutinrs_udp_datagram_size=verified nonconsuming UDP datagram length including zero-length packet on private loopback only'
+udp_mtu='INSTRUMENTATION_RESULT: lutinrs_udp_path_mtu=verified connected IPv4 and IPv6 UDP MTU on private loopback only'
+udp_mapped_mtu='INSTRUMENTATION_RESULT: lutinrs_udp_mapped_mtu=verified IPv4-mapped UDP uses IPv4 path MTU on private loopback only'
+same_socket='INSTRUMENTATION_RESULT: lutinrs_udp_same_socket=verified timestamped receive and scatter-gather reply on the same app socket'
+if [[ "$mode" == socket ]]; then
+    test "$(grep -Fxc "$binding" <<< "$result")" = 1
+    test "$(grep -Fxc "$timestamp" <<< "$result")" = 1
+    test "$(grep -Fxc "$overflow" <<< "$result")" = 1
+    test "$(grep -Fxc "$batch" <<< "$result")" = 1
+    test "$(grep -Fxc "$send_batch" <<< "$result")" = 1
+    test "$(grep -Fxc "$same_socket" <<< "$result")" = 1
+    test "$(grep -Fxc "$tcp" <<< "$result")" = 1
+    test "$(grep -Fxc "$tcp_timeout" <<< "$result")" = 1
+    test "$(grep -Fxc "$tcp_lowat" <<< "$result")" = 1
+    test "$(grep -Fxc "$tcp_keepalive" <<< "$result")" = 1
+    test "$(grep -Fxc "$tcp_memory" <<< "$result")" = 1
+    test "$(grep -Fxc "$tcp_queue_depth" <<< "$result")" = 1
+    test "$(grep -Fxc "$udp_size" <<< "$result")" = 1
+    test "$(grep -Fxc "$udp_mtu" <<< "$result")" = 1
+    test "$(grep -Fxc "$udp_mapped_mtu" <<< "$result")" = 1
+else
+    ! grep -Fxq "$binding" <<< "$result"
+    ! grep -Fxq "$timestamp" <<< "$result"
+    ! grep -Fxq "$overflow" <<< "$result"
+    ! grep -Fxq "$batch" <<< "$result"
+    ! grep -Fxq "$send_batch" <<< "$result"
+    ! grep -Fxq "$same_socket" <<< "$result"
+    ! grep -Fxq "$tcp" <<< "$result"
+    ! grep -Fxq "$tcp_timeout" <<< "$result"
+    ! grep -Fxq "$tcp_lowat" <<< "$result"
+    ! grep -Fxq "$tcp_keepalive" <<< "$result"
+    ! grep -Fxq "$tcp_memory" <<< "$result"
+    ! grep -Fxq "$tcp_queue_depth" <<< "$result"
+    ! grep -Fxq "$udp_size" <<< "$result"
+    ! grep -Fxq "$udp_mtu" <<< "$result"
+    ! grep -Fxq "$udp_mapped_mtu" <<< "$result"
+fi

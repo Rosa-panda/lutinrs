@@ -1,0 +1,176 @@
+# Save to a new user-selected Android document
+
+Call `MainThread::request_create_document` after a user action. Keep the
+outstanding request code and only treat its matching successful result as a
+`DocumentCreation::Created` token. An ordinary read selection cannot be
+passed to `Env::write_created_document`, and there is no constructor that
+turns arbitrary URI text into a writable selection. Android remains the
+authority for the current URI permission. The save path does not persist write
+permissions or create a file independently of the system picker.
+
+Move the token to an app-owned worker. Attach that worker to the JVM and
+use a valid app Context there. The bridge asks ContentResolver for
+`openFileDescriptor(uri, "wt")`, explicitly requesting write/truncate on
+the chosen new document. Providers can implement mode and transport
+details differently; a descriptor may be a pipe. No path or seek
+capability is inferred.
+
+Rust borrows the Unix descriptor only during the write closure, using the
+Java wrapper's `getFd`, not `detachFd`. Keeping that wrapper alive allows
+`close` after success and `closeWithError` after failure, including an
+unwinding panic. If using `File::from(fd.try_clone_to_owned()?)`, close that
+short-lived duplicate inside the closure. Do not retain it or return before
+all writes are complete. A successful close does not promise atomic
+publication, a specific provider's durability, or rollback on error.
+
+The host CheckJNI fixture uses an unlinked disposable file and a fake
+resolver to check fixed mode, read/write separation, no detach, close
+after success, failure notification, null result, invalid descriptor and
+close exceptions. The separate API 35 ART test uses a non-exported provider
+in the fixture APK, a reliable pipe, and fixed synthetic data. Its reader
+checks complete bytes on success and only the partial prefix on abort.
+Only the aborted save must carry the provider error. It does not open a real
+document, show a picker or request permissions.
+References: [Android's Storage Access Framework](https://developer.android.com/training/data-storage/shared/documents-files),
+[ContentResolver](https://developer.android.com/reference/android/content/ContentResolver#openFileDescriptor(android.net.Uri,java.lang.String)),
+and [Android 15 ParcelFileDescriptor](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/os/ParcelFileDescriptor.java).
+
+## Stage an import without detaching the provider
+
+`stage_selected_document_import` is an Android-only worker operation for
+a matching Open Document result. It keeps Java's PFD and status channel
+alive, drains at most the chosen byte limit into a private unpublished
+file, and reads at most one extra byte to distinguish overflow from EOF.
+That byte is never written. A reliable descriptor must pass
+`ParcelFileDescriptor.checkError` at EOF; a non-regular descriptor
+without reliable status is refused. A regular file can still be imported
+when it has no extra peer-status channel. It makes no claim that the
+provider supplied a checksum, a consistent file generation or indefinite
+availability. The existing `open_selected_document_read` API can still
+intentionally detach the raw read fd, but is not a reliable import path.
+
+Nothing is published unless the caller later invokes `commit_if_absent`
+on the staged result. Closing the provider, exceeding the byte limit,
+detecting an I/O or peer failure, or dropping the result cannot replace
+an existing destination. The kernel no-replace rename is required; no
+check-then-replace fallback is used. On a directory-sync failure after a
+rename, the commit error records that the file was already published.
+The ART fixture uses a private synthetic provider and a fresh app cache
+directory to verify normal publication, remote error after partial bytes,
+exact limit rules and no replacement of a preexisting synthetic file.
+
+## Cancel just the provider open
+
+Construct one `DocumentOpenCancellation` using the current JNI frame and
+its owning Java VM. Pass it to
+`stage_selected_document_import_with_open_cancel`. An app control thread
+can call `request_cancel` before or during the resolver open. The exact
+Java CancellationSignal is retained for that one open and localized on
+each attached caller; no thread ever shares another thread's JNIEnv.
+This operation can call the provider over Binder and is not a UI-thread
+nonblocking promise. The returned `Requested` is not evidence the
+provider honored the request; provider completion can win the race.
+A canceled open can raise Android's `OperationCanceledException` through
+the existing JNI error boundary.
+
+The signal cannot be reused for another open. Once opening finishes,
+cancellation does not target the file descriptor or the following copy.
+The API 35 synthetic fixture checks pre-cancellation from another
+attached Rust thread, rejection before the private provider opens,
+cancellation while the same-app provider waits in a real resolver open,
+ordinary completion, and one-shot reuse rejection. It does not test a
+third-party provider or access real documents.
+
+References: [Android CancellationSignal](https://developer.android.com/reference/android/os/CancellationSignal),
+[ContentResolver's cancellation-aware overload](https://developer.android.com/reference/android/content/ContentResolver#openFileDescriptor(android.net.Uri,java.lang.String,android.os.CancellationSignal)),
+and [pinned Android 15 source](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/os/CancellationSignal.java).
+
+## Cancel a reliable pipe read, including the final EOF probe
+
+`stage_selected_document_pipe_import` is an opt-in transport for a
+user-selected, reliable Android FIFO. It is separate from canceling the
+resolver open, and refuses regular files, sockets, or sources without
+the provider's reliable status channel. Give it a private eventfd
+counter and a post-open readiness budget. A worker can signal the
+counter without closing another thread's descriptor or changing shared
+descriptor flags. If cancellation and input are both ready, cancellation
+wins. Each admitted native splice is bounded, but a filesystem write
+can still block; this is not a hard deadline for all I/O.
+
+Exactly at the byte limit, a one-byte nonblocking probe goes into a
+separate scratch pipe, never the staging file. A clean EOF and provider
+status are still required. No unpublished result is returned on cancel,
+timeout, overflow or provider error; an existing app file is unchanged.
+The API 35 private-provider fixture checks normal EOF at the exact limit
+and cancellation after that many bytes are staged, with the provider
+holding its writer open until the Rust call returns. No real DocumentsUI
+or physical device is needed for this test.
+
+References: [Android reliable pipes](https://developer.android.com/reference/android/os/ParcelFileDescriptor#createReliablePipe()),
+[Linux splice](https://man7.org/linux/man-pages/man2/splice.2.html), and
+the existing native staged-pipe readiness implementation.
+
+### One cancel control across both phases
+
+For a user-facing reliable-pipe import, use one
+`DocumentPipeImportSession` and `stage_selected_document_pipe_import_with_session`.
+Call `request_cancel` on a control worker. It latches the native pipe
+counter **before** calling the Java open signal. That ordering prevents
+a gap where resolver open has just returned but the worker has not yet
+started to wait on the pipe. The receipt distinguishes both requests;
+it does not claim that a provider obeyed them or annul a completed
+stage. One session is only for one selected resolver open and read.
+The ART fixture exercises the combined session during provider open
+and at the read-side exact-limit stall.
+
+## Persist read access to an explicitly chosen document
+
+Handle the matching, unmodified `OPEN_DOCUMENT` activity result with
+`persistable_document_read` only when your app is offering the user
+continued access to their selected file. This inspects the result's
+READ and PERSISTABLE flags. It refuses PREFIX, cross-user authority and
+non-content inputs for this single-document workflow. The normal open
+and import APIs do not automatically persist anything.
+
+Explicitly call `Env::take_persistable_document_read` to request READ,
+never WRITE. Store the returned URI in the app's own records. When the
+process is recreated, `Env::find_persisted_document_read` checks only
+that recorded URI against the OS grant list. It does not reopen the
+provider or disclose the other document URIs to Rust. Use the resulting
+`selection()` with the existing read/import APIs, which still rely on
+Android's access checks. A stored URI is not a guarantee: grants can
+be revoked or pruned, a user may be locked, and documents can be moved
+or deleted.
+
+Use `release_persisted_document_read` explicitly to give back the
+persisted READ bit. Android does not revoke transient grants or close
+existing descriptors on release. Grants are per app/user, not scoped
+to Rust tokens. Do not use the same URI for this flow and as a tree
+root: the public API can apply to coexisting exact and prefix grants
+for the same URI and does not expose a way to address them separately.
+
+References: [Android SAF persistence guide](https://developer.android.com/training/data-storage/shared/documents-files#persist-permissions),
+[Android 15 ContentResolver](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/content/ContentResolver.java#L2757-L2820)
+and [Android 15 URI grant service](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/services/core/java/com/android/server/uri/UriGrantsManagerService.java#L309-L439).
+The CheckJNI fixture uses a synthetic resolver. In the
+[API 35 cross-package test](https://github.com/Rosa-panda/lutinrs/actions/runs/51308990893/job/158502929462),
+a disposable provider and client used different Android UIDs. Android
+refused access before any grant, delivered the READ grant via an Activity
+result, and let a fresh client process reopen and read the fixed bytes.
+After that process gave up the persisted grant, another open was denied.
+This did not drive DocumentsUI, reboot the device, or access a real file.
+
+### Optional preflight size
+
+`Env::selected_document_size` asks the selected provider for only the
+`OpenableColumns.SIZE` column. A null or missing value is unknown; zero
+is a known size, and no cursor/row is unavailable. It rejects a negative
+or non-integer size and multiple rows rather than silently coercing or
+choosing one. Keep streaming byte limits independent: this value is a
+snapshot, not proof of current contents or seekability. It never opens
+the data stream and should run off the UI thread. The cursor is closed
+after a success or error; if both a read and cleanup throw, the original
+Java error continues to the caller.
+
+See [OpenableColumns](https://developer.android.com/reference/android/provider/OpenableColumns)
+and the [Android document metadata guide](https://developer.android.com/training/data-storage/shared/documents-files#examine-document-metadata).

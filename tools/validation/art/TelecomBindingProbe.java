@@ -1,0 +1,525 @@
+package dev.lutinrs.runnable;
+
+import android.app.Activity;
+import android.app.Application;
+import android.app.Instrumentation;
+import android.app.NotificationChannel;
+import android.app.NotificationChannelGroup;
+import android.app.NotificationManager;
+import android.app.role.RoleManager;
+import android.content.pm.PackageManager;
+import android.content.Context;
+import android.content.ComponentName;
+import android.content.ServiceConnection;
+import android.content.res.Configuration;
+import android.media.AudioManager;
+import android.os.LocaleList;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.IBinder;
+import android.os.SystemClock;
+import android.util.Log;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+/** Read-only Telecom preflight plus an isolated, same-app private service round trip. */
+public final class TelecomBindingProbe extends Instrumentation {
+    private static native int checkProtectedBinding(Context context);
+    private static native int beginPrivateService(Context context, ServiceConnection connection);
+    private static native int recordPrivateService(ServiceConnection connection, ComponentName name,
+                                                   IBinder binder, int event);
+    private static native int finishPrivateService(ServiceConnection connection, ComponentName name,
+                                                   IBinder binder, boolean requireConnected);
+    private static native int generatedPrivateServiceStep(Context context, ClassLoader parent, int step, int serviceKind);
+    private static native int trimStep(Context context, ClassLoader parent, int phase);
+    private static native int checkAudioOutputSnapshot(Context context);
+    private static native int checkAudioOutputHints(Context context, int rate, int frames);
+    private static native int checkAppFdBatch();
+    private static native int checkAppFdBatchCancellation();
+    private static native int checkNativeFenceCancellation();
+    private static native int checkCancellableStage(Context context);
+    private static native int checkPhaseAlignedTimer();
+    private static native int checkPhaseTimerCancellation();
+    private static native int checkPipeOccupancy();
+    private static native int checkPipeCapacityRequest();
+    private static native int checkPublishedSparseFile(Context context);
+    private static native int checkStagedClear(Context context);
+    private static native int checkImageSourceHeader();
+    private static native int checkImageSourceReuse();
+    private static native int checkCodecConfigLength();
+    private static native int checkSparseStageCopy(Context context);
+    private static native int checkAvcTrackDuration();
+    private static native int checkOwnDialerRole(Context context, Object wrong, int expected);
+    private static native int checkDeviceTelecomFeatures(Context context, Object wrong, int expected);
+    private static native int checkAvcTrackColor();
+    private static native int checkDecodedCodecSdr();
+    private static native int checkNativeNotificationChannel(Context context, boolean present,
+                                                            int importance, boolean appEnabled);
+    private static native int checkNativeNotificationGroup(Context context, boolean present, boolean blocked);
+    private static native int checkClockOffsetChange();
+    private static native int audioOutputsStep(Context context, ClassLoader parent, int phase);
+
+    private static final class PrivateConnection implements ServiceConnection {
+        final CountDownLatch delivered = new CountDownLatch(1);
+        volatile int callbackResult = -1;
+        ComponentName lastName;
+        IBinder lastBinder;
+
+        @Override public void onServiceConnected(ComponentName name, IBinder binder) {
+            lastName = name;
+            lastBinder = binder;
+            callbackResult = recordPrivateService(this, name, binder, 1);
+            delivered.countDown();
+        }
+        @Override public void onServiceDisconnected(ComponentName name) {
+            recordPrivateService(this, name, null, 2);
+        }
+        @Override public void onNullBinding(ComponentName name) {
+            callbackResult = recordPrivateService(this, name, null, 3);
+            delivered.countDown();
+        }
+        @Override public void onBindingDied(ComponentName name) {
+            callbackResult = recordPrivateService(this, name, null, 4);
+            delivered.countDown();
+        }
+    }
+
+    private static final class BeginOnMain implements Runnable {
+        final Context context;
+        final PrivateConnection connection;
+        int result = -1;
+
+        BeginOnMain(Context context, PrivateConnection connection) {
+            this.context = context;
+            this.connection = connection;
+        }
+
+        @Override public void run() {
+            result = beginPrivateService(context, connection);
+        }
+    }
+
+    private static final class FinishOnMain implements Runnable {
+        final PrivateConnection connection;
+        boolean requireConnected;
+        int result = -1;
+
+        FinishOnMain(PrivateConnection connection) {
+            this.connection = connection;
+        }
+
+        @Override public void run() {
+            Log.i("lutinrs-bp", "entering native private service finish");
+            result = finishPrivateService(connection, connection.lastName,
+                    connection.lastBinder, requireConnected);
+            Log.i("lutinrs-bp", "returned from native private service finish");
+        }
+    }
+
+    private int checkPrivateBinding(Context context) throws InterruptedException {
+        final PrivateConnection connection = new PrivateConnection();
+        final BeginOnMain begin = new BeginOnMain(context, connection);
+        final FinishOnMain finish = new FinishOnMain(connection);
+        try {
+            runOnMainSync(begin);
+            if (begin.result != 0) return 10 + begin.result;
+            if (!connection.delivered.await(4, TimeUnit.SECONDS)) return 20;
+            if (connection.callbackResult != 0 || connection.lastBinder == null) return 21;
+            finish.requireConnected = true;
+        } finally {
+            runOnMainSync(finish);
+        }
+        return finish.result == 0 ? 0 : 30 + finish.result;
+    }
+
+    private static final class GeneratedStepOnMain implements Runnable {
+        final Context context;
+        final int step;
+        final int serviceKind;
+        int result = -1;
+
+        GeneratedStepOnMain(Context context, int step, int serviceKind) {
+            this.context = context;
+            this.step = step;
+            this.serviceKind = serviceKind;
+        }
+
+        @Override public void run() {
+            result = generatedPrivateServiceStep(context, context.getClassLoader(), step, serviceKind);
+        }
+    }
+
+    private int checkGeneratedConnection(Context context, int serviceKind) {
+        final GeneratedStepOnMain begin = new GeneratedStepOnMain(context, 0, serviceKind);
+        final GeneratedStepOnMain poll = new GeneratedStepOnMain(context, 1, serviceKind);
+        final GeneratedStepOnMain finish = new GeneratedStepOnMain(context, 2, serviceKind);
+        try {
+            runOnMainSync(begin);
+            if (begin.result != 0) return 40 + begin.result;
+            long deadline = SystemClock.elapsedRealtime() + 4000;
+            do {
+                runOnMainSync(poll);
+                if (poll.result == 0) break;
+                if (poll.result != 1) return 60 + poll.result;
+                SystemClock.sleep(20);
+            } while (SystemClock.elapsedRealtime() < deadline);
+            if (poll.result != 0) return 70;
+        } finally {
+            runOnMainSync(finish);
+        }
+        if (finish.result != 0) return 80 + finish.result;
+        if (serviceKind != 2) return 0;
+        final GeneratedStepOnMain unbound = new GeneratedStepOnMain(context, 3, serviceKind);
+        long unbindDeadline = SystemClock.elapsedRealtime() + 4000;
+        do {
+            runOnMainSync(unbound);
+            if (unbound.result == 0) {
+                SystemClock.sleep(50);
+                runOnMainSync(unbound);
+                return unbound.result == 0 ? 0 : 83;
+            }
+            if (unbound.result != 1) return 81;
+            SystemClock.sleep(20);
+        } while (SystemClock.elapsedRealtime() < unbindDeadline);
+        return 82;
+    }
+
+    private int checkApplicationTrim(final Context context) {
+        final int[] status = { -1 };
+        runOnMainSync(new Runnable() {
+            @Override public void run() {
+                final Application app = (Application) context.getApplicationContext();
+                final ClassLoader loader = context.getClassLoader();
+                Configuration payload = new Configuration(app.getResources().getConfiguration());
+                payload.screenWidthDp = 689;
+                payload.screenHeightDp = 417;
+                payload.orientation = Configuration.ORIENTATION_LANDSCAPE;
+                payload.uiMode = (payload.uiMode & ~Configuration.UI_MODE_NIGHT_MASK)
+                    | Configuration.UI_MODE_NIGHT_YES;
+                payload.setLocales(LocaleList.forLanguageTags("en-CA,ja-JP"));
+                status[0] = trimStep(context, loader, 0);
+                if (status[0] != 0) return;
+                try {
+                    // Explicit synthetic callback for our own application,
+                    // not induced system pressure or a claim about the OS.
+                    app.onTrimMemory(97);
+                    app.onConfigurationChanged(payload);
+                } finally {
+                    status[0] = trimStep(context, loader, 1);
+                }
+                if (status[0] != 0) return;
+                app.onTrimMemory(98);
+                app.onConfigurationChanged(payload);
+                status[0] = trimStep(context, loader, 2);
+            }
+        });
+        return status[0];
+    }
+
+    private int runAudioOutputsStep(final Context context, final int phase) {
+        final int[] status = { -1 };
+        runOnMainSync(new Runnable() {
+            @Override public void run() {
+                status[0] = audioOutputsStep(context, context.getClassLoader(), phase);
+            }
+        });
+        return status[0];
+    }
+
+    private static int checkFrameworkAudioOutputHints(Context context) {
+        final AudioManager manager = context.getSystemService(AudioManager.class);
+        if (manager == null) return 90;
+        final String rate = manager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE);
+        final String frames = manager.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER);
+        final int rateValue = rate == null ? 0 : Integer.parseInt(rate);
+        final int frameValue = frames == null ? 0 : Integer.parseInt(frames);
+        if (rateValue < 0 || frameValue < 0 || (rateValue == 0 && frameValue == 0)) return 91;
+        return checkAudioOutputHints(context, rateValue, frameValue);
+    }
+
+    private int checkAudioOutputs(Context context) throws InterruptedException {
+        int start = runAudioOutputsStep(context, 0);
+        try {
+            if (start != 0) return 100 + start;
+            final long deadline = SystemClock.elapsedRealtime() + 3500;
+            do {
+                final int status = runAudioOutputsStep(context, 1);
+                if (status == 0) return 0;
+                if (status != 1) return 120 + status;
+                Thread.sleep(20);
+            } while (SystemClock.elapsedRealtime() < deadline);
+            return 140;
+        } finally {
+            int ended = runAudioOutputsStep(context, 2);
+            if (ended != 0) throw new IllegalStateException("audio callback removal failed");
+        }
+    }
+
+    private static boolean reportStep(Bundle output, String key, String success, int status) {
+        if (status != 0) {
+            output.putInt(key + "_failure", status);
+            return false;
+        }
+        output.putString(key, success);
+        return true;
+    }
+
+    private int checkOwnNotificationChannelPolicy(final Context context) {
+        final int[] status = { 60 };
+        runOnMainSync(new Runnable() {
+            @Override public void run() {
+                final String channel = "lutinrs-native-channel-policy-fixture";
+                // The disposable target is modern and lacks posting permission.
+                // The fixture never posts and never triggers permission UI.
+                if (context.getApplicationInfo().targetSdkVersion < 33
+                    || context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                        == PackageManager.PERMISSION_GRANTED) {
+                    return;
+                }
+                final NotificationManager manager = context.getSystemService(NotificationManager.class);
+                if (manager == null || manager.getNotificationChannel(channel) != null) {
+                    status[0] = 61;
+                    return;
+                }
+                status[0] = checkNativeNotificationChannel(context, false, 0, false);
+                if (status[0] != 0) return;
+                try {
+                    manager.createNotificationChannel(new NotificationChannel(
+                        channel, "Disposable native readback", NotificationManager.IMPORTANCE_LOW));
+                    final NotificationChannel reported = manager.getNotificationChannel(channel);
+                    if (reported == null) {
+                        status[0] = 62;
+                        return;
+                    }
+                    status[0] = checkNativeNotificationChannel(context, true, reported.getImportance(), false);
+                } finally {
+                    manager.deleteNotificationChannel(channel);
+                }
+                if (status[0] == 0) {
+                    status[0] = checkNativeNotificationChannel(context, false, 0, false);
+                }
+            }
+        });
+        return status[0];
+    }
+
+    private int checkOwnNotificationGroupPolicy(final Context context) {
+        final int[] status = { 70 };
+        runOnMainSync(new Runnable() {
+            @Override public void run() {
+                final String groupId = "lutinrs-native-channel-group-fixture";
+                final String channelId = "lutinrs-native-grouped-channel-fixture";
+                if (context.getApplicationInfo().targetSdkVersion < 33
+                    || context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                        == PackageManager.PERMISSION_GRANTED) {
+                    return;
+                }
+                final NotificationManager manager = context.getSystemService(NotificationManager.class);
+                if (manager == null || manager.getNotificationChannelGroup(groupId) != null
+                    || manager.getNotificationChannel(channelId) != null) {
+                    status[0] = 71;
+                    return;
+                }
+                status[0] = checkNativeNotificationGroup(context, false, false);
+                if (status[0] != 0) return;
+                try {
+                    manager.createNotificationChannelGroup(new NotificationChannelGroup(groupId, "Disposable group"));
+                    final NotificationChannel channel = new NotificationChannel(
+                        channelId, "Disposable grouped channel", NotificationManager.IMPORTANCE_LOW);
+                    channel.setGroup(groupId);
+                    manager.createNotificationChannel(channel);
+                    final NotificationChannelGroup group = manager.getNotificationChannelGroup(groupId);
+                    if (group == null) {
+                        status[0] = 72;
+                        return;
+                    }
+                    status[0] = checkNativeNotificationGroup(context, true, group.isBlocked());
+                } finally {
+                    manager.deleteNotificationChannel(channelId);
+                    manager.deleteNotificationChannelGroup(groupId);
+                }
+                if (status[0] == 0) {
+                    status[0] = checkNativeNotificationGroup(context, false, false);
+                }
+            }
+        });
+        return status[0];
+    }
+
+    private boolean checkNativeResourceContracts(Bundle output, Context context) throws InterruptedException {
+        // The snapshot runs on the instrumentation thread after the listener was retired.
+        return reportStep(output, "lutinrs_audio_output_inventory",
+                          "verified Android-delivered output categories and retired listener suppression on ART",
+                          checkAudioOutputs(context))
+            && reportStep(output, "lutinrs_audio_output_snapshot",
+                          "verified connected output snapshot without listener on ART",
+                          checkAudioOutputSnapshot(context))
+            && reportStep(output, "lutinrs_audio_output_hints",
+                          "verified typed output hints match Android framework on ART",
+                          checkFrameworkAudioOutputHints(context))
+            && reportStep(output, "lutinrs_app_fd_batch",
+                          "verified ordered native FD batch and Looper readiness on Android", checkAppFdBatch())
+            && reportStep(output, "lutinrs_app_fd_cancel",
+                          "verified eventfd cancellation preserves a queued descriptor batch on Android",
+                          checkAppFdBatchCancellation())
+            && reportStep(output, "lutinrs_native_fence_cancel",
+                          "verified eventfd cancellation leaves a real GPU sync file usable on Android",
+                          checkNativeFenceCancellation())
+            && reportStep(output, "lutinrs_app_stage_cancel",
+                          "verified cancelled pipe wait preserves private staged bytes and publication on Android",
+                          checkCancellableStage(context))
+            && reportStep(output, "lutinrs_phase_timer",
+                          "verified coalesced absolute timer ticks stay on their native phase on Android",
+                          checkPhaseAlignedTimer())
+            && reportStep(output, "lutinrs_phase_timer_cancel",
+                          "verified cancelling a timer wait preserves pending ticks and native phase on Android",
+                          checkPhaseTimerCancellation())
+            && reportStep(output, "lutinrs_pipe_occupancy",
+                          "verified private pipe capacity and queued bytes without consuming data on Android",
+                          checkPipeOccupancy())
+            && reportStep(output, "lutinrs_pipe_capacity_request",
+                          "verified bounded private pipe capacity request preserves queued bytes on Android",
+                          checkPipeCapacityRequest())
+            && reportStep(output, "lutinrs_published_sparse_file",
+                          "verified app-private sparse extent and stable old inode and reader cursor on Android",
+                          checkPublishedSparseFile(context))
+            && reportStep(output, "lutinrs_staged_clear",
+                          "verified native range clearing preserves stage size cursor and old publication on Android",
+                          checkStagedClear(context))
+            && reportStep(output, "lutinrs_image_source_header",
+                          "verified native PNG and JPEG source headers without decoding pixels on Android",
+                          checkImageSourceHeader())
+            && reportStep(output, "lutinrs_image_source_reuse",
+                          "verified native header-to-cropped pixel decode through one owned Android decoder",
+                          checkImageSourceReuse())
+            && reportStep(output, "lutinrs_codec_config_length",
+                          "verified bounded codec configuration sizes without copying native payload on Android",
+                          checkCodecConfigLength())
+            && reportStep(output, "lutinrs_sparse_stage_copy",
+                          "verified sparse staged copy preserves disjoint extents, holes and explicit publication on Android",
+                          checkSparseStageCopy(context))
+            && reportStep(output, "lutinrs_avc_track_duration",
+                          "verified exact 64-bit AVC track duration without selecting or advancing on Android",
+                          checkAvcTrackDuration())
+            && reportStep(output, "lutinrs_own_dialer_role",
+                          "verified read-only dialer role state for the calling app without requesting a role on Android",
+                          verifyOwnDialerRole(context))
+            && reportStep(output, "lutinrs_device_telecom_features",
+                          "verified static Telecom and calling feature declarations without SIM or call access on Android",
+                          checkDeviceTelecomFeatures(context, new Object(), expectedDeviceTelecomFeatures(context)))
+            && reportStep(output, "lutinrs_avc_track_color",
+                          "verified native AVC color metadata selects only its explicit limited BT709 SDR matrix on Android",
+                          checkAvcTrackColor())
+            && reportStep(output, "lutinrs_decoded_codec_sdr",
+                          "verified decoded AVC SDR color drives byte-identical caller RGBA and hardware buffer on Android",
+                          checkDecodedCodecSdr())
+            && reportStep(output, "lutinrs_own_notification_channel",
+                          "verified absent and existing own notification channel policy without posting on Android",
+                          checkOwnNotificationChannelPolicy(context))
+            && reportStep(output, "lutinrs_own_notification_group",
+                          "verified own notification channel group state without posting or requesting permission on Android",
+                          checkOwnNotificationGroupPolicy(context))
+            && reportStep(output, "lutinrs_elapsed_clock_offset",
+                          "verified chronological native clock-offset bounds without forcing suspend on Android",
+                          checkClockOffsetChange());
+    }
+
+    private static int expectedDeviceTelecomFeatures(Context context) {
+        PackageManager pm = context.getPackageManager();
+        int radio = pm.hasSystemFeature(PackageManager.FEATURE_TELEPHONY) ? (1 << 4) : 0;
+        if (Build.VERSION.SDK_INT < 33) return radio;
+        int telecom = pm.hasSystemFeature(PackageManager.FEATURE_TELECOM) ? 2 : 1;
+        int calling = pm.hasSystemFeature(PackageManager.FEATURE_TELEPHONY_CALLING) ? 2 : 1;
+        return radio | (calling << 2) | telecom;
+    }
+
+    private static int expectedOwnDialerRole(Context context) {
+        if (Build.VERSION.SDK_INT < 29) return 0;
+        RoleManager manager = context.getSystemService(RoleManager.class);
+        if (manager == null) return 1;
+        if (!manager.isRoleAvailable(RoleManager.ROLE_DIALER)) return 2;
+        return manager.isRoleHeld(RoleManager.ROLE_DIALER) ? 4 : 3;
+    }
+
+    private static int verifyOwnDialerRole(Context context) {
+        int expected = expectedOwnDialerRole(context);
+        // The disposable package must not acquire or be given this role.
+        if (expected == 4) return 5;
+        int result = checkOwnDialerRole(context, new Object(), expected);
+        if (result != 0) return result;
+        return expectedOwnDialerRole(context) == expected ? 0 : 6;
+    }
+
+    @Override public void onCreate(Bundle extras) {
+        super.onCreate(extras);
+        start();
+    }
+
+    @Override public void onStart() {
+        Bundle output = new Bundle();
+        int result = Activity.RESULT_CANCELED;
+        try {
+            System.loadLibrary("lutinrs_runnable_demo");
+            int status = checkProtectedBinding(getTargetContext());
+            if (status == 0) {
+                output.putString("lutinrs_binding", "verified own protected Telecom service resolution on ART");
+                output.putString("lutinrs_private_service", "verified exact own non-exported service preflight without binding");
+                output.putString("lutinrs_own_account", "verified absent prepared own Telecom account on ART");
+                int privateStatus = checkPrivateBinding(getTargetContext());
+                if (privateStatus == 0) {
+                    output.putString("lutinrs_private_bind", "verified same-app bind delivery and one-shot unbind on ART");
+                    output.putString("lutinrs_private_binder_lease", "verified exact connected Binder and absence after unbind on ART");
+                    output.putString("lutinrs_private_ndk_binder", "verified same-process Java Binder NDK round trip and scoped release on ART");
+                    int generatedStatus = checkGeneratedConnection(getTargetContext(), 0);
+                    if (generatedStatus == 0) {
+                        output.putString("lutinrs_generated_private_bind", "verified Rust-generated ServiceConnection binder delivery and release on ART");
+                        int nullStatus = checkGeneratedConnection(getTargetContext(), 1);
+                        if (nullStatus == 0) {
+                            output.putString("lutinrs_null_private_bind", "verified accepted private bind with terminal onNullBinding and release on ART");
+                            int rustStatus = checkGeneratedConnection(getTargetContext(), 2);
+                            if (rustStatus == 0) {
+                                output.putString("lutinrs_rust_service_bind", "verified Rust-generated Service returned its app-local NDK Binder on ART");
+                                // Recheck the Java-owned Binder now that the real Rust
+                                // endpoint class exists, not just with an empty class slot.
+                                int foreignStatus = checkPrivateBinding(getTargetContext());
+                                if (foreignStatus == 0) {
+                                    output.putString("lutinrs_rust_service_scalar", "verified NDK Parcel scalar reply, typed rejection, and wrong-class refusal on ART");
+                                    output.putString("lutinrs_rust_service_sealed", "verified bounded sealed FD request and reply surviving unbind on ART");
+                                    output.putString("lutinrs_rust_service_unbind", "verified Android main-thread Rust Service onUnbind exactly once on ART");
+                                    int trimStatus = checkApplicationTrim(getTargetContext());
+                                    if (trimStatus == 0) {
+                                        output.putString("lutinrs_app_trim", "verified own Application synthetic trim callback and exact removal on ART");
+                                        output.putString("lutinrs_app_config_payload", "verified exact synthetic Application configuration payload on ART");
+                                        if (checkNativeResourceContracts(output, getTargetContext())) {
+                                            result = Activity.RESULT_OK;
+                                        }
+                                    } else {
+                                        output.putInt("lutinrs_app_trim_failure", trimStatus);
+                                    }
+                                } else {
+                                    output.putInt("lutinrs_rust_service_scalar_failure", foreignStatus);
+                                }
+                            } else {
+                                output.putInt("lutinrs_rust_service_bind_failure", rustStatus);
+                            }
+                        } else {
+                            output.putInt("lutinrs_null_private_bind_failure", nullStatus);
+                        }
+                    } else {
+                        output.putInt("lutinrs_generated_private_bind_failure", generatedStatus);
+                    }
+                } else {
+                    output.putInt("lutinrs_private_bind_failure", privateStatus);
+                }
+            } else {
+                output.putInt("lutinrs_binding_failure", status);
+            }
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            output.putString("lutinrs_private_bind_failure", "interrupted");
+        } catch (RuntimeException | LinkageError exception) {
+            output.putString("lutinrs_binding_failure", exception.getClass().getSimpleName());
+        }
+        finish(result, output);
+    }
+}

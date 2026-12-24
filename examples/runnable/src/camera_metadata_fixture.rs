@@ -1,0 +1,457 @@
+//! CI fixture for static metadata from an explicitly configured virtual camera.
+use core::ffi::c_void;
+use lutin_android_bridge::native::{
+    CameraCharacteristicsSource, CameraDynamicRangeCatalog, CameraDynamicRangeProfile, CameraLegacyBrownConrady, CameraLensIntrinsics, CameraManualPreflight, CameraManualSensorAssessment, CameraManualSensorTarget, CameraMetadataError, CameraSensorArrays, CameraStreamDirection, CameraStreamMode,
+};
+
+fn check_readiness_fd(id: std::ffi::CString) -> Result<(), i32> {
+    use lutin_android_bridge::native::{CameraAvailabilityStatus, FdInterest, NativeLooper, PollEvent};
+    use std::time::Duration;
+
+    // Never poll an existing Android or instrumentation thread's Looper.
+    std::thread::spawn(move || -> Result<(), i32> {
+        let source = CameraCharacteristicsSource::new().map_err(|_| 66)?;
+        let mut availability = source.subscribe_availability_with_events(id.as_c_str()).map_err(|_| 67)?;
+        let mut looper = NativeLooper::prepare().map_err(|_| 68)?;
+        let fd = availability.try_clone_poll_fd().map_err(|_| 69)?.ok_or(69)?;
+        let token = looper.register(fd, FdInterest::Read).map_err(|_| 70)?;
+        let mut delivered = false;
+        for _ in 0..20 {
+            if matches!(looper.poll_once(Duration::from_millis(100)).map_err(|_| 71)?.event,
+                PollEvent::Ready { token: actual, events } if actual == token && events.readable())
+            {
+                delivered = availability.take_status_change().map_err(|_| 72)?
+                    == Some(CameraAvailabilityStatus::Available);
+                break;
+            }
+        }
+        looper.remove(token).map_err(|_| 73)?;
+        availability.close().map_err(|_| 74)?;
+        if delivered { Ok(()) } else { Err(75) }
+    }).join().map_err(|_| 76)?
+}
+
+fn check_extended_readiness(id: std::ffi::CString) -> Result<(), i32> {
+    use lutin_android_bridge::native::{CameraAvailabilityStatus, FdInterest, NativeLooper, PollEvent};
+    use std::time::Duration;
+    std::thread::spawn(move || -> Result<(), i32> {
+        let source = CameraCharacteristicsSource::new().map_err(|_| 101)?;
+        let mut looper = NativeLooper::prepare().map_err(|_| 102)?;
+        for _ in 0..2 {
+            let mut availability = source.subscribe_availability_with_priority_events(id.as_c_str())
+                .map_err(|_| 103)?.ok_or(104)?;
+            let fd = availability.try_clone_poll_fd().map_err(|_| 105)?.ok_or(106)?;
+            let token = looper.register(fd, FdInterest::Read).map_err(|_| 107)?;
+            let mut matched = false;
+            for _ in 0..20 {
+                if matches!(looper.poll_once(Duration::from_millis(100)).map_err(|_| 108)?.event,
+                    PollEvent::Ready { token: actual, events } if actual == token && events.readable())
+                {
+                    let changes = availability.take_changes().map_err(|_| 109)?;
+                    matched = changes.and_then(|x| x.readiness) == Some(CameraAvailabilityStatus::Available);
+                    if matched { break; }
+                }
+            }
+            looper.remove(token).map_err(|_| 110)?;
+            availability.close().map_err(|_| 111)?;
+            if !matched { return Err(112); }
+        }
+        Ok(())
+    }).join().map_err(|_| 113)?
+}
+
+fn profile_summary(catalog: CameraDynamicRangeCatalog<'_>) -> (u64, u64) {
+    let mut supported = 0;
+    let mut latency = 0;
+    for bit in 0..63 {
+        let value = 1u64 << bit;
+        let Some(profile) = CameraDynamicRangeProfile::from_raw(value) else {
+            continue;
+        };
+        if catalog.supports(profile) {
+            supported |= value;
+        }
+        if catalog.has_extra_latency(profile) == Some(true) {
+            latency |= value;
+        }
+    }
+    (supported, latency)
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyStaticCameraMetadata(
+    _: *mut c_void,
+    _: *mut c_void,
+    fixture_id: i32,
+    sdk_exposure: i32,
+    sdk_white_balance: i32,
+    sdk_focus: i32,
+) -> i32 {
+    let checked = || -> Result<i32, CameraMetadataError> {
+        let mut source = CameraCharacteristicsSource::new()?;
+        // The test controller selected its sole emulated camera through public
+        // enumeration. Do not assume an ordinal or log a camera identifier.
+        if !(0..=65_535).contains(&fixture_id) {
+            return Ok(10);
+        }
+        let selected = std::ffi::CString::new(fixture_id.to_string())
+            .map_err(|_| CameraMetadataError::InvalidCameraId)?;
+        for _ in 0..2 {
+            let Ok(subscription) = source.subscribe_availability(selected.as_c_str()) else {
+                return Ok(64);
+            };
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while subscription.latest() == lutin_android_bridge::native::CameraAvailabilityStatus::Unknown
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            if subscription.latest() != lutin_android_bridge::native::CameraAvailabilityStatus::Available
+                || subscription.close().is_err()
+            {
+                return Ok(65);
+            }
+        }
+        if let Err(status) = check_readiness_fd(selected.clone()) {
+            return Ok(status);
+        }
+        if let Err(status) = check_extended_readiness(selected.clone()) {
+            return Ok(status);
+        }
+        let visible = source.visible_ids()?;
+        let mut catalog = source.characteristics(&selected)?;
+        drop(source);
+        // The virtual camera is known independently. Don't log its ID or
+        // assume an ordering; the native list must survive manager teardown.
+        if visible.iter().filter(|id| *id == selected.as_c_str()).count() != 1
+            || visible.get(visible.len()).is_some()
+        {
+            return Ok(62);
+        }
+        drop(visible);
+        let mut view = catalog.view();
+        let tags = view.tags()?;
+        if tags.is_empty() {
+            return Ok(2);
+        }
+        let Some(modes) = view.stream_catalog()? else {
+            return Ok(3);
+        };
+        let expected: Vec<CameraStreamMode> = modes.collect();
+        if !expected
+            .iter()
+            .any(|mode| mode.direction == CameraStreamDirection::Output)
+        {
+            return Ok(4);
+        }
+        let placement = view.placement()?;
+        if placement.facing.is_none() || placement.sensor_orientation.is_none() || placement.hardware_level.is_none() {
+            return Ok(20);
+        }
+        let orientation = view.orientation_for_device_state(0)?;
+        let Some(timestamp_source) = view.timestamp_source()? else {
+            return Ok(24);
+        };
+        let Some(synthetic) = CameraLensIntrinsics::from_parameters([480.0, 512.0, 352.0, 260.0, 4.0]) else {
+            return Ok(48);
+        };
+        if synthetic.project_normalized([0.125, -0.25]) != Some([411.0, 132.0])
+            || synthetic.unproject_pixel([411.0, 132.0]) != Some([0.125, -0.25])
+        {
+            return Ok(48);
+        }
+        let calibration = view.lens_intrinsics()?;
+        if let Some(known) = calibration {
+            let [_, _, cx, cy, _] = known.parameters();
+            let optical_axis = [f64::from(cx), f64::from(cy)];
+            if known.project_normalized([0.0, 0.0]) != Some(optical_axis)
+                || known.unproject_pixel(optical_axis) != Some([0.0, 0.0])
+            {
+                return Ok(49);
+            }
+        }
+        let Some(synthetic_fit) = CameraLegacyBrownConrady::from_coefficients([0.125, 0.25, 0.5, 0.25, -0.125]) else {
+            return Ok(55);
+        };
+        if synthetic_fit.corrected_to_source([0.5, -0.5]) != Some([0.34375, -0.28125]) {
+            return Ok(55);
+        }
+        let legacy_fit = view.legacy_lens_distortion()?;
+        if legacy_fit.is_some_and(|fit| fit.corrected_to_source([0.0, 0.0]) != Some([0.0, 0.0])) {
+            return Ok(56);
+        }
+        let arrays = view.sensor_arrays()?;
+        let (Some((width, height)), Some(active)) = (arrays.full_pixel_size, arrays.corrected_active) else {
+            return Ok(37);
+        };
+        let ((left, top), (active_width, active_height)) = (active.origin(), active.size());
+        if active.to_local(left + active_width - 1, top + active_height - 1)
+            != Some((active_width - 1, active_height - 1))
+            || active.to_local(left + active_width, top).is_some()
+            || active.to_local(width, height).is_some()
+        {
+            return Ok(38);
+        }
+        // Combine known virtual sensor bounds with synthetic intrinsics.
+        // This is not a claim that the permission-free app can read a real lens.
+        let geometry = CameraSensorArrays { pre_correction_active: Some(active), ..arrays };
+        let intrinsics = CameraLensIntrinsics::from_parameters([4.0, 4.0, 0.5, 0.5, 2.0])
+            .expect("fixed fixture intrinsics");
+        if geometry.unproject_pre_correction_pixel_center(intrinsics, (left, top)) != Some([0.0, 0.0])
+            || geometry.project_pre_correction_sensor(intrinsics, [0.0, 0.0])
+                != Some([f64::from(left) + 0.5, f64::from(top) + 0.5])
+            || geometry.unproject_pre_correction_pixel_center(intrinsics, (left + active_width, top)).is_some()
+        {
+            return Ok(59);
+        }
+        use lutin_android_bridge::native::{
+            CameraMeteringControl as Meter, CameraMeteringError, CameraMeteringRegion,
+        };
+        let Some(metering) = view.metering_limits()? else { return Ok(118); };
+        let edge = CameraMeteringRegion {
+            bounds: [active_width - 1, active_height - 1, active_width, active_height],
+            weight: 1000,
+        };
+        for (control, sdk_count) in [
+            (Meter::Exposure, sdk_exposure),
+            (Meter::WhiteBalance, sdk_white_balance),
+            (Meter::Focus, sdk_focus),
+        ] {
+            let count = metering.max_regions(control);
+            if usize::try_from(sdk_count) != Ok(count) {
+                return Ok(119);
+            }
+            let mut storage = [-1; 6];
+            let encoded = metering.encode_regions(control, active.size(), &[edge], &mut storage);
+            if count == 0 {
+                if encoded != Err(CameraMeteringError::TooManyRegions) || storage != [-1; 6] {
+                    return Ok(120);
+                }
+            } else {
+                let expected = [
+                    (active_width - 1) as i32, (active_height - 1) as i32,
+                    active_width as i32, active_height as i32, 1000,
+                ];
+                if !matches!(encoded, Ok(words) if &*words == expected.as_slice())
+                    || storage[5] != -1
+                {
+                    return Ok(121);
+                }
+            }
+        }
+        let zoom = view.zoom_capabilities()?;
+        let Some(max_digital) = zoom.maximum_digital_crop() else { return Ok(114); };
+        use lutin_android_bridge::native::{CameraZoomPlan, CameraZoomPlanError};
+        let neutral = if zoom.zoom_ratio_range().is_some() {
+            CameraZoomPlan::ZoomRatio(1.0)
+        } else {
+            CameraZoomPlan::CenteredDigitalCrop([left, top, active_width, active_height])
+        };
+        if zoom.plan_centered(1.0, active) != Ok(neutral)
+            || zoom.plan_centered(0.0, active) != Err(CameraZoomPlanError::InvalidRatio)
+            || !(1.0..=max_digital).contains(&1.0)
+        {
+            return Ok(115);
+        }
+        let limits = view.manual_sensor_limits()?;
+        if limits.exposure.is_none() && limits.sensitivity_iso.is_none()
+            && limits.maximum_analog_iso.is_none() && limits.maximum_frame_duration.is_none()
+        {
+            return Ok(41);
+        }
+        let Some(manual) = view.has_manual_sensor_control()? else {
+            return Ok(44);
+        };
+        let Some(ae_rates) = view.ae_rate_ranges()? else {
+            return Ok(27);
+        };
+        let expected_ae_rates: Vec<_> = ae_rates.collect();
+        let Some(capacity) = view.output_capacity()? else {
+            return Ok(30);
+        };
+        if !capacity.check_output_counts(capacity).within_counts() {
+            return Ok(31);
+        }
+        let profiles = view.dynamic_range_profiles()?.map(profile_summary);
+        let pipeline = view.request_pipeline()?;
+        if pipeline.maximum_depth.is_none() || pipeline.control_sync_latency.is_none() {
+            return Ok(34);
+        }
+        let mut known_timing = None;
+        for mode in expected
+            .iter()
+            .copied()
+            .filter(|mode| mode.direction == CameraStreamDirection::Output)
+        {
+            if let Some(timing) = view.output_timing(mode)? {
+                if timing.minimum_frame.is_some() {
+                    known_timing = Some((mode, timing));
+                    break;
+                }
+            }
+        }
+        let Some((mode, timing)) = known_timing else {
+            return Ok(7);
+        };
+        let target = CameraManualSensorTarget {
+            exposure: core::time::Duration::ZERO,
+            sensitivity_iso: 100,
+            frame_duration: timing.minimum_frame.unwrap_or(core::time::Duration::from_millis(33)),
+        };
+        let expected_preflight = if manual {
+            CameraManualPreflight::Assessed {
+                limits: CameraManualSensorAssessment::ExposureOutsideRange,
+                has_stream_minimum: timing.minimum_frame.is_some(),
+            }
+        } else {
+            CameraManualPreflight::ManualControlNotAdvertised
+        };
+        if view.preflight_manual_sensor(mode, target)? != expected_preflight {
+            return Ok(45);
+        }
+        let mut copied = view.try_snapshot()?;
+        drop(catalog);
+        let mut second = copied.view();
+        let Some(modes) = second.stream_catalog()? else {
+            return Ok(5);
+        };
+        if !modes.eq(expected) {
+            return Ok(6);
+        }
+        if second.placement()? != placement || second.orientation_for_device_state(0)? != orientation {
+            return Ok(21);
+        }
+        if second.has_manual_sensor_control()? != Some(manual)
+            || second.preflight_manual_sensor(mode, target)? != expected_preflight
+        {
+            return Ok(46);
+        }
+        if second.manual_sensor_limits()? != limits {
+            return Ok(42);
+        }
+        if second.lens_intrinsics()? != calibration {
+            return Ok(50);
+        }
+        if second.legacy_lens_distortion()? != legacy_fit {
+            return Ok(57);
+        }
+        if second.zoom_capabilities()? != zoom { return Ok(116); }
+        if second.metering_limits()? != Some(metering) { return Ok(122); }
+        if second.sensor_arrays()? != arrays {
+            return Ok(39);
+        }
+        if second.timestamp_source()? != Some(timestamp_source) {
+            return Ok(25);
+        }
+        if !second.ae_rate_ranges()?.is_some_and(|rates| rates.eq(expected_ae_rates)) {
+            return Ok(28);
+        }
+        if second.output_capacity()? != Some(capacity) {
+            return Ok(32);
+        }
+        if second.dynamic_range_profiles()?.map(profile_summary) != profiles {
+            return Ok(60);
+        }
+        if second.request_pipeline()? != pipeline {
+            return Ok(35);
+        }
+        if second.output_timing(mode)? != Some(timing) {
+            return Ok(8);
+        }
+        let input = CameraStreamMode {
+            direction: CameraStreamDirection::Input,
+            ..mode
+        };
+        if second.output_timing(input)?.is_some() {
+            return Ok(9);
+        }
+        // Preserve 0 for both optional tags present; other success
+        // codes explicitly carry which native metadata was unavailable.
+        Ok(match (calibration.is_some(), legacy_fit.is_some()) {
+            (true, true) => 0,
+            (false, true) => 52,
+            (true, false) => 53,
+            (false, false) => 54,
+        })
+    };
+    match checked() {
+        Ok(status) => status,
+        Err(CameraMetadataError::Platform(code)) => code,
+        Err(CameraMetadataError::ManagerUnavailable) => 11,
+        Err(CameraMetadataError::MissingOutput) => 12,
+        Err(CameraMetadataError::CopyFailed) => 13,
+        Err(CameraMetadataError::InconsistentTag) => 14,
+        Err(CameraMetadataError::UnknownType(_)) => 15,
+        Err(CameraMetadataError::InvalidStorage) => 16,
+        Err(CameraMetadataError::MalformedStreamCatalog) => 17,
+        Err(CameraMetadataError::InvalidCameraId) => 18,
+        Err(CameraMetadataError::MalformedOutputTiming) => 19,
+        Err(CameraMetadataError::MalformedPlacement) => 22,
+        Err(CameraMetadataError::MalformedOrientationMap) => 23,
+        Err(CameraMetadataError::MalformedTimestampSource) => 26,
+        Err(CameraMetadataError::MalformedLensIntrinsics) => 51,
+        Err(CameraMetadataError::MalformedLegacyLensDistortion) => 58,
+        Err(CameraMetadataError::MalformedZoomCapabilities) => 117,
+        Err(CameraMetadataError::MalformedMeteringLimits) => 123,
+        Err(CameraMetadataError::MalformedAeRates) => 29,
+        Err(CameraMetadataError::MalformedOutputCapacity) => 33,
+        Err(CameraMetadataError::MalformedDynamicRangeProfiles) => 61,
+        Err(CameraMetadataError::MalformedIdList) => 63,
+        Err(CameraMetadataError::MalformedPipelineMetadata) => 36,
+        Err(CameraMetadataError::MalformedSensorArrays) => 40,
+        Err(CameraMetadataError::MalformedManualSensorLimits) => 43,
+        Err(CameraMetadataError::MalformedRequestCapabilities) => 47,
+    }
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyLogicalCamera(
+    _: *mut c_void, _: *mut c_void, camera: i32, sdk_members: i32,
+) -> i32 {
+    use lutin_android_bridge::native::CameraLogicalTopology as T;
+    let Ok(expected) = usize::try_from(sdk_members) else { return 81 };
+    let Ok(id) = std::ffi::CString::new(camera.to_string()) else { return 82 };
+    let Ok(mut source) = CameraCharacteristicsSource::new() else { return 83 };
+    if !matches!(source.logical_topology(c""), Err(CameraMetadataError::InvalidCameraId)) {
+        return 84;
+    }
+    match source.logical_topology(id.as_c_str()) {
+        Ok(T::NotLogical) if expected == 0 => 0,
+        Ok(T::Logical(members)) if members.len() == expected => {
+            // Rust already owns the ID copies when the manager is released.
+            drop(source);
+            if members.iter().all(|id| !id.is_empty()) { 0 } else { 85 }
+        }
+        _ => 86,
+    }
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyNativeCameraPair(
+    ptr: *mut c_void, _: *mut c_void, context: *mut c_void, first_id: i32, advertised: u8,
+) -> i32 {
+    use core::ptr::NonNull;
+    use lutin_android_bridge::raw::{android::CameraPairAdvertisement as A, Env};
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 87 };
+    let Some(context) = NonNull::new(context) else { return 88 };
+    let expected = if advertised != 0 { A::AdvertisedTogether } else { A::NotAdvertisedTogether };
+    match unsafe { env.camera_pair_advertisement(context, &first_id.to_string(), "lutinrs-absent-camera") } {
+        Ok(status) if status == expected => 0,
+        _ => 89,
+    }
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyMandatoryCameraStreams(
+    ptr: *mut c_void, _: *mut c_void, context: *mut c_void, camera_id: i32, row_count: i32,
+) -> i32 {
+    use core::ptr::NonNull;
+    use lutin_android_bridge::raw::{android::ConcurrentStreamCatalogQuery as Q, Env};
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 91 };
+    let Some(context) = NonNull::new(context) else { return 92 };
+    match unsafe { env.mandatory_concurrent_camera_streams(context, &camera_id.to_string()) } {
+        Ok(Q::NotListed) if row_count == -1 => 0,
+        Ok(Q::Listed(catalog)) if i32::try_from(catalog.rows().len()) == Ok(row_count) => 0,
+        _ => 93,
+    }
+}

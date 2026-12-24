@@ -1,0 +1,187 @@
+# NativeActivity without a third-party Rust bootstrap
+
+The library implements the Android NDK ANativeActivity entry and lifecycle
+callback table directly. An independent example links only the default
+LutinRS crate and Android system libraries; it does not use
+`android-activity`, `jni-rs`, Java/Kotlin, Gradle callbacks, or our
+previous example's bootstrap. The Rust app provides a NativeActivityHandler
+state type and exports the normal ANativeActivity_onCreate using the
+`rust_native_activity!` macro.
+
+## Owned lifecycle
+
+- Exact NDK structs and sixteen callbacks; Android owns the callback table
+  pointer, Rust installs only functions. The original framework instance
+  is unclaimed before installation. App state is kept in the NativeActivity
+  instance slot by one Rc owner; a callback takes a temporary strong
+  reference before accessing state. Destruction clears the instance slot
+  before notifying/dropping app state. Reentrant dispatch cannot create
+  a second mutable app borrow; caught application panic poisons further
+  dispatch, and Rust never unwinds through the C callback.
+- Native callbacks run on Android's main thread. A context lends only the
+  current JNIEnv, VM handle and app Activity pointer while alive, without
+  making an unsafe local reference process-global. Existing direct JNI
+  APIs remain usable inside that callback. App-specific worker resources
+  must be stopped or handed back before their window/input lifecycle ends.
+- Native windows, redraw, resize, focus, content rectangles, configuration
+  changes, input queue creation/destruction, low memory and normal
+  start/resume/pause/stop/destroy are exposed without a UI design layer.
+  The app explicitly retains producer buffers and detaches input queues
+  under the documented Android lifetime; our NativeWindow/ALooper modules
+  provide that lower-level seam.
+- Saved state is a bounded byte snapshot, never native pointers or file
+  descriptors. The app returns Rust-owned bytes; the bridge copies into
+  a C malloc allocation for Android to free, with outSize set explicitly.
+  The initial saved-state view remains valid only during creation.
+
+See [ANativeActivity](https://developer.android.com/ndk/reference/struct/a-native-activity)
+and [ANativeActivityCallbacks](https://developer.android.com/ndk/reference/struct/a-native-activity-callbacks),
+and the [android-activity native glue](https://github.com/rust-mobile/android-activity)
+as a mature comparison. Unlike that separate framework, this path does
+not impose a Rust native worker or a UI event pipeline: the application
+owns that choice. The direct NDK declarations live in Rust, with
+compile-time comparisons of every slot/signature/size on four NDK ABIs.
+
+## Standalone verification
+
+`examples/native-activity` is an independent Cargo project and its lockfile
+resolves only itself plus LutinRS. It uses an ordinary Android
+NativeActivity manifest, with the compiled Rust cdylib exporting the
+native entry. No Java source or alternative native bootstrap. ARM64
+compilation, lint, packaging and exported symbol inspection are separate
+from actual lifecycle execution. The dedicated free emulator test
+launches this APK, checks main-thread create/start/resume/window/input
+queue callbacks, verifies a warm resume without another create, and
+posts a single synthetic tap only after confirming this disposable emulator
+app has focus. Its Rust input handler requests normal finish on the verified
+touch-up. The test requires that same Activity's managed queue to detach
+before Destroy, with balanced queue lifetimes and no dispatch error. There is
+no global input capture or interaction with another window.
+
+The independent fixture records a distinct instance identity for each create. Android may legitimately recreate the Activity during initial configuration before attaching its window; verification now checks balanced earlier lifetimes and one settled main-thread instance, then requires that exact instance and PID to survive warm pause/resume. A new finish launch must have a distinct process and balanced create/destroy events. This does not treat a restarted or unbalanced Activity as success.
+
+### Direct asset manager
+
+The callback-scoped `NativeActivityContext::assets` borrows the platform's
+public `ANativeActivity.assetManager` field. The Rust asset and directory
+guards are identical to the JNI-based adapter, but this path performs no JVM
+lookup. Children cannot outlive the live Activity callback. The independent
+fixture reads its APK's fixed asset before the first JNI query.
+
+`AppAsset::borrow_buffer(max_bytes)` asks the public NDK for a read-only
+whole-asset slice. The length limit is checked before Android materializes
+the buffer. Rust adds no payload copy; Android may still allocate or inflate
+data, as reported by `is_allocated()`. The slice cannot outlive the asset
+or overlap a stream mutation. Use streaming or a bounded descriptor for
+large assets. The packaged smoke validates identical contents for both
+deflated and stored fixtures, including a rejected size limit.
+
+References: [NDK asset buffer](https://developer.android.com/ndk/reference/group/asset#AAsset_getBuffer)
+and [AOSP asset backing](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/libs/androidfw/Asset.cpp).
+
+### Native resource configuration snapshots
+
+Both the direct Activity manager and JNI-backed manager can produce a
+Rust-owned AConfiguration snapshot. The API supports fallible independent
+copies, refreshing an existing allocation, typed layout metrics, and the
+complete native diff bit mask (including unknown future flags). Rendering
+or resource caches can choose their own invalidation policies without a
+Java round trip per configuration comparison. Snapshots are thread-bound,
+independent of the borrowed manager, and have deterministic native teardown.
+This is the NDK resource configuration, not a window-size measurement or a
+substitute for a toolkit's layout engine. Rust-owned resource catalogs can
+pass candidates for one logical resource to
+`NativeConfiguration::best_resource_match`. It filters using
+`AConfiguration_match` before comparing candidates with
+`AConfiguration_isBetterThan`. Equal candidates retain order; incompatible
+candidates never take part in ranking. The public symbol takes the candidate
+being tested first, matching AOSP's implementation even though the argument
+description in the NDK header suggests the reverse. An unqualified candidate supplies a
+fallback; orientation and night mode can be set explicitly. This does not
+resolve package resources or Android overlay priority. The NativeActivity
+probe checks an incompatible orientation/night pair, unqualified fallback,
+exact match, and stable ties without changing the real device configuration.
+
+To keep a live baseline, create a `configuration_tracker()` from the Activity's
+asset manager. From `ActivityEvent::ConfigurationChanged`, call the Activity
+context's `refresh_resource_configuration` method. It borrows the Context's
+current asset manager through JNI instead of assuming the native pointer
+passed at startup still reflects the current resources. It compares
+against the last retained native snapshot, then publishes the newest snapshot
+to `current()` even when the mask is empty. Two native snapshot allocations
+are reused. The manifest must opt in to handling each selected configuration
+change, and the app must still redraw or reload resources when appropriate.
+The disposable emulator check changes display density and restores the original,
+requiring the density bit and the exact old/new DPI on the same Activity main
+thread in each direction. It does not treat shell setting output as app evidence.
+
+References: [NativeActivity configuration callback](https://developer.android.com/reference/android/app/NativeActivity#onConfigurationChanged(android.content.res.Configuration)),
+[NDK callback contract](https://android.googlesource.com/platform/frameworks/base/+/9e836a7/native/include/android/native_activity.h),
+[NDK configuration](https://developer.android.com/ndk/reference/group/configuration)
+and [AOSP Android configuration.cpp](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android14-mainline-mediaprovider-release/native/android/configuration.cpp).
+
+### Opt-in main Looper input dispatch
+
+Set `NativeActivityHandler::MANAGE_INPUT` and implement `input` to
+consume events from this Activity's own queue. The dispatch and finish
+contracts use the [public NDK input queue](https://developer.android.com/ndk/reference/group/input). The library attaches and
+detaches the queue on its lifecycle thread, handles system pre-dispatch,
+limits a callback to 32 events and finishes each owned event once. The
+Rust handler receives only a borrowed event and returns whether it handled
+it. No user callback or input event can outlive the Activity.
+
+Use `ActivityInputQueue::is_managed` to distinguish a successful attachment
+from the raw lifecycle path. Apps using a managed queue must not also
+attach a manual consumer. A read failure reports to `input_error` and
+disables delivery for that queue; a panic cannot cross the native ABI.
+The default remains manual lifecycle handling. There is no input injection,
+event recording, or other-window access.
+
+### Native window frame-rate preference
+
+`NativeWindow::request_frame_rate` submits a positive finite content rate
+for this app's producer Surface. Android chooses the actual display mode;
+a successful hint is not proof of a refresh-rate change. Adaptive and
+fixed-source compatibility are explicit, and potentially disruptive
+switches require an explicit opt-in. API 30 can submit seamless hints;
+API 31 adds change strategies. The library resolves the public symbols
+once, clears an existing request with the documented zero rate instead of
+requiring a separate clear symbol, and does not silently downgrade a
+requested switching strategy.
+
+The independent NativeActivity applies and clears a seamless hint on its
+own settled window only. It checks Android's return status, not display
+timing. See [Android's native window reference](https://developer.android.com/ndk/reference/group/a-native-window#ANativeWindow_setFrameRateWithChangeStrategy).
+
+### Local and display-space motion coordinates
+
+`MotionEvent::coordinate_spaces(pointer)` reads the current coordinates in
+both Android spaces for a single bounded pointer index. Use `local` for
+ordinary app hit-testing; `display` is the NDK's raw display-coordinate
+value for an event already delivered to the app, not physical panel
+pixels or a global pointer sample. No history or alternate coordinate
+space is inferred. Out-of-range indices are rejected before any getter.
+
+The signatures follow [NDK input](https://developer.android.com/ndk/reference/group/input).
+[Android 15 Input.cpp](https://android.googlesource.com/platform/frameworks/native/+/refs/heads/android15-release/libs/input/Input.cpp)
+keeps the raw transform separate from local offset. The Android fixture
+constructs its own two-pointer event, offsets the local transform, checks
+the public Java coordinate reads, then compares Rust's direct NDK reads
+after recycling the Java input object. No event is injected or intercepted.
+
+### Saved-state handoff across process death
+
+The direct NativeActivity fixture uses an opt-in synthetic binary payload
+with a source process and Activity identity. The disposable emulator
+waits for Android to save the stopped Activity, kills only the cached
+fixture process without force-stopping the task, and restores the task
+using the same launcher intent. The new process must receive the exact
+bytes on Android's main thread and reach a settled Activity. A fresh
+cold launch with an empty state, or a recreation within the old process,
+cannot satisfy the check.
+
+The native callback gives Android a C-allocator buffer. [AOSP's Java
+bridge](https://android.googlesource.com/platform/frameworks/base/+/cfbfafe/core/jni/android_app_NativeActivity.cpp)
+copies the bytes into framework state and frees the native allocation.
+This is not a claim of application-durable storage or no-copy framework
+transport.

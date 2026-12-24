@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.lutinrs.document.fixture" android:versionCode="1" android:versionName="1">
+  <uses-sdk android:minSdkVersion="35" android:targetSdkVersion="35" />
+  <application android:label="Disposable document grant fixture">
+    <activity android:name=".OfferActivity" android:exported="true" />
+    <provider android:name=".SyntheticDocumentProvider"
+        android:authorities="dev.lutinrs.document.fixture.provider"
+        android:exported="false" android:grantUriPermissions="true" />
+  </application>
+</manifest>

@@ -1,0 +1,469 @@
+//! Checked projection of app-owned Android-style P010 semiplanar storage.
+use super::YuvCrop;
+#[cfg(target_os = "android")]
+use super::{HardwareWrite, PixelFormat};
+
+#[derive(Clone, Copy, Debug)]
+pub struct P010Rows<'a> {
+    pub bytes: &'a [u8],
+    pub stride_bytes: usize,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum P010Error {
+    InvalidDimensions,
+    InvalidCrop,
+    InvalidStride,
+    LayoutOverflow,
+    TruncatedInput,
+    IncompatibleDestination,
+    DestinationTooSmall { required_words: usize },
+}
+
+impl core::fmt::Display for P010Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for P010Error {}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum P010RgbaMatrix {
+    Bt601Limited,
+    Bt709Limited,
+    Bt2020NonConstantLimited,
+}
+
+impl P010RgbaMatrix {
+    fn offsets(self, cb: u16, cr: u16) -> [i32; 3] {
+        let u = i32::from(cb) - 512;
+        let v = i32::from(cr) - 512;
+        // Rational limited-range 10-bit scales with 12 fractional bits;
+        // coefficients follow each standard's non-constant-luminance matrix.
+        match self {
+            Self::Bt601Limited => [6557 * v, -1609 * u - 3340 * v, 8287 * u],
+            Self::Bt709Limited => [7365 * v, -876 * u - 2189 * v, 8678 * u],
+            Self::Bt2020NonConstantLimited => [6896 * v, -770 * u - 2672 * v, 8799 * u],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct P010View<'a> {
+    y: P010Rows<'a>,
+    uv: P010Rows<'a>,
+    crop: YuvCrop,
+}
+
+impl<'a> P010View<'a> {
+    /// Borrow a Y plane and Cb/Cr interleaved plane. Dimensions describe
+    /// the full allocation; odd crop origins retain their chroma phase.
+    pub fn new(
+        width: usize,
+        height: usize,
+        crop: YuvCrop,
+        y: P010Rows<'a>,
+        uv: P010Rows<'a>,
+    ) -> Result<Self, P010Error> {
+        if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+            return Err(P010Error::InvalidDimensions);
+        }
+        check_crop(crop, width, height)?;
+        let row_bytes = width.checked_mul(2).ok_or(P010Error::LayoutOverflow)?;
+        validate_plane(y, row_bytes, height)?;
+        validate_plane(uv, row_bytes, height / 2)?;
+        Ok(Self { y, uv, crop })
+    }
+
+    pub fn dimensions(self) -> (usize, usize) {
+        (
+            self.crop.right - self.crop.left,
+            self.crop.bottom - self.crop.top,
+        )
+    }
+
+    pub fn crop(self) -> YuvCrop {
+        self.crop
+    }
+
+    /// Borrow a smaller absolute luma rectangle without copying either
+    /// plane, resampling chroma, or converting through 8-bit pixels.
+    pub fn subcrop(self, crop: YuvCrop) -> Result<Self, P010Error> {
+        if !self.crop.contains_nonempty(crop) {
+            return Err(P010Error::InvalidCrop);
+        }
+        // The original validated planes are retained. Conversion translates
+        // from absolute luma coordinates to the original Cb/Cr cells.
+        Ok(Self { crop, ..self })
+    }
+
+    fn read_at(self, x: usize, y: usize) -> [u16; 3] {
+        let luma = y * self.y.stride_bytes + x * 2;
+        let chroma = (y / 2) * self.uv.stride_bytes + (x / 2) * 4;
+        [
+            sample_word(self.y.bytes, luma),
+            sample_word(self.uv.bytes, chroma),
+            sample_word(self.uv.bytes, chroma + 2),
+        ]
+    }
+
+    /// Y, Cb and Cr up to 1023. The low six bits are storage padding.
+    pub fn sample(self, x: usize, y: usize) -> Option<[u16; 3]> {
+        let (width, height) = self.dimensions();
+        if x >= width || y >= height {
+            return None;
+        }
+        Some(self.read_at(self.crop.left + x, self.crop.top + y))
+    }
+
+    /// Convert to native 10:10:10:2 words without an 8-bit intermediate.
+    /// This chooses the Y′CbCr matrix and numerical range only. Transfer
+    /// decoding, tone mapping and chromatic adaptation are outside this API.
+    /// Alpha is set to opaque; destination stride is measured in u32 words.
+    pub fn to_rgba10(
+        self,
+        matrix: P010RgbaMatrix,
+        output: &mut [u32],
+        stride_words: usize,
+    ) -> Result<usize, P010Error> {
+        convert_to_rgba10(
+            self.crop,
+            matrix,
+            output,
+            stride_words,
+            |x, y| sample_word(self.y.bytes, y * self.y.stride_bytes + x * 2),
+            |x, y| {
+                let offset = y * self.uv.stride_bytes + x * 4;
+                [
+                    sample_word(self.uv.bytes, offset),
+                    sample_word(self.uv.bytes, offset + 2),
+                ]
+            },
+        )
+    }
+    /// Convert directly into an exclusive CPU lock on a matching Android
+    /// packed RGBA10 allocation, without a temporary RGB frame.
+    #[cfg(target_os = "android")]
+    pub fn to_hardware_rgba10(
+        self,
+        matrix: P010RgbaMatrix,
+        target: &mut HardwareWrite<'_>,
+    ) -> Result<(), P010Error> {
+        convert_to_hardware_rgba10(
+            self.crop,
+            matrix,
+            target,
+            |x, y| sample_word(self.y.bytes, y * self.y.stride_bytes + x * 2),
+            |x, y| {
+                let offset = y * self.uv.stride_bytes + x * 4;
+                [
+                    sample_word(self.uv.bytes, offset),
+                    sample_word(self.uv.bytes, offset + 2),
+                ]
+            },
+        )
+    }
+}
+
+pub(super) fn check_crop(crop: YuvCrop, width: usize, height: usize) -> Result<(), P010Error> {
+    if crop.left >= crop.right
+        || crop.top >= crop.bottom
+        || crop.right > width
+        || crop.bottom > height
+    {
+        return Err(P010Error::InvalidCrop);
+    }
+    Ok(())
+}
+
+// Callers have validated the crop and both input plane bounds.
+pub(super) fn convert_to_rgba10(
+    crop: YuvCrop,
+    matrix: P010RgbaMatrix,
+    output: &mut [u32],
+    stride_words: usize,
+    read_luma: impl Fn(usize, usize) -> u16,
+    read_chroma: impl Fn(usize, usize) -> [u16; 2],
+) -> Result<usize, P010Error> {
+    let (width, height) = (crop.right - crop.left, crop.bottom - crop.top);
+    if stride_words < width {
+        return Err(P010Error::InvalidStride);
+    }
+    let required = (height - 1)
+        .checked_mul(stride_words)
+        .and_then(|n| n.checked_add(width))
+        .ok_or(P010Error::LayoutOverflow)?;
+    let output = output
+        .get_mut(..required)
+        .ok_or(P010Error::DestinationTooSmall {
+            required_words: required,
+        })?;
+    convert_pixels(crop, matrix, read_luma, read_chroma, |x, row, word| {
+        output[row * stride_words + x] = word;
+    });
+    Ok(required)
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn convert_to_hardware_rgba10(
+    crop: YuvCrop,
+    matrix: P010RgbaMatrix,
+    target: &mut HardwareWrite<'_>,
+    read_luma: impl Fn(usize, usize) -> u16,
+    read_chroma: impl Fn(usize, usize) -> [u16; 2],
+) -> Result<(), P010Error> {
+    let layout = target.layout();
+    let (width, height) = (crop.right - crop.left, crop.bottom - crop.top);
+    if layout.format() != PixelFormat::Rgba1010102
+        || (layout.width(), layout.height()) != (width, height)
+    {
+        return Err(P010Error::IncompatibleDestination);
+    }
+    let stride = layout.stride_bytes();
+    let length = (height - 1)
+        .checked_mul(stride)
+        .and_then(|n| n.checked_add(layout.row_bytes()))
+        .ok_or(P010Error::LayoutOverflow)?;
+    let bytes = target
+        .native_write_bytes(length)
+        .ok_or(P010Error::IncompatibleDestination)?;
+    convert_pixels(crop, matrix, read_luma, read_chroma, |x, row, word| {
+        let offset = row * stride + x * 4;
+        for (slot, byte) in bytes[offset..offset + 4].iter_mut().zip(word.to_le_bytes()) {
+            slot.write(byte);
+        }
+    });
+    Ok(())
+}
+
+fn convert_pixels(
+    crop: YuvCrop,
+    matrix: P010RgbaMatrix,
+    read_luma: impl Fn(usize, usize) -> u16,
+    read_chroma: impl Fn(usize, usize) -> [u16; 2],
+    mut write_word: impl FnMut(usize, usize, u32),
+) {
+    let (width, height) = (crop.right - crop.left, crop.bottom - crop.top);
+    for row in 0..height {
+        let y = crop.top + row;
+        let mut offsets = [0; 3];
+        for x in 0..width {
+            let absolute = crop.left + x;
+            if x == 0 || absolute & 1 == 0 {
+                let [cb, cr] = read_chroma(absolute / 2, y / 2);
+                offsets = matrix.offsets(cb, cr);
+            }
+            let luma = 4783 * (i32::from(read_luma(absolute, y)) - 64) + 2048;
+            let code = |offset: i32| ((luma + offset) >> 12).clamp(0, 1023) as u32;
+            let word =
+                (3 << 30) | (code(offsets[2]) << 20) | (code(offsets[1]) << 10) | code(offsets[0]);
+            write_word(x, row, word);
+        }
+    }
+}
+
+fn validate_plane(plane: P010Rows<'_>, visible: usize, rows: usize) -> Result<(), P010Error> {
+    if plane.stride_bytes < visible || !plane.stride_bytes.is_multiple_of(2) {
+        return Err(P010Error::InvalidStride);
+    }
+    let end = (rows - 1)
+        .checked_mul(plane.stride_bytes)
+        .and_then(|offset| offset.checked_add(visible))
+        .ok_or(P010Error::LayoutOverflow)?;
+    if end > plane.bytes.len() {
+        return Err(P010Error::TruncatedInput);
+    }
+    Ok(())
+}
+
+fn sample_word(bytes: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes([bytes[offset], bytes[offset + 1]]) >> 6
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native::PackedRgba10;
+
+    fn write(bytes: &mut [u8], offset: usize, sample: u16) {
+        bytes[offset..offset + 2].copy_from_slice(&((sample << 6) | 0x3f).to_le_bytes());
+    }
+
+    #[test]
+    fn p010_nested_subcrop_reads_original_nonuniform_chroma_without_padding() {
+        let mut y = [0; 56];
+        for row in 0..4 {
+            for col in 0..6 {
+                write(&mut y, row * 14 + col * 2, 200 + (row * 10 + col) as u16);
+            }
+        }
+        let mut uv = [0; 28];
+        for row in 0..2 {
+            for col in 0..3 {
+                write(&mut uv, row * 14 + col * 4, 510 + (row * 25 + col * 9) as u16);
+                write(&mut uv, row * 14 + col * 4 + 2, 480 + (row * 11 + col * 8) as u16);
+            }
+        }
+        let parent = P010View::new(6, 4, YuvCrop { left: 1, top: 0, right: 6, bottom: 4 },
+            P010Rows { bytes: &y, stride_bytes: 14 },
+            P010Rows { bytes: &uv, stride_bytes: 14 }).unwrap();
+        let middle = parent.subcrop(YuvCrop { left: 2, top: 1, right: 6, bottom: 4 }).unwrap();
+        let bounds = YuvCrop { left: 3, top: 1, right: 6, bottom: 4 };
+        let tile = middle.subcrop(bounds).unwrap();
+        assert_eq!(tile.crop(), bounds);
+        assert!(matches!(middle.subcrop(parent.crop()), Err(P010Error::InvalidCrop)));
+        for row in 0..3 {
+            for col in 0..3 {
+                assert_eq!(tile.sample(col, row), parent.sample(col + 2, row + 1));
+            }
+        }
+        let mut full = [0_u32; 20];
+        parent.to_rgba10(P010RgbaMatrix::Bt709Limited, &mut full, 5).unwrap();
+        let mut cropped = [0x5a; 12];
+        assert_eq!(tile.to_rgba10(P010RgbaMatrix::Bt709Limited, &mut cropped, 4), Ok(11));
+        for row in 0..3 {
+            let offset = (row + 1) * 5 + 2;
+            assert_eq!(&cropped[row * 4..row * 4 + 3], &full[offset..offset + 3]);
+            assert_eq!(cropped[row * 4 + 3], 0x5a);
+        }
+    }
+
+    #[test]
+    fn checks_full_plane_lengths_and_preserves_odd_crop_chroma_phase() {
+        let mut y = [0; 18];
+        for row in 0..2 {
+            for j in 0..4 {
+                write(&mut y, row * 10 + j * 2, if j < 2 { 64 } else { 940 });
+            }
+        }
+        let mut uv = [0; 8];
+        for i in [0, 2, 4, 6] {
+            write(&mut uv, i, 512);
+        }
+        let crop = YuvCrop {
+            left: 1,
+            top: 1,
+            right: 4,
+            bottom: 2,
+        };
+        let rows = P010Rows {
+            bytes: &y,
+            stride_bytes: 10,
+        };
+        let chroma = P010Rows {
+            bytes: &uv,
+            stride_bytes: 8,
+        };
+        assert!(matches!(
+            P010View::new(
+                4,
+                2,
+                crop,
+                P010Rows {
+                    bytes: &y[..17],
+                    ..rows
+                },
+                chroma
+            ),
+            Err(P010Error::TruncatedInput),
+        ));
+        let view = P010View::new(4, 2, crop, rows, chroma).unwrap();
+        assert_eq!(view.sample(0, 0), Some([64, 512, 512]));
+        assert_eq!(view.sample(1, 0), Some([940, 512, 512]));
+        assert_eq!(view.sample(3, 0), None);
+        let mut output = [0x77; 4];
+        assert_eq!(
+            view.to_rgba10(P010RgbaMatrix::Bt2020NonConstantLimited, &mut output, 4),
+            Ok(3)
+        );
+        assert_eq!(
+            PackedRgba10::from_word(output[0]),
+            PackedRgba10 {
+                red: 0,
+                green: 0,
+                blue: 0,
+                alpha: 3
+            }
+        );
+        assert_eq!(
+            PackedRgba10::from_word(output[1]),
+            PackedRgba10 {
+                red: 1023,
+                green: 1023,
+                blue: 1023,
+                alpha: 3
+            }
+        );
+        assert_eq!(output[3], 0x77);
+    }
+    #[test]
+    fn fixed_point_matches_reference_for_chromatic_odd_crop() {
+        let mut y = [0; 32];
+        let mut uv = [0; 16];
+        for n in 0..16 {
+            write(&mut y, n * 2, [64, 310, 540, 940][n % 4]);
+        }
+        let chroma = [[672, 480], [334, 640], [420, 352], [581, 670]];
+        for (n, [cb, cr]) in chroma.into_iter().enumerate() {
+            write(&mut uv, n * 4, cb);
+            write(&mut uv, n * 4 + 2, cr);
+        }
+        let view = P010View::new(
+            4,
+            4,
+            YuvCrop {
+                left: 1,
+                top: 1,
+                right: 4,
+                bottom: 4,
+            },
+            P010Rows {
+                bytes: &y,
+                stride_bytes: 8,
+            },
+            P010Rows {
+                bytes: &uv,
+                stride_bytes: 8,
+            },
+        )
+        .unwrap();
+        assert_eq!(view.sample(0, 0), Some([310, 672, 480]));
+        assert_eq!(view.sample(1, 0), Some([540, 334, 640]));
+        assert_eq!(view.sample(0, 1), Some([310, 420, 352]));
+        for (matrix, kr, kb) in [
+            (P010RgbaMatrix::Bt601Limited, 0.299, 0.114),
+            (P010RgbaMatrix::Bt709Limited, 0.2126, 0.0722),
+            (P010RgbaMatrix::Bt2020NonConstantLimited, 0.2627, 0.0593),
+        ] {
+            let mut output = [0x123; 12];
+            assert_eq!(
+                view.to_rgba10(matrix, &mut output[..10], 4),
+                Err(P010Error::DestinationTooSmall { required_words: 11 })
+            );
+            assert_eq!(output, [0x123; 12]);
+            assert_eq!(view.to_rgba10(matrix, &mut output, 4), Ok(11));
+            for (i, word) in output.into_iter().enumerate() {
+                let (x, row) = (i % 4, i / 4);
+                if x == 3 {
+                    assert_eq!(word, 0x123);
+                    continue;
+                }
+                let [luma, cb, cr] = view.sample(x, row).unwrap().map(f64::from);
+                let l = (luma - 64.0) / 876.0;
+                let (cb, cr) = ((cb - 512.0) / 896.0, (cr - 512.0) / 896.0);
+                let (r, b) = (l + 2.0 * (1.0 - kr) * cr, l + 2.0 * (1.0 - kb) * cb);
+                let g = (l - kr * r - kb * b) / (1.0 - kr - kb);
+                let pixel = PackedRgba10::from_word(word);
+                for (actual, reference) in [pixel.red, pixel.green, pixel.blue]
+                    .into_iter()
+                    .zip([r, g, b])
+                {
+                    let expected = (reference.clamp(0.0, 1.0) * 1023.0).round() as u16;
+                    assert!(actual.abs_diff(expected) <= 1);
+                }
+                assert_eq!(pixel.alpha, 3);
+            }
+        }
+    }
+}

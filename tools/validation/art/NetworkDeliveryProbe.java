@@ -1,0 +1,123 @@
+package dev.lutinrs.runnable;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.os.Bundle;
+import android.os.SystemClock;
+
+/** Isolated observer; the socket-enabled build additionally uses a private loopback pair. */
+public final class NetworkDeliveryProbe extends Instrumentation {
+    private static native int observe(Context context, ClassLoader loader);
+    private static native int verifySocketBinding(Network network);
+    private static native int verifyPrivateDatagramTimestamp();
+    private static native int verifyPrivateTcpInfo();
+    private static native int verifyPrivateUdpPeek();
+    private static native int verifyPrivateUdpPathMtu();
+    private static native int verifyMappedUdpPathMtu();
+
+    @Override public void onCreate(Bundle extras) {
+        super.onCreate(extras);
+        start();
+    }
+
+    @Override public void onStart() {
+        Bundle output = new Bundle();
+        int result = Activity.RESULT_CANCELED;
+        try {
+            System.loadLibrary("lutinrs_runnable_demo");
+            Context context = getTargetContext();
+            int status = observe(context, context.getClassLoader());
+            if (status == 0) {
+                output.putString("lutinrs_network_delivery", "received Android default-network capabilities and unregistered on ART");
+                output.putString("lutinrs_network_policy", "received Android app default-network policy on ART");
+                if (context.checkSelfPermission(android.Manifest.permission.INTERNET)
+                        == PackageManager.PERMISSION_GRANTED) {
+                    ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
+                    // The preceding test unregisters its callback. Android can
+                    // briefly have no current default after reporting the earlier
+                    // capabilities. Wait only for the fresh app default; do not
+                    // send traffic, pick another network, or retry native errors.
+                    final long deadline = SystemClock.elapsedRealtime() + 2500;
+                    Network active;
+                    do {
+                        active = manager.getActiveNetwork();
+                        if (active != null) {
+                            break;
+                        }
+                        long remaining = deadline - SystemClock.elapsedRealtime();
+                        if (remaining <= 0) {
+                            break;
+                        }
+                        SystemClock.sleep(Math.min(remaining, 50));
+                    } while (true);
+                    if (active == null) {
+                        output.putString("lutinrs_network_socket_prerequisite",
+                                "no current app default network before the deadline");
+                    }
+                    int socketStatus = verifySocketBinding(active);
+                    if (socketStatus != 0) {
+                        output.putInt("lutinrs_network_socket_failure", socketStatus);
+                        finish(result, output);
+                        return;
+                    }
+                    output.putString("lutinrs_network_socket", "bound and cleared one idle app socket through the NDK");
+                    int stamp = verifyPrivateDatagramTimestamp();
+                    if (stamp != 0) {
+                        output.putInt("lutinrs_udp_ingress_clock_failure", stamp);
+                        finish(result, output);
+                        return;
+                    }
+                    output.putString("lutinrs_udp_ingress_clock", "verified time64 ingress on private loopback only");
+                    output.putString("lutinrs_udp_queue_overflow", "verified cumulative overflow on private loopback only");
+                    output.putString("lutinrs_udp_receive_batch", "verified bounded recvmmsg on private loopback only");
+                    output.putString("lutinrs_udp_send_batch", "verified scatter-gather datagrams and accepted prefix on private loopback only");
+                    output.putString("lutinrs_udp_same_socket", "verified timestamped receive and scatter-gather reply on the same app socket");
+                    int udpSize = verifyPrivateUdpPeek();
+                    if (udpSize != 0) {
+                        output.putInt("lutinrs_udp_datagram_size_failure", udpSize);
+                        finish(result, output);
+                        return;
+                    }
+                    output.putString("lutinrs_udp_datagram_size", "verified nonconsuming UDP datagram length including zero-length packet on private loopback only");
+                    final int mtu = verifyPrivateUdpPathMtu();
+                    if (mtu != 0) {
+                        output.putInt("lutinrs_udp_path_mtu_failure", mtu);
+                        finish(result, output);
+                        return;
+                    }
+                    output.putString("lutinrs_udp_path_mtu", "verified connected IPv4 and IPv6 UDP MTU on private loopback only");
+                    final int mappedMtu = verifyMappedUdpPathMtu();
+                    if (mappedMtu != 0) {
+                        output.putInt("lutinrs_udp_mapped_mtu_failure", mappedMtu);
+                        finish(result, output);
+                        return;
+                    }
+                    output.putString("lutinrs_udp_mapped_mtu", "verified IPv4-mapped UDP uses IPv4 path MTU on private loopback only");
+                    int tcp = verifyPrivateTcpInfo();
+                    if (tcp != 0) {
+                        output.putInt("lutinrs_tcp_info_failure", tcp);
+                        finish(result, output);
+                        return;
+                    }
+                    output.putString("lutinrs_tcp_info", "verified TCP_INFO byte delta and send limitation times on private loopback only");
+                    output.putString("lutinrs_tcp_timeout", "verified TCP_USER_TIMEOUT readback and reset on private loopback only");
+                    output.putString("lutinrs_tcp_lowat", "verified unsigned TCP_NOTSENT_LOWAT and inheritance on private loopback only");
+                    output.putString("lutinrs_tcp_keepalive", "verified isolated TCP keepalive policy and nonimplicit enabling on private loopback only");
+                    output.putString("lutinrs_tcp_memory", "verified kernel SO_MEMINFO for both app-owned TCP loopback endpoints");
+                    output.putString("lutinrs_tcp_queue_depth", "verified nonconsuming TCP receive queue observation on private loopback only");
+
+                }
+                result = Activity.RESULT_OK;
+            } else {
+                output.putInt("lutinrs_network_delivery_failure", status);
+            }
+        } catch (RuntimeException | LinkageError exception) {
+            output.putString("lutinrs_network_delivery_failure", exception.getClass().getSimpleName());
+        }
+        finish(result, output);
+    }
+}

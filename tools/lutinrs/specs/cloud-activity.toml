@@ -1,0 +1,6 @@
+# Test launcher for the same native demo; no Java or Kotlin sources.
+kind = "manifest-class"
+class = "Ldev/lutinrs/runnable/CloudActivity;"
+superclass = "Landroid/app/NativeActivity;"
+library = "lutinrs_runnable_demo"
+methods = []

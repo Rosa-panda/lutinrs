@@ -4,11 +4,27 @@
 //! build scripts on the host. Enable `runtime` for the JNI loading adapter.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod audio;
+pub mod binding;
+pub mod native;
+pub mod service_binding;
+mod service_connection_dex;
+pub use service_connection_dex::{private_service_connection_spec, PrivateServiceComponentEvent, PrivateServiceConnected, PrivateServiceConnectionCallbacks};
 mod dex;
+pub mod raw;
+pub mod telecom;
+mod telecom_state;
 #[cfg(feature = "runtime")]
 pub mod runtime;
 
 pub use dex::Method;
+mod spec;
+pub use spec::InterfaceSpec;
+mod communication_route_dex;
+pub use communication_route_dex::{
+    audio_focus_listener_spec, communication_route_listener_spec, AppAudioFocusChangeCallback,
+    CommunicationRouteChangedCallback,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -40,12 +56,7 @@ impl std::error::Error for Error {}
 /// This function validates syntax, not whether the Android interface exists
 /// or whether every required method is present on the target API level.
 pub fn interface(class: &str, interface: &str, methods: &[Method<'_>]) -> Result<Vec<u8>, Error> {
-    validate_classes(class, interface)?;
-    if class == "Ljava/lang/Object;" || interface == "Ljava/lang/Object;" {
-        return Err(Error::InvalidClass);
-    }
-    validate_methods(methods)?;
-    Ok(dex::native_class(class, interface, methods))
+    InterfaceSpec::new(class, interface, methods).emit_dex()
 }
 
 /// Emit a build-time class that calls its superclass's no-arg constructor
@@ -71,6 +82,125 @@ pub fn manifest_class(
     }
     validate_methods(methods)?;
     Ok(dex::loading_class(class, superclass, library, methods))
+}
+
+/// Emit an Android Service subclass with one native onBind override.
+/// It has a framework-instantiable constructor and loads the specified
+/// app library. Declare it as non-exported in the application's manifest;
+/// the DEX itself cannot establish a component visibility boundary.
+pub fn private_app_service_class(class: &str, library: &str) -> Result<Vec<u8>, Error> {
+    private_app_service_class_with_binding_lifecycle(class, library, false)
+}
+
+/// Optionally emit the exact native onUnbind and onRebind overrides in
+/// addition to onBind. A consumer selecting lifecycle callbacks must
+/// provide both native functions. Android still owns all dispatch.
+pub fn private_app_service_class_with_binding_lifecycle(
+    class: &str,
+    library: &str,
+    lifecycle: bool,
+) -> Result<Vec<u8>, Error> {
+    const PARENT: &str = "Landroid/app/Service;";
+    validate_app_subclass(class, PARENT)?;
+    const CONTRACT: [Method<'static>; 3] = [
+        Method {
+            name: "onBind",
+            params: &["Landroid/content/Intent;"],
+            ret: "Landroid/os/IBinder;",
+        },
+        Method {
+            name: "onUnbind",
+            params: &["Landroid/content/Intent;"],
+            ret: "Z",
+        },
+        Method {
+            name: "onRebind",
+            params: &["Landroid/content/Intent;"],
+            ret: "V",
+        },
+    ];
+    let methods = if lifecycle { &CONTRACT[..] } else { &CONTRACT[..1] };
+    manifest_class(class, PARENT, library, methods)
+}
+
+/// Emit the complete public ComponentCallbacks2 interface contract for a
+/// Rust-owned application callback. The caller allocates and registers
+/// the instance explicitly. Android determines which events arrive.
+pub fn app_trim_callback_class(class: &str) -> Result<Vec<u8>, Error> {
+    const CALLBACK: &str = "Landroid/content/ComponentCallbacks2;";
+    validate_app_subclass(class, CALLBACK)?;
+    interface(class, CALLBACK, &[
+        Method { name: "onConfigurationChanged", params: &["Landroid/content/res/Configuration;"], ret: "V" },
+        Method { name: "onLowMemory", params: &[], ret: "V" },
+        Method { name: "onTrimMemory", params: &["I"], ret: "V" },
+    ])
+}
+
+/// Emit the foreground app's inert Telecom binding service class. It
+/// extends Android's public ConnectionService and only calls super().
+/// It contains no initializer, native loading, or call callbacks. This
+/// does not declare, start or bind the component, or grant permissions.
+pub fn telecom_binding_class(class: &str) -> Result<Vec<u8>, Error> {
+    const PARENT: &str = "Landroid/telecom/ConnectionService;";
+    validate_app_subclass(class, PARENT)?;
+    Ok(dex::constructor_only_class(class, PARENT))
+}
+
+/// Emit a final app-owned Android NetworkCallback with a real super()
+/// constructor and exact native overrides for available, capabilities, and
+/// lost notifications. No initializer or native library loader is emitted.
+/// Load it with the app's loader as parent and register the methods before
+/// constructing or handing the instance to Android.
+pub fn default_network_callback_class(class: &str) -> Result<Vec<u8>, Error> {
+    emit_default_network_callback(class, false)
+}
+
+/// Opt in to the API29 app-network policy event in addition to the three
+/// baseline network callbacks. Register the extra native override with JNI
+/// descriptor `(Landroid/net/Network;Z)V` before constructing the class.
+/// This generator does not query or alter any policy.
+pub fn default_network_policy_callback_class(class: &str) -> Result<Vec<u8>, Error> {
+    emit_default_network_callback(class, true)
+}
+
+fn emit_default_network_callback(class: &str, include_policy: bool) -> Result<Vec<u8>, Error> {
+    const PARENT: &str = "Landroid/net/ConnectivityManager$NetworkCallback;";
+    const NETWORK: &str = "Landroid/net/Network;";
+    const CAPABILITIES: &str = "Landroid/net/NetworkCapabilities;";
+    validate_app_subclass(class, PARENT)?;
+    let methods = [
+        Method { name: "onAvailable", ret: "V", params: &[NETWORK] },
+        Method { name: "onCapabilitiesChanged", ret: "V", params: &[NETWORK, CAPABILITIES] },
+        Method { name: "onLost", ret: "V", params: &[NETWORK] },
+        Method { name: "onBlockedStatusChanged", ret: "V", params: &[NETWORK, "Z"] },
+    ];
+    let count = methods.len() - usize::from(!include_policy);
+    Ok(dex::registered_subclass(class, PARENT, &methods[..count]))
+}
+
+/// Build a Rust-owned subclass for Android's public AudioDeviceCallback.
+/// Register the exact callbacks with JNI before constructing the object.
+pub fn audio_output_callback_class(class: &str) -> Result<Vec<u8>, Error> {
+    const PARENT: &str = "Landroid/media/AudioDeviceCallback;";
+    const INFO: &str = "[Landroid/media/AudioDeviceInfo;";
+    validate_app_subclass(class, PARENT)?;
+    let methods = [
+        Method { name: "onAudioDevicesAdded", ret: "V", params: &[INFO] },
+        Method { name: "onAudioDevicesRemoved", ret: "V", params: &[INFO] },
+    ];
+    Ok(dex::registered_subclass(class, PARENT, &methods))
+}
+
+fn validate_app_subclass(class: &str, parent: &str) -> Result<(), Error> {
+    validate_classes(class, parent)?;
+    if !class.contains('/')
+        || ["Landroid/", "Ljava/", "Ljavax/", "Ldalvik/", "Lcom/android/"]
+            .iter()
+            .any(|prefix| class.starts_with(prefix))
+    {
+        return Err(Error::InvalidClass);
+    }
+    Ok(())
 }
 
 fn validate_classes(class: &str, parent: &str) -> Result<(), Error> {
@@ -186,6 +316,62 @@ mod tests {
             interface(CLASS, RUNNABLE, &[m]),
             Err(Error::InvalidMethodName)
         );
+    }
+
+    #[test]
+    fn audio_device_callback_dex_signatures_are_fixed_and_app_owned() {
+        let class = "Ldev/example/Outputs;";
+        let first = audio_output_callback_class(class).unwrap();
+        assert_eq!(first, audio_output_callback_class(class).unwrap());
+        assert_eq!(
+            audio_output_callback_class("Landroid/media/Outputs;"),
+            Err(Error::InvalidClass)
+        );
+        for value in [
+            "Landroid/media/AudioDeviceCallback;",
+            "[Landroid/media/AudioDeviceInfo;",
+            "onAudioDevicesAdded",
+            "onAudioDevicesRemoved",
+        ] {
+            assert!(first.windows(value.len()).any(|part| part == value.as_bytes()));
+        }
+    }
+
+    #[test]
+    fn network_callback_class_has_native_methods_and_no_library_loader() {
+        let dex = default_network_callback_class("Ldev/example/Callback;").unwrap();
+        assert_eq!(dex, default_network_callback_class("Ldev/example/Callback;").unwrap());
+        assert_eq!(default_network_callback_class("Landroid/net/Callback;"), Err(Error::InvalidClass));
+        for plain in [
+            "Landroid/net/ConnectivityManager$NetworkCallback;",
+            "onAvailable",
+            "onCapabilitiesChanged",
+            "onLost",
+        ] {
+            assert!(dex.windows(plain.len()).any(|w| w == plain.as_bytes()));
+        }
+        for forbidden in ["<clinit>", "loadLibrary"] {
+            assert!(!dex.windows(forbidden.len()).any(|w| w == forbidden.as_bytes()));
+        }
+    }
+
+    #[test]
+    fn network_policy_callback_is_an_explicit_additive_opt_in() {
+        let name = "Ldev/example/Callback;";
+        let baseline = default_network_callback_class(name).unwrap();
+        let extended = default_network_policy_callback_class(name).unwrap();
+        let method = b"onBlockedStatusChanged";
+        assert!(!baseline.windows(method.len()).any(|w| w == method));
+        assert!(extended.windows(method.len()).any(|w| w == method));
+        assert_eq!(extended, default_network_policy_callback_class(name).unwrap());
+    }
+
+    #[test]
+    fn telecom_binding_class_requires_an_app_class() {
+        assert!(telecom_binding_class("Ldev/example/OwnBinding;").is_ok());
+        assert_eq!(telecom_binding_class("LBinding;"), Err(Error::InvalidClass));
+        assert_eq!(telecom_binding_class("Landroid/telecom/Fake;"), Err(Error::InvalidClass));
+        assert_eq!(telecom_binding_class("Ldev/example/Bad-Name;"), Err(Error::InvalidClass));
     }
 
     #[test]
