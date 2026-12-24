@@ -1,4 +1,30 @@
 //! Value-level decoding of app input metadata, independent of Android ABI.
+/// Platform classification for a single app-owned motion event.
+/// This reports Android's hint; it does not implement a gesture recognizer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MotionClassification {
+    Unclassified,
+    AmbiguousGesture,
+    DeepPress,
+    TwoFingerSwipe,
+    MultiFingerSwipe,
+    Pinch,
+    Other(i32),
+}
+impl MotionClassification {
+    pub const fn from_raw(value: i32) -> Self {
+        match value {
+            0 => Self::Unclassified,
+            1 => Self::AmbiguousGesture,
+            2 => Self::DeepPress,
+            3 => Self::TwoFingerSwipe,
+            4 => Self::MultiFingerSwipe,
+            5 => Self::Pinch,
+            other => Self::Other(other),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MotionAction {
     Down,
@@ -301,6 +327,15 @@ impl ManagedInputReadFailures {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn classifies_known_values_and_retains_future_values() {
+        use MotionClassification::*;
+        let all = [Unclassified, AmbiguousGesture, DeepPress, TwoFingerSwipe, MultiFingerSwipe, Pinch];
+        assert_eq!([0, 1, 2, 3, 4, 5].map(MotionClassification::from_raw), all);
+        assert_eq!(MotionClassification::from_raw(7), Other(7));
+        assert_eq!(MotionClassification::from_raw(-1), Other(-1));
+    }
+
     #[test]
     fn contact_change_distinguishes_pointer_and_gesture_cancellation() {
         let id_at = |index: usize| [2, 8].get(index).copied();

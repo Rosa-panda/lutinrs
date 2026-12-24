@@ -702,6 +702,25 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_makeJa
     peer.into_raw()
 }
 
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyMotionClassification(
+    raw: *mut c_void,
+    _: *mut c_void,
+    event: *mut c_void,
+    sdk_value: i32,
+) -> i32 {
+    use lutin_android_bridge::native::MotionClassification;
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 1 };
+    let Some(event) = NonNull::new(event) else { return 2 };
+    let Ok(native) = (unsafe { env.copy_app_motion_event(event) }) else { return 3 };
+    let borrow = native.event();
+    let Some(motion) = borrow.motion() else { return 4 };
+    if sdk_value != 0 || motion.classification() != Some(MotionClassification::Unclassified) {
+        return 5;
+    }
+    0
+}
+
 thread_local! {
     static RETAINED_JAVA_MOTION: std::cell::RefCell<Option<lutin_android_bridge::native::AppMotionSnapshot>> =
         const { std::cell::RefCell::new(None) };

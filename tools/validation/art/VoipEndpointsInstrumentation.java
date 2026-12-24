@@ -189,6 +189,16 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     }
 
     private static native MotionEvent makeJavaMotionPeer(MotionEvent event);
+    private static native int verifyMotionClassification(MotionEvent event, int sdkValue);
+
+    private static int checkMotionClassification() {
+        MotionEvent sample = MotionEvent.obtain(1000L, 1010L, MotionEvent.ACTION_MOVE, 3.5f, 4.25f, 0);
+        try {
+            return verifyMotionClassification(sample, sample.getClassification());
+        } finally {
+            sample.recycle();
+        }
+    }
 
     private static int checkJavaMotionPeer() {
         MotionEvent sample = MotionEvent.obtain(1000L, 1010L, MotionEvent.ACTION_MOVE, 3.5f, 4.25f, 0);
@@ -1328,6 +1338,11 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 int javaPeer = checkJavaMotionPeer();
                 if (javaPeer == 0) result.putString("lutinrs_java_motion_peer", "verified native app motion remains independent after copying back into Java");
                 else result.putInt("lutinrs_java_motion_peer_failure", javaPeer);
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                int classification = checkMotionClassification();
+                if (classification == 0) result.putString("lutinrs_motion_classification", "verified NDK classifies an ordinary app motion event the same as the SDK");
+                else result.putInt("lutinrs_motion_classification_failure", classification);
             }
             int keyCharacter = checkOwnKeyCharacter();
             if (keyCharacter == 0) result.putString("lutinrs_java_key_character", "verified app key character mapping with recorded and explicit meta state on ART");

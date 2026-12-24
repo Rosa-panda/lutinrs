@@ -60,9 +60,13 @@ TYPE(AInputQueue_attachLooper,void(*)(AInputQueue*,ALooper*,int,ALooper_callback
 TYPE(AMotionEvent_fromJava,const AInputEvent*(*)(JNIEnv*,jobject));
 TYPE(AInputEvent_release,void(*)(const AInputEvent*));
 #endif
+#if __ANDROID_API__ >= 33
+TYPE(AMotionEvent_getClassification,int32_t(*)(const AInputEvent*));
+_Static_assert(AMOTION_EVENT_CLASSIFICATION_NONE==0&&AMOTION_EVENT_CLASSIFICATION_AMBIGUOUS_GESTURE==1&&AMOTION_EVENT_CLASSIFICATION_DEEP_PRESS==2&&AMOTION_EVENT_CLASSIFICATION_TWO_FINGER_SWIPE==3&&AMOTION_EVENT_CLASSIFICATION_MULTI_FINGER_SWIPE==4&&AMOTION_EVENT_CLASSIFICATION_PINCH==5,"motion classification values");
+#endif
 TYPE(AInputQueue_detachLooper,void(*)(AInputQueue*));
 C
-for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26 aarch64-linux-android31 armv7a-linux-androideabi31 i686-linux-android31 x86_64-linux-android31; do
+for triple in aarch64-linux-android26 armv7a-linux-androideabi26 i686-linux-android26 x86_64-linux-android26 aarch64-linux-android31 armv7a-linux-androideabi31 i686-linux-android31 x86_64-linux-android31 aarch64-linux-android33 armv7a-linux-androideabi33 i686-linux-android33 x86_64-linux-android33; do
  "$bin/$triple-clang" -x c -std=c11 -fsyntax-only "$src"
  printf 'AInputQueue/AInputEvent ABI matched: %s\n' "$triple"
 done

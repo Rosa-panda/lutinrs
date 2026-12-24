@@ -2,7 +2,7 @@
 //! event injection, key logging or other-window access.
 use super::{
     AppKeySnapshot, NativeMotionMetadata, FdToken, InputError, KeyDetails, LoopError, MotionAction, MotionAxesSample, MotionAxis,
-    MotionBatchPointer, MotionContactChange, MotionCoordinateSpaces, MotionSampleTime, NativeLooper, PointerSample,
+    MotionBatchPointer, MotionClassification, MotionContactChange, MotionCoordinateSpaces, MotionSampleTime, NativeLooper, PointerSample,
     PointerTool, PollOutcome,
 };
 use core::{
@@ -200,6 +200,23 @@ impl MotionEvent<'_> {
     pub fn action(&self) -> MotionAction {
         MotionAction::from_raw(unsafe { AMotionEvent_getAction(self.ptr.as_ptr()) })
     }
+    /// Android's current classification for this app event (API 33+).
+    /// `None` means the public function is unavailable; an event with
+    /// no recognized gesture is `Some(MotionClassification::Unclassified)`.
+    /// A later event in the same gesture can carry a different classification.
+    pub fn classification(&self) -> Option<MotionClassification> {
+        use std::sync::OnceLock;
+        type Classify = unsafe extern "C" fn(*const Event) -> i32;
+        static API: OnceLock<Option<Classify>> = OnceLock::new();
+        let get = API.get_or_init(|| {
+            let symbol = super::lookup_native_symbol(c"libandroid.so", c"AMotionEvent_getClassification")?;
+            // SAFETY: the NDK header declares this ABI; lookup retains libandroid.
+            Some(unsafe { core::mem::transmute::<*mut c_void, Classify>(symbol.as_ptr()) })
+        }).as_ref()?;
+        // SAFETY: MotionEvent proves this pointer is live and correctly typed.
+        Some(MotionClassification::from_raw(unsafe { get(self.ptr.as_ptr()) }))
+    }
+
     /// Decode this app event's contact edge without dispatching or tracking a
     /// gesture. A cancelled pointer release is not a normal release. A
     /// gesture-wide cancellation has no pointer index, even if coordinates
