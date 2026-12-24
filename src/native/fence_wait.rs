@@ -187,7 +187,7 @@ pub(super) use owned_read_poll::{
     read_many_or_cancel_once, read_or_cancel_once, read_or_terminal_once, CancellableGroupReadiness,
     CancellableReadiness,
 };
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 pub(super) use owned_read_poll::MAX_POLL_READ_GROUP;
 
 #[cfg(test)]

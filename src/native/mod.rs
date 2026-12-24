@@ -33,7 +33,7 @@ mod event;
 mod event_counter;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 pub use event_counter::{
-    EventNotify, NativeCounterWait, NativeEventCounter, NativeEventSemaphore, NativeEventSender, NativePermitWait,
+    EventNotify, NativeCounterGroupWait, NativeCounterWait, NativeEventCounter, NativeEventSemaphore, NativeEventSender, NativePermitWait,
 };
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 mod directory_watch;

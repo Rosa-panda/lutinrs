@@ -5886,7 +5886,40 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
         {
             return Err("worker wait lost the exact batch or returned spurious work".into());
         }
-        log::info!("LutinRS verified native Looper eventfd worker counts and cancellable batch drain");
+        use lutin_android_bridge::native::NativeCounterGroupWait;
+        let mut other_counter = NativeEventCounter::new().map_err(|e| e.to_string())?;
+        let other_work = std::num::NonZeroU64::new(23).unwrap();
+        for (target, value) in [(&counter, batch), (&other_counter, other_work), (&cancel_counter, cancel_value)] {
+            if target.sender().and_then(|sender| sender.notify(value)).map_err(|e| e.to_string())?
+                != EventNotify::Added
+            {
+                return Err("native group did not accept its work or cancellation".into());
+            }
+        }
+        if NativeEventCounter::wait_any_cancellable(
+            &[&counter, &other_counter], Duration::ZERO, &cancel_counter,
+        ).map_err(|e| e.to_string())? != NativeCounterGroupWait::Cancelled
+            || cancel_counter.try_take().map_err(|e| e.to_string())? != Some(cancel_value)
+        {
+            return Err("native group failed to preserve its cancellation signal".into());
+        }
+        for _ in 0..2 {
+            if !matches!(NativeEventCounter::wait_any_cancellable(
+                &[&counter, &other_counter], Duration::ZERO, &cancel_counter,
+            ).map_err(|e| e.to_string())?, NativeCounterGroupWait::Ready(bits) if bits.get() == 0b11)
+            {
+                return Err("native group did not return both unconsumed counters".into());
+            }
+        }
+        if counter.try_take().map_err(|e| e.to_string())? != Some(batch)
+            || !matches!(NativeEventCounter::wait_any_cancellable(
+                &[&counter, &other_counter], Duration::ZERO, &cancel_counter,
+            ).map_err(|e| e.to_string())?, NativeCounterGroupWait::Ready(bits) if bits.get() == 0b10)
+            || other_counter.try_take().map_err(|e| e.to_string())? != Some(other_work)
+        {
+            return Err("native group drained a counter before the caller asked".into());
+        }
+        log::info!("LutinRS verified native Looper eventfd worker counts and cancellable batch drain and multi-counter readiness");
 
         let mut permits = lutin_android_bridge::native::NativeEventSemaphore::new(1)
             .map_err(|e| e.to_string())?;

@@ -46,6 +46,15 @@ pub enum NativeCounterWait {
     TimedOut,
 }
 
+/// Readiness from one observation of independent coalescing eventfds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeCounterGroupWait {
+    /// Bit n is set when input n was observed ready. Nothing was drained.
+    Ready(core::num::NonZeroU8),
+    Cancelled,
+    TimedOut,
+}
+
 /// An independently owned producer for the same counter. Can move to a
 /// different Rust thread and never blocks on a full counter.
 pub struct NativeEventSender(OwnedFd);
@@ -64,6 +73,51 @@ impl NativeEventCounter {
     /// Create an empty, nonblocking counter with close-on-exec set atomically.
     pub fn new() -> io::Result<Self> {
         open_eventfd(0, 0).map(Self)
+    }
+
+    /// Wait for any of one to eight distinct app counters. A ready result
+    /// reports every input ready in the same native poll observation.
+    /// Cancellation takes priority and does not consume work or itself.
+    /// Neither successful readiness nor timeout consumes any counter.
+    /// Call `try_take` on the counters you wish to drain, in your own order.
+    pub fn wait_any_cancellable(
+        inputs: &[&NativeEventCounter],
+        timeout: std::time::Duration,
+        cancellation: &NativeEventCounter,
+    ) -> io::Result<NativeCounterGroupWait> {
+        use super::fence_wait::{
+            read_many_or_cancel_once, wait_until_ready, CancellableGroupReadiness, MAX_POLL_READ_GROUP,
+        };
+        use std::time::Instant;
+        const _: () = assert!(MAX_POLL_READ_GROUP <= u8::BITS as usize);
+        if !(1..=MAX_POLL_READ_GROUP).contains(&inputs.len()) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "eventfd group size out of bounds"));
+        }
+        let mut descriptors = [None; MAX_POLL_READ_GROUP];
+        for (index, &counter) in inputs.iter().enumerate() {
+            if core::ptr::eq(counter, cancellation)
+                || inputs[..index].iter().any(|&other| core::ptr::eq(counter, other))
+            {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "eventfd group aliases an input"));
+            }
+            descriptors[index] = Some(counter.borrowed_poll_fd());
+        }
+        let mut outcome = NativeCounterGroupWait::TimedOut;
+        wait_until_ready(timeout, Instant::now, |millis| {
+            outcome = match read_many_or_cancel_once(
+                &descriptors[..inputs.len()], cancellation.borrowed_poll_fd(), millis,
+            )? {
+                CancellableGroupReadiness::Cancelled => NativeCounterGroupWait::Cancelled,
+                CancellableGroupReadiness::Ready(0) => return Ok(false),
+                CancellableGroupReadiness::Ready(bits) => {
+                    let ready = u8::try_from(bits).ok().and_then(core::num::NonZeroU8::new)
+                        .ok_or_else(|| io::Error::other("eventfd group returned an invalid mask"))?;
+                    NativeCounterGroupWait::Ready(ready)
+                }
+            };
+            Ok(true)
+        })?;
+        Ok(outcome)
     }
 
     /// Duplicate only for poll registration; consume via the owning counter.
@@ -295,6 +349,45 @@ mod tests {
         assert_eq!(work.wait_take_cancellable(Duration::from_secs(1), &cancel).unwrap(), NativeCounterWait::Count(count(21)));
         assert_eq!(producer.join().unwrap(), EventNotify::Added);
         assert_eq!(work.try_take().unwrap(), None);
+    }
+
+    #[test]
+    fn cancellable_group_preserves_distinct_counts_and_rejects_aliases() {
+        use std::time::Duration;
+        let mut left = NativeEventCounter::new().unwrap();
+        let mut right = NativeEventCounter::new().unwrap();
+        let mut cancel = NativeEventCounter::new().unwrap();
+        let inputs = [&left, &right];
+        let ready = |bits| NativeCounterGroupWait::Ready(core::num::NonZeroU8::new(bits).unwrap());
+        assert_eq!(NativeEventCounter::wait_any_cancellable(&inputs, Duration::ZERO, &cancel).unwrap(), NativeCounterGroupWait::TimedOut);
+        for invalid in [&[][..], &[&left, &left][..], &[&left, &cancel][..], &[&left; 9][..]] {
+            assert_eq!(NativeEventCounter::wait_any_cancellable(invalid, Duration::ZERO, &cancel).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        }
+        assert_eq!(right.sender().unwrap().notify(count(11)).unwrap(), EventNotify::Added);
+        assert_eq!(NativeEventCounter::wait_any_cancellable(&inputs, Duration::ZERO, &cancel).unwrap(), ready(0b10));
+        assert_eq!(left.sender().unwrap().notify(count(5)).unwrap(), EventNotify::Added);
+        assert_eq!(cancel.sender().unwrap().notify(count(2)).unwrap(), EventNotify::Added);
+        assert_eq!(NativeEventCounter::wait_any_cancellable(&inputs, Duration::ZERO, &cancel).unwrap(), NativeCounterGroupWait::Cancelled);
+        assert_eq!(cancel.try_take().unwrap(), Some(count(2)));
+        for _ in 0..2 {
+            assert_eq!(NativeEventCounter::wait_any_cancellable(&inputs, Duration::ZERO, &cancel).unwrap(), ready(0b11));
+        }
+        assert_eq!(left.try_take().unwrap(), Some(count(5)));
+        assert_eq!(NativeEventCounter::wait_any_cancellable(&[&left, &right], Duration::ZERO, &cancel).unwrap(), ready(0b10));
+        assert_eq!(right.try_take().unwrap(), Some(count(11)));
+    }
+
+    #[test]
+    fn event_group_reports_eighth_slot_without_lower_bits() {
+        use std::time::Duration;
+        let owned: [NativeEventCounter; 8] = core::array::from_fn(|_| NativeEventCounter::new().unwrap());
+        let refs: [&NativeEventCounter; 8] = core::array::from_fn(|i| &owned[i]);
+        let cancel = NativeEventCounter::new().unwrap();
+        assert_eq!(owned[7].sender().unwrap().notify(count(3)).unwrap(), EventNotify::Added);
+        assert!(matches!(
+            NativeEventCounter::wait_any_cancellable(&refs, Duration::ZERO, &cancel).unwrap(),
+            NativeCounterGroupWait::Ready(bits) if bits.get() == 0x80
+        ));
     }
 
     #[test]

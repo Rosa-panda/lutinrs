@@ -217,7 +217,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified native AVC sync seek and clean output after flush") { native_avc_seek++ }
             $3 == pid && index($0, "LutinRS verified native atomic AVC MP4 mux and exact extracted samples with 90-degree metadata and explicit track ends") { native_avc_mux++ }
             $3 == pid && index($0, "LutinRS verified native atomic AVC AAC MP4 with independent track timestamps and 270-degree video metadata and explicit track ends") { native_paired_mux++ }
-            $3 == pid && index($0, "LutinRS verified native Looper eventfd worker counts and cancellable batch drain") { native_counter++ }
+            $3 == pid && index($0, "LutinRS verified native Looper eventfd worker counts and cancellable batch drain and multi-counter readiness") { native_counter++ }
             $3 == pid && index($0, "LutinRS verified scoped native worker CPU allowance readback and restoration") { native_affinity++ }
             $3 == pid && index($0, "LutinRS verified resource delta for the same native worker") { native_thread_usage++ }
             $3 == pid && index($0, "LutinRS verified native app directory watch and rename cookie") { native_directory++ }
@@ -387,7 +387,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified native AVC sync seek and clean output after flush") { native_avc_seek++ }
             $3 == pid && index($0, "LutinRS verified native atomic AVC MP4 mux and exact extracted samples with 90-degree metadata and explicit track ends") { native_avc_mux++ }
             $3 == pid && index($0, "LutinRS verified native atomic AVC AAC MP4 with independent track timestamps and 270-degree video metadata and explicit track ends") { native_paired_mux++ }
-            $3 == pid && index($0, "LutinRS verified native Looper eventfd worker counts and cancellable batch drain") { native_counter++ }
+            $3 == pid && index($0, "LutinRS verified native Looper eventfd worker counts and cancellable batch drain and multi-counter readiness") { native_counter++ }
             $3 == pid && index($0, "LutinRS verified scoped native worker CPU allowance readback and restoration") { native_affinity++ }
             $3 == pid && index($0, "LutinRS verified resource delta for the same native worker") { native_thread_usage++ }
             $3 == pid && index($0, "LutinRS verified native app directory watch and rename cookie") { native_directory++ }
@@ -623,7 +623,7 @@ check_activity_replacement() {
             $3 == pid && index($0, "LutinRS verified native AVC sync seek and clean output after flush") { native_avc_seek++ }
             $3 == pid && index($0, "LutinRS verified native atomic AVC MP4 mux and exact extracted samples with 90-degree metadata and explicit track ends") { native_avc_mux++ }
             $3 == pid && index($0, "LutinRS verified native atomic AVC AAC MP4 with independent track timestamps and 270-degree video metadata and explicit track ends") { native_paired_mux++ }
-            $3 == pid && index($0, "LutinRS verified native Looper eventfd worker counts and cancellable batch drain") { native_counter++ }
+            $3 == pid && index($0, "LutinRS verified native Looper eventfd worker counts and cancellable batch drain and multi-counter readiness") { native_counter++ }
             $3 == pid && index($0, "LutinRS verified scoped native worker CPU allowance readback and restoration") { native_affinity++ }
             $3 == pid && index($0, "LutinRS verified resource delta for the same native worker") { native_thread_usage++ }
             $3 == pid && index($0, "LutinRS verified native app directory watch and rename cookie") { native_directory++ }
@@ -820,7 +820,7 @@ check_plain_cloud_launch() {
             $3 == pid && index($0, "LutinRS verified native AVC sync seek and clean output after flush") { native_avc_seek++ }
             $3 == pid && index($0, "LutinRS verified native atomic AVC MP4 mux and exact extracted samples with 90-degree metadata and explicit track ends") { native_avc_mux++ }
             $3 == pid && index($0, "LutinRS verified native atomic AVC AAC MP4 with independent track timestamps and 270-degree video metadata and explicit track ends") { native_paired_mux++ }
-            $3 == pid && index($0, "LutinRS verified native Looper eventfd worker counts and cancellable batch drain") { native_counter++ }
+            $3 == pid && index($0, "LutinRS verified native Looper eventfd worker counts and cancellable batch drain and multi-counter readiness") { native_counter++ }
             $3 == pid && index($0, "LutinRS verified scoped native worker CPU allowance readback and restoration") { native_affinity++ }
             $3 == pid && index($0, "LutinRS verified resource delta for the same native worker") { native_thread_usage++ }
             $3 == pid && index($0, "LutinRS verified native app directory watch and rename cookie") { native_directory++ }

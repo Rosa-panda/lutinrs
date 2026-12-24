@@ -211,6 +211,16 @@ drain and saturation. The disposable Android fixture checks Looper
 readiness for two Rust workers totaling seven notifications and a
 second empty read. These are correctness checks, not a throughput claim.
 
+A worker can also pass up to eight distinct counters to
+`NativeEventCounter::wait_any_cancellable`. A stack-bounded native poll
+returns input-position bits for all ready counters in that observation.
+Nothing is drained, including on cancellation; the caller chooses which
+counts to consume. Aliased inputs and a cancellation FD reused as work
+are rejected. The [Android common kernel eventfd implementation](https://android.googlesource.com/kernel/common/+/refs/heads/android15-6.6-2025-10/fs/eventfd.c)
+describes readiness based on a nonempty counter. The emulator validates
+distinct simultaneous counts and repeated unconsumed observations, not
+fairness or wake latency.
+
 ### App-owned directory notifications
 
 `NativeDirectoryWatch` watches a caller-opened directory using public
