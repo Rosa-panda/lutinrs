@@ -26,6 +26,22 @@ cursor. This avoids a Rust payload buffer, not necessarily all kernel
 copying. The Android fixture checks budget refusal, abort, previous-file
 visibility until commit and checked output bytes.
 
+### Cancel a stored asset transfer
+
+`AtomicAppFile::begin_from_asset_region_cancellable` retains the same
+byte budget and private descriptor. It checks the supplied app event
+counter around bounded (at most 1 MiB) positional native transfers.
+The existing app file and original asset cursor are unaffected on
+cancellation; the counter remains ready until its owner drains it.
+Cancellation cannot interrupt a syscall already running. The default
+non-cancellable path keeps its original maximum transfer size.
+
+The native call follows [Bionic's sendfile64 declaration](https://android.googlesource.com/platform/bionic/+/f45bc14d5497c30bd43e22d025e3b88812b2baa4/libc/include/sys/sendfile.h).
+Linux verifies cancel after one actual native chunk; the Android
+stored-asset fixture verifies pre-signaled cancellation, exact output
+after explicit commit, and an independent length budget. No storage
+throughput or maximum blocking-time claim is made.
+
 ### Map a stored asset window in place
 
 On Android, `AssetRegion::map_read(max_bytes)` borrows a read-only slice

@@ -764,6 +764,43 @@ impl<'directory> AtomicAppFile<'directory> {
         Self::begin_range_inner(directory, target, source, offset, len, false)
     }
 
+    /// Stage the same native range transfer with cooperative cancellation.
+    /// Checks between sendfile calls of at most 1 MiB, never drains the
+    /// signal, and discards private partial output on cancel. One blocking
+    /// call may finish before cancellation is observed. The source position
+    /// and existing destination are unchanged; publication is explicit.
+    #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+    pub fn begin_from_range_cancellable(
+        directory: &'directory File,
+        target: &OsStr,
+        source: &File,
+        offset: u64,
+        len: u64,
+        cancellation: &super::NativeEventCounter,
+    ) -> io::Result<Option<Self>> {
+        Self::begin_cancellable_range_using(directory, target, source, offset, len,
+            || cancellation.is_pending())
+    }
+
+    #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+    fn begin_cancellable_range_using(
+        directory: &'directory File,
+        target: &OsStr,
+        source: &File,
+        offset: u64,
+        len: u64,
+        mut cancelled: impl FnMut() -> io::Result<bool>,
+    ) -> io::Result<Option<Self>> {
+        Self::validate_native_range(source, offset, len)?;
+        if cancelled()? {
+            return Ok(None);
+        }
+        let mut stage = Self::begin(directory, target)?;
+        let copied = stage.copy_native_range_using(source, offset, len,
+            1024 * 1024, cancelled)?;
+        Ok(copied.then_some(stage))
+    }
+
     /// Stage a bounded immutable regular file without moving its cursor or
     /// publishing the destination. The returned staging cursor is at EOF.
     /// The caller must keep the source stable throughout; the byte copy is
@@ -865,6 +902,24 @@ impl<'directory> AtomicAppFile<'directory> {
         Self::begin_from_range(directory, target, file, start, length)
     }
 
+    /// Stage a stored APK window with the same zero-user-buffer transfer
+    /// and bounded cancellation checks as a regular file range.
+    /// The APK descriptor remains private, and the caller controls commit.
+    #[cfg(target_os = "android")]
+    pub fn begin_from_asset_region_cancellable(
+        directory: &'directory File,
+        target: &OsStr,
+        source: &crate::raw::android::AssetRegion,
+        max_bytes: u64,
+        cancellation: &super::NativeEventCounter,
+    ) -> io::Result<Option<Self>> {
+        let (file, start, length) = source.borrow_file_extent();
+        if length > max_bytes {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "stored APK window exceeds stage byte budget"));
+        }
+        Self::begin_from_range_cancellable(directory, target, file, start, length, cancellation)
+    }
+
     /// Stage an exact stream range from this app's APK, even if compressed.
     /// Check the source offset, length, and byte budget before creating a
     /// private stage. Restore the asset's cursor, and leave publication to
@@ -951,6 +1006,17 @@ impl<'directory> AtomicAppFile<'directory> {
         len: u64,
         preallocate: bool,
     ) -> io::Result<Self> {
+        Self::validate_native_range(source, offset, len)?;
+        let mut stage = Self::begin(directory, target)?;
+        if preallocate && len != 0 {
+            stage.reserve_range(0, len)?;
+        }
+        stage.copy_exact_native_range(source, offset, len)?;
+        Ok(stage)
+    }
+
+    #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+    fn validate_native_range(source: &File, offset: u64, len: u64) -> io::Result<()> {
         let metadata = source.metadata()?;
         if !metadata.is_file() {
             return Err(io::Error::new(
@@ -968,21 +1034,27 @@ impl<'directory> AtomicAppFile<'directory> {
                 "source range past EOF",
             ));
         }
-        let mut stage = Self::begin(directory, target)?;
-        if preallocate && len != 0 {
-            stage.reserve_range(0, len)?;
-        }
-        stage.copy_exact_native_range(source, offset, len)?;
-        Ok(stage)
+        Ok(())
     }
 
     #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
     fn copy_exact_native_range(&mut self, source: &File, offset: u64, len: u64) -> io::Result<()> {
-        const MAX_TRANSFER: u64 = 0x7fff_f000;
+        self.copy_native_range_using(source, offset, len, 0x7fff_f000, || Ok(false))?;
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+    fn copy_native_range_using(
+        &mut self, source: &File, offset: u64, len: u64,
+        max_transfer: u64, mut cancelled: impl FnMut() -> io::Result<bool>,
+    ) -> io::Result<bool> {
         let mut cursor = offset as i64;
         let mut left = len;
         while left != 0 {
-            let count = left.min(MAX_TRANSFER) as usize;
+            if cancelled()? {
+                return Ok(false);
+            }
+            let count = left.min(max_transfer) as usize;
             // SAFETY: both descriptors are live for the call, the output is a
             // newly opened private staging file, and cursor is a live off64_t.
             let copied = unsafe {
@@ -1015,7 +1087,7 @@ impl<'directory> AtomicAppFile<'directory> {
                 }
             }
         }
-        Ok(())
+        Ok(!cancelled()?)
     }
 
     /// In-crate native writers hold this private staging inode, never the
@@ -1230,6 +1302,54 @@ mod tests {
         exact.write_all(b"!").unwrap();
         exact.commit().unwrap();
         assert_eq!(fs::read(path.join(name)).unwrap(), b"BODY!");
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 2);
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn cancelled_native_transfer_drops_first_chunk_without_publishing_or_draining() {
+        use std::{io::{Seek, SeekFrom}, num::NonZeroU64};
+        let path = std::env::temp_dir().join(format!("lutinrs-cancel-copy-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let directory = File::open(&path).unwrap();
+        let target = OsStr::new("published");
+        let len = 2 * 1024 * 1024_u64;
+        fs::write(path.join(target), b"previous").unwrap();
+        fs::write(path.join("source"), vec![0x72_u8; len as usize]).unwrap();
+        let mut source = File::open(path.join("source")).unwrap();
+        source.seek(SeekFrom::Start(7)).unwrap();
+        let mut cancellation = super::super::NativeEventCounter::new().unwrap();
+        let signal = NonZeroU64::new(3).unwrap();
+        let sender = cancellation.sender().unwrap();
+        let mut observed = 0;
+        let stage = AtomicAppFile::begin_cancellable_range_using(
+            &directory, target, &source, 0, len, || {
+                observed += 1;
+                if observed == 3 {
+                    // First bounded syscall already completed. The stage
+                    // exists but the previous target is still authoritative.
+                    let stage_bytes = fs::read_dir(&path)?.filter_map(Result::ok)
+                        .filter(|entry| !matches!(entry.file_name().to_str(), Some("published" | "source")))
+                        .map(|entry| entry.metadata().map(|metadata| metadata.len()))
+                        .collect::<io::Result<Vec<_>>>()?;
+                    assert_eq!(stage_bytes.len(), 1);
+                    assert!((1..=1024 * 1024).contains(&stage_bytes[0]));
+                    assert_eq!(fs::read(path.join(target))?, b"previous");
+                    sender.notify(signal)?;
+                }
+                cancellation.is_pending()
+            },
+        ).unwrap();
+        assert!(stage.is_none());
+        assert_eq!(observed, 3);
+        assert_eq!(source.stream_position().unwrap(), 7);
+        assert_eq!(cancellation.try_take().unwrap(), Some(signal));
+        assert_eq!(fs::read(path.join(target)).unwrap(), b"previous");
         assert_eq!(fs::read_dir(&path).unwrap().count(), 2);
     }
 

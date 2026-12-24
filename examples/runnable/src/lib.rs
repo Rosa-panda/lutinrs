@@ -7563,6 +7563,36 @@ fn verify_packaged_asset_stage(
         return Err("stored APK asset stage changed its source cursor".into());
     }
     log::info!("LutinRS verified exact APK asset window staged by native transfer and atomically published");
+    use lutin_android_bridge::native::{AtomicAppFile, NativeEventCounter};
+    use std::{io, num::NonZeroU64};
+    let mut cancellation = NativeEventCounter::new()?;
+    let signal = NonZeroU64::new(5).expect("fixed cancellation count");
+    let sender = cancellation.sender()?;
+    verify_asset_publication(cache, expected, |root, name, budget| {
+        if budget < window.len() {
+            // Budget refusal must take precedence over a ready cancel.
+            sender.notify(signal)?;
+            let refused = AtomicAppFile::begin_from_asset_region_cancellable(
+                root, name, window, budget, &cancellation,
+            );
+            if cancellation.try_take()? != Some(signal) {
+                return Err(io::Error::other("stored APK budget refusal drained cancellation"));
+            }
+            return refused.and(Err(io::Error::other("stored APK accepted short budget")));
+        }
+        sender.notify(signal)?;
+        if AtomicAppFile::begin_from_asset_region_cancellable(
+            root, name, window, budget, &cancellation,
+        )?.is_some() || cancellation.try_take()? != Some(signal) {
+            return Err(io::Error::other("stored APK cancel staged data or drained caller signal"));
+        }
+        AtomicAppFile::begin_from_asset_region_cancellable(root, name, window, budget, &cancellation)?
+            .ok_or_else(|| io::Error::other("stored APK unexpectedly cancelled after signal was drained"))
+    })?;
+    if window.stream_position()? != before {
+        return Err("stored APK cancellable stage changed its source cursor".into());
+    }
+    log::info!("LutinRS verified stored APK native transfer cancellation and explicit publication");
     Ok(())
 }
 
