@@ -1386,12 +1386,14 @@ fn verify_virtual_motion_sensor(
     activity: NonNull<c_void>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
-        MotionSample, MotionSampleWithAccuracy, MotionSampling, MotionSensor, NativeLooper, PollEvent, SensorError, TimerClock,
+        MotionSample, MotionSampleWithAccuracy, MotionSampling, MotionSensor, MotionSensorSelection,
+        NativeLooper, PollEvent, SensorError, TimerClock,
     };
     use std::time::{Duration, Instant};
     // SAFETY: own app Context. No sensor sampling on a real device by
     // default: CI alone supplies a synthetic virtual-sensor test flag.
     let sensors = unsafe { env.app_motion_sensors(activity) }?;
+    let explicit_selection = env.android_api_level()? >= 29;
     std::thread::spawn(move || -> Result<(), String> {
         use lutin_android_bridge::native::DirectMotionChannelError;
         if !matches!(
@@ -1475,8 +1477,35 @@ fn verify_virtual_motion_sensor(
         }
         let start = TimerClock::BootTime.now().map_err(|e| e.to_string())?;
         let start = i64::try_from(start.as_nanos()).map_err(|e| e.to_string())?;
-        queue.enable(MotionSensor::Accelerometer, Duration::from_millis(20))
-            .map_err(|e| e.to_string())?;
+        if explicit_selection {
+            let kind = MotionSensor::Accelerometer;
+            let requested = MotionSampling {
+                period: Duration::from_millis(20),
+                max_report_latency: Duration::ZERO,
+            };
+            let wake = sensors.preflight(kind, MotionSensorSelection::WakeUp)
+                .map_err(|e| e.to_string())?;
+            if wake.is_none() && (!matches!(
+                queue.enable_with_selection(kind, MotionSensorSelection::WakeUp, requested),
+                Err(SensorError::Unavailable)
+            ) || queue.disable(kind).map_err(|e| e.to_string())?) {
+                return Err("missing wake-up sensor silently changed queue registration".into());
+            }
+            let nonwake = sensors.preflight(kind, MotionSensorSelection::NonWakeUp)
+                .map_err(|e| e.to_string())?.ok_or("virtual accelerometer has no non-wake variant")?;
+            if nonwake.properties.wake_up_sensor {
+                return Err("non-wake preflight selected a wake-up sensor".into());
+            }
+            queue.enable_with_selection(kind, MotionSensorSelection::NonWakeUp, requested)
+                .map_err(|e| e.to_string())?;
+            if !matches!(queue.enable_with_selection(kind, MotionSensorSelection::PlatformDefault, requested),
+                Err(SensorError::AlreadyEnabled)) {
+                return Err("explicit registration allowed a second variant of the same kind".into());
+            }
+        } else {
+            queue.enable(MotionSensor::Accelerometer, Duration::from_millis(20))
+                .map_err(|e| e.to_string())?;
+        }
         let slower = Duration::from_millis(35);
         let requested = queue.set_streaming_period(MotionSensor::Accelerometer, slower)
             .map_err(|e| e.to_string())?;
@@ -1545,6 +1574,9 @@ fn verify_virtual_motion_sensor(
     .map_err(|_| "sensor fixture worker panicked")??;
     log::info!("LutinRS verified virtual NDK sensor event batches with timing request");
     log::info!("LutinRS verified native virtual sensor restart with boot-time sample boundary");
+    if explicit_selection {
+        log::info!("LutinRS verified exact non-wake motion registration with fresh samples");
+    }
     log::info!("LutinRS verified native sensor period update without reregistering");
     log::info!("LutinRS verified bounded last motion readings from enabled virtual sensor only");
     log::info!("LutinRS verified native motion status alongside virtual samples");

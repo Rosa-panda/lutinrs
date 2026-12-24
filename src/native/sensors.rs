@@ -216,14 +216,34 @@ impl Drop for DirectMotionChannel {
 pub struct AppMotionSensors {
     package: CString,
 }
-/// Select the same platform default as the existing queue, or require the
-/// exact wake-up class for a metadata-only preflight.
+/// Select the platform default or an exact wake-up class for a motion sensor.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum MotionProbeSelection {
+pub enum MotionSensorSelection {
     #[default]
     PlatformDefault,
     WakeUp,
     NonWakeUp,
+}
+
+/// The read-only preflight selection alias.
+pub use MotionSensorSelection as MotionProbeSelection;
+
+fn select_motion_sensor(
+    manager: NonNull<Manager>, kind: MotionSensor, selection: MotionSensorSelection,
+) -> Option<NonNull<Sensor>> {
+    // SAFETY: live process-owned manager, standard motion type and an exact
+    // NDK getter. The returned sensor is borrowed from the same manager.
+    let raw = unsafe {
+        match selection {
+            MotionSensorSelection::PlatformDefault =>
+                ASensorManager_getDefaultSensor(manager.as_ptr(), kind.raw()),
+            MotionSensorSelection::WakeUp =>
+                ASensorManager_getDefaultSensorEx(manager.as_ptr(), kind.raw(), true),
+            MotionSensorSelection::NonWakeUp =>
+                ASensorManager_getDefaultSensorEx(manager.as_ptr(), kind.raw(), false),
+        }
+    };
+    NonNull::new(raw.cast_mut())
 }
 
 /// Owned snapshot of one app-visible sensor's advertised properties.
@@ -239,22 +259,10 @@ impl AppMotionSensors {
     /// channel. None means no sensor matches that type and wake class.
     /// The snapshot does not prove permission, measured rate or delivery.
     pub fn preflight(
-        &self, kind: MotionSensor, selection: MotionProbeSelection,
+        &self, kind: MotionSensor, selection: MotionSensorSelection,
     ) -> Result<Option<MotionSensorPreflight>, SensorError> {
         let manager = self.app_manager()?;
-        // SAFETY: process-owned manager and one standard motion type;
-        // exact selection is delegated to the public NDK getter.
-        let raw = unsafe {
-            match selection {
-                MotionProbeSelection::PlatformDefault =>
-                    ASensorManager_getDefaultSensor(manager.as_ptr(), kind.raw()),
-                MotionProbeSelection::WakeUp =>
-                    ASensorManager_getDefaultSensorEx(manager.as_ptr(), kind.raw(), true),
-                MotionProbeSelection::NonWakeUp =>
-                    ASensorManager_getDefaultSensorEx(manager.as_ptr(), kind.raw(), false),
-            }
-        };
-        let Some(sensor) = NonNull::new(raw.cast_mut()) else { return Ok(None) };
+        let Some(sensor) = select_motion_sensor(manager, kind, selection) else { return Ok(None) };
         Ok(Some(MotionSensorPreflight {
             capabilities: sensor_capabilities(sensor)?,
             properties: sensor_properties(sensor),
@@ -371,12 +379,8 @@ impl MotionSensorQueue<'_> {
     }
     fn default_sensor(&self, kind: MotionSensor) -> Result<NonNull<Sensor>, SensorError> {
         self.pointer()?;
-        // SAFETY: live app manager, explicitly selected public motion type.
-        NonNull::new(
-            unsafe { ASensorManager_getDefaultSensor(self.manager.as_ptr(), kind.raw()) }
-                .cast_mut(),
-        )
-        .ok_or(SensorError::Unavailable)
+        select_motion_sensor(self.manager, kind, MotionSensorSelection::PlatformDefault)
+            .ok_or(SensorError::Unavailable)
     }
 
     /// Query the selected sensor's public FIFO metadata without enabling it.
@@ -417,18 +421,33 @@ impl MotionSensorQueue<'_> {
         kind: MotionSensor,
         requested: MotionSampling,
     ) -> Result<MotionSampling, SensorError> {
+        self.enable_with_selection(kind, MotionSensorSelection::PlatformDefault, requested)
+    }
+
+    /// Register one exact wake class with no fallback. The explicit modes
+    /// require Android's public sensor identity getter (API 29+); the
+    /// default path and timing/ownership rules are unchanged. This does
+    /// not promise hardware wake behavior or delivered frequency.
+    pub fn enable_with_selection(
+        &mut self, kind: MotionSensor, selection: MotionSensorSelection, requested: MotionSampling,
+    ) -> Result<MotionSampling, SensorError> {
         let queue = self.pointer()?;
         let index = Self::index(kind);
         if self.enabled[index].is_some() {
             return Err(SensorError::AlreadyEnabled);
         }
         let (period, latency) = requested.native()?;
-        let sensor = self.default_sensor(kind)?;
+        let handle_api = get_handle_api();
+        if selection != MotionSensorSelection::PlatformDefault && handle_api.is_none() {
+            return Err(SensorError::ExactIdentityUnavailable);
+        }
+        let sensor = select_motion_sensor(self.manager, kind, selection)
+            .ok_or(SensorError::Unavailable)?;
         let minimum = unsafe { ASensor_getMinDelay(sensor.as_ptr()) }.max(0);
         let period = period.max(minimum);
-        // SAFETY: live app-selected sensor. On older systems there
-        // is no public handle query; only match type and timestamp there.
-        let handle = get_handle_api().map(|get| unsafe { get(sensor.as_ptr()) });
+        // SAFETY: exact identity of the same app-selected sensor being registered.
+        // The legacy default path may still filter by type and time on pre-29.
+        let handle = handle_api.map(|get| unsafe { get(sensor.as_ptr()) });
         // Android SensorEvent timestamps share elapsedRealtimeNanos/BOOTTIME.
         // Read before registering so stale events older than this epoch
         // cannot escape, without suppressing immediate new callbacks.

@@ -78,7 +78,7 @@ pub use activity::{
 #[cfg(target_os = "android")]
 pub use sensors::{
     AppMotionSensors, DirectMotionChannel, DirectMotionChannelError, MotionProbeSelection,
-    MotionSensorPreflight, MotionSensorQueue, ProximitySensorQueue,
+    MotionSensorPreflight, MotionSensorQueue, MotionSensorSelection, ProximitySensorQueue,
 };
 mod input_types;
 pub use input_types::{AppKeySnapshot, NativeMotionMetadata, InputError, KeyDetails, MotionAction, MotionAxesSample, MotionAxis, MotionBatchPointer, MotionContactChange, MotionCoordinateSpaces, MotionSampleTime, PointerSample, PointerTool};

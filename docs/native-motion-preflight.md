@@ -17,3 +17,18 @@ No vendor names, handles, sensor data, or hardware measurements are used.
 
 Sources: [Android NDK sensor reference](https://developer.android.com/ndk/reference/group/sensor)
 and [AOSP sensor wrapper](https://android.googlesource.com/platform/frameworks/base/+/master/native/android/sensor.cpp).
+
+## Register an exact motion variant
+
+`MotionSensorQueue::enable_with_selection` lets an app select the
+matching wake or non-wake sensor. A missing variant never falls back.
+Explicit variants require the API 29+ public sensor identity getter
+so events are filtered by the exact handle and boot-time epoch. The
+legacy default is unchanged. Only one variant of each motion type can
+be active at a time; retiming and unregistering use the exact registered
+pointer. No hardware wake behavior is promised.
+
+API 35 tests restart on the explicit non-wake virtual accelerometer,
+rejecting duplicate registration, retiming the same sensor and
+receiving fresh samples. If the virtual device lacks a wake-up
+variant the test ensures that selecting it does not fall back.

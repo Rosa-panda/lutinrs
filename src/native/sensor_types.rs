@@ -331,6 +331,7 @@ pub enum SensorError {
     InvalidBatch,
     EpochClockUnavailable(Option<i32>),
     EpochTimestampOverflow,
+    ExactIdentityUnavailable,
     Native { operation: &'static str, code: i32 },
 }
 impl core::fmt::Display for SensorError {
