@@ -81,6 +81,39 @@ fn copy_exact_preserving_position(
     })
 }
 
+#[cfg(any(target_os = "android", test))]
+fn copy_cancellable_preserving_position(
+    stream: &mut (impl std::io::Read + std::io::Seek),
+    offset: u64,
+    length: u64,
+    output: &mut impl std::io::Write,
+    mut cancelled: impl FnMut() -> std::io::Result<bool>,
+) -> std::io::Result<bool> {
+    if cancelled()? {
+        return Ok(false);
+    }
+    if length == 0 {
+        return Ok(true);
+    }
+    at_asset_position(stream, offset, |source| {
+        let mut left = length;
+        let mut buffer = [0; 16 * 1024];
+        while left != 0 {
+            if cancelled()? {
+                return Ok(false);
+            }
+            let size = left.min(buffer.len() as u64) as usize;
+            source.read_exact(&mut buffer[..size])?;
+            if cancelled()? {
+                return Ok(false);
+            }
+            output.write_all(&buffer[..size])?;
+            left -= size as u64;
+        }
+        Ok(!cancelled()?)
+    })
+}
+
 #[cfg(target_os = "android")]
 mod platform {
     use super::super::super::{Env, Error, OwnedRef, RawEnv};
@@ -90,7 +123,8 @@ mod platform {
         ConfigurationChanges, NativeConfiguration, NativeConfigurationTracker,
     };
     use super::{
-        asset_extent_capacity, asset_extent_fits, buffer_length, copy_exact_preserving_position,
+        asset_extent_capacity, asset_extent_fits, buffer_length, copy_cancellable_preserving_position,
+        copy_exact_preserving_position,
         read_exact_preserving_position, valid_path,
     };
     use crate::native::{SealedAppMemory, SealedMemoryGenerationError};
@@ -395,6 +429,13 @@ mod platform {
             copy_exact_preserving_position(self, offset, length, output)
         }
 
+        pub(crate) fn copy_validated_extent_cancellable(
+            &mut self, offset: u64, length: u64, output: &mut impl std::io::Write,
+            cancelled: impl FnMut() -> io::Result<bool>,
+        ) -> io::Result<bool> {
+            copy_cancellable_preserving_position(self, offset, length, output, cancelled)
+        }
+
         /// Stream only this APK asset range into newly sealed anonymous
         /// memory, without requesting a whole-asset buffer. This also works
         /// for a compressed asset without a file descriptor extent. Android
@@ -575,8 +616,27 @@ pub use platform::{AppAsset, AppAssetBuffer, AppAssetDir, AppAssets, AssetMode, 
 
 #[cfg(test)]
 mod tests {
-    use super::{buffer_length, copy_exact_preserving_position, read_exact_preserving_position, valid_path};
+    use super::{
+        buffer_length, copy_cancellable_preserving_position, copy_exact_preserving_position,
+        read_exact_preserving_position, valid_path,
+    };
     use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
+
+    #[test]
+    fn cooperative_cancel_after_a_chunk_restores_asset_cursor() {
+        let mut stream = Cursor::new(vec![0x5a_u8; 48 * 1024]);
+        stream.set_position(7);
+        let mut copied = Vec::new();
+        let mut checks = 0;
+        let finished = copy_cancellable_preserving_position(
+            &mut stream, 3, 32 * 1024, &mut copied,
+            || { checks += 1; Ok(checks == 5) },
+        ).unwrap();
+        assert!(!finished);
+        assert_eq!(copied.len(), 16 * 1024);
+        assert!(copied.iter().all(|&byte| byte == 0x5a));
+        assert_eq!(stream.position(), 7);
+    }
 
     #[test]
     fn stream_copy_preserves_source_cursor_after_output_error_or_short_input() {

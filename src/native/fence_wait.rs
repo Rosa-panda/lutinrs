@@ -124,6 +124,16 @@ mod owned_read_poll {
         read_or_terminal(descriptor[0].revents)
     }
 
+    pub(in crate::native) fn counter_pending_once(fd: BorrowedFd<'_>) -> io::Result<bool> {
+        let mut descriptor = [readable(fd)];
+        poll_live(&mut descriptor, 0)?;
+        match descriptor[0].revents {
+            0 => Ok(false),
+            POLLIN => Ok(true),
+            _ => Err(io::Error::other("unexpected eventfd readiness")),
+        }
+    }
+
     pub(in crate::native) enum CancellableReadiness {
         Pending,
         Ready,
@@ -189,7 +199,7 @@ mod owned_read_poll {
 
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 pub(super) use owned_read_poll::{
-    read_many_or_cancel_once, read_or_cancel_once, read_or_terminal_once, CancellableGroupReadiness,
+    counter_pending_once, read_many_or_cancel_once, read_or_cancel_once, read_or_terminal_once, CancellableGroupReadiness,
     CancellableReadiness,
 };
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]

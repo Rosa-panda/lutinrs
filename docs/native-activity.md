@@ -378,3 +378,10 @@ For a stored asset with an uncompressed file extent, prefer
 `begin_from_asset_region` for native file-to-file transfer.
 See the [Rust bounded copy contract](https://doc.rust-lang.org/std/io/fn.copy.html)
 and [Linux atomic replacement semantics](https://man7.org/linux/man-pages/man2/rename.2.html).
+
+The worker-only `begin_from_asset_stream_cancellable` checks a separate
+app-owned event counter between bounded native reads and writes. It does
+not drain the counter or interrupt a decompression or file syscall
+already in progress. A cancellation observed before completion discards
+the private stage and restores the asset cursor; only an explicit commit
+can publish. See [eventfd readiness semantics](https://man7.org/linux/man-pages/man2/eventfd.2.html).

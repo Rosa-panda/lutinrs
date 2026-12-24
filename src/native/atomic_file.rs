@@ -880,13 +880,49 @@ impl<'directory> AtomicAppFile<'directory> {
         length: u64,
         max_bytes: u64,
     ) -> io::Result<Self> {
-        if length > max_bytes {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "APK stream exceeds stage byte budget"));
-        }
-        asset.validate_stream_extent(offset, length)?;
+        Self::validate_asset_stage(asset, offset, length, max_bytes)?;
         let mut stage = Self::begin(directory, target)?;
         asset.copy_validated_extent(offset, length, &mut stage)?;
         Ok(stage)
+    }
+
+    /// Cooperative cancellation for an app worker. Returns None if the
+    /// counter is ready, without draining it or publishing any bytes.
+    /// The asset cursor is restored and the private stage is discarded.
+    /// Sampling occurs between bounded reads and writes; it cannot
+    /// interrupt a native decompression or file syscall already started.
+    #[cfg(target_os = "android")]
+    pub fn begin_from_asset_stream_cancellable(
+        directory: &'directory File,
+        target: &OsStr,
+        asset: &mut crate::raw::android::AppAsset<'_>,
+        offset: u64,
+        length: u64,
+        max_bytes: u64,
+        cancellation: &super::NativeEventCounter,
+    ) -> io::Result<Option<Self>> {
+        Self::validate_asset_stage(asset, offset, length, max_bytes)?;
+        if cancellation.is_pending()? {
+            return Ok(None);
+        }
+        let mut stage = Self::begin(directory, target)?;
+        let finished = asset.copy_validated_extent_cancellable(
+            offset, length, &mut stage, || cancellation.is_pending(),
+        )?;
+        Ok(finished.then_some(stage))
+    }
+
+    #[cfg(target_os = "android")]
+    fn validate_asset_stage(
+        asset: &crate::raw::android::AppAsset<'_>,
+        offset: u64,
+        length: u64,
+        max_bytes: u64,
+    ) -> io::Result<()> {
+        if length > max_bytes {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "APK stream exceeds stage byte budget"));
+        }
+        asset.validate_stream_extent(offset, length)
     }
 
     /// Like `begin_from_range`, but reserve the nonempty destination

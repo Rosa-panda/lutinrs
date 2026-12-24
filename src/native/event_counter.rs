@@ -120,6 +120,17 @@ impl NativeEventCounter {
         Ok(outcome)
     }
 
+    /// Check readiness once without waiting or draining the counter.
+    /// An independent producer can notify immediately after this observation.
+    pub fn is_pending(&self) -> io::Result<bool> {
+        loop {
+            match super::fence_wait::counter_pending_once(self.borrowed_poll_fd()) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                result => return result,
+            }
+        }
+    }
+
     /// Duplicate only for poll registration; consume via the owning counter.
     pub fn try_clone_poll_fd(&self) -> io::Result<OwnedFd> {
         self.0.try_clone()
@@ -309,6 +320,18 @@ mod tests {
         }
         assert!(!semaphore.try_acquire().unwrap());
         assert!(!semaphore.try_acquire().unwrap());
+    }
+
+    #[test]
+    fn pending_snapshot_does_not_drain_eventfd() {
+        let mut counter = NativeEventCounter::new().unwrap();
+        assert!(!counter.is_pending().unwrap());
+        let count = NonZeroU64::new(7).unwrap();
+        counter.sender().unwrap().notify(count).unwrap();
+        assert!(counter.is_pending().unwrap());
+        assert!(counter.is_pending().unwrap());
+        assert_eq!(counter.try_take().unwrap(), Some(count));
+        assert!(!counter.is_pending().unwrap());
     }
 
     #[test]

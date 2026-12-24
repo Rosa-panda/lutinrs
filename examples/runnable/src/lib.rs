@@ -7524,6 +7524,7 @@ fn verify_app_assets(
             return Err("deflated APK stage did not restore the source cursor".into());
         }
         log::info!("LutinRS verified compressed APK stream staged and published only after commit");
+        verify_cancelled_asset_publication(&cache, &mut deflated, &FIXTURE[1..5])?;
         region.rewind()?;
         let mut region_bytes = Vec::new();
         region.read_to_end(&mut region_bytes)?;
@@ -7605,6 +7606,48 @@ fn verify_asset_publication(
     if fs::read(&target)? != expected {
         return Err("APK asset stage copied the wrong range".into());
     }
+    Ok(())
+}
+
+fn verify_cancelled_asset_publication(
+    cache: &std::path::Path,
+    asset: &mut lutin_android_bridge::raw::android::AppAsset<'_>,
+    expected: &[u8],
+) -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{AtomicAppFile, NativeEventCounter};
+    use std::{ffi::OsStr, fs, io::Seek, num::NonZeroU64};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let folder = cache.join(format!("lutinrs-asset-cancel-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    fs::create_dir(&folder)?;
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+    let _cleanup = Cleanup(folder.clone());
+    let directory = fs::File::open(&folder)?;
+    let target = OsStr::new("selected");
+    let before = asset.stream_position()?;
+    let mut cancellation = NativeEventCounter::new()?;
+    if cancellation.is_pending()? {
+        return Err("fresh APK staging cancellation counter was already ready".into());
+    }
+    let signal = NonZeroU64::new(5).expect("fixed cancellation count");
+    cancellation.sender()?.notify(signal)?;
+    let length = u64::try_from(expected.len())?;
+    if AtomicAppFile::begin_from_asset_stream_cancellable(&directory, target, asset, 1, length, length, &cancellation)?.is_some()
+        || !cancellation.is_pending()? || cancellation.try_take()? != Some(signal)
+        || cancellation.is_pending()? || asset.stream_position()? != before || fs::read_dir(&folder)?.count() != 0
+    {
+        return Err("cancelled APK staging changed its cursor, drained cancellation, or left a stage".into());
+    }
+    let completed = AtomicAppFile::begin_from_asset_stream_cancellable(
+        &directory, target, asset, 1, length, length, &cancellation,
+    )?.ok_or("uncancelled compressed stage was discarded")?;
+    completed.commit()?;
+    if fs::read(folder.join(target))? != expected || asset.stream_position()? != before {
+        return Err("uncancelled APK staging did not preserve exact data and cursor".into());
+    }
+    log::info!("LutinRS verified cancellation preserves APK asset cursor and staged publication");
     Ok(())
 }
 
