@@ -10,6 +10,36 @@ use std::sync::atomic::{AtomicBool, Ordering};
 static PROVIDER_OPEN_ENTERED: AtomicBool = AtomicBool::new(false);
 
 #[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readMetadataFixture(
+    ptr: *mut c_void, _: *mut c_void, context: *mut c_void, intent: *mut c_void, scenario: i32,
+) -> i32 {
+    use lutin_android_bridge::raw::{android::DocumentSelection, Error};
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 1 };
+    let Some(context) = NonNull::new(context) else { return 2 };
+    let Ok(result) = (unsafe { env.borrow_activity_result(31, -1, NonNull::new(intent)) })
+    else { return 3 };
+    let Ok(DocumentSelection::SelectedContentUri(document)) = result.document_selection(31)
+    else { return 4 };
+    let result = unsafe {
+        env.selected_document_metadata(context, &document, if scenario == 3 { 2 } else { 8 })
+    };
+    match (scenario, result) {
+        (0, Ok(Some(row))) if row.display_name.as_deref() == Some("报告🚀.txt") && row.size_bytes == Some(0) => 0,
+        (1, Ok(Some(row))) if row.display_name.is_none() && row.size_bytes.is_none() => 0,
+        (2, Ok(Some(row))) if row.display_name.is_none() && row.size_bytes == Some(6) => 0,
+        (3, Err(Error::StringTooLong))
+        | (4 | 5 | 10, Err(Error::InvalidDocumentDescriptor))
+        | (7 | 9, Ok(None))
+        | (8, Err(Error::InvalidUtf16)) => 0,
+        (6, Err(Error::PendingException)) if env.exception_pending().unwrap_or(false) => 0,
+        _ => {
+            let _ = env.discard_pending_exception();
+            5
+        }
+    }
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readSliceFixture(
     ptr: *mut c_void, _: *mut c_void, context: *mut c_void, intent: *mut c_void, scenario: i32,
 ) -> i32 {

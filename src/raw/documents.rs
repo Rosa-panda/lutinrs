@@ -10,7 +10,7 @@ pub use document_slice::{DocumentSliceError, SelectedDocumentSlice};
 
 #[path = "document_metadata.rs"]
 mod document_metadata;
-pub use document_metadata::SelectedDocumentSize;
+pub use document_metadata::{SelectedDocumentMetadata, SelectedDocumentSize};
 pub use document_grants::{
     PersistableDocumentRead, PersistableDocumentSelection, PersistedDocumentRead,
 };

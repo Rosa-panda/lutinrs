@@ -23,6 +23,42 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
     private static final Uri URI = Uri.parse("content://dev.lutinrs.runnable.fixture.save/synthetic");
     private static final Uri SLICE_URI = Uri.parse("content://dev.lutinrs.runnable.fixture.save/slice");
     private static final AtomicReference<SliceProbe> SLICE = new AtomicReference<>();
+    private static final Uri META_URI = Uri.parse("content://dev.lutinrs.runnable.fixture.save/metadata");
+    private static final AtomicReference<MetadataProbe> META = new AtomicReference<>();
+
+    private static final class MetadataProbe {
+        final int scenario;
+        int queries;
+        int closes;
+        int contentOpens;
+        MetadataProbe(int scenario) { this.scenario = scenario; }
+    }
+
+    private static native int readMetadataFixture(Context context, Intent result, int scenario);
+
+    static void verifyMetadata(Context context) {
+        for (int scenario = 0; scenario <= 10; scenario++) {
+            MetadataProbe probe = new MetadataProbe(scenario);
+            if (!META.compareAndSet(null, probe)) throw new IllegalStateException("metadata fixture already active");
+            try {
+                try {
+                    int status = readMetadataFixture(context, new Intent().setData(META_URI), scenario);
+                    if (status != 0 || scenario == 6) {
+                        throw new IllegalStateException("metadata fixture " + scenario + ": " + status);
+                    }
+                } catch (IllegalArgumentException expected) {
+                    if (scenario != 6 || !"fixture metadata read failed".equals(expected.getMessage())) {
+                        throw expected;
+                    }
+                }
+                if (probe.queries != 1 || probe.closes != (scenario == 9 ? 0 : 1) || probe.contentOpens != 0) {
+                    throw new IllegalStateException("metadata fixture did not do exactly one scoped query");
+                }
+            } finally {
+                META.compareAndSet(probe, null);
+            }
+        }
+    }
 
     private static final class SliceProbe {
         final java.io.File file;
@@ -102,6 +138,8 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
 
     @Override public android.content.res.AssetFileDescriptor openAssetFile(Uri uri, String mode)
             throws FileNotFoundException {
+        MetadataProbe meta = META.get();
+        if (META_URI.equals(uri) && meta != null) meta.contentOpens++;
         if (!SLICE_URI.equals(uri)) return super.openAssetFile(uri, mode);
         final SliceProbe probe = SLICE.get();
         if (!"r".equals(mode) || probe == null) throw new FileNotFoundException("absent synthetic read window");
@@ -285,6 +323,8 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
     @Override public boolean onCreate() { return true; }
 
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        MetadataProbe meta = META.get();
+        if (META_URI.equals(uri) && meta != null) meta.contentOpens++;
         Probe probe = ACTIVE.get();
         if (!URI.equals(uri) || probe == null || !probe.mode.equals(mode)
                 || !probe.opened.compareAndSet(false, true)) {
@@ -393,7 +433,44 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
 
     @Override public String getType(Uri uri) { return URI.equals(uri) || SLICE_URI.equals(uri) ? "application/octet-stream" : null; }
     @Override public Cursor query(Uri uri, String[] projection, String selection, String[] args, String sortOrder) {
-        throw new UnsupportedOperationException("fixture is pipe-only");
+        final MetadataProbe probe = META.get();
+        if (!META_URI.equals(uri) || probe == null || selection != null || args != null
+                || sortOrder != null || projection == null || projection.length != 2
+                || !"_size".equals(projection[0]) || !"_display_name".equals(projection[1])) {
+            throw new UnsupportedOperationException("unexpected fixture metadata query");
+        }
+        probe.queries++;
+        if (probe.scenario == 9) return null;
+        String[] columns = probe.scenario == 2 ? new String[] {"_size"}
+                : new String[] {"_display_name", "_size"}; // Reverse the requested columns.
+        android.database.MatrixCursor rows = new android.database.MatrixCursor(columns) {
+            @Override public String getString(int column) {
+                if (probe.scenario == 6) throw new IllegalArgumentException("fixture metadata read failed");
+                return super.getString(column);
+            }
+            @Override public void close() {
+                super.close();
+                probe.closes++;
+                if (probe.scenario == 6) throw new IllegalStateException("fixture metadata close also failed");
+            }
+        };
+        switch (probe.scenario) {
+            case 0: rows.addRow(new Object[] {"报告🚀.txt", 0L}); break;
+            case 1: rows.addRow(new Object[] {null, null}); break;
+            case 2: rows.addRow(new Object[] {6L}); break;
+            case 3: rows.addRow(new Object[] {"名🚀", null}); break;
+            case 4: rows.addRow(new Object[] {4L, 7L}); break;
+            case 5:
+                rows.addRow(new Object[] {"first", 1L});
+                rows.addRow(new Object[] {"extra", 2L});
+                break;
+            case 6: rows.addRow(new Object[] {"fault", 6L}); break;
+            case 7: break;
+            case 8: rows.addRow(new Object[] {String.valueOf((char) 0xd800), null}); break;
+            case 10: rows.addRow(new Object[] {"known", -1L}); break;
+            default: throw new IllegalStateException("unknown metadata scenario");
+        }
+        return rows;
     }
     @Override public Uri insert(Uri uri, ContentValues values) { throw new UnsupportedOperationException("fixture"); }
     @Override public int delete(Uri uri, String selection, String[] args) { throw new UnsupportedOperationException("fixture"); }

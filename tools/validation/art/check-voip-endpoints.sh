@@ -44,6 +44,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_manual_preflight=verif
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_zoom=verified native camera zoom and crop preflight on copied metadata without capture' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_ae_compensation=verified native AE compensation range and rational step against Camera2 without capture' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_slice=verified bounded provider bytes, untouched margins, native staging and close after refusal on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_metadata=verified one metadata query, provider Unicode and size, bounded names and cursor cleanup on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_slice_cancel=verified one-shot selected window open, pre-cancel and pending cancellation without publication on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_metering=verified native camera metering limits against Camera2 and packed caller-owned request words without capture' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_manual_limits=verified native manual sensor limits survived metadata copy without capture' <<< "$result")" = 1

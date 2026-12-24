@@ -1,6 +1,6 @@
-//! Read one provider-reported size for an app's selected document.
+//! Read provider-reported metadata for an app's selected document.
 use super::{document_grants::document_resolver_uri, SelectedDocument};
-use super::super::{calls::method_id, intent::new_key};
+use super::super::{calls::{copy_string_bounded, method_id}, intent::new_key};
 use super::super::super::{Env, Error, JValue};
 use core::{ffi::c_void, ptr::{self, addr_of, NonNull}};
 
@@ -12,6 +12,14 @@ pub enum SelectedDocumentSize {
     /// The row omitted the size or reported a SQL NULL.
     Unknown,
     Known(u64),
+}
+
+/// Advisory metadata from one selected provider row. Names are display
+/// text, not safe path components. Missing/null fields remain None.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectedDocumentMetadata {
+    pub display_name: Option<String>,
+    pub size_bytes: Option<u64>,
 }
 
 impl Env<'_> {
@@ -27,6 +35,31 @@ impl Env<'_> {
         context: NonNull<c_void>,
         selection: &SelectedDocument,
     ) -> Result<SelectedDocumentSize, Error> {
+        Ok(match unsafe { self.selected_document_metadata_impl(context, selection, None) }? {
+            None => SelectedDocumentSize::Unavailable,
+            Some(row) => row.size_bytes.map_or(SelectedDocumentSize::Unknown, SelectedDocumentSize::Known),
+        })
+    }
+
+    /// Query OpenableColumns.DISPLAY_NAME and SIZE for one selected URI.
+    /// None means no cursor or row. No URI-derived name, descriptor open
+    /// or permission persistence. A name is bounded before copying by the
+    /// smaller of the caller's UTF-16 budget and 4096 units. Wrong field
+    /// types, malformed Unicode or multiple rows are errors.
+    ///
+    /// # Safety
+    /// Same app Context and picker selection as selected_document_size.
+    pub unsafe fn selected_document_metadata(
+        &self, context: NonNull<c_void>, selection: &SelectedDocument, max_name_utf16_units: usize,
+    ) -> Result<Option<SelectedDocumentMetadata>, Error> {
+        unsafe {
+            self.selected_document_metadata_impl(context, selection, Some(max_name_utf16_units.min(4096)))
+        }
+    }
+
+    unsafe fn selected_document_metadata_impl(
+        &self, context: NonNull<c_void>, selection: &SelectedDocument, name_budget: Option<usize>,
+    ) -> Result<Option<SelectedDocumentMetadata>, Error> {
         let (resolver, uri) = unsafe { document_resolver_uri(self, context, selection.as_uri())? };
         let resolver_class = self.find_class(c"android/content/ContentResolver")?;
         let string_class = self.find_class(c"java/lang/String")?;
@@ -34,16 +67,25 @@ impl Env<'_> {
         let query = method_id(
             self, &resolver_class, c"query",
             c"(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;",
-            "ContentResolver.query size",
+            "ContentResolver.query selected metadata",
         )?;
         // Prepare closing and all reads before acquiring the cursor.
         let close = method_id(self, &cursor, c"close", c"()V", "Cursor.close")?;
         let first = method_id(self, &cursor, c"moveToFirst", c"()Z", "Cursor.moveToFirst")?;
         let next = method_id(self, &cursor, c"moveToNext", c"()Z", "Cursor.moveToNext")?;
-        let column = method_id(self, &cursor, c"getColumnIndex", c"(Ljava/lang/String;)I", "Cursor size column")?;
+        let column = method_id(self, &cursor, c"getColumnIndex", c"(Ljava/lang/String;)I", "Cursor metadata column")?;
         let field_type = method_id(self, &cursor, c"getType", c"(I)I", "Cursor field type")?;
         let long = method_id(self, &cursor, c"getLong", c"(I)J", "Cursor 64-bit size")?;
         let size = new_key(self, "_size")?;
+        let name = name_budget.map(|budget| {
+            let key = new_key(self, "_display_name")?;
+            let getter = method_id(self, &cursor, c"getString", c"(I)Ljava/lang/String;", "Cursor display name")?;
+            let table = self.ready_table()?;
+            // SAFETY: exact JNI SetObjectArrayElement slot.
+            let set = unsafe { addr_of!((*table).set_object_array_element).read() }
+                .ok_or(Error::MissingFunction("SetObjectArrayElement"))?;
+            Ok::<_, Error>((budget, key, getter, set))
+        }).transpose()?;
         let table = self.ready_table()?;
         let (array, call, boolean, int, wide, delete) = unsafe {
             (
@@ -62,9 +104,15 @@ impl Env<'_> {
         let wide = wide.ok_or(Error::MissingFunction("CallLongMethodA"))?;
         let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
         let projection = self.owned_ref(
-            unsafe { array(self.ptr.as_ptr(), 1, string_class.0.ptr.as_ptr(), size.ptr.as_ptr()) },
-            delete, "size projection",
+            unsafe { array(self.ptr.as_ptr(), if name.is_some() { 2 } else { 1 },
+                string_class.0.ptr.as_ptr(), size.ptr.as_ptr()) },
+            delete, "selected metadata projection",
         )?;
+        if let Some((_, key, _, set)) = name.as_ref() {
+            // SAFETY: slot 1 exists in the two-element String array.
+            unsafe { set(self.ptr.as_ptr(), projection.ptr.as_ptr(), 1, key.ptr.as_ptr()) };
+            if self.exception_pending()? { return Err(Error::PendingException); }
+        }
         let args = [
             JValue { object: uri.ptr.as_ptr() },
             JValue { object: projection.ptr.as_ptr() },
@@ -74,10 +122,10 @@ impl Env<'_> {
         ];
         let rows = match self.owned_ref(
             unsafe { call(self.ptr.as_ptr(), resolver.ptr.as_ptr(), query.as_ptr(), args.as_ptr()) },
-            delete, "document size cursor",
+            delete, "selected metadata cursor",
         ) {
             Ok(value) => value,
-            Err(Error::NullResult(_)) => return Ok(SelectedDocumentSize::Unavailable),
+            Err(Error::NullResult(_)) => return Ok(None),
             Err(error) => return Err(error),
         };
 
@@ -88,34 +136,60 @@ impl Env<'_> {
             let has_row = unsafe { boolean(self.ptr.as_ptr(), rows.ptr.as_ptr(), first.as_ptr(), ptr::null()) };
             pending()?;
             if has_row == 0 {
-                return Ok(SelectedDocumentSize::Unavailable);
+                return Ok(None);
             }
             let by_name = [JValue { object: size.ptr.as_ptr() }];
             let index = unsafe { int(self.ptr.as_ptr(), rows.ptr.as_ptr(), column.as_ptr(), by_name.as_ptr()) };
             pending()?;
             let value = if index < 0 {
-                SelectedDocumentSize::Unknown
+                None
             } else {
                 let at = [JValue { int: index }];
                 let kind = unsafe { int(self.ptr.as_ptr(), rows.ptr.as_ptr(), field_type.as_ptr(), at.as_ptr()) };
                 pending()?;
                 match kind {
-                    0 => SelectedDocumentSize::Unknown, // Cursor.FIELD_TYPE_NULL
+                    0 => None, // Cursor.FIELD_TYPE_NULL
                     1 => {
                         let length = unsafe { wide(self.ptr.as_ptr(), rows.ptr.as_ptr(), long.as_ptr(), at.as_ptr()) };
                         pending()?;
-                        SelectedDocumentSize::Known(u64::try_from(length)
+                        Some(u64::try_from(length)
                             .map_err(|_| Error::InvalidDocumentDescriptor)?)
                     }
                     _ => return Err(Error::InvalidDocumentDescriptor),
                 }
+            };
+            let display_name = match name.as_ref() {
+                Some((budget, key, getter, _)) => {
+                    let column_arg = [JValue { object: key.ptr.as_ptr() }];
+                    let index = unsafe { int(self.ptr.as_ptr(), rows.ptr.as_ptr(), column.as_ptr(), column_arg.as_ptr()) };
+                    pending()?;
+                    if index < 0 {
+                        None
+                    } else {
+                        let at = [JValue { int: index }];
+                        let kind = unsafe { int(self.ptr.as_ptr(), rows.ptr.as_ptr(), field_type.as_ptr(), at.as_ptr()) };
+                        pending()?;
+                        match kind {
+                            0 => None,
+                            3 => { // Cursor.FIELD_TYPE_STRING
+                                let raw = unsafe { call(self.ptr.as_ptr(), rows.ptr.as_ptr(), getter.as_ptr(), at.as_ptr()) };
+                                let text = self.owned_ref(raw, delete, "Cursor display name").map_err(|error| {
+                                    if matches!(error, Error::NullResult(_)) { Error::InvalidDocumentDescriptor } else { error }
+                                })?;
+                                Some(copy_string_bounded(text, *budget)?.0)
+                            }
+                            _ => return Err(Error::InvalidDocumentDescriptor),
+                        }
+                    }
+                }
+                None => None,
             };
             let another = unsafe { boolean(self.ptr.as_ptr(), rows.ptr.as_ptr(), next.as_ptr(), ptr::null()) };
             pending()?;
             if another != 0 {
                 return Err(Error::InvalidDocumentDescriptor);
             }
-            Ok(value)
+            Ok(Some(SelectedDocumentMetadata { display_name, size_bytes: value }))
         })();
         // Never perform an ordinary JNI call while an exception is pending.
         // Close with the original throwable restored if both read and close fail.

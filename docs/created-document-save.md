@@ -207,3 +207,13 @@ It does not interrupt the read callback, bounded transfer or commit after
 open. A provider cancellation exception stays pending for the caller.
 The API 35 fixture uses app-private synthetic data to check both
 pre-cancellation and cancellation while the provider is waiting.
+
+### Preview provider metadata without opening content
+
+For a selected document, `selected_document_metadata` reads the provider's
+display name and optional size in one query. Use the name only as display
+text, never as a path or a trustworthy extension. No row is different
+from a row with unknown fields; a reported zero-byte size is known.
+Pass a UTF-16 copy budget appropriate for the UI (the library also caps
+the copy at 4096 units). The old `selected_document_size` still requests
+only size when the caller does not need the display name.
