@@ -44,7 +44,17 @@ requested order, with an empty slot for the unrelated target.
 A consumer that reads completed file generations can use
 `wait_filtered_targets_cancellable` with a per-name `DirectoryTargetFilter`.
 For example select `CLOSED_AFTER_WRITE | MOVED_TO` to ignore creation and
-metadata churn and wake on close or atomic publication. Include
+metadata churn in the returned batch and refresh on close or atomic publication. Include
 `MOVED_FROM | REMOVED` if disappearing entries also invalidate your cache.
 These are hints, not proof of durability or the current inode. Watched
 directory lifecycle and overflow still require a rescan regardless of mask.
+
+For busy directories, `NativeDirectoryWatch::with_entry_interests` asks
+the kernel not to queue unselected child event kinds at all. For example,
+`CLOSED_AFTER_WRITE | MOVED_TO` observes completed in-place writes and
+atomic replacements without queueing ordinary create or attribute events.
+The default constructor still subscribes to all supported child kinds.
+Every per-name filter must overlap the subscription. Unrelated names with
+a subscribed kind can still wake the worker; an inode move or queue overflow
+still requires revalidation. No real-device throughput or energy result is
+implied by filtering the queue.

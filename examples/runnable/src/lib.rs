@@ -5372,6 +5372,9 @@ fn verify_native_directory_watch(
             const AFTER: &str = "after";
             const LEASE_DIR: &str = "app-lease-test";
             const LEASE_ANCHOR: &str = "anchor";
+            const MASKED: &str = "entry-mask";
+            const MASKED_MOVED: &str = "entry-mask-moved";
+            const MASKED_FILE: &str = "pending";
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = cache.join(format!("lutinrs-watch-{}-{sequence}", std::process::id()));
@@ -5384,6 +5387,11 @@ fn verify_native_directory_watch(
                     let lease_dir = self.0.join(LEASE_DIR);
                     let _ = fs::remove_file(lease_dir.join(LEASE_ANCHOR));
                     let _ = fs::remove_dir(lease_dir);
+                    for name in [MASKED, MASKED_MOVED] {
+                        let dir = self.0.join(name);
+                        let _ = fs::remove_file(dir.join(MASKED_FILE));
+                        let _ = fs::remove_dir(dir);
+                    }
                     let _ = fs::remove_dir(&self.0);
                 }
             }
@@ -5664,6 +5672,30 @@ fn verify_native_directory_watch(
                     {
                         return Err("filtered write receipt contained an unexpected event".into());
                     }
+                    let masked_path = path.join(MASKED);
+                    fs::create_dir(&masked_path)?;
+                    let masked_root = fs::File::open(&masked_path)?;
+                    let mut masked = NativeDirectoryWatch::with_entry_interests(
+                        &masked_root, DirectoryChangeFlags::CLOSED_AFTER_WRITE,
+                    )?;
+                    let mut pending = fs::File::create(masked_path.join(MASKED_FILE))?;
+                    pending.write_all(b"masked")?;
+                    if masked.read_batch(&mut scratch)?.next().is_some() {
+                        return Err("kernel queued unrequested create before writer close".into());
+                    }
+                    drop(pending);
+                    let closed = masked.read_target_batch(OsStr::new(MASKED_FILE), &mut scratch)?;
+                    if closed.observed_events != 1
+                        || !closed.flags.is_some_and(|flags| flags.raw() == DirectoryChangeFlags::CLOSED_AFTER_WRITE)
+                    {
+                        return Err("kernel mask lost or widened the subscribed close".into());
+                    }
+                    fs::rename(&masked_path, path.join(MASKED_MOVED))?;
+                    let moved = masked.read_target_batch(OsStr::new(MASKED_FILE), &mut scratch)?;
+                    if !moved.directory_changed || moved.observed_events != 0 {
+                        return Err("kernel mask hid the watched directory's move barrier".into());
+                    }
+                    log::info!("LutinRS verified kernel directory filter keeps close and directory move");
                     log::info!("LutinRS verified filtered directory watch waits for writer close");
                     log::info!("LutinRS verified native app directory watch and rename cookie");
                     return Ok(());
