@@ -365,6 +365,22 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         }
     }
 
+    private static native long ownDisplayModeReceipt(Activity active);
+
+    private static boolean compareOwnDisplayModes(Activity active) {
+        android.view.Display display = active.getDisplay();
+        if (display == null) return false;
+        android.view.Display.Mode[] modes = display.getSupportedModes();
+        if (modes.length == 0) return false;
+        long expected = modes.length;
+        for (android.view.Display.Mode mode : modes) {
+            int[] row = {mode.getModeId(), mode.getPhysicalWidth(), mode.getPhysicalHeight(),
+                    Float.floatToRawIntBits(mode.getRefreshRate())};
+            for (int word : row) expected = (expected * 1000003L) ^ Integer.toUnsignedLong(word);
+        }
+        return ownDisplayModeReceipt(active) == (expected & Long.MAX_VALUE);
+    }
+
     private static native int postOwnWindowRedraw(Surface surface, boolean update);
 
     private static int verifyOwnWindowRedraw() {
@@ -551,13 +567,18 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 throw new IllegalStateException("fixture Activity did not become the top window");
 
             final AudioFocusFixtureActivity foreground = visible;
+            final boolean[] displayModes = {false};
             final int[] rustFocus = {-1};
             runOnMainSync(new Runnable() {
                 @Override public void run() {
+                    displayModes[0] = compareOwnDisplayModes(foreground);
                     rustFocus[0] = verifyRustFocusOnlyRequest(foreground, foreground.getClassLoader());
                 }
             });
             if (rustFocus[0] != 0) throw new IllegalStateException("Rust focus-only request " + rustFocus[0]);
+            if (!displayModes[0]) throw new IllegalStateException("Rust display mode catalog differs from SDK");
+            result.putString("lutinrs_own_display_modes",
+                    "verified app display mode order, geometry and refresh against Android SDK");
             result.putString("lutinrs_native_output_generation",
                     "verified old unstarted PCM input and notices retire without affecting a fresh AAudio stream");
             result.putString("lutinrs_native_output_content_type",

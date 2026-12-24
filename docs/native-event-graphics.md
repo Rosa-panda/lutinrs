@@ -62,6 +62,20 @@ for why the accepted region can differ from the request. The Android
 fixture uses a disposable app-owned ImageReader and checks every visible
 pixel of the initial and updated RGBA frames; it does not read the screen.
 
+### Read the modes for this Activity's display
+
+`Env::app_display_modes` reads [Display.getSupportedModes](https://developer.android.com/reference/android/view/Display#getSupportedModes())
+through direct JNI. It resolves the exact getters once per call, keeps
+one element reference live at a time, and returns owned rows in the
+platform order. The 256-mode limit bounds bridge work; failure never
+returns a partial catalog. Mode IDs, physical geometry and refresh are
+reported as provided by Android; the catalog is not an inventory of
+connected screens, an active-mode snapshot, or a promise that the system
+will switch modes. [Android 15 source](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-15.0.0_r5/core/java/android/view/Display.java)
+separates the supported array from the active mode. The foreground
+emulator Activity compares the Rust catalog with the same SDK query
+without requesting a mode or changing the refresh rate.
+
 ## Hardware buffer
 
 AHardwareBuffer allocates an independent app-owned single-layer packed

@@ -138,3 +138,131 @@ impl Env<'_> {
         }))
     }
 }
+
+const MAX_DISPLAY_MODES: usize = 256;
+
+/// One mode advertised for the Activity's display. IDs only have meaning
+/// for that display and the current platform configuration.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AppDisplayMode {
+    pub id: i32,
+    pub width_pixels: i32,
+    pub height_pixels: i32,
+    pub refresh_hz: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppDisplayModesError {
+    InvalidMode,
+    LimitExceeded,
+    Bridge(Error),
+}
+impl From<Error> for AppDisplayModesError {
+    fn from(value: Error) -> Self {
+        Self::Bridge(value)
+    }
+}
+impl core::fmt::Display for AppDisplayModesError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InvalidMode => f.write_str("invalid advertised display mode"),
+            Self::LimitExceeded => f.write_str("advertised modes exceed the bridge limit"),
+            Self::Bridge(error) => error.fmt(f),
+        }
+    }
+}
+impl std::error::Error for AppDisplayModesError {}
+
+impl Env<'_> {
+    /// Catalog the modes advertised for one visual Activity's own display,
+    /// in Android's order. API 30+; None when unavailable. The catalog is
+    /// not a snapshot of the active mode, a switch request, or a promise
+    /// Android will switch to any of these modes.
+    ///
+    /// # Safety
+    /// `activity` is an app-owned visual Activity valid in this JNI frame.
+    pub unsafe fn app_display_modes(
+        &self,
+        activity: NonNull<c_void>,
+    ) -> Result<Option<Vec<AppDisplayMode>>, AppDisplayModesError> {
+        if self.android_api_level()? < 30 {
+            return Ok(None);
+        }
+        let context = self.find_class(c"android/content/Context")?;
+        let display = match unsafe {
+            object_no_args(
+                self, activity, &context, c"getDisplay",
+                c"()Landroid/view/Display;", "Context.getDisplay",
+            )
+        } {
+            Ok(display) => display,
+            Err(Error::NullResult(_)) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let display_class = self.find_class(c"android/view/Display")?;
+        let modes = unsafe {
+            object_no_args(
+                self, display.ptr, &display_class, c"getSupportedModes",
+                c"()[Landroid/view/Display$Mode;", "Display.getSupportedModes",
+            )
+        }?;
+        let mode_type = self.find_class(c"android/view/Display$Mode")?;
+        let ids = [c"getModeId", c"getPhysicalWidth", c"getPhysicalHeight"];
+        let id_getter = method_id(self, &mode_type, ids[0], c"()I", "display mode ID")?;
+        let width = method_id(self, &mode_type, ids[1], c"()I", "display mode width")?;
+        let height = method_id(self, &mode_type, ids[2], c"()I", "display mode height")?;
+        let refresh = method_id(self, &mode_type, c"getRefreshRate", c"()F", "display mode refresh")?;
+        let table = self.ready_table()?;
+        // SAFETY: read only the existing typed JNI slots from this environment.
+        let (length, element, int, float, delete) = unsafe {
+            (
+                addr_of!((*table).get_array_length).read(),
+                addr_of!((*table).get_object_array_element).read(),
+                addr_of!((*table).call_int_method_a).read(),
+                addr_of!((*table).call_float_method_a).read(),
+                addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let length = length.ok_or(Error::MissingFunction("GetArrayLength"))?;
+        let element = element.ok_or(Error::MissingFunction("GetObjectArrayElement"))?;
+        let int = int.ok_or(Error::MissingFunction("CallIntMethodA"))?;
+        let float = float.ok_or(Error::MissingFunction("CallFloatMethodA"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        let jni = self.ptr.as_ptr();
+        let count = unsafe { length(jni, modes.ptr.as_ptr()) };
+        if self.exception_pending()? {
+            return Err(Error::PendingException.into());
+        }
+        let count = usize::try_from(count).map_err(|_| AppDisplayModesError::InvalidMode)?;
+        if count > MAX_DISPLAY_MODES {
+            return Err(AppDisplayModesError::LimitExceeded);
+        }
+        let mut result = Vec::new();
+        result.try_reserve_exact(count).map_err(|_| Error::ArrayAllocationFailed)?;
+        for index in 0..count {
+            // The exact Mode[] returned from Android owns this entry. Keep
+            // only one scoped element reference live at a time.
+            let raw = unsafe { element(jni, modes.ptr.as_ptr(), index as i32) };
+            let row = self.owned_ref(raw, delete, "Display.Mode")?;
+            let read = |getter: NonNull<c_void>| -> Result<i32, Error> {
+                let value = unsafe { int(jni, row.ptr.as_ptr(), getter.as_ptr(), core::ptr::null()) };
+                if self.exception_pending()? {
+                    return Err(Error::PendingException);
+                }
+                Ok(value)
+            };
+            let (id, width_pixels, height_pixels) = (read(id_getter)?, read(width)?, read(height)?);
+            let refresh_hz = unsafe {
+                float(jni, row.ptr.as_ptr(), refresh.as_ptr(), core::ptr::null())
+            };
+            if self.exception_pending()? {
+                return Err(Error::PendingException.into());
+            }
+            if width_pixels <= 0 || height_pixels <= 0 || !refresh_hz.is_finite() || refresh_hz <= 0.0 {
+                return Err(AppDisplayModesError::InvalidMode);
+            }
+            result.push(AppDisplayMode { id, width_pixels, height_pixels, refresh_hz });
+        }
+        Ok(Some(result))
+    }
+}

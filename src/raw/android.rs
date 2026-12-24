@@ -86,7 +86,7 @@ mod power;
 pub use power::{AppPowerInfo, ThermalStatus};
 #[path = "display.rs"]
 mod display;
-pub use display::{AppDisplayInfo, DisplayRotation};
+pub use display::{AppDisplayInfo, AppDisplayMode, AppDisplayModesError, DisplayRotation};
 #[path = "metrics.rs"]
 mod metrics;
 pub use metrics::ResourceMetrics;

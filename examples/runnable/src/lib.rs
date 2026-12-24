@@ -887,6 +887,30 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_closeO
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_ownDisplayModeReceipt(
+    raw: *mut c_void,
+    _: *mut c_void,
+    activity: *mut c_void,
+) -> i64 {
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return -1 };
+    let Some(activity) = NonNull::new(activity) else { return -2 };
+    // The disposable fixture calls this with its active Activity.
+    let Ok(Some(modes)) = (unsafe { env.app_display_modes(activity) }) else { return -3 };
+    if modes.is_empty() {
+        return -4;
+    }
+    let mut receipt = modes.len() as u64;
+    for row in modes {
+        for word in [
+            row.id as u32, row.width_pixels as u32, row.height_pixels as u32, row.refresh_hz.to_bits(),
+        ] {
+            receipt = receipt.wrapping_mul(1_000_003) ^ u64::from(word);
+        }
+    }
+    (receipt & i64::MAX as u64) as i64
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_postOwnWindowRedraw(
     raw: *mut c_void,
     _: *mut c_void,
