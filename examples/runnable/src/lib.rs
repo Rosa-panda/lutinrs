@@ -3741,11 +3741,16 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                                         {
                                             return Err("merged GPU sync-file did not preserve both dependencies".into());
                                         }
-                                        use lutin_android_bridge::native::{NativeEventCounter, NativeSyncFence, SyncFenceGroupWait};
+                                        use lutin_android_bridge::native::{NativeEventCounter, NativeSyncFence, SyncFenceAnyWait, SyncFenceGroupWait};
                                         let mut cancel = NativeEventCounter::new()?;
                                         let one = std::num::NonZeroU64::MIN;
                                         cancel.sender()?.notify(one)?;
                                         let inputs = [&early, &fence];
+                                        if NativeSyncFence::wait_any_cancellable(&inputs, std::time::Duration::ZERO, &cancel)?
+                                            != SyncFenceAnyWait::Cancelled
+                                        {
+                                            return Err("first native fence readiness did not honor cancellation".into());
+                                        }
                                         if NativeSyncFence::wait_all_cancellable(&inputs, std::time::Duration::ZERO, &cancel)?
                                             != SyncFenceGroupWait::Cancelled || cancel.try_take()? != Some(one)
                                         {
@@ -3756,6 +3761,14 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                                         {
                                             return Err("native sync group did not observe both original fences".into());
                                         }
+                                        if NativeSyncFence::wait_any_cancellable(&inputs, std::time::Duration::ZERO, &cancel)?
+                                            != (SyncFenceAnyWait::Observed { index: 0, status: SyncFenceStatus::Signaled })
+                                            || NativeSyncFence::wait_any_cancellable(&[], std::time::Duration::ZERO, &cancel)
+                                                .err().map(|error| error.kind()) != Some(std::io::ErrorKind::InvalidInput)
+                                        {
+                                            return Err("first native fence readiness did not honor the bounded group".into());
+                                        }
+                                        log::info!("LutinRS verified waiting for one original EGL fence with cancellation priority");
                                         for dependency in [&early, &fence, &combined] {
                                             let header = dependency.kernel_summary()?;
                                             if header.status != SyncFenceStatus::Signaled || header.fence_count == 0 {

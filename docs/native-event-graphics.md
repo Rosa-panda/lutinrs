@@ -674,3 +674,19 @@ References: [EGL 1.5, buffer posting](https://registry.khronos.org/EGL/specs/egl
 and [Glutin 0.32.3 EGL interval implementation](https://github.com/rust-windowing/glutin/blob/v0.32.3/glutin/src/api/egl/surface.rs).
 The [Android EGL platform dispatch](https://github.com/LineageOS/android_frameworks_native/blob/8cb588192b3d0d8c0498d562a4a6f56283f1caf9/opengl/libs/EGL/egl_platform_entries.cpp)
 is another reason not to treat success as measured timing.
+
+### Wait for any app-owned native completion fence
+
+`NativeSyncFence::wait_any_cancellable` waits on at most eight original
+descriptors and returns the lowest ready index in the observed poll,
+not the fence that completed earliest in absolute time. Use it when an
+app can reclaim one ready resource without waiting for the entire group.
+Only the selected terminal status is queried; a signaled fence and an
+errored fence are not interchangeable. Cancellation wins in the same
+poll and remains available to its owner. No fence is cloned, merged,
+or consumed.
+
+See the [Linux sync-file polling implementation](https://github.com/torvalds/linux/blob/v6.6/drivers/dma-buf/sync_file.c#L191)
+and [Android libsync wait](https://android.googlesource.com/platform/system/core/+/master/libsync/sync.c).
+The API 35 fixture checks cancellation and deterministic selection with
+actual app EGL fences; the host mask test checks non-first readiness.

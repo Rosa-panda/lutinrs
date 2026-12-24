@@ -4,6 +4,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(any(target_os = "android", test))]
+pub(super) fn first_ready_in_mask(mask: u16) -> Option<usize> {
+    (mask != 0).then_some(mask.trailing_zeros() as usize)
+}
+
 fn poll_millis(remaining: Duration) -> i32 {
     remaining
         .as_nanos()
@@ -217,6 +222,14 @@ mod tests {
         assert_eq!(read_many_or_cancel_once(
             &[Some(a.borrowed_poll_fd()), None, Some(b.borrowed_poll_fd())], cancel.borrowed_poll_fd(), 0,
         ).unwrap(), CancellableGroupReadiness::Ready(0b100));
+    }
+
+    #[test]
+    fn first_ready_index_comes_from_the_observed_bits() {
+        assert_eq!(first_ready_in_mask(0), None);
+        assert_eq!(first_ready_in_mask(0b1000_0000), Some(7));
+        assert_eq!(first_ready_in_mask(0b1010_1000), Some(3));
+        assert_eq!(first_ready_in_mask(0b1000_0001), Some(0));
     }
 
     #[test]

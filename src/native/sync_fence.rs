@@ -2,7 +2,8 @@
 use super::{
     event_counter::NativeEventCounter,
     fence_wait::{
-        read_many_or_cancel_once, read_or_cancel_once, read_or_terminal_once, wait_until_ready,
+        first_ready_in_mask, read_many_or_cancel_once, read_or_cancel_once, read_or_terminal_once,
+        wait_until_ready,
         CancellableGroupReadiness, CancellableReadiness, MAX_POLL_READ_GROUP,
     },
     SyncFenceStatus,
@@ -64,6 +65,14 @@ pub enum SyncFenceGroupWait {
     TimedOut,
     Cancelled,
     Failed { index: usize, status: SyncFenceStatus },
+}
+
+/// One terminal fence observed by a bounded, cancellable native poll.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SyncFenceAnyWait {
+    TimedOut,
+    Cancelled,
+    Observed { index: usize, status: SyncFenceStatus },
 }
 
 /// Aggregate sync-file status and native fence count. No driver names
@@ -160,6 +169,41 @@ impl NativeSyncFence {
         Ok(observed.unwrap_or(CancellableSyncFenceWait::TimedOut))
     }
 
+    /// Observe one of up to eight app-owned fences without cloning or merging.
+    /// If several are ready in the same poll, use the lowest slice index;
+    /// this ordering does not identify which fence became ready first.
+    /// Check only that fence's native terminal status, which may be an error.
+    ///
+    /// Cancellation wins when reported by the same poll. No descriptor is
+    /// drained or consumed. A zero timeout still polls once.
+    pub fn wait_any_cancellable(
+        fences: &[&Self],
+        timeout: Duration,
+        cancellation: &NativeEventCounter,
+    ) -> io::Result<SyncFenceAnyWait> {
+        let descriptors = borrowed_fence_group(fences)?;
+        let mut outcome = SyncFenceAnyWait::TimedOut;
+        wait_until_ready(timeout, Instant::now, |millis| {
+            let index = match read_many_or_cancel_once(
+                &descriptors[..fences.len()], cancellation.borrowed_poll_fd(), millis,
+            )? {
+                CancellableGroupReadiness::Cancelled => {
+                    outcome = SyncFenceAnyWait::Cancelled;
+                    return Ok(true);
+                }
+                CancellableGroupReadiness::Ready(mask) => first_ready_in_mask(mask),
+            };
+            let Some(index) = index else { return Ok(false) };
+            let status = fences[index].status()?;
+            if status == SyncFenceStatus::Pending {
+                return Err(io::Error::other("polled sync file is still pending"));
+            }
+            outcome = SyncFenceAnyWait::Observed { index, status };
+            Ok(true)
+        })?;
+        Ok(outcome)
+    }
+
     /// Wait on one to eight borrowed app-owned fences, without merging
     /// files or losing which dependency failed. AllSignaled is returned
     /// only after checking each native terminal status. Completed fences
@@ -171,13 +215,7 @@ impl NativeSyncFence {
         timeout: Duration,
         cancellation: &NativeEventCounter,
     ) -> io::Result<SyncFenceGroupWait> {
-        if !(1..=MAX_NATIVE_SYNC_FENCE_GROUP).contains(&fences.len()) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "native sync group needs one to eight fences"));
-        }
-        let mut pending = [None; MAX_NATIVE_SYNC_FENCE_GROUP];
-        for (slot, fence) in pending.iter_mut().zip(fences) {
-            *slot = Some(fence.as_fd());
-        }
+        let mut pending = borrowed_fence_group(fences)?;
         let mut count = fences.len();
         let mut outcome = SyncFenceGroupWait::TimedOut;
         wait_until_ready(timeout, Instant::now, |millis| {
@@ -255,6 +293,19 @@ impl NativeSyncFence {
         Ok(SyncFenceStatus::from_native(status))
     }
 }
+fn borrowed_fence_group<'a>(
+    fences: &[&'a NativeSyncFence],
+) -> io::Result<[Option<BorrowedFd<'a>>; MAX_NATIVE_SYNC_FENCE_GROUP]> {
+    if !(1..=MAX_NATIVE_SYNC_FENCE_GROUP).contains(&fences.len()) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "native sync group needs one to eight fences"));
+    }
+    let mut descriptors = [None; MAX_NATIVE_SYNC_FENCE_GROUP];
+    for (slot, fence) in descriptors.iter_mut().zip(fences.iter().copied()) {
+        *slot = Some(fence.as_fd());
+    }
+    Ok(descriptors)
+}
+
 impl AsFd for NativeSyncFence {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.0.as_fd()
