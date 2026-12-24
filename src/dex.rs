@@ -568,7 +568,7 @@ mod tests {
 
     fn back() -> Vec<u8> {
         const EVENT: &[&str] = &["Landroid/window/BackEvent;"];
-        native_class(
+        crate::interface(
             "Llutin/BackCallback;",
             "Landroid/window/OnBackAnimationCallback;",
             &[
@@ -578,6 +578,7 @@ mod tests {
                 Method { name: "onBackInvoked", params: &[], ret: "V" },
             ],
         )
+        .expect("public interface emitter must accept this Android callback contract")
     }
 
     #[test]
@@ -590,14 +591,15 @@ mod tests {
         assert_eq!(hex(sha1(long)), "84983e441c3bd26ebaae4aa1f95129e5e54670f1");
     }
 
-    /// The widget's receiver, as build.rs writes it.
+    /// A host build's manifest-instantiated widget receiver.
     fn receiver() -> Vec<u8> {
-        loading_class(
+        crate::manifest_class(
             "Ldev/lutin/phone/Widget;",
             "Landroid/content/BroadcastReceiver;",
             "lutin_phone",
             &[Method { name: "onReceive", params: &["Landroid/content/Context;", "Landroid/content/Intent;"], ret: "V" }],
         )
+        .expect("public manifest emitter must accept this receiver contract")
     }
 
     #[test]
@@ -791,6 +793,17 @@ mod tests {
         let virtual_methods = read(1);
         assert_eq!(method(virtual_methods[0].0), "Ldev/lutin/phone/Widget;.onReceive");
         assert_eq!((virtual_methods[0].1, virtual_methods[0].2), (ACC_PUBLIC | ACC_NATIVE, 0));
+        // A name/flag check alone can miss a receiver that Android cannot
+        // dispatch. Read the exact ordered parameters and void return
+        // through method_id_item -> proto_id_item -> type_list.
+        let receiver_method = methods + 8 * virtual_methods[0].0 as usize;
+        let proto = u32_at(&dex, 76) as usize + 12 * usize::from(u16_at(receiver_method + 2));
+        assert_eq!(strings[u32_at(&dex, proto) as usize], "VLL");
+        assert_eq!(type_name(u32_at(&dex, proto + 4)), "V");
+        let params = u32_at(&dex, proto + 8) as usize;
+        assert_eq!(u32_at(&dex, params), 2);
+        assert_eq!(type_name(u32::from(u16_at(params + 4))), "Landroid/content/Context;");
+        assert_eq!(type_name(u32::from(u16_at(params + 6))), "Landroid/content/Intent;");
         // Each code item: registers, ins, outs, tries, debug info, then the instructions.
         let code = |offset: usize| {
             assert_eq!(offset % 4, 0);

@@ -46,6 +46,20 @@ that revision. It refuses an existing destination. To inspect the available
 declaration shapes, see the [TOML examples](tools/lutinrs/specs).
 Emitting a manifest-class DEX is not the same as injecting or signing an APK.
 
+## Use DEX generation in an existing Android app
+
+For an emitter-only dependency, pin a full LutinRS Git revision and set
+`default-features = false`. Use `manifest_class` from a host build dependency
+for a manifest-instantiated receiver, and `interface` where the app
+generates its runtime callback class. The public-entry tests separately
+parse the receiver's exact `onReceive(Context, Intent)` and its library-loading
+initializer and superclass constructor, and all four predictive Back descriptors, according
+to the [Android DEX file format](https://source.android.com/docs/core/runtime/dex-format).
+
+Keep your app's existing JNI registrations, packaging, and signing
+in place. These LutinRS tests check emitted shape, not byte parity with
+another emitter, widget delivery in your app, or predictive Back dispatch.
+
 ## Start a new app with the Rust-owned NativeActivity
 
 Use `--direct-native` for an app that uses LutinRS's Rust-owned Activity
