@@ -19,7 +19,12 @@ struct App { uint32_t stype; const void* next; const char* app; uint32_t av; con
 SIZE(VkApplicationInfo,struct App); FIELD(VkApplicationInfo,struct App,pNext,next); FIELD(VkApplicationInfo,struct App,pApplicationName,app); FIELD(VkApplicationInfo,struct App,applicationVersion,av); FIELD(VkApplicationInfo,struct App,pEngineName,engine); FIELD(VkApplicationInfo,struct App,engineVersion,ev); FIELD(VkApplicationInfo,struct App,apiVersion,api);
 struct Instance { uint32_t stype;const void* next;uint32_t flags;const struct App* appinfo;uint32_t layers;const char* const* ln;uint32_t ext;const char* const* en; };
 SIZE(VkInstanceCreateInfo,struct Instance);FIELD(VkInstanceCreateInfo,struct Instance,pApplicationInfo,appinfo);FIELD(VkInstanceCreateInfo,struct Instance,enabledLayerCount,layers);FIELD(VkInstanceCreateInfo,struct Instance,ppEnabledLayerNames,ln);FIELD(VkInstanceCreateInfo,struct Instance,enabledExtensionCount,ext);FIELD(VkInstanceCreateInfo,struct Instance,ppEnabledExtensionNames,en);
-_Static_assert(sizeof(VkQueueFamilyProperties)==24&&offsetof(VkQueueFamilyProperties,minImageTransferGranularity)==12,"queue family layout");
+_Static_assert(sizeof(VkQueueFamilyProperties)==24 &&
+    offsetof(VkQueueFamilyProperties,queueFlags)==0 &&
+    offsetof(VkQueueFamilyProperties,queueCount)==4 &&
+    offsetof(VkQueueFamilyProperties,timestampValidBits)==8 &&
+    offsetof(VkQueueFamilyProperties,minImageTransferGranularity)==12 &&
+    VK_QUEUE_GRAPHICS_BIT==1,"queue family layout and graphics flag");
 struct DeviceQueue {uint32_t stype;const void* next;uint32_t flags,family,count;const float* priority;};
 SIZE(VkDeviceQueueCreateInfo,struct DeviceQueue);FIELD(VkDeviceQueueCreateInfo,struct DeviceQueue,queueFamilyIndex,family);FIELD(VkDeviceQueueCreateInfo,struct DeviceQueue,queueCount,count);FIELD(VkDeviceQueueCreateInfo,struct DeviceQueue,pQueuePriorities,priority);
 struct Device {uint32_t stype;const void* next;uint32_t flags,count;const struct DeviceQueue* queues;uint32_t layers;const char*const* ln;uint32_t ext;const char*const* en;const void* features;};

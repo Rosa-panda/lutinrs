@@ -1789,6 +1789,15 @@ fn verify_native_vulkan_queue() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 Err(error) => return Err(error.into()),
             };
+            let props = queue.family_properties();
+            let bits = props.timestamp_valid_bits();
+            if props.flags() & 1 == 0 || props.available_queues() == 0
+                || props.min_image_transfer_granularity() != [1, 1, 1]
+                || !matches!(bits, 0 | 36..=64)
+                || props.elapsed_timestamp_ticks(1, 2) != (bits != 0).then_some(1)
+            {
+                return Err("Vulkan selected queue family properties disagree with graphics contract".into());
+            }
             if queue.wait(std::time::Duration::ZERO)? != VulkanFenceWait::Idle {
                 return Err("Vulkan initial fence state".into());
             }
@@ -1867,6 +1876,7 @@ fn verify_native_vulkan_queue() -> Result<(), Box<dyn std::error::Error>> {
             }
             drop(queue);
             drop(instance);
+            log::info!("LutinRS verified native Vulkan selected queue family properties with actual submission");
             log::info!("LutinRS verified direct Vulkan own queue submission and fence");
             Ok(())
         })();

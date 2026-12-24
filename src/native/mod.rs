@@ -367,6 +367,10 @@ pub use process_resident::ProcessResidentEstimate;
 pub use worker_runqueue::{WorkerRunQueueCounters, WorkerRunQueueUsage};
 mod capability;
 pub use capability::{ApiEligibility, NativeFacility, NativeRequirement};
+#[cfg(any(target_os = "android", test))]
+mod vulkan_queue_family;
+#[cfg(any(target_os = "android", test))]
+pub use vulkan_queue_family::VulkanQueueFamilyProperties;
 #[cfg(target_os = "android")]
 mod vulkan;
 #[cfg(target_os = "android")]

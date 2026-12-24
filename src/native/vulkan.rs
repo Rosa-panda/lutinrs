@@ -1,5 +1,6 @@
 //! Direct Vulkan 1.0 app-owned instance, graphics queue and synchronization
 //! foundation. No display capture, foreign handles, shaders, or device control.
+use super::VulkanQueueFamilyProperties;
 use core::{
     ffi::{c_char, c_void},
     marker::PhantomData,
@@ -306,14 +307,17 @@ impl NativeVulkanInstance {
     }
     pub fn graphics_queue(&self) -> Result<NativeVulkanQueue, VulkanError> {
         for physical in self.physical_devices()? {
-            if let Some(family) = graphics_family(physical)? {
-                return NativeVulkanQueue::create(self.0.clone(), physical, family);
+            if let Some((family, properties)) = selected_graphics_family(physical)? {
+                return NativeVulkanQueue::create(self.0.clone(), physical, family, properties);
             }
         }
         Err(VulkanError::Unavailable)
     }
 }
 fn graphics_family(physical: Handle) -> Result<Option<u32>, VulkanError> {
+    Ok(selected_graphics_family(physical)?.map(|(index, _)| index))
+}
+fn selected_graphics_family(physical: Handle) -> Result<Option<(u32, VulkanQueueFamilyProperties)>, VulkanError> {
     let mut count = 0;
     unsafe {
         vkGetPhysicalDeviceQueueFamilyProperties(physical, &mut count, ptr::null_mut());
@@ -333,8 +337,17 @@ fn graphics_family(physical: Handle) -> Result<Option<u32>, VulkanError> {
     }
     Ok(families[..count as usize]
         .iter()
-        .position(|f| f.count > 0 && f.flags & GRAPHICS != 0)
-        .map(|index| index as u32))
+        .enumerate()
+        .find(|(_, f)| f.count > 0 && f.flags & GRAPHICS != 0)
+        .map(|(index, f)| {
+            let Extent { width, height, depth } = f.transfer_granularity;
+            (index as u32, VulkanQueueFamilyProperties {
+                flags: f.flags,
+                queues: f.count,
+                timestamp_bits: f.timestamp_bits,
+                granularity: [width, height, depth],
+            })
+        }))
 }
 #[path = "vulkan_external.rs"]
 mod external;
@@ -516,12 +529,14 @@ pub struct NativeVulkanQueue {
     readback_result: bool,
     commands: Option<DeviceCommands>,
     family: u32,
+    properties: VulkanQueueFamilyProperties,
 }
 impl NativeVulkanQueue {
     fn create(
         owner: Rc<InstanceInner>,
         physical: Handle,
         family: u32,
+        properties: VulkanQueueFamilyProperties,
     ) -> Result<Self, VulkanError> {
         let priority = 1.0f32;
         let qinfo = DeviceQueueCreate {
@@ -536,7 +551,7 @@ impl NativeVulkanQueue {
         check("vkCreateDevice", unsafe { vkCreateDevice(physical, &info, ptr::null(), &mut raw) })?;
         let device = NonNull::new(raw).ok_or(VulkanError::NullResult)?;
         let mut result = Self {
-            owner, device, physical, family, commands: None,
+            owner, device, physical, family, properties, commands: None,
             readback: None, readback_image: None, readback_result: false,
         };
         result.commands = Some(DeviceCommands::new(device, family)?);
@@ -544,6 +559,11 @@ impl NativeVulkanQueue {
     }
     pub fn family_index(&self) -> u32 {
         self.family
+    }
+    /// Retained properties from the exact queue family this device opened.
+    /// No new native query or request is issued by this getter.
+    pub fn family_properties(&self) -> VulkanQueueFamilyProperties {
+        self.properties
     }
     /// Execute an empty command buffer on the private graphics queue.
     pub fn submit_empty(&mut self) -> Result<(), VulkanError> {
