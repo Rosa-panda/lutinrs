@@ -643,7 +643,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspec
     {
         return 20;
     }
-    if event.snapshot() != (lutin_android_bridge::native::AppMotionSnapshot {
+    if event.metadata() != (lutin_android_bridge::native::NativeMotionMetadata {
         action: lutin_android_bridge::native::MotionAction::Move,
         source: 0x1002,
         device_id: 23,

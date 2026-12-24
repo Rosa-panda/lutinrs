@@ -172,7 +172,7 @@ constructs its own two-pointer event and a historical batch, offsets the
 local transform, and checks Java's public local historical coordinates.
 After recycling Java's event, Rust reads both native coordinate spaces
 for each current and historical pointer and rejects invalid slots.
-`MotionEvent::snapshot` copies event-wide metadata without walking pointer
+`MotionEvent::metadata` copies event-wide metadata without walking pointer
 samples. It keeps native monotonic down/sample times separate, preserves
 Android's raw flag, edge, modifier and button masks, and reports device
 ID, source and coordinate precision as carried by the event. These fields

@@ -131,7 +131,7 @@ impl PointerTool {
 /// Owned event-wide metadata for a motion event supplied to this app.
 /// Raw Android bitfields are preserved, including unfamiliar bits.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct AppMotionSnapshot {
+pub struct NativeMotionMetadata {
     pub action: MotionAction,
     pub source: i32,
     /// Platform-local device ID, not a stable device identity.

@@ -1,7 +1,7 @@
 //! Own-app native input queue/event lifetimes. No system input interception,
 //! event injection, key logging or other-window access.
 use super::{
-    AppKeySnapshot, AppMotionSnapshot, FdToken, InputError, KeyDetails, LoopError, MotionAction, MotionAxesSample, MotionAxis,
+    AppKeySnapshot, NativeMotionMetadata, FdToken, InputError, KeyDetails, LoopError, MotionAction, MotionAxesSample, MotionAxis,
     MotionBatchPointer, MotionCoordinateSpaces, MotionSampleTime, NativeLooper, PointerSample,
     PointerTool, PollOutcome,
 };
@@ -198,12 +198,12 @@ impl MotionEvent<'_> {
         MotionAction::from_raw(unsafe { AMotionEvent_getAction(self.ptr.as_ptr()) })
     }
     /// Copy event-wide gesture metadata without walking pointer samples.
-    pub fn snapshot(&self) -> AppMotionSnapshot {
+    pub fn metadata(&self) -> NativeMotionMetadata {
         let event = self.ptr.as_ptr();
         // SAFETY: all getters read the same live, immutable app motion
         // event; none retain or modify it.
         unsafe {
-            AppMotionSnapshot {
+            NativeMotionMetadata {
                 action: self.action(),
                 source: AInputEvent_getSource(event),
                 device_id: AInputEvent_getDeviceId(event),
