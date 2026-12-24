@@ -8,6 +8,7 @@ cat > "$src" <<'C'
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#define BIONIC_IOCTL_NO_SIGNEDNESS_OVERLOAD 1
 #include <android/asset_manager.h>
 #include <type_traits>
 #include <stdio.h>
@@ -21,6 +22,12 @@ static_assert(std::is_same_v<decltype(&munmap),int(*)(void*,size_t)>);
 #include <unistd.h>
 #include <errno.h>
 #include <linux/fs.h>
+#include <sys/ioctl.h>
+#include <cstddef>
+static_assert(std::is_same_v<decltype(&ioctl),int(*)(int,int,...)>);
+static_assert(FICLONERANGE==0x4020940d && sizeof(file_clone_range)==32);
+static_assert(offsetof(file_clone_range,src_fd)==0 && offsetof(file_clone_range,src_offset)==8
+              && offsetof(file_clone_range,src_length)==16 && offsetof(file_clone_range,dest_offset)==24);
 #include <linux/falloc.h>
 static_assert(sizeof(off64_t)==8);
 static_assert(POSIX_FADV_WILLNEED==3);

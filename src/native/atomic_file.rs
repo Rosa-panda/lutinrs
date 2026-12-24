@@ -20,19 +20,21 @@ const PATH_ONLY: i32 = 0x20_0000;
 const NO_FOLLOW: i32 = 0x8000;
 #[cfg(not(any(target_arch = "arm", target_arch = "aarch64")))]
 const NO_FOLLOW: i32 = 0x2_0000;
+#[cfg(target_os = "android")]
+type CloneIoctlCommand = i32; // Bionic's ioctl request is an int.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 type CloneIoctlCommand = core::ffi::c_ulong;
 
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
 const FICLONERANGE: CloneIoctlCommand = 0x4020_940d;
 
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
 #[link(name = "c")]
 unsafe extern "C" {
     fn ioctl(fd: i32, command: CloneIoctlCommand, ...) -> i32;
 }
 
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
 #[repr(C)]
 struct CFileCloneRange {
     source_fd: i64,
@@ -40,7 +42,7 @@ struct CFileCloneRange {
     source_length: u64,
     destination_offset: u64,
 }
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
 const _: () = {
     assert!(core::mem::size_of::<CFileCloneRange>() == 32);
     assert!(core::mem::offset_of!(CFileCloneRange, source_length) == 16);
@@ -328,7 +330,7 @@ pub enum FileGenerationTransfer {
     Copied,
 }
 
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
 fn try_clone_generation(source: &File, destination: &File, length: u64) -> io::Result<()> {
     // A nonzero source length is explicit: zero means "through EOF" to
     // the kernel and would defeat the byte budget if a source grows.
@@ -835,6 +837,22 @@ impl<'directory> AtomicAppFile<'directory> {
         }
     }
 
+    /// Opt in to Android's copy-on-write file clone before staging by copy.
+    /// The existing Android begin_app_generation stays copy-only.
+    /// Only EXDEV, ENOTTY and EOPNOTSUPP permit a fresh copy. Permission
+    /// denials and all other native errors are preserved. The source must
+    /// remain an immutable app-owned generation through staging.
+    /// Successful staging does not publish or change the source cursor.
+    #[cfg(target_os = "android")]
+    pub fn begin_app_generation_with_reflink(
+        directory: &'directory File,
+        target: &OsStr,
+        source: &File,
+        max_bytes: u64,
+    ) -> io::Result<(Self, FileGenerationTransfer)> {
+        Self::begin_app_generation_using(directory, target, source, max_bytes, try_clone_generation)
+    }
+
     #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
     fn validate_app_generation(source: &File, max_bytes: u64) -> io::Result<u64> {
         let info = source.metadata()?;
@@ -853,7 +871,7 @@ impl<'directory> AtomicAppFile<'directory> {
         Ok(())
     }
 
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
     fn begin_app_generation_using(
         directory: &'directory File,
         target: &OsStr,
@@ -865,6 +883,7 @@ impl<'directory> AtomicAppFile<'directory> {
         let length = Self::validate_app_generation(source, max_bytes)?;
         let mut stage = Self::begin(directory, target)?;
         if length == 0 {
+            Self::check_app_generation_length(source, &stage.file, length)?;
             return Ok((stage, FileGenerationTransfer::Empty));
         }
         let method = match clone(source, &stage.file, length) {

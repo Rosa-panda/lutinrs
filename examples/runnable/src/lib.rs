@@ -6171,6 +6171,54 @@ fn verify_native_directory_watch(
                     }
                     fs::remove_file(path.join(generated))?;
                     log::info!("LutinRS verified direct native app-file range publication and bounded generation staging: {transfer:?}");
+                    let size = lutin_android_bridge::native::NativePageSize::current()?.bytes();
+                    if !(4096..=65536).contains(&size) {
+                        return Err("native page size outside clone fixture budget".into());
+                    }
+                    let clone_source = path.join("clone-source");
+                    let clone_target = OsStr::new("clone-output");
+                    let mut expected = vec![0x6d_u8; size];
+                    fs::write(&clone_source, &expected)?;
+                    fs::write(path.join(clone_target), b"previous")?;
+                    let mut clone_input = fs::File::open(&clone_source)?;
+                    clone_input.seek(SeekFrom::Start(7))?;
+                    let entries = fs::read_dir(&path)?.count();
+                    match AtomicAppFile::begin_app_generation_with_reflink(&root, clone_target,
+                        &clone_input, size as u64) {
+                        Ok((mut clone_stage, method)) => {
+                            if !matches!(method, FileGenerationTransfer::Reflinked | FileGenerationTransfer::Copied)
+                                || fs::read(path.join(clone_target))? != b"previous"
+                                || clone_input.stream_position()? != 7
+                            {
+                                return Err("portable clone unexpectedly published or advanced the source".into());
+                            }
+                            clone_stage.write_all(b"!")?;
+                            clone_stage.commit()?;
+                            if fs::read(&clone_source)? != expected {
+                                return Err("clone destination append changed source bytes".into());
+                            }
+                            expected.push(b'!');
+                            if fs::read(path.join(clone_target))? != expected {
+                                return Err("clone destination payload or append offset changed".into());
+                            }
+                            log::info!("LutinRS verified Android app-file reflink staging and isolated append: {method:?}");
+                        }
+                        Err(error) if matches!(error.raw_os_error(), Some(1 | 13)) => {
+                            if fs::read(path.join(clone_target))? != b"previous"
+                                || clone_input.stream_position()? != 7
+                                || fs::read(&clone_source)? != expected
+                            {
+                                return Err("clone policy refusal modified source or publication".into());
+                            }
+                            log::info!("LutinRS verified Android app-file reflink policy refusal without publication");
+                        }
+                        Err(error) => return Err(error.into()),
+                    }
+                    if fs::read_dir(&path)?.count() != entries {
+                        return Err("Android clone attempt left a staged directory entry".into());
+                    }
+                    fs::remove_file(path.join(clone_target))?;
+                    fs::remove_file(clone_source)?;
                     log::info!("LutinRS verified reserved native source range before exact publication");
                     log::info!("LutinRS verified atomic app-file replacement and abort");
                     log::info!("LutinRS verified app-stage reservation preserves cursor and published bytes");
