@@ -571,3 +571,37 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     if items.next().is_some() { return 169; }
     0
 }
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyFocusLimits(
+    _: *mut c_void,
+    _: *mut c_void,
+    camera: i32,
+    sdk_minimum: f32,
+    sdk_hyperfocal: f32,
+    sdk_calibration: i32,
+) -> i32 {
+    let Ok(id) = std::ffi::CString::new(camera.to_string()) else { return 171 };
+    let Ok(mut source) = CameraCharacteristicsSource::new() else { return 172 };
+    let Ok(mut metadata) = source.characteristics(&id) else { return 173 };
+    let Ok(known) = metadata.view().focus_limits() else { return 174 };
+    let sdk_value = |n: f32| (!n.is_nan()).then(|| n.to_bits());
+    if known.minimum_focus_control().map(f32::to_bits) != sdk_value(sdk_minimum)
+        || known.hyperfocal_control().map(f32::to_bits) != sdk_value(sdk_hyperfocal)
+        || known.calibration().map_or(-1, |n| i32::from(n.raw())) != sdk_calibration
+    {
+        return 175;
+    }
+    let expected_diopters = if matches!(sdk_calibration, 1 | 2) {
+        sdk_value(sdk_minimum)
+    } else {
+        None
+    };
+    if known.nearest_focus_diopters().map(f32::to_bits) != expected_diopters
+        || known.is_fixed_focus() != sdk_value(sdk_minimum).map(|_| sdk_minimum == 0.0)
+        || known.contains_focus_control(f32::INFINITY) != Some(false)
+    {
+        return 176;
+    }
+    0
+}

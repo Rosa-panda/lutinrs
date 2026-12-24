@@ -82,6 +82,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int verifyAutoLocks(int id, int ae, int awb);
     private static native int verifyStabilization(int id, int videoCount, long videoBits,
                                                   int opticalCount, long opticalBits);
+    private static native int verifyFocusLimits(int id, float minimum, float hyperfocal, int calibration);
     private static native AudioManager.OnCommunicationDeviceChangedListener newCommunicationRouteFixture(ClassLoader loader);
     private static native int communicationRouteFixtureCount();
     private static native AudioManager.OnAudioFocusChangeListener newAudioFocusFixture(ClassLoader loader);
@@ -606,6 +607,12 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         int stabilization = verifyStabilization(id, video == null ? -1 : video.length,
             packedStabilizationModes(video), optical == null ? -1 : optical.length, packedStabilizationModes(optical));
         if (stabilization != 0) return stabilization;
+        Float minimum = characteristics.get(android.hardware.camera2.CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
+        Float hyperfocal = characteristics.get(android.hardware.camera2.CameraCharacteristics.LENS_INFO_HYPERFOCAL_DISTANCE);
+        Integer calibration = characteristics.get(android.hardware.camera2.CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION);
+        int focus = verifyFocusLimits(id, minimum == null ? Float.NaN : minimum,
+                hyperfocal == null ? Float.NaN : hyperfocal, calibration == null ? -1 : calibration);
+        if (focus != 0) return focus;
         return verifyStaticCameraMetadata(id, ae == null ? -1 : ae,
                 awb == null ? -1 : awb, af == null ? -1 : af);
     }
@@ -1278,6 +1285,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 result.putString("lutinrs_camera_zoom", "verified native camera zoom and crop preflight on copied metadata without capture");
                 result.putString("lutinrs_camera_ae_compensation", "verified native AE compensation range and rational step against Camera2 without capture");
                 result.putString("lutinrs_camera_auto_locks", "verified native AE and AWB lock availability and exact request bytes without capture");
+                result.putString("lutinrs_camera_focus_limits", "verified native lens focus limits and calibration against Camera2 without capture");
                 result.putString("lutinrs_camera_stabilization", "verified separate native video and optical stabilization modes against Camera2 without capture");
                 result.putString("lutinrs_camera_metering", "verified native camera metering limits against Camera2 and packed caller-owned request words without capture");
                 result.putString("lutinrs_camera_manual_limits", "verified native manual sensor limits survived metadata copy without capture");

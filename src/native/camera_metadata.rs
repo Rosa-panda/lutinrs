@@ -66,6 +66,7 @@ pub enum CameraMetadataError {
     MalformedOrientationMap,
     MalformedTimestampSource,
     MalformedLensIntrinsics,
+    MalformedFocusLimits,
     MalformedLegacyLensDistortion,
     MalformedZoomCapabilities,
     MalformedMeteringLimits,
@@ -1645,6 +1646,18 @@ mod android {
             let video = decode_stabilization_modes(self.entry(VIDEO_STABILIZATION_MODES)?)?;
             let optical = decode_stabilization_modes(self.entry(OPTICAL_STABILIZATION_MODES)?)?;
             Ok(super::super::CameraStabilization { video, optical })
+        }
+
+        /// Read focus travel and calibration from the exact metadata object.
+        pub fn focus_limits(&mut self) -> Result<super::super::CameraFocusLimits, CameraMetadataError> {
+            use super::super::camera_focus::{
+                decode_focus_calibration, decode_focus_scalar, CameraFocusLimits,
+                FOCUS_DISTANCE_CALIBRATION, HYPERFOCAL_DISTANCE, MINIMUM_FOCUS_DISTANCE,
+            };
+            let minimum = decode_focus_scalar(self.entry(MINIMUM_FOCUS_DISTANCE)?)?;
+            let hyperfocal = decode_focus_scalar(self.entry(HYPERFOCAL_DISTANCE)?)?;
+            let calibration = decode_focus_calibration(self.entry(FOCUS_DISTANCE_CALIBRATION)?)?;
+            Ok(CameraFocusLimits::from_decoded(minimum, hyperfocal, calibration))
         }
 
         /// Read separately advertised AE and AWB lock capabilities.

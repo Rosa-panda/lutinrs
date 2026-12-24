@@ -239,6 +239,10 @@ pub use camera_stabilization::{
     CameraStabilizationEntry, CameraStabilizationPlan, CameraStabilizationPlanError,
     CameraStabilizationRequest, CameraVideoStabilization, StabilizationAxis,
 };
+#[cfg(any(target_os = "android", test))]
+mod camera_focus;
+#[cfg(any(target_os = "android", test))]
+pub use camera_focus::{CameraFocusCalibration, CameraFocusLimits};
 mod camera_auto_lock;
 pub use camera_auto_lock::{
     CameraAutoLockCapabilities, CameraAutoLockControl, CameraAutoLockEntry,
