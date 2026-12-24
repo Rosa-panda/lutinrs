@@ -13,7 +13,7 @@ pub use atomic_file::{
     open_published_app_file, refresh_published_app_file, try_app_file_lease,
 };
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
-pub use atomic_file::{CancellableStagedPipe, StagedPipeProgress};
+pub use atomic_file::{CancellableStagedPipe, FileGenerationTransfer, StagedPipeProgress};
 #[cfg(target_os = "android")]
 pub(crate) use atomic_file::BoundedPipeCopy;
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]

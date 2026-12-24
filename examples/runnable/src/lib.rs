@@ -5514,7 +5514,22 @@ fn verify_native_directory_watch(
                         return Err("app file lease released the anchor name".into());
                     }
                     log::info!("LutinRS verified private file lease contention and stable anchor");
-                    log::info!("LutinRS verified direct native app-file range publication");
+                    use lutin_android_bridge::native::FileGenerationTransfer;
+                    let generated = OsStr::new("generation.pub");
+                    let size = source.metadata()?.len();
+                    let (mut full, transfer) = AtomicAppFile::begin_app_generation(&root, generated, &source, size)?;
+                    if transfer == FileGenerationTransfer::Empty || source.stream_position()? != 2
+                        || path.join(generated).exists()
+                    {
+                        return Err("native generation staged incorrect length, cursor or publication state".into());
+                    }
+                    full.write_all(b"!")?;
+                    full.commit()?;
+                    if fs::read(path.join(generated))? != b"atomic replacement!" {
+                        return Err("native generation clone-or-copy changed payload or append position".into());
+                    }
+                    fs::remove_file(path.join(generated))?;
+                    log::info!("LutinRS verified direct native app-file range publication and bounded generation staging: {transfer:?}");
                     log::info!("LutinRS verified reserved native source range before exact publication");
                     log::info!("LutinRS verified atomic app-file replacement and abort");
                     log::info!("LutinRS verified app-stage reservation preserves cursor and published bytes");

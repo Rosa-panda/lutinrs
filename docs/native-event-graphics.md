@@ -246,6 +246,19 @@ and successful sync calls on disposable files, not power-loss recovery.
 References: [Bionic fcntl](https://android.googlesource.com/platform/bionic/+/3623d80675e5321b92c2d88a7b7ec6bd998d81d5/libc/include/fcntl.h)
 and [POSIX rename](https://pubs.opengroup.org/onlinepubs/9799919799/functions/rename.html).
 
+#### Stage a complete file generation by reflink when supported
+
+`AtomicAppFile::begin_app_generation` takes an already-open immutable
+app file and a byte budget. When the mounted filesystem supports
+[Linux FICLONERANGE](https://www.man7.org/linux/man-pages/man2/FICLONE.2const.html),
+it requests a bounded copy-on-write clone. Explicit unsupported and
+cross-mount results select a fresh file for the existing exact native
+copy. Permission, space and other errors fail without publication.
+The result identifies the path actually used; neither the source cursor
+nor the published name changes before commit. Keep the source stable
+during the operation: the non-clone path does not take a concurrent
+snapshot. Appending to the private result does not alter the source.
+
 #### Reload after an atomic save
 
 Watch the **directory**, not a previously opened target inode. For a file

@@ -17,6 +17,8 @@ cat > "$src" <<'C'
 #include <sys/ioctl.h>
 #include <unistd.h>
 #include <linux/memfd.h>
+#include <linux/fs.h>
+#include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
 #define TYPE(fn,sig) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn),sig),#fn " prototype")
@@ -47,6 +49,9 @@ TYPE(memfd_create,int(*)(const char*,unsigned));
 TYPE(getpagesize,int(*)(void));
 TYPE(fcntl,int(*)(int,int,...));
 TYPE(ioctl,int(*)(int,int,...));
+_Static_assert(FICLONERANGE==0x4020940d && sizeof(struct file_clone_range)==32 &&
+               offsetof(struct file_clone_range,src_length)==16 &&
+               EXDEV==18 && ENOTTY==25 && EOPNOTSUPP==95, "file clone range ABI");
 _Static_assert(F_GETPIPE_SZ==1032 && F_SETPIPE_SZ==1031 && FIONREAD==0x541b, "pipe occupancy commands");
 _Static_assert(F_GETFD==1 && FD_CLOEXEC==1,"descriptor-only inheritance flags");
 _Static_assert(MFD_CLOEXEC==1 && MFD_NOEXEC_SEAL==8,"memfd flags");

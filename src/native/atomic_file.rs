@@ -20,6 +20,27 @@ const PATH_ONLY: i32 = 0x20_0000;
 const NO_FOLLOW: i32 = 0x8000;
 #[cfg(not(any(target_arch = "arm", target_arch = "aarch64")))]
 const NO_FOLLOW: i32 = 0x2_0000;
+#[cfg(target_os = "android")]
+type CloneIoctlCommand = i32;
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+type CloneIoctlCommand = core::ffi::c_ulong;
+
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+const FICLONERANGE: CloneIoctlCommand = 0x4020_940d;
+
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+#[repr(C)]
+struct CFileCloneRange {
+    source_fd: i64,
+    source_offset: u64,
+    source_length: u64,
+    destination_offset: u64,
+}
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+const _: () = {
+    assert!(core::mem::size_of::<CFileCloneRange>() == 32);
+    assert!(core::mem::offset_of!(CFileCloneRange, source_length) == 16);
+};
 const PREFIX: &str = ".lutinrs-stage-";
 const ATTEMPTS: usize = 16;
 static NEXT: AtomicUsize = AtomicUsize::new(1);
@@ -35,6 +56,7 @@ unsafe extern "C" {
 #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
 #[link(name = "c")]
 unsafe extern "C" {
+    fn ioctl(fd: i32, command: CloneIoctlCommand, ...) -> i32;
     fn sendfile64(out: i32, input: i32, offset: *mut i64, count: usize) -> isize;
     fn fallocate64(fd: i32, mode: i32, offset: i64, length: i64) -> i32;
     fn splice(
@@ -292,6 +314,39 @@ pub struct AtomicAppFile<'directory> {
     target: CString,
     file: File,
     unpublished: bool,
+}
+
+/// How an app-file generation was staged.
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileGenerationTransfer {
+    Empty,
+    Reflinked,
+    Copied,
+}
+
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+fn try_clone_generation(source: &File, destination: &File, length: u64) -> io::Result<()> {
+    // A nonzero source length is explicit: zero means "through EOF" to
+    // the kernel and would defeat the byte budget if a source grows.
+    let range = CFileCloneRange {
+        source_fd: i64::from(source.as_raw_fd()),
+        source_offset: 0,
+        source_length: length,
+        destination_offset: 0,
+    };
+    loop {
+        // SAFETY: exact Linux UAPI argument layout and an exclusive new
+        // staging inode, not the published file. Both file FDs are live.
+        let code = unsafe { ioctl(destination.as_raw_fd(), FICLONERANGE, &raw const range) };
+        if code == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
 }
 
 /// Result of one bounded pipe transfer into an unpublished stage.
@@ -706,6 +761,61 @@ impl<'directory> AtomicAppFile<'directory> {
         Self::begin_range_inner(directory, target, source, offset, len, false)
     }
 
+    /// Stage one complete immutable regular-file generation, preferring a
+    /// kernel copy-on-write clone. Both files must belong to the app. The
+    /// caller must prevent source writes during this operation; the
+    /// fallback byte copy is not a concurrent snapshot. The destination
+    /// cursor sits at EOF; the source cursor and published name do not move.
+    ///
+    /// Falls back to a new staging inode only on explicit unsupported
+    /// filesystem/ioctl or cross-mount errors. Budget, access, space and
+    /// other I/O errors are reported, not silently bypassed.
+    #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+    pub fn begin_app_generation(
+        directory: &'directory File,
+        target: &OsStr,
+        source: &File,
+        max_bytes: u64,
+    ) -> io::Result<(Self, FileGenerationTransfer)> {
+        Self::begin_app_generation_using(directory, target, source, max_bytes, try_clone_generation)
+    }
+
+    #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+    fn begin_app_generation_using(
+        directory: &'directory File,
+        target: &OsStr,
+        source: &File,
+        max_bytes: u64,
+        clone: impl FnOnce(&File, &File, u64) -> io::Result<()>,
+    ) -> io::Result<(Self, FileGenerationTransfer)> {
+        use std::io::{Seek, SeekFrom};
+        let source_info = source.metadata()?;
+        let length = source_info.len();
+        if !source_info.is_file() || length > max_bytes || length > i64::MAX as u64 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "app file generation or byte budget"));
+        }
+        let mut stage = Self::begin(directory, target)?;
+        if length == 0 {
+            return Ok((stage, FileGenerationTransfer::Empty));
+        }
+        let method = match clone(source, &stage.file, length) {
+            Ok(()) => FileGenerationTransfer::Reflinked,
+            Err(error) if matches!(error.raw_os_error(), Some(18 | 25 | 95)) => {
+                // EXDEV, ENOTTY, EOPNOTSUPP. Never write over an inode
+                // that could have been changed by a failed native clone.
+                drop(stage);
+                stage = Self::begin_from_range(directory, target, source, 0, length)?;
+                FileGenerationTransfer::Copied
+            }
+            Err(error) => return Err(error),
+        };
+        if source.metadata()?.len() != length || stage.file.metadata()?.len() != length {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "file generation changed length"));
+        }
+        stage.file.seek(SeekFrom::Start(length))?;
+        Ok((stage, method))
+    }
+
     /// Copy one exact stored APK asset window into a private app file
     /// using a native file-to-file transfer, without a Rust payload buffer.
     /// The caller supplies the byte budget before any stage is created.
@@ -898,6 +1008,47 @@ impl Drop for AtomicAppFile<'_> {
 mod tests {
     use super::*;
     use std::{fs, io::Read, path::PathBuf};
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn app_generation_fallback_discards_failed_stage_and_keeps_source_cursor() {
+        use std::io::{Seek, SeekFrom};
+        let path = std::env::temp_dir().join(format!("lutinrs-generation-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let _cleanup = Cleanup(path.clone());
+        fs::write(path.join("source"), b"generation").unwrap();
+        fs::write(path.join("final"), b"previous").unwrap();
+        let mut source = File::open(path.join("source")).unwrap();
+        source.seek(SeekFrom::Start(4)).unwrap();
+        let directory = File::open(&path).unwrap();
+        let target = OsStr::new("final");
+        assert!(AtomicAppFile::begin_app_generation_using(
+            &directory, target, &source, 9, |_, _, _| panic!("budget must reject before cloning")
+        ).is_err());
+        let (mut stage, mode) = AtomicAppFile::begin_app_generation_using(
+            &directory, target, &source, 10, |_, mut partial, length| {
+                assert_eq!(length, 10);
+                partial.write_all(b"discard entire failed inode")?;
+                Err(io::Error::from_raw_os_error(95))
+            }
+        ).unwrap();
+        assert_eq!(mode, FileGenerationTransfer::Copied);
+        assert_eq!(source.stream_position().unwrap(), 4);
+        assert_eq!(fs::read(path.join("final")).unwrap(), b"previous");
+        stage.write_all(b"!").unwrap();
+        stage.commit().unwrap();
+        assert_eq!(fs::read(path.join("final")).unwrap(), b"generation!");
+        let denied = AtomicAppFile::begin_app_generation_using(
+            &directory, target, &source, 10, |_, _, _| Err(io::Error::from_raw_os_error(13))
+        );
+        assert!(matches!(denied, Err(error) if error.kind() == io::ErrorKind::PermissionDenied));
+        assert_eq!(fs::read(path.join("final")).unwrap(), b"generation!");
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 2);
+    }
 
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[test]
