@@ -1029,3 +1029,11 @@ not show an IME or establish keyboard animation behavior.
 
 See [Android's listener contract](https://developer.android.com/reference/android/view/View.OnApplyWindowInsetsListener)
 and [WindowInsets](https://developer.android.com/reference/android/view/WindowInsets).
+
+The optional `app_window_insets_animation` snapshot reads the exact
+callback object's global raw and interpolated progress and its optional
+duration. This does not derive a specific child's displacement. Custom
+interpolator overshoot remains intact. The API 35 test constructs SDK
+animation objects with known values and a throwing interpolator; the exact
+Java throwable returns to the caller. No keyboard UI, animation scheduling
+or hardware is involved. See [WindowInsetsAnimation](https://developer.android.com/reference/android/view/WindowInsetsAnimation).

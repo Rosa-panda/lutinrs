@@ -35,3 +35,28 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_decodeWindowIns
     }
     value
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkWindowInsetsAnimation(
+    raw: *mut c_void,
+    _class: *mut c_void,
+    animation: *mut c_void,
+    types: i32,
+    duration_ms: i64,
+    fraction: f32,
+    interpolated: f32,
+) -> i32 {
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return -1 };
+    let Ok(Some(main)) = env.android_main_thread() else { return -1 };
+    let Some(reference) = NonNull::new(animation) else { return -1 };
+    // SAFETY: instrumentation supplies a strong local reference, including
+    // the deliberate wrong-class case.
+    match unsafe { main.app_window_insets_animation(reference) } {
+        Ok(Some(value)) if value.type_mask == types as u32
+            && value.duration.map(|d| d.as_millis() as i64).unwrap_or(-1) == duration_ms
+            && value.raw_fraction.to_bits() == fraction.to_bits()
+            && value.interpolated_fraction.to_bits() == interpolated.to_bits() => 0,
+        Err(Error::UnexpectedJavaType("WindowInsetsAnimation")) => -2,
+        _ => -3,
+    }
+}

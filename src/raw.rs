@@ -340,6 +340,7 @@ pub enum Error {
     InvalidMemoryInfo,
     InvalidAudioOutputHint,
     InvalidWindowBounds,
+    InvalidWindowInsetsAnimation,
     InvalidClockValue,
     InvalidCallbackDelay,
     CommunicationAudioBusy,
@@ -374,6 +375,7 @@ impl core::fmt::Display for Error {
             Self::StringTooLong => f.write_str("Java string length is outside the supported range"),
             Self::InvalidAudioOutputHint => f.write_str("Android returned a malformed low-latency output hint"),
             Self::InvalidWindowBounds => f.write_str("Android returned inverted window bounds"),
+            Self::InvalidWindowInsetsAnimation => write!(f, "invalid Android window-inset animation progress"),
             Self::InvalidPermissionResult => f.write_str("invalid or mismatched Android permission result data"),
             Self::InvalidPermissionRequest => f.write_str(
                 "expected non-empty, distinct permission names and a nonnegative request code",

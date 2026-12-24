@@ -16,6 +16,8 @@ import android.media.AudioManager;
 import android.graphics.Insets;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.WindowInsetsAnimation;
+import android.view.animation.OvershootInterpolator;
 import android.os.LocaleList;
 import android.os.Build;
 import android.os.Bundle;
@@ -29,6 +31,8 @@ import java.util.concurrent.TimeUnit;
 public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkProtectedBinding(Context context);
     private static native long decodeWindowInsets(Object insetEvent);
+    private static native int checkWindowInsetsAnimation(Object value, int types, long durationMs,
+                                                         float fraction, float interpolated);
     private static native int beginPrivateService(Context context, ServiceConnection connection);
     private static native int recordPrivateService(ServiceConnection connection, ComponentName name,
                                                    IBinder binder, int event);
@@ -407,11 +411,48 @@ public final class TelecomBindingProbe extends Instrumentation {
         return result[0];
     }
 
+    private static int checkAnimationSnapshot(WindowInsetsAnimation value) {
+        return checkWindowInsetsAnimation(value, value.getTypeMask(), value.getDurationMillis(),
+                                          value.getFraction(), value.getInterpolatedFraction());
+    }
+
+    private int checkBorrowedInsetsAnimation() {
+        final int[] result = { 24 };
+        runOnMainSync(new Runnable() {
+            @Override public void run() {
+                final int types = WindowInsets.Type.ime() | WindowInsets.Type.statusBars();
+                WindowInsetsAnimation animation = new WindowInsetsAnimation(types, new OvershootInterpolator(2), 350);
+                animation.setFraction(0.8f);
+                WindowInsetsAnimation unknown = new WindowInsetsAnimation(WindowInsets.Type.ime(), null, -1);
+                unknown.setFraction(0.25f);
+                if (animation.getInterpolatedFraction() <= 1.0f || unknown.getDurationMillis() != -1
+                    || checkAnimationSnapshot(animation) != 0 || checkAnimationSnapshot(unknown) != 0
+                    || checkWindowInsetsAnimation(new Object(), 0, 0L, 0.0f, 0.0f) != -2) return;
+
+                final IllegalStateException original = new IllegalStateException("fixture interpolator rejection");
+                final WindowInsetsAnimation throwing = new WindowInsetsAnimation(types,
+                    new android.view.animation.Interpolator() {
+                        @Override public float getInterpolation(float input) { throw original; }
+                    }, 200);
+                throwing.setFraction(0.5f);
+                try {
+                    checkWindowInsetsAnimation(throwing, types, 200L, 0.5f, 0.0f);
+                } catch (IllegalStateException received) {
+                    if (received == original) result[0] = 0;
+                }
+            }
+        });
+        return result[0];
+    }
+
     private boolean checkNativeResourceContracts(Bundle output, Context context) throws InterruptedException {
         // The snapshot runs on the instrumentation thread after the listener was retired.
         return reportStep(output, "lutinrs_borrowed_window_insets",
                           "verified exact app-view synthetic WindowInsets dispatch without changing listener return",
                           checkWindowInsetsEvent(context))
+            && reportStep(output, "lutinrs_borrowed_window_animation",
+                          "verified SDK animation progress, custom overshoot, unspecified duration and exception identity on ART",
+                          checkBorrowedInsetsAnimation())
             && reportStep(output, "lutinrs_audio_output_inventory",
                           "verified Android-delivered output categories and retired listener suppression on ART",
                           checkAudioOutputs(context))
