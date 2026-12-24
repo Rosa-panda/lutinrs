@@ -170,6 +170,11 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         if !matches!(queue.read(&mut samples), Err(SensorError::InactiveSensor)) { return Err(10); }
         let invalid = SensorSampling { period: Duration::from_millis(1), max_report_latency: Duration::ZERO };
         if !matches!(queue.enable_with_timing(invalid), Err(SensorError::InvalidPeriod)) { return Err(24); }
+        if queue.sampling_request().is_some()
+            || !matches!(queue.set_streaming_period(Duration::from_millis(30)), Err(SensorError::InactiveSensor))
+        {
+            return Err(26);
+        }
         let request = SensorSampling { period: Duration::from_nanos(5_249_500), max_report_latency: Duration::ZERO };
         let using = queue.enable_with_timing(request).map_err(|_| 11)?;
         let expected = Duration::from_micros(5_250).max(properties.minimum_period.unwrap_or_default());
@@ -191,6 +196,19 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
             for event in &samples[..batch.samples] {
                 if first.is_none() && event.pressure_hpa == 1005.5 {
                     first = Some(event.timestamp_nanos);
+                    let token = queue.token();
+                    if !matches!(queue.set_streaming_period(Duration::from_millis(1)), Err(SensorError::InvalidPeriod))
+                        || queue.sampling_request() != Some(using)
+                    {
+                        return Err(27);
+                    }
+                    let next = queue.set_streaming_period(Duration::from_nanos(70_249_500)).map_err(|_| 28)?;
+                    let expected = Duration::from_micros(70_250).max(properties.minimum_period.unwrap_or_default());
+                    if next != expected || queue.token() != token
+                        || queue.sampling_request() != Some(SensorSampling { period: next, max_report_latency: Duration::ZERO })
+                    {
+                        return Err(29);
+                    }
                     log::info!("LutinRS pressure CI received first pressure_hpa sample");
                 } else if first.is_some_and(|start| event.timestamp_nanos >= start) && event.pressure_hpa == 998.25 {
                     finished = true;
@@ -199,7 +217,11 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         }
         if !finished { return Err(16); }
         if !queue.disable().map_err(|_| 17)? || queue.disable().map_err(|_| 18)? { return Err(19); }
-        if !matches!(queue.read(&mut samples), Err(SensorError::InactiveSensor)) { return Err(20); }
+        if queue.sampling_request().is_some()
+            || !matches!(queue.read(&mut samples), Err(SensorError::InactiveSensor))
+        {
+            return Err(20);
+        }
         queue.close().map_err(|_| 21)?;
         if !matches!(queue.read(&mut samples), Err(SensorError::Closed)) { return Err(22); }
         Ok(())

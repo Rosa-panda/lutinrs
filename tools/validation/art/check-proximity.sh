@@ -86,6 +86,7 @@ result=$(tr -d '\r' < "$out")
 printf '%s\n' "$result"
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_pressure=verified ordered virtual barometer hPa on an app NDK Looper with explicit disable' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_pressure_timing=verified native barometer rejects too-fast requests and reports rounded submitted timing' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_pressure_retime=verified active native barometer retiming keeps the same queue and ordered virtual samples' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1
 
 set_sensor humidity 31

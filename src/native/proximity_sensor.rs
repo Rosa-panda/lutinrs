@@ -1,7 +1,7 @@
 //! App-owned scalar sensors, each on a separate NDK Looper queue.
 use super::{
     addr_of, get_handle_api, status, AppMotionSensors, ASensorEventQueue_disableSensor,
-    ASensorEventQueue_enableSensor, ASensorEventQueue_getEvents, ASensorEventQueue_registerSensor,
+    ASensorEventQueue_enableSensor, ASensorEventQueue_getEvents, ASensorEventQueue_registerSensor, ASensorEventQueue_setEventRate,
     ASensorManager_destroyEventQueue, ASensor_getMinDelay,
     ASensorManager_getDefaultSensor, ASensorManager_getDefaultSensorEx, ASensor_getReportingMode,
     ASensor_getResolution,
@@ -115,7 +115,7 @@ impl AppMotionSensors {
     pub fn open_pressure<'owner>(
         &self, owner: &'owner mut NativeLooper,
     ) -> Result<PressureSensorQueue<'owner>, SensorError> {
-        Ok(PressureSensorQueue(ScalarSensorQueue::new(self, owner, PRESSURE)?))
+        Ok(PressureSensorQueue(ScalarSensorQueue::new(self, owner, PRESSURE)?, None))
     }
 
     /// Inspect the default relative humidity sensor without enabling it.
@@ -213,7 +213,7 @@ impl AmbientLightSensorQueue<'_> {
 }
 
 /// Default barometric pressure sensor on a separate app-local native queue.
-pub struct PressureSensorQueue<'owner>(ScalarSensorQueue<'owner>);
+pub struct PressureSensorQueue<'owner>(ScalarSensorQueue<'owner>, Option<SensorSampling>);
 
 impl PressureSensorQueue<'_> {
     pub fn token(&self) -> FdToken { self.0.token() }
@@ -222,14 +222,16 @@ impl PressureSensorQueue<'_> {
     }
     /// Start default reporting without changing the sensor's rate.
     pub fn enable(&mut self) -> Result<(), SensorError> {
-        self.0.enable(ProximityWakePolicy::PlatformDefault)
+        self.0.enable(ProximityWakePolicy::PlatformDefault)?;
+        self.1 = None;
+        Ok(())
     }
     /// Request timing only on a continuously reporting barometer. The
     /// return is the rounded/clamped native request Android accepted,
     /// not a measurement of delivery cadence or hardware batching.
     pub fn enable_with_timing(&mut self, requested: SensorSampling) -> Result<SensorSampling, SensorError> {
         let (period, latency) = requested.native()?;
-        self.0.register(ProximityWakePolicy::PlatformDefault, |queue, sensor| {
+        let submitted = self.0.register(ProximityWakePolicy::PlatformDefault, |queue, sensor| {
             // SAFETY: same selected live sensor; no new queue is bound.
             let (mode, minimum) = unsafe {
                 (ASensor_getReportingMode(sensor.as_ptr()), ASensor_getMinDelay(sensor.as_ptr()))
@@ -246,9 +248,45 @@ impl PressureSensorQueue<'_> {
                 period: Duration::from_micros(period as u64),
                 max_report_latency: Duration::from_micros(latency as u64),
             })
-        })
+        })?;
+        self.1 = Some(submitted);
+        Ok(submitted)
     }
-    pub fn disable(&mut self) -> Result<bool, SensorError> { self.0.disable() }
+
+    /// Last explicit submitted request while the queue is enabled.
+    /// Default delivery has no recorded period. This is not a measured value.
+    pub fn sampling_request(&self) -> Option<SensorSampling> {
+        self.0.enabled.as_ref()?;
+        self.1
+    }
+
+    /// Update a previously explicit, unbatched request in place. Never
+    /// silently changes batching or the enable epoch. Return the submitted
+    /// period after microsecond rounding and the device's lower bound.
+    pub fn set_streaming_period(&mut self, requested: Duration) -> Result<Duration, SensorError> {
+        let queue = self.0.pointer()?;
+        let (sensor, _) = self.0.enabled.as_ref().ok_or(SensorError::InactiveSensor)?;
+        let current = self.1.filter(|t| t.max_report_latency.is_zero()).ok_or(SensorError::StreamingOnly)?;
+        let (period, _) = SensorSampling {
+            period: requested,
+            max_report_latency: Duration::ZERO,
+        }.native()?;
+        // SAFETY: this is the same live continuous sensor already registered.
+        let minimum = unsafe { ASensor_getMinDelay(sensor.as_ptr()) };
+        let period = period.max(minimum);
+        // SAFETY: native validated duration and the existing enabled sensor/queue.
+        status("ASensorEventQueue_setEventRate", unsafe {
+            ASensorEventQueue_setEventRate(queue.as_ptr(), sensor.as_ptr(), period)
+        })?;
+        let period = Duration::from_micros(period as u64);
+        self.1 = Some(SensorSampling { period, ..current });
+        Ok(period)
+    }
+    pub fn disable(&mut self) -> Result<bool, SensorError> {
+        let result = self.0.disable()?;
+        self.1 = None;
+        Ok(result)
+    }
     /// Read up to 32 native events. Skips malformed/stale events and
     /// preserves caller output beyond the returned sample count.
     pub fn read(&mut self, output: &mut [PressureSample]) -> Result<SensorBatch, SensorError> {
