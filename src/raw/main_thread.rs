@@ -26,6 +26,74 @@ pub struct ActivityWindowSnapshot {
     pub in_picture_in_picture: bool,
 }
 
+/// JNI-frame-local reader that reuses the platform method IDs. Holds
+/// the public Activity class, not an Activity instance or a global cache.
+pub struct ActivityWindowReader<'env, 'thread> {
+    env: &'env Env<'thread>,
+    class: LocalClass<'env, 'thread>,
+    getters: [NonNull<c_void>; 5],
+}
+
+impl ActivityWindowReader<'_, '_> {
+    /// Read each boolean sequentially on the app's main thread. This is
+    /// not an atomic snapshot or a process-wide foreground signal.
+    ///
+    /// # Safety
+    /// `activity` must be a live strong app reference valid on this
+    /// thread and in the current JNI frame until the call returns.
+    pub unsafe fn snapshot(
+        &self,
+        activity: NonNull<c_void>,
+    ) -> Result<ActivityWindowSnapshot, Error> {
+        // SAFETY: caller holds a valid reference in this frame.
+        if !unsafe { self.class.is_instance(activity) }? {
+            return Err(Error::UnexpectedJavaType("Activity"));
+        }
+        let env = self.env;
+        let table = env.ready_table()?;
+        // SAFETY: a typed CallBooleanMethodA in the current JNI table.
+        let call = unsafe { addr_of!((*table).call_boolean_method_a).read() }
+            .ok_or(Error::MissingFunction("CallBooleanMethodA"))?;
+        let read = |id: NonNull<c_void>| {
+            // SAFETY: the retained class keeps these exact public zero-
+            // argument boolean methods valid, and the receiver was checked.
+            let raw = unsafe { call(env.ptr.as_ptr(), activity.as_ptr(), id.as_ptr(), core::ptr::null()) };
+            if env.exception_pending()? {
+                Err(Error::PendingException)
+            } else {
+                Ok(raw != 0)
+            }
+        };
+        let [focus, finishing, destroyed, multi, pip] = self.getters;
+        Ok(ActivityWindowSnapshot {
+            window_focused: read(focus)?,
+            finishing: read(finishing)?,
+            destroyed: read(destroyed)?,
+            in_multi_window: read(multi)?,
+            in_picture_in_picture: read(pip)?,
+        })
+    }
+}
+
+impl<'env, 'thread> MainThread<'env, 'thread> {
+    /// Resolve the five public Activity methods once for repeated reads in
+    /// this JNI frame. No window flags, modes or lifecycle are changed.
+    pub fn activity_window_reader(&self) -> Result<ActivityWindowReader<'env, 'thread>, Error> {
+        let class = self.env.find_class(c"android/app/Activity")?;
+        let id = |name, label| method_id(self.env, &class, name, c"()Z", label);
+        let getters = [
+            id(c"hasWindowFocus", "Activity.hasWindowFocus")?,
+            id(c"isFinishing", "Activity.isFinishing")?,
+            id(c"isDestroyed", "Activity.isDestroyed")?,
+            id(c"isInMultiWindowMode", "Activity.isInMultiWindowMode")?,
+            id(c"isInPictureInPictureMode", "Activity.isInPictureInPictureMode")?,
+        ];
+        // JNI method IDs do not pin the class; keep the owned local class
+        // reference alive for the reader's entire lifetime.
+        Ok(ActivityWindowReader { env: self.env, class, getters })
+    }
+}
+
 /// Public Android ActivityInfo screen orientation constants.
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,31 +196,8 @@ impl MainThread<'_, '_> {
     pub unsafe fn activity_window_snapshot(
         &self, activity: NonNull<c_void>,
     ) -> Result<ActivityWindowSnapshot, Error> {
-        let env = self.env();
-        let class = env.find_class(c"android/app/Activity")?;
-        if !unsafe { class.is_instance(activity) }? {
-            return Err(Error::UnexpectedJavaType("Activity"));
-        }
-        let table = env.ready_table()?;
-        // SAFETY: a typed CallBooleanMethodA slot from the checked environment.
-        let call = unsafe { addr_of!((*table).call_boolean_method_a).read() }
-            .ok_or(Error::MissingFunction("CallBooleanMethodA"))?;
-        let read = |getter: &CStr, reported: &'static str| -> Result<bool, Error> {
-            let id = method_id(env, &class, getter, c"()Z", reported)?;
-            // SAFETY: exact public Activity bool getter and live receiver.
-            let raw = unsafe {
-                call(env.ptr.as_ptr(), activity.as_ptr(), id.as_ptr(), core::ptr::null())
-            };
-            if env.exception_pending()? { return Err(Error::PendingException); }
-            Ok(raw != 0)
-        };
-        Ok(ActivityWindowSnapshot {
-            window_focused: read(c"hasWindowFocus", "Activity.hasWindowFocus")?,
-            finishing: read(c"isFinishing", "Activity.isFinishing")?,
-            destroyed: read(c"isDestroyed", "Activity.isDestroyed")?,
-            in_multi_window: read(c"isInMultiWindowMode", "Activity.isInMultiWindowMode")?,
-            in_picture_in_picture: read(c"isInPictureInPictureMode", "Activity.isInPictureInPictureMode")?,
-        })
+        // SAFETY: caller's app Activity reference remains live.
+        unsafe { self.activity_window_reader()?.snapshot(activity) }
     }
 
     /// Android's finishing state for this Activity.

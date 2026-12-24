@@ -134,7 +134,13 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 1 };
     let Ok(Some(main)) = env.android_main_thread() else { return 2 };
     let Some(activity) = NonNull::new(activity) else { return 3 };
-    match unsafe { main.activity_window_snapshot(activity) } {
+    let Ok(reader) = main.activity_window_reader() else { return 6 };
+    let first = unsafe { reader.snapshot(activity) };
+    let second = unsafe { reader.snapshot(activity) };
+    if first != second {
+        return 7;
+    }
+    match second {
         Err(Error::UnexpectedJavaType("Activity")) if sdk == -1 => 0,
         Ok(state) => {
             let bits = i32::from(state.window_focused)

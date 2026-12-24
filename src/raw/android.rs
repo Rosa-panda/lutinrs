@@ -58,7 +58,7 @@ mod configuration;
 pub use configuration::{LayoutDirection, NightMode, Orientation, ResourceConfiguration};
 #[path = "main_thread.rs"]
 mod main_thread;
-pub use main_thread::{ActivityWindowSnapshot, MainThread, RequestedOrientation};
+pub use main_thread::{ActivityWindowReader, ActivityWindowSnapshot, MainThread, RequestedOrientation};
 #[path = "clock.rs"]
 mod clock;
 pub use clock::AndroidClockSnapshot;

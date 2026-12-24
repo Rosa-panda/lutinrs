@@ -1008,6 +1008,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             result.putString("lutinrs_committed_app_back",
                     "verified default Back after explicit unregister and Drop preserving the original Java throwable");
             result.putString("lutinrs_back_weak_window", "verified dormant Back registration refuses activation after Activity destruction");
+            result.putString("lutinrs_activity_window_reader", "verified frame-local Activity window reader reuses bindings before and after destruction");
             result.putString("lutinrs_activity_window_snapshot", "verified exact Activity window state before and after destruction without mode changes");
             code = Activity.RESULT_OK;
         } catch (Throwable failure) {
