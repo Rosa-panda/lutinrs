@@ -354,6 +354,9 @@ mod external;
 pub use external::{NativeVulkanF16Transfer, NativeVulkanImageDevice, VulkanF16TransferError, VulkanHardwareImage};
 #[path = "vulkan_readback.rs"]
 mod readback;
+#[path = "vulkan_timestamp.rs"]
+mod timestamp;
+pub use timestamp::VulkanTimestampSample;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VulkanFenceWait {
@@ -530,6 +533,8 @@ pub struct NativeVulkanQueue {
     commands: Option<DeviceCommands>,
     family: u32,
     properties: VulkanQueueFamilyProperties,
+    timestamps: Option<timestamp::TimestampPool>,
+    timestamp_result: bool,
 }
 impl NativeVulkanQueue {
     fn create(
@@ -553,6 +558,7 @@ impl NativeVulkanQueue {
         let mut result = Self {
             owner, device, physical, family, properties, commands: None,
             readback: None, readback_image: None, readback_result: false,
+            timestamps: None, timestamp_result: false,
         };
         result.commands = Some(DeviceCommands::new(device, family)?);
         Ok(result)
@@ -569,6 +575,47 @@ impl NativeVulkanQueue {
     pub fn submit_empty(&mut self) -> Result<(), VulkanError> {
         self.submit_private(None)
     }
+    /// Record one timestamp on the app's graphics queue. Call wait on
+    /// this same queue before retrieving its completed sample.
+    pub fn submit_timestamp_probe(&mut self) -> Result<(), VulkanError> {
+        self.ensure_idle()?;
+        if self.properties.elapsed_timestamp_ticks(0, 0).is_none() {
+            return Err(VulkanError::Unavailable);
+        }
+        if self.timestamps.is_none() {
+            self.timestamps = Some(timestamp::TimestampPool::new(self.device.as_ptr())?);
+        }
+        let pool = self.timestamps.as_ref().expect("created timestamp pool");
+        self.readback_result = false;
+        self.timestamp_result = false;
+        self.commands.as_mut().expect("returned queue has command resources")
+            .submit(|command| {
+                pool.record(command);
+                Ok(())
+            })?;
+        self.timestamp_result = true;
+        Ok(())
+    }
+
+    /// Read the sample only after its fence was observed complete. This
+    /// never waits inside Vulkan and a later accepted submit invalidates
+    /// the old result before issuing new work.
+    pub fn timestamp_probe_sample(&self) -> Result<Option<VulkanTimestampSample>, VulkanError> {
+        if !self.timestamp_result {
+            return Ok(None);
+        }
+        match self.ensure_idle() {
+            Err(VulkanError::Pending) => return Ok(None),
+            other => other?,
+        }
+        let Some(raw) = self.timestamps.as_ref().expect("submitted timestamp pool").read()? else {
+            return Ok(None);
+        };
+        Ok(self.properties.elapsed_timestamp_ticks(0, raw).map(|ticks| VulkanTimestampSample {
+            ticks, valid_bits: self.properties.timestamp_valid_bits(),
+        }))
+    }
+
     fn submit_private(&mut self, fill: Option<readback::Command>) -> Result<(), VulkanError> {
         let commands = self.commands.as_mut().expect("returned queue has command resources");
         commands.ensure_idle()?;
@@ -578,6 +625,7 @@ impl NativeVulkanQueue {
             return Err(VulkanError::ReadbackNotPrepared);
         }
         self.readback_result = false;
+        self.timestamp_result = false;
         commands.submit(|command| {
             match (&fill, output, image) {
                 (Some(readback::Command::Fill(word)), Some(buffer), _) =>
@@ -609,12 +657,14 @@ impl Drop for NativeVulkanQueue {
                 core::mem::forget(self.owner.clone());
                 core::mem::forget(self.readback.take());
                 core::mem::forget(self.readback_image.take());
+                core::mem::forget(self.timestamps.take());
                 core::mem::forget(commands);
                 return;
             }
         }
         drop(self.readback_image.take());
         drop(self.readback.take());
+        drop(self.timestamps.take());
         unsafe { vkDestroyDevice(self.device.as_ptr(), ptr::null()); }
     }
 }

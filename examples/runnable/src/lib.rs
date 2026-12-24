@@ -1801,8 +1801,45 @@ fn verify_native_vulkan_queue() -> Result<(), Box<dyn std::error::Error>> {
             if queue.wait(std::time::Duration::ZERO)? != VulkanFenceWait::Idle {
                 return Err("Vulkan initial fence state".into());
             }
+            if queue.timestamp_probe_sample()?.is_some() {
+                return Err("Vulkan exposed a timestamp before submission".into());
+            }
+            if bits == 0 {
+                if !matches!(queue.submit_timestamp_probe(), Err(VulkanError::Unavailable)) {
+                    return Err("Vulkan submitted timestamp with no valid bits".into());
+                }
+                log::info!("LutinRS native Vulkan timestamp not supported on selected queue");
+            } else {
+                for _ in 0..2 {
+                    queue.submit_timestamp_probe()?;
+                    if queue.timestamp_probe_sample()?.is_some()
+                        || !matches!(queue.submit_timestamp_probe(), Err(VulkanError::Pending)) {
+                        return Err("Vulkan exposed or replaced a pending timestamp".into());
+                    }
+                    let mut ready = false;
+                    for _ in 0..20 {
+                        if queue.wait(std::time::Duration::from_millis(100))? == VulkanFenceWait::Signaled {
+                            ready = true;
+                            break;
+                        }
+                    }
+                    if !ready {
+                        return Err("Vulkan timestamp fence deadline".into());
+                    }
+                    let sample = queue.timestamp_probe_sample()?.ok_or("Vulkan timestamp missing after fence")?;
+                    if sample.valid_bits != bits
+                        || (bits < 64 && sample.ticks >= (1_u64 << bits))
+                    {
+                        return Err("Vulkan timestamp mask disagrees with exact queue width".into());
+                    }
+                }
+                log::info!("LutinRS verified native Vulkan timestamp query after its exact fence");
+            }
             for _ in 0..2 {
                 queue.submit_empty()?;
+                if queue.timestamp_probe_sample()?.is_some() {
+                    return Err("Vulkan exposed a stale timestamp after a new submit".into());
+                }
                 if !matches!(queue.submit_empty(), Err(VulkanError::Pending)) {
                     return Err("Vulkan reused a pending command buffer".into());
                 }

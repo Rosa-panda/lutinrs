@@ -25,6 +25,16 @@ _Static_assert(sizeof(VkQueueFamilyProperties)==24 &&
     offsetof(VkQueueFamilyProperties,timestampValidBits)==8 &&
     offsetof(VkQueueFamilyProperties,minImageTransferGranularity)==12 &&
     VK_QUEUE_GRAPHICS_BIT==1,"queue family layout and graphics flag");
+_Static_assert(sizeof(VkQueryPool)==8 && VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO==11 &&
+    VK_QUERY_TYPE_TIMESTAMP==2 && VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT==0x2000 &&
+    VK_QUERY_RESULT_64_BIT==1 && VK_NOT_READY==1,"Vulkan timestamp query constants");
+struct QueryPool {uint32_t stype;const void* next;uint32_t flags,kind,count,statistics;};
+SIZE(VkQueryPoolCreateInfo,struct QueryPool);
+FIELD(VkQueryPoolCreateInfo,struct QueryPool,pNext,next);
+FIELD(VkQueryPoolCreateInfo,struct QueryPool,queryType,kind);
+FIELD(VkQueryPoolCreateInfo,struct QueryPool,queryCount,count);
+FIELD(VkQueryPoolCreateInfo,struct QueryPool,pipelineStatistics,statistics);
+TYPE(vkCreateQueryPool);TYPE(vkDestroyQueryPool);TYPE(vkCmdResetQueryPool);TYPE(vkCmdWriteTimestamp);TYPE(vkGetQueryPoolResults);
 struct DeviceQueue {uint32_t stype;const void* next;uint32_t flags,family,count;const float* priority;};
 SIZE(VkDeviceQueueCreateInfo,struct DeviceQueue);FIELD(VkDeviceQueueCreateInfo,struct DeviceQueue,queueFamilyIndex,family);FIELD(VkDeviceQueueCreateInfo,struct DeviceQueue,queueCount,count);FIELD(VkDeviceQueueCreateInfo,struct DeviceQueue,pQueuePriorities,priority);
 struct Device {uint32_t stype;const void* next;uint32_t flags,count;const struct DeviceQueue* queues;uint32_t layers;const char*const* ln;uint32_t ext;const char*const* en;const void* features;};
