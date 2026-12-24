@@ -696,10 +696,10 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_makeJa
     let Ok(native) = (unsafe { env.copy_app_motion_event(event) }) else { return core::ptr::null_mut() };
     let borrow = native.event();
     let Some(motion) = borrow.motion() else { return core::ptr::null_mut() };
-    match env.copy_native_motion_to_java(&motion) {
-        Ok(peer) => peer.into_raw(),
-        Err(_) => core::ptr::null_mut(),
-    }
+    let Ok(peer) = env.copy_native_motion_to_java(&motion) else {
+        return core::ptr::null_mut();
+    };
+    peer.into_raw()
 }
 
 thread_local! {
