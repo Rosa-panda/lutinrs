@@ -40,3 +40,11 @@ fail before the watch is read. As with a single target, the wait returns the
 first relevant batch, not a promise that all targets have an event. The API 35
 fixture retains both rename sides after a pending cancellation, in the
 requested order, with an empty slot for the unrelated target.
+
+A consumer that reads completed file generations can use
+`wait_filtered_targets_cancellable` with a per-name `DirectoryTargetFilter`.
+For example select `CLOSED_AFTER_WRITE | MOVED_TO` to ignore creation and
+metadata churn and wake on close or atomic publication. Include
+`MOVED_FROM | REMOVED` if disappearing entries also invalidate your cache.
+These are hints, not proof of durability or the current inode. Watched
+directory lifecycle and overflow still require a rescan regardless of mask.

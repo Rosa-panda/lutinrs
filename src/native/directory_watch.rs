@@ -44,6 +44,9 @@ impl DirectoryChangeFlags {
     pub const MOVED_TO: u32 = 0x80;
     pub const CLOSED_AFTER_WRITE: u32 = 0x08;
     pub const ATTRIBUTE_CHANGED: u32 = 0x04;
+    /// The set of child entry interests accepted by this watch.
+    pub const ALL_ENTRY_CHANGES: u32 = Self::CREATED | Self::REMOVED | Self::MOVED_FROM
+        | Self::MOVED_TO | Self::CLOSED_AFTER_WRITE | Self::ATTRIBUTE_CHANGED;
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -85,6 +88,21 @@ pub enum DirectoryTargetWait {
     TimedOut,
 }
 
+/// Match a child name and any of its selected entry change flags. The mask
+/// uses the DirectoryChangeFlags constants; overflow and moved/removed
+/// watch notices ignore this filter and still request a rescan.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DirectoryTargetFilter<'name> {
+    pub name: &'name OsStr,
+    pub events: u32,
+}
+
+impl<'name> DirectoryTargetFilter<'name> {
+    const fn all(name: &'name OsStr) -> Self {
+        Self { name, events: DirectoryChangeFlags::ALL_ENTRY_CHANGES }
+    }
+}
+
 /// One batch of refresh notices in the caller's target order. A
 /// directory-wide barrier applies to every selected name.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -124,12 +142,7 @@ impl NativeDirectoryWatch {
         let mask = ONLYDIR
             | DELETE_SELF
             | MOVE_SELF
-            | F::CREATED
-            | F::REMOVED
-            | F::MOVED_FROM
-            | F::MOVED_TO
-            | F::CLOSED_AFTER_WRITE
-            | F::ATTRIBUTE_CHANGED;
+            | F::ALL_ENTRY_CHANGES;
         // SAFETY: both caller directory and inotify descriptor are live, and
         // path is a NUL-terminated procfd reference for that exact directory.
         let watch = unsafe { inotify_add_watch(fd.as_raw_fd(), path.as_ptr(), mask) };
@@ -183,6 +196,17 @@ impl NativeDirectoryWatch {
         targets: &[&OsStr; N],
         buffer: &mut [u8],
     ) -> io::Result<[DirectoryTargetBatch; N]> {
+        self.read_filtered_targets_batch(&targets.map(DirectoryTargetFilter::all), buffer)
+    }
+
+    /// Like read_targets_batch, but only selected change kinds count for
+    /// each name. The result retains full flags for each matching record.
+    /// A zero or unknown mask fails before the watch is consumed.
+    pub fn read_filtered_targets_batch<const N: usize>(
+        &mut self,
+        targets: &[DirectoryTargetFilter<'_>; N],
+        buffer: &mut [u8],
+    ) -> io::Result<[DirectoryTargetBatch; N]> {
         validate_targets(targets)?;
         summarize_targets(targets, self.read_batch(buffer)?)
     }
@@ -218,6 +242,21 @@ impl NativeDirectoryWatch {
         timeout: std::time::Duration,
         cancellation: &super::event_counter::NativeEventCounter,
     ) -> io::Result<DirectoryTargetsWait<N>> {
+        self.wait_filtered_targets_cancellable(
+            &targets.map(DirectoryTargetFilter::all), buffer, timeout, cancellation,
+        )
+    }
+
+    /// Wait for selected change kinds, without reporting other entry
+    /// records consumed from the watch. Directory-wide barriers and
+    /// cancellation semantics are unchanged.
+    pub fn wait_filtered_targets_cancellable<const N: usize>(
+        &mut self,
+        targets: &[DirectoryTargetFilter<'_>; N],
+        buffer: &mut [u8],
+        timeout: std::time::Duration,
+        cancellation: &super::event_counter::NativeEventCounter,
+    ) -> io::Result<DirectoryTargetsWait<N>> {
         use super::fence_wait::{read_or_cancel_once, wait_until_ready, CancellableReadiness};
         use std::time::Instant;
 
@@ -243,13 +282,16 @@ impl NativeDirectoryWatch {
     }
 }
 
-fn validate_targets(targets: &[&OsStr]) -> io::Result<()> {
+fn validate_targets(targets: &[DirectoryTargetFilter<'_>]) -> io::Result<()> {
     if !(1..=8).contains(&targets.len()) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected one to eight directory targets"));
     }
     for (index, &target) in targets.iter().enumerate() {
-        validate_target(target)?;
-        if targets[..index].contains(&target) {
+        validate_target(target.name)?;
+        if target.events == 0 || target.events & !DirectoryChangeFlags::ALL_ENTRY_CHANGES != 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid directory target event mask"));
+        }
+        if targets[..index].iter().any(|prior| prior.name == target.name) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "duplicate directory target"));
         }
     }
@@ -336,7 +378,7 @@ impl<'buffer> Iterator for DirectoryChanges<'buffer> {
 }
 
 fn summarize_targets<const N: usize>(
-    targets: &[&OsStr; N],
+    targets: &[DirectoryTargetFilter<'_>; N],
     events: DirectoryChanges<'_>,
 ) -> io::Result<[DirectoryTargetBatch; N]> {
     let mut result = [DirectoryTargetBatch {
@@ -350,7 +392,9 @@ fn summarize_targets<const N: usize>(
     for event in events {
         match event? {
             DirectoryChange::Entry { name, flags, .. } => {
-                if let Some(index) = targets.iter().position(|&target| name == target) {
+                if let Some(index) = targets.iter().position(|target|
+                    name == target.name && flags.raw() & target.events != 0
+                ) {
                     let slot = &mut result[index];
                     let combined = slot.flags.map_or(0, DirectoryChangeFlags::raw) | flags.raw();
                     slot.flags = Some(DirectoryChangeFlags(combined));
@@ -387,7 +431,10 @@ mod tests {
         bytes.extend(record(-1, OVERFLOW, 0, &[]));
         bytes.extend(record(1, IGNORED, 0, &[]));
         let [changes, missed] = summarize_targets(
-            &[OsStr::new("target"), OsStr::new("also-missing")],
+            &[
+                DirectoryTargetFilter { name: OsStr::new("target"), events: DirectoryChangeFlags::MOVED_TO },
+                DirectoryTargetFilter { name: OsStr::new("also-missing"), events: DirectoryChangeFlags::REMOVED },
+            ],
             DirectoryChanges {
                 remaining: &bytes,
                 watch: 1,
@@ -403,7 +450,7 @@ mod tests {
         ]
         .concat();
         let [changes] = summarize_targets(
-            &[OsStr::from_bytes(&[0xef])],
+            &[DirectoryTargetFilter::all(OsStr::from_bytes(&[0xef]))],
             DirectoryChanges {
                 remaining: &bytes,
                 watch: 9,
@@ -487,6 +534,7 @@ mod tests {
                 let _ = std::fs::remove_file(self.0.join("only-fixture"));
                 let _ = std::fs::remove_file(self.0.join("unrelated"));
                 let _ = std::fs::remove_file(self.0.join("second-fixture"));
+                let _ = std::fs::remove_file(self.0.join("filtered-fixture"));
                 let _ = std::fs::remove_dir(&self.0);
             }
         }
@@ -545,5 +593,21 @@ mod tests {
         assert!(left.flags.is_some_and(|flags| flags.raw() & DirectoryChangeFlags::CLOSED_AFTER_WRITE != 0
             && flags.raw() & DirectoryChangeFlags::CREATED == 0));
         assert!(watcher.read_targets_batch(&[second, name], &mut scratch).unwrap().iter().all(|batch| !batch.needs_refresh()));
+
+        use std::io::Write;
+        let filtered = OsStr::new("filtered-fixture");
+        let mut writer = File::create(path.join(filtered)).unwrap();
+        writer.write_all(b"unfinished").unwrap();
+        let closed = DirectoryTargetFilter { name: filtered, events: DirectoryChangeFlags::CLOSED_AFTER_WRITE };
+        assert_eq!(watcher.read_filtered_targets_batch(&[DirectoryTargetFilter { events: 0, ..closed }], &mut scratch)
+            .unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(watcher.wait_filtered_targets_cancellable(&[closed], &mut scratch, Duration::ZERO, &cancel)
+            .unwrap(), DirectoryTargetsWait::TimedOut);
+        drop(writer);
+        let DirectoryTargetsWait::Refresh([finished]) =
+            watcher.wait_filtered_targets_cancellable(&[closed], &mut scratch, Duration::ZERO, &cancel).unwrap()
+        else { panic!("ignored close of an app-owned file"); };
+        assert_eq!(finished.observed_events, 1);
+        assert!(finished.flags.is_some_and(|flags| flags.raw() == DirectoryChangeFlags::CLOSED_AFTER_WRITE));
     }
 }

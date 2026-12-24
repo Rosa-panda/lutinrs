@@ -5581,7 +5581,7 @@ fn verify_native_directory_watch(
                     log::info!(
                         "LutinRS verified app-file reload after atomic publish notification"
                     );
-                    use lutin_android_bridge::native::DirectoryTargetsWait;
+                    use lutin_android_bridge::native::{DirectoryTargetFilter, DirectoryTargetsWait};
                     let mut pair_watch = NativeDirectoryWatch::new(&root)?;
                     let destination = OsStr::new(BEFORE);
                     let origin = OsStr::new(AFTER);
@@ -5612,6 +5612,28 @@ fn verify_native_directory_watch(
                         return Err("directory rename notifications were misattributed".into());
                     }
                     log::info!("LutinRS verified single-watch multi-target rename after cancellation");
+                    let mut unfinished = fs::File::create(path.join(origin))?;
+                    unfinished.write_all(b"app-owned writer fixture")?;
+                    let closed = [DirectoryTargetFilter {
+                        name: origin, events: DirectoryChangeFlags::CLOSED_AFTER_WRITE,
+                    }];
+                    if pair_watch.wait_filtered_targets_cancellable(&closed, &mut scratch, Duration::ZERO, &cancel)?
+                        != DirectoryTargetsWait::TimedOut
+                    {
+                        return Err("create signalled a completed write while the writer was open".into());
+                    }
+                    drop(unfinished);
+                    let DirectoryTargetsWait::Refresh([finished]) =
+                        pair_watch.wait_filtered_targets_cancellable(&closed, &mut scratch, Duration::ZERO, &cancel)?
+                    else {
+                        return Err("closed app-owned writer did not wake its filtered watch".into());
+                    };
+                    if finished.observed_events != 1
+                        || !finished.flags.is_some_and(|flags| flags.raw() == DirectoryChangeFlags::CLOSED_AFTER_WRITE)
+                    {
+                        return Err("filtered write receipt contained an unexpected event".into());
+                    }
+                    log::info!("LutinRS verified filtered directory watch waits for writer close");
                     log::info!("LutinRS verified native app directory watch and rename cookie");
                     return Ok(());
                 }
