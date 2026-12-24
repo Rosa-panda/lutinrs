@@ -135,6 +135,8 @@ struct Demo {
     finish_on_resume: bool,
     finish_on_touch: bool,
     panic_on_input: bool,
+    panic_on_resume: bool,
+    panic_on_save: bool,
     configuration: NativeConfigurationTracker,
     surface_fixture: Option<surface_fixture::Fixture>,
 }
@@ -186,14 +188,16 @@ impl NativeActivityHandler for Demo {
         if package != "dev.lutinrs.nativecore" || env.android_main_thread()?.is_none() {
             return Err(NativeActivityError::AppRejected);
         }
-        let (finish_on_resume, finish_on_touch, panic_on_input, check_save) = match unsafe { env.activity_intent(activity) }? {
+        let (finish_on_resume, finish_on_touch, panic_on_input, check_save, panic_on_resume, panic_on_save) = match unsafe { env.activity_intent(activity) }? {
             Some(intent) => (
                 intent.bool_extra("lutinrs-native-finish", false)?,
                 intent.bool_extra("lutinrs-native-finish-on-touch", false)?,
                 intent.bool_extra("lutinrs-native-panic-on-input", false)?,
                 intent.bool_extra("lutinrs-native-check-save", false)?,
+                intent.bool_extra("lutinrs-native-panic-on-resume", false)?,
+                intent.bool_extra("lutinrs-native-panic-on-save", false)?,
             ),
-            None => (false, false, false, false),
+            None => (false, false, false, false, false, false),
         };
         let restored = if saved.is_empty() || (!check_save && saved == b"lutinrs-native-state") {
             None
@@ -259,6 +263,8 @@ impl NativeActivityHandler for Demo {
             finish_on_resume,
             finish_on_touch,
             panic_on_input,
+            panic_on_resume,
+            panic_on_save,
             configuration,
             surface_fixture: None,
         })
@@ -268,6 +274,10 @@ impl NativeActivityHandler for Demo {
             ActivityEvent::Start => log_instance(self.id, "start"),
             ActivityEvent::Resume => {
                 log_instance(self.id, "resume");
+                if self.panic_on_resume {
+                    log_lifecycle_fault(self.id, "resume", "entered");
+                    panic!("disposable Activity resume fixture panic");
+                }
                 if self.finish_on_resume {
                     self.finish_on_resume = false;
                     if ctx.finish().is_ok() {
@@ -397,6 +407,10 @@ impl NativeActivityHandler for Demo {
     }
 
     fn save_native_state(&mut self, ctx: &NativeActivityContext<'_>) -> Option<NativeSavedState> {
+        if self.panic_on_save {
+            log_lifecycle_fault(self.id, "save", "entered");
+            panic!("disposable Activity save callback fixture panic");
+        }
         if !self.check_save {
             return self.save_state(ctx)
                 .and_then(|bytes| NativeSavedState::copy_from(&bytes));
@@ -422,8 +436,22 @@ fn log_input_fault(instance: usize, stage: &str) {
     }
 }
 
+fn log_lifecycle_fault(instance: usize, phase: &str, stage: &str) {
+    if let Ok(message) = CString::new(format!(
+        "LutinRS synthetic lifecycle fault {phase} {stage} instance={instance}"
+    )) {
+        log(&message);
+    }
+}
+
 impl Drop for Demo {
     fn drop(&mut self) {
+        if self.panic_on_resume {
+            log_lifecycle_fault(self.id, "resume", "retired");
+        }
+        if self.panic_on_save {
+            log_lifecycle_fault(self.id, "save", "retired");
+        }
         if self.panic_on_input {
             log_input_fault(self.id, "retired");
         }

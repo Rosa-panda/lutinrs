@@ -239,8 +239,9 @@ pub trait NativeActivityHandler: Sized + 'static {
         false
     }
 
-    /// A fatal queue read failure disarms delivery until the queue is
-    /// recreated. This hook does not receive input contents.
+    /// Report an unexpected managed queue read failure without exposing
+    /// input contents. Repeated errors in the same bounded callback can
+    /// retire the Activity rather than leaving an unresponsive window.
     fn input_error(&mut self, _context: &NativeActivityContext<'_>, _error: InputError) {}
 
     /// Persist bytes only, never pointers or file descriptors. Existing
@@ -260,11 +261,24 @@ pub trait NativeActivityHandler: Sized + 'static {
 struct State<A> {
     alive: Cell<bool>,
     poisoned: Cell<bool>,
-    input_finish_requested: Cell<bool>,
+    finish_requested: Cell<bool>,
     app: RefCell<Option<A>>,
     input: RefCell<Option<MainInputBinding>>,
 }
 impl<A> State<A> {
+    fn request_finish_once(&self, raw: NonNull<RawActivity>) {
+        if self.alive.get() && !self.finish_requested.replace(true) {
+            // Android queues finish work; Rust keeps its input registration
+            // live until the ordinary destruction callbacks run.
+            let _ = self.context(raw).finish();
+        }
+    }
+
+    fn quarantine_and_finish(&self, raw: NonNull<RawActivity>) {
+        self.poisoned.set(true);
+        self.request_finish_once(raw);
+    }
+
     fn context(&self, raw: NonNull<RawActivity>) -> NativeActivityContext<'_> {
         NativeActivityContext {
             raw,
@@ -308,7 +322,7 @@ fn dispatch<A: NativeActivityHandler>(
         };
         let context = state.context(raw);
         if catch_unwind(AssertUnwindSafe(|| app.event(&context, make(&state)))).is_err() {
-            state.poisoned.set(true);
+            state.quarantine_and_finish(raw);
         }
     }));
 }
@@ -423,8 +437,8 @@ unsafe extern "C" fn input_ready<A: NativeActivityHandler>(
         }
         let context = state.context(identity.activity);
         let finish_once = || {
-            if current() && !state.input_finish_requested.replace(true) {
-                let _ = context.finish();
+            if current() {
+                state.request_finish_once(identity.activity);
             }
         };
         let readiness = super::ReadyFlags(events);
@@ -432,15 +446,20 @@ unsafe extern "C" fn input_ready<A: NativeActivityHandler>(
             finish_once();
             return 0;
         }
-        let Ok(mut app) = state.app.try_borrow_mut() else {
-            return 1;
-        };
-        let Some(app) = app.as_mut() else {
-            return 1;
-        };
-        if state.poisoned.get() {
+        let mut app = if state.poisoned.get() {
+            // An earlier create, lifecycle or save failure can retire the
+            // Activity even without an app object available for borrowing.
             finish_once();
-        }
+            None
+        } else {
+            let Ok(app) = state.app.try_borrow_mut() else {
+                return 1;
+            };
+            if app.is_none() {
+                return 1;
+            }
+            Some(app)
+        };
         let mut scope = ();
         // App-only, exclusive queue, with cancellation before destruction.
         let mut queue = unsafe { AppInputQueue::from_raw(identity.queue, &mut scope) };
@@ -456,6 +475,10 @@ unsafe extern "C" fn input_ready<A: NativeActivityHandler>(
                         event.finish(false);
                         continue;
                     }
+                    let Some(app) = app.as_deref_mut().and_then(Option::as_mut) else {
+                        event.finish(false);
+                        continue;
+                    };
                     let handled =
                         catch_unwind(AssertUnwindSafe(|| app.input(&context, event.event())));
                     if !current() {
@@ -468,11 +491,10 @@ unsafe extern "C" fn input_ready<A: NativeActivityHandler>(
                         Ok(handled) => event.finish(handled),
                         Err(_) => {
                             event.finish(false);
-                            state.poisoned.set(true);
-                            // A partially mutated handler is not reused.
-                            // Acknowledge further events as unhandled until
-                            // Android processes the finish request.
-                            finish_once();
+                            // Never call a partially mutated handler again.
+                            // The managed queue can still acknowledge valid
+                            // events while Android processes the finish.
+                            state.quarantine_and_finish(identity.activity);
                         }
                     }
                 }
@@ -480,11 +502,12 @@ unsafe extern "C" fn input_ready<A: NativeActivityHandler>(
                 Ok(NextInput::Empty) => break,
                 Err(error) => {
                     let (report, exhausted) = failures.record();
-                    if report && !state.poisoned.get()
-                        && catch_unwind(AssertUnwindSafe(|| app.input_error(&context, error))).is_err()
-                    {
-                        state.poisoned.set(true);
-                        finish_once();
+                    if report && !state.poisoned.get() {
+                        if let Some(app) = app.as_deref_mut().and_then(Option::as_mut) {
+                            if catch_unwind(AssertUnwindSafe(|| app.input_error(&context, error))).is_err() {
+                                state.quarantine_and_finish(identity.activity);
+                            }
+                        }
                     }
                     if exhausted {
                         // Repeated fatal native errors must not spin on a
@@ -607,7 +630,7 @@ unsafe extern "C" fn save<A: NativeActivityHandler>(
         let owned = match catch_unwind(AssertUnwindSafe(|| app.save_native_state(&ctx))) {
             Ok(value) => value?,
             Err(_) => {
-                state.poisoned.set(true);
+                state.quarantine_and_finish(raw);
                 return None;
             }
         };
@@ -679,7 +702,7 @@ pub unsafe fn install_native_activity<A: NativeActivityHandler>(
     let state = Rc::new(State::<A> {
         alive: Cell::new(true),
         poisoned: Cell::new(false),
-        input_finish_requested: Cell::new(false),
+        finish_requested: Cell::new(false),
         app: RefCell::new(None),
         input: RefCell::new(None),
     });
@@ -717,10 +740,7 @@ pub unsafe fn install_native_activity<A: NativeActivityHandler>(
         }
         Ok(_) => Err(NativeActivityError::Destroyed),
         Err(error) => {
-            state.poisoned.set(true);
-            if state.alive.get() {
-                unsafe { ANativeActivity_finish(raw.as_ptr()) };
-            }
+            state.quarantine_and_finish(raw);
             Err(error)
         }
     }

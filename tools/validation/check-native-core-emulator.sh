@@ -290,6 +290,46 @@ verify_native_input_panic_exit() {
 }
 verify_native_input_panic_exit
 
+# No input is delivered to the fixture in either test. A save exception
+# leaves outSize zero and takes the same normal finish route as resume.
+verify_native_lifecycle_panic_exit() {
+    local phase="$1" fault_pid="" fault_id="" logs="" foreground=""
+    adb_cmd shell am force-stop "$package"
+    adb_cmd shell am start -W -n "$launch" --ez "lutinrs-native-panic-on-$phase" true
+    for ((attempt=0;attempt<24;attempt++)); do
+        fault_pid=$(adb_cmd shell pidof -s "$package" | tr -d '\r' || true)
+        if [[ "$fault_pid" =~ ^[0-9]+$ ]]; then
+            logs=$(adb_cmd logcat -d -v threadtime --pid="$fault_pid" -s 'lutinrs-native:I' '*:S')
+            if [[ "$phase" == resume ]] || python3 "$validator" settled "$fault_pid" <<< "$logs" >/dev/null; then
+                break
+            fi
+        fi
+        sleep 0.25
+    done
+    [[ "$fault_pid" =~ ^[0-9]+$ ]] || return 1
+    if [[ "$phase" == save ]]; then
+        # HOME is delivered to the system, not the synthetic Activity.
+        adb_cmd shell input keyevent KEYCODE_HOME
+    fi
+    for ((attempt=0;attempt<24;attempt++)); do
+        logs=$(adb_cmd logcat -d -v threadtime --pid="$fault_pid" -s 'lutinrs-native:I' '*:S')
+        fault_id=$(sed -nE "s/.* LutinRS synthetic lifecycle fault $phase entered instance=([0-9]+)$/\1/p" <<< "$logs" | tail -n 1)
+        if [[ "$fault_id" =~ ^[0-9]+$ ]] \
+            && grep -Eq "LutinRS synthetic lifecycle fault $phase retired instance=$fault_id$" <<< "$logs"; then
+            foreground=$(adb_cmd shell dumpsys activity activities)
+            if ! grep -Eq '(mResumedActivity|topResumedActivity).*dev[.]lutinrs[.]nativecore/android[.]app[.]NativeActivity' <<< "$foreground"; then
+                printf 'NativeActivity retired after %s panic without fixture input (PID %s).\n' "$phase" "$fault_pid"
+                return 0
+            fi
+        fi
+        sleep 0.25
+    done
+    printf '%s\n' "$logs" >&2
+    return 1
+}
+verify_native_lifecycle_panic_exit resume
+verify_native_lifecycle_panic_exit save
+
 # Preserve the task while killing only its stopped app process. Force-stop
 # is used only before this independent scenario, never between save/restore.
 verify_native_state_after_process_death() {

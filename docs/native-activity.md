@@ -140,11 +140,16 @@ registration; an interrupted dequeue is retried within a fixed bound.
 One unexpected read error calls `input_error` and does not unregister
 the queue. Repeated read failure or a broken native readiness descriptor
 requests normal Activity finish instead of leaving an unresponsive
-window or spinning. If an app input handler panics, the bridge finishes
-the current valid event as unhandled, quarantines the mutated Rust
-state, and drains valid events as unhandled until Android finishes the
-Activity. A panic cannot cross the native ABI. The default remains
-manual lifecycle handling. There is no input injection,
+window or spinning. A panic in a live app lifecycle, saved-state, or
+input callback quarantines the Rust handler and immediately requests
+normal Activity finish, without awaiting the next input event. An input
+handler panic also finishes the current valid event as unhandled. While
+a managed input queue remains attached, the bridge can acknowledge later
+valid events as unhandled without borrowing the quarantined app. Manual
+input mode still leaves queue dispatch to its external owner. No panic
+crosses the native ABI. AOSP queues this finish request for normal
+[main-thread Android work](https://android.googlesource.com/platform/frameworks/base/+/fd81041/core/jni/android_app_NativeActivity.cpp).
+There is no input injection,
 event recording, or other-window access.
 
 ### Current app window bounds (API 30+)
