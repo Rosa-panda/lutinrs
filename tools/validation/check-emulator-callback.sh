@@ -493,25 +493,11 @@ check_warm_resume() {
     return 1
 }
 
-# Replace only this disposable demo task, not the process. The Android flags
-# finish the old Activity and create a new root; never treat a restarted PID
-# as recreation. This is a replacement test, not configuration-change coverage.
-# am does not accept the long-form new-task option on API 35. Use the documented
-# FLAG_ACTIVITY_NEW_TASK (0x10000000) | FLAG_ACTIVITY_CLEAR_TASK (0x00008000).
-check_activity_replacement() {
-    local pid=$1 output='' start=''
-    start=$(adb_cmd shell am start -W -f 0x10008000 -n "$launch" \
-        -a dev.lutinrs.SMOKE -d lutinrs-smoke://fixture -t text/plain \
-        --ez lutinrs-test-virtual-sensor true --ez lutinrs-smoke-bool true --ez lutinrs-smoke-false false \
-        --el lutinrs-smoke-long -9876543210123 \
-        --ei lutinrs-smoke-count -17 --es lutinrs-smoke-text callback-fixture | tr -d '\r')
-    printf '%s\n' "$start" >&2
-    grep -q '^Status: ok$' <<< "$start"
-    local matched=0
-    for (( attempt=0; attempt<20; attempt++ )); do
-        require_same_process "$pid" || return 1
-        output=$(adb_cmd logcat -d --pid="$pid" -v threadtime -s 'lutinrs-demo:I' '*:S')
-        if awk -v pid="$pid" -v marker="$marker" -v receiver_marker="$receiver_marker" -v expected_receiver="$receiver_expected" -v audio_expected="$audio_expected" -v refresh_expected="$refresh_expected" -v voip_expected="$voip_expected" -v image_color_expected="$image_color_expected" -v actual_api="$actual_api" -v binder_expected="$binder_expected" -v timeline_expected="$timeline_expected" -v thermal_expected="$thermal_expected" '
+# Parse logs from the same process without assuming the old Activity is
+# destroyed before the replacement begins. Some receipts come from worker threads.
+check_activity_replacement_log() {
+    local pid=$1
+    awk -v pid="$pid" -v marker="$marker" -v receiver_marker="$receiver_marker" -v expected_receiver="$receiver_expected" -v audio_expected="$audio_expected" -v refresh_expected="$refresh_expected" -v voip_expected="$voip_expected" -v image_color_expected="$image_color_expected" -v actual_api="$actual_api" -v binder_expected="$binder_expected" -v timeline_expected="$timeline_expected" -v thermal_expected="$thermal_expected" '
             $3 == pid && index($0, "LutinRS activity instance 1 destroyed") { destroyed++ }
             $3 == pid && index($0, "LutinRS activity instance 2 created") { new_instance++ }
             $3 == pid && index($0, "LutinRS activity instance") && index($0, "created") { created++ }
@@ -680,10 +666,79 @@ check_activity_replacement() {
             $3 == pid && index($0, marker) { callbacks++; if ($4 == pid) main++ }
             $3 == pid && index($0, "LutinRS verified typed app-local Intent payload") { payload++ }
                 $3 == pid && index($0, receiver_marker) { received++; if ($4 == pid) receiver_main++ }
-            END { exit !(destroyed == 1 && new_instance == 1 && created == 2 && callbacks == 2 && main == 2 && primitives == 2 && handler == 2 && handler_main == 2 && frame == 2 && frame_main == 2 && main_looper == 2 && worker == 2 && pcm_feed == 2 && dialer == 2 && metadata == 2 && extras == 2 && context == 2 && assets == 2 && asset_names == assets && asset_region == 2 * expected_receiver && asset_buffer == 2 * expected_receiver && asset_decode == 2 * expected_receiver * audio_expected && asset_bytes_decode == asset_decode * (actual_api >= 30) && asset_sealed_direct == asset_bytes_decode && asset_binder_relay == asset_sealed_direct && binder_same_thread == asset_binder_relay && asset_png == 2 * expected_receiver * refresh_expected && sensor == 2 && sensor_direct + sensor_direct_unavailable + sensor_direct_refused == sensor && sensor_restart == 2 && sensor_rate == 2 && sensor_accuracy == 2 && native_window == 2 && shared_memory == 2 && shared_snapshot == 2 && kernel_sealed_memory == 2 * (actual_api >= 30) && native_sealed_image_encode == kernel_sealed_memory && native_image_encode == 2 * refresh_expected && gpu_import + gpu_unavailable == 2 && egl_retired_texture == gpu_import && gpu_sync + gpu_sync_unavailable == gpu_import && gpu_wait + gpu_wait_unavailable == gpu_sync && hardware_buffer == 2 && hardware_read == 2 && hardware_probe + hardware_probe_unavailable == hardware_read && hardware_layout + hardware_layout_unavailable == hardware_read && hardware_read_fence == gpu_sync && hardware_write_fence == gpu_sync && native_loop == 2 && loop_rearm == native_loop && timer_swap == native_loop && native_work_clock == 2 && native_clock_correlation == native_work_clock && native_fd_channel == 2 && native_avc_surface == 2 && native_avc_render == 2 * timeline_expected && native_yuv_planes == 2 && native_yuv_owner == 2 && native_yuv_release == gpu_sync && gpu_sync_merge == gpu_sync && gpu_sync_poll == gpu_sync_merge && native_yuv_buffer == 2 && native_yuv_retired == 2 && native_yuv_async == native_yuv_retired && native_yuv_cancel == native_yuv_async && native_yuv_dataspace == 2 * image_color_expected && native_avc_encode == 2 && av_clock == 2 && native_avc_mp4 == 2 * audio_expected && sealed_avc == native_avc_mp4 * (actual_api >= 30) && f16_gpu_pixels + f16_gpu_unavailable == native_image_encode && native_avc_seek == 2 * audio_expected && native_avc_mux == 2 * audio_expected && native_paired_mux == 2 * audio_expected && native_counter == 2 && native_affinity == native_counter && native_thread_usage == native_affinity && native_directory == 2 && native_atomic_file == 2 && native_atomic_reserve == native_atomic_file && native_file_volume == native_atomic_file && native_app_lease == native_atomic_file && native_atomic_pipe == native_atomic_file && native_pipe_looper == native_atomic_pipe && native_file_range == 2 && native_reserved_copy == native_file_range && binder_reply_into == binder && binder_sealed_reply == binder * (actual_api >= 30) && font_match == 2 * binder_expected && voip_binding == 2 * voip_expected && native_atomic_reload == 2 && audio == 2 * audio_expected && audio_started == audio && audio_sharing == audio && audio_retired_notice == audio && audio_channel_mask == audio * (actual_api >= 32) && audio_capture_optout == audio * (actual_api >= 29) && audio_options == audio * (actual_api >= 32) && audio_tuning == 2 * audio_expected && audio_hardware == 2 * audio_expected * (actual_api >= 34) && audio_release == 2 * audio_expected * (actual_api >= 30) && capacity == 2 && display == 2 && clocks == 2 && contrast == 2 && app_locale == 2 && network_state == 2 && power == 2 && memory == 2 && external == 2 && permission == 2 && resources == 2 && metrics == 2 && configuration == 2 && version == 2 && prefs == 2 && storage == 2 && retained == 2 && bound == 2 && payload == 2 * expected_receiver && received == 2 * expected_receiver && receiver_main == 2 * expected_receiver) }
-        ' <<< "$output"; then
+            END {
+                # The first cold verifier already requires one of these receipts.
+                # The same process must report them again for its replacement.
+                if (!(egl == 2 && image_queue == 2 && image_latest == 2 &&
+                    image_color == 2 * image_color_expected && image_damage == 2 &&
+                    image_metadata == 2 && native_image_packed == 2 * (actual_api >= 33) &&
+                    native_image_decode == 2 * refresh_expected &&
+                    native_image_sample == 2 * refresh_expected &&
+                    native_image_animation == 2 * (actual_api >= 31) &&
+                    native_image_srgb == 2 * refresh_expected &&
+                    native_image_file == 2 * refresh_expected)) exit 1
+                if (!(thermal_native == 2 * thermal_expected &&
+                    thermal_threshold + thermal_threshold_unavailable == thermal_native * (actual_api == 35) &&
+                    performance_hint == 2 * timeline_expected && adpf_group == 2 * timeline_expected &&
+                    adpf_retarget == adpf_group_created * (actual_api >= 34) &&
+                    adpf_structured + adpf_structured_unavailable == adpf_session_observed * (actual_api >= 35) &&
+                    adpf_efficiency + adpf_efficiency_unavailable == adpf_session_observed * (actual_api >= 35))) exit 1
+                if (!(vulkan == 2 && vk_image == 2 && codec == 2 &&
+                    container == 2 * audio_expected && direct_container == 2 * audio_expected &&
+                    atomic_container == 2 * audio_expected && native_frame == 2 &&
+                    native_refresh == 2 * refresh_expected && native_timeline == 2 * timeline_expected &&
+                    voip == 2 * voip_expected && voip_attr == voip && voip_ack == voip)) exit 1
+                exit !(destroyed == 1 && new_instance == 1 && created == 2 && callbacks == 2 && main == 2 && primitives == 2 && handler == 2 && handler_main == 2 && frame == 2 && frame_main == 2 && main_looper == 2 && worker == 2 && pcm_feed == 2 && dialer == 2 && metadata == 2 && extras == 2 && context == 2 && assets == 2 && asset_names == assets && asset_region == 2 * expected_receiver && asset_buffer == 2 * expected_receiver && asset_decode == 2 * expected_receiver * audio_expected && asset_bytes_decode == asset_decode * (actual_api >= 30) && asset_sealed_direct == asset_bytes_decode && asset_binder_relay == asset_sealed_direct && binder_same_thread == asset_binder_relay && asset_png == 2 * expected_receiver * refresh_expected && sensor == 2 && sensor_direct + sensor_direct_unavailable + sensor_direct_refused == sensor && sensor_restart == 2 && sensor_rate == 2 && sensor_accuracy == 2 && native_window == 2 && shared_memory == 2 && shared_snapshot == 2 && kernel_sealed_memory == 2 * (actual_api >= 30) && native_sealed_image_encode == kernel_sealed_memory && native_image_encode == 2 * refresh_expected && gpu_import + gpu_unavailable == 2 && egl_retired_texture == gpu_import && gpu_sync + gpu_sync_unavailable == gpu_import && gpu_wait + gpu_wait_unavailable == gpu_sync && hardware_buffer == 2 && hardware_read == 2 && hardware_probe + hardware_probe_unavailable == hardware_read && hardware_layout + hardware_layout_unavailable == hardware_read && hardware_read_fence == gpu_sync && hardware_write_fence == gpu_sync && native_loop == 2 && loop_rearm == native_loop && timer_swap == native_loop && native_work_clock == 2 && native_clock_correlation == native_work_clock && native_fd_channel == 2 && native_avc_surface == 2 && native_avc_render == 2 * timeline_expected && native_yuv_planes == 2 && native_yuv_owner == 2 && native_yuv_release == gpu_sync && gpu_sync_merge == gpu_sync && gpu_sync_poll == gpu_sync_merge && native_yuv_buffer == 2 && native_yuv_retired == 2 && native_yuv_async == native_yuv_retired && native_yuv_cancel == native_yuv_async && native_yuv_dataspace == 2 * image_color_expected && native_avc_encode == 2 && av_clock == 2 && native_avc_mp4 == 2 * audio_expected && sealed_avc == native_avc_mp4 * (actual_api >= 30) && f16_gpu_pixels + f16_gpu_unavailable == native_image_encode && native_avc_seek == 2 * audio_expected && native_avc_mux == 2 * audio_expected && native_paired_mux == 2 * audio_expected && native_counter == 2 && native_affinity == native_counter && native_thread_usage == native_affinity && native_directory == 2 && native_atomic_file == 2 && native_atomic_reserve == native_atomic_file && native_file_volume == native_atomic_file && native_app_lease == native_atomic_file && native_atomic_pipe == native_atomic_file && native_pipe_looper == native_atomic_pipe && native_file_range == 2 && native_reserved_copy == native_file_range && binder_reply_into == binder && binder_sealed_reply == binder * (actual_api >= 30) && font_match == 2 * binder_expected && voip_binding == 2 * voip_expected && native_atomic_reload == 2 && audio == 2 * audio_expected && audio_started == audio && audio_sharing == audio && audio_retired_notice == audio && audio_channel_mask == audio * (actual_api >= 32) && audio_capture_optout == audio * (actual_api >= 29) && audio_options == audio * (actual_api >= 32) && audio_tuning == 2 * audio_expected && audio_hardware == 2 * audio_expected * (actual_api >= 34) && audio_release == 2 * audio_expected * (actual_api >= 30) && capacity == 2 && display == 2 && clocks == 2 && contrast == 2 && app_locale == 2 && network_state == 2 && power == 2 && memory == 2 && external == 2 && permission == 2 && resources == 2 && metrics == 2 && configuration == 2 && version == 2 && prefs == 2 && storage == 2 && retained == 2 && bound == 2 && payload == 2 * expected_receiver && received == 2 * expected_receiver && receiver_main == 2 * expected_receiver)
+            }
+        '
+}
+
+# Run the exact same parser on the observed log with one graphics receipt
+# removed and then duplicated. A missing or repeated receipt must not pass.
+check_replacement_receipt_verifier() {
+    local pid=$1 output=$2 modified mode
+    for mode in remove duplicate; do
+        modified=$(awk -v pid="$pid" -v mode="$mode" '
+            $3 == pid && index($0, "LutinRS verified native EGL own pbuffer rendering") {
+                hits++
+                if (hits == 2) {
+                    if (mode == "duplicate") print
+                    if (mode == "remove") next
+                }
+            }
+            { print }
+            END { if (hits != 2) exit 1 }
+        ' <<< "$output") || return 1
+        if check_activity_replacement_log "$pid" <<< "$modified"; then
+            printf 'Activity replacement verifier accepted EGL receipt mutation: %s.\n' "$mode" >&2
+            return 1
+        fi
+    done
+    printf 'Activity replacement verifier rejected missing and duplicate EGL receipts.\n'
+}
+
+# Replace only this disposable demo task, not the process. The Android flags
+# finish the old Activity and create a new root; never treat a restarted PID
+# as recreation. This is a replacement test, not configuration-change coverage.
+# am does not accept the long-form new-task option on API 35. Use the documented
+# FLAG_ACTIVITY_NEW_TASK (0x10000000) | FLAG_ACTIVITY_CLEAR_TASK (0x00008000).
+check_activity_replacement() {
+    local pid=$1 output='' start=''
+    start=$(adb_cmd shell am start -W -f 0x10008000 -n "$launch" \
+        -a dev.lutinrs.SMOKE -d lutinrs-smoke://fixture -t text/plain \
+        --ez lutinrs-test-virtual-sensor true --ez lutinrs-smoke-bool true --ez lutinrs-smoke-false false \
+        --el lutinrs-smoke-long -9876543210123 \
+        --ei lutinrs-smoke-count -17 --es lutinrs-smoke-text callback-fixture | tr -d '\r')
+    printf '%s\n' "$start" >&2
+    grep -q '^Status: ok$' <<< "$start"
+    local matched=0
+    for (( attempt=0; attempt<20; attempt++ )); do
+        require_same_process "$pid" || return 1
+        output=$(adb_cmd logcat -d --pid="$pid" -v threadtime -s 'lutinrs-demo:I' '*:S')
+        if check_activity_replacement_log "$pid" <<< "$output"; then
             # Observe a second sample, to reject late double registration.
             if [[ $matched == 1 ]]; then
+                check_replacement_receipt_verifier "$pid" "$output" || return 1
                 printf '%s\n' "$output" >&2
                 printf 'Activity replacement verified in process %s; one callback per instance.\n' "$pid"
                 return 0
