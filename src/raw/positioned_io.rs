@@ -15,6 +15,7 @@ const _: () = {
 #[link(name = "c")]
 unsafe extern "C" {
     fn preadv64(fd: i32, iov: *const NativeIoVec, count: i32, offset: i64) -> isize;
+    fn posix_fadvise64(fd: i32, offset: i64, length: i64, advice: i32) -> i32;
 }
 
 pub(super) struct ScatterRead {
@@ -57,4 +58,26 @@ pub(super) fn read_bounded_at(
         return Err(io::Error::new(io::ErrorKind::InvalidData, "native scatter read exceeded extent"));
     }
     Ok(ScatterRead { bytes, requested })
+}
+
+/// Request read-ahead for one interval inside the caller's authorized file
+/// window. The zero-length kernel convention (to EOF) must never escape.
+pub(super) fn hint_read_ahead(
+    file: BorrowedFd<'_>, offset: u64, length: u64,
+) -> io::Result<()> {
+    const POSIX_FADV_WILLNEED: i32 = 3;
+    if length == 0 {
+        return Ok(());
+    }
+    if offset.checked_add(length).is_none_or(|end| end > i64::MAX as u64) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "read-ahead exceeds off64_t"));
+    }
+    // SAFETY: live fd, positive bounded range and fixed Bionic advice.
+    // posix_fadvise64 returns the errno itself, not -1 with thread errno.
+    let status = unsafe { posix_fadvise64(file.as_raw_fd(), offset as i64, length as i64, POSIX_FADV_WILLNEED) };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(status))
+    }
 }

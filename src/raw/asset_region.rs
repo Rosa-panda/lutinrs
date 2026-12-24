@@ -113,6 +113,18 @@ impl AssetRegion {
         self.length == 0
     }
 
+    /// Ask the kernel to read ahead within this stored asset window without
+    /// mapping bytes or moving the cursor. The operating system may align
+    /// or ignore the hint; this does not prove the pages are resident.
+    /// A zero-length range is a no-op, not a request for the rest of the APK.
+    #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+    pub fn hint_read_ahead(&self, offset: u64, length: u64) -> io::Result<()> {
+        if offset > self.length || length > self.length - offset {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "read-ahead outside APK asset extent"));
+        }
+        super::positioned_io::hint_read_ahead(self.file.as_fd(), self.start + offset, length)
+    }
+
     /// Open an independently owned, bounded window of this stored asset.
     /// Offsets are relative to this view; nested windows can never expand
     /// into the parent prefix, suffix or adjacent APK entries.
@@ -336,6 +348,11 @@ mod tests {
         let parent = AssetRegion::new(file, start as i64, 7).unwrap();
         let mut child = parent.subregion(1, 5).unwrap();
         child.seek(SeekFrom::Start(1)).unwrap();
+        child.hint_read_ahead(1, 4).unwrap();
+        child.hint_read_ahead(5, 0).unwrap();
+        assert_eq!(child.hint_read_ahead(5, 1).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(child.hint_read_ahead(1, u64::MAX).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(child.stream_position().unwrap(), 1);
         // SAFETY: unlinked test file; no writer is used after setup.
         assert_eq!(unsafe { child.map_read(4) }.err().unwrap().kind(), io::ErrorKind::InvalidInput);
         let mapping = unsafe { child.map_read(5) }.unwrap();

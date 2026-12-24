@@ -7703,6 +7703,14 @@ fn verify_app_assets(
             return Err("APK subregion escaped the parent or moved its cursor".into());
         }
         drop(view);
+        nested.hint_read_ahead(0, 3)?;
+        nested.hint_read_ahead(3, 0)?;
+        if nested.hint_read_ahead(2, 2).is_ok() || nested.hint_read_ahead(1, u64::MAX).is_ok()
+            || nested.stream_position()? != 0 || region.stream_position()? != 1
+        {
+            return Err("asset read-ahead escaped the nested window or changed its cursor".into());
+        }
+        log::info!("LutinRS verified native read-ahead hint on a bounded APK asset without moving its cursor");
         // SAFETY: this is a stored fixture in the immutable installed test APK.
         if unsafe { nested.map_read(2) }.is_ok() {
             return Err("asset mapping accepted an undersized budget".into());
