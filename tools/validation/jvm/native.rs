@@ -1970,6 +1970,36 @@ extern "system" fn Java_JniSmoke_storage(
     0
 }
 
+// Purely synthetic host call identifier; no platform Telecom service exists here.
+#[no_mangle]
+extern "system" fn Java_JniSmoke_voipCallId(
+    ptr: *mut c_void, _: *mut c_void, control: *mut c_void, throwing: u8,
+) -> i32 {
+    use raw::android::VoipControlError;
+    use telecom_state::{AppCallSession, CallDirection, TransactionError};
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let vm = env.java_vm().unwrap();
+    let control = NonNull::new(control).unwrap();
+    let mut session = AppCallSession::new(CallDirection::Outgoing).unwrap();
+    let unrelated = AppCallSession::new(CallDirection::Outgoing).unwrap();
+    let owner = unsafe { env.retain_app_voip_control(&vm, control, &session) }.unwrap();
+    assert_eq!(owner.call_id(&env, &unrelated), Err(VoipControlError::WrongTransaction));
+    session.platform_ready(true).unwrap();
+    let result = owner.call_id(&env, &session);
+    if throwing != 0 {
+        if result != Err(VoipControlError::Jni(Error::PendingException)) || !env.exception_pending().unwrap() {
+            std::process::abort();
+        }
+        return 0;
+    }
+    let id = result.unwrap();
+    assert_eq!(id.as_bytes(), 0x8123456789ABCDEFFEDCBA9876543210_u128.to_be_bytes());
+    assert_eq!(format!("{id:?}"), "AppVoipCallId(<redacted>)");
+    session.platform_closed();
+    assert_eq!(owner.call_id(&env, &session), Err(VoipControlError::State(TransactionError::NotReady)));
+    0
+}
+
 // Strictly synthetic Java Consumer, not a Telecom service or actual call.
 #[no_mangle]
 extern "system" fn Java_JniSmoke_voipControl(

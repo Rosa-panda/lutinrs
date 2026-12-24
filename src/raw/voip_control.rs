@@ -2,7 +2,7 @@
 //! No carrier call, account registration, or call creation API.
 use super::super::{Env, Error, JValue, LocalInstance, Vm, VmGlobalInstance};
 use super::{
-    calls::method_id, VoipEndpointKind, VoipRouteCatalog, VoipRouteChoice, VoipRouteError,
+    calls::method_id, voip_account::object, VoipEndpointKind, VoipRouteCatalog, VoipRouteChoice, VoipRouteError,
 };
 use crate::telecom_state::{
     AppCallSession, CallOrigin, CallPhase, CallTransition, Completion, PendingTransition,
@@ -124,6 +124,31 @@ pub(super) unsafe fn retain_object<'owner, 'vm>(
         "VoIP control object",
     )?);
     vm.keep_instance(&local)
+}
+
+/// Identifier Telecom assigned to this app's own delivered CallControl.
+/// This is only for in-app correlation; it is not a phone number, session
+/// token, authority to control a call, or a key for looking up other calls.
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub struct AppVoipCallId([u8; 16]);
+impl core::fmt::Debug for AppVoipCallId {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("AppVoipCallId(<redacted>)")
+    }
+}
+impl AppVoipCallId {
+    /// The two Java UUID halves in network byte order. No string allocation.
+    /// Keep the identifier within the app unless sharing is explicitly intended.
+    pub const fn as_bytes(self) -> [u8; 16] {
+        self.0
+    }
+
+    fn from_uuid_halves(most: i64, least: i64) -> Self {
+        let mut bytes = [0; 16];
+        bytes[..8].copy_from_slice(&most.to_be_bytes());
+        bytes[8..].copy_from_slice(&least.to_be_bytes());
+        Self(bytes)
+    }
 }
 
 /// VM-owned reference to the exact control object for one app session.
@@ -285,6 +310,58 @@ impl Env<'_> {
 }
 
 impl<'owner, 'vm> AppVoipControl<'owner, 'vm> {
+    /// Read the platform ID from this application's exact retained control.
+    /// Refuses a different, disconnected or uncertain local session before
+    /// touching JNI. Does not start a call, invoke a control operation, or
+    /// enumerate any calls. A retained ID cannot authorize later actions.
+    pub fn call_id(
+        &self,
+        env: &Env<'_>,
+        session: &AppCallSession,
+    ) -> Result<AppVoipCallId, VoipControlError> {
+        if session.identity() != self.session {
+            return Err(VoipControlError::WrongTransaction);
+        }
+        if matches!(session.phase(), CallPhase::Disconnected | CallPhase::Uncertain) {
+            return Err(TransactionError::NotReady.into());
+        }
+        self.vm.check_env(env)?;
+        let control = self.control.local(env)?;
+        let control_class = env.find_class(CONTROL)?;
+        let getter = method_id(
+            env, &control_class, c"getCallId", c"()Landroid/os/ParcelUuid;", "app CallControl ID",
+        )?;
+        // SAFETY: this exact retained reference was checked as CallControl
+        // at admission; the method has the public API 34 descriptor.
+        let parcel = unsafe { object(env, control.0.ptr, getter, &[], "app call ID")? };
+        let parcel_class = env.find_class(c"android/os/ParcelUuid")?;
+        if !unsafe { parcel_class.is_instance(parcel.ptr)? } {
+            return Err(VoipControlError::WrongObject);
+        }
+        let get_uuid = method_id(env, &parcel_class, c"getUuid", c"()Ljava/util/UUID;", "app call UUID")?;
+        // SAFETY: getUuid() is the exact public method on this live ParcelUuid.
+        let uuid = unsafe { object(env, parcel.ptr, get_uuid, &[], "app call UUID")? };
+        let uuid_class = env.find_class(c"java/util/UUID")?;
+        if !unsafe { uuid_class.is_instance(uuid.ptr)? } {
+            return Err(VoipControlError::WrongObject);
+        }
+        let table = env.ready_table()?;
+        let call = unsafe { addr_of!((*table).call_long_method_a).read() }
+            .ok_or(Error::MissingFunction("CallLongMethodA"))?;
+        let read = |name| {
+            let getter = method_id(env, &uuid_class, name, c"()J", "app call UUID half")?;
+            // SAFETY: both UUID getters take zero arguments and return jlong.
+            let half = unsafe { call(env.ptr.as_ptr(), uuid.ptr.as_ptr(), getter.as_ptr(), core::ptr::null()) };
+            if env.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+            Ok(half)
+        };
+        let most = read(c"getMostSignificantBits")?;
+        let least = read(c"getLeastSignificantBits")?;
+        Ok(AppVoipCallId::from_uuid_halves(most, least))
+    }
+
     /// Submit a deliberate user selection for this application's active
     /// VoIP call, using only an original endpoint from the current catalog.
     /// It does not request a carrier/device-wide route or streaming.

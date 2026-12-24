@@ -41,6 +41,7 @@ public final class JniSmoke {
         return communicationAudioFixture(context, mode,
                 new android.media.AudioDeviceInfo(12, 2), new android.media.AudioDeviceInfo(99, 2));
     }
+    private static native int voipCallId(Object control, boolean throwing);
     private static native int voipControl(
             android.telecom.CallControl control, java.util.concurrent.Executor executor,
             android.os.OutcomeReceiver<Void, android.telecom.CallException> activation,
@@ -576,6 +577,17 @@ public final class JniSmoke {
         if (communicationAudio(retryContext, 3) != 0 || retryContext.audio.abandons != 2 || retryContext.audio.active != null)
             throw new AssertionError("focus cleanup retry mismatch");
         java.util.ArrayList<Boolean> callbackResults = new java.util.ArrayList<>();
+        var idControl = new android.telecom.CallControl();
+        if (voipCallId(idControl, false) != 0 || idControl.idReads != 1)
+            throw new AssertionError("own VoIP ID should only be read for the matching live session");
+        var failingIdControl = new android.telecom.CallControl();
+        failingIdControl.throwOnReadId = true;
+        try {
+            voipCallId(failingIdControl, true);
+            throw new AssertionError("CallControl ID exception disappeared");
+        } catch (IllegalArgumentException expected) {
+            if (!"synthetic ID failure".equals(expected.getMessage()) || failingIdControl.idReads != 1) throw expected;
+        }
         var control = new android.telecom.CallControl();
         var results = new java.util.ArrayList<Boolean>();
         android.os.OutcomeReceiver<Void, android.telecom.CallException> onActive =

@@ -176,6 +176,21 @@ method descriptor; it never invokes a real endpoint change. This is not
 a global audio-device, carrier call or hardware-routing control.
 
 
+### Correlate an already-delivered app control without another call operation
+
+`AppVoipControl::call_id` reads the public API 34
+[CallControl ID](https://developer.android.com/reference/android/telecom/CallControl#getCallId())
+from the exact retained control. The UUID's bytes are copied into an
+opaque, equality-comparable Rust value with redacted debug output.
+An unrelated, disconnected, or uncertain session is refused before JNI.
+Do not use the ID as a transaction token, permission, or key to access
+other calls. The host CheckJNI fixture verifies synthetic high-bit UUID
+values, wrong-session and retired refusal, and a preserved Java exception.
+
+Source implementation: [pinned AOSP CallControl](https://android.googlesource.com/platform/frameworks/base/+/412454e5731d/telecomm/java/android/telecom/CallControl.java).
+This reads only an already-delivered control; it does not place, answer,
+monitor, or enumerate calls.
+
 ### Explicit local VoIP hang-up
 
 `AppVoipControl::submit_disconnect` accepts only a deliberate local user

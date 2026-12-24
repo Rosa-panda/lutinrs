@@ -124,7 +124,7 @@ pub use voip_handshake::{VoipAckBudget, VoipAckBudgetError};
 #[path = "voip_control.rs"]
 mod voip_control;
 pub use voip_control::{
-    AppVoipControl, AppVoipOutcome, AppVoipRouteOutcome, VoipControlError, VoipFailureCode,
+    AppVoipCallId, AppVoipControl, AppVoipOutcome, AppVoipRouteOutcome, VoipControlError, VoipFailureCode,
     VoipFailureDisposition, VoipFailureReport, VoipRouteOutcomeStatus,
 };
 #[path = "voip_admission.rs"]

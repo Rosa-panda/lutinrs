@@ -4,6 +4,13 @@ import android.os.OutcomeReceiver;
 import java.util.concurrent.Executor;
 
 public final class CallControl {
+    public int idReads;
+    public boolean throwOnReadId;
+    public android.os.ParcelUuid getCallId() {
+        idReads++;
+        if (throwOnReadId) throw new IllegalArgumentException("synthetic ID failure");
+        return new android.os.ParcelUuid(new java.util.UUID(0x8123456789ABCDEFL, 0xFEDCBA9876543210L));
+    }
     public int activeRequests;
     public int inactiveRequests;
     public int routeRequests;

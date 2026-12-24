@@ -864,6 +864,17 @@ public final class TelecomBindingProbe extends Instrumentation {
         start();
     }
 
+    private static boolean verifyPublicCallIdContract() {
+        try {
+            return android.telecom.CallControl.class.getMethod("getCallId").getReturnType() == android.os.ParcelUuid.class
+                    && android.os.ParcelUuid.class.getMethod("getUuid").getReturnType() == java.util.UUID.class
+                    && java.util.UUID.class.getMethod("getMostSignificantBits").getReturnType() == long.class
+                    && java.util.UUID.class.getMethod("getLeastSignificantBits").getReturnType() == long.class;
+        } catch (ReflectiveOperationException missing) {
+            return false;
+        }
+    }
+
     @Override public void onStart() {
         Bundle output = new Bundle();
         int result = Activity.RESULT_CANCELED;
@@ -874,6 +885,9 @@ public final class TelecomBindingProbe extends Instrumentation {
                 output.putString("lutinrs_binding", "verified own protected Telecom service resolution on ART");
                 output.putString("lutinrs_private_service", "verified exact own non-exported service preflight without binding");
                 output.putString("lutinrs_own_account", "verified absent prepared own Telecom account on ART");
+                if (Build.VERSION.SDK_INT >= 34 && verifyPublicCallIdContract()) {
+                    output.putString("lutinrs_voip_call_id_contract", "verified public CallControl ParcelUuid and UUID getter signatures without creating a call");
+                }
                 int privateStatus = checkPrivateBinding(getTargetContext());
                 if (privateStatus == 0) {
                     output.putString("lutinrs_private_bind", "verified same-app bind delivery and one-shot unbind on ART");
