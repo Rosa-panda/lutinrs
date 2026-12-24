@@ -45,6 +45,7 @@ public final class JniSmoke {
     private static native int intArrayRegion(int[] values, Object wrong);
     private static native int shortArrayRegion(short[] values, Object wrong);
     private static native int charArrayRegion(char[] values, Object wrong);
+    private static native int booleanArrayRegion(boolean[] values, Object wrong);
     private static native int floatBitsRegion(float[] values, Object wrong);
     private static native int doubleBitsRegion(double[] values, Object wrong);
     private static native int voipCallId(Object control, boolean throwing);
@@ -891,6 +892,13 @@ public final class JniSmoke {
                 || !java.util.Arrays.equals(chars, new char[] {11, 0xd800, 0, 33})
                 || !java.util.Arrays.equals(notChar, new short[] {4, 6})) {
             throw new AssertionError("JNI char region did not preserve raw UTF-16 units and adjacent values");
+        }
+        boolean[] flags = {true, false, true, false};
+        int[] notBoolean = {4, 6};
+        if (booleanArrayRegion(flags, notBoolean) != 0
+                || !java.util.Arrays.equals(flags, new boolean[] {true, true, false, false})
+                || !java.util.Arrays.equals(notBoolean, new int[] {4, 6})) {
+            throw new AssertionError("JNI boolean region touched an invalid value or neighboring item");
         }
         System.out.println("Direct JNI smoke passed");
     }

@@ -9216,3 +9216,36 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     }
     0
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyBooleanArrayRegion(
+    ptr: *mut c_void, _: *mut c_void, values: *mut c_void, wrong: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::Error;
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 921 };
+    let (Some(values), Some(wrong)) = (NonNull::new(values), NonNull::new(wrong)) else { return 922 };
+    let mut read = [0x55_u8; 2];
+    if unsafe { env.boolean_array_region_into(wrong, 0, &mut read) } != Err(Error::UnexpectedJavaType("boolean[]"))
+        || unsafe { env.boolean_array_region_from(wrong, 0, &[1]) } != Err(Error::UnexpectedJavaType("boolean[]"))
+        || unsafe { env.boolean_array_region_into(values, 3, &mut read) } != Err(Error::ArrayTooLarge)
+        || read != [0x55; 2]
+    {
+        return 923;
+    }
+    if unsafe { env.boolean_array_region_into(values, 1, &mut read) }.is_err() || read != [0, 1] {
+        return 924;
+    }
+    if unsafe { env.boolean_array_region_from(values, 1, &[1, 2]) } != Err(Error::InvalidBooleanArrayValue)
+        || unsafe { env.boolean_array_region_into(values, 1, &mut read) }.is_err() || read != [0, 1]
+    {
+        return 925;
+    }
+    if unsafe { env.boolean_array_region_from(values, 3, &[1, 1]) } != Err(Error::ArrayTooLarge)
+        || unsafe { env.boolean_array_region_from(values, 4, &[]) }.is_err()
+        || unsafe { env.boolean_array_region_into(values, 4, &mut []) }.is_err()
+        || unsafe { env.boolean_array_region_from(values, 1, &[1, 0]) }.is_err()
+    {
+        return 926;
+    }
+    0
+}
