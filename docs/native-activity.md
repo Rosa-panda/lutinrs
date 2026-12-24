@@ -55,8 +55,11 @@ queue callbacks, verifies a warm resume without another create, and
 posts a single synthetic tap only after confirming this disposable emulator
 app has focus. Its Rust input handler requests normal finish on the verified
 touch-up. The test requires that same Activity's managed queue to detach
-before Destroy, with balanced queue lifetimes and no dispatch error. There is
-no global input capture or interaction with another window.
+before Destroy, with balanced queue lifetimes and no dispatch error. The
+density-change fixture then starts a separate process with no finish-on-touch
+flag. Both resource callbacks must reach that same second Activity, and the
+test restores the prior density override. There is no global input capture
+or interaction with another window.
 
 The independent fixture records a distinct instance identity for each create. Android may legitimately recreate the Activity during initial configuration before attaching its window; verification now checks balanced earlier lifetimes and one settled main-thread instance, then requires that exact instance and PID to survive warm pause/resume. A new finish launch must have a distinct process and balanced create/destroy events. This does not treat a restarted or unbalanced Activity as success.
 
@@ -189,6 +192,41 @@ and [AOSP getters](https://android.googlesource.com/platform/frameworks/base/+/f
 define the types and time base. The fixture checks explicit values in
 Java, then independently checks the Rust snapshot after Java recycles
 its original. No event is injected or intercepted.
+
+### Track contacts across reordered events
+
+Use `MotionEvent::contact_change()` to update gesture state. Remember the ID
+on `Pressed`, complete the contact on `Released`, and discard it without
+committing a click or stroke on `PointerCancelled`. A `GestureCancelled`
+invalidates the entire gesture, not a pointer at index zero. Movement does
+not carry a contact transition. Hold IDs only within the gesture; Android
+can reuse them later, and pointer indices can change between events.
+
+To read two active contacts into fixed-size arrays from the same event:
+
+```rust
+use lutin_android_bridge::native::{InputError, MotionAxis, MotionEvent, MotionSampleTime};
+
+fn sample_pair(event: &MotionEvent<'_>, ids: [i32; 2]) -> Result<([f32; 4], i64), InputError> {
+    let mut xy = [0.0; 4];
+    let mut time = [0];
+    let mut contacts = [None; 2];
+    event.axes_for_pointer_ids_into(
+        &ids, &[MotionSampleTime::Current], &[MotionAxis::X, MotionAxis::Y],
+        &mut xy, &mut time, &mut contacts,
+    )?;
+    Ok((xy, time[0]))
+}
+```
+
+Coordinates are local, in the caller's ID order. The timestamp is the
+event's monotonic time in nanoseconds. Use `MotionSampleTime::Historical`
+only for existing history slots of this event. If any ID is absent,
+`PointerOutOfRange` is returned without changing any output buffer. This
+does not wait for the missing contact or fall back to another index. The
+API 35 fixture copies two synthetic events with opposite pointer ordering
+and validates single-contact versus whole-gesture cancellation separately;
+neither is evidence of physical palm rejection.
 
 ### Explicit committed system Back (API 33+)
 
