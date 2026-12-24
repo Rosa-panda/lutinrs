@@ -37,7 +37,7 @@ impl<'thread> raw::Env<'thread> {
         let function = NonNull::new((callback as *const ()).cast_mut().cast())
             .expect("a Rust function pointer is nonnull");
         let bindings = [NativeBinding { method: METHOD, function }];
-        unsafe { binding::bind_embedded(self, parent, &spec, &bindings) }.map(Some)
+        unsafe { binding::bind_embedded(self, parent, &spec, dex, &bindings) }.map(Some)
     }
 }
 
