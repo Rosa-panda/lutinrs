@@ -19,3 +19,8 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_output_spatialization=
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_output_content_type=verified unstarted media speech readback and refusal to change voice preset to music' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_output_generation=verified old unstarted PCM input and notices retire without affecting a fresh AAudio stream' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1
+
+back=$(adb_ci shell am instrument -w -r -e backFixture true "$component" | tr -d '\r')
+printf '%s\n' "$back"
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_committed_app_back=verified system Back on two foreground Activity instances and default navigation after unregister' <<< "$back")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$back")" = 1

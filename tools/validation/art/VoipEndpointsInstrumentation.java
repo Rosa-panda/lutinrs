@@ -491,6 +491,10 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private String documentGrantPhase;
     private boolean proximityFixture;
     private boolean liveAudioFocusFixture;
+    private boolean backFixture;
+    private static native int installOwnBack(Activity activity, ClassLoader loader);
+    private static native int uninstallOwnBack();
+    private static native int ownBackDeliveries();
     private static native AudioManager.OnAudioFocusChangeListener newLiveAudioFocusFixture(ClassLoader loader);
     private static native void armLiveAudioFocusFixture(int handlerTid);
     private static native int liveAudioFocusPhase();
@@ -501,6 +505,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         super.onCreate(arguments);
         documentGrantPhase = arguments == null ? null : arguments.getString("documentGrantPhase");
         liveAudioFocusFixture = arguments != null && "true".equals(arguments.getString("liveAudioFocusFixture"));
+        backFixture = arguments != null && "true".equals(arguments.getString("backFixture"));
         proximityFixture = arguments != null && "true".equals(arguments.getString("proximityFixture"));
         start();
     }
@@ -706,7 +711,96 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         finish(code, result);
     }
 
+    private void waitForCommittedBack(int expected) throws InterruptedException {
+        long deadline = android.os.SystemClock.elapsedRealtime() + 2500;
+        while (ownBackDeliveries() < expected && android.os.SystemClock.elapsedRealtime() < deadline) {
+            Thread.sleep(15);
+        }
+        waitForIdleSync();
+        if (ownBackDeliveries() != expected) {
+            throw new IllegalStateException("Back count " + ownBackDeliveries() + ", expected " + expected);
+        }
+    }
+
+    private void runBackFixture() {
+        Bundle result = new Bundle();
+        int code = Activity.RESULT_CANCELED;
+        AudioFocusFixtureActivity current = null;
+        try {
+            System.loadLibrary("lutinrs_runnable_demo");
+            int count = ownBackDeliveries();
+            for (int generation = 0; generation < 2; generation++) {
+                current = (AudioFocusFixtureActivity) startActivitySync(
+                        new android.content.Intent(getTargetContext(), AudioFocusFixtureActivity.class)
+                                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+                if (!current.awaitWindowFocus()) throw new IllegalStateException("Back fixture not foreground");
+                final AudioFocusFixtureActivity window = current;
+                final int[] status = {-1};
+                runOnMainSync(new Runnable() {
+                    @Override public void run() {
+                        status[0] = installOwnBack(window, window.getClassLoader());
+                    }
+                });
+                if (status[0] != 0) throw new IllegalStateException("Back install " + status[0]);
+
+                // Exercise Android's ordinary Back input path; do not call
+                // OnBackInvokedCallback.onBackInvoked directly.
+                sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+                waitForCommittedBack(++count);
+                runOnMainSync(new Runnable() {
+                    @Override public void run() {
+                        if (window.isFinishing() || window.isDestroyed()) {
+                            status[0] = -2;
+                        } else {
+                            status[0] = uninstallOwnBack();
+                        }
+                    }
+                });
+                if (status[0] != 0) throw new IllegalStateException("Back uninstall " + status[0]);
+
+                // Root Activity Back may finish or background the task,
+                // depending on launcher configuration and Android version.
+                sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+                long deadline = android.os.SystemClock.elapsedRealtime() + 2500;
+                final boolean[] left = {false};
+                while (!left[0] && android.os.SystemClock.elapsedRealtime() < deadline) {
+                    runOnMainSync(new Runnable() {
+                        @Override public void run() {
+                            left[0] = window.isFinishing() || window.isDestroyed() || !window.hasWindowFocus();
+                        }
+                    });
+                    if (!left[0]) Thread.sleep(15);
+                }
+                if (!left[0] || ownBackDeliveries() != count)
+                    throw new IllegalStateException("normal Back did not resume after unregister");
+                runOnMainSync(new Runnable() {
+                    @Override public void run() { window.finish(); }
+                });
+                waitForIdleSync();
+                current = null;
+            }
+            result.putString("lutinrs_committed_app_back",
+                    "verified system Back on two foreground Activity instances and default navigation after unregister");
+            code = Activity.RESULT_OK;
+        } catch (Throwable failure) {
+            result.putString("error", failure.toString());
+        } finally {
+            final AudioFocusFixtureActivity cleanup = current;
+            runOnMainSync(new Runnable() {
+                @Override public void run() {
+                    uninstallOwnBack();
+                    if (cleanup != null) cleanup.finish();
+                }
+            });
+        }
+        finish(code, result);
+    }
+
     @Override public void onStart() {
+        if (backFixture) {
+            runBackFixture();
+            return;
+        }
         if (liveAudioFocusFixture) {
             runLiveAudioFocusFixture();
             return;

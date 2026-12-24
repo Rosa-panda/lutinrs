@@ -20,6 +20,9 @@ pub mod runtime;
 pub use dex::Method;
 mod spec;
 pub use spec::InterfaceSpec;
+mod app_back_dex;
+pub use app_back_dex::{app_back_listener_spec, AppBackInvokedCallback};
+
 mod communication_route_dex;
 pub use communication_route_dex::{
     audio_focus_listener_spec, communication_route_listener_spec, AppAudioFocusChangeCallback,

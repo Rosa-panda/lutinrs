@@ -183,6 +183,26 @@ define the types and time base. The fixture checks explicit values in
 Java, then independently checks the Rust snapshot after Java recycles
 its original. No event is injected or intercepted.
 
+### Explicit committed system Back (API 33+)
+
+Build the app-owned callback through `app_back_listener_spec`, bind it
+through the app class loader, then prepare and activate one registration
+through `MainThread`. The Activity must allow Android's
+[system Back callbacks](https://developer.android.com/reference/android/window/OnBackInvokedCallback)
+in its manifest. Registration is opt-in, uses default priority and is
+local to that Activity's dispatcher. It is not a legacy key intercept,
+gesture-progress callback, or a change to the standalone starter.
+
+Callback handlers must call `accepts` before touching Rust app state.
+It checks the exact fresh receiver and whether its window is still
+active. `close` retires local delivery before calling Android with the
+same callback object; it may be retried after a Java exception. This
+matters because the
+[Android dispatcher](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/window/WindowOnBackInvokedDispatcher.java#L364-L445)
+can have already posted work. Explicitly close when the app no longer
+handles Back or when its Activity exits. Do not assume that masking a
+late callback cancels an already committed system navigation.
+
 ### Saved-state handoff across process death
 
 The direct NativeActivity fixture uses an opt-in synthetic binary payload

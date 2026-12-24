@@ -123,6 +123,10 @@ pub use voip_account::{
 };
 #[path = "communication_audio.rs"]
 mod communication_audio;
+#[path = "app_back.rs"]
+mod app_back;
+pub use app_back::{AppBackError, AppBackRegistration};
+
 #[path = "app_audio_focus.rs"]
 mod app_audio_focus;
 pub use app_audio_focus::{

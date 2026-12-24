@@ -242,7 +242,8 @@ def build(source, callback, cli, sdk, platform, abi, output, voip_art=False):
         )
         client = (
             f'<activity android:name="{DOCUMENT_GRANT_CLIENT}" android:exported="false" />'
-            f'<activity android:name="{AUDIO_FOCUS_CLIENT}" android:exported="false" />'
+            f'<activity android:name="{AUDIO_FOCUS_CLIENT}" android:exported="false" '
+            f'android:enableOnBackInvokedCallback="true" />'
             if voip_art else ""
         )
         manifest.write_text(MANIFEST.replace("<!--instrumentation-fixtures-->", instruments)

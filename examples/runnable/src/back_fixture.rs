@@ -1,0 +1,84 @@
+//! Disposable API 35 own Activity Back acceptance, not normal demo navigation.
+use core::{ffi::c_void, ptr::NonNull, sync::atomic::{AtomicI32, Ordering}};
+use std::{cell::RefCell, sync::OnceLock};
+use lutin_android_bridge::raw::{android::AppBackRegistration, Env, Vm};
+
+static VM: OnceLock<Vm<'static>> = OnceLock::new();
+static DELIVERIES: AtomicI32 = AtomicI32::new(0);
+thread_local! {
+    static REGISTRATION: RefCell<Option<AppBackRegistration<'static, 'static>>> =
+        const { RefCell::new(None) };
+}
+
+unsafe extern "system" fn on_back(raw: *mut c_void, receiver: *mut c_void) {
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return };
+    let Ok(Some(main)) = env.android_main_thread() else { return };
+    let Some(receiver) = NonNull::new(receiver) else { return };
+    REGISTRATION.with(|slot| {
+        if let Ok(slot) = slot.try_borrow() {
+            if slot.as_ref().is_some_and(|guard| unsafe { guard.accepts(&main, receiver) }.unwrap_or(false)) {
+                DELIVERIES.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    });
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_installOwnBack(
+    raw: *mut c_void,
+    _: *mut c_void,
+    activity: *mut c_void,
+    loader: *mut c_void,
+) -> i32 {
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 1 };
+    let Ok(Some(main)) = env.android_main_thread() else { return 2 };
+    let (Some(activity), Some(loader)) = (NonNull::new(activity), NonNull::new(loader)) else { return 3 };
+    let Ok(vm) = env.java_vm() else { return 4 };
+    // SAFETY: this Android instrumentation process owns one ART VM for
+    // the entire process lifetime. No fixture destroys or replaces it.
+    let Ok(stable) = (unsafe { Vm::from_raw(vm.as_raw()) }) else { return 5 };
+    let owner = VM.get_or_init(|| stable);
+    let Ok(Some(class)) = (unsafe {
+        env.bind_app_back_listener_class(
+            Some(loader), "Ldev/lutinrs/runnable/OwnBackListener;",
+            include_bytes!(concat!(env!("OUT_DIR"), "/app-back-listener.dex")), on_back,
+        )
+    }) else { return 6 };
+    REGISTRATION.with(|slot| {
+        let Ok(mut slot) = slot.try_borrow_mut() else { return 7 };
+        if slot.is_some() {
+            return 8;
+        }
+        let Ok(Some(mut registration)) = (unsafe { main.prepare_app_back(owner, activity, &class) })
+        else { return 9 };
+        if registration.activate(&main).is_err() {
+            return 10;
+        }
+        *slot = Some(registration);
+        0
+    })
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_uninstallOwnBack(
+    raw: *mut c_void, _: *mut c_void,
+) -> i32 {
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 1 };
+    let Ok(Some(main)) = env.android_main_thread() else { return 2 };
+    REGISTRATION.with(|slot| {
+        let Ok(mut slot) = slot.try_borrow_mut() else { return 3 };
+        let Some(guard) = slot.as_mut() else { return 0 };
+        if guard.close(&main).is_err() {
+            return 4;
+        }
+        *slot = None;
+        0
+    })
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_ownBackDeliveries(
+    _: *mut c_void, _: *mut c_void,
+) -> i32 {
+    DELIVERIES.load(Ordering::Acquire)
+}

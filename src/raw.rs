@@ -404,6 +404,12 @@ impl Drop for Attachment {
 }
 
 impl<'vm> Vm<'vm> {
+    /// Borrow the raw JavaVM pointer. This does not extend its lifetime
+    /// or transfer ownership of the VM.
+    pub fn as_raw(&self) -> *mut c_void {
+        self.ptr.as_ptr().cast()
+    }
+
     /// Borrow a VM supplied by the Android app or the JVM.
     ///
     /// # Safety
