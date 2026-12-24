@@ -38,9 +38,12 @@ const _: () = {
 const SYNC_IOC_FILE_INFO: i32 =
     ((3_u32 << 30) | ((core::mem::size_of::<SyncFileInfo>() as u32) << 16) | ((b'>' as u32) << 8) | 4) as i32;
 const ENOTTY: i32 = 25;
+const F_GETFD: i32 = 1;
+const FD_CLOEXEC: i32 = 1;
 #[link(name = "c")]
 unsafe extern "C" {
     fn ioctl(fd: i32, request: i32, ...) -> i32;
+    fn fcntl(fd: i32, command: i32, ...) -> i32;
 }
 #[link(name = "sync")]
 unsafe extern "C" {
@@ -83,12 +86,65 @@ pub struct NativeSyncFenceSummary {
     pub fence_count: u32,
 }
 
+/// A failed sync-file import still owns the original descriptor. Recover it
+/// with `into_parts`; dropping the error closes the descriptor normally.
+#[derive(Debug)]
+pub struct SyncFenceAdoptionError {
+    descriptor: OwnedFd,
+    error: io::Error,
+}
+
+impl SyncFenceAdoptionError {
+    pub fn into_parts(self) -> (OwnedFd, io::Error) {
+        (self.descriptor, self.error)
+    }
+}
+
+impl core::fmt::Display for SyncFenceAdoptionError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "cannot adopt native sync file: {}", self.error)
+    }
+}
+
+impl std::error::Error for SyncFenceAdoptionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
 /// One independently owned descriptor for an app GPU, CPU-unlock or
 /// compositor fence. It is not proof that any particular resource is ready.
 pub struct NativeSyncFence(OwnedFd);
 impl NativeSyncFence {
     pub(super) fn from_native_owned(fd: OwnedFd) -> Self {
         Self(fd)
+    }
+
+    /// Adopt a close-on-exec descriptor from the caller's own native producer.
+    /// This checks the sync-file status contract without waiting, duplicating,
+    /// changing flags, or making the descriptor eligible for a different
+    /// buffer. The returned snapshot may be pending or errored.
+    ///
+    /// Recover the original descriptor with `SyncFenceAdoptionError::into_parts`
+    /// if it is not a usable input to this adapter.
+    pub fn adopt(fd: OwnedFd) -> Result<(Self, SyncFenceStatus), SyncFenceAdoptionError> {
+        // SAFETY: F_GETFD takes no variadic argument and the caller explicitly
+        // transferred this live descriptor. Do not retrofit FD_CLOEXEC.
+        let flags = unsafe { fcntl(fd.as_raw_fd(), F_GETFD) };
+        if flags < 0 {
+            return Err(SyncFenceAdoptionError { descriptor: fd, error: io::Error::last_os_error() });
+        }
+        if flags & FD_CLOEXEC == 0 {
+            return Err(SyncFenceAdoptionError {
+                descriptor: fd,
+                error: io::Error::new(io::ErrorKind::InvalidInput, "native sync file requires FD_CLOEXEC"),
+            });
+        }
+        let fence = Self(fd);
+        match fence.status() {
+            Ok(status) => Ok((fence, status)),
+            Err(error) => Err(SyncFenceAdoptionError { descriptor: fence.0, error }),
+        }
     }
 
     /// Independently own another reference to this same synchronization.

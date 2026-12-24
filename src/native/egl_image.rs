@@ -103,8 +103,9 @@ impl Drop for SyncGuard {
     }
 }
 
-// Input is a fence furnished by this crate's app graphics APIs. Only a new
-// duplicate is transferred to EGL; the caller retains its original reference.
+// This typed fence comes from an app graphics API or checked sync-file
+// adoption. Only a new duplicate is transferred to EGL; the caller retains
+// its original reference.
 fn enqueue_sync_wait(
     display: Handle,
     context: Handle,

@@ -351,7 +351,8 @@ mod fence_wait;
 mod sync_fence;
 #[cfg(target_os = "android")]
 pub use sync_fence::{
-    CancellableSyncFenceWait, NativeSyncFence, NativeSyncFenceSummary, SyncFenceAnyWait, SyncFenceGroupWait,
+    CancellableSyncFenceWait, NativeSyncFence, NativeSyncFenceSummary, SyncFenceAdoptionError,
+    SyncFenceAnyWait, SyncFenceGroupWait,
     MAX_NATIVE_SYNC_FENCE_GROUP,
 };
 

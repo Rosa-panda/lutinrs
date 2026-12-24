@@ -3769,6 +3769,27 @@ fn verify_gpu_import() -> Result<Option<lutin_android_bridge::native::NativeSync
                                             return Err("first native fence readiness did not honor the bounded group".into());
                                         }
                                         log::info!("LutinRS verified waiting for one original EGL fence with cancellation priority");
+                                        use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+                                        let external = early.try_clone()?.into_fd();
+                                        let number = external.as_raw_fd();
+                                        let (adopted, status) = NativeSyncFence::adopt(external)?;
+                                        if adopted.as_fd().as_raw_fd() != number || status != SyncFenceStatus::Signaled {
+                                            return Err("valid sync file adoption replaced the supplied descriptor or lost status".into());
+                                        }
+                                        let ordinary: OwnedFd = std::fs::File::open("/dev/null")?.into();
+                                        let number = ordinary.as_raw_fd();
+                                        let rejected = match NativeSyncFence::adopt(ordinary) {
+                                            Ok(_) => return Err("sync-file adoption accepted an ordinary device file".into()),
+                                            Err(error) => error,
+                                        };
+                                        let (original, _) = rejected.into_parts();
+                                        use std::os::unix::fs::FileTypeExt;
+                                        if original.as_raw_fd() != number
+                                            || !std::fs::File::from(original).metadata()?.file_type().is_char_device()
+                                        {
+                                            return Err("sync-file rejection lost the original app descriptor".into());
+                                        }
+                                        log::info!("LutinRS verified sync-file adoption preserves the same app descriptor on success and rejection");
                                         for dependency in [&early, &fence, &combined] {
                                             let header = dependency.kernel_summary()?;
                                             if header.status != SyncFenceStatus::Signaled || header.fence_count == 0 {

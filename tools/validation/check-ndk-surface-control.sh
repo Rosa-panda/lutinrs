@@ -8,6 +8,7 @@ cat > "$src" <<'C'
 #include <android/surface_control.h>
 #include <android/sync.h>
 #include <poll.h>
+#include <fcntl.h>
 #include <cstddef>
 #include <type_traits>
 #define TYPE(fn,sig) static_assert(std::is_same_v<decltype(&fn),sig>,#fn " prototype")
@@ -53,6 +54,7 @@ TYPE(sync_file_info_free,void(*)(struct sync_file_info*));
 TYPE(poll,int(*)(struct pollfd*,unsigned int,int));
 static_assert(sizeof(struct pollfd)==8 && offsetof(struct pollfd,events)==4 && offsetof(struct pollfd,revents)==6);
 static_assert(POLLIN==1 && POLLERR==8 && POLLHUP==16 && POLLNVAL==32);
+static_assert(F_GETFD == 1 && FD_CLOEXEC == 1, "fence adoption fd flags");
 static_assert(sizeof(struct sync_file_info)==56);
 static_assert(offsetof(struct sync_file_info,status)==32);
 static_assert(offsetof(struct sync_file_info,sync_fence_info)==48);

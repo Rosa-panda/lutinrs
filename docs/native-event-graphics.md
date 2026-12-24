@@ -690,3 +690,17 @@ See the [Linux sync-file polling implementation](https://github.com/torvalds/lin
 and [Android libsync wait](https://android.googlesource.com/platform/system/core/+/master/libsync/sync.c).
 The API 35 fixture checks cancellation and deterministic selection with
 actual app EGL fences; the host mask test checks non-first readiness.
+
+### Validate imported app sync files without duplicating them
+
+`NativeSyncFence::adopt` consumes a caller-owned close-on-exec descriptor
+and returns the same owner plus one native status snapshot. An error
+returns the unchanged owner through `SyncFenceAdoptionError::into_parts`.
+This is useful at Android graphics interop boundaries where another app
+component produced the fence. The adapter does not add close-on-exec
+after the fact, wait, or infer which buffer a synchronization file protects.
+
+The API 35 fixture imports a terminal app EGL fence and rejects a local
+ordinary descriptor, verifying descriptor identity on both paths.
+Sources: [Linux sync-file UAPI and driver](https://github.com/torvalds/linux/blob/v6.6/drivers/dma-buf/sync_file.c)
+and [Bionic fcntl](https://android.googlesource.com/platform/bionic/+/3623d80675e5321b92c2d88a7b7ec6bd998d81d5/libc/include/fcntl.h).
