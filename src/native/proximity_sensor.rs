@@ -1,4 +1,4 @@
-//! Explicit app-owned proximity sensor events on a separate NDK Looper queue.
+//! App-owned scalar sensors, each on a separate NDK Looper queue.
 use super::{
     addr_of, get_handle_api, status, AppMotionSensors, ASensorEventQueue_disableSensor,
     ASensorEventQueue_enableSensor, ASensorEventQueue_getEvents, ASensorManager_destroyEventQueue,
@@ -7,20 +7,21 @@ use super::{
     ASensor_isWakeUpSensor, Duration, FdToken, LoopError, Manager, MaybeUninit, NativeLooper,
     NonNull, PollOutcome, Queue, RawEvent, Sensor, SensorBatch, SensorEpoch, SensorError, TimerClock,
 };
-use crate::native::sensor_types::accept_proximity_sample;
-use crate::native::{MotionReportingMode, ProximityProperties, ProximitySample, ProximityWakePolicy};
+use crate::native::sensor_types::{accept_ambient_light_sample, accept_proximity_sample};
+use crate::native::{AmbientLightProperties, AmbientLightSample, MotionReportingMode, ProximityProperties, ProximitySample, ProximityWakePolicy};
 
+const LIGHT: i32 = 5;
 const PROXIMITY: i32 = 8;
 const MAX_READ: usize = 32;
 
-fn select_sensor(manager: NonNull<Manager>, policy: ProximityWakePolicy) -> Option<NonNull<Sensor>> {
-    // SAFETY: system-owned manager, fixed public ASENSOR_TYPE_PROXIMITY,
+fn select_sensor(manager: NonNull<Manager>, kind: i32, policy: ProximityWakePolicy) -> Option<NonNull<Sensor>> {
+    // SAFETY: system-owned manager and a supported public scalar sensor type,
     // public API 21+ exact wake-up selection, with no fallback.
     let sensor = unsafe {
         match policy {
-            ProximityWakePolicy::PlatformDefault => ASensorManager_getDefaultSensor(manager.as_ptr(), PROXIMITY),
-            ProximityWakePolicy::WakeUpOnly => ASensorManager_getDefaultSensorEx(manager.as_ptr(), PROXIMITY, true),
-            ProximityWakePolicy::NonWakeUpOnly => ASensorManager_getDefaultSensorEx(manager.as_ptr(), PROXIMITY, false),
+            ProximityWakePolicy::PlatformDefault => ASensorManager_getDefaultSensor(manager.as_ptr(), kind),
+            ProximityWakePolicy::WakeUpOnly => ASensorManager_getDefaultSensorEx(manager.as_ptr(), kind, true),
+            ProximityWakePolicy::NonWakeUpOnly => ASensorManager_getDefaultSensorEx(manager.as_ptr(), kind, false),
         }
     };
     NonNull::new(sensor.cast_mut())
@@ -38,7 +39,7 @@ impl AppMotionSensors {
         &self,
         policy: ProximityWakePolicy,
     ) -> Result<Option<ProximityProperties>, SensorError> {
-        let Some(sensor) = select_sensor(self.app_manager()?, policy) else { return Ok(None) };
+        let Some(sensor) = select_sensor(self.app_manager()?, PROXIMITY, policy) else { return Ok(None) };
         let sensor = sensor.as_ptr();
         // SAFETY: the live app manager owns the borrowed default sensor.
         let (resolution, reporting, wake) = unsafe {
@@ -58,14 +59,81 @@ impl AppMotionSensors {
         &self,
         owner: &'owner mut NativeLooper,
     ) -> Result<ProximitySensorQueue<'owner>, SensorError> {
-        let (manager, queue, token) = self.open_raw_queue(owner)?;
-        Ok(ProximitySensorQueue { manager, queue: Some(queue), owner, token, enabled: None })
+        Ok(ProximitySensorQueue(ScalarSensorQueue::new(self, owner, PROXIMITY)?))
+    }
+
+    /// Inspect the platform's default ambient-light sensor without sampling it.
+    pub fn ambient_light_properties(&self) -> Result<Option<AmbientLightProperties>, SensorError> {
+        let Some(sensor) = select_sensor(self.app_manager()?, LIGHT, ProximityWakePolicy::PlatformDefault) else {
+            return Ok(None);
+        };
+        // SAFETY: system-owned sensor selected from the app's live manager.
+        let (resolution, reporting, wake) = unsafe {
+            (ASensor_getResolution(sensor.as_ptr()), ASensor_getReportingMode(sensor.as_ptr()),
+             ASensor_isWakeUpSensor(sensor.as_ptr()))
+        };
+        Ok(Some(AmbientLightProperties {
+            resolution_lux: (resolution.is_finite() && resolution > 0.0).then_some(resolution),
+            reporting_mode: MotionReportingMode::from(reporting),
+            wake_up_sensor: wake,
+        }))
+    }
+
+    /// Open a separate empty Looper queue. The caller controls enable,
+    /// disable, and close; no brightness or Android setting is changed.
+    pub fn open_ambient_light<'owner>(
+        &self, owner: &'owner mut NativeLooper,
+    ) -> Result<AmbientLightSensorQueue<'owner>, SensorError> {
+        Ok(AmbientLightSensorQueue(ScalarSensorQueue::new(self, owner, LIGHT)?))
     }
 }
 
 /// App-owned proximity queue tied to its native worker's Looper. Users
 /// decide how to interpret distance; the bridge makes no audio or UI change.
-pub struct ProximitySensorQueue<'owner> {
+pub struct ProximitySensorQueue<'owner>(ScalarSensorQueue<'owner>);
+
+impl ProximitySensorQueue<'_> {
+    pub fn token(&self) -> FdToken { self.0.token() }
+    pub fn poll_once(&mut self, timeout: Duration) -> Result<PollOutcome, LoopError> {
+        self.0.poll_once(timeout)
+    }
+    pub fn enable(&mut self) -> Result<(), SensorError> {
+        self.enable_with_wake_policy(ProximityWakePolicy::PlatformDefault)
+    }
+    /// Enable the exact requested wake class without substitution.
+    pub fn enable_with_wake_policy(&mut self, policy: ProximityWakePolicy) -> Result<(), SensorError> {
+        self.0.enable(policy)
+    }
+    pub fn disable(&mut self) -> Result<bool, SensorError> { self.0.disable() }
+    pub fn read(&mut self, output: &mut [ProximitySample]) -> Result<SensorBatch, SensorError> {
+        self.0.read(output, accept_proximity_sample)
+    }
+    pub fn close(&mut self) -> Result<(), SensorError> { self.0.close() }
+}
+
+/// App-owned default ambient-light queue, confined to the Looper worker.
+pub struct AmbientLightSensorQueue<'owner>(ScalarSensorQueue<'owner>);
+
+impl AmbientLightSensorQueue<'_> {
+    pub fn token(&self) -> FdToken { self.0.token() }
+    pub fn poll_once(&mut self, timeout: Duration) -> Result<PollOutcome, LoopError> {
+        self.0.poll_once(timeout)
+    }
+    /// Enable Android's ordinary reporting without changing its sample rate.
+    pub fn enable(&mut self) -> Result<(), SensorError> {
+        self.0.enable(ProximityWakePolicy::PlatformDefault)
+    }
+    pub fn disable(&mut self) -> Result<bool, SensorError> { self.0.disable() }
+    /// Read up to 32 events, ignoring malformed, stale or unrelated events.
+    /// Caller storage after the returned sample count is unchanged.
+    pub fn read(&mut self, output: &mut [AmbientLightSample]) -> Result<SensorBatch, SensorError> {
+        self.0.read(output, accept_ambient_light_sample)
+    }
+    pub fn close(&mut self) -> Result<(), SensorError> { self.0.close() }
+}
+
+struct ScalarSensorQueue<'owner> {
+    kind: i32,
     manager: NonNull<Manager>,
     queue: Option<NonNull<Queue>>,
     owner: &'owner mut NativeLooper,
@@ -73,7 +141,12 @@ pub struct ProximitySensorQueue<'owner> {
     enabled: Option<(NonNull<Sensor>, SensorEpoch)>,
 }
 
-impl ProximitySensorQueue<'_> {
+impl<'owner> ScalarSensorQueue<'owner> {
+    fn new(sensors: &AppMotionSensors, owner: &'owner mut NativeLooper, kind: i32) -> Result<Self, SensorError> {
+        let (manager, queue, token) = sensors.open_raw_queue(owner)?;
+        Ok(Self { kind, manager, queue: Some(queue), owner, token, enabled: None })
+    }
+
     fn pointer(&self) -> Result<NonNull<Queue>, SensorError> {
         self.queue.ok_or(SensorError::Closed)
     }
@@ -84,19 +157,10 @@ impl ProximitySensorQueue<'_> {
         self.owner.poll_once(timeout)
     }
 
-    /// Enable ordinary Android on-change delivery, without requesting a
-    /// periodic sampling rate. An old cached sample is not a fresh event.
-    pub fn enable(&mut self) -> Result<(), SensorError> {
-        self.enable_with_wake_policy(ProximityWakePolicy::PlatformDefault)
-    }
-
-    /// Enable only the requested class. A missing variant returns
-    /// `SensorError::Unavailable` without starting a different sensor.
-    /// This changes neither Activity lifecycle nor app wake-lock ownership.
-    pub fn enable_with_wake_policy(&mut self, policy: ProximityWakePolicy) -> Result<(), SensorError> {
+    fn enable(&mut self, policy: ProximityWakePolicy) -> Result<(), SensorError> {
         let queue = self.pointer()?;
         if self.enabled.is_some() { return Err(SensorError::AlreadyEnabled) }
-        let sensor = select_sensor(self.manager, policy).ok_or(SensorError::Unavailable)?;
+        let sensor = select_sensor(self.manager, self.kind, policy).ok_or(SensorError::Unavailable)?;
         let handle = get_handle_api().map(|get| unsafe { get(sensor.as_ptr()) });
         let start = TimerClock::BootTime.now()
             .map_err(|error| SensorError::EpochClockUnavailable(error.raw_os_error()))?;
@@ -119,9 +183,7 @@ impl ProximitySensorQueue<'_> {
         Ok(true)
     }
 
-    /// Copy at most 32 real events into caller-owned output. Ignore stale,
-    /// malformed or foreign events and leave all unused output slots alone.
-    pub fn read(&mut self, output: &mut [ProximitySample]) -> Result<SensorBatch, SensorError> {
+    fn read<T>(&mut self, output: &mut [T], decode: impl Fn(&mut SensorEpoch, i32, i64, f32) -> Option<T>) -> Result<SensorBatch, SensorError> {
         let queue = self.pointer()?;
         let (_, epoch) = self.enabled.as_mut().ok_or(SensorError::InactiveSensor)?;
         let capacity = output.len().min(MAX_READ);
@@ -137,14 +199,14 @@ impl ProximitySensorQueue<'_> {
         for event in &events[..count] {
             let p = event.as_ptr();
             let (kind, version) = unsafe { (addr_of!((*p).kind).read(), addr_of!((*p).version).read()) };
-            if kind != PROXIMITY || version != core::mem::size_of::<RawEvent>() as i32 { continue; }
-            // SAFETY: initialized header and documented distance member of
-            // ASensorEvent only. Never read vector fields or padding.
-            let (handle, timestamp, distance) = unsafe {
+            if kind != self.kind || version != core::mem::size_of::<RawEvent>() as i32 { continue; }
+            // SAFETY: initialized header and first float of the documented
+            // light/distance union. Never read vector fields or padding.
+            let (handle, timestamp, value) = unsafe {
                 (addr_of!((*p).sensor).read(), addr_of!((*p).timestamp).read(),
-                 addr_of!((*p).data.distance).read())
+                 addr_of!((*p).data.scalar).read())
             };
-            if let Some(sample) = accept_proximity_sample(epoch, handle, timestamp, distance) {
+            if let Some(sample) = decode(epoch, handle, timestamp, value) {
                 output[filled] = sample;
                 filled += 1;
             }
@@ -167,7 +229,7 @@ impl ProximitySensorQueue<'_> {
     }
 }
 
-impl Drop for ProximitySensorQueue<'_> {
+impl Drop for ScalarSensorQueue<'_> {
     fn drop(&mut self) {
         let _ = self.close();
         // No callback or app context was given to the NDK. Retire the token

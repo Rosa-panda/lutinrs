@@ -169,6 +169,42 @@ pub struct ProximitySample {
     pub distance_cm: f32,
 }
 
+/// Passive description of the default ambient-light sensor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AmbientLightProperties {
+    pub resolution_lux: Option<f32>,
+    pub reporting_mode: MotionReportingMode,
+    pub wake_up_sensor: bool,
+}
+
+/// One app-local native illuminance sample. No automatic brightness is applied.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AmbientLightSample {
+    pub timestamp_nanos: i64,
+    pub lux: f32,
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn accept_ambient_light_sample(
+    epoch: &mut SensorEpoch, handle: i32, timestamp_nanos: i64, lux: f32,
+) -> Option<AmbientLightSample> {
+    (lux >= 0.0 && epoch.accept(handle, timestamp_nanos, [lux, 0.0, 0.0]))
+        .then_some(AmbientLightSample { timestamp_nanos, lux })
+}
+
+#[cfg(test)]
+#[test]
+fn ambient_light_rejects_nonfinite_and_foreign_values_without_advancing_epoch() {
+    let mut epoch = SensorEpoch::new(Some(11), 100);
+    assert_eq!(accept_ambient_light_sample(&mut epoch, 9, 105, 800.0), None);
+    assert_eq!(accept_ambient_light_sample(&mut epoch, 11, 99, 0.0), None);
+    assert_eq!(accept_ambient_light_sample(&mut epoch, 11, 110, f32::INFINITY), None);
+    assert_eq!(accept_ambient_light_sample(&mut epoch, 11, 110, -1.0), None);
+    assert_eq!(accept_ambient_light_sample(&mut epoch, 11, 106, 0.0),
+        Some(AmbientLightSample { timestamp_nanos: 106, lux: 0.0 }));
+    assert_eq!(accept_ambient_light_sample(&mut epoch, 11, 105, 100.0), None);
+}
+
 #[cfg(any(target_os = "android", test))]
 pub(crate) fn accept_proximity_sample(
     epoch: &mut SensorEpoch,

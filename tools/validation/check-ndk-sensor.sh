@@ -5,9 +5,10 @@ bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
 src=$(mktemp)
 trap 'rm -f "$src"' EXIT
 cat > "$src" <<'C'
-#include <android/sensor.h>
-#include <stdbool.h>
 #include <stddef.h>
+#include <android/sensor.h>
+_Static_assert(ASENSOR_TYPE_LIGHT==5 && offsetof(ASensorEvent,light)==offsetof(ASensorEvent,distance), "scalar light event ABI");
+#include <stdbool.h>
 #define TYPE(fn,sig) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn),sig),#fn " prototype")
 _Static_assert(ASENSOR_TYPE_ACCELEROMETER==1&&ASENSOR_TYPE_GYROSCOPE==4,"sensor types");
 _Static_assert(sizeof(ASensorEvent)==104&&offsetof(ASensorEvent,timestamp)==16&&offsetof(ASensorEvent,data)==24&&offsetof(ASensorEvent,flags)==88,"sensor event layout");

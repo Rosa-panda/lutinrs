@@ -803,6 +803,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
 
     private String documentGrantPhase;
     private boolean proximityFixture;
+    private boolean ambientLightFixture;
     private boolean liveAudioFocusFixture;
     private boolean backFixture;
     private static native int installOwnBack(Activity activity, ClassLoader loader);
@@ -818,6 +819,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int liveAudioFocusPhase();
     private static native int verifyRustFocusOnlyRequest(Context context, ClassLoader loader);
     private static native int verifyProximityFixture(Context context);
+    private static native int verifyAmbientLightFixture(Context context);
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
@@ -825,6 +827,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         liveAudioFocusFixture = arguments != null && "true".equals(arguments.getString("liveAudioFocusFixture"));
         backFixture = arguments != null && "true".equals(arguments.getString("backFixture"));
         proximityFixture = arguments != null && "true".equals(arguments.getString("proximityFixture"));
+        ambientLightFixture = arguments != null && "true".equals(arguments.getString("ambientLightFixture"));
         start();
     }
 
@@ -1189,6 +1192,21 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         }
         if (liveAudioFocusFixture) {
             runLiveAudioFocusFixture();
+            return;
+        }
+        if (ambientLightFixture) {
+            Bundle result = new Bundle();
+            int code = Activity.RESULT_CANCELED;
+            try {
+                System.loadLibrary("lutinrs_runnable_demo");
+                int status = verifyAmbientLightFixture(getTargetContext());
+                if (status != 0) throw new IllegalStateException("native light fixture " + status);
+                result.putString("lutinrs_native_ambient_light", "verified ordered virtual lux samples on an app NDK Looper with explicit disable");
+                code = Activity.RESULT_OK;
+            } catch (Throwable failure) {
+                result.putString("error", failure.toString());
+            }
+            finish(code, result);
             return;
         }
         if (proximityFixture) {

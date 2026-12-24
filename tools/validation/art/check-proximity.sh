@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# The two distance values below are injected into a disposable CI emulator.
+# Only inject virtual sensor values into the fixed disposable CI emulator.
 set -euo pipefail
 readonly package=dev.lutinrs.runnable
 readonly component="$package/$package.VoipEndpointsInstrumentation"
 adb_ci() { timeout 25 adb -s emulator-5554 "$@"; }
 [[ $(adb_ci shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
 [[ $(adb_ci shell getprop ro.build.version.sdk | tr -d '\r') == 35 ]]
-set_distance() {
+set_sensor() {
     local reply
-    reply=$(adb_ci emu sensor set proximity "$1" | tr -d '\r')
+    reply=$(adb_ci emu sensor set "$1" "$2" | tr -d '\r')
     if grep -q '^KO' <<< "$reply"; then
         printf '%s\n' "$reply" >&2
         return 1
     fi
 }
-set_distance 1
+set_sensor proximity 1
 adb_ci shell am force-stop "$package"
 out=$(mktemp)
 instrument=
@@ -23,7 +23,8 @@ cleanup() {
     if (( rc != 0 )); then cat "$out" >&2 || true; fi
     if [[ -n "$instrument" ]]; then kill "$instrument" 2>/dev/null || true; fi
     rm -f "$out"
-    set_distance 1 || true
+    set_sensor proximity 1 || true
+    set_sensor light 30 || true
 }
 trap cleanup EXIT
 adb_ci shell am instrument -w -r -e proximityFixture true "$component" >"$out" &
@@ -42,12 +43,28 @@ wait_for_marker() {
     return 1
 }
 wait_for_marker 'LutinRS proximity CI queue ready'
-set_distance 0
+set_sensor proximity 0
 wait_for_marker 'LutinRS proximity CI received injected zero'
-set_distance 1
+set_sensor proximity 1
 wait "$instrument"
 instrument=
 result=$(tr -d '\r' < "$out")
 printf '%s\n' "$result"
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_proximity=verified ordered injected proximity centimeters on a native app Looper and explicit disable' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1
+
+# Keep the light fixture in a new app process; do not reuse the proximity queue.
+set_sensor light 30
+adb_ci shell am force-stop "$package"
+adb_ci shell am instrument -w -r -e ambientLightFixture true "$component" >"$out" &
+instrument=$!
+wait_for_marker 'LutinRS ambient light CI queue ready'
+set_sensor light 137.25
+wait_for_marker 'LutinRS ambient light CI received first lux sample'
+set_sensor light 318.5
+wait "$instrument"
+instrument=
+result=$(tr -d '\r' < "$out")
+printf '%s\n' "$result"
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_ambient_light=verified ordered virtual lux samples on an app NDK Looper with explicit disable' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1

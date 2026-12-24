@@ -2,7 +2,7 @@
 //! lifecycle and bounded native batch reads. No ambient tracking.
 #[path = "proximity_sensor.rs"]
 mod proximity;
-pub use proximity::ProximitySensorQueue;
+pub use proximity::{AmbientLightSensorQueue, ProximitySensorQueue};
 
 use super::sensor_types::{motion_metadata_source, SensorEpoch};
 use super::{
@@ -45,7 +45,7 @@ const _: () = {
 #[repr(C)]
 union SensorData {
     motion: RawMotionVector,
-    distance: f32,
+    scalar: f32,
     alignment: [u64; 8],
 }
 #[repr(C)]
