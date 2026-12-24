@@ -1136,3 +1136,47 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateI
     };
     check().err().unwrap_or(0)
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateUdpBufferLimit(
+    _: *mut c_void, _: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::native::{DatagramStamp, TimestampedUdp};
+    use std::{io, net::UdpSocket, num::NonZeroU32, time::{Duration, Instant}};
+    let check = || -> Result<(), i32> {
+        let sender = UdpSocket::bind("127.0.0.1:0").map_err(|_| 1)?;
+        let receiver = UdpSocket::bind("127.0.0.1:0").map_err(|_| 2)?;
+        sender.connect(receiver.local_addr().map_err(|_| 3)?).map_err(|_| 4)?;
+        receiver.connect(sender.local_addr().map_err(|_| 5)?).map_err(|_| 6)?;
+        let mut receiver = TimestampedUdp::new(receiver).map_err(|_| 7)?;
+        let before = receiver.receive_buffer_limit().map_err(|_| 8)?;
+        let rejected = receiver.request_receive_buffer(NonZeroU32::MAX);
+        if !matches!(rejected, Err(e) if e.kind() == io::ErrorKind::InvalidInput)
+            || receiver.receive_buffer_limit().map_err(|_| 9)? != before
+        {
+            return Err(10);
+        }
+        let request = NonZeroU32::new(8192).unwrap();
+        receiver.request_receive_buffer(request).map_err(|_| 11)?;
+        // API 35 emulator's default rmem_max is above this fixture request.
+        // The production API never assumes that a given device has this capacity.
+        if receiver.receive_buffer_limit().map_err(|_| 12)?.get() != request.get() * 2 {
+            return Err(13);
+        }
+        sender.send(b"ok").map_err(|_| 14)?;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let mut bytes = [0x42_u8; 3];
+        let receipt = loop {
+            if let Some(r) = receiver.try_receive(&mut bytes).map_err(|_| 15)? { break r; }
+            if Instant::now() >= deadline { return Err(16); }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        if receipt.copied != 2 || receipt.payload_truncated
+            || !matches!(receipt.stamp, DatagramStamp::Realtime(_)) || bytes != *b"okB"
+        {
+            return Err(17);
+        }
+        Ok(())
+    };
+    check().err().unwrap_or(0)
+}

@@ -34,6 +34,7 @@ ipv6_ingress='INSTRUMENTATION_RESULT: lutinrs_udp_ipv6_ingress=verified app-loca
 hop_limit='INSTRUMENTATION_RESULT: lutinrs_udp_hop_limit=verified exact IPv4 TTL and IPv6 hop limit with timestamp on private loopback'
 ip_batch='INSTRUMENTATION_RESULT: lutinrs_udp_ip_batch=verified separate destination TTL and timestamp for truncated and empty loopback datagrams in one batch'
 ip_batch_wait='INSTRUMENTATION_RESULT: lutinrs_udp_ip_batch_wait=verified cancelled IPv4 metadata batch preserves queued data and receipts before successful resume'
+udp_buffer='INSTRUMENTATION_RESULT: lutinrs_udp_receive_buffer=verified UDP receive request and kernel memory readback without changing private loopback delivery'
 tcp='INSTRUMENTATION_RESULT: lutinrs_tcp_info=verified TCP_INFO byte delta and send limitation times on private loopback only'
 tcp_wait='INSTRUMENTATION_RESULT: lutinrs_tcp_wait_cancel=verified cancelling a TCP scatter wait preserves unread loopback bytes and separate EOF'
 tcp_timeout='INSTRUMENTATION_RESULT: lutinrs_tcp_timeout=verified TCP_USER_TIMEOUT readback and reset on private loopback only'
@@ -63,6 +64,7 @@ if [[ "$mode" == socket ]]; then
     test "$(grep -Fxc "$hop_limit" <<< "$result")" = 1
     test "$(grep -Fxc "$ip_batch" <<< "$result")" = 1
     test "$(grep -Fxc "$ip_batch_wait" <<< "$result")" = 1
+    test "$(grep -Fxc "$udp_buffer" <<< "$result")" = 1
     test "$(grep -Fxc "$same_socket" <<< "$result")" = 1
     test "$(grep -Fxc "$tcp" <<< "$result")" = 1
     test "$(grep -Fxc "$tcp_wait" <<< "$result")" = 1
@@ -90,6 +92,7 @@ else
     ! grep -Fxq "$hop_limit" <<< "$result"
     ! grep -Fxq "$ip_batch" <<< "$result"
     ! grep -Fxq "$ip_batch_wait" <<< "$result"
+    ! grep -Fxq "$udp_buffer" <<< "$result"
     ! grep -Fxq "$same_socket" <<< "$result"
     ! grep -Fxq "$tcp" <<< "$result"
     ! grep -Fxq "$tcp_timeout" <<< "$result"

@@ -11,6 +11,7 @@ mod tcp_inq;
 pub use tcp_inq::{TcpInqRead, TcpInqReader, TcpInqWait, TcpReceiveQueueHint, MAX_TCP_INQ_READ_VECTORS};
 
 const SOL_SOCKET: i32 = 1;
+const SO_RCVBUF: i32 = 8;
 const SO_TIMESTAMPNS_NEW: i32 = 64;
 const SO_RXQ_OVFL: i32 = 40;
 const IPPROTO_UDP: i32 = 17;
@@ -303,6 +304,27 @@ impl TimestampedUdp {
         cancellation: &super::NativeEventCounter,
     ) -> io::Result<DatagramSendWait> {
         wait_send_connected_batch(&self.0, datagrams, timeout, cancellation)
+    }
+
+    /// Read Linux's effective receive-memory accounting limit for this UDP
+    /// descriptor. It includes kernel overhead; it is not a UDP payload
+    /// capacity, queue depth, or permission to send a larger datagram.
+    pub fn receive_buffer_limit(&self) -> io::Result<core::num::NonZeroU32> {
+        let raw = read_integer_option(&self.0, SOL_SOCKET, SO_RCVBUF)?;
+        u32::try_from(raw).ok().and_then(core::num::NonZeroU32::new).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "non-positive UDP receive buffer limit")
+        })
+    }
+
+    /// Request a new receive-buffer size using normal SO_RCVBUF policy.
+    /// The kernel can clamp the request and return a different accounting
+    /// limit through `receive_buffer_limit`. No privileged force option
+    /// is used, and no receive data is copied or read by this method.
+    pub fn request_receive_buffer(&mut self, bytes: core::num::NonZeroU32) -> io::Result<()> {
+        let requested = i32::try_from(bytes.get()).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "UDP receive buffer request exceeds native int")
+        })?;
+        set_integer_option(&self.0, SOL_SOCKET, SO_RCVBUF, requested)
     }
 
     /// Nonblocking for this receive only. None means there is no ready
@@ -958,27 +980,32 @@ fn decode_datagram(
     })
 }
 
-fn require_individual_udp_records(socket: &UdpSocket) -> io::Result<()> {
+fn read_integer_option(socket: &UdpSocket, level: i32, option: i32) -> io::Result<i32> {
     let mut value = 0_i32;
     let mut length = size_of::<i32>() as u32;
-    // SAFETY: the optval and socklen are writable, and Linux handles this
-    // integer option on our live app-owned v4/v6 socket.
+    // SAFETY: the optval and socklen are writable for the exact integer
+    // option, and this app-owned descriptor is live throughout the call.
     let status = unsafe {
-        getsockopt(socket.as_raw_fd(), IPPROTO_UDP, UDP_GRO, ptr::from_mut(&mut value).cast(), &mut length)
+        getsockopt(socket.as_raw_fd(), level, option, ptr::from_mut(&mut value).cast(), &mut length)
     };
     if status != 0 {
-        let error = io::Error::last_os_error();
-        // The UDP stack returns ENOPROTOOPT on kernels without UDP_GRO.
-        // Do not reinterpret denial or any other error as absent support.
-        return if error.raw_os_error() == Some(ENOPROTOOPT) { Ok(()) } else { Err(error) };
+        return Err(io::Error::last_os_error());
     }
     if length != size_of::<i32>() as u32 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid UDP_GRO option width"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid integer socket option width"));
     }
-    match value {
-        0 => Ok(()),
-        1 => Err(io::Error::new(io::ErrorKind::InvalidInput, "timestamped UDP requires individual records; UDP_GRO is enabled")),
-        _ => Err(io::Error::new(io::ErrorKind::InvalidData, "invalid UDP_GRO option value")),
+    Ok(value)
+}
+
+fn require_individual_udp_records(socket: &UdpSocket) -> io::Result<()> {
+    match read_integer_option(socket, IPPROTO_UDP, UDP_GRO) {
+        Ok(0) => Ok(()),
+        Ok(1) => Err(io::Error::new(io::ErrorKind::InvalidInput, "timestamped UDP requires individual records; UDP_GRO is enabled")),
+        Ok(_) => Err(io::Error::new(io::ErrorKind::InvalidData, "invalid UDP_GRO option value")),
+        // Kernels without UDP_GRO report ENOPROTOOPT. Do not reinterpret
+        // denial or any other error as absent support.
+        Err(error) if error.raw_os_error() == Some(ENOPROTOOPT) => Ok(()),
+        Err(error) => Err(error),
     }
 }
 
@@ -1239,6 +1266,29 @@ mod tests {
         let mut duplicate = batch.clone();
         duplicate.extend(packet);
         assert_eq!(parse_ip_metadata(&duplicate), (DatagramPacketInfo::InvalidControl, hop));
+    }
+
+    #[test]
+    fn udp_receive_buffer_request_separates_bounds_from_kernel_accounting() {
+        use core::num::NonZeroU32;
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sender.connect(receiver.local_addr().unwrap()).unwrap();
+        receiver.connect(sender.local_addr().unwrap()).unwrap();
+        let mut receiver = TimestampedUdp::new(receiver).unwrap();
+        let initial = receiver.receive_buffer_limit().unwrap();
+        assert_eq!(
+            receiver.request_receive_buffer(NonZeroU32::new(u32::MAX).unwrap()).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput,
+        );
+        assert_eq!(receiver.receive_buffer_limit().unwrap(), initial);
+        receiver.request_receive_buffer(NonZeroU32::new(8192).unwrap()).unwrap();
+        let live = receiver.receive_buffer_limit().unwrap().get();
+        assert_eq!(live, u32::try_from(read_integer_option(&receiver.0, SOL_SOCKET, SO_RCVBUF).unwrap()).unwrap());
+        sender.send(b"ok").unwrap();
+        let mut bytes = [0; 3];
+        assert_eq!(receiver.try_receive(&mut bytes).unwrap().unwrap().copied, 2);
+        assert_eq!(bytes, [b'o', b'k', 0]);
     }
 
     #[test]

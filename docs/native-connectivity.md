@@ -178,6 +178,16 @@ the cancellation signal, and a timeout preserves existing bytes and
 reports. Clear the app-owned cancellation signal explicitly before
 trying again; do not wait on the UI thread.
 
+### Request and inspect the app's UDP receive-buffer policy
+
+`request_receive_buffer` sets normal `SO_RCVBUF` on the supplied
+app socket. It does not bypass Linux limits, alter sysctls, or use the
+privileged force option. `receive_buffer_limit` reads the effective
+Linux socket memory accounting separately: bookkeeping, minimums,
+and clamping mean it is not the payload byte budget and it is not
+the current queue depth. The source is the
+[Linux v6.6 ordinary socket option implementation](https://github.com/torvalds/linux/blob/v6.6/net/core/sock.c).
+
 ### Connected, bounded scatter/gather send
 
 `ConnectedUdpBatchSender` accepts an already-connected, application-owned
