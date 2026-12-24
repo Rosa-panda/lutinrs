@@ -340,9 +340,31 @@ impl core::fmt::Display for SensorError {
     }
 }
 impl std::error::Error for SensorError {}
+#[cfg(any(target_os = "android", test))]
+pub(super) fn motion_metadata_source<T>(
+    active: Option<T>, platform_default: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    active.or_else(platform_default)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn motion_metadata_uses_registered_variant_without_probing_idle_default() {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        struct Metadata { wake: bool, fifo: u32, period_us: u32 }
+        let registered = Metadata { wake: true, fifo: 12, period_us: 35000 };
+        let default = Metadata { wake: false, fifo: 32, period_us: 5000 };
+        let selected = motion_metadata_source(Some(registered), || {
+            panic!("active metadata must not consult the default sensor")
+        });
+        assert_eq!(selected, Some(registered));
+        assert_eq!(motion_metadata_source(None, || Some(default)), Some(default));
+        assert_eq!(motion_metadata_source::<Metadata>(None, || None), None);
+    }
+
     #[test]
     fn coalesces_each_enabled_kind_without_changing_its_accuracy() {
         let sample = |sensor, timestamp_nanos, accuracy| MotionSampleWithAccuracy {

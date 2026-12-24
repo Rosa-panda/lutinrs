@@ -32,3 +32,11 @@ API 35 tests restart on the explicit non-wake virtual accelerometer,
 rejecting duplicate registration, retiming the same sensor and
 receiving fresh samples. If the virtual device lacks a wake-up
 variant the test ensures that selecting it does not fall back.
+
+Queue metadata follows the registered sensor while enabled. After
+disable, `properties` and `capabilities` return to the platform default.
+Use queue-free preflight for a prospective selection. The host selector
+test distinguishes different synthetic active/default metadata, while
+API 35 checks exact preflight agreement during the virtual non-wake
+registration and default fallback after disable. No physical device
+with dual wake-class variants was tested.

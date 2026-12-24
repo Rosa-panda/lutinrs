@@ -1498,6 +1498,10 @@ fn verify_virtual_motion_sensor(
             }
             queue.enable_with_selection(kind, MotionSensorSelection::NonWakeUp, requested)
                 .map_err(|e| e.to_string())?;
+            if queue.properties(kind).map_err(|e| e.to_string())? != nonwake.properties
+                || queue.capabilities(kind).map_err(|e| e.to_string())? != nonwake.capabilities {
+                return Err("active motion metadata mismatched registration preflight".into());
+            }
             if !matches!(queue.enable_with_selection(kind, MotionSensorSelection::PlatformDefault, requested),
                 Err(SensorError::AlreadyEnabled)) {
                 return Err("explicit registration allowed a second variant of the same kind".into());
@@ -1563,6 +1567,15 @@ fn verify_virtual_motion_sensor(
         if !found || !queue.disable(MotionSensor::Accelerometer).map_err(|e| e.to_string())? {
             return Err("latest motion fixture did not receive a current reading".into());
         }
+        if explicit_selection {
+            let kind = MotionSensor::Accelerometer;
+            let default = sensors.preflight(kind, MotionSensorSelection::PlatformDefault)
+                .map_err(|e| e.to_string())?.ok_or("virtual accelerometer default absent after disable")?;
+            if queue.properties(kind).map_err(|e| e.to_string())? != default.properties
+                || queue.capabilities(kind).map_err(|e| e.to_string())? != default.capabilities {
+                return Err("idle motion metadata did not return to platform default".into());
+            }
+        }
         let disabled = queue.read_latest_batch(4).map_err(|e| e.to_string())?;
         if disabled.accelerometer.is_some() || disabled.gyroscope.is_some() || disabled.coalesced != 0 {
             return Err("latest motion read replayed a disabled sensor".into());
@@ -1576,6 +1589,7 @@ fn verify_virtual_motion_sensor(
     log::info!("LutinRS verified native virtual sensor restart with boot-time sample boundary");
     if explicit_selection {
         log::info!("LutinRS verified exact non-wake motion registration with fresh samples");
+        log::info!("LutinRS verified live motion metadata follows the registered sensor");
     }
     log::info!("LutinRS verified native sensor period update without reregistering");
     log::info!("LutinRS verified bounded last motion readings from enabled virtual sensor only");

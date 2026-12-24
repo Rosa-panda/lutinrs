@@ -4,7 +4,7 @@
 mod proximity;
 pub use proximity::ProximitySensorQueue;
 
-use super::sensor_types::SensorEpoch;
+use super::sensor_types::{motion_metadata_source, SensorEpoch};
 use super::{
     FdToken, LatestMotionBatch, LoopError, MotionAccuracy, MotionSample, MotionSampleWithAccuracy, MotionSampling,
     MotionSensor, MotionSensorCapabilities, MotionSensorProperties, NativeLooper, PollOutcome, SensorBatch, SensorError,
@@ -377,24 +377,28 @@ impl MotionSensorQueue<'_> {
     pub fn poll_once(&mut self, timeout: Duration) -> Result<PollOutcome, LoopError> {
         self.owner.poll_once(timeout)
     }
-    fn default_sensor(&self, kind: MotionSensor) -> Result<NonNull<Sensor>, SensorError> {
+    fn sensor_for_metadata(&self, kind: MotionSensor) -> Result<NonNull<Sensor>, SensorError> {
         self.pointer()?;
-        select_motion_sensor(self.manager, kind, MotionSensorSelection::PlatformDefault)
-            .ok_or(SensorError::Unavailable)
+        let registered = self.enabled[Self::index(kind)].as_ref().map(|entry| entry.sensor);
+        motion_metadata_source(registered, || {
+            select_motion_sensor(self.manager, kind, MotionSensorSelection::PlatformDefault)
+        }).ok_or(SensorError::Unavailable)
     }
 
-    /// Query the selected sensor's public FIFO metadata without enabling it.
+    /// Query FIFO metadata for the active registration, or the platform
+    /// default of this type if idle. This never changes the registration.
     pub fn capabilities(
         &self,
         kind: MotionSensor,
     ) -> Result<MotionSensorCapabilities, SensorError> {
-        sensor_capabilities(self.default_sensor(kind)?)
+        sensor_capabilities(self.sensor_for_metadata(kind)?)
     }
 
-    /// Observe the selected sensor without enabling it or creating a direct
-    /// channel. Advertised support is not permission or sampling evidence.
+    /// Observe the active sensor, or the platform default while idle,
+    /// without enabling it or creating a direct channel. Advertised support
+    /// is not permission or sampling evidence.
     pub fn properties(&self, kind: MotionSensor) -> Result<MotionSensorProperties, SensorError> {
-        Ok(sensor_properties(self.default_sensor(kind)?))
+        Ok(sensor_properties(self.sensor_for_metadata(kind)?))
     }
 
     /// Enable streaming at no more than 200Hz, respecting minimum period.
