@@ -5580,6 +5580,29 @@ fn verify_native_directory_watch(
             if watch.read_batch(&mut scratch)?.next().is_some() {
                 return Err("new app directory watch not empty".into());
             }
+            // Watch metadata and a subsequent child event in the same
+            // kernel batch. A synthetic mode change is scoped to this app's
+            // disposable cache directory.
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut metadata_watch = NativeDirectoryWatch::new(&root)?;
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+                {
+                    let mut probe = fs::File::create(path.join(BEFORE))?;
+                    probe.write_all(b"directory-metadata-test")?;
+                }
+                let target = metadata_watch.read_target_batch(OsStr::new(BEFORE), &mut scratch)?;
+                if !target.directory_changed || !target.flags.is_some_and(|flags|
+                    flags.raw() & DirectoryChangeFlags::CLOSED_AFTER_WRITE != 0)
+                {
+                    return Err("unnamed directory metadata hid a later app file close".into());
+                }
+                fs::remove_file(path.join(BEFORE))?;
+                // Drain fixture-only setup events from the existing watch
+                // before the independent rename/cancellation assertions.
+                for event in watch.read_batch(&mut scratch)? { event?; }
+                log::info!("LutinRS verified unnamed directory attribute preserves subsequent file close");
+            }
             let mut source = fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)

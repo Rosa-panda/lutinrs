@@ -60,7 +60,8 @@ pub enum DirectoryChange<'buffer> {
     },
     /// Kernel watch queue overflowed. Cached directory state must be rebuilt.
     RescanRequired,
-    /// The watched inode moved, disappeared, unmounted or stopped being watched.
+    /// The watched directory moved, disappeared, unmounted, changed its
+    /// own metadata, or stopped being watched. Its cached state may be stale.
     DirectoryChanged,
 }
 
@@ -364,7 +365,11 @@ impl<'buffer> Iterator for DirectoryChanges<'buffer> {
                 DirectoryChange::RescanRequired
             } else if wd != self.watch {
                 return Err(invalid());
-            } else if flags & (IGNORED | UNMOUNT | DELETE_SELF | MOVE_SELF) != 0 {
+            } else if flags & (IGNORED | UNMOUNT | DELETE_SELF | MOVE_SELF) != 0
+                || (len == 0 && cookie == 0 && flags & DirectoryChangeFlags::ATTRIBUTE_CHANGED != 0)
+            {
+                // A directory's own metadata notification has no child name.
+                // It is an invalidation barrier, not a malformed record.
                 DirectoryChange::DirectoryChanged
             } else {
                 let end = name
@@ -511,6 +516,20 @@ mod tests {
     }
 
     #[test]
+    fn unnamed_directory_attribute_event_preserves_following_child_notice() {
+        let mut bytes = record(1, DirectoryChangeFlags::ATTRIBUTE_CHANGED, 0, &[]);
+        bytes.extend(record(1, DirectoryChangeFlags::CLOSED_AFTER_WRITE, 0, b"later\0"));
+        let target = OsStr::new("later");
+        let [batch] = summarize_targets(
+            &[DirectoryTargetFilter::all(target)],
+            DirectoryChanges { remaining: &bytes, watch: 1 },
+        ).unwrap();
+        assert!(batch.directory_changed);
+        assert_eq!(batch.observed_events, 1);
+        assert_eq!(batch.flags.unwrap().raw(), DirectoryChangeFlags::CLOSED_AFTER_WRITE);
+    }
+
+    #[test]
     fn parser_rejects_wrong_watch_and_truncated_records() {
         let mut truncated = record(1, DirectoryChangeFlags::CREATED, 0, b"xyz\0");
         truncated.pop();
@@ -559,12 +578,15 @@ mod tests {
         let mut watcher = NativeDirectoryWatch::new(&root).unwrap();
         let mut scratch = [0; 4096];
         assert!(watcher.read_batch(&mut scratch).unwrap().next().is_none());
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::write(path.join("only-fixture"), b"data").unwrap();
         let entries: Vec<_> = watcher
             .read_batch(&mut scratch)
             .unwrap()
             .collect::<io::Result<_>>()
             .unwrap();
+        assert_eq!(entries.first(), Some(&DirectoryChange::DirectoryChanged));
         assert!(entries.iter().any(|event| matches!(event, DirectoryChange::Entry { name, flags, .. }
             if *name == "only-fixture" && flags.raw() & DirectoryChangeFlags::CLOSED_AFTER_WRITE != 0)));
         assert!(watcher.read_batch(&mut scratch).unwrap().next().is_none());

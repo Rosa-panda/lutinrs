@@ -58,3 +58,9 @@ Every per-name filter must overlap the subscription. Unrelated names with
 a subscribed kind can still wake the worker; an inode move or queue overflow
 still requires revalidation. No real-device throughput or energy result is
 implied by filtering the queue.
+
+The watched directory's own attribute changes are also reported as a
+directory-wide invalidation. Linux supplies no child name for those
+records; later named records in the same batch remain available. A
+chmod of the directory does not, by itself, mean the watch was retired.
+See [inotify event name and watch semantics](https://man7.org/linux/man-pages/man7/inotify.7.html).
