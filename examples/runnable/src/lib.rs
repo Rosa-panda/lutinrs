@@ -887,6 +887,35 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_closeO
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyFloatArrayRegion(
+    raw: *mut c_void,
+    _: *mut c_void,
+    values: *mut c_void,
+    empty: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::Error;
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 1 };
+    let (Some(values), Some(empty)) = (NonNull::new(values), NonNull::new(empty)) else { return 2 };
+    // Signatures in the synthetic Java fixture use float[] for both refs.
+    let mut short = [-77.0f32; 2];
+    if unsafe { env.float_array_into(values, &mut short) } != Err(Error::ArrayTooLarge)
+        || short != [-77.0; 2] {
+        return 3;
+    }
+    let mut result = [-77.0f32; 5];
+    if unsafe { env.float_array_into(empty, &mut result) } != Ok(0) || result != [-77.0; 5] {
+        return 4;
+    }
+    if unsafe { env.float_array_into(values, &mut result) } != Ok(3)
+        || result.map(f32::to_bits) != [
+            59.94f32.to_bits(), (-0.0f32).to_bits(), 144.0f32.to_bits(), (-77.0f32).to_bits(), (-77.0f32).to_bits(),
+        ] {
+        return 5;
+    }
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_ownDisplayModeReceipt(
     raw: *mut c_void,
     _: *mut c_void,
@@ -905,6 +934,11 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_ownDis
             row.id as u32, row.width_pixels as u32, row.height_pixels as u32, row.refresh_hz.to_bits(),
         ] {
             receipt = receipt.wrapping_mul(1_000_003) ^ u64::from(word);
+        }
+        let Some(alternatives) = row.seamless_refresh_hz else { return -5 };
+        receipt = receipt.wrapping_mul(1_000_003) ^ alternatives.len() as u64;
+        for rate in alternatives {
+            receipt = receipt.wrapping_mul(1_000_003) ^ u64::from(rate.to_bits());
         }
     }
     (receipt & i64::MAX as u64) as i64

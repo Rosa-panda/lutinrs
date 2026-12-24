@@ -366,6 +366,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     }
 
     private static native long ownDisplayModeReceipt(Activity active);
+    private static native int verifyFloatArrayRegion(float[] values, float[] empty);
 
     private static boolean compareOwnDisplayModes(Activity active) {
         android.view.Display display = active.getDisplay();
@@ -377,6 +378,11 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             int[] row = {mode.getModeId(), mode.getPhysicalWidth(), mode.getPhysicalHeight(),
                     Float.floatToRawIntBits(mode.getRefreshRate())};
             for (int word : row) expected = (expected * 1000003L) ^ Integer.toUnsignedLong(word);
+            float[] alternatives = mode.getAlternativeRefreshRates();
+            expected = (expected * 1000003L) ^ alternatives.length;
+            for (float rate : alternatives) {
+                expected = (expected * 1000003L) ^ Integer.toUnsignedLong(Float.floatToRawIntBits(rate));
+            }
         }
         return ownDisplayModeReceipt(active) == (expected & Long.MAX_VALUE);
     }
@@ -577,6 +583,10 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             });
             if (rustFocus[0] != 0) throw new IllegalStateException("Rust focus-only request " + rustFocus[0]);
             if (!displayModes[0]) throw new IllegalStateException("Rust display mode catalog differs from SDK");
+            int floatRegion = verifyFloatArrayRegion(new float[] {59.94f, -0.0f, 144.0f}, new float[0]);
+            if (floatRegion != 0) throw new IllegalStateException("Rust float array copy " + floatRegion);
+            result.putString("lutinrs_jni_float_array",
+                    "verified exact nonempty float values, signed zero, short refusal and empty array on ART");
             result.putString("lutinrs_own_display_modes",
                     "verified app display mode order, geometry and refresh against Android SDK");
             result.putString("lutinrs_native_output_generation",

@@ -84,6 +84,7 @@ type SetObjectArrayElementFn =
 type NewPrimitiveArrayFn = unsafe extern "system" fn(*mut RawEnv, i32) -> *mut c_void;
 type GetIntArrayRegionFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *mut i32);
 type GetLongArrayRegionFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *mut i64);
+type GetFloatArrayRegionFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *mut f32);
 type SetIntArrayRegionFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *const i32);
 type SetLongArrayRegionFn =
@@ -197,7 +198,8 @@ struct NativeInterface {
     _before_get_int_array_region: [Slot; 2],
     get_int_array_region: Option<GetIntArrayRegionFn>,
     get_long_array_region: Option<GetLongArrayRegionFn>,
-    _before_set_byte_array_region: [Slot; 3],
+    get_float_array_region: Option<GetFloatArrayRegionFn>,
+    _before_set_byte_array_region: [Slot; 2],
     set_byte_array_region: Option<SetByteArrayRegionFn>,
     _before_set_int_array_region: [Slot; 2],
     set_int_array_region: Option<SetIntArrayRegionFn>,
@@ -1063,6 +1065,44 @@ impl<'thread> Env<'thread> {
         Ok(same != 0)
     }
 
+    /// Copy an entire Java float array into caller storage. A short slice
+    /// is rejected before copying; storage after the array is untouched.
+    /// No Java buffer elements are pinned or kept after this call.
+    ///
+    /// # Safety
+    /// `array` must be a live `jfloatArray` belonging to this JNI environment.
+    /// The caller must prevent concurrent mutation while copying.
+    pub unsafe fn float_array_into(
+        &self,
+        array: NonNull<c_void>,
+        output: &mut [f32],
+    ) -> Result<usize, Error> {
+        let table = self.ready_table()?;
+        let (length, read) = unsafe {
+            (
+                core::ptr::addr_of!((*table).get_array_length).read(),
+                core::ptr::addr_of!((*table).get_float_array_region).read(),
+            )
+        };
+        let length = length.ok_or(Error::MissingFunction("GetArrayLength"))?;
+        let read = read.ok_or(Error::MissingFunction("GetFloatArrayRegion"))?;
+        let count = unsafe { length(self.ptr.as_ptr(), array.as_ptr()) };
+        if self.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        let usable = usize::try_from(count).map_err(|_| Error::ArrayTooLarge)?;
+        if usable > output.len() {
+            return Err(Error::ArrayTooLarge);
+        }
+        if count != 0 {
+            unsafe { read(self.ptr.as_ptr(), array.as_ptr(), 0, count, output.as_mut_ptr()) };
+            if self.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        Ok(usable)
+    }
+
     /// Get the live VM underlying this current JNI environment. The handle
     /// may be shared with scoped Rust threads while the caller keeps it live.
     pub fn java_vm(&self) -> Result<Vm<'_>, Error> {
@@ -1589,6 +1629,10 @@ mod tests {
             204 * size
         );
         assert_eq!(
+            core::mem::offset_of!(NativeInterface, get_float_array_region),
+            205 * size
+        );
+        assert_eq!(
             core::mem::offset_of!(NativeInterface, set_int_array_region),
             211 * size
         );
@@ -1779,7 +1823,8 @@ mod tests {
             _before_get_int_array_region: [None; 2],
             get_int_array_region: None,
             get_long_array_region: None,
-            _before_set_byte_array_region: [None; 3],
+            get_float_array_region: None,
+            _before_set_byte_array_region: [None; 2],
             set_byte_array_region: None,
             _before_set_int_array_region: [None; 2],
             set_int_array_region: None,
@@ -1900,7 +1945,8 @@ mod tests {
             _before_get_int_array_region: [None; 2],
             get_int_array_region: None,
             get_long_array_region: None,
-            _before_set_byte_array_region: [None; 3],
+            get_float_array_region: None,
+            _before_set_byte_array_region: [None; 2],
             set_byte_array_region: None,
             _before_set_int_array_region: [None; 2],
             set_int_array_region: None,

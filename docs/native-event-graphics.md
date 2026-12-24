@@ -76,6 +76,15 @@ separates the supported array from the active mode. The foreground
 emulator Activity compares the Rust catalog with the same SDK query
 without requesting a mode or changing the refresh rate.
 
+On API 31+, each mode separately exposes the
+[advertised seamless refresh alternatives](https://developer.android.com/reference/android/view/Display.Mode#getAlternativeRefreshRates()).
+An empty array is distinct from an unavailable API, and listing a
+rate does not mean Android will switch to it. Rust copies the JNI
+float-array region into bounded caller storage without pinning Java
+elements. The Android fixture compares the advertised arrays against the
+SDK and separately checks a nonempty in-process float array, including
+signed zero and short-destination refusal.
+
 ## Hardware buffer
 
 AHardwareBuffer allocates an independent app-owned single-layer packed

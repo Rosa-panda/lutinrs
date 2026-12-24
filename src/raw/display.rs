@@ -140,15 +140,19 @@ impl Env<'_> {
 }
 
 const MAX_DISPLAY_MODES: usize = 256;
+const MAX_ALTERNATIVE_RATES: usize = 256;
 
 /// One mode advertised for the Activity's display. IDs only have meaning
 /// for that display and the current platform configuration.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AppDisplayMode {
     pub id: i32,
     pub width_pixels: i32,
     pub height_pixels: i32,
     pub refresh_hz: f32,
+    /// Android 12+ seamless alternatives; Some(empty) means none listed.
+    /// Listing a rate does not guarantee the system will switch to it.
+    pub seamless_refresh_hz: Option<Vec<f32>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,7 +189,8 @@ impl Env<'_> {
         &self,
         activity: NonNull<c_void>,
     ) -> Result<Option<Vec<AppDisplayMode>>, AppDisplayModesError> {
-        if self.android_api_level()? < 30 {
+        let api_level = self.android_api_level()?;
+        if api_level < 30 {
             return Ok(None);
         }
         let context = self.find_class(c"android/content/Context")?;
@@ -212,14 +217,22 @@ impl Env<'_> {
         let width = method_id(self, &mode_type, ids[1], c"()I", "display mode width")?;
         let height = method_id(self, &mode_type, ids[2], c"()I", "display mode height")?;
         let refresh = method_id(self, &mode_type, c"getRefreshRate", c"()F", "display mode refresh")?;
+        let alternatives = if api_level >= 31 {
+            Some(method_id(
+                self, &mode_type, c"getAlternativeRefreshRates", c"()[F", "display mode alternatives",
+            )?)
+        } else {
+            None
+        };
         let table = self.ready_table()?;
         // SAFETY: read only the existing typed JNI slots from this environment.
-        let (length, element, int, float, delete) = unsafe {
+        let (length, element, int, float, object, delete) = unsafe {
             (
                 addr_of!((*table).get_array_length).read(),
                 addr_of!((*table).get_object_array_element).read(),
                 addr_of!((*table).call_int_method_a).read(),
                 addr_of!((*table).call_float_method_a).read(),
+                addr_of!((*table).call_object_method_a).read(),
                 addr_of!((*table).delete_local_ref).read(),
             )
         };
@@ -227,6 +240,7 @@ impl Env<'_> {
         let element = element.ok_or(Error::MissingFunction("GetObjectArrayElement"))?;
         let int = int.ok_or(Error::MissingFunction("CallIntMethodA"))?;
         let float = float.ok_or(Error::MissingFunction("CallFloatMethodA"))?;
+        let object = object.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
         let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
         let jni = self.ptr.as_ptr();
         let count = unsafe { length(jni, modes.ptr.as_ptr()) };
@@ -261,7 +275,33 @@ impl Env<'_> {
             if width_pixels <= 0 || height_pixels <= 0 || !refresh_hz.is_finite() || refresh_hz <= 0.0 {
                 return Err(AppDisplayModesError::InvalidMode);
             }
-            result.push(AppDisplayMode { id, width_pixels, height_pixels, refresh_hz });
+            let seamless_refresh_hz = if let Some(getter) = alternatives {
+                // SAFETY: the receiver is the current Mode, and the exact
+                // bound descriptor guarantees a Java float array.
+                let array = unsafe {
+                    object(jni, row.ptr.as_ptr(), getter.as_ptr(), core::ptr::null())
+                };
+                let array = self.owned_ref(array, delete, "Display.Mode alternatives")?;
+                let mut scratch = [0.0; MAX_ALTERNATIVE_RATES];
+                let count = unsafe { self.float_array_into(array.ptr, &mut scratch) }
+                    .map_err(|error| match error {
+                        Error::ArrayTooLarge => AppDisplayModesError::LimitExceeded,
+                        error => error.into(),
+                    })?;
+                let rates = &scratch[..count];
+                if rates.iter().any(|rate| !rate.is_finite() || *rate <= 0.0) {
+                    return Err(AppDisplayModesError::InvalidMode);
+                }
+                let mut owned = Vec::new();
+                owned.try_reserve_exact(count).map_err(|_| Error::ArrayAllocationFailed)?;
+                owned.extend_from_slice(rates);
+                Some(owned)
+            } else {
+                None
+            };
+            result.push(AppDisplayMode {
+                id, width_pixels, height_pixels, refresh_hz, seamless_refresh_hz,
+            });
         }
         Ok(Some(result))
     }
