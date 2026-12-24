@@ -190,6 +190,8 @@ mod sharing;
 pub use notifications::{AppNotificationChannelPolicy, NotificationChannelGroupState, NotificationImportance, ReportedChannelImportance, TextNotification};
 #[path = "window_insets.rs"]
 mod window_insets;
+#[path = "window_screen_policy.rs"]
+mod window_screen_policy;
 #[path = "window_insets_animation.rs"]
 mod window_insets_animation;
 pub use window_insets_animation::AppWindowInsetsAnimation;

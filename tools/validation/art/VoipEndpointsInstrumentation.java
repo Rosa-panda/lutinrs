@@ -420,6 +420,26 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     }
 
     private static native long ownDisplayModeReceipt(Activity active);
+    private static native int checkRustKeepScreenOn(Activity active, int mode);
+
+    private static boolean verifyKeepScreenOn(Activity active) {
+        final int mask = android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+        final int initial = active.getWindow().getAttributes().flags;
+        final boolean enabled = (initial & mask) != 0;
+        final int old = enabled ? 1 : 0;
+        final int other = enabled ? 0 : 1;
+        try {
+            if (checkRustKeepScreenOn(active, 0) != old
+                || checkRustKeepScreenOn(active, enabled ? 2 : 1) != other
+                || active.getWindow().getAttributes().flags != (initial ^ mask)) return false;
+            return checkRustKeepScreenOn(active, enabled ? 1 : 2) == old
+                && checkRustKeepScreenOn(active, 0) == old
+                && active.getWindow().getAttributes().flags == initial;
+        } finally {
+            active.getWindow().setFlags(initial, mask);
+        }
+    }
+
     private static native boolean compareWindowBounds(
             Activity active, boolean maximum, int left, int top, int right, int bottom);
 
@@ -669,12 +689,14 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             final boolean[] displayModes = {false};
             final boolean[] windowMetrics = {false};
             final boolean[] stableLayout = {false};
+            final boolean[] screenFlag = {false};
             final int[] rustFocus = {-1};
             runOnMainSync(new Runnable() {
                 @Override public void run() {
                     displayModes[0] = compareOwnDisplayModes(foreground);
                     windowMetrics[0] = compareWindowMetrics(foreground);
                     stableLayout[0] = compareStableWindowLayout(foreground);
+                    screenFlag[0] = verifyKeepScreenOn(foreground);
                     rustFocus[0] = verifyRustFocusOnlyRequest(foreground, foreground.getClassLoader());
                 }
             });
@@ -682,6 +704,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             if (!displayModes[0]) throw new IllegalStateException("Rust display mode catalog differs from SDK");
             if (!windowMetrics[0]) throw new IllegalStateException("Rust window bounds differ from SDK");
             if (!stableLayout[0]) throw new IllegalStateException("Rust stable window layout differs from SDK");
+            if (!screenFlag[0]) throw new IllegalStateException("Rust own screen-retention flag changed unrelated flags");
+            result.putString("lutinrs_keep_screen_window", "verified only the own window screen-retention bit changed and was restored");
             int floatRegion = verifyFloatArrayRegion(new float[] {59.94f, -0.0f, 144.0f}, new float[0]);
             if (floatRegion != 0) throw new IllegalStateException("Rust float array copy " + floatRegion);
             result.putString("lutinrs_jni_float_array",

@@ -82,3 +82,20 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_decodeWindowGes
     }
     packed
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_checkRustKeepScreenOn(
+    raw: *mut c_void, _class: *mut c_void, activity: *mut c_void, mode: i32,
+) -> i32 {
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return -1 };
+    let Ok(Some(main)) = env.android_main_thread() else { return -1 };
+    let Some(activity) = NonNull::new(activity) else { return -1 };
+    // SAFETY: fixture calls synchronously on its own foreground Activity.
+    let result = unsafe { match mode {
+        0 => main.app_window_keep_screen_on(activity),
+        1 => main.set_app_window_keep_screen_on(activity, true),
+        2 => main.set_app_window_keep_screen_on(activity, false),
+        _ => return -2,
+    } };
+    result.map_or(-3, i32::from)
+}

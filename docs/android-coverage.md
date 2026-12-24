@@ -1043,3 +1043,12 @@ mandatory gesture areas, and tappable-element areas separate. It reads
 the current app callback object, does not define or mutate exclusion
 rectangles, and does not infer navigation mode. See
 [Android's WindowInsets.Type contracts](https://developer.android.com/reference/android/view/WindowInsets.Type).
+
+`app_window_keep_screen_on` and `set_app_window_keep_screen_on` expose
+the window's foreground screen-retention flag. The setter masks out
+every unrelated bit and checks the window afterward. It is not a
+wake lock or panel-power command. Android may allow the screen to
+sleep when the app is backgrounded. The emulator checks the exact window
+flag and restores it; it does not measure screen-on time or power.
+See [Android's app-window screen-retention guidance](https://developer.android.com/develop/background-work/background-tasks/awake/screen-on)
+and [Window.setFlags](https://developer.android.com/reference/android/view/Window#setFlags(int,%20int)).
