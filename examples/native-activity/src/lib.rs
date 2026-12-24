@@ -370,7 +370,7 @@ impl NativeActivityHandler for Demo {
     }
     fn input(&mut self, ctx: &NativeActivityContext<'_>, event: BorrowedInputEvent<'_>) -> bool {
         if self.panic_on_input && event.motion().is_some_and(|motion| motion.action() == MotionAction::Down) {
-            log_instance(self.id, "synthetic input panic entered");
+            log_input_fault(self.id, "entered");
             panic!("disposable input fixture panic");
         }
         let up = self.finish_on_touch
@@ -414,10 +414,18 @@ impl NativeActivityHandler for Demo {
         Some(state)
     }
 }
+fn log_input_fault(instance: usize, stage: &str) {
+    if let Ok(message) = CString::new(format!(
+        "LutinRS synthetic input fault {stage} instance={instance}"
+    )) {
+        log(&message);
+    }
+}
+
 impl Drop for Demo {
     fn drop(&mut self) {
         if self.panic_on_input {
-            log_instance(self.id, "retired after synthetic input panic");
+            log_input_fault(self.id, "retired");
         }
     }
 }

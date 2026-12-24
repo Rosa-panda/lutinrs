@@ -251,8 +251,8 @@ verify_native_input_panic_exit() {
     for ((attempt=0;attempt<16;attempt++)); do
         logs=$(adb_cmd logcat -d -v threadtime --pid="$fault_pid" -s 'lutinrs-native:I' '*:S')
         foreground=$(adb_cmd shell dumpsys activity activities)
-        if grep -Eq "LutinRS direct NativeActivity synthetic input panic entered instance=$fault_id$" <<< "$logs" \
-            && grep -Eq "LutinRS direct NativeActivity retired after synthetic input panic instance=$fault_id$" <<< "$logs" \
+        if grep -Eq "^\S+\s+\S+\s+$fault_pid\s+$fault_pid\s+I\s+lutinrs-native:\s+LutinRS synthetic input fault entered instance=$fault_id$" <<< "$logs" \
+            && grep -Eq "^\S+\s+\S+\s+$fault_pid\s+$fault_pid\s+I\s+lutinrs-native:\s+LutinRS synthetic input fault retired instance=$fault_id$" <<< "$logs" \
             && ! grep -Eq '(mResumedActivity|topResumedActivity).*dev[.]lutinrs[.]nativecore/android[.]app[.]NativeActivity' <<< "$foreground"; then
             printf 'NativeActivity retired normally after an app input panic in PID %s.\n' "$fault_pid"
             return 0
