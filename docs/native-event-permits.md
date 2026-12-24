@@ -23,3 +23,15 @@ When the same `poll` observation contains both signals, the cancellation
 leaves both counters alone. Drain cancellation explicitly to resume. The
 wait uses one monotonic time budget across interrupted polls; it does not
 promise to retroactively cancel a permit already observed as ready.
+
+### Wait for a native deadline without consuming pending work on cancellation
+
+Use `NativeTimer::wait_expirations_cancellable` on an app worker when
+you already own a one-shot or periodic timerfd. An expired tick or a
+coalesced count is read only after readiness wins; a simultaneously ready
+event counter takes priority and neither descriptor is drained. The
+caller can explicitly drain cancellation and wait again without losing
+the pending expiration. A disarmed timer can time out; the wait does not
+change its schedule. The fixed-phase timer uses the same waiting path
+and advances its phase only after receiving a count. See
+[Linux timerfd readiness and read semantics](https://man7.org/linux/man-pages/man2/timerfd_create.2.html).

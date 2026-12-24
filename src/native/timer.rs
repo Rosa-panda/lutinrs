@@ -285,6 +285,14 @@ fn arm_spec(first: Duration, interval: Option<Duration>) -> io::Result<Itimerspe
     })
 }
 
+/// Result of waiting for an app-owned timerfd or a separate cancellation counter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeTimerWait {
+    Expired(NonZeroU64),
+    Cancelled,
+    TimedOut,
+}
+
 /// Nonblocking, close-on-exec kernel timer owned by the app. No implicit
 /// timer is armed until the app chooses a delay or deadline. A duplicate used by a
 /// Looper observes the same readiness but should not consume expirations.
@@ -407,6 +415,32 @@ impl NativeTimer {
         self.file.try_clone().map(Into::into)
     }
 
+    /// Wait for one kernel expiration count or a separate app eventfd.
+    /// Cancellation wins if both descriptors are ready in the same poll;
+    /// neither is consumed in that case. Drain cancellation separately and
+    /// retry to consume the pending count. A zero timeout checks readiness
+    /// once. No timer is armed, stopped, or rearmed by the wait.
+    /// Use positive timeouts only on workers, not the UI or audio callback.
+    pub fn wait_expirations_cancellable(
+        &mut self,
+        timeout: Duration,
+        cancellation: &super::event_counter::NativeEventCounter,
+    ) -> io::Result<NativeTimerWait> {
+        use super::fence_wait::{read_or_cancel_once, wait_until_ready, CancellableReadiness};
+        use std::time::Instant;
+        let cancel = cancellation.borrowed_poll_fd();
+        let mut outcome = None;
+        wait_until_ready(timeout, Instant::now, |millis| {
+            outcome = match read_or_cancel_once(self.as_fd(), cancel, millis)? {
+                CancellableReadiness::Pending => None,
+                CancellableReadiness::Ready => self.read_expirations()?.map(NativeTimerWait::Expired),
+                CancellableReadiness::Cancelled => Some(NativeTimerWait::Cancelled),
+            };
+            Ok(outcome.is_some())
+        })?;
+        Ok(outcome.unwrap_or(NativeTimerWait::TimedOut))
+    }
+
     /// Read one kernel expiration count. Counts can coalesce when the
     /// application was busy; no Rust per-tick allocations or polling loop.
     pub fn read_expirations(&mut self) -> io::Result<Option<NonZeroU64>> {
@@ -489,10 +523,18 @@ impl PhaseAlignedTimer {
     pub fn read_due(&mut self) -> io::Result<Option<PeriodicTimerBatch>> {
         let Some(first) = self.first_unread else { return Ok(None) };
         let Some(count) = self.timer.read_expirations()? else { return Ok(None) };
+        self.advance_after_read(first, count).map(Some)
+    }
+
+    fn advance_after_read(
+        &mut self,
+        first: TimerDeadline,
+        count: NonZeroU64,
+    ) -> io::Result<PeriodicTimerBatch> {
         match period_batch(first, self.interval, count) {
             Ok(batch) => {
                 self.first_unread = Some(batch.next_due);
-                Ok(Some(batch))
+                Ok(batch)
             }
             Err(error) => {
                 // The count was consumed; never continue from the old phase.
@@ -512,23 +554,12 @@ impl PhaseAlignedTimer {
         timeout: Duration,
         cancellation: &super::event_counter::NativeEventCounter,
     ) -> io::Result<PeriodicTimerWait> {
-        use super::fence_wait::{read_or_cancel_once, wait_until_ready, CancellableReadiness};
-        use std::time::Instant;
-
-        if self.first_unread.is_none() {
-            return Ok(PeriodicTimerWait::Stopped);
+        let Some(first) = self.first_unread else { return Ok(PeriodicTimerWait::Stopped); };
+        match self.timer.wait_expirations_cancellable(timeout, cancellation)? {
+            NativeTimerWait::Expired(count) => self.advance_after_read(first, count).map(PeriodicTimerWait::Batch),
+            NativeTimerWait::Cancelled => Ok(PeriodicTimerWait::Cancelled),
+            NativeTimerWait::TimedOut => Ok(PeriodicTimerWait::TimedOut),
         }
-        let cancel = cancellation.borrowed_poll_fd();
-        let mut outcome = None;
-        wait_until_ready(timeout, Instant::now, |millis| {
-            outcome = match read_or_cancel_once(self.timer.as_fd(), cancel, millis)? {
-                CancellableReadiness::Pending => None,
-                CancellableReadiness::Ready => self.read_due()?.map(PeriodicTimerWait::Batch),
-                CancellableReadiness::Cancelled => Some(PeriodicTimerWait::Cancelled),
-            };
-            Ok(outcome.is_some())
-        })?;
-        Ok(outcome.unwrap_or(PeriodicTimerWait::TimedOut))
     }
 
     /// Stop and clear old readiness. A stopped owner cannot be restarted.
@@ -573,6 +604,22 @@ fn period_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_shot_wait_preserves_an_expired_count_across_cancellation() {
+        use crate::native::{EventNotify, NativeEventCounter};
+        let mut cancellation = NativeEventCounter::new().unwrap();
+        let mut timer = NativeTimer::new(TimerClock::Monotonic).unwrap();
+        assert_eq!(timer.wait_expirations_cancellable(Duration::ZERO, &cancellation).unwrap(), NativeTimerWait::TimedOut);
+        timer.arm_at(TimerDeadline::at(TimerClock::Monotonic, Duration::from_nanos(1)).unwrap(), None).unwrap();
+        assert_eq!(cancellation.sender().unwrap().notify(NonZeroU64::MIN).unwrap(), EventNotify::Added);
+        for _ in 0..2 {
+            assert_eq!(timer.wait_expirations_cancellable(Duration::ZERO, &cancellation).unwrap(), NativeTimerWait::Cancelled);
+        }
+        assert_eq!(cancellation.try_take().unwrap(), Some(NonZeroU64::MIN));
+        assert_eq!(timer.wait_expirations_cancellable(Duration::from_millis(200), &cancellation).unwrap(), NativeTimerWait::Expired(NonZeroU64::MIN));
+        assert_eq!(timer.wait_expirations_cancellable(Duration::ZERO, &cancellation).unwrap(), NativeTimerWait::TimedOut);
+    }
 
     #[test]
     fn periodic_cancelled_wait_preserves_pending_count_and_original_phase() {

@@ -6542,6 +6542,32 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
         {
             return Err("absolute native timer expiration missing".into());
         }
+        {
+            use lutin_android_bridge::native::NativeTimerWait;
+            let mut cancel = NativeEventCounter::new().map_err(|e| e.to_string())?;
+            let mut timer = NativeTimer::new(TimerClock::BootTime).map_err(|e| e.to_string())?;
+            if timer.wait_expirations_cancellable(Duration::ZERO, &cancel).map_err(|e| e.to_string())? != NativeTimerWait::TimedOut {
+                return Err("disarmed native timer appeared ready".into());
+            }
+            let due = TimerDeadline::at(TimerClock::BootTime, Duration::from_nanos(1)).map_err(|e| e.to_string())?;
+            timer.arm_at(due, None).map_err(|e| e.to_string())?;
+            let one = std::num::NonZeroU64::MIN;
+            if cancel.sender().and_then(|sender| sender.notify(one)).map_err(|e| e.to_string())? != EventNotify::Added {
+                return Err("could not signal timer cancellation".into());
+            }
+            for _ in 0..2 {
+                if timer.wait_expirations_cancellable(Duration::ZERO, &cancel).map_err(|e| e.to_string())? != NativeTimerWait::Cancelled {
+                    return Err("native timer consumed an expiration while cancellation was ready".into());
+                }
+            }
+            if cancel.try_take().map_err(|e| e.to_string())? != Some(one)
+                || timer.wait_expirations_cancellable(Duration::from_millis(400), &cancel).map_err(|e| e.to_string())? != NativeTimerWait::Expired(one)
+                || timer.wait_expirations_cancellable(Duration::ZERO, &cancel).map_err(|e| e.to_string())? != NativeTimerWait::TimedOut
+            {
+                return Err("native timer did not retain exactly one expired tick across cancellation".into());
+            }
+            log::info!("LutinRS verified raw timer cancellation preserves exactly one expired tick");
+        }
         log::info!("LutinRS verified timerfd schedule swap preserved Looper registration and cleared old ticks");
         let mut boot = NativeTimer::new(TimerClock::BootTime).map_err(|e| e.to_string())?;
         boot.arm_after(Duration::from_secs(30), Some(Duration::from_secs(5)))
