@@ -15,10 +15,14 @@ const SO_TIMESTAMPNS_NEW: i32 = 64;
 const SO_RXQ_OVFL: i32 = 40;
 const IPPROTO_UDP: i32 = 17;
 const IPPROTO_IP: i32 = 0;
+const IP_TTL: i32 = 2;
 const IP_PKTINFO: i32 = 8;
+const IP_RECVTTL: i32 = 12;
 const IPPROTO_IPV6: i32 = 41;
 const IPV6_RECVPKTINFO: i32 = 49;
 const IPV6_PKTINFO: i32 = 50;
+const IPV6_RECVHOPLIMIT: i32 = 51;
+const IPV6_HOPLIMIT: i32 = 52;
 const UDP_SEGMENT: i32 = 103;
 const UDP_GRO: i32 = 104;
 const ENOPROTOOPT: i32 = 92;
@@ -27,7 +31,9 @@ const MSG_CTRUNC: i32 = 8;
 const MSG_TRUNC: i32 = 0x20;
 const MSG_DONTWAIT: i32 = 0x40;
 const CMSG_HEADER: usize = size_of::<usize>() + 8;
-const CONTROL_WORDS: usize = 16;
+// Fit timestamp, queue drops, packet info and hop limit together: 92 bytes
+// on ILP32, 120 on LP64. Keep the buffer aligned to the native CMSG word.
+const CONTROL_WORDS: usize = if usize::BITS == 32 { 24 } else { 16 };
 /// Maximum number of datagrams drained by one bounded native batch.
 pub const MAX_TIMESTAMPED_DATAGRAM_BATCH: usize = 8;
 
@@ -201,6 +207,24 @@ pub struct ReceivedIpv6Datagram {
     pub ingress: Ipv6DatagramIngress,
 }
 
+/// Network-header TTL or hop limit delivered with one app UDP datagram.
+/// This is the field received from the kernel, not a count of network hops.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DatagramHopLimit {
+    Absent,
+    Ipv4Ttl(u8),
+    Ipv6HopLimit(u8),
+    TruncatedControl,
+    InvalidControl,
+}
+
+/// Original payload receipt and optional hop limit from the same receive.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReceivedHopDatagram {
+    pub datagram: ReceivedDatagram,
+    pub hop_limit: DatagramHopLimit,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DatagramBatchWait {
     /// Number of datagrams, not bytes. An empty datagram counts as one.
@@ -323,6 +347,48 @@ impl TimestampedUdp {
                 parse_ipv6_ingress(bytes)
             };
             ReceivedIpv6Datagram { datagram, ingress }
+        })
+    }
+
+    /// Opt in to the inbound IPv4 TTL or native IPv6 hop-limit report.
+    /// Does not change the outgoing TTL, route, or packet filtering.
+    /// Rejects mixed and IPv4-mapped addresses before changing options.
+    pub fn enable_hop_limit(&mut self) -> io::Result<()> {
+        let native_ipv6 = |addr: SocketAddr| match addr {
+            SocketAddr::V6(addr) => addr.ip().to_ipv4_mapped().is_none(),
+            SocketAddr::V4(_) => false,
+        };
+        let local = self.0.local_addr()?;
+        let peer = self.0.peer_addr()?;
+        if local.is_ipv4() && peer.is_ipv4() {
+            set_integer_option(&self.0, IPPROTO_IP, IP_RECVTTL, 1)
+        } else if native_ipv6(local) && native_ipv6(peer) {
+            set_integer_option(&self.0, IPPROTO_IPV6, IPV6_RECVHOPLIMIT, 1)
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "hop-limit reporting requires native IPv4 or native IPv6",
+            ))
+        }
+    }
+
+    /// Receive one datagram and decode its optional hop limit. An invalid or
+    /// truncated control message does not discard the already copied payload.
+    pub fn try_receive_with_hop_limit(
+        &mut self,
+        dest: &mut [u8],
+    ) -> io::Result<Option<ReceivedHopDatagram>> {
+        self.receive_one(dest, |datagram, message, ancillary| {
+            let hop_limit = if message.flags & MSG_CTRUNC != 0 {
+                DatagramHopLimit::TruncatedControl
+            } else {
+                // SAFETY: receive_one validated the length in this initialized buffer.
+                let bytes = unsafe {
+                    core::slice::from_raw_parts(ancillary.as_ptr().cast(), message.ancillary_len)
+                };
+                parse_hop_limit(bytes)
+            };
+            ReceivedHopDatagram { datagram, hop_limit }
         })
     }
 
@@ -945,6 +1011,33 @@ fn parse_ipv6_ingress(bytes: &[u8]) -> Ipv6DatagramIngress {
     })
 }
 
+// Linux v6.6 ip_cmsg_recv_ttl and ip6_datagram_recv_specific_ctl both
+// send a native signed int, unlike the one-byte IPv4 TOS report.
+fn parse_hop_limit(mut bytes: &[u8]) -> DatagramHopLimit {
+    let mut report = DatagramHopLimit::Absent;
+    while !bytes.is_empty() {
+        let Some((level, kind, payload)) = take_control_record(&mut bytes) else {
+            return DatagramHopLimit::InvalidControl;
+        };
+        let wrap = match (level, kind) {
+            (IPPROTO_IP, IP_TTL) => DatagramHopLimit::Ipv4Ttl,
+            (IPPROTO_IPV6, IPV6_HOPLIMIT) => DatagramHopLimit::Ipv6HopLimit,
+            _ => continue,
+        };
+        if report != DatagramHopLimit::Absent {
+            return DatagramHopLimit::InvalidControl;
+        }
+        let Ok(raw) = <[u8; 4]>::try_from(payload) else {
+            return DatagramHopLimit::InvalidControl;
+        };
+        let Ok(value) = u8::try_from(i32::from_ne_bytes(raw)) else {
+            return DatagramHopLimit::InvalidControl;
+        };
+        report = wrap(value);
+    }
+    report
+}
+
 fn parse_ancillary(mut bytes: &[u8]) -> (DatagramStamp, DatagramQueueDrops) {
     let invalid = (
         DatagramStamp::InvalidControl,
@@ -990,6 +1083,30 @@ fn parse_ancillary(mut bytes: &[u8]) -> (DatagramStamp, DatagramQueueDrops) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hop_limit_checks_native_int_width_range_and_family() {
+        fn record(level: i32, kind: i32, payload: &[u8]) -> Vec<u8> {
+            let len = CMSG_HEADER + payload.len();
+            let mut r = Vec::from(len.to_ne_bytes());
+            r.extend(level.to_ne_bytes());
+            r.extend(kind.to_ne_bytes());
+            r.extend(payload);
+            r.resize(len.next_multiple_of(size_of::<usize>()), 0);
+            r
+        }
+        let v4 = record(IPPROTO_IP, IP_TTL, &255_i32.to_ne_bytes());
+        let v6 = record(IPPROTO_IPV6, IPV6_HOPLIMIT, &0_i32.to_ne_bytes());
+        assert_eq!(parse_hop_limit(&v4), DatagramHopLimit::Ipv4Ttl(255));
+        assert_eq!(parse_hop_limit(&v6), DatagramHopLimit::Ipv6HopLimit(0));
+        let duplicate: Vec<_> = v4.into_iter().chain(v6).collect();
+        assert_eq!(parse_hop_limit(&duplicate), DatagramHopLimit::InvalidControl);
+        for bad in [record(IPPROTO_IP, IP_TTL, &[64]), record(IPPROTO_IPV6, IPV6_HOPLIMIT, &(-1_i32).to_ne_bytes()),
+                    record(IPPROTO_IP, IP_TTL, &256_i32.to_ne_bytes())] {
+            assert_eq!(parse_hop_limit(&bad), DatagramHopLimit::InvalidControl);
+        }
+        assert_eq!(parse_hop_limit(&[]), DatagramHopLimit::Absent);
+    }
 
     #[test]
     fn ipv6_ingress_preserves_address_bytes_and_native_index_order() {

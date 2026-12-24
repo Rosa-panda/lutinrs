@@ -983,3 +983,78 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateI
     };
     check().err().unwrap_or(0)
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateHopLimit(
+    _: *mut c_void,
+    _: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::native::{DatagramHopLimit, DatagramStamp, TimestampedUdp};
+    use std::{net::UdpSocket, os::fd::AsRawFd, time::{Duration, Instant}};
+
+    unsafe extern "C" {
+        fn setsockopt(fd: i32, level: i32, option: i32, value: *const c_void, length: u32) -> i32;
+    }
+
+    let check = |ipv6: bool, base: i32| -> Result<(), i32> {
+        let addr = if ipv6 { "[::1]:0" } else { "127.0.0.1:0" };
+        let sender = UdpSocket::bind(addr).map_err(|_| base + 1)?;
+        let receiver = UdpSocket::bind(addr).map_err(|_| base + 2)?;
+        sender.connect(receiver.local_addr().map_err(|_| base + 3)?).map_err(|_| base + 4)?;
+        receiver.connect(sender.local_addr().map_err(|_| base + 5)?).map_err(|_| base + 6)?;
+        let mut receiver = TimestampedUdp::new(receiver).map_err(|_| base + 7)?;
+        let mut bytes = [0x6d_u8; 8];
+        if receiver.try_receive_with_hop_limit(&mut bytes).map_err(|_| base + 8)?.is_some() {
+            return Err(base + 9);
+        }
+        let mut read = |receiver: &mut TimestampedUdp| {
+            let deadline = Instant::now() + Duration::from_secs(1);
+            loop {
+                if let Some(receipt) = receiver.try_receive_with_hop_limit(&mut bytes)
+                    .map_err(|_| base + 10)?
+                {
+                    if receipt.datagram.copied != 4 || receipt.datagram.payload_truncated
+                        || !matches!(receipt.datagram.stamp, DatagramStamp::Realtime(_))
+                        || &bytes != b"hop!mmmm"
+                    {
+                        return Err(base + 11);
+                    }
+                    return Ok(receipt.hop_limit);
+                }
+                if Instant::now() >= deadline { return Err(base + 12); }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        sender.send(b"hop!").map_err(|_| base + 13)?;
+        if read(&mut receiver)? != DatagramHopLimit::Absent { return Err(base + 14); }
+        receiver.enable_hop_limit().map_err(|_| base + 15)?;
+        receiver.enable_queue_drop_count().map_err(|_| base + 16)?;
+        if ipv6 {
+            receiver.enable_ipv6_packet_info().map_err(|_| base + 17)?;
+        } else {
+            receiver.enable_ipv4_packet_info().map_err(|_| base + 17)?;
+        }
+        for expected in [37_u8, 113] {
+            if ipv6 {
+                let outgoing = i32::from(expected);
+                // SAFETY: public IPV6_UNICAST_HOPS int option on this live IPv6 fixture socket only.
+                let result = unsafe {
+                    setsockopt(sender.as_raw_fd(), 41, 16, core::ptr::from_ref(&outgoing).cast(), 4)
+                };
+                if result != 0 { return Err(base + 18); }
+            } else {
+                sender.set_ttl(u32::from(expected)).map_err(|_| base + 18)?;
+            }
+            sender.send(b"hop!").map_err(|_| base + 19)?;
+            let expected = if ipv6 {
+                DatagramHopLimit::Ipv6HopLimit(expected)
+            } else {
+                DatagramHopLimit::Ipv4Ttl(expected)
+            };
+            if read(&mut receiver)? != expected { return Err(base + 20); }
+        }
+        Ok(())
+    };
+
+    check(false, 0).and_then(|()| check(true, 20)).err().unwrap_or(0)
+}

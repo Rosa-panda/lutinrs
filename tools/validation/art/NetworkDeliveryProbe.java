@@ -22,6 +22,7 @@ public final class NetworkDeliveryProbe extends Instrumentation {
     private static native int verifyUdpGroAdmission();
     private static native int verifyPrivateIpv4Ingress();
     private static native int verifyPrivateIpv6Ingress();
+    private static native int verifyPrivateHopLimit();
     private static native int verifyPrivateUdpPathMtu();
     private static native int verifyMappedUdpPathMtu();
 
@@ -101,6 +102,9 @@ public final class NetworkDeliveryProbe extends Instrumentation {
                     int ipv6Ingress = verifyPrivateIpv6Ingress();
                     if (ipv6Ingress == 0) output.putString("lutinrs_udp_ipv6_ingress", "verified app-local IPv6 packet destination and timestamp on the same loopback datagram");
                     else output.putInt("lutinrs_udp_ipv6_ingress_failure", ipv6Ingress);
+                    int hopLimit = verifyPrivateHopLimit();
+                    if (hopLimit == 0) output.putString("lutinrs_udp_hop_limit", "verified exact IPv4 TTL and IPv6 hop limit with timestamp on private loopback");
+                    else output.putInt("lutinrs_udp_hop_limit_failure", hopLimit);
                     output.putString("lutinrs_udp_send_batch", "verified scatter-gather datagrams and accepted prefix on private loopback only");
                     output.putString("lutinrs_udp_same_socket", "verified timestamped receive and scatter-gather reply on the same app socket");
                     int udpSize = verifyPrivateUdpPeek();
