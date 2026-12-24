@@ -823,6 +823,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int verifyRustFocusOnlyRequest(Context context, ClassLoader loader);
     private static native int verifyProximityFixture(Context context);
     private static native int verifyNativeWorkerSleep();
+    private static native int verifyNativeCadence();
     private static native int verifyAmbientLightFixture(Context context);
     private static native int verifyPressureFixture(Context context);
     private static native int verifyHumidityFixture(Context context);
@@ -1564,6 +1565,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             int workerSleep = verifyNativeWorkerSleep();
             if (workerSleep == 0) result.putString("lutinrs_native_worker_sleep", "verified absolute worker sleep expires on both elapsed clocks without timerfds");
             else result.putInt("lutinrs_native_worker_sleep_failure", workerSleep);
+            int cadence = verifyNativeCadence();
+            if (cadence == 0) result.putString("lutinrs_native_cadence", "verified constant-time absolute cadence preserves phase after a synthetic long delay");
+            else result.putInt("lutinrs_native_cadence_failure", cadence);
             int directBytes = checkAppDirectBytes();
             if (directBytes == 0) result.putString("lutinrs_direct_bytes", "verified scoped direct ByteBuffer borrowing uses exact position and limit and rejects heap and wrong types");
             else result.putInt("lutinrs_direct_bytes_failure", directBytes);

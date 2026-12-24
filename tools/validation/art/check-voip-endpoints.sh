@@ -49,6 +49,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_raw_static_levels=veri
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_test_patterns=verified native sensor test pattern catalog agrees with Camera2 without enabling a pattern' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_solid_words=verified unsigned RAW10 solid-color words in Android channel order without a camera request' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_worker_sleep=verified absolute worker sleep expires on both elapsed clocks without timerfds' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_cadence=verified constant-time absolute cadence preserves phase after a synthetic long delay' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_static_bayer_range=verified Bayer static black code lookup with odd RAW subcrop parity and invalid white refusal' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_stabilization=verified separate native video and optical stabilization modes against Camera2 without capture' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_slice=verified declared subsection and bounded unknown whole regular file, with provider close on ART' <<< "$result")" = 1

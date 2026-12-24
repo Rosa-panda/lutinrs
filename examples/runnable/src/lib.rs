@@ -8953,3 +8953,28 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         Err(_) => 6,
     }
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyNativeCadence(
+    _: *mut c_void, _: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::native::{TimerCadence, TimerClock, TimerDeadline};
+    use std::time::Duration;
+    let check = || -> Result<(), i32> {
+        let first = TimerDeadline::at(TimerClock::BootTime, Duration::from_nanos(10)).map_err(|_| 1)?;
+        let observed = TimerDeadline::at(TimerClock::BootTime, Duration::new(1_000_000, 9)).map_err(|_| 2)?;
+        let mut cadence = TimerCadence::new(first, Duration::from_nanos(10)).map_err(|_| 3)?;
+        let result = cadence.advance_after(observed).map_err(|_| 4)?;
+        if result.elapsed_deadlines != 100_000_000_000_000
+            || result.next.elapsed_timestamp() != Duration::new(1_000_000, 10)
+        {
+            return Err(5);
+        }
+        let wrong = TimerDeadline::at(TimerClock::Monotonic, Duration::new(2_000_000, 0)).map_err(|_| 6)?;
+        if cadence.advance_after(wrong).is_ok() || cadence.next_deadline() != result.next {
+            return Err(7);
+        }
+        Ok(())
+    };
+    check().err().unwrap_or(0)
+}

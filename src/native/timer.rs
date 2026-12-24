@@ -276,6 +276,54 @@ fn retry_absolute_sleep(absolute: &Timespec, mut sleep: impl FnMut(&Timespec) ->
     }
 }
 
+/// A periodic worker's absolute schedule. It does not own a kernel timer
+/// or use the last actual wake as the next period's origin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimerCadence {
+    next: TimerDeadline,
+    period: Duration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimerCadenceAdvance {
+    pub next: TimerDeadline,
+    /// Number of scheduled deadlines at or before the observation, starting
+    /// from the prior `next`. This is arithmetic, not a kernel tick count.
+    pub elapsed_deadlines: u128,
+}
+impl TimerCadence {
+    pub fn new(first: TimerDeadline, period: Duration) -> io::Result<Self> {
+        if period.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "zero native cadence period"));
+        }
+        Ok(Self { next: first, period })
+    }
+
+    pub fn next_deadline(self) -> TimerDeadline { self.next }
+
+    /// Select the first scheduled deadline strictly after the observation in
+    /// constant time. Preserves the original phase even when many periods
+    /// were missed; mismatched clocks and overflow leave the cursor unchanged.
+    pub fn advance_after(&mut self, observed: TimerDeadline) -> io::Result<TimerCadenceAdvance> {
+        if observed.clock != self.next.clock {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "native cadence clock mismatch"));
+        }
+        let Some(elapsed) = observed.when.checked_sub(self.next.when) else {
+            return Ok(TimerCadenceAdvance { next: self.next, elapsed_deadlines: 0 });
+        };
+        let overflow = || io::Error::new(io::ErrorKind::InvalidInput, "native cadence deadline overflow");
+        let period_nanos = self.period.as_nanos();
+        let elapsed_deadlines = elapsed.as_nanos() / period_nanos + 1;
+        let advance = elapsed_deadlines.checked_mul(period_nanos).ok_or_else(overflow)?;
+        let next_nanos = self.next.when.as_nanos().checked_add(advance).ok_or_else(overflow)?;
+        let seconds = u64::try_from(next_nanos / 1_000_000_000).map_err(|_| overflow())?;
+        let nanos = (next_nanos % 1_000_000_000) as u32;
+        let next = TimerDeadline::at(self.next.clock, Duration::new(seconds, nanos))?;
+        self.next = next;
+        Ok(TimerCadenceAdvance { next, elapsed_deadlines })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimerSchedule {
     pub remaining: Option<Duration>,
@@ -946,6 +994,34 @@ mod tests {
         }).unwrap();
         assert!(returns.next().is_none());
         assert_eq!(retry_absolute_sleep(&at, |_| 22).unwrap_err().raw_os_error(), Some(22));
+    }
+
+    #[test]
+    fn constant_time_cadence_preserves_phase_and_rejects_clock_or_range_mismatch() {
+        let at = |n| TimerDeadline::at(TimerClock::Monotonic, Duration::from_nanos(n)).unwrap();
+        let first = at(10);
+        let mut cadence = TimerCadence::new(first, Duration::from_nanos(3)).unwrap();
+        assert!(TimerCadence::new(first, Duration::ZERO).is_err());
+        assert_eq!(cadence.advance_after(at(9)).unwrap(), TimerCadenceAdvance {
+            next: first, elapsed_deadlines: 0,
+        });
+        let thousand = cadence.advance_after(at(3009)).unwrap();
+        assert_eq!(thousand, TimerCadenceAdvance { next: at(3010), elapsed_deadlines: 1000 });
+        assert_eq!(cadence.advance_after(at(3010)).unwrap().next, at(3013));
+        let foreign = TimerDeadline::at(TimerClock::BootTime, Duration::from_nanos(9000)).unwrap();
+        assert!(cadence.advance_after(foreign).is_err());
+        assert_eq!(cadence.next_deadline(), at(3013));
+        let edge = TimerDeadline::at(TimerClock::Monotonic,
+            Duration::new(c_long::MAX as u64, 999_999_999)).unwrap();
+        let mut limit = TimerCadence::new(edge, Duration::from_nanos(1)).unwrap();
+        assert!(limit.advance_after(edge).is_err());
+        assert_eq!(limit.next_deadline(), edge);
+
+        let mut wide = TimerCadence::new(at(1), Duration::from_nanos(3)).unwrap();
+        let far = TimerDeadline::at(TimerClock::Monotonic, Duration::from_secs(1_000_000)).unwrap();
+        let advanced = wide.advance_after(far).unwrap();
+        assert_eq!(advanced.elapsed_deadlines, 333_333_333_333_334);
+        assert_eq!(advanced.next.elapsed_timestamp(), Duration::new(1_000_000, 3));
     }
 
     #[test]
