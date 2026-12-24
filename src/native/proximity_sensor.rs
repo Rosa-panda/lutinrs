@@ -7,11 +7,12 @@ use super::{
     ASensor_isWakeUpSensor, Duration, FdToken, LoopError, Manager, MaybeUninit, NativeLooper,
     NonNull, PollOutcome, Queue, RawEvent, Sensor, SensorBatch, SensorEpoch, SensorError, TimerClock,
 };
-use crate::native::sensor_types::{accept_ambient_light_sample, accept_pressure_sample, accept_proximity_sample};
-use crate::native::{AmbientLightProperties, AmbientLightSample, MotionReportingMode, PressureProperties, PressureSample, ProximityProperties, ProximitySample, ProximityWakePolicy};
+use crate::native::sensor_types::{accept_ambient_light_sample, accept_humidity_sample, accept_pressure_sample, accept_proximity_sample};
+use crate::native::{AmbientLightProperties, AmbientLightSample, HumidityProperties, HumiditySample, MotionReportingMode, PressureProperties, PressureSample, ProximityProperties, ProximitySample, ProximityWakePolicy};
 
 const LIGHT: i32 = 5;
 const PRESSURE: i32 = 6;
+const HUMIDITY: i32 = 12;
 const PROXIMITY: i32 = 8;
 const MAX_READ: usize = 32;
 
@@ -111,6 +112,30 @@ impl AppMotionSensors {
     ) -> Result<PressureSensorQueue<'owner>, SensorError> {
         Ok(PressureSensorQueue(ScalarSensorQueue::new(self, owner, PRESSURE)?))
     }
+
+    /// Inspect the default relative humidity sensor without enabling it.
+    pub fn humidity_properties(&self) -> Result<Option<HumidityProperties>, SensorError> {
+        let Some(sensor) = select_sensor(self.app_manager()?, HUMIDITY, ProximityWakePolicy::PlatformDefault) else {
+            return Ok(None);
+        };
+        // SAFETY: system-owned sensor selected from the app's live manager.
+        let (resolution, reporting, wake) = unsafe {
+            (ASensor_getResolution(sensor.as_ptr()), ASensor_getReportingMode(sensor.as_ptr()),
+             ASensor_isWakeUpSensor(sensor.as_ptr()))
+        };
+        Ok(Some(HumidityProperties {
+            resolution_percent: (resolution.is_finite() && resolution > 0.0).then_some(resolution),
+            reporting_mode: MotionReportingMode::from(reporting),
+            wake_up_sensor: wake,
+        }))
+    }
+
+    /// Open an empty humidity queue tied to the calling worker's Looper.
+    pub fn open_humidity<'owner>(
+        &self, owner: &'owner mut NativeLooper,
+    ) -> Result<HumiditySensorQueue<'owner>, SensorError> {
+        Ok(HumiditySensorQueue(ScalarSensorQueue::new(self, owner, HUMIDITY)?))
+    }
 }
 
 /// App-owned proximity queue tied to its native worker's Looper. Users
@@ -174,6 +199,25 @@ impl PressureSensorQueue<'_> {
     /// preserves caller output beyond the returned sample count.
     pub fn read(&mut self, output: &mut [PressureSample]) -> Result<SensorBatch, SensorError> {
         self.0.read(output, accept_pressure_sample)
+    }
+    pub fn close(&mut self) -> Result<(), SensorError> { self.0.close() }
+}
+
+/// Default relative humidity sensor on a separate app-local native queue.
+pub struct HumiditySensorQueue<'owner>(ScalarSensorQueue<'owner>);
+
+impl HumiditySensorQueue<'_> {
+    pub fn token(&self) -> FdToken { self.0.token() }
+    pub fn poll_once(&mut self, timeout: Duration) -> Result<PollOutcome, LoopError> {
+        self.0.poll_once(timeout)
+    }
+    pub fn enable(&mut self) -> Result<(), SensorError> {
+        self.0.enable(ProximityWakePolicy::PlatformDefault)
+    }
+    pub fn disable(&mut self) -> Result<bool, SensorError> { self.0.disable() }
+    /// Read valid percent values without clamping or writing unused output.
+    pub fn read(&mut self, output: &mut [HumiditySample]) -> Result<SensorBatch, SensorError> {
+        self.0.read(output, accept_humidity_sample)
     }
     pub fn close(&mut self) -> Result<(), SensorError> { self.0.close() }
 }
@@ -247,7 +291,7 @@ impl<'owner> ScalarSensorQueue<'owner> {
             let (kind, version) = unsafe { (addr_of!((*p).kind).read(), addr_of!((*p).version).read()) };
             if kind != self.kind || version != core::mem::size_of::<RawEvent>() as i32 { continue; }
             // SAFETY: initialized header and first float of the documented
-            // light/pressure/distance union. Never read vector fields or padding.
+            // light/pressure/humidity/distance union. Never read vector fields or padding.
             let (handle, timestamp, value) = unsafe {
                 (addr_of!((*p).sensor).read(), addr_of!((*p).timestamp).read(),
                  addr_of!((*p).data.scalar).read())

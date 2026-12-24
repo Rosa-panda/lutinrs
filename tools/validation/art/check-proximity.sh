@@ -26,6 +26,7 @@ cleanup() {
     set_sensor proximity 1 || true
     set_sensor light 30 || true
     set_sensor pressure 1013.25 || true
+    set_sensor humidity 31 || true
 }
 trap cleanup EXIT
 adb_ci shell am instrument -w -r -e proximityFixture true "$component" >"$out" &
@@ -83,4 +84,19 @@ instrument=
 result=$(tr -d '\r' < "$out")
 printf '%s\n' "$result"
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_pressure=verified ordered virtual barometer hPa on an app NDK Looper with explicit disable' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1
+
+set_sensor humidity 31
+adb_ci shell am force-stop "$package"
+adb_ci shell am instrument -w -r -e humidityFixture true "$component" >"$out" &
+instrument=$!
+wait_for_marker 'LutinRS humidity CI queue ready'
+set_sensor humidity 42.25
+wait_for_marker 'LutinRS humidity CI received first relative_percent sample'
+set_sensor humidity 68.5
+wait "$instrument"
+instrument=
+result=$(tr -d '\r' < "$out")
+printf '%s\n' "$result"
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_humidity=verified ordered virtual relative humidity percent through an app NDK Looper' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1

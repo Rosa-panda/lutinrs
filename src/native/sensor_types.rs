@@ -184,6 +184,44 @@ pub struct AmbientLightSample {
     pub lux: f32,
 }
 
+/// Passive description of the default ambient humidity sensor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HumidityProperties {
+    pub resolution_percent: Option<f32>,
+    pub reporting_mode: MotionReportingMode,
+    pub wake_up_sensor: bool,
+}
+
+/// A native relative humidity measurement in percent, not a fraction.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HumiditySample {
+    pub timestamp_nanos: i64,
+    pub relative_percent: f32,
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn accept_humidity_sample(
+    epoch: &mut SensorEpoch, handle: i32, timestamp_nanos: i64, relative_percent: f32,
+) -> Option<HumiditySample> {
+    ((0.0..=100.0).contains(&relative_percent)
+        && epoch.accept(handle, timestamp_nanos, [relative_percent, 0.0, 0.0]))
+        .then_some(HumiditySample { timestamp_nanos, relative_percent })
+}
+
+#[cfg(test)]
+#[test]
+fn humidity_rejects_invalid_data_without_advancing_the_active_epoch() {
+    let mut epoch = SensorEpoch::new(Some(11), 100);
+    for bad in [-1.0, 101.0, f32::NAN, f32::INFINITY] {
+        assert_eq!(accept_humidity_sample(&mut epoch, 11, 200, bad), None);
+    }
+    assert_eq!(accept_humidity_sample(&mut epoch, 12, 105, 50.0), None);
+    assert_eq!(accept_humidity_sample(&mut epoch, 11, 105, 0.0),
+        Some(HumiditySample { timestamp_nanos: 105, relative_percent: 0.0 }));
+    assert_eq!(accept_humidity_sample(&mut epoch, 11, 106, 100.0),
+        Some(HumiditySample { timestamp_nanos: 106, relative_percent: 100.0 }));
+}
+
 /// Passive description of the default barometric pressure sensor.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PressureProperties {

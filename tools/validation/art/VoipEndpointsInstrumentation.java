@@ -805,6 +805,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private boolean proximityFixture;
     private boolean ambientLightFixture;
     private boolean pressureFixture;
+    private boolean humidityFixture;
     private boolean liveAudioFocusFixture;
     private boolean backFixture;
     private static native int installOwnBack(Activity activity, ClassLoader loader);
@@ -822,6 +823,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int verifyProximityFixture(Context context);
     private static native int verifyAmbientLightFixture(Context context);
     private static native int verifyPressureFixture(Context context);
+    private static native int verifyHumidityFixture(Context context);
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
@@ -831,6 +833,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         proximityFixture = arguments != null && "true".equals(arguments.getString("proximityFixture"));
         ambientLightFixture = arguments != null && "true".equals(arguments.getString("ambientLightFixture"));
         pressureFixture = arguments != null && "true".equals(arguments.getString("pressureFixture"));
+        humidityFixture = arguments != null && "true".equals(arguments.getString("humidityFixture"));
         start();
     }
 
@@ -1195,6 +1198,21 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         }
         if (liveAudioFocusFixture) {
             runLiveAudioFocusFixture();
+            return;
+        }
+        if (humidityFixture) {
+            Bundle result = new Bundle();
+            int code = Activity.RESULT_CANCELED;
+            try {
+                System.loadLibrary("lutinrs_runnable_demo");
+                int status = verifyHumidityFixture(getTargetContext());
+                if (status != 0) throw new IllegalStateException("native humidity fixture " + status);
+                result.putString("lutinrs_native_humidity", "verified ordered virtual relative humidity percent through an app NDK Looper");
+                code = Activity.RESULT_OK;
+            } catch (Throwable failure) {
+                result.putString("error", failure.toString());
+            }
+            finish(code, result);
             return;
         }
         if (pressureFixture) {
