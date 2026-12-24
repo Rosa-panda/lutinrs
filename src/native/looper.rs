@@ -1,6 +1,8 @@
 //! Dedicated native Android ALooper with owned file descriptors and a
 //! cross-thread wake handle. No polling of application's Java/UI looper.
-use super::event::{FdInterest, FdToken, LoopError, PollEvent, PollOutcome, ReadyFlags};
+use super::event::{
+    native_poll_timeout, FdInterest, FdToken, LoopError, PollEvent, PollOutcome, ReadyFlags,
+};
 use core::{
     ffi::c_void,
     marker::PhantomData,
@@ -266,8 +268,11 @@ impl NativeLooper {
     /// Poll one bounded event on this dedicated owning thread. Wakes are
     /// observed independently of native event code. A stale event is never
     /// dispatched to a newly registered descriptor. No autonomous loop.
+    /// Zero is nonblocking; positive waits round up to the NDK's whole
+    /// milliseconds and fail if the rounded duration cannot fit. A pending
+    /// explicit wake still makes the native poll nonblocking.
     pub fn poll_once(&mut self, timeout: Duration) -> Result<PollOutcome, LoopError> {
-        let timeout = i32::try_from(timeout.as_millis()).map_err(|_| LoopError::TimeoutOverflow)?;
+        let timeout = native_poll_timeout(timeout)?;
         let before = self.wake.generation.load(Ordering::Acquire);
         let millis = if before != self.observed_wake {
             0

@@ -73,9 +73,36 @@ impl core::fmt::Display for LoopError {
     }
 }
 impl std::error::Error for LoopError {}
+
+#[cfg(any(target_os = "android", test))]
+pub(super) fn native_poll_timeout(timeout: core::time::Duration) -> Result<i32, LoopError> {
+    i32::try_from(timeout.as_nanos().div_ceil(1_000_000))
+        .map_err(|_| LoopError::TimeoutOverflow)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_exact_zero_is_nonblocking_and_rounded_overflow_is_rejected() {
+        use core::time::Duration;
+        let max = Duration::from_millis(i32::MAX as u64);
+        for (input, expected) in [
+            (Duration::ZERO, 0),
+            (Duration::from_nanos(1), 1),
+            (Duration::from_nanos(999_999), 1),
+            (Duration::from_millis(1), 1),
+            (Duration::from_millis(1) + Duration::from_nanos(1), 2),
+            (max, i32::MAX),
+        ] {
+            assert_eq!(native_poll_timeout(input), Ok(expected));
+        }
+        assert_eq!(
+            native_poll_timeout(max + Duration::from_nanos(1)),
+            Err(LoopError::TimeoutOverflow)
+        );
+        assert_eq!(native_poll_timeout(Duration::MAX), Err(LoopError::TimeoutOverflow));
+    }
+
     #[test]
     fn readiness_keeps_multiple_native_flags() {
         let flags = ReadyFlags(1 | 4 | 8);

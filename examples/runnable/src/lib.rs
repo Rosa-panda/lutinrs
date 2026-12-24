@@ -5899,6 +5899,25 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
             time::Duration,
         };
         let mut owner = NativeLooper::prepare().map_err(|e| e.to_string())?;
+        let nonblocking = owner.poll_once(Duration::ZERO).map_err(|e| e.to_string())?;
+        if nonblocking.event != PollEvent::Timeout || nonblocking.wake_observed {
+            return Err("fresh idle Looper did not report an immediate timeout".into());
+        }
+        let start = std::time::Instant::now();
+        for _ in 0..8 {
+            let idle = owner.poll_once(Duration::from_micros(500)).map_err(|e| e.to_string())?;
+            if idle.event != PollEvent::Timeout || idle.wake_observed {
+                return Err("idle submillisecond Looper wait did not time out cleanly".into());
+            }
+        }
+        if start.elapsed() < Duration::from_millis(4) {
+            return Err("positive submillisecond Looper waits returned immediately".into());
+        }
+        let overflow = Duration::from_millis(i32::MAX as u64) + Duration::from_nanos(1);
+        if owner.poll_once(overflow) != Err(lutin_android_bridge::native::LoopError::TimeoutOverflow) {
+            return Err("rounded Looper timeout overflow was not rejected".into());
+        }
+        log::info!("LutinRS verified idle native Looper submillisecond blocking and overflow");
         let (read, mut write) = UnixStream::pair().map_err(|e| e.to_string())?;
         read.set_nonblocking(true).map_err(|e| e.to_string())?;
         write.write_all(b"x").map_err(|e| e.to_string())?;
