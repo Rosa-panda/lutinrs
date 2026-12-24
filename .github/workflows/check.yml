@@ -27,7 +27,8 @@ jobs:
           LUTINRS_REQUIRE_STRICT_MEMFD_FIXTURES: '1'
         run: cargo +1.100.1 test --workspace --locked --all-features
       - name: Public DEX output for emitter-only consumers
-        run: cargo +1.100.1 test --locked -p lutin-android-bridge --no-default-features --lib dex::tests::
+        run: |
+          cargo +1.100.1 test --locked -p lutin-android-bridge --no-default-features --lib dex::tests::
       - name: Direct ABI smoke on the host JVM
         run: RUSTUP_TOOLCHAIN=1.100.1 sh tools/validation/check-host-jni.sh
       - name: Host lint
