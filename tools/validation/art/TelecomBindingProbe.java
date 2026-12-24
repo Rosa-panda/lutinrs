@@ -49,6 +49,7 @@ public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkProtectedBinding(Context context);
     private static native int checkDirectBoot(Object context);
     private static native int checkThreadScheduling(int sdkNice);
+    private static native int checkOwnRunQueue();
     private static native int checkProcessApplication(Object context, Object expected, int scenario);
     private static native int checkWeakApplication(Context context, Application expected);
     private static native int checkMotionPreflight(Context context, boolean gyro, int selection,
@@ -294,6 +295,17 @@ public final class TelecomBindingProbe extends Instrumentation {
             int ended = runAudioOutputsStep(context, 2);
             if (ended != 0) throw new IllegalStateException("audio callback removal failed");
         }
+    }
+
+    private static boolean reportOwnRunQueue(Bundle output) {
+        final int status = checkOwnRunQueue();
+        if (status == 0)
+            return reportStep(output, "lutinrs_native_runqueue", "verified bounded own-thread runqueue counters and monotonic delta", 0);
+        if (status == 1)
+            return reportStep(output, "lutinrs_native_runqueue", "kernel returned an ambiguous all-zero own-thread schedstat row", 0);
+        if (status == 2)
+            return reportStep(output, "lutinrs_native_runqueue", "own-thread schedstat is not exposed by this emulator", 0);
+        return reportStep(output, "lutinrs_native_runqueue", "", status);
     }
 
     private static boolean reportStep(Bundle output, String key, String success, int status) {
@@ -678,6 +690,7 @@ public final class TelecomBindingProbe extends Instrumentation {
             && reportStep(output, "lutinrs_direct_boot_state",
                           "verified app Direct Boot storage scope, absent service and exception identity",
                           compareDirectBoot(context))
+            && reportOwnRunQueue(output)
             && reportStep(output, "lutinrs_native_thread_scheduling",
                           "verified native calling-thread priority matches Android without changing scheduler policy",
                           checkThreadScheduling(android.os.Process.getThreadPriority(android.os.Process.myTid())))

@@ -340,6 +340,10 @@ pub use worker_affinity::{
 mod thread_scheduling;
 #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
 pub use thread_scheduling::{NativeThreadPolicy, NativeThreadScheduling};
+#[cfg(any(target_os = "android", target_os = "linux"))]
+mod worker_runqueue;
+#[cfg(any(target_os = "android", target_os = "linux"))]
+pub use worker_runqueue::{WorkerRunQueueCounters, WorkerRunQueueUsage};
 mod capability;
 pub use capability::{ApiEligibility, NativeFacility, NativeRequirement};
 #[cfg(target_os = "android")]
