@@ -15,6 +15,8 @@ const SO_TIMESTAMPNS_NEW: i32 = 64;
 const SO_RXQ_OVFL: i32 = 40;
 const IPPROTO_UDP: i32 = 17;
 const UDP_SEGMENT: i32 = 103;
+const UDP_GRO: i32 = 104;
+const ENOPROTOOPT: i32 = 92;
 const MSG_PEEK: i32 = 2;
 const MSG_CTRUNC: i32 = 8;
 const MSG_TRUNC: i32 = 0x20;
@@ -72,6 +74,7 @@ const _: () = {
 #[link(name = "c")]
 unsafe extern "C" {
     fn setsockopt(fd: i32, level: i32, option: i32, value: *const c_void, length: u32) -> i32;
+    fn getsockopt(fd: i32, level: i32, option: i32, value: *mut c_void, length: *mut u32) -> i32;
     fn sendmmsg(fd: i32, messages: *const MultiMessage, count: u32, flags: i32) -> i32;
     fn sendmsg(fd: i32, message: *const Message, flags: i32) -> isize;
     fn recvmsg(fd: i32, message: *mut Message, flags: i32) -> isize;
@@ -91,6 +94,8 @@ unsafe extern "C" {
 /// from Some(0), a queued zero-byte datagram. Does not consume the packet,
 /// return the sender address, allocate, or change the socket's mode.
 /// The result is a hint if another receiver uses this socket concurrently.
+/// On sockets explicitly configured with UDP_GRO this is the aggregate
+/// kernel record length, not the size of one constituent datagram.
 pub fn next_udp_datagram_size(socket: &UdpSocket) -> io::Result<Option<usize>> {
     let mut byte = 0_u8;
     // SAFETY: Linux/Bionic will write at most this one-byte buffer.
@@ -165,9 +170,15 @@ impl TimestampedUdp {
     /// Opt in on a socket already connected by the application. The option
     /// applies to its native descriptor and any duplicated aliases, which
     /// must not concurrently reconfigure or receive from this socket.
+    /// A socket with UDP_GRO already enabled is rejected without changing
+    /// its options: aggregated records would break the per-datagram API.
+    /// Do not enable UDP_GRO through duplicated aliases afterwards.
     /// No fallback to the legacy 32-bit timestamp layout is attempted.
     pub fn new(socket: UdpSocket) -> Result<Self, (UdpSocket, io::Error)> {
         if let Err(error) = socket.peer_addr() {
+            return Err((socket, error));
+        }
+        if let Err(error) = require_individual_udp_records(&socket) {
             return Err((socket, error));
         }
         if let Err(error) = set_socket_int(&socket, SO_TIMESTAMPNS_NEW, 1) {
@@ -704,6 +715,30 @@ fn decode_datagram(
         stamp,
         queue_drops,
     })
+}
+
+fn require_individual_udp_records(socket: &UdpSocket) -> io::Result<()> {
+    let mut value = 0_i32;
+    let mut length = size_of::<i32>() as u32;
+    // SAFETY: the optval and socklen are writable, and Linux handles this
+    // integer option on our live app-owned v4/v6 socket.
+    let status = unsafe {
+        getsockopt(socket.as_raw_fd(), IPPROTO_UDP, UDP_GRO, ptr::from_mut(&mut value).cast(), &mut length)
+    };
+    if status != 0 {
+        let error = io::Error::last_os_error();
+        // The UDP stack returns ENOPROTOOPT on kernels without UDP_GRO.
+        // Do not reinterpret denial or any other error as absent support.
+        return if error.raw_os_error() == Some(ENOPROTOOPT) { Ok(()) } else { Err(error) };
+    }
+    if length != size_of::<i32>() as u32 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid UDP_GRO option width"));
+    }
+    match value {
+        0 => Ok(()),
+        1 => Err(io::Error::new(io::ErrorKind::InvalidInput, "timestamped UDP requires individual records; UDP_GRO is enabled")),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidData, "invalid UDP_GRO option value")),
+    }
 }
 
 fn set_socket_int(socket: &UdpSocket, option: i32, value: i32) -> io::Result<()> {

@@ -15,6 +15,8 @@ cat > "$src" <<'C'
 #include <linux/in.h>
 #include <linux/in6.h>
 #include <stddef.h>
+#include <errno.h>
+static_assert(ENOPROTOOPT==92);
 static_assert(std::is_same_v<net_handle_t,uint64_t>);
 static_assert(std::is_same_v<decltype(&android_setsocknetwork),int(*)(uint64_t,int)>);
 static_assert(NETWORK_UNSPECIFIED == uint64_t{0});
@@ -36,7 +38,7 @@ static_assert(CMSG_LEN(8*sizeof(int))==sizeof(void*)+40 && CMSG_SPACE(8*sizeof(i
 static_assert(sizeof(__kernel_timespec)==16 && offsetof(__kernel_timespec,tv_nsec)==8);
 static_assert(std::is_same_v<decltype(&recvmsg),ssize_t(*)(int,msghdr*,int)>);
 static_assert(std::is_same_v<decltype(&sendmsg),ssize_t(*)(int,const msghdr*,int)>);
-static_assert(IPPROTO_UDP==17 && UDP_SEGMENT==103 && CMSG_LEN(sizeof(uint16_t))==sizeof(cmsghdr)+2 &&
+static_assert(IPPROTO_UDP==17 && UDP_SEGMENT==103 && UDP_GRO==104 && CMSG_LEN(sizeof(uint16_t))==sizeof(cmsghdr)+2 &&
               CMSG_SPACE(sizeof(uint16_t))==sizeof(cmsghdr)+sizeof(void*));
 static_assert(MSG_PEEK==2 && MSG_TRUNC==0x20 && MSG_DONTWAIT==0x40);
 static_assert(std::is_same_v<decltype(&recv),ssize_t(*)(int,void*,size_t,int)>);

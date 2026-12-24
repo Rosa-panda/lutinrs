@@ -877,3 +877,41 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateS
     };
     check().err().unwrap_or(0)
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyUdpGroAdmission(
+    _: *mut c_void, _: *mut c_void,
+) -> i32 {
+    use std::{io::ErrorKind, net::UdpSocket, os::fd::AsRawFd};
+    use lutin_android_bridge::native::TimestampedUdp;
+    unsafe extern "C" {
+        fn setsockopt(fd: i32, level: i32, option: i32, value: *const c_void, length: u32) -> i32;
+        fn getsockopt(fd: i32, level: i32, option: i32, value: *mut c_void, length: *mut u32) -> i32;
+    }
+    let check = || -> Result<(), i32> {
+        let peer = UdpSocket::bind("127.0.0.1:0").map_err(|_| 1)?;
+        let socket = UdpSocket::bind("127.0.0.1:0").map_err(|_| 2)?;
+        socket.connect(peer.local_addr().map_err(|_| 3)?).map_err(|_| 4)?;
+        let set = |socket: &UdpSocket, value: i32| {
+            unsafe { setsockopt(socket.as_raw_fd(), 17, 104, core::ptr::from_ref(&value).cast(), 4) }
+        };
+        let get = |socket: &UdpSocket, level: i32, option: i32| {
+            let mut value = -1_i32;
+            let mut length = 4_u32;
+            let status = unsafe {
+                getsockopt(socket.as_raw_fd(), level, option, core::ptr::from_mut(&mut value).cast(), &mut length)
+            };
+            (status == 0 && length == 4).then_some(value)
+        };
+        if set(&socket, 1) != 0 { return Err(5); }
+        let Err((socket, error)) = TimestampedUdp::new(socket) else { return Err(6) };
+        if error.kind() != ErrorKind::InvalidInput || get(&socket, 17, 104) != Some(1)
+            || get(&socket, 1, 64) != Some(0)
+        {
+            return Err(7);
+        }
+        if set(&socket, 0) != 0 || TimestampedUdp::new(socket).is_err() { return Err(8); }
+        Ok(())
+    };
+    check().err().unwrap_or(0)
+}

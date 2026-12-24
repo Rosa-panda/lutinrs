@@ -19,6 +19,7 @@ public final class NetworkDeliveryProbe extends Instrumentation {
     private static native int verifyPrivateSegmentedUdp();
     private static native int verifyPrivateSegmentedScatter();
     private static native int verifyPrivateSegmentedWait();
+    private static native int verifyUdpGroAdmission();
     private static native int verifyPrivateUdpPathMtu();
     private static native int verifyMappedUdpPathMtu();
 
@@ -89,6 +90,9 @@ public final class NetworkDeliveryProbe extends Instrumentation {
                     int segmentedWait = verifyPrivateSegmentedWait();
                     if (segmentedWait == 0) output.putString("lutinrs_udp_segmented_wait", "verified cancelled UDP segmentation preserves the signal and resumes on private loopback");
                     else output.putInt("lutinrs_udp_segmented_wait_failure", segmentedWait);
+                    int gro = verifyUdpGroAdmission();
+                    if (gro == 0) output.putString("lutinrs_udp_gro_admission", "verified timestamped UDP rejects an aggregate-enabled app socket without changing either option");
+                    else output.putInt("lutinrs_udp_gro_admission_failure", gro);
                     output.putString("lutinrs_udp_send_batch", "verified scatter-gather datagrams and accepted prefix on private loopback only");
                     output.putString("lutinrs_udp_same_socket", "verified timestamped receive and scatter-gather reply on the same app socket");
                     int udpSize = verifyPrivateUdpPeek();
