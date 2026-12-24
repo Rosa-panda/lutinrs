@@ -7468,6 +7468,25 @@ fn verify_app_assets(
             return Err("bounded compressed APK read did not restore the stream cursor".into());
         }
         log::info!("LutinRS verified bounded positional compressed APK read with preserved cursor");
+        {
+            use std::io::{ErrorKind, IoSliceMut};
+            let mut two = [0xaa_u8; 2];
+            let mut three = [0x55_u8; 3];
+            let mut buffers = [IoSliceMut::new(&mut two), IoSliceMut::new(&mut []), IoSliceMut::new(&mut three)];
+            if asset.read_exact_vectored_at(limit - 1, &mut buffers).err().map(|e| e.kind())
+                != Some(ErrorKind::InvalidInput) || &*buffers[0] != [0xaa; 2] || &*buffers[2] != [0x55; 3]
+            {
+                return Err("compressed APK vectored read modified buffers for an out-of-bounds range".into());
+            }
+            asset.read_exact_vectored_at(1, &mut buffers)?;
+            if *buffers[0] != FIXTURE[1..3] || *buffers[2] != FIXTURE[3..6]
+                || asset.stream_position()? != original
+            {
+                return Err("compressed APK vectored read did not preserve order, bytes, or position".into());
+            }
+            asset.read_exact_vectored_at(limit, &mut [])?;
+            log::info!("LutinRS verified compressed APK vectored positional read into caller slices");
+        }
         if asset.borrow_buffer(limit - 1).err().map(|e| e.kind())
             != Some(std::io::ErrorKind::InvalidInput)
         {

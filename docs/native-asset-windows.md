@@ -52,3 +52,18 @@ maps nothing. This requires an immutable backing file, not just a
 read-only descriptor; if that is uncertain, use `read_at`. Compressed
 entries cannot use this descriptor path. See [`mmap(2)`](https://man7.org/linux/man-pages/man2/mmap.2.html)
 and [the Android asset descriptor ABI](https://developer.android.com/ndk/reference/group/asset#aasset_openfiledescriptor64).
+
+### Scatter a compressed asset range into caller slices
+
+`AppAsset::read_exact_vectored_at` treats up to eight mutable slices as
+one contiguous range, skipping empties. It validates the full extent
+before modifying a slice and uses one positioning seek and one restore
+for the batch. There is no Rust join buffer or request for a whole APK
+asset buffer. An in-flight read failure can leave a partial prefix;
+a cursor restoration error takes precedence. This is not a latency
+claim, and the Android inflater can still perform internal buffering.
+
+Host tests count the two seeks and simulate short reads. API 35 reads
+a real deflated APK entry into separated buffers without moving its
+final cursor. See the [NDK asset read/seek contract](https://developer.android.com/ndk/reference/group/asset)
+and [AOSP compressed asset type](https://android.googlesource.com/platform/frameworks/base/+/HEAD/libs/androidfw/include/androidfw/Asset.h).

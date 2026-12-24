@@ -63,6 +63,37 @@ fn read_exact_preserving_position(
 }
 
 #[cfg(any(target_os = "android", test))]
+fn read_vectored_preserving_position(
+    stream: &mut (impl std::io::Read + std::io::Seek),
+    total: u64,
+    offset: u64,
+    output: &mut [std::io::IoSliceMut<'_>],
+) -> std::io::Result<()> {
+    use std::io;
+    const MAX_OUTPUTS: usize = 8;
+    if output.len() > MAX_OUTPUTS {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "APK asset output count"));
+    }
+    let length = output.iter().try_fold(0_u64, |sum, slice| {
+        sum.checked_add(u64::try_from(slice.len()).ok()?)
+    }).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "APK asset output length"))?;
+    if !asset_extent_fits(total, offset, length) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "APK asset vectored range"));
+    }
+    if length == 0 {
+        return Ok(());
+    }
+    at_asset_position(stream, offset, |source| {
+        for slice in output {
+            if !slice.is_empty() {
+                source.read_exact(slice)?;
+            }
+        }
+        Ok(())
+    })
+}
+
+#[cfg(any(target_os = "android", test))]
 fn copy_exact_preserving_position(
     stream: &mut (impl std::io::Read + std::io::Seek),
     offset: u64,
@@ -125,7 +156,7 @@ mod platform {
     use super::{
         asset_extent_capacity, asset_extent_fits, buffer_length, copy_cancellable_preserving_position,
         copy_exact_preserving_position,
-        read_exact_preserving_position, valid_path,
+        read_exact_preserving_position, read_vectored_preserving_position, valid_path,
     };
     use crate::native::{SealedAppMemory, SealedMemoryGenerationError};
     use core::{
@@ -412,6 +443,22 @@ mod platform {
             read_exact_preserving_position(self, offset, destination)
         }
 
+        /// Fill up to eight caller-owned slices from one contiguous APK
+        /// extent, treating them as a single ordered destination. Empty
+        /// slices are skipped. Validates the full range before any writes;
+        /// short/native failures can leave a partial prefix written.
+        ///
+        /// Reuses one stream position for the entire read and restores the
+        /// original cursor afterward (restore errors take precedence).
+        /// No whole-asset buffer or caller-side join buffer is requested.
+        /// Android can still decompress internally.
+        pub fn read_exact_vectored_at(
+            &mut self, offset: u64, output: &mut [io::IoSliceMut<'_>],
+        ) -> io::Result<()> {
+            let total = self.len()?;
+            read_vectored_preserving_position(self, total, offset, output)
+        }
+
         pub(crate) fn validate_stream_extent(&self, offset: u64, length: u64) -> io::Result<()> {
             if asset_extent_fits(self.len()?, offset, length) {
                 Ok(())
@@ -618,9 +665,58 @@ pub use platform::{AppAsset, AppAssetBuffer, AppAssetDir, AppAssets, AssetMode, 
 mod tests {
     use super::{
         buffer_length, copy_cancellable_preserving_position, copy_exact_preserving_position,
-        read_exact_preserving_position, valid_path,
+        read_exact_preserving_position, read_vectored_preserving_position, valid_path,
     };
     use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
+
+    #[test]
+    fn compressed_style_vectored_read_validates_all_outputs_and_restores_once() {
+        use std::io::IoSliceMut;
+        struct Tracked {
+            stream: Cursor<&'static [u8]>,
+            seeks: Vec<u64>,
+        }
+        impl Seek for Tracked {
+            fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+                if let SeekFrom::Start(start) = position { self.seeks.push(start); }
+                self.stream.seek(position)
+            }
+        }
+        impl Read for Tracked {
+            fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+                let chunk = output.len().min(2);
+                self.stream.read(&mut output[..chunk])
+            }
+        }
+        let mut stream = Tracked { stream: Cursor::new(b"0123456789"), seeks: Vec::new() };
+        stream.stream.set_position(8);
+        let mut first = [0xa5_u8; 3];
+        let mut last = [0x5a_u8; 2];
+        let mut empty = [];
+        let mut output = [IoSliceMut::new(&mut first), IoSliceMut::new(&mut empty), IoSliceMut::new(&mut last)];
+        let invalid = read_vectored_preserving_position(&mut stream, 10, 6, &mut output).unwrap_err();
+        assert_eq!(invalid.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(&*output[0], &[0xa5; 3]);
+        assert_eq!(&*output[2], &[0x5a; 2]);
+        let mut bytes = [[0_u8; 1]; 9];
+        let mut too_many = bytes.each_mut().map(|item| IoSliceMut::new(&mut item[..]));
+        assert_eq!(read_vectored_preserving_position(&mut stream, 10, 0, &mut too_many)
+            .unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        read_vectored_preserving_position(&mut stream, 10, 10, &mut []).unwrap();
+        assert!(stream.seeks.is_empty());
+        read_vectored_preserving_position(&mut stream, 10, 1, &mut output).unwrap();
+        assert_eq!(&*output[0], b"123");
+        assert_eq!(&*output[2], b"45");
+        assert_eq!(stream.seeks, [1, 8]);
+        assert_eq!(stream.stream.position(), 8);
+        // A native source can fail after a validated request began.
+        assert_eq!(read_vectored_preserving_position(&mut stream, 20, 7, &mut output)
+            .unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(&*output[0], b"789");
+        assert_eq!(&*output[2], b"45");
+        assert_eq!(stream.seeks, [1, 8, 7, 8]);
+        assert_eq!(stream.stream.position(), 8);
+    }
 
     #[test]
     fn cooperative_cancel_after_a_chunk_restores_asset_cursor() {
