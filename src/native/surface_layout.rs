@@ -265,9 +265,108 @@ pub(super) unsafe fn copy_packed_visible(
     }
     Ok(())
 }
+/// Copy the platform-selected redraw bounds from a complete visible frame.
+/// Validates the entire source footprint before touching the destination.
+///
+/// # Safety
+/// The destination is writable for its validated native layout, does not
+/// overlap the source, and is exclusively held by the caller.
+#[cfg(any(target_os = "android", test))]
+pub(super) unsafe fn copy_visible_redraw(
+    layout: BufferLayout,
+    destination: core::ptr::NonNull<u8>,
+    redraw: Option<PixelRect>,
+    source: &[u8],
+    source_stride: usize,
+) -> Result<(), LayoutError> {
+    let span = required_strided_span(layout.row_bytes(), layout.height(), source_stride)?;
+    if source.len() < span {
+        return Err(LayoutError::InvalidDataLength);
+    }
+    let (x, y) = if let Some(rect) = redraw {
+        if !rect.fits_in(layout.width(), layout.height()) {
+            return Err(LayoutError::InvalidDimensions);
+        }
+        let bpp = layout.row_bytes() / layout.width();
+        let x = rect.x();
+        (x.start * bpp..x.end * bpp, rect.y())
+    } else {
+        (0..layout.row_bytes(), 0..layout.height())
+    };
+
+    // Whole-width tightly packed rows are contiguous in both allocations.
+    if x.len() == layout.row_bytes()
+        && source_stride == layout.row_bytes()
+        && layout.is_tightly_packed()
+    {
+        let start = y.start * source_stride;
+        let count = y.len() * source_stride;
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                source.as_ptr().add(start),
+                destination.as_ptr().add(start),
+                count,
+            )
+        };
+    } else {
+        for row in y {
+            // Row/column extents are inside both validated footprints.
+            let src = row * source_stride + x.start;
+            let dst = row * layout.stride_bytes() + x.start;
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    source.as_ptr().add(src),
+                    destination.as_ptr().add(dst),
+                    x.len(),
+                )
+            };
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn visible_redraw_copies_only_actual_bounds_and_rejects_short_source() {
+        let layout = BufferLayout::new(5, 4, 7, PixelFormat::Rgba8888).unwrap();
+        let rect = PixelRect::new(1, 1, 4, 3).unwrap();
+        let source: Vec<u8> = (0..92).collect(); // Stride 24, no final padding.
+        let mut destination = [0xdd; 112];
+        let bits = core::ptr::NonNull::new(destination.as_mut_ptr()).unwrap();
+        assert_eq!(
+            unsafe { copy_visible_redraw(layout, bits, Some(rect), &source[..91], 24) },
+            Err(LayoutError::InvalidDataLength)
+        );
+        assert_eq!(destination, [0xdd; 112]);
+        unsafe { copy_visible_redraw(layout, bits, Some(rect), &source, 24) }.unwrap();
+        for (i, byte) in destination.into_iter().enumerate() {
+            let (row, column) = (i / 28, i % 28);
+            let expected = if (1..3).contains(&row) && (4..16).contains(&column) {
+                source[row * 24 + column]
+            } else {
+                0xdd
+            };
+            assert_eq!(byte, expected);
+        }
+    }
+
+    #[test]
+    fn visible_redraw_handles_contiguous_rows_and_whole_frame() {
+        let layout = BufferLayout::new(2, 3, 2, PixelFormat::Rgba8888).unwrap();
+        let mut destination = [0u8; 24];
+        let source = [7u8; 24];
+        let bits = core::ptr::NonNull::new(destination.as_mut_ptr()).unwrap();
+        let row = PixelRect::new(0, 1, 2, 2).unwrap();
+        unsafe { copy_visible_redraw(layout, bits, Some(row), &source, 8) }.unwrap();
+        assert_eq!(&destination[..8], &[0; 8]);
+        assert_eq!(&destination[8..16], &[7; 8]);
+        assert_eq!(&destination[16..], &[0; 8]);
+        unsafe { copy_visible_redraw(layout, bits, None, &source, 8) }.unwrap();
+        assert_eq!(destination, source);
+    }
+
     #[test]
     fn pixel_damage_checks_bounds_and_expansion() {
         let requested = PixelRect::new(2, 1, 4, 4).unwrap();

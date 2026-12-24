@@ -49,6 +49,19 @@ Posting is explicit and fallible; Drop balances the lock, poison prevents
 reusing an uncertain producer after failure. No screen capture or reads
 from other windows.
 
+### Copy the required CPU redraw area directly
+
+Pass a full visible frame with a byte stride to
+`WindowBuffer::write_redraw_from_frame`. It validates the complete source
+footprint before writing, then copies only the bounds returned by
+[ANativeWindow_lock](https://developer.android.com/ndk/reference/group/a-native-window#anativewindow_lock)
+without repacking a smaller rectangle. A full lock or a platform-expanded
+first redraw writes all visible pixels. Padding on either side is not
+copied. See the pinned [AOSP Surface lock/copyback implementation](https://android.googlesource.com/platform/frameworks/native/+/716acde0fa2cd40a587ac88657c1ab48697e4a48/libs/gui/Surface.cpp)
+for why the accepted region can differ from the request. The Android
+fixture uses a disposable app-owned ImageReader and checks every visible
+pixel of the initial and updated RGBA frames; it does not read the screen.
+
 ## Hardware buffer
 
 AHardwareBuffer allocates an independent app-owned single-layer packed

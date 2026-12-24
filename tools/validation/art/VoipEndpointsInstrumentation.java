@@ -365,6 +365,45 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         }
     }
 
+    private static native int postOwnWindowRedraw(Surface surface, boolean update);
+
+    private static int verifyOwnWindowRedraw() {
+        try (android.media.ImageReader reader = android.media.ImageReader.newInstance(
+                8, 6, android.graphics.PixelFormat.RGBA_8888, 2)) {
+            Surface surface = reader.getSurface();
+            for (int frame = 0; frame < 2; frame++) {
+                int posted = postOwnWindowRedraw(surface, frame == 1);
+                if (posted >= 31) return posted;
+                if ((frame == 0 && posted != 1) || (frame == 1 && posted != 0)) return 40 + frame;
+                Image image = reader.acquireNextImage();
+                for (int poll = 0; image == null && poll < 100; poll++) {
+                    android.os.SystemClock.sleep(5);
+                    image = reader.acquireNextImage();
+                }
+                if (image == null) return 42 + frame;
+                try (Image owned = image) {
+                    if (owned.getWidth() != 8 || owned.getHeight() != 6) return 44;
+                    Image.Plane[] planes = owned.getPlanes();
+                    if (planes.length != 1 || planes[0].getPixelStride() != 4) return 45;
+                    ByteBuffer bytes = planes[0].getBuffer();
+                    int start = bytes.position();
+                    for (int y = 0; y < 6; y++) {
+                        for (int x = 0; x < 8; x++) {
+                            int at = start + y * planes[0].getRowStride() + x * 4;
+                            boolean changed = frame == 1 && x >= 2 && x < 5 && y >= 1 && y < 3;
+                            int red = changed ? 50 : 10;
+                            if (at + 3 >= bytes.limit() || (bytes.get(at) & 255) != red
+                                    || (bytes.get(at + 1) & 255) != red + 10
+                                    || (bytes.get(at + 2) & 255) != red + 20
+                                    || (bytes.get(at + 3) & 255) != 255) return 46 + frame;
+                        }
+                    }
+                }
+            }
+        }
+        return 0;
+    }
+
     private static native int checkSurfaceTextureProducer(Object texture, Object wrong);
 
     private static int verifySurfaceTextureProducer() {
@@ -843,6 +882,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             int hardware = checkHardwareBufferHandoff();
             int motion = checkMotionEventCopy();
             int surface = verifySurfaceHandoff();
+            int redraw = verifyOwnWindowRedraw();
+            if (redraw == 0) result.putString("lutinrs_window_redraw", "verified first-frame expansion and later partial RGBA update on app-owned surface");
+            else result.putInt("lutinrs_window_redraw_error", redraw);
             int texture = verifySurfaceTextureProducer();
             int producerFence = checkOwnYuvProducerFence();
             int p010 = checkOwnP010Producer();

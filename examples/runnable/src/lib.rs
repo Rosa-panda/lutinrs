@@ -887,6 +887,54 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_closeO
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_postOwnWindowRedraw(
+    raw: *mut c_void,
+    _: *mut c_void,
+    surface: *mut c_void,
+    update: u8,
+) -> i32 {
+    use lutin_android_bridge::native::{PixelFormat, PixelRect};
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 31 };
+    let Some(surface) = NonNull::new(surface) else { return 32 };
+    let Ok(mut window) = (unsafe { env.native_window_from_surface(surface) }) else { return 33 };
+    let requested = PixelRect::new(2, 1, 5, 3).expect("fixture rectangle");
+    let Ok(mut locked) = window.lock_dirty(requested) else { return 34 };
+    let layout = locked.layout();
+    if (layout.width(), layout.height(), layout.format()) != (8, 6, PixelFormat::Rgba8888) {
+        return 35;
+    }
+    let Some(actual) = locked.redraw_rect() else { return 36 };
+    if !actual.covers(requested) {
+        return 37;
+    }
+    let full = actual.x().len() == layout.width() && actual.y().len() == layout.height();
+    const STRIDE: usize = 36;
+    let mut source = [0xde; 6 * STRIDE - 4];
+    for y in 0..6 {
+        for x in 0..8 {
+            let changed = update != 0 && requested.x().contains(&x) && requested.y().contains(&y);
+            let at = y * STRIDE + x * 4;
+            source[at..at + 4].copy_from_slice(if changed {
+                &[50, 60, 70, 255]
+            } else if update != 0 && !(actual.x().contains(&x) && actual.y().contains(&y)) {
+                // Detect an unintended full-frame write, not just a
+                // numerically identical copy outside the dirty area.
+                &[200, 210, 220, 255]
+            } else {
+                &[10, 20, 30, 255]
+            });
+        }
+    }
+    if locked.write_redraw_from_frame(&source[..source.len() - 1], STRIDE).is_ok() {
+        return 38;
+    }
+    if locked.write_redraw_from_frame(&source, STRIDE).is_err() || locked.post().is_err() {
+        return 39;
+    }
+    i32::from(full)
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_checkSurfaceTextureProducer(
     raw: *mut c_void,
     _: *mut c_void,

@@ -434,6 +434,26 @@ impl WindowBuffer<'_> {
         unsafe { super::surface_layout::copy_packed_visible(self.layout, self.bits, data) }?;
         Ok(())
     }
+    /// Copy only the platform-required redraw bounds from a full frame with
+    /// a byte stride. The source coordinates start at the frame origin
+    /// and use this buffer's visible dimensions and pixel format. For a
+    /// full lock, copy the whole frame. A dirty lock may also expand to
+    /// the whole frame. Invalid source size/stride writes no pixels.
+    pub fn write_redraw_from_frame(
+        &mut self,
+        data: &[u8],
+        byte_stride: usize,
+    ) -> Result<(), WindowError> {
+        // SAFETY: native buffer is locked and exclusively borrowed; the
+        // source cannot alias its mutable storage through safe Rust.
+        unsafe {
+            super::surface_layout::copy_visible_redraw(
+                self.layout, self.bits, self.redraw, data, byte_stride,
+            )
+        }?;
+        Ok(())
+    }
+
     /// Fill visible row bytes. Does not access stride padding.
     pub fn fill_row(&mut self, row: usize, value: u8) -> Result<(), WindowError> {
         let output = self.row_mut(row).ok_or(WindowError::InvalidRow)?;
