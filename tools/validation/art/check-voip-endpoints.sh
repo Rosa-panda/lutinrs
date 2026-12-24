@@ -45,6 +45,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_zoom=verified native c
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_ae_compensation=verified native AE compensation range and rational step against Camera2 without capture' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_auto_locks=verified native AE and AWB lock availability and exact request bytes without capture' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_focus_limits=verified native lens focus limits and calibration against Camera2 without capture' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_raw_static_levels=verified native static RAW sensor metadata against Camera2 without opening a camera' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_stabilization=verified separate native video and optical stabilization modes against Camera2 without capture' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_slice=verified declared subsection and bounded unknown whole regular file, with provider close on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_subslice=verified nested bounded reads of an app-selected provider window without exposing neighboring bytes' <<< "$result")" = 1

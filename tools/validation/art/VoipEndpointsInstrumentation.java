@@ -83,6 +83,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int verifyStabilization(int id, int videoCount, long videoBits,
                                                   int opticalCount, long opticalBits);
     private static native int verifyFocusLimits(int id, float minimum, float hyperfocal, int calibration);
+    private static native int verifyRawStaticLevels(int id, int filter, int white, int a, int b, int c, int d);
     private static native AudioManager.OnCommunicationDeviceChangedListener newCommunicationRouteFixture(ClassLoader loader);
     private static native int communicationRouteFixtureCount();
     private static native AudioManager.OnAudioFocusChangeListener newAudioFocusFixture(ClassLoader loader);
@@ -773,6 +774,15 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         int focus = verifyFocusLimits(id, minimum == null ? Float.NaN : minimum,
                 hyperfocal == null ? Float.NaN : hyperfocal, calibration == null ? -1 : calibration);
         if (focus != 0) return focus;
+        Integer colorFilter = characteristics.get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT);
+        Integer white = characteristics.get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL);
+        android.hardware.camera2.params.BlackLevelPattern pattern = characteristics.get(
+                android.hardware.camera2.CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN);
+        int[] black = {-1, -1, -1, -1};
+        if (pattern != null) pattern.copyTo(black, 0);
+        int rawLevels = verifyRawStaticLevels(id, colorFilter == null ? -1 : colorFilter,
+                white == null ? -1 : white, black[0], black[1], black[2], black[3]);
+        if (rawLevels != 0) return rawLevels;
         return verifyStaticCameraMetadata(id, ae == null ? -1 : ae,
                 awb == null ? -1 : awb, af == null ? -1 : af);
     }
@@ -1501,6 +1511,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 result.putString("lutinrs_camera_ae_compensation", "verified native AE compensation range and rational step against Camera2 without capture");
                 result.putString("lutinrs_camera_auto_locks", "verified native AE and AWB lock availability and exact request bytes without capture");
                 result.putString("lutinrs_camera_focus_limits", "verified native lens focus limits and calibration against Camera2 without capture");
+                result.putString("lutinrs_camera_raw_static_levels", "verified native static RAW sensor metadata against Camera2 without opening a camera");
                 result.putString("lutinrs_camera_stabilization", "verified separate native video and optical stabilization modes against Camera2 without capture");
                 result.putString("lutinrs_camera_metering", "verified native camera metering limits against Camera2 and packed caller-owned request words without capture");
                 result.putString("lutinrs_camera_manual_limits", "verified native manual sensor limits survived metadata copy without capture");

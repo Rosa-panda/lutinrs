@@ -67,6 +67,7 @@ pub enum CameraMetadataError {
     MalformedTimestampSource,
     MalformedLensIntrinsics,
     MalformedFocusLimits,
+    MalformedRawStaticLevels,
     MalformedLegacyLensDistortion,
     MalformedZoomCapabilities,
     MalformedMeteringLimits,
@@ -83,6 +84,45 @@ pub enum CameraMetadataValues<'a> {
     Int64(&'a [i64]),
     Double(&'a [f64]),
     Rational(&'a [CameraRational]),
+}
+
+/// Static RAW sensor codes. This does not establish RAW capture support.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CameraRawStaticLevels {
+    /// Android's raw color-filter arrangement code; future values are retained.
+    pub color_filter_arrangement: Option<u8>,
+    /// Four black offsets in Android's CFA order. On Bayer sensors this
+    /// is the 2×2 mosaic in reading order, not a reordered RGB list.
+    pub black_offsets: Option<[u32; 4]>,
+    /// Nominal largest raw sensor code; not a pixel-format bit depth.
+    pub white_level: Option<u32>,
+}
+
+fn static_raw_filter(value: Option<CameraMetadataValues<'_>>) -> Result<Option<u8>, CameraMetadataError> {
+    match value {
+        None => Ok(None),
+        Some(CameraMetadataValues::Bytes([filter])) => Ok(Some(*filter)),
+        _ => Err(CameraMetadataError::MalformedRawStaticLevels),
+    }
+}
+
+fn static_raw_black(value: Option<CameraMetadataValues<'_>>) -> Result<Option<[u32; 4]>, CameraMetadataError> {
+    match value {
+        None => Ok(None),
+        Some(CameraMetadataValues::Int32([a, b, c, d])) => {
+            let convert = |value| u32::try_from(value).map_err(|_| CameraMetadataError::MalformedRawStaticLevels);
+            Ok(Some([convert(*a)?, convert(*b)?, convert(*c)?, convert(*d)?]))
+        }
+        _ => Err(CameraMetadataError::MalformedRawStaticLevels),
+    }
+}
+
+fn static_raw_white(value: Option<CameraMetadataValues<'_>>) -> Result<Option<u32>, CameraMetadataError> {
+    match value {
+        None => Ok(None),
+        Some(CameraMetadataValues::Int32([white])) if *white > 0 => Ok(Some(*white as u32)),
+        _ => Err(CameraMetadataError::MalformedRawStaticLevels),
+    }
 }
 
 /// Android's standard-resolution pinhole calibration in the zero-based
@@ -1591,6 +1631,20 @@ mod android {
             }
         }
 
+        /// Read static RAW sensor metadata without opening the camera,
+        /// requesting permission or taking a capture. Per-frame dynamic
+        /// black and white levels remain distinct.
+        pub fn raw_static_levels(&mut self) -> Result<CameraRawStaticLevels, CameraMetadataError> {
+            const FILTER: u32 = 0x000f_0002;
+            const BLACK: u32 = 0x000e_000c;
+            const WHITE: u32 = 0x000f_0007;
+            Ok(CameraRawStaticLevels {
+                color_filter_arrangement: static_raw_filter(self.entry(FILTER)?)?,
+                black_offsets: static_raw_black(self.entry(BLACK)?)?,
+                white_level: static_raw_white(self.entry(WHITE)?)?,
+            })
+        }
+
         /// Read optional standard-resolution lens calibration from this
         /// app-owned native metadata snapshot. Missing is not malformed.
         pub fn lens_intrinsics(&mut self) -> Result<Option<CameraLensIntrinsics>, CameraMetadataError> {
@@ -1939,6 +1993,21 @@ pub use android::{CameraCharacteristicsSource, CameraMetadataRef, CameraMetadata
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_static_levels_keep_mosaic_order_and_reject_malformed_metadata() {
+        use CameraMetadataValues::{Bytes, Int32};
+        assert_eq!(static_raw_filter(Some(Bytes(&[221]))), Ok(Some(221)));
+        assert_eq!(static_raw_filter(None), Ok(None));
+        assert_eq!(static_raw_black(Some(Int32(&[64, 65, 66, 67]))), Ok(Some([64, 65, 66, 67])));
+        assert_eq!(static_raw_black(None), Ok(None));
+        assert_eq!(static_raw_white(Some(Int32(&[1023]))), Ok(Some(1023)));
+        assert_eq!(static_raw_white(None), Ok(None));
+        assert!(static_raw_black(Some(Int32(&[0, -1, 0, 0]))).is_err());
+        assert!(static_raw_black(Some(Int32(&[0, 0, 0]))).is_err());
+        assert!(static_raw_white(Some(Bytes(&[1]))).is_err());
+        assert!(static_raw_white(Some(Int32(&[0]))).is_err());
+    }
 
     #[test]
     fn pixel_centers_use_the_nonzero_pre_correction_origin_not_the_processed_crop() {

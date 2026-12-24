@@ -606,3 +606,29 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     }
     0
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyRawStaticLevels(
+    _: *mut c_void, _: *mut c_void, camera: i32, filter: i32, white: i32,
+    a: i32, b: i32, c: i32, d: i32,
+) -> i32 {
+    let Ok(id) = std::ffi::CString::new(camera.to_string()) else { return 181 };
+    let Ok(mut source) = CameraCharacteristicsSource::new() else { return 182 };
+    let Ok(mut metadata) = source.characteristics(&id) else { return 183 };
+    let Ok(levels) = metadata.view().raw_static_levels() else { return 184 };
+    let black = [a, b, c, d];
+    let expected_black = if black == [-1; 4] {
+        None
+    } else if black.iter().all(|&n| n >= 0) {
+        Some(black.map(|n| n as u32))
+    } else {
+        return 185;
+    };
+    if levels.color_filter_arrangement.map_or(-1, i32::from) != filter
+        || levels.white_level.map_or(-1, |level| level as i32) != white
+        || levels.black_offsets != expected_black
+    {
+        return 186;
+    }
+    0
+}
