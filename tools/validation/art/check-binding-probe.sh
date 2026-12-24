@@ -48,6 +48,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_direct_boot_state=verified ap
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_thread_scheduling=verified native calling-thread priority matches Android without changing scheduler policy' <<< "$result")" = 1
 test "$(grep -Ec '^INSTRUMENTATION_RESULT: lutinrs_native_runqueue=(verified bounded own-thread runqueue counters and monotonic delta|kernel returned an ambiguous all-zero own-thread schedstat row|own-thread schedstat is not exposed by this emulator)$' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_heap=verified native allocator size allocated and free counters against Android Debug' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_process_resident_estimate=verified bounded own-process statm estimate scaled by the current native page size' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_process_application_identity=verified exact Application identity, no Activity fallback, and original throwable on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_weak_application_reference=verified real weak JNI promotion and independent local ownership after weak release' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_app_job_reason=verified one pending app job against the Android SDK in its exact namespace' <<< "$result")" = 1

@@ -354,6 +354,12 @@ pub use thread_scheduling::{NativeThreadPolicy, NativeThreadScheduling};
 #[cfg(any(target_os = "android", target_os = "linux"))]
 mod worker_runqueue;
 #[cfg(any(target_os = "android", target_os = "linux"))]
+mod small_proc;
+#[cfg(any(target_os = "android", all(target_os = "linux", test)))]
+mod process_resident;
+#[cfg(any(target_os = "android", all(target_os = "linux", test)))]
+pub use process_resident::ProcessResidentEstimate;
+#[cfg(any(target_os = "android", target_os = "linux"))]
 pub use worker_runqueue::{WorkerRunQueueCounters, WorkerRunQueueUsage};
 mod capability;
 pub use capability::{ApiEligibility, NativeFacility, NativeRequirement};

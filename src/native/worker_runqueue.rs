@@ -1,5 +1,6 @@
 //! Bounded read-only Linux scheduler accounting for the calling thread.
-use std::{fs::File, io::{self, Read}, thread::ThreadId, time::Duration};
+use super::small_proc::{decimal, read_record};
+use std::{fs::File, io, thread::ThreadId, time::Duration};
 
 const MAX_RECORD: usize = 96;
 
@@ -19,13 +20,6 @@ pub struct WorkerRunQueueUsage {
 
 fn malformed() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid calling-thread schedstat counters")
-}
-
-fn decimal(field: &[u8]) -> Option<u64> {
-    field.iter().try_fold(0_u64, |current, &byte| {
-        if !byte.is_ascii_digit() { return None; }
-        current.checked_mul(10)?.checked_add(u64::from(byte - b'0'))
-    })
 }
 
 fn decode(record: &[u8]) -> io::Result<Option<WorkerRunQueueCounters>> {
@@ -50,19 +44,9 @@ impl WorkerRunQueueUsage {
     /// accounting and zero counters. Missing/denied procfs is an I/O
     /// error, and no global accounting switch is queried or modified.
     pub fn snapshot() -> io::Result<Option<Self>> {
-        let mut file = File::open("/proc/thread-self/schedstat")?;
-        let mut record = [0_u8; MAX_RECORD + 1];
-        let mut size = 0;
-        while size < record.len() {
-            match file.read(&mut record[size..]) {
-                Ok(0) => break,
-                Ok(n) => size += n,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error),
-            }
-        }
-        if size > MAX_RECORD { return Err(malformed()); }
-        Ok(decode(&record[..size])?.map(|value| Self { owner: std::thread::current().id(), value }))
+        let mut scratch = [0_u8; MAX_RECORD + 1];
+        let data = read_record(File::open("/proc/thread-self/schedstat")?, &mut scratch)?;
+        Ok(decode(data)?.map(|value| Self { owner: std::thread::current().id(), value }))
     }
 
     pub const fn counters(&self) -> WorkerRunQueueCounters {

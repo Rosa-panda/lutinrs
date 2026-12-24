@@ -44,6 +44,7 @@ mod application_identity_fixture;
 mod thread_scheduling_fixture;
 mod worker_runqueue_fixture;
 mod native_heap_fixture;
+mod process_resident_fixture;
 
 const APP_PACKAGE: &str = "dev.lutinrs.runnable";
 static DEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/callback.dex"));
