@@ -1262,6 +1262,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             DocumentSaveFixtureProvider.verifyPendingSliceOpenCancel(getTargetContext());
             result.putString("lutinrs_document_slice_cancel", "verified one-shot selected window open, pre-cancel and pending cancellation without publication on ART");
             result.putString("lutinrs_document_slice", "verified declared subsection and bounded unknown whole regular file, with provider close on ART");
+            result.putString("lutinrs_document_subslice", "verified nested bounded reads of an app-selected provider window without exposing neighboring bytes");
             result.putString("lutinrs_document_read_ahead", "verified native read-ahead hint remains within the selected provider document window");
             result.putString("lutinrs_document_scatter", "verified native document scatter read preserves subsection and unused caller bytes");
             DocumentSaveFixtureProvider.verifyPipeReads(getTargetContext());

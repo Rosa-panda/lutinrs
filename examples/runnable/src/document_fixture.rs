@@ -230,6 +230,17 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readSli
             if view.hint_read_ahead(5, 2).is_ok() || view.hint_read_ahead(1, u64::MAX).is_ok() {
                 return Err(std::io::Error::other("document read-ahead escaped selected subsection"));
             }
+            let nested = view.subslice(1, 4)?.subslice(1, 2)?;
+            let mut range = [0xa7_u8; 4];
+            if nested.len() != 2 || nested.read_at(0, &mut range)? != 2
+                || range != [b'c', b'd', 0xa7, 0xa7]
+                || nested.read_at(2, &mut range)? != 0
+                || !view.subslice(6, 0)?.is_empty()
+                || view.subslice(1, u64::MAX).is_ok()
+                || nested.subslice(1, 2).is_ok()
+            {
+                return Err(std::io::Error::other("nested document slice did not preserve its bounds"));
+            }
             let mut bytes = [0xa7; 12];
             if view.len() != 6 || view.is_empty() || view.read_at(0, &mut bytes)? != 6
                 || &bytes[..6] != b"abcdef" || bytes[6..] != [0xa7; 6]

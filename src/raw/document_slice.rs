@@ -56,9 +56,21 @@ pub struct SelectedDocumentSlice<'fd> {
     start: u64,
     length: u64,
 }
-impl SelectedDocumentSlice<'_> {
+impl<'fd> SelectedDocumentSlice<'fd> {
     pub const fn len(&self) -> u64 { self.length }
     pub const fn is_empty(&self) -> bool { self.length == 0 }
+
+    /// Borrow a narrower window over the same selected descriptor. The
+    /// byte offset is relative to this view, never the backing file.
+    /// This does not reopen or duplicate the descriptor, move its cursor,
+    /// or extend the provider callback's borrow. Empty end views are valid.
+    pub fn subslice(&self, offset: u64, length: u64) -> io::Result<SelectedDocumentSlice<'fd>> {
+        if offset > self.length || length > self.length - offset {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "subslice outside selected document window"));
+        }
+        // The original start plus length fits in the signed native offset.
+        Ok(SelectedDocumentSlice { fd: self.fd, start: self.start + offset, length })
+    }
 
     /// Ask the kernel to read ahead inside this exact selected file window.
     /// No provider reopen, cursor move or permission change occurs. The
@@ -409,6 +421,29 @@ fn unknown_whole_extent_uses_only_regular_file_metadata_and_retains_budget() {
     assert_eq!(file.stream_position().unwrap(), 3);
     let (socket, _peer) = UnixStream::pair().unwrap();
     assert!(matches!(whole_regular_window(socket.as_fd(), 8), Err(DocumentSliceError::UnknownLength)));
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn selected_document_subslice_keeps_64_bit_offset_and_cursor() {
+    use std::{fs, io::{Seek, SeekFrom, Write}, os::fd::AsFd};
+    let path = std::env::temp_dir().join(format!("lutinrs-document-subslice-{}", std::process::id()));
+    let mut backing = fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    let base = (1_u64 << 32) + 11;
+    backing.seek(SeekFrom::Start(base)).unwrap();
+    backing.write_all(b"#abcdef!").unwrap();
+    backing.seek(SeekFrom::Start(1)).unwrap();
+    let window = SelectedDocumentSlice { fd: backing.as_fd(), start: base + 1, length: 6 };
+    let sub = window.subslice(1, 4).unwrap().subslice(1, 2).unwrap();
+    let mut bytes = [0x71_u8; 4];
+    assert_eq!(sub.read_at(0, &mut bytes).unwrap(), 2);
+    assert_eq!(&bytes, b"cdqq");
+    assert!(window.subslice(6, 0).unwrap().is_empty());
+    assert!(matches!(window.subslice(7, 0), Err(error) if error.kind() == io::ErrorKind::InvalidInput));
+    assert!(matches!(window.subslice(1, u64::MAX), Err(error) if error.kind() == io::ErrorKind::InvalidInput));
+    assert!(matches!(sub.subslice(1, 2), Err(error) if error.kind() == io::ErrorKind::InvalidInput));
+    assert_eq!(backing.stream_position().unwrap(), 1);
 }
 
 #[cfg(all(test, target_os = "linux"))]
