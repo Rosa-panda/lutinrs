@@ -1336,6 +1336,61 @@ impl<'thread> Env<'thread> {
         Ok(())
     }
 
+    /// Copy the requested Java int-array region into existing Rust storage.
+    /// Offset and length count 32-bit elements, not bytes. The source is
+    /// type-checked and bounded before the direct JNI region copy.
+    ///
+    /// # Safety
+    /// `array` must be a live app-owned strong reference in this JNI frame.
+    /// Prevent concurrent source writes for a stable snapshot.
+    pub unsafe fn int_array_region_into(
+        &self,
+        array: NonNull<c_void>,
+        offset: usize,
+        output: &mut [i32],
+    ) -> Result<(), Error> {
+        // SAFETY: caller supplies a live JNI reference in this frame.
+        let (table, start, count) = unsafe { self.checked_primitive_region(array, offset, output.len(), c"[I", "int[]")? };
+        if count != 0 {
+            let copy = unsafe { core::ptr::addr_of!((*table).get_int_array_region).read() }
+                .ok_or(Error::MissingFunction("GetIntArrayRegion"))?;
+            // SAFETY: checked [I type and element range, plus a live count-element i32 destination.
+            unsafe { copy(self.ptr.as_ptr(), array.as_ptr(), start, count, output.as_mut_ptr()) };
+            if self.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        Ok(())
+    }
+
+    /// Copy Rust int elements directly into a bounded region on an
+    /// existing Java int array. End-of-array empty writes are valid.
+    /// No buffer is allocated or pinned, and Java exceptions are preserved.
+    ///
+    /// # Safety
+    /// `array` must be a live app-owned strong reference in this JNI frame.
+    /// Exclude concurrent access to the target region and do not alias it
+    /// with `input`.
+    pub unsafe fn int_array_region_from(
+        &self,
+        array: NonNull<c_void>,
+        offset: usize,
+        input: &[i32],
+    ) -> Result<(), Error> {
+        // SAFETY: caller supplies a live JNI reference in this frame.
+        let (table, start, count) = unsafe { self.checked_primitive_region(array, offset, input.len(), c"[I", "int[]")? };
+        if count != 0 {
+            let copy = unsafe { core::ptr::addr_of!((*table).set_int_array_region).read() }
+                .ok_or(Error::MissingFunction("SetIntArrayRegion"))?;
+            // SAFETY: checked [I type and element range, initialized, non-overlapping input.
+            unsafe { copy(self.ptr.as_ptr(), array.as_ptr(), start, count, input.as_ptr()) };
+            if self.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        Ok(())
+    }
+
     // JNI specification, Set/Get<PrimitiveType>ArrayRegion; ART
     // runtime/jni/jni_internal.cc, Get/SetPrimitiveArrayRegion.
     // Caller supplies a live strong ref and a fixed primitive array descriptor.

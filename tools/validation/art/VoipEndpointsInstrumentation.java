@@ -651,6 +651,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     }
     private static native int verifyFloatArrayRegion(float[] values, float[] empty);
     private static native int verifyLongArrayRegion(long[] values, Object wrong);
+    private static native int verifyIntArrayRegion(int[] values, Object wrong);
 
     private static boolean compareOwnDisplayModes(Activity active) {
         android.view.Display display = active.getDisplay();
@@ -998,6 +999,15 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 throw new IllegalStateException("Rust long array region " + longStatus);
             }
             result.putString("lutinrs_jni_long_region", "verified direct signed 64-bit array region reads and writes with untouched neighbors on ART");
+            int[] intRegion = {11, 0x60000001, -0x50000002, 33};
+            long[] wrongInt = {4L, 6L};
+            int intStatus = verifyIntArrayRegion(intRegion, wrongInt);
+            if (intStatus != 0
+                    || !java.util.Arrays.equals(intRegion, new int[] {11, Integer.MIN_VALUE + 9, 0x70000007, 33})
+                    || !java.util.Arrays.equals(wrongInt, new long[] {4L, 6L})) {
+                throw new IllegalStateException("Rust int array region " + intStatus);
+            }
+            result.putString("lutinrs_jni_int_region", "verified direct signed 32-bit array region reads and writes with untouched neighbors on ART");
             result.putString("lutinrs_own_stable_window_layout", "verified stable system-bar and cutout insets from the current bounds snapshot against Android SDK");
             result.putString("lutinrs_own_window_bounds", "verified current and maximum app window bounds independently against the Android SDK");
             result.putString("lutinrs_own_display_modes",

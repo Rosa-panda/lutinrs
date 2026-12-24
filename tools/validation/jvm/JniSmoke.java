@@ -42,6 +42,7 @@ public final class JniSmoke {
                 new android.media.AudioDeviceInfo(12, 2), new android.media.AudioDeviceInfo(99, 2));
     }
     private static native int longArrayRegion(long[] values, Object wrong);
+    private static native int intArrayRegion(int[] values, Object wrong);
     private static native int voipCallId(Object control, boolean throwing);
     private static native int voipControl(
             android.telecom.CallControl control, java.util.concurrent.Executor executor,
@@ -849,6 +850,13 @@ public final class JniSmoke {
                 || !java.util.Arrays.equals(longs, new long[] {11L, Long.MIN_VALUE + 7, 0x100000003L, 33L})
                 || !java.util.Arrays.equals(notLong, new byte[] {4, 6})) {
             throw new AssertionError("JNI long region copy changed the wrong elements");
+        }
+        int[] ints = {11, 0x60000001, -0x50000002, 33};
+        long[] notInt = {4L, 6L};
+        if (intArrayRegion(ints, notInt) != 0
+                || !java.util.Arrays.equals(ints, new int[] {11, Integer.MIN_VALUE + 9, 0x70000007, 33})
+                || !java.util.Arrays.equals(notInt, new long[] {4L, 6L})) {
+            throw new AssertionError("JNI int region copy changed the wrong elements");
         }
         System.out.println("Direct JNI smoke passed");
     }
