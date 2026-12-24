@@ -174,3 +174,16 @@ Java error continues to the caller.
 
 See [OpenableColumns](https://developer.android.com/reference/android/provider/OpenableColumns)
 and the [Android document metadata guide](https://developer.android.com/training/data-storage/shared/documents-files#examine-document-metadata).
+
+## Read a declared provider subsection
+
+For a document already selected by the app, use
+`read_selected_document_slice` off the Android main thread when the
+provider declares a finite `AssetFileDescriptor` window. Some providers
+return a slice of a backing file, which the usual
+[openFileDescriptor contract](https://developer.android.com/reference/android/content/ContentResolver#openFileDescriptor(android.net.Uri,java.lang.String))
+does not accept. The bridge reads only the declared window through
+positional reads, never exposes the surrounding backing descriptor,
+and refuses unknown length or an extent larger than the caller's budget.
+A zero-length extent is valid. The wrapper closes the provider asset on
+success, refusal, and unwind without persisting any additional access.

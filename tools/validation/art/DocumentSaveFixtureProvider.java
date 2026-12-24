@@ -21,6 +21,15 @@ import java.util.concurrent.atomic.AtomicReference;
 
 public final class DocumentSaveFixtureProvider extends ContentProvider {
     private static final Uri URI = Uri.parse("content://dev.lutinrs.runnable.fixture.save/synthetic");
+    private static final Uri SLICE_URI = Uri.parse("content://dev.lutinrs.runnable.fixture.save/slice");
+    private static final AtomicReference<SliceProbe> SLICE = new AtomicReference<>();
+
+    private static final class SliceProbe {
+        final java.io.File file;
+        final boolean unknown;
+        final java.util.concurrent.CountDownLatch closed = new java.util.concurrent.CountDownLatch(1);
+        SliceProbe(java.io.File file, boolean unknown) { this.file = file; this.unknown = unknown; }
+    }
     private static final String EXPECTED_ERROR = "Rust document write did not complete";
     private static final byte[] PAYLOAD = "LutinRS pipe fixture".getBytes(StandardCharsets.UTF_8);
     private static final byte[] PARTIAL = "LutinRS pipe".getBytes(StandardCharsets.UTF_8);
@@ -52,6 +61,51 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
     private static native int writeFixture(Context context, Intent result, boolean fail);
     private static native int readFixture(Context context, Intent result, int scenario);
     private static native void announcePendingOpen();
+    private static native int readSliceFixture(Context context, Intent result, int scenario);
+
+    static void verifySlices(Context context) throws IOException, InterruptedException {
+        java.io.File backing = java.io.File.createTempFile("lutinrs-provider-slice-", ".bin", context.getCacheDir());
+        try {
+            try (java.io.FileOutputStream output = new java.io.FileOutputStream(backing)) {
+                output.write("pre!abcdef!post".getBytes(StandardCharsets.UTF_8));
+            }
+            for (int scenario = 0; scenario < 3; scenario++) {
+                SliceProbe probe = new SliceProbe(backing, scenario == 2);
+                if (!SLICE.compareAndSet(null, probe)) throw new IllegalStateException("slice already open");
+                try {
+                    int status = readSliceFixture(context, new Intent().setData(SLICE_URI), scenario);
+                    if (status != 0 || !probe.closed.await(2, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("document slice status " + status + ", scenario " + scenario);
+                    }
+                } finally {
+                    SLICE.compareAndSet(probe, null);
+                }
+            }
+        } finally {
+            if (!backing.delete()) throw new IOException("could not clean the synthetic provider file");
+        }
+    }
+
+    @Override public android.content.res.AssetFileDescriptor openAssetFile(Uri uri, String mode)
+            throws FileNotFoundException {
+        if (!SLICE_URI.equals(uri)) return super.openAssetFile(uri, mode);
+        final SliceProbe probe = SLICE.get();
+        if (!"r".equals(mode) || probe == null) throw new FileNotFoundException("absent synthetic read window");
+        try {
+            ParcelFileDescriptor file = ParcelFileDescriptor.open(probe.file,
+                    ParcelFileDescriptor.MODE_READ_ONLY, new android.os.Handler(android.os.Looper.getMainLooper()),
+                    new ParcelFileDescriptor.OnCloseListener() {
+                        @Override public void onClose(IOException failure) {
+                            if (failure == null) probe.closed.countDown();
+                        }
+                    });
+            return new android.content.res.AssetFileDescriptor(file,
+                    probe.unknown ? 0 : 4,
+                    probe.unknown ? android.content.res.AssetFileDescriptor.UNKNOWN_LENGTH : 6);
+        } catch (IOException failure) {
+            throw new FileNotFoundException(failure.toString());
+        }
+    }
 
     static void verify(Context context, boolean fail) {
         Probe probe = new Probe("wt", -1);
@@ -313,7 +367,7 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
         return new Receipt(collected.toByteArray(), pipeError);
     }
 
-    @Override public String getType(Uri uri) { return URI.equals(uri) ? "application/octet-stream" : null; }
+    @Override public String getType(Uri uri) { return URI.equals(uri) || SLICE_URI.equals(uri) ? "application/octet-stream" : null; }
     @Override public Cursor query(Uri uri, String[] projection, String selection, String[] args, String sortOrder) {
         throw new UnsupportedOperationException("fixture is pipe-only");
     }

@@ -169,6 +169,8 @@ mod notifications;
 pub(crate) mod resources;
 #[cfg(unix)]
 pub use documents::CreatedDocumentWriteError;
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+pub use documents::{DocumentSliceError, SelectedDocumentSlice};
 #[cfg(target_os = "android")]
 pub use documents::{DocumentImportError, DocumentOpenCancellation, DocumentOpenCancelRequest,
     DocumentPipeCancelReceipt, DocumentPipeImportLimits, DocumentPipeImportSession, DocumentPipeReadControl,

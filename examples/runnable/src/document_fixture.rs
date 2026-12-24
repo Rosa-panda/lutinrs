@@ -10,6 +10,47 @@ use std::sync::atomic::{AtomicBool, Ordering};
 static PROVIDER_OPEN_ENTERED: AtomicBool = AtomicBool::new(false);
 
 #[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readSliceFixture(
+    ptr: *mut c_void, _: *mut c_void, context: *mut c_void, intent: *mut c_void, scenario: i32,
+) -> i32 {
+    use lutin_android_bridge::raw::android::{DocumentSelection, DocumentSliceError};
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 1 };
+    let Some(context) = NonNull::new(context) else { return 2 };
+    let Ok(result) = (unsafe { env.borrow_activity_result(31, -1, NonNull::new(intent)) })
+    else { return 3 };
+    let Ok(DocumentSelection::SelectedContentUri(document)) = result.document_selection(31)
+    else { return 4 };
+    let mut called = false;
+    // The non-exported provider exposes a known window in an isolated
+    // synthetic file; sentinel bytes before and after must not be returned.
+    let receipt = unsafe {
+        env.read_selected_document_slice(context, &document, if scenario == 1 { 5 } else { 6 }, |view| {
+            called = true;
+            let mut bytes = [0xa7; 12];
+            if view.len() != 6 || view.is_empty() || view.read_at(0, &mut bytes)? != 6
+                || &bytes[..6] != b"abcdef" || bytes[6..] != [0xa7; 6]
+            {
+                return Err(std::io::Error::other("document window range or tail changed"));
+            }
+            if view.read_at(5, &mut bytes)? != 1 || bytes[0] != b'f'
+                || view.read_at(6, &mut bytes)? != 0
+                || view.read_at(7, &mut bytes).err().map(|error| error.kind()) != Some(std::io::ErrorKind::InvalidInput)
+            {
+                return Err(std::io::Error::other("document window end was not enforced"));
+            }
+            Ok(())
+        })
+    };
+    match (scenario, called, receipt) {
+        (0, true, Ok(Some(())))
+        | (1, false, Err(DocumentSliceError::ByteLimit))
+        | (2, false, Err(DocumentSliceError::UnknownLength)) => 0,
+        _ => 5,
+    }
+}
+
+
+#[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_announcePendingOpen(
     _: *mut c_void,
     _: *mut c_void,

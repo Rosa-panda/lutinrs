@@ -2,6 +2,12 @@
 //! Descriptors are opened only after a matching picker result is accepted.
 #[path = "document_grants.rs"]
 mod document_grants;
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+#[path = "document_slice.rs"]
+mod document_slice;
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+pub use document_slice::{DocumentSliceError, SelectedDocumentSlice};
+
 #[path = "document_metadata.rs"]
 mod document_metadata;
 pub use document_metadata::SelectedDocumentSize;
