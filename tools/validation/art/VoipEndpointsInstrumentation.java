@@ -1111,7 +1111,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             int motion = checkMotionEventCopy();
             int surface = verifySurfaceHandoff();
             int redraw = verifyOwnWindowRedraw();
-            if (redraw == 0) result.putString("lutinrs_window_redraw", "verified first-frame expansion and later partial RGBA update on app-owned surface");
+            if (redraw == 0) result.putString("lutinrs_window_redraw", "verified first-frame expansion and a bounded partial redraw tile on an app-owned RGBA surface");
             else result.putInt("lutinrs_window_redraw_error", redraw);
             int texture = verifySurfaceTextureProducer();
             int producerFence = checkOwnYuvProducerFence();

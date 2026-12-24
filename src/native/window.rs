@@ -454,6 +454,30 @@ impl WindowBuffer<'_> {
         Ok(())
     }
 
+    /// Copy only a source tile that exactly matches Android's returned
+    /// redraw rectangle. Its row zero starts at the tile's upper left.
+    /// A full lock requires the full visible rectangle. Only visible
+    /// tile bytes are copied; both source and native padding are ignored.
+    /// Wrong bounds or an undersized stride/slice write no pixels.
+    pub fn write_redraw_from_tile(
+        &mut self,
+        tile: PixelRect,
+        data: &[u8],
+        byte_stride: usize,
+    ) -> Result<(), WindowError> {
+        let matches = self.redraw.map_or_else(
+            || tile.x() == (0..self.layout.width()) && tile.y() == (0..self.layout.height()),
+            |required| required == tile,
+        );
+        if !matches {
+            return Err(WindowError::InvalidDamage);
+        }
+        // SAFETY: the guard exclusively owns the locked native producer
+        // buffer and safe callers cannot alias it with an initialized source.
+        unsafe { super::surface_layout::copy_redraw_tile(self.layout, self.bits, tile, data, byte_stride) }?;
+        Ok(())
+    }
+
     /// Fill visible row bytes. Does not access stride padding.
     pub fn fill_row(&mut self, row: usize, value: u8) -> Result<(), WindowError> {
         let output = self.row_mut(row).ok_or(WindowError::InvalidRow)?;

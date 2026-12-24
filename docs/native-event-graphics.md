@@ -648,3 +648,14 @@ frequently. No Rust application data is given to the platform callback, and
 nothing reposts automatically. See
 [the NDK delayed callback contract](https://developer.android.com/ndk/reference/group/choreographer#achoreographer_postframecallbackdelayed64).
 The timestamp is not a presentation receipt.
+
+A CPU producer that renders only a tile can use
+`WindowBuffer::write_redraw_from_tile` to avoid retaining a complete
+source frame. Its tile rectangle must equal the actual bounds reported
+by Android; the pixel bytes and stride start at that rectangle's upper
+left. A precomputed smaller request is rejected if Android expands it.
+A full lock still requires the full visible window. Bounds and strided
+capacity are checked before touching the buffer, and padding is left
+untouched. The API 35 fixture compares the tiled update's visible pixels
+and first-frame expansion on an app-owned surface, not screen capture
+or GPU throughput. See [the NDK dirty-bounds contract](https://developer.android.com/ndk/reference/group/a-native-window#anativewindow_lock).

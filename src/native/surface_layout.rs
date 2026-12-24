@@ -294,40 +294,105 @@ pub(super) unsafe fn copy_visible_redraw(
         (0..layout.row_bytes(), 0..layout.height())
     };
 
-    // Whole-width tightly packed rows are contiguous in both allocations.
-    if x.len() == layout.row_bytes()
-        && source_stride == layout.row_bytes()
-        && layout.is_tightly_packed()
-    {
-        let start = y.start * source_stride;
-        let count = y.len() * source_stride;
+    let start = y.start * source_stride + x.start;
+    // SAFETY: full frame footprint was checked and the region is in bounds.
+    unsafe { copy_redraw_rows(layout, destination, x, y, source, source_stride, start) };
+    Ok(())
+}
+
+/// Copy a source tile whose origin is the upper left of the target region.
+/// Validate the full strided input and target geometry before any write.
+/// # Safety
+/// The destination is exclusive and writable for its native layout and
+/// shares no overlapping storage with source.
+#[cfg(any(target_os = "android", test))]
+pub(super) unsafe fn copy_redraw_tile(
+    layout: BufferLayout,
+    destination: core::ptr::NonNull<u8>,
+    rect: PixelRect,
+    source: &[u8],
+    source_stride: usize,
+) -> Result<(), LayoutError> {
+    if !rect.fits_in(layout.width(), layout.height()) {
+        return Err(LayoutError::InvalidDimensions);
+    }
+    let bpp = layout.row_bytes() / layout.width();
+    let x = rect.x();
+    let x = x.start * bpp..x.end * bpp;
+    let y = rect.y();
+    let span = required_strided_span(x.len(), y.len(), source_stride)?;
+    if source.len() < span {
+        return Err(LayoutError::InvalidDataLength);
+    }
+    // SAFETY: the input footprint and destination region were checked above.
+    unsafe { copy_redraw_rows(layout, destination, x, y, source, source_stride, 0) };
+    Ok(())
+}
+
+/// # Safety
+/// Validated nonoverlapping source/destination. The source contains every
+/// x.len()-byte row starting at source_origin and at most y.len() rows;
+/// x and y denote a checked rectangle in the native destination.
+#[cfg(any(target_os = "android", test))]
+unsafe fn copy_redraw_rows(
+    layout: BufferLayout,
+    destination: core::ptr::NonNull<u8>,
+    x: core::ops::Range<usize>,
+    y: core::ops::Range<usize>,
+    source: &[u8],
+    source_stride: usize,
+    source_origin: usize,
+) {
+    let row_bytes = x.len();
+    let destination_origin = y.start * layout.stride_bytes() + x.start;
+    if row_bytes == layout.stride_bytes() && row_bytes == source_stride {
+        let len = row_bytes * y.len();
         unsafe {
             core::ptr::copy_nonoverlapping(
-                source.as_ptr().add(start),
-                destination.as_ptr().add(start),
-                count,
-            )
-        };
+                source.as_ptr().add(source_origin), destination.as_ptr().add(destination_origin), len,
+            );
+        }
     } else {
-        for row in y {
-            // Row/column extents are inside both validated footprints.
-            let src = row * source_stride + x.start;
-            let dst = row * layout.stride_bytes() + x.start;
+        for row in 0..y.len() {
             unsafe {
                 core::ptr::copy_nonoverlapping(
-                    source.as_ptr().add(src),
-                    destination.as_ptr().add(dst),
-                    x.len(),
-                )
-            };
+                    source.as_ptr().add(source_origin + row * source_stride),
+                    destination.as_ptr().add(destination_origin + row * layout.stride_bytes()),
+                    row_bytes,
+                );
+            }
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn redraw_tile_uses_local_origin_and_cannot_touch_neighbor_pixels_or_padding() {
+        let layout = BufferLayout::new(5, 4, 7, PixelFormat::Rgba8888).unwrap();
+        let tile = PixelRect::new(1, 1, 4, 3).unwrap();
+        let source: Vec<u8> = (0..28).collect(); // 16 byte pitch, 12 bytes in last row.
+        let mut destination = [0xdd; 112];
+        let bits = core::ptr::NonNull::new(destination.as_mut_ptr()).unwrap();
+        assert_eq!(
+            unsafe { copy_redraw_tile(layout, bits, tile, &source[..27], 16) },
+            Err(LayoutError::InvalidDataLength)
+        );
+        assert!(unsafe { copy_redraw_tile(layout, bits, tile, &source, 11) }.is_err());
+        assert!(unsafe {
+            copy_redraw_tile(layout, bits, PixelRect::new(0, 0, 6, 1).unwrap(), &source, 28)
+        }.is_err());
+        assert_eq!(destination, [0xdd; 112]);
+        unsafe { copy_redraw_tile(layout, bits, tile, &source, 16) }.unwrap();
+        for (i, byte) in destination.into_iter().enumerate() {
+            let (row, column) = (i / 28, i % 28);
+            assert_eq!(byte, if (1..3).contains(&row) && (4..16).contains(&column) {
+                source[(row - 1) * 16 + column - 4]
+            } else { 0xdd });
+        }
+    }
+
     #[test]
     fn visible_redraw_copies_only_actual_bounds_and_rejects_short_source() {
         let layout = BufferLayout::new(5, 4, 7, PixelFormat::Rgba8888).unwrap();

@@ -1037,28 +1037,47 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_postOw
         return 37;
     }
     let full = actual.x().len() == layout.width() && actual.y().len() == layout.height();
-    const STRIDE: usize = 36;
-    let mut source = [0xde; 6 * STRIDE - 4];
-    for y in 0..6 {
-        for x in 0..8 {
-            let changed = update != 0 && requested.x().contains(&x) && requested.y().contains(&y);
-            let at = y * STRIDE + x * 4;
-            source[at..at + 4].copy_from_slice(if changed {
-                &[50, 60, 70, 255]
-            } else if update != 0 && !(actual.x().contains(&x) && actual.y().contains(&y)) {
-                // Detect an unintended full-frame write, not just a
-                // numerically identical copy outside the dirty area.
-                &[200, 210, 220, 255]
-            } else {
-                &[10, 20, 30, 255]
-            });
+    if update == 0 {
+        const STRIDE: usize = 36;
+        let mut source = [0xde; 6 * STRIDE - 4];
+        for y in 0..6 {
+            for x in 0..8 {
+                let at = y * STRIDE + x * 4;
+                source[at..at + 4].copy_from_slice(&[10, 20, 30, 255]);
+            }
+        }
+        if locked.write_redraw_from_frame(&source[..source.len() - 1], STRIDE).is_ok() {
+            return 38;
+        }
+        if locked.write_redraw_from_frame(&source, STRIDE).is_err() {
+            return 39;
+        }
+    } else {
+        let row = actual.x().len() * 4;
+        let stride = row + 4;
+        let mut pixels = vec![0xee; (actual.y().len() - 1) * stride + row];
+        for (iy, y) in actual.y().enumerate() {
+            for (ix, x) in actual.x().enumerate() {
+                let at = iy * stride + ix * 4;
+                pixels[at..at + 4].copy_from_slice(
+                    if requested.x().contains(&x) && requested.y().contains(&y) {
+                        &[50, 60, 70, 255]
+                    } else {
+                        &[10, 20, 30, 255]
+                    },
+                );
+            }
+        }
+        let other = PixelRect::new(0, 0, 1, 1).expect("different fixture rectangle");
+        if locked.write_redraw_from_tile(other, &pixels, stride).is_ok()
+            || locked.write_redraw_from_tile(actual, &pixels[..pixels.len() - 1], stride).is_ok()
+            || locked.write_redraw_from_tile(actual, &pixels, stride).is_err()
+        {
+            return 40;
         }
     }
-    if locked.write_redraw_from_frame(&source[..source.len() - 1], STRIDE).is_ok() {
-        return 38;
-    }
-    if locked.write_redraw_from_frame(&source, STRIDE).is_err() || locked.post().is_err() {
-        return 39;
+    if locked.post().is_err() {
+        return 41;
     }
     i32::from(full)
 }
