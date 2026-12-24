@@ -80,7 +80,7 @@ not exposed. See the [NDK shared memory contract](https://developer.android.com/
 
 A worker can use `SharedSnapshotWriter::append_read(reader, max_bytes)`
 to read once directly into that same final mapping, avoiding an intermediate
-Rust buffer. The bounded suffix is zeroed before handing it to a safe
+Rust buffer. One generic read offers and zeros at most 16 KiB before handing it to a safe
 [`Read` implementation](https://doc.rust-lang.org/std/io/trait.Read.html#tymethod.read).
 A short read advances only by the returned count; EOF advances by zero.
 An error or impossible length leaves the initialized prefix intact, but
@@ -88,6 +88,13 @@ does not roll back external source side effects. The next attempt clears
 its own offered span again. The caller chooses its blocking and retry
 policy. This is the same app-private read-only publication path, not a
 Linux strictly sealed allocation or a measured performance claim.
+
+If the source is a live app-owned descriptor, `append_fd_read` instead
+uses [the native read contract](https://man7.org/linux/man-pages/man2/read.2.html)
+directly against the checked writable span. It does not pre-zero that
+span. Only a successful byte count becomes visible, no more than the
+caller requested. This is not a speed benchmark or a claim about what the
+kernel copies internally.
 
 ### App Java shared-memory handoff (API 27+)
 

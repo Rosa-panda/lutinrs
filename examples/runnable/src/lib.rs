@@ -5205,6 +5205,42 @@ fn verify_snapshot_direct_read() -> Result<(), Box<dyn std::error::Error>> {
         return Err("direct shared snapshot read published the wrong bytes".into());
     }
     log::info!("LutinRS verified direct shared snapshot read excludes failed and excess bytes");
+    use std::os::fd::AsFd;
+    let (mut peer, native_source) = UnixStream::pair()?;
+    native_source.set_nonblocking(true)?;
+    let snapshot = SharedSnapshot::try_generate(c"lutinrs-snapshot-fd-read", 65_536, |writer| -> io::Result<()> {
+        let mut short = ReadFn(|bytes: &mut [u8]| {
+            if bytes.len() != 16 * 1024 || bytes.iter().any(|&byte| byte != 0) {
+                return Err(io::Error::other("generic snapshot read did not bound initialization"));
+            }
+            bytes[0] = b'X';
+            Ok(1)
+        });
+        if writer.append_read(&mut short, 65_536)? != 1
+            || writer.append_fd_read(native_source.as_fd(), 8).err().map(|e| e.kind()) != Some(io::ErrorKind::WouldBlock)
+            || writer.remaining() != 65_535
+        {
+            return Err(io::Error::other("unready FD altered the committed prefix"));
+        }
+        peer.write_all(b"-fd")?;
+        peer.shutdown(std::net::Shutdown::Write)?;
+        let mut total = 0;
+        while total < 3 {
+            let count = writer.append_fd_read(native_source.as_fd(), 8)?;
+            if count == 0 || count > 3 - total {
+                return Err(io::Error::other("unexpected native snapshot FD read length"));
+            }
+            total += count;
+        }
+        if writer.append_fd_read(native_source.as_fd(), 8)? != 0 {
+            return Err(io::Error::other("FD snapshot did not reach clean EOF"));
+        }
+        Ok(())
+    })?;
+    if snapshot.read()?.bytes() != b"X-fd" {
+        return Err("native snapshot FD path published bytes outside the actual read".into());
+    }
+    log::info!("LutinRS verified bounded generic snapshot initialization and direct descriptor bytes");
     Ok(())
 }
 

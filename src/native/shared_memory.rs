@@ -30,6 +30,7 @@ unsafe extern "C" {
         offset: isize,
     ) -> *mut c_void;
     fn munmap(addr: *mut c_void, len: usize) -> i32;
+    fn read(fd: i32, out: *mut c_void, len: usize) -> isize;
 }
 const PROT_READ: i32 = 1;
 const PROT_WRITE: i32 = 2;
@@ -375,8 +376,8 @@ impl SharedSnapshotWriter<'_, '_> {
     }
 
     /// Read once directly into the final snapshot mapping, without an
-    /// intermediate buffer. The offered span is zeroed before calling the
-    /// reader. A short read appends only its returned prefix. A source
+    /// intermediate buffer. At most 16 KiB is offered and zeroed per
+    /// generic read. A short read appends only its returned prefix. A source
     /// error or invalid byte count does not advance the snapshot prefix
     /// or undo side effects on the source.
     ///
@@ -397,17 +398,46 @@ impl SharedSnapshotWriter<'_, '_> {
                 "requested read exceeds the shared snapshot capacity",
             ));
         }
-        let span = self.mapping.writable_region(self.len, max_bytes).map_err(io::Error::other)?;
+        // A generic Read may inspect unfilled output before writing.
+        // Bound clearing independently of the caller's remaining capacity.
+        let offered = max_bytes.min(16 * 1024);
+        let span = self.mapping.writable_region(self.len, offered).map_err(io::Error::other)?;
         let bytes = span.as_mut_ptr().cast::<u8>();
         // SAFETY: span is the bounded exclusive writable suffix of our
         // private mapping. Zero it even after earlier failed attempts,
         // since a safe Read implementation can inspect any offered byte.
         let bytes = unsafe {
-            ptr::write_bytes(bytes, 0, max_bytes);
-            core::slice::from_raw_parts_mut(bytes, max_bytes)
+            ptr::write_bytes(bytes, 0, offered);
+            core::slice::from_raw_parts_mut(bytes, offered)
         };
         let count = source.read(bytes)?;
-        if count > max_bytes {
+        self.publish_read_count(count, offered)
+    }
+
+    /// Read once from an app-supplied descriptor directly into its final
+    /// mapping. The kernel initializes exactly its returned byte count,
+    /// so no pre-zeroing or intermediate buffer is needed. This uses the
+    /// descriptor's current position and blocking mode, propagates source
+    /// errors, and does not retry EINTR. A zero request makes no syscall.
+    pub fn append_fd_read(&mut self, source: BorrowedFd<'_>, max_bytes: usize) -> io::Result<usize> {
+        if max_bytes == 0 {
+            return Ok(0);
+        }
+        if max_bytes > self.remaining() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "requested read exceeds the shared snapshot capacity"));
+        }
+        let span = self.mapping.writable_region(self.len, max_bytes).map_err(io::Error::other)?;
+        // SAFETY: live descriptor and a bounded exclusive writable span.
+        // POSIX read writes the output; it does not inspect its prior bytes.
+        let count = unsafe { read(source.as_raw_fd(), span.as_mut_ptr().cast(), max_bytes) };
+        if count < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        self.publish_read_count(count as usize, max_bytes)
+    }
+
+    fn publish_read_count(&mut self, count: usize, offered: usize) -> io::Result<usize> {
+        if count > offered {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "reader returned more bytes than the shared snapshot offered",

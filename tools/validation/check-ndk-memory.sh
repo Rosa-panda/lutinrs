@@ -32,6 +32,7 @@ _Static_assert(sizeof(off64_t)==8 && FALLOC_FL_KEEP_SIZE==1,"staging allocation 
 TYPE(fallocate64,int(*)(int,int,off64_t,off64_t));
 TYPE(sendfile64,ssize_t(*)(int,int,off64_t*,size_t));
 TYPE(pread64,ssize_t(*)(int,void*,size_t,off64_t));
+TYPE(read,ssize_t(*)(int,void*,size_t));
 _Static_assert(LOCK_EX==2 && LOCK_NB==4 && LOCK_UN==8,"local advisory file lease");
 TYPE(flock,int(*)(int,int));
 TYPE(fstatvfs,int(*)(int,struct statvfs*));
