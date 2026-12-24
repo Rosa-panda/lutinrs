@@ -7,7 +7,9 @@ trap 'rm -f "$src"' EXIT
 cat > "$src" <<'C'
 #include <stddef.h>
 #include <android/sensor.h>
-_Static_assert(ASENSOR_TYPE_LIGHT==5 && offsetof(ASensorEvent,light)==offsetof(ASensorEvent,distance), "scalar light event ABI");
+_Static_assert(ASENSOR_TYPE_LIGHT==5 && ASENSOR_TYPE_PRESSURE==6 &&
+               offsetof(ASensorEvent,light)==offsetof(ASensorEvent,distance) &&
+               offsetof(ASensorEvent,pressure)==offsetof(ASensorEvent,distance), "environmental scalar event ABI");
 #include <stdbool.h>
 #define TYPE(fn,sig) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn),sig),#fn " prototype")
 _Static_assert(ASENSOR_TYPE_ACCELEROMETER==1&&ASENSOR_TYPE_GYROSCOPE==4,"sensor types");

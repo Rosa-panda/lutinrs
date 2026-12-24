@@ -184,6 +184,42 @@ pub struct AmbientLightSample {
     pub lux: f32,
 }
 
+/// Passive description of the default barometric pressure sensor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PressureProperties {
+    pub resolution_hpa: Option<f32>,
+    pub reporting_mode: MotionReportingMode,
+    pub wake_up_sensor: bool,
+}
+
+/// One native barometer observation in hPa, not an altitude estimate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PressureSample {
+    pub timestamp_nanos: i64,
+    pub pressure_hpa: f32,
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn accept_pressure_sample(
+    epoch: &mut SensorEpoch, handle: i32, timestamp_nanos: i64, pressure_hpa: f32,
+) -> Option<PressureSample> {
+    (pressure_hpa > 0.0 && epoch.accept(handle, timestamp_nanos, [pressure_hpa, 0.0, 0.0]))
+        .then_some(PressureSample { timestamp_nanos, pressure_hpa })
+}
+
+#[cfg(test)]
+#[test]
+fn pressure_accepts_native_hpa_without_advancing_on_invalid_samples() {
+    let mut epoch = SensorEpoch::new(Some(11), 100);
+    for bad in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        assert_eq!(accept_pressure_sample(&mut epoch, 11, 200, bad), None);
+    }
+    assert_eq!(accept_pressure_sample(&mut epoch, 12, 105, 1005.5), None);
+    assert_eq!(accept_pressure_sample(&mut epoch, 11, 105, 1005.5),
+        Some(PressureSample { timestamp_nanos: 105, pressure_hpa: 1005.5 }));
+    assert_eq!(accept_pressure_sample(&mut epoch, 11, 104, 998.25), None);
+}
+
 #[cfg(any(target_os = "android", test))]
 pub(crate) fn accept_ambient_light_sample(
     epoch: &mut SensorEpoch, handle: i32, timestamp_nanos: i64, lux: f32,

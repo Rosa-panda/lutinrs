@@ -7,10 +7,11 @@ use super::{
     ASensor_isWakeUpSensor, Duration, FdToken, LoopError, Manager, MaybeUninit, NativeLooper,
     NonNull, PollOutcome, Queue, RawEvent, Sensor, SensorBatch, SensorEpoch, SensorError, TimerClock,
 };
-use crate::native::sensor_types::{accept_ambient_light_sample, accept_proximity_sample};
-use crate::native::{AmbientLightProperties, AmbientLightSample, MotionReportingMode, ProximityProperties, ProximitySample, ProximityWakePolicy};
+use crate::native::sensor_types::{accept_ambient_light_sample, accept_pressure_sample, accept_proximity_sample};
+use crate::native::{AmbientLightProperties, AmbientLightSample, MotionReportingMode, PressureProperties, PressureSample, ProximityProperties, ProximitySample, ProximityWakePolicy};
 
 const LIGHT: i32 = 5;
+const PRESSURE: i32 = 6;
 const PROXIMITY: i32 = 8;
 const MAX_READ: usize = 32;
 
@@ -86,6 +87,30 @@ impl AppMotionSensors {
     ) -> Result<AmbientLightSensorQueue<'owner>, SensorError> {
         Ok(AmbientLightSensorQueue(ScalarSensorQueue::new(self, owner, LIGHT)?))
     }
+
+    /// Inspect the default pressure sensor without enabling or sampling it.
+    pub fn pressure_properties(&self) -> Result<Option<PressureProperties>, SensorError> {
+        let Some(sensor) = select_sensor(self.app_manager()?, PRESSURE, ProximityWakePolicy::PlatformDefault) else {
+            return Ok(None);
+        };
+        // SAFETY: system-owned sensor selected from the app's live manager.
+        let (resolution, reporting, wake) = unsafe {
+            (ASensor_getResolution(sensor.as_ptr()), ASensor_getReportingMode(sensor.as_ptr()),
+             ASensor_isWakeUpSensor(sensor.as_ptr()))
+        };
+        Ok(Some(PressureProperties {
+            resolution_hpa: (resolution.is_finite() && resolution > 0.0).then_some(resolution),
+            reporting_mode: MotionReportingMode::from(reporting),
+            wake_up_sensor: wake,
+        }))
+    }
+
+    /// Open an empty app-owned barometer queue on the supplied Looper.
+    pub fn open_pressure<'owner>(
+        &self, owner: &'owner mut NativeLooper,
+    ) -> Result<PressureSensorQueue<'owner>, SensorError> {
+        Ok(PressureSensorQueue(ScalarSensorQueue::new(self, owner, PRESSURE)?))
+    }
 }
 
 /// App-owned proximity queue tied to its native worker's Looper. Users
@@ -128,6 +153,27 @@ impl AmbientLightSensorQueue<'_> {
     /// Caller storage after the returned sample count is unchanged.
     pub fn read(&mut self, output: &mut [AmbientLightSample]) -> Result<SensorBatch, SensorError> {
         self.0.read(output, accept_ambient_light_sample)
+    }
+    pub fn close(&mut self) -> Result<(), SensorError> { self.0.close() }
+}
+
+/// Default barometric pressure sensor on a separate app-local native queue.
+pub struct PressureSensorQueue<'owner>(ScalarSensorQueue<'owner>);
+
+impl PressureSensorQueue<'_> {
+    pub fn token(&self) -> FdToken { self.0.token() }
+    pub fn poll_once(&mut self, timeout: Duration) -> Result<PollOutcome, LoopError> {
+        self.0.poll_once(timeout)
+    }
+    /// Start default reporting without changing the sensor's rate.
+    pub fn enable(&mut self) -> Result<(), SensorError> {
+        self.0.enable(ProximityWakePolicy::PlatformDefault)
+    }
+    pub fn disable(&mut self) -> Result<bool, SensorError> { self.0.disable() }
+    /// Read up to 32 native events. Skips malformed/stale events and
+    /// preserves caller output beyond the returned sample count.
+    pub fn read(&mut self, output: &mut [PressureSample]) -> Result<SensorBatch, SensorError> {
+        self.0.read(output, accept_pressure_sample)
     }
     pub fn close(&mut self) -> Result<(), SensorError> { self.0.close() }
 }
@@ -201,7 +247,7 @@ impl<'owner> ScalarSensorQueue<'owner> {
             let (kind, version) = unsafe { (addr_of!((*p).kind).read(), addr_of!((*p).version).read()) };
             if kind != self.kind || version != core::mem::size_of::<RawEvent>() as i32 { continue; }
             // SAFETY: initialized header and first float of the documented
-            // light/distance union. Never read vector fields or padding.
+            // light/pressure/distance union. Never read vector fields or padding.
             let (handle, timestamp, value) = unsafe {
                 (addr_of!((*p).sensor).read(), addr_of!((*p).timestamp).read(),
                  addr_of!((*p).data.scalar).read())
