@@ -571,6 +571,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private boolean backFixture;
     private static native int installOwnBack(Activity activity, ClassLoader loader);
     private static native int uninstallOwnBack();
+    private static native int dropOwnBackWithPending(Activity activity);
     private static native int ownBackDeliveries();
     private static native AudioManager.OnAudioFocusChangeListener newLiveAudioFocusFixture(ClassLoader loader);
     private static native void armLiveAudioFocusFixture(int handlerTid);
@@ -832,12 +833,24 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 // OnBackInvokedCallback.onBackInvoked directly.
                 sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
                 waitForCommittedBack(++count);
+                final boolean useDrop = generation == 1;
                 runOnMainSync(new Runnable() {
                     @Override public void run() {
                         if (window.isFinishing() || window.isDestroyed()) {
                             status[0] = -2;
-                        } else {
+                        } else if (!useDrop) {
                             status[0] = uninstallOwnBack();
+                        } else {
+                            RuntimeException expected = new IllegalStateException("Back drop fixture sentinel");
+                            window.backDropFixtureError = expected;
+                            try {
+                                int unexpected = dropOwnBackWithPending(window);
+                                status[0] = -10 - unexpected;
+                            } catch (RuntimeException returned) {
+                                status[0] = returned == expected ? 0 : -3;
+                            } finally {
+                                window.backDropFixtureError = null;
+                            }
                         }
                     }
                 });
@@ -865,7 +878,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 current = null;
             }
             result.putString("lutinrs_committed_app_back",
-                    "verified system Back on two foreground Activity instances and default navigation after unregister");
+                    "verified default Back after explicit unregister and Drop preserving the original Java throwable");
             code = Activity.RESULT_OK;
         } catch (Throwable failure) {
             result.putString("error", failure.toString());

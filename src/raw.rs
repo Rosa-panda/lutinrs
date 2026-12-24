@@ -1484,6 +1484,61 @@ impl<'thread> Env<'thread> {
         }
     }
 
+    /// Run JNI destructor cleanup without replacing the Java caller's
+    /// original throwable. A secondary cleanup throwable is discarded.
+    /// Ordinary explicit close paths should continue to surface errors.
+    pub(crate) fn with_preserved_drop_exception(
+        &self,
+        cleanup: impl FnOnce(),
+    ) -> Result<(), Error> {
+        type Clear = unsafe extern "system" fn(*mut RawEnv);
+        type Throw = unsafe extern "system" fn(*mut RawEnv, *mut c_void) -> i32;
+        struct Restore<'env, 'thread> {
+            env: &'env Env<'thread>,
+            clear: Clear,
+            saved: Option<(OwnedRef<'env, 'thread>, Throw)>,
+        }
+        impl Drop for Restore<'_, '_> {
+            fn drop(&mut self) {
+                // SAFETY: same live JNI thread; clearing is allowed with
+                // an exception pending. The saved throwable remains local.
+                unsafe { (self.clear)(self.env.ptr.as_ptr()) };
+                if let Some((throwable, throw)) = &self.saved {
+                    let _ = unsafe { throw(self.env.ptr.as_ptr(), throwable.ptr.as_ptr()) };
+                }
+            }
+        }
+
+        let table = self.table()?;
+        let clear = unsafe { core::ptr::addr_of!((*table).exception_clear).read() }
+            .ok_or(Error::MissingFunction("ExceptionClear"))?;
+        let saved = if self.exception_pending()? {
+            let (occurred, throw, delete) = unsafe {
+                (
+                    core::ptr::addr_of!((*table).exception_occurred).read(),
+                    core::ptr::addr_of!((*table).throw).read(),
+                    core::ptr::addr_of!((*table).delete_local_ref).read(),
+                )
+            };
+            let occurred = occurred.ok_or(Error::MissingFunction("ExceptionOccurred"))?;
+            let throw = throw.ok_or(Error::MissingFunction("Throw"))?;
+            let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+            // SAFETY: legal with a pending exception on the current frame.
+            let ptr = NonNull::new(unsafe { occurred(self.ptr.as_ptr()) })
+                .ok_or(Error::NullResult("ExceptionOccurred"))?;
+            Some((OwnedRef { env: self, ptr, delete }, throw))
+        } else {
+            None
+        };
+        let guard = Restore { env: self, clear, saved };
+        if guard.saved.is_some() {
+            unsafe { clear(self.ptr.as_ptr()) };
+        }
+        cleanup();
+        drop(guard);
+        Ok(())
+    }
+
     /// Check the pending-exception flag without creating a local reference.
     pub fn exception_pending(&self) -> Result<bool, Error> {
         let table = self.table()?;

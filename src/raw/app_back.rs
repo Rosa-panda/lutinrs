@@ -234,9 +234,11 @@ impl Drop for AppBackRegistration<'_, '_> {
             self.phase = Phase::Cleanup;
             let vm = self.vm;
             let _ = vm.with_current_env(|env| {
-                if env.android_main_thread().is_ok_and(|value| value.is_some()) {
-                    let _ = self.close_on(env);
-                }
+                let _ = env.with_preserved_drop_exception(|| {
+                    if env.android_main_thread().is_ok_and(|value| value.is_some()) {
+                        let _ = self.close_on(env);
+                    }
+                });
             });
         }
     }

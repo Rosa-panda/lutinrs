@@ -8,6 +8,14 @@ import java.util.concurrent.TimeUnit;
 /** Visible but empty, non-exported Activity only in the disposable CI APK. */
 public final class AudioFocusFixtureActivity extends Activity {
     private final CountDownLatch focused = new CountDownLatch(1);
+    RuntimeException backDropFixtureError;
+
+    @Override public void setTitle(CharSequence title) {
+        if (backDropFixtureError != null && "lutinrs-back-drop-fixture".contentEquals(title)) {
+            throw backDropFixtureError;
+        }
+        super.setTitle(title);
+    }
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);

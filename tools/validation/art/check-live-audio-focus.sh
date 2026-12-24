@@ -24,5 +24,5 @@ test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1
 
 back=$(adb_ci shell am instrument -w -r -e backFixture true "$component" | tr -d '\r')
 printf '%s\n' "$back"
-test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_committed_app_back=verified system Back on two foreground Activity instances and default navigation after unregister' <<< "$back")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_committed_app_back=verified default Back after explicit unregister and Drop preserving the original Java throwable' <<< "$back")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$back")" = 1

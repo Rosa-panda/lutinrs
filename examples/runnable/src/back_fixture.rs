@@ -77,6 +77,24 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_uninst
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_dropOwnBackWithPending(
+    raw: *mut c_void, _: *mut c_void, activity: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::Error;
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 1 };
+    let Ok(Some(main)) = env.android_main_thread() else { return 2 };
+    let Some(activity) = NonNull::new(activity) else { return 3 };
+    let Some(guard) = REGISTRATION.with(|slot| slot.try_borrow_mut().ok()?.take()) else { return 4 };
+    let pending = unsafe { main.set_activity_title(activity, "lutinrs-back-drop-fixture") };
+    drop(guard);
+    if matches!(pending, Err(Error::PendingException)) && env.exception_pending().unwrap_or(false) {
+        0 // the unchanged pending object is what really returns to Java
+    } else {
+        5
+    }
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_ownBackDeliveries(
     _: *mut c_void, _: *mut c_void,
 ) -> i32 {
