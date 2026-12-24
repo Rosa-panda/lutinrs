@@ -1,9 +1,7 @@
 //! TCP_INQ on an app-owned connected stream; ancillary data shares the UDP ABI decoder.
 use super::{recvmsg, setsockopt, take_control_record, Iovec, Message, MSG_CTRUNC, MSG_DONTWAIT};
 use core::{mem::size_of, num::NonZeroUsize, ptr};
-use std::{
-    io, net::TcpStream, os::fd::{AsFd, AsRawFd}, time::{Duration, Instant},
-};
+use std::{io, net::TcpStream, os::fd::AsRawFd};
 
 const IPPROTO_TCP: i32 = 6;
 const TCP_INQ: i32 = 36;
@@ -81,13 +79,15 @@ impl TcpInqReader {
     /// neither the socket nor the cancellation counter is consumed then.
     /// Timeout and cancellation leave the destination untouched. A zero
     /// timeout makes one nonblocking readiness check. FIN hints are not EOF.
+    #[cfg(any(target_os = "android", test))]
     pub fn wait_read_vectored(
         &mut self,
         dest: &mut [io::IoSliceMut<'_>],
-        timeout: Duration,
+        timeout: std::time::Duration,
         cancellation: &crate::native::NativeEventCounter,
     ) -> io::Result<TcpInqWait> {
         use crate::native::fence_wait::{read_or_cancel_once, wait_until_ready, CancellableReadiness};
+        use std::{os::fd::AsFd, time::Instant};
         let capacity = validate_destination(dest)?;
         let cancel = cancellation.borrowed_poll_fd();
         let mut output = TcpInqWait::TimedOut;
@@ -196,6 +196,7 @@ fn parse_inq(mut bytes: &[u8]) -> TcpReceiveQueueHint {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn native_wait_preserves_unread_bytes_when_cancelled_and_observes_eof_separately() {
