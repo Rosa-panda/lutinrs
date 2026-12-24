@@ -451,6 +451,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         Err(CameraMetadataError::MalformedAeCompensation) => 146,
         Err(CameraMetadataError::MalformedAutoLockAvailability) => 154,
         Err(CameraMetadataError::MalformedStabilizationModes) => 164,
+        Err(CameraMetadataError::MalformedFocusLimits) => 174,
     }
 }
 
@@ -585,7 +586,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     let Ok(mut source) = CameraCharacteristicsSource::new() else { return 172 };
     let Ok(mut metadata) = source.characteristics(&id) else { return 173 };
     let Ok(known) = metadata.view().focus_limits() else { return 174 };
-    let sdk_value = |n: f32| (!n.is_nan()).then(|| n.to_bits());
+    let sdk_value = |n: f32| (!n.is_nan()).then_some(n.to_bits());
     if known.minimum_focus_control().map(f32::to_bits) != sdk_value(sdk_minimum)
         || known.hyperfocal_control().map(f32::to_bits) != sdk_value(sdk_hyperfocal)
         || known.calibration().map_or(-1, |n| i32::from(n.raw())) != sdk_calibration
