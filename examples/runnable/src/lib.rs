@@ -721,6 +721,38 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     0
 }
 
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyAppSoftwareBitmap(
+    raw: *mut c_void,
+    _: *mut c_void,
+    image: *mut c_void,
+    alternative: *mut c_void,
+    wrong: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::{android::AppBitmapError, Error};
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 1 };
+    let (Some(image), Some(alternative), Some(wrong)) =
+        (NonNull::new(image), NonNull::new(alternative), NonNull::new(wrong)) else { return 2 };
+    if unsafe { env.with_app_rgba_bitmap_rows(wrong, 1024, |_| true) }
+        != Err(AppBitmapError::Bridge(Error::UnexpectedJavaType("Bitmap")))
+        || unsafe { env.with_app_rgba_bitmap_rows(alternative, 1024, |_| true) }
+            != Err(AppBitmapError::NotSoftwareRgba8888)
+        || unsafe { env.with_app_rgba_bitmap_rows(image, 15, |_| true) }
+            != Err(AppBitmapError::ByteLimit)
+    {
+        return 3;
+    }
+    let check = unsafe {
+        env.with_app_rgba_bitmap_rows(image, 1024, |view| {
+            view.width() == 2 && view.height() == 2
+                && view.row(0) == Some(&[255, 0, 0, 255, 0, 255, 0, 255][..])
+                && view.row(1) == Some(&[0, 0, 255, 255, 255, 255, 255, 255][..])
+                && view.row(2).is_none()
+        })
+    };
+    if check == Ok(true) { 0 } else { 4 }
+}
+
 thread_local! {
     static RETAINED_JAVA_MOTION: std::cell::RefCell<Option<lutin_android_bridge::native::AppMotionSnapshot>> =
         const { std::cell::RefCell::new(None) };

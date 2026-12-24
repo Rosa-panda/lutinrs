@@ -81,6 +81,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_key_character=verified a
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_dead_key=verified native calls to Android dead-key composition distinguish composed and uncombined characters' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_byte_region=verified JNI byte array subsection copies into caller storage and preserves sentinel bytes' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_byte_write=verified JNI byte array subsection writes only the requested Java bytes' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_app_bitmap_rows=verified visible software Bitmap RGBA rows in place with checked type format and extent' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_direct_bytes_mut=verified scoped writable direct ByteBuffer modifies only remaining bytes and refuses readonly views' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_direct_bytes=verified scoped direct ByteBuffer borrowing uses exact position and limit and rejects heap and wrong types' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_key=verified app key metadata including device scan and flags with wrong Java type refusal on ART' <<< "$result")" = 1

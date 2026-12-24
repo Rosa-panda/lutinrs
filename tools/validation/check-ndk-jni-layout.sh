@@ -8,6 +8,17 @@ trap 'rm -f "$src"' EXIT
 cat > "$src" <<'C'
 #include <stddef.h>
 #include <jni.h>
+#include <android/bitmap.h>
+_Static_assert(sizeof(AndroidBitmapInfo)==20 && offsetof(AndroidBitmapInfo,format)==12 &&
+               offsetof(AndroidBitmapInfo,flags)==16 && ANDROID_BITMAP_FORMAT_RGBA_8888==1 &&
+               (uint32_t)ANDROID_BITMAP_FLAGS_IS_HARDWARE==0x80000000u,
+               "NDK Bitmap info ABI");
+_Static_assert(__builtin_types_compatible_p(__typeof__(&AndroidBitmap_getInfo),
+               int (*)(JNIEnv*,jobject,AndroidBitmapInfo*)), "AndroidBitmap_getInfo type");
+_Static_assert(__builtin_types_compatible_p(__typeof__(&AndroidBitmap_lockPixels),
+               int (*)(JNIEnv*,jobject,void**)), "AndroidBitmap_lockPixels type");
+_Static_assert(__builtin_types_compatible_p(__typeof__(&AndroidBitmap_unlockPixels),
+               int (*)(JNIEnv*,jobject)), "AndroidBitmap_unlockPixels type");
 #include <stddef.h>
 _Static_assert(offsetof(struct JNINativeInterface, GetObjectRefType)==232*sizeof(void*),
                "JNI reference-kind slot");

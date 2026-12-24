@@ -142,6 +142,22 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int verifyOwnDeadKey();
     private static native int verifyAppByteRegion(Object bytes, Object ints);
     private static native int verifyAppByteWrite(Object bytes, Object ints);
+    private static native int verifyAppSoftwareBitmap(Object bitmap, Object alternative, Object wrong);
+
+    private static int checkAppSoftwareBitmap() {
+        android.graphics.Bitmap image = android.graphics.Bitmap.createBitmap(
+                new int[]{0xffff0000, 0xff00ff00, 0xff0000ff, 0xffffffff}, 2, 2,
+                android.graphics.Bitmap.Config.ARGB_8888);
+        android.graphics.Bitmap alternative = android.graphics.Bitmap.createBitmap(
+                1, 1, android.graphics.Bitmap.Config.RGB_565);
+        try {
+            int status = verifyAppSoftwareBitmap(image, alternative, new int[]{0});
+            return status == 0 && image.getPixel(1, 1) != 0xffffffff ? 5 : status;
+        } finally {
+            alternative.recycle();
+            image.recycle();
+        }
+    }
     private static native int verifyAppDirectBytes(Object direct, Object slice, Object heap,
                                                    Object empty, Object wrong);
 
@@ -1371,6 +1387,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             } else {
                 result.putInt("lutinrs_java_byte_write_failure", byteWrite);
             }
+            int softwareBitmap = checkAppSoftwareBitmap();
+            if (softwareBitmap == 0) result.putString("lutinrs_app_bitmap_rows", "verified visible software Bitmap RGBA rows in place with checked type format and extent");
+            else result.putInt("lutinrs_app_bitmap_rows_failure", softwareBitmap);
             int directBytes = checkAppDirectBytes();
             if (directBytes == 0) result.putString("lutinrs_direct_bytes", "verified scoped direct ByteBuffer borrowing uses exact position and limit and rejects heap and wrong types");
             else result.putInt("lutinrs_direct_bytes_failure", directBytes);
