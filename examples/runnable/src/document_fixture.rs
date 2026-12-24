@@ -225,6 +225,11 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readSli
     let receipt = unsafe {
         env.read_selected_document_slice(context, &document, if scenario == 1 { 5 } else { 6 }, |view| {
             called = true;
+            view.hint_read_ahead(1, 5)?;
+            view.hint_read_ahead(6, 0)?;
+            if view.hint_read_ahead(5, 2).is_ok() || view.hint_read_ahead(1, u64::MAX).is_ok() {
+                return Err(std::io::Error::other("document read-ahead escaped selected subsection"));
+            }
             let mut bytes = [0xa7; 12];
             if view.len() != 6 || view.is_empty() || view.read_at(0, &mut bytes)? != 6
                 || &bytes[..6] != b"abcdef" || bytes[6..] != [0xa7; 6]

@@ -47,6 +47,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_auto_locks=verified na
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_focus_limits=verified native lens focus limits and calibration against Camera2 without capture' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_stabilization=verified separate native video and optical stabilization modes against Camera2 without capture' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_slice=verified declared subsection and bounded unknown whole regular file, with provider close on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_read_ahead=verified native read-ahead hint remains within the selected provider document window' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_scatter=verified native document scatter read preserves subsection and unused caller bytes' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_mime=verified exact provider MIME, null and invalid replies without query or content open on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_metadata=verified one metadata query, provider Unicode and size, bounded names and cursor cleanup on ART' <<< "$result")" = 1

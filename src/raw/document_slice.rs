@@ -60,6 +60,19 @@ impl SelectedDocumentSlice<'_> {
     pub const fn len(&self) -> u64 { self.length }
     pub const fn is_empty(&self) -> bool { self.length == 0 }
 
+    /// Ask the kernel to read ahead inside this exact selected file window.
+    /// No provider reopen, cursor move or permission change occurs. The
+    /// operating system may align or ignore the hint; even success does not
+    /// prove that data exists at the requested offsets or is resident.
+    /// A zero-length range does not request the remainder of the file.
+    #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+    pub fn hint_read_ahead(&self, position: u64, length: u64) -> io::Result<()> {
+        if position > self.length || length > self.length - position {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "read-ahead outside selected document window"));
+        }
+        super::super::positioned_io::hint_read_ahead(self.fd, self.start + position, length)
+    }
+
     /// Fill at most sixteen nonempty output slices with one positional
     /// scatter read. Nothing is read past the declared window or into
     /// unused output. The provider's shared descriptor cursor is unchanged.
@@ -419,6 +432,10 @@ fn pread_keeps_both_backing_boundaries_and_the_shared_cursor() {
         assert_eq!(short.read_at(0, &mut output).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
         #[cfg(target_env = "gnu")]
         {
+            window.hint_read_ahead(1, 6).unwrap();
+            window.hint_read_ahead(7, 0).unwrap();
+            assert_eq!(window.hint_read_ahead(6, 2).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(window.hint_read_ahead(1, u64::MAX).unwrap_err().kind(), io::ErrorKind::InvalidInput);
             use std::io::IoSliceMut;
             let mut lead = [0xa5_u8; 3];
             let mut tail = [0x5a_u8; 7];
