@@ -520,3 +520,9 @@ The Android synthetic fixture checks HDR refusal and compares every
 visible hardware row with the ordinary caller-buffer conversion after
 a synchronous unlock; it does not read native row padding or claim
 GPU or physical-device performance.
+
+The isolated binding probe uses app-private unlinked regular files for
+codec configuration length, AVC duration/color metadata, and decoded
+SDR checks. These checks do not require strict memfd; sealed-input and
+sealed handoff are verified separately. The ordinary fixture uses only
+its compiled-in synthetic samples.

@@ -29,7 +29,16 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_private_binder_lease=verified
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_private_ndk_binder=verified same-process Java Binder NDK round trip and scoped release on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_rust_service_bind=verified Rust-generated Service returned its app-local NDK Binder on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_rust_service_scalar=verified NDK Parcel scalar reply, typed rejection, and wrong-class refusal on ART' <<< "$result")" = 1
-test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_rust_service_sealed=verified bounded sealed FD request and reply surviving unbind on ART' <<< "$result")" = 1
+readonly sealed_verified='INSTRUMENTATION_RESULT: lutinrs_rust_service_sealed=verified bounded sealed FD request and reply surviving unbind on ART'
+readonly sealed_unavailable='INSTRUMENTATION_RESULT: lutinrs_rust_service_sealed_unavailable=strict memfd unavailable; ordinary Rust Binder and unbind verified independently'
+verified_count=$(grep -Fxc "$sealed_verified" <<< "$result" || true)
+unavailable_count=$(grep -Fxc "$sealed_unavailable" <<< "$result" || true)
+if [[ "${LUTINRS_ALLOW_UNAVAILABLE_BINDER_SEAL:-0}" == 1 ]]; then
+    test "$((verified_count + unavailable_count))" = 1
+else
+    test "$verified_count" = 1
+    test "$unavailable_count" = 0
+fi
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_rust_service_unbind=verified Android main-thread Rust Service onUnbind exactly once on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_app_trim=verified own Application synthetic trim callback and exact removal on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_app_config_payload=verified exact synthetic Application configuration payload on ART' <<< "$result")" = 1
@@ -55,6 +64,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_own_dialer_role=verified read
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_device_telecom_features=verified static Telecom and calling feature declarations without SIM or call access on Android' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_avc_track_color=verified native AVC color metadata selects only its explicit limited BT709 SDR matrix on Android' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_decoded_codec_sdr=verified decoded AVC SDR color drives byte-identical caller RGBA and hardware buffer on Android' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_codec_regular_fixture=verified codec probes on regular files independently of strict memfd' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_own_notification_channel=verified absent and existing own notification channel policy without posting on Android' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_own_notification_group=verified own notification channel group state without posting or requesting permission on Android' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_elapsed_clock_offset=verified chronological native clock-offset bounds without forcing suspend on Android' <<< "$result")" = 1

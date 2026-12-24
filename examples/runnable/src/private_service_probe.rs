@@ -1,5 +1,5 @@
 use lutin_android_bridge::{
-    native::{LocalBinderError, SealedAppMemory},
+    native::{LocalBinderError, SealedAppMemory, SealedMemorySupport},
     raw::{
         android::{PrivateServiceSession, PrivateServiceSessionError},
         Env, Vm,
@@ -119,13 +119,21 @@ extern "system" fn Java_dev_lutinrs_bindingprobe_RustPrivateService_onRebind(
 mod audio_output_fixture;
 
 static FIXTURE_VM: OnceLock<Vm<'static>> = OnceLock::new();
+// Receipt state is independent of the ordinary scalar and unbind checks.
+enum SealedServiceReceipt {
+    NotRun,
+    Unavailable,
+    Reply(SealedAppMemory),
+    Verified,
+}
+
 thread_local! {
     static ACTIVE: RefCell<Option<Rc<PrivateServiceSession<'static, 'static>>>> = const { RefCell::new(None) };
     static GENERATED_ID: Cell<Option<PrivateServiceBindingId>> = const { Cell::new(None) };
     static GENERATED_SAW_BINDER: Cell<bool> = const { Cell::new(false) };
     static GENERATED_SERVICE_BASELINE: Cell<u32> = const { Cell::new(0) };
     static GENERATED_UNBIND_BASELINE: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
-    static GENERATED_SEALED_REPLY: RefCell<Option<SealedAppMemory>> = const { RefCell::new(None) };
+    static GENERATED_SEALED_RECEIPT: RefCell<SealedServiceReceipt> = const { RefCell::new(SealedServiceReceipt::NotRun) };
 }
 
 #[no_mangle]
@@ -406,6 +414,13 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_generatedPrivat
     if !matches!(service_kind, 0..=2) {
         return 18;
     }
+    if step == 4 && service_kind == 2 {
+        return GENERATED_SEALED_RECEIPT.with(|slot| match &*slot.borrow() {
+            SealedServiceReceipt::Verified => 0,
+            SealedServiceReceipt::Unavailable => 1,
+            _ => 2,
+        });
+    }
     if step == 3 && service_kind == 2 {
         let (unbind, rebind) = GENERATED_UNBIND_BASELINE.with(Cell::get);
         if GENERATED_SERVICE_REBINDS.load(Ordering::Relaxed) != rebind {
@@ -448,6 +463,17 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_generatedPrivat
                         {
                             return false;
                         }
+                        match SealedAppMemory::probe_support() {
+                            Ok(SealedMemorySupport::Available) => {}
+                            Ok(SealedMemorySupport::LibcUnavailable
+                                | SealedMemorySupport::KernelUnavailable { .. }) => {
+                                GENERATED_SEALED_RECEIPT.with(|slot| {
+                                    slot.replace(SealedServiceReceipt::Unavailable);
+                                });
+                                return true;
+                            }
+                            _ => return false,
+                        }
                         let Ok(oversize) = SealedAppMemory::from_bytes(
                             c"lutinrs-service-oversize", &[0; 5], 5
                         ) else { return false };
@@ -468,7 +494,9 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_generatedPrivat
                         }
                         let Ok(reply) = binder.exchange_app_local_sealed_memory(9, &request)
                         else { return false };
-                        GENERATED_SEALED_REPLY.with(|slot| slot.replace(Some(reply)));
+                        GENERATED_SEALED_RECEIPT.with(|slot| {
+                            slot.replace(SealedServiceReceipt::Reply(reply));
+                        });
                         true
                     }),
                     Ok(Some(true))
@@ -504,16 +532,23 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_generatedPrivat
             )
         {
             if service_kind == 2 {
-                let reply = GENERATED_SEALED_REPLY.with(|slot| slot.take());
-                if !reply.as_ref().and_then(|value| value.map().ok())
-                    .is_some_and(|mapping| mapping.bytes() == [2, 0xff, 0, 7])
-                {
-                    return 20;
-                }
+                let receipt = GENERATED_SEALED_RECEIPT.with(|slot| {
+                    slot.replace(SealedServiceReceipt::NotRun)
+                });
+                let checked = match receipt {
+                    SealedServiceReceipt::Reply(reply)
+                        if reply.map().is_ok_and(|mapping| mapping.bytes() == [2, 0xff, 0, 7]) =>
+                    {
+                        SealedServiceReceipt::Verified
+                    }
+                    SealedServiceReceipt::Unavailable => SealedServiceReceipt::Unavailable,
+                    _ => return 20,
+                };
+                GENERATED_SEALED_RECEIPT.with(|slot| slot.replace(checked));
             }
             return 0;
         }
-        GENERATED_SEALED_REPLY.with(|slot| slot.take());
+        GENERATED_SEALED_RECEIPT.with(|slot| slot.replace(SealedServiceReceipt::NotRun));
         return 7;
     }
     if step != 0 || ACTIVE.with(|slot| slot.borrow().is_some()) {
@@ -565,6 +600,7 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_generatedPrivat
         return 17;
     }
     GENERATED_SAW_BINDER.with(|seen| seen.set(false));
+    GENERATED_SEALED_RECEIPT.with(|slot| slot.replace(SealedServiceReceipt::NotRun));
     GENERATED_SERVICE_BASELINE
         .with(|saved| saved.set(GENERATED_SERVICE_BINDS.load(Ordering::Relaxed)));
     GENERATED_UNBIND_BASELINE.with(|saved| {

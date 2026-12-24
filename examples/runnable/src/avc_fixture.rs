@@ -1373,24 +1373,45 @@ fn verify_p010_reader_preflight() -> Result<(), String> {
     Ok(())
 }
 
-#[no_mangle]
-extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkCodecConfigLength(
-    _: *mut c_void,
-    _: *mut c_void,
-) -> i32 {
-    check_codec_config_length().err().unwrap_or_default()
+fn probe_cache(raw: *mut c_void, context: *mut c_void) -> Result<std::path::PathBuf, i32> {
+    use lutin_android_bridge::raw::Env;
+    let env = unsafe { Env::from_raw(raw) }.map_err(|_| 1)?;
+    let context = NonNull::new(context).ok_or(1)?;
+    // SAFETY: Android instrumentation supplies its own live target Context.
+    unsafe { env.app_cache_dir(context) }.map_err(|_| 1)
 }
 
-fn check_codec_config_length() -> Result<(), i32> {
-    use lutin_android_bridge::native::SealedAppMemory;
+fn regular_probe_extractor(
+    cache: &std::path::Path,
+    bytes: &[u8],
+) -> Result<AvcMediaExtractor, i32> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let path = cache.join(format!("lutinrs-codec-probe-{}-{id}.mp4", std::process::id()));
+    let mut file = std::fs::OpenOptions::new().read(true).write(true).create_new(true)
+        .open(&path).map_err(|_| 1)?;
+    std::fs::remove_file(&path).map_err(|_| 1)?;
+    file.write_all(bytes).map_err(|_| 1)?;
+    // The extractor receives only the app-private descriptor and exact
+    // fixture extent. These codec probes do not test strict sealing.
+    AvcMediaExtractor::new(file, 0, bytes.len() as u64).map_err(|_| 2)
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkCodecConfigLength(
+    raw: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+) -> i32 {
+    let Ok(cache) = probe_cache(raw, context) else { return 1 };
+    check_codec_config_length(&cache).err().unwrap_or_default()
+}
+
+fn check_codec_config_length(cache: &std::path::Path) -> Result<(), i32> {
     const MP4: &[u8] = &include!("avc_container.inc");
-    let sealed = SealedAppMemory::try_generate(c"lutinrs-codec-length", MP4.len(), |staging| {
-        staging[..MP4.len()].copy_from_slice(MP4);
-        Ok::<usize, core::convert::Infallible>(MP4.len())
-    })
-    .map_err(|_| 1)?;
-    let mut extractor =
-        AvcMediaExtractor::from_sealed_memory(&sealed, 0, MP4.len() as u64).map_err(|_| 2)?;
+    let mut extractor = regular_probe_extractor(cache, MP4)?;
     let format = extractor.select_avc_track(0).map_err(|_| 3)?;
     // Width exists as an integer; neither it nor an absent key is a buffer.
     if format.buffer_len(c"width", 0).map_err(|_| 4)?.is_some()
@@ -1420,23 +1441,19 @@ fn check_codec_config_length() -> Result<(), i32> {
 
 #[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkAvcTrackDuration(
+    raw: *mut c_void,
     _: *mut c_void,
-    _: *mut c_void,
+    context: *mut c_void,
 ) -> i32 {
-    check_avc_track_duration().err().unwrap_or_default()
+    let Ok(cache) = probe_cache(raw, context) else { return 1 };
+    check_avc_track_duration(&cache).err().unwrap_or_default()
 }
 
-fn check_avc_track_duration() -> Result<(), i32> {
-    use lutin_android_bridge::native::{MediaContainerError, SealedAppMemory};
+fn check_avc_track_duration(cache: &std::path::Path) -> Result<(), i32> {
+    use lutin_android_bridge::native::MediaContainerError;
     const MP4: &[u8] = &include!("avc_container.inc");
     const EXPECTED: Duration = Duration::from_millis(400);
-    let sealed = SealedAppMemory::try_generate(c"lutinrs-avc-duration", MP4.len(), |staging| {
-        staging[..MP4.len()].copy_from_slice(MP4);
-        Ok::<usize, core::convert::Infallible>(MP4.len())
-    })
-    .map_err(|_| 1)?;
-    let mut extractor =
-        AvcMediaExtractor::from_sealed_memory(&sealed, 0, MP4.len() as u64).map_err(|_| 2)?;
+    let mut extractor = regular_probe_extractor(cache, MP4)?;
     if !matches!(extractor.track_format(1), Err(MediaContainerError::InvalidTrack)) {
         return Err(3);
     }
@@ -1449,7 +1466,6 @@ fn check_avc_track_duration() -> Result<(), i32> {
     }
     let selected = extractor.select_avc_track(0).map_err(|_| 5)?;
     drop(extractor);
-    drop(sealed);
     if format.reported_duration().map_err(|_| 6)? != Some(EXPECTED)
         || selected.reported_duration().map_err(|_| 6)? != Some(EXPECTED)
         || format.int64(c"durationUs") != Some(400_000)
@@ -1464,24 +1480,20 @@ fn check_avc_track_duration() -> Result<(), i32> {
 
 #[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkAvcTrackColor(
+    raw: *mut c_void,
     _: *mut c_void,
-    _: *mut c_void,
+    context: *mut c_void,
 ) -> i32 {
-    check_avc_track_color().err().unwrap_or_default()
+    let Ok(cache) = probe_cache(raw, context) else { return 1 };
+    check_avc_track_color(&cache).err().unwrap_or_default()
 }
 
-fn check_avc_track_color() -> Result<(), i32> {
+fn check_avc_track_color(cache: &std::path::Path) -> Result<(), i32> {
     use lutin_android_bridge::native::{
-        CodecColorRange, CodecColorStandard, CodecColorTransfer, SealedAppMemory,
+        CodecColorRange, CodecColorStandard, CodecColorTransfer,
     };
     const MP4: &[u8] = &include!("avc_bt709_container.inc");
-    let sealed = SealedAppMemory::try_generate(c"lutinrs-avc-bt709", MP4.len(), |staging| {
-        staging[..MP4.len()].copy_from_slice(MP4);
-        Ok::<usize, core::convert::Infallible>(MP4.len())
-    })
-    .map_err(|_| 1)?;
-    let extractor =
-        AvcMediaExtractor::from_sealed_memory(&sealed, 0, MP4.len() as u64).map_err(|_| 2)?;
+    let extractor = regular_probe_extractor(cache, MP4)?;
     let format = extractor.track_format(0).map_err(|_| 3)?;
     let color = format.video_color();
     if color.standard != Some(CodecColorStandard::Bt709)
@@ -1496,26 +1508,21 @@ fn check_avc_track_color() -> Result<(), i32> {
 
 #[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkDecodedCodecSdr(
+    raw: *mut c_void,
     _: *mut c_void,
-    _: *mut c_void,
+    context: *mut c_void,
 ) -> i32 {
+    let Ok(cache) = probe_cache(raw, context) else { return 1 };
     std::thread::Builder::new()
-        .spawn(check_decoded_codec_sdr)
+        .spawn(move || check_decoded_codec_sdr(&cache))
         .ok()
         .and_then(|worker| worker.join().ok())
         .map_or(1, |result| result.err().unwrap_or_default())
 }
 
-fn check_decoded_codec_sdr() -> Result<(), i32> {
-    use lutin_android_bridge::native::SealedAppMemory;
+fn check_decoded_codec_sdr(cache: &std::path::Path) -> Result<(), i32> {
     const MP4: &[u8] = &include!("avc_bt709_container.inc");
-    let sealed = SealedAppMemory::try_generate(c"lutinrs-avc-decoded-sdr", MP4.len(), |staging| {
-        staging[..MP4.len()].copy_from_slice(MP4);
-        Ok::<usize, core::convert::Infallible>(MP4.len())
-    })
-    .map_err(|_| 2)?;
-    let mut extractor =
-        AvcMediaExtractor::from_sealed_memory(&sealed, 0, MP4.len() as u64).map_err(|_| 2)?;
+    let mut extractor = regular_probe_extractor(cache, MP4)?;
     let format = extractor.select_avc_track(0).map_err(|_| 2)?;
     let (reader, mut window) = offscreen_with_format(16, 16, 35).map_err(|_| 3)?;
     let mut decoder = NativeAvcSurfaceDecoder::from_track_format(&mut window, &format)

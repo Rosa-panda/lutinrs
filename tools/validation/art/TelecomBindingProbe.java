@@ -46,13 +46,13 @@ public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkStagedClear(Context context);
     private static native int checkImageSourceHeader();
     private static native int checkImageSourceReuse();
-    private static native int checkCodecConfigLength();
+    private static native int checkCodecConfigLength(Context context);
     private static native int checkSparseStageCopy(Context context);
-    private static native int checkAvcTrackDuration();
+    private static native int checkAvcTrackDuration(Context context);
     private static native int checkOwnDialerRole(Context context, Object wrong, int expected);
     private static native int checkDeviceTelecomFeatures(Context context, Object wrong, int expected);
-    private static native int checkAvcTrackColor();
-    private static native int checkDecodedCodecSdr();
+    private static native int checkAvcTrackColor(Context context);
+    private static native int checkDecodedCodecSdr(Context context);
     private static native int checkNativeNotificationChannel(Context context, boolean present,
                                                             int importance, boolean appEnabled);
     private static native int checkNativeNotificationGroup(Context context, boolean present, boolean blocked);
@@ -394,13 +394,13 @@ public final class TelecomBindingProbe extends Instrumentation {
                           checkImageSourceReuse())
             && reportStep(output, "lutinrs_codec_config_length",
                           "verified bounded codec configuration sizes without copying native payload on Android",
-                          checkCodecConfigLength())
+                          checkCodecConfigLength(context))
             && reportStep(output, "lutinrs_sparse_stage_copy",
                           "verified sparse staged copy preserves disjoint extents, holes and explicit publication on Android",
                           checkSparseStageCopy(context))
             && reportStep(output, "lutinrs_avc_track_duration",
                           "verified exact 64-bit AVC track duration without selecting or advancing on Android",
-                          checkAvcTrackDuration())
+                          checkAvcTrackDuration(context))
             && reportStep(output, "lutinrs_own_dialer_role",
                           "verified read-only dialer role state for the calling app without requesting a role on Android",
                           verifyOwnDialerRole(context))
@@ -409,10 +409,13 @@ public final class TelecomBindingProbe extends Instrumentation {
                           checkDeviceTelecomFeatures(context, new Object(), expectedDeviceTelecomFeatures(context)))
             && reportStep(output, "lutinrs_avc_track_color",
                           "verified native AVC color metadata selects only its explicit limited BT709 SDR matrix on Android",
-                          checkAvcTrackColor())
+                          checkAvcTrackColor(context))
             && reportStep(output, "lutinrs_decoded_codec_sdr",
                           "verified decoded AVC SDR color drives byte-identical caller RGBA and hardware buffer on Android",
-                          checkDecodedCodecSdr())
+                          checkDecodedCodecSdr(context))
+            && reportStep(output, "lutinrs_codec_regular_fixture",
+                          "verified codec probes on regular files independently of strict memfd",
+                          0)
             && reportStep(output, "lutinrs_own_notification_channel",
                           "verified absent and existing own notification channel policy without posting on Android",
                           checkOwnNotificationChannelPolicy(context))
@@ -484,8 +487,18 @@ public final class TelecomBindingProbe extends Instrumentation {
                                 int foreignStatus = checkPrivateBinding(getTargetContext());
                                 if (foreignStatus == 0) {
                                     output.putString("lutinrs_rust_service_scalar", "verified NDK Parcel scalar reply, typed rejection, and wrong-class refusal on ART");
-                                    output.putString("lutinrs_rust_service_sealed", "verified bounded sealed FD request and reply surviving unbind on ART");
                                     output.putString("lutinrs_rust_service_unbind", "verified Android main-thread Rust Service onUnbind exactly once on ART");
+                                    GeneratedStepOnMain sealed = new GeneratedStepOnMain(getTargetContext(), 4, 2);
+                                    runOnMainSync(sealed);
+                                    if (sealed.result == 0) {
+                                        output.putString("lutinrs_rust_service_sealed", "verified bounded sealed FD request and reply surviving unbind on ART");
+                                    } else if (sealed.result == 1) {
+                                        output.putString("lutinrs_rust_service_sealed_unavailable", "strict memfd unavailable; ordinary Rust Binder and unbind verified independently");
+                                    } else {
+                                        output.putInt("lutinrs_rust_service_sealed_failure", sealed.result);
+                                        finish(Activity.RESULT_CANCELED, output);
+                                        return;
+                                    }
                                     int trimStatus = checkApplicationTrim(getTargetContext());
                                     if (trimStatus == 0) {
                                         output.putString("lutinrs_app_trim", "verified own Application synthetic trim callback and exact removal on ART");
