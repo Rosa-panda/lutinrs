@@ -16,6 +16,8 @@ type VersionFn = unsafe extern "system" fn(*mut RawEnv) -> i32;
 type FindClassFn = unsafe extern "system" fn(*mut RawEnv, *const c_char) -> *mut c_void;
 type NewGlobalRefFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void) -> *mut c_void;
 type DeleteRefFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void);
+type GetDirectBufferAddressFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void) -> *mut c_void;
+type GetDirectBufferCapacityFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void) -> i64;
 type GetObjectRefTypeFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void) -> i32;
 type RegisterNativesFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, *const NativeMethod, i32) -> i32;
@@ -213,7 +215,9 @@ struct NativeInterface {
     new_weak_global_ref: Option<NewGlobalRefFn>,
     delete_weak_global_ref: Option<DeleteRefFn>,
     exception_check: Option<ExceptionCheckFn>,
-    _before_get_object_ref_type: [Slot; 3],
+    _new_direct_byte_buffer: Slot,
+    get_direct_buffer_address: Option<GetDirectBufferAddressFn>,
+    get_direct_buffer_capacity: Option<GetDirectBufferCapacityFn>,
     get_object_ref_type: Option<GetObjectRefTypeFn>,
 }
 
@@ -290,6 +294,8 @@ const _: () = {
         new_weak_global_ref = 226,
         delete_weak_global_ref = 227,
         exception_check = 228,
+        get_direct_buffer_address = 230,
+        get_direct_buffer_capacity = 231,
         get_object_ref_type = 232,
     );
     assert_jni_slots!(InvokeInterface;
@@ -1863,7 +1869,9 @@ mod tests {
             new_weak_global_ref: None,
             delete_weak_global_ref: None,
             exception_check: Some(fake_exception),
-            _before_get_object_ref_type: [None; 3],
+            _new_direct_byte_buffer: None,
+            get_direct_buffer_address: None,
+            get_direct_buffer_capacity: None,
             get_object_ref_type: None,
         };
         let mut ptr: RawEnv = &table;
@@ -1987,7 +1995,9 @@ mod tests {
             new_weak_global_ref: None,
             delete_weak_global_ref: None,
             exception_check: None,
-            _before_get_object_ref_type: [None; 3],
+            _new_direct_byte_buffer: None,
+            get_direct_buffer_address: None,
+            get_direct_buffer_capacity: None,
             get_object_ref_type: None,
         };
         ptr = &table;

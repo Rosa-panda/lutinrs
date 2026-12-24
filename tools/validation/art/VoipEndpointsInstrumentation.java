@@ -140,6 +140,22 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int verifyOwnKeyEvent(Object event, Object wrong);
     private static native int verifyOwnKeyCharacter(Object mapped, Object unmapped, Object wrong);
     private static native int verifyOwnDeadKey();
+    private static native int verifyAppDirectBytes(Object direct, Object slice, Object heap,
+                                                   Object empty, Object wrong);
+
+    private static int checkAppDirectBytes() {
+        java.nio.ByteBuffer direct = java.nio.ByteBuffer.allocateDirect(8);
+        for (int i = 0; i < 8; i++) direct.put(i, (byte)(0x10 + i));
+        direct.position(2);
+        direct.limit(6);
+        java.nio.ByteBuffer slice = direct.slice().asReadOnlyBuffer();
+        slice.position(1);
+        int outcome = verifyAppDirectBytes(direct, slice, java.nio.ByteBuffer.allocate(8),
+                java.nio.ByteBuffer.allocateDirect(0), new Object());
+        if (outcome != 0) return outcome;
+        return direct.position() == 2 && direct.limit() == 6
+                && slice.position() == 1 && slice.limit() == 4 ? 0 : 6;
+    }
 
     private static int checkOwnKeyCharacter() {
         android.view.KeyEvent mapped = new android.view.KeyEvent(1100L, 1125L,
@@ -1274,6 +1290,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             int deadKey = verifyOwnDeadKey();
             if (deadKey == 0) result.putString("lutinrs_java_dead_key", "verified native calls to Android dead-key composition distinguish composed and uncombined characters");
             else result.putInt("lutinrs_java_dead_key_failure", deadKey);
+            int directBytes = checkAppDirectBytes();
+            if (directBytes == 0) result.putString("lutinrs_direct_bytes", "verified scoped direct ByteBuffer borrowing uses exact position and limit and rejects heap and wrong types");
+            else result.putInt("lutinrs_direct_bytes_failure", directBytes);
             int ownKey = checkOwnKeyEventCopy();
             if (ownKey == 0) result.putString("lutinrs_java_key", "verified app key metadata including device scan and flags with wrong Java type refusal on ART");
             else result.putInt("lutinrs_java_key_failure", ownKey);

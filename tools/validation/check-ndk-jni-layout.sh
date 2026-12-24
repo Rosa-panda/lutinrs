@@ -20,6 +20,10 @@ _Static_assert(sizeof(jint) == 4, "JNI integer width");
 _Static_assert(sizeof(jboolean) == 1, "JNI boolean width");
 _Static_assert(offsetof(struct JNINativeInterface, GetVersion) == 4 * sizeof(void *), "GetVersion slot");
 _Static_assert(offsetof(struct JNINativeInterface, ExceptionCheck) == 228 * sizeof(void *), "ExceptionCheck slot");
+_Static_assert(offsetof(struct JNINativeInterface, GetDirectBufferAddress) == 230 * sizeof(void *), "GetDirectBufferAddress slot");
+_Static_assert(offsetof(struct JNINativeInterface, GetDirectBufferCapacity) == 231 * sizeof(void *), "GetDirectBufferCapacity slot");
+_Static_assert(__builtin_types_compatible_p(__typeof__(((struct JNINativeInterface*)0)->GetDirectBufferAddress), void* (*)(JNIEnv*, jobject)), "GetDirectBufferAddress type");
+_Static_assert(__builtin_types_compatible_p(__typeof__(((struct JNINativeInterface*)0)->GetDirectBufferCapacity), jlong (*)(JNIEnv*, jobject)), "GetDirectBufferCapacity type");
 _Static_assert(__builtin_types_compatible_p(__typeof__(((struct JNINativeInterface*)0)->GetVersion), jint (*)(JNIEnv*)), "GetVersion type");
 _Static_assert(__builtin_types_compatible_p(__typeof__(((struct JNINativeInterface*)0)->ExceptionCheck), jboolean (*)(JNIEnv*)), "ExceptionCheck type");
 #define JNI_SLOT(name, index) _Static_assert(offsetof(struct JNINativeInterface, name) == index * sizeof(void *), #name " slot")

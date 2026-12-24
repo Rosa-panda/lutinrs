@@ -571,6 +571,44 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     0
 }
 
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyAppDirectBytes(
+    raw: *mut c_void,
+    _: *mut c_void,
+    direct: *mut c_void,
+    slice: *mut c_void,
+    heap: *mut c_void,
+    empty: *mut c_void,
+    wrong: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::{android::DirectBytesError, Error};
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 1 };
+    let (Some(direct), Some(slice), Some(heap), Some(empty), Some(wrong)) = (
+        NonNull::new(direct), NonNull::new(slice), NonNull::new(heap), NonNull::new(empty), NonNull::new(wrong),
+    ) else { return 2 };
+    let called = core::cell::Cell::new(false);
+    if unsafe { env.with_app_direct_bytes(direct, 3, |_| called.set(true)) }
+        != Err(DirectBytesError::ByteBudget) || called.get()
+    {
+        return 3;
+    }
+    if unsafe { env.with_app_direct_bytes(direct, 4, |b| b == [0x12, 0x13, 0x14, 0x15]) } != Ok(true)
+        || unsafe { env.with_app_direct_bytes(slice, 3, |b| b == [0x13, 0x14, 0x15]) } != Ok(true)
+        || unsafe { env.with_app_direct_bytes(empty, 0, |b| b.is_empty()) } != Ok(true)
+    {
+        return 4;
+    }
+    if unsafe { env.with_app_direct_bytes(heap, 8, |_| called.set(true)) }
+        != Err(DirectBytesError::Unavailable)
+        || unsafe { env.with_app_direct_bytes(wrong, 8, |_| called.set(true)) }
+            != Err(DirectBytesError::Jni(Error::UnexpectedJavaType("ByteBuffer")))
+        || called.get()
+    {
+        return 5;
+    }
+    0
+}
+
 thread_local! {
     static RETAINED_JAVA_MOTION: std::cell::RefCell<Option<lutin_android_bridge::native::AppMotionSnapshot>> =
         const { std::cell::RefCell::new(None) };
