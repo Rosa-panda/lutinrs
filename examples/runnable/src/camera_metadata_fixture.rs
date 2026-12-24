@@ -448,6 +448,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         Err(CameraMetadataError::MalformedSensorArrays) => 40,
         Err(CameraMetadataError::MalformedManualSensorLimits) => 43,
         Err(CameraMetadataError::MalformedRequestCapabilities) => 47,
+        Err(CameraMetadataError::MalformedAeCompensation) => 146,
     }
 }
 
