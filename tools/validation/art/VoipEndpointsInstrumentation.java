@@ -672,15 +672,27 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     }
 
     private static native int postOwnWindowRedraw(Surface surface, boolean update);
+    private static native int postOwnWindowUniform(Surface surface);
 
     private static int verifyOwnWindowRedraw() {
         try (android.media.ImageReader reader = android.media.ImageReader.newInstance(
                 8, 6, android.graphics.PixelFormat.RGBA_8888, 2)) {
             Surface surface = reader.getSurface();
-            for (int frame = 0; frame < 2; frame++) {
-                int posted = postOwnWindowRedraw(surface, frame == 1);
-                if (posted >= 31) return posted;
-                if ((frame == 0 && posted != 1) || (frame == 1 && posted != 0)) return 40 + frame;
+            for (int frame = 0; frame < 3; frame++) {
+                int left = 0, top = 0, right = 0, bottom = 0;
+                if (frame < 2) {
+                    int posted = postOwnWindowRedraw(surface, frame == 1);
+                    if (posted >= 31) return posted;
+                    if ((frame == 0 && posted != 1) || (frame == 1 && posted != 0)) return 40 + frame;
+                } else {
+                    int actual = postOwnWindowUniform(surface);
+                    if (actual < 0) return 50 - actual;
+                    left = actual & 15;
+                    top = (actual >> 4) & 15;
+                    right = (actual >> 8) & 15;
+                    bottom = (actual >> 12) & 15;
+                    if (left > 5 || top > 2 || right != 8 || bottom < 5 || bottom > 6) return 59;
+                }
                 Image image = reader.acquireNextImage();
                 for (int poll = 0; image == null && poll < 100; poll++) {
                     android.os.SystemClock.sleep(5);
@@ -696,8 +708,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                     for (int y = 0; y < 6; y++) {
                         for (int x = 0; x < 8; x++) {
                             int at = start + y * planes[0].getRowStride() + x * 4;
-                            boolean changed = frame == 1 && x >= 2 && x < 5 && y >= 1 && y < 3;
-                            int red = changed ? 50 : 10;
+                            boolean uniform = frame == 2 && x >= left && x < right && y >= top && y < bottom;
+                            boolean changed = frame >= 1 && x >= 2 && x < 5 && y >= 1 && y < 3;
+                            int red = uniform ? 90 : changed ? 50 : 10;
                             if (at + 3 >= bytes.limit() || (bytes.get(at) & 255) != red
                                     || (bytes.get(at + 1) & 255) != red + 10
                                     || (bytes.get(at + 2) & 255) != red + 20
@@ -1540,6 +1553,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             int redraw = verifyOwnWindowRedraw();
             if (redraw == 0) result.putString("lutinrs_window_redraw", "verified first-frame expansion and a bounded partial redraw tile on an app-owned RGBA surface");
             else result.putInt("lutinrs_window_redraw_error", redraw);
+            if (redraw == 0) result.putString("lutinrs_window_uniform_redraw", "verified uniform RGBA8888 fills the actual redraw rectangle without touching neighboring pixels");
             int texture = verifySurfaceTextureProducer();
             int producerFence = checkOwnYuvProducerFence();
             int p010 = checkOwnP010Producer();

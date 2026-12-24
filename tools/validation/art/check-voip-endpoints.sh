@@ -103,6 +103,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_surface=verified indepen
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_buffer_rotation=applied and cleared native rotation on a private producer' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_surface_texture=verified retained app SurfaceTexture producer and Java lifetime on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_window_redraw=verified first-frame expansion and a bounded partial redraw tile on an app-owned RGBA surface' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_window_uniform_redraw=verified uniform RGBA8888 fills the actual redraw rectangle without touching neighboring pixels' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_yuv_producer_fence=received a real producer sync-file before accessing the app YUV frame' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_yuv_cancel_wait=verified cancelled YUV wait retains the same producer fence and exact frame bytes' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_reliable_document_save=verified exact synthetic write and provider error on ART' <<< "$result")" = 1

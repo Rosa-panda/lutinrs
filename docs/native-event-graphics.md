@@ -49,6 +49,19 @@ Posting is explicit and fallible; Drop balances the lock, poison prevents
 reusing an uncertain producer after failure. No screen capture or reads
 from other windows.
 
+### Fill the required RGBA8888 redraw without a source tile
+
+On an exclusive lock, `WindowBuffer::fill_rgba8888_redraw` initializes
+the platform-returned redraw rectangle, or the complete visible frame
+on a full lock. It does not allocate a source tile, read old pixels,
+touch row padding, or post the buffer. Alpha is copied as supplied;
+it is not premultiplied for you. Other formats are refused before writing.
+
+Use the actual dirty bounds, not just the requested region. The
+[NDK lock contract](https://developer.android.com/ndk/reference/group/a-native-window#anativewindow_lock)
+allows Android to expand it. An offscreen app-owned ImageReader checks
+the resulting rectangle and neighboring pixels, not screen presentation.
+
 ### Copy the required CPU redraw area directly
 
 Pass a full visible frame with a byte stride to

@@ -300,6 +300,55 @@ pub(super) unsafe fn copy_visible_redraw(
     Ok(())
 }
 
+/// Initialize every RGBA8888 pixel in the selected redraw, without touching
+/// padding or reading any previous destination data.
+///
+/// # Safety
+/// The destination has the complete validated native layout and is
+/// exclusively writable by the caller during this operation.
+#[cfg(any(target_os = "android", test))]
+pub(super) unsafe fn fill_rgba8888_redraw(
+    layout: BufferLayout,
+    destination: core::ptr::NonNull<u8>,
+    redraw: Option<PixelRect>,
+    rgba: [u8; 4],
+) -> Result<(), LayoutError> {
+    use core::mem::MaybeUninit;
+    if layout.format() != PixelFormat::Rgba8888 {
+        return Err(LayoutError::UnsupportedFormat);
+    }
+    let (x, y) = if let Some(rect) = redraw {
+        if !rect.fits_in(layout.width(), layout.height()) {
+            return Err(LayoutError::InvalidDimensions);
+        }
+        let x = rect.x();
+        (x.start * 4..x.end * 4, rect.y())
+    } else {
+        (0..layout.row_bytes(), 0..layout.height())
+    };
+    let row = x.len();
+    let stride = layout.stride_bytes();
+    let start = y.start * stride + x.start;
+    let rgba = rgba.map(MaybeUninit::new);
+    let fill = |offset: usize, len: usize| {
+        // SAFETY: offset and len are from the already validated layout
+        // and redraw; MaybeUninit does not read the destination. The
+        // short-lived slice is exclusive and contains entire RGBA pixels.
+        let bytes = unsafe {
+            core::slice::from_raw_parts_mut(destination.as_ptr().add(offset).cast::<MaybeUninit<u8>>(), len)
+        };
+        bytes.as_chunks_mut::<4>().0.fill(rgba);
+    };
+    if row == stride {
+        fill(start, row * y.len());
+    } else {
+        for line in 0..y.len() {
+            fill(start + line * stride, row);
+        }
+    }
+    Ok(())
+}
+
 /// Copy a source tile whose origin is the upper left of the target region.
 /// Validate the full strided input and target geometry before any write.
 /// # Safety
@@ -837,4 +886,30 @@ fn strided_source_checks_whole_span_without_requiring_final_padding() {
     assert_eq!(required_strided_span(0, 2, 16), Err(LayoutError::InvalidDataLength));
     assert_eq!(required_strided_span(12, 0, 16), Err(LayoutError::InvalidDataLength));
     assert_eq!(required_strided_span(12, 2, usize::MAX), Err(LayoutError::Overflow));
+}
+
+#[cfg(test)]
+#[test]
+fn rgba_uniform_redraw_preserves_neighbors_and_stride_padding() {
+    use core::ptr::NonNull;
+    let layout = BufferLayout::new(4, 3, 6, PixelFormat::Rgba8888).unwrap();
+    let rect = PixelRect::new(1, 1, 3, 3).unwrap();
+    let mut padded = [0x5a; 72];
+    let ptr = NonNull::new(padded.as_mut_ptr()).unwrap();
+    let color = [19, 41, 61, 231];
+    unsafe { fill_rgba8888_redraw(layout, ptr, Some(rect), color).unwrap() };
+    for (y, row) in padded.as_chunks::<24>().0.iter().enumerate() {
+        for (x, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
+            assert_eq!(*pixel, if y >= 1 && (1..3).contains(&x) { color } else { [0x5a; 4] });
+        }
+    }
+    let before = padded;
+    let other = BufferLayout::new(4, 3, 6, PixelFormat::Rgbx8888).unwrap();
+    assert_eq!(unsafe { fill_rgba8888_redraw(other, ptr, None, color) }, Err(LayoutError::UnsupportedFormat));
+    assert_eq!(unsafe { fill_rgba8888_redraw(layout, ptr, PixelRect::new(1, 1, 5, 3), color) }, Err(LayoutError::InvalidDimensions));
+    assert_eq!(padded, before);
+    let tight = BufferLayout::new(2, 2, 2, PixelFormat::Rgba8888).unwrap();
+    let mut frame = [0xff; 16];
+    unsafe { fill_rgba8888_redraw(tight, NonNull::new(frame.as_mut_ptr()).unwrap(), None, color).unwrap() };
+    assert_eq!(frame.as_chunks::<4>().0, &[color; 4]);
 }

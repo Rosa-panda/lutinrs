@@ -1462,6 +1462,28 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_postOw
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_postOwnWindowUniform(
+    raw: *mut c_void, _: *mut c_void, surface: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::native::{PixelFormat, PixelRect};
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return -1 };
+    let Some(surface) = NonNull::new(surface) else { return -2 };
+    let Ok(mut window) = (unsafe { env.native_window_from_surface(surface) }) else { return -3 };
+    let requested = PixelRect::new(5, 2, 8, 5).expect("fixture dirty rect");
+    let Ok(mut locked) = window.lock_dirty(requested) else { return -4 };
+    let layout = locked.layout();
+    let Some(actual) = locked.redraw_rect() else { return -5 };
+    if (layout.width(), layout.height(), layout.format()) != (8, 6, PixelFormat::Rgba8888)
+        || !actual.covers(requested) || locked.fill_rgba8888_redraw([90, 100, 110, 255]).is_err()
+    {
+        return -6;
+    }
+    if locked.post().is_err() { return -7; }
+    let (x, y) = (actual.x(), actual.y());
+    i32::try_from(x.start | (y.start << 4) | (x.end << 8) | (y.end << 12)).unwrap()
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_checkSurfaceTextureProducer(
     raw: *mut c_void,
     _: *mut c_void,

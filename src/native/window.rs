@@ -478,6 +478,17 @@ impl WindowBuffer<'_> {
         Ok(())
     }
 
+    /// Fill the platform-required redraw rectangle with a single RGBA8888
+    /// color, or the whole visible buffer for a full lock. This never
+    /// changes row padding or posts the buffer. With a dirty lock, Android's
+    /// returned redraw rectangle can exceed the caller's original request.
+    pub fn fill_rgba8888_redraw(&mut self, rgba: [u8; 4]) -> Result<(), WindowError> {
+        // SAFETY: the successful lock validated the layout and gives this
+        // guard exclusive access to the destination until post.
+        unsafe { super::surface_layout::fill_rgba8888_redraw(self.layout, self.bits, self.redraw, rgba) }?;
+        Ok(())
+    }
+
     /// Fill visible row bytes. Does not access stride padding.
     pub fn fill_row(&mut self, row: usize, value: u8) -> Result<(), WindowError> {
         let output = self.row_mut(row).ok_or(WindowError::InvalidRow)?;
