@@ -753,6 +753,29 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     if check == Ok(true) { 0 } else { 4 }
 }
 
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_exerciseBitmapUnwind(
+    raw: *mut c_void,
+    _: *mut c_void,
+    bitmap: *mut c_void,
+) -> i32 {
+    use std::panic::{catch_unwind, panic_any, AssertUnwindSafe};
+    const SENTINEL: u32 = 0x4c_42_88;
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 1 };
+    let Some(bitmap) = NonNull::new(bitmap) else { return 2 };
+    let outcome = catch_unwind(AssertUnwindSafe(|| unsafe {
+        env.with_app_rgba_bitmap_rows(bitmap, 64, |view| {
+            if view.row(0) == Some(&[0x12, 0x34, 0x56, 0xff][..]) {
+                panic_any(SENTINEL);
+            }
+        })
+    }));
+    match outcome {
+        Err(error) if error.downcast_ref::<u32>() == Some(&SENTINEL) => 0,
+        _ => 3,
+    }
+}
+
 thread_local! {
     static RETAINED_BITMAP_METADATA: std::cell::RefCell<Option<lutin_android_bridge::native::JavaHardwareBuffer>> =
         const { std::cell::RefCell::new(None) };

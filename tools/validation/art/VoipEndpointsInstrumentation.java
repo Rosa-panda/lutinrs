@@ -147,6 +147,24 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int retainHardwareBitmapMetadata(Object bitmap, Object original, Object software);
     private static native int inspectRetainedBitmapMetadata();
 
+    private static native int exerciseBitmapUnwind(Object bitmap);
+
+    private static int checkBitmapUnwind() {
+        android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(
+                1, 1, android.graphics.Bitmap.Config.ARGB_8888);
+        try {
+            bitmap.setPixel(0, 0, 0xff123456);
+            final int before = bitmap.getGenerationId();
+            int status = exerciseBitmapUnwind(bitmap);
+            if (status != 0) return status;
+            // API 35's NDK unlock notifies Skia even for this read-only path.
+            if (bitmap.getGenerationId() == before) return 4;
+            return bitmap.getPixel(0, 0) == 0xff123456 ? 0 : 5;
+        } finally {
+            bitmap.recycle();
+        }
+    }
+
     private static int checkAppHardwareBitmap() {
         android.graphics.Bitmap software = android.graphics.Bitmap.createBitmap(
                 1, 1, android.graphics.Bitmap.Config.ARGB_8888);
@@ -1417,6 +1435,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             int hardwareBitmap = checkAppHardwareBitmap();
             if (hardwareBitmap == 0) result.putString("lutinrs_app_bitmap_hardware", "verified the same app hardware Bitmap allocation remains describable after Java owners close");
             else result.putInt("lutinrs_app_bitmap_hardware_failure", hardwareBitmap);
+            int bitmapUnwind = checkBitmapUnwind();
+            if (bitmapUnwind == 0) result.putString("lutinrs_app_bitmap_unwind", "verified NDK Bitmap unlock during Rust unwind without changing pixel bytes");
+            else result.putInt("lutinrs_app_bitmap_unwind_failure", bitmapUnwind);
             int directBytes = checkAppDirectBytes();
             if (directBytes == 0) result.putString("lutinrs_direct_bytes", "verified scoped direct ByteBuffer borrowing uses exact position and limit and rejects heap and wrong types");
             else result.putInt("lutinrs_direct_bytes_failure", directBytes);
