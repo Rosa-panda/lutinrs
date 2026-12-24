@@ -74,28 +74,50 @@ pub(super) fn copy_string_under_budget(
         return Ok(BoundedJavaString::Copied(String::new(), 0));
     }
     let copy = copy.ok_or(Error::MissingFunction("GetStringRegion"))?;
-    let mut units = Vec::new();
-    units
-        .try_reserve_exact(size)
-        .map_err(|_| Error::ArrayAllocationFailed)?;
-    units.resize(size, 0_u16);
-    // SAFETY: String is immutable; the region length just returned by the
-    // JVM fits in the live output buffer of size UTF-16 units.
-    unsafe {
-        copy(
-            env.ptr.as_ptr(),
-            value.ptr.as_ptr(),
-            0,
-            len,
-            units.as_mut_ptr(),
-        )
-    };
-    if env.exception_pending()? {
-        return Err(Error::PendingException);
+    with_string_scratch(size, |units| {
+        // SAFETY: String is immutable; the length returned by the JVM
+        // exactly matches this initialized temporary UTF-16 region.
+        unsafe {
+            copy(env.ptr.as_ptr(), value.ptr.as_ptr(), 0, len, units.as_mut_ptr());
+        }
+        if env.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        String::from_utf16(units)
+            .map(|text| BoundedJavaString::Copied(text, size))
+            .map_err(|_| Error::InvalidUtf16)
+    })
+}
+
+const SHORT_STRING_UNITS: usize = 128;
+
+fn with_string_scratch<T>(
+    size: usize, copy: impl FnOnce(&mut [u16]) -> Result<T, Error>,
+) -> Result<T, Error> {
+    if size <= SHORT_STRING_UNITS {
+        let mut stack = [0_u16; SHORT_STRING_UNITS];
+        return copy(&mut stack[..size]);
     }
-    String::from_utf16(&units)
-        .map(|text| BoundedJavaString::Copied(text, size))
-        .map_err(|_| Error::InvalidUtf16)
+    let mut heap = Vec::new();
+    heap.try_reserve_exact(size).map_err(|_| Error::ArrayAllocationFailed)?;
+    heap.resize(size, 0_u16);
+    copy(&mut heap)
+}
+
+#[cfg(test)]
+#[test]
+fn bounded_jni_string_scratch_keeps_exact_lengths_and_unicode() {
+    for len in [SHORT_STRING_UNITS, SHORT_STRING_UNITS + 1] {
+        let text = with_string_scratch(len, |units| {
+            assert_eq!(units.len(), len);
+            units.fill(b'x'.into());
+            units[len - 2] = 0xd83d;
+            units[len - 1] = 0xde80;
+            String::from_utf16(units).map_err(|_| Error::InvalidUtf16)
+        }).unwrap();
+        assert_eq!(text.encode_utf16().count(), len);
+        assert!(text.ends_with('🚀'));
+    }
 }
 
 /// Caller supplies a live receiver with a matching zero-argument object signature.

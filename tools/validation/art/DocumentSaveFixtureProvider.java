@@ -71,6 +71,10 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
         verifyMetadataCases(context, 11, 17);
     }
 
+    static void verifyMetadataScratch(Context context) {
+        verifyMetadataCases(context, 18, 20);
+    }
+
     private static void verifyMetadataCases(Context context, int first, int last) {
         for (int scenario = first; scenario <= last; scenario++) {
             MetadataProbe probe = new MetadataProbe(scenario);
@@ -540,6 +544,15 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
                 break;
             case 16: rows.addRow(new Object[] {String.valueOf((char) 0xd800), 2L}); break;
             case 17: rows.addRow(new Object[] {"🚀", "bad numeric field"}); break;
+            case 18:
+            case 19:
+            case 20:
+                char[] suffix = new char[probe.scenario == 18 ? 128 : 129];
+                Arrays.fill(suffix, 'q');
+                suffix[suffix.length - 2] = (char) 0xd83d;
+                if (probe.scenario != 20) suffix[suffix.length - 1] = (char) 0xde80;
+                rows.addRow(new Object[] {new String(suffix), 17L});
+                break;
             default: throw new IllegalStateException("unknown metadata scenario");
         }
         return rows;

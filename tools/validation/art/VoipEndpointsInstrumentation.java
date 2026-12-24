@@ -1101,6 +1101,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             result.putString("lutinrs_document_metadata", "verified one metadata query, provider Unicode and size, bounded names and cursor cleanup on ART");
             DocumentSaveFixtureProvider.verifyMetadataBudget(getTargetContext());
             result.putString("lutinrs_document_metadata_budget", "verified over-budget document name omitted without discarding size or opening content");
+            DocumentSaveFixtureProvider.verifyMetadataScratch(getTargetContext());
+            result.putString("lutinrs_document_metadata_scratch", "verified JNI string scratch boundary and strict UTF-16 decoding");
             DocumentSaveFixtureProvider.verifySlices(getTargetContext());
             DocumentSaveFixtureProvider.verifyPendingSliceOpenCancel(getTargetContext());
             result.putString("lutinrs_document_slice_cancel", "verified one-shot selected window open, pre-cancel and pending cancellation without publication on ART");

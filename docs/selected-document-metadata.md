@@ -20,3 +20,11 @@ and separate malformed/multirow refusals.
 Sources: [OpenableColumns](https://developer.android.com/reference/android/provider/OpenableColumns),
 [Cursor](https://developer.android.com/reference/android/database/Cursor)
 and [JNI string functions](https://docs.oracle.com/en/java/javase/24/docs/specs/jni/functions.html#string-operations).
+
+The common JNI string copy uses fixed stack scratch for at most 128 UTF-16
+units, avoiding a temporary Rust heap buffer for short nonempty values.
+Longer allowed strings keep a checked exact-size temporary buffer. Both
+paths still return an owned UTF-8 string and reject malformed in-budget
+UTF-16. Host and Android compare the 128/129 boundary using a trailing
+surrogate pair; Android also rejects an unpaired surrogate on the long
+path. This is an allocation-path change, not a latency benchmark.

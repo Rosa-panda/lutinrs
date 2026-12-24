@@ -47,6 +47,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_slice=verified decla
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_mime=verified exact provider MIME, null and invalid replies without query or content open on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_metadata=verified one metadata query, provider Unicode and size, bounded names and cursor cleanup on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_metadata_budget=verified over-budget document name omitted without discarding size or opening content' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_metadata_scratch=verified JNI string scratch boundary and strict UTF-16 decoding' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_slice_cancel=verified one-shot selected window open, pre-cancel and pending cancellation without publication on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_metering=verified native camera metering limits against Camera2 and packed caller-owned request words without capture' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_manual_limits=verified native manual sensor limits survived metadata copy without capture' <<< "$result")" = 1
