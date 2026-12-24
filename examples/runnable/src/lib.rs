@@ -8933,3 +8933,23 @@ fn android_main(app: AndroidApp) {
         });
     }
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyNativeWorkerSleep(
+    _: *mut c_void, _: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::native::{TimerClock, TimerDeadline};
+    match std::thread::spawn(|| -> Result<(), i32> {
+        for clock in [TimerClock::Monotonic, TimerClock::BootTime] {
+            let deadline = TimerDeadline::after(clock, std::time::Duration::from_millis(2)).map_err(|_| 1)?;
+            deadline.sleep_on_current_thread().map_err(|_| 2)?;
+            if clock.now().map_err(|_| 3)? < deadline.elapsed_timestamp() { return Err(4); }
+            deadline.sleep_on_current_thread().map_err(|_| 5)?;
+        }
+        Ok(())
+    }).join() {
+        Ok(Ok(())) => 0,
+        Ok(Err(code)) => code,
+        Err(_) => 6,
+    }
+}

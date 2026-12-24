@@ -822,6 +822,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int liveAudioFocusPhase();
     private static native int verifyRustFocusOnlyRequest(Context context, ClassLoader loader);
     private static native int verifyProximityFixture(Context context);
+    private static native int verifyNativeWorkerSleep();
     private static native int verifyAmbientLightFixture(Context context);
     private static native int verifyPressureFixture(Context context);
     private static native int verifyHumidityFixture(Context context);
@@ -1560,6 +1561,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             int bitmapEdit = checkBitmapRowsEdit();
             if (bitmapEdit == 0) result.putString("lutinrs_app_bitmap_edit", "verified exclusive software Bitmap row write with immutable and short-budget rejection");
             else result.putInt("lutinrs_app_bitmap_edit_failure", bitmapEdit);
+            int workerSleep = verifyNativeWorkerSleep();
+            if (workerSleep == 0) result.putString("lutinrs_native_worker_sleep", "verified absolute worker sleep expires on both elapsed clocks without timerfds");
+            else result.putInt("lutinrs_native_worker_sleep_failure", workerSleep);
             int directBytes = checkAppDirectBytes();
             if (directBytes == 0) result.putString("lutinrs_direct_bytes", "verified scoped direct ByteBuffer borrowing uses exact position and limit and rejects heap and wrong types");
             else result.putInt("lutinrs_direct_bytes_failure", directBytes);

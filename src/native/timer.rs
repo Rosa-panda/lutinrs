@@ -1,4 +1,4 @@
-//! App-owned timerfd deadlines. No waking a suspended device, global clock
+//! App-owned native deadlines. No waking a suspended device, global clock
 //! changes, Java callbacks, or background thread owned by this library.
 use core::{ffi::c_long, num::NonZeroU64, ptr};
 use std::{
@@ -9,6 +9,8 @@ use std::{
 };
 
 const TFD_TIMER_ABSTIME: i32 = 1;
+const TIMER_ABSTIME: i32 = 1;
+const EINTR: i32 = 4;
 const TFD_TIMER_CANCEL_ON_SET: i32 = 2;
 const CLOCK_REALTIME: i32 = 0;
 const ECANCELED: i32 = 125;
@@ -38,6 +40,7 @@ unsafe extern "C" {
     ) -> i32;
     fn timerfd_gettime(fd: i32, value: *mut Itimerspec) -> i32;
     fn clock_gettime(clock: i32, result: *mut Timespec) -> i32;
+    fn clock_nanosleep(clock: i32, flags: i32, request: *const Timespec, remainder: *mut Timespec) -> i32;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,6 +246,33 @@ impl TimerDeadline {
     }
     pub fn elapsed_timestamp(self) -> Duration {
         self.when
+    }
+
+    /// Block the calling worker until this absolute native deadline.
+    /// Restarts interrupted waits against the same timestamp instead
+    /// of adding relative retries. Already-passed deadlines return
+    /// immediately. This allocates no timerfd, does not wake a suspended
+    /// device, and makes no scheduler precision guarantee.
+    /// For interruptible app work or UI/event loops use `NativeTimer`.
+    pub fn sleep_on_current_thread(self) -> io::Result<()> {
+        let absolute = encode(self.when)?;
+        retry_absolute_sleep(&absolute, |request| {
+            // SAFETY: exact Bionic/POSIX ABI and initialized absolute
+            // native timespec. The absolute form does not use a remainder.
+            unsafe { clock_nanosleep(self.clock.raw(), TIMER_ABSTIME, request, ptr::null_mut()) }
+        })
+    }
+}
+
+fn retry_absolute_sleep(absolute: &Timespec, mut sleep: impl FnMut(&Timespec) -> i32) -> io::Result<()> {
+    loop {
+        // Bionic and POSIX put the positive error in the return value,
+        // not in the caller's errno.
+        match sleep(absolute) {
+            0 => return Ok(()),
+            EINTR => continue,
+            code => return Err(io::Error::from_raw_os_error(code)),
+        }
     }
 }
 
@@ -904,6 +934,28 @@ mod tests {
             timer.disarm_with_previous().unwrap(),
             TimerSchedule { remaining: None, interval: None }
         );
+    }
+
+    #[test]
+    fn absolute_sleep_reuses_the_timestamp_and_uses_returned_errno() {
+        let at = encode(Duration::new(18, 23)).unwrap();
+        let mut returns = [EINTR, EINTR, 0].into_iter();
+        retry_absolute_sleep(&at, |request| {
+            assert_eq!((request.seconds, request.nanos), (18, 23));
+            returns.next().unwrap()
+        }).unwrap();
+        assert!(returns.next().is_none());
+        assert_eq!(retry_absolute_sleep(&at, |_| 22).unwrap_err().raw_os_error(), Some(22));
+    }
+
+    #[test]
+    fn native_worker_sleep_observes_both_elapsed_clock_deadlines() {
+        for clock in [TimerClock::Monotonic, TimerClock::BootTime] {
+            let deadline = TimerDeadline::after(clock, Duration::from_millis(2)).unwrap();
+            deadline.sleep_on_current_thread().unwrap();
+            assert!(clock.now().unwrap() >= deadline.elapsed_timestamp());
+            deadline.sleep_on_current_thread().unwrap();
+        }
     }
 
     #[test]
