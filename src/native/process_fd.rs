@@ -150,7 +150,7 @@ impl ProcessFdSnapshot {
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Census {
     open: usize,
     below_soft: usize,
