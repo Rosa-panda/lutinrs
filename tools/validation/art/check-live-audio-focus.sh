@@ -12,6 +12,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_focus_only_request=ver
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_own_display_modes=verified app display mode order, geometry and refresh against Android SDK' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_own_window_bounds=verified current and maximum app window bounds independently against the Android SDK' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_own_stable_window_layout=verified stable system-bar and cutout insets from the current bounds snapshot against Android SDK' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_keep_screen_window=verified only the own window screen-retention bit changed and was restored' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_jni_float_array=verified exact nonempty float values, signed zero, short refusal and empty array on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_focus_pcm_gate=verified focus-owned AAudio gate stays pending before start and is retired on abandon' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_live_audio_focus_permanent=verified native permanent loss and no regain in a bounded check after replacement release' <<< "$result")" = 1
