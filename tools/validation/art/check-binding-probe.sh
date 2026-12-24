@@ -42,6 +42,7 @@ fi
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_rust_service_unbind=verified Android main-thread Rust Service onUnbind exactly once on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_app_trim=verified own Application synthetic trim callback and exact removal on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_app_config_payload=verified exact synthetic Application configuration payload on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_borrowed_window_insets=verified exact app-view synthetic WindowInsets dispatch without changing listener return' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_audio_output_inventory=verified Android-delivered output categories and retired listener suppression on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_audio_output_snapshot=verified connected output snapshot without listener on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_audio_output_hints=verified typed output hints match Android framework on ART' <<< "$result")" = 1

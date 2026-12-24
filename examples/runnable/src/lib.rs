@@ -33,6 +33,7 @@ mod communication_route_fixture;
 mod proximity_fixture;
 mod network_fixture;
 mod network_delivery_fixture;
+mod window_insets_fixture;
 
 const APP_PACKAGE: &str = "dev.lutinrs.runnable";
 static DEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/callback.dex"));

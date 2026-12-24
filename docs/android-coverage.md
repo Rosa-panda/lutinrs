@@ -1014,3 +1014,18 @@ The NDK C header checks and the shipped Rust JNI table layout now compile
 independently on ARM64, ARMv7, x86 and x86-64. The latter uses const assertions
 for every typed slot, including throwable inspection and rethrow. Host
 CheckJNI and the configured API 35 ART emulator remain separate runtime tests.
+
+### Decode the insets already delivered by an app view
+
+`MainThread::app_window_insets_from_event` (API 30+) checks the Java type
+and decodes the borrowed event itself, which may differ from decor-root
+insets after a parent handled them. It leaves dispatch and return policy
+to the existing view listener; it does not install, replace or remove
+one. It reads live IME visibility separately from edge distances and
+does not try to obtain stable IME height. The API 35 fixture dispatches
+synthetic objects through an app-owned, unattached View and compares all
+edges and visibility against the SDK on that callback object. It does
+not show an IME or establish keyboard animation behavior.
+
+See [Android's listener contract](https://developer.android.com/reference/android/view/View.OnApplyWindowInsetsListener)
+and [WindowInsets](https://developer.android.com/reference/android/view/WindowInsets).

@@ -13,6 +13,9 @@ import android.content.ComponentName;
 import android.content.ServiceConnection;
 import android.content.res.Configuration;
 import android.media.AudioManager;
+import android.graphics.Insets;
+import android.view.View;
+import android.view.WindowInsets;
 import android.os.LocaleList;
 import android.os.Build;
 import android.os.Bundle;
@@ -25,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 /** Read-only Telecom preflight plus an isolated, same-app private service round trip. */
 public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkProtectedBinding(Context context);
+    private static native long decodeWindowInsets(Object insetEvent);
     private static native int beginPrivateService(Context context, ServiceConnection connection);
     private static native int recordPrivateService(ServiceConnection connection, ComponentName name,
                                                    IBinder binder, int event);
@@ -346,9 +350,69 @@ public final class TelecomBindingProbe extends Instrumentation {
         return status[0];
     }
 
+    private static long sdkInsetsBits(WindowInsets event) {
+        long value = event.isVisible(WindowInsets.Type.ime()) ? 1 : 0;
+        final Insets bars = event.getInsets(WindowInsets.Type.systemBars());
+        final Insets cutout = event.getInsets(WindowInsets.Type.displayCutout());
+        final Insets ime = event.getInsets(WindowInsets.Type.ime());
+        for (Insets item : new Insets[] { bars, cutout, ime }) {
+            for (int field : new int[] { item.left, item.top, item.right, item.bottom }) {
+                if (field < 0 || field >= 32) return -4;
+                value = (value << 5) | field;
+            }
+        }
+        return value;
+    }
+
+    private int checkWindowInsetsEvent(Context context) {
+        final int[] result = { 20 };
+        runOnMainSync(new Runnable() {
+            @Override public void run() {
+                final int bars = WindowInsets.Type.systemBars();
+                final int cutout = WindowInsets.Type.displayCutout();
+                final int ime = WindowInsets.Type.ime();
+                final WindowInsets visible = new WindowInsets.Builder()
+                    .setInsets(bars, Insets.of(2, 11, 3, 7)).setVisible(bars, true)
+                    .setInsets(cutout, Insets.of(0, 3, 1, 0)).setVisible(cutout, true)
+                    .setInsets(ime, Insets.of(5, 0, 6, 0)).setVisible(ime, true).build();
+                final WindowInsets hidden = new WindowInsets.Builder(visible)
+                    .setInsets(ime, Insets.NONE).setVisible(ime, false).build();
+                if (!visible.isVisible(ime) || visible.getInsets(ime).bottom != 0
+                    || hidden.isVisible(ime) || decodeWindowInsets(new Object()) != -2L) {
+                    result[0] = 21;
+                    return;
+                }
+
+                final View child = new View(context);
+                if (child.isAttachedToWindow()) {
+                    result[0] = 22;
+                    return;
+                }
+                final int[] callbacks = { 0 };
+                final boolean[] exact = { true };
+                child.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+                    @Override public WindowInsets onApplyWindowInsets(View view, WindowInsets event) {
+                        callbacks[0]++;
+                        final long expected = sdkInsetsBits(event);
+                        exact[0] &= view == child && expected >= 0 && decodeWindowInsets(event) == expected;
+                        return callbacks[0] == 1 ? WindowInsets.CONSUMED : event;
+                    }
+                });
+                final WindowInsets first = child.dispatchApplyWindowInsets(visible);
+                final WindowInsets second = child.dispatchApplyWindowInsets(hidden);
+                result[0] = exact[0] && callbacks[0] == 2
+                    && first == WindowInsets.CONSUMED && second == hidden ? 0 : 23;
+            }
+        });
+        return result[0];
+    }
+
     private boolean checkNativeResourceContracts(Bundle output, Context context) throws InterruptedException {
         // The snapshot runs on the instrumentation thread after the listener was retired.
-        return reportStep(output, "lutinrs_audio_output_inventory",
+        return reportStep(output, "lutinrs_borrowed_window_insets",
+                          "verified exact app-view synthetic WindowInsets dispatch without changing listener return",
+                          checkWindowInsetsEvent(context))
+            && reportStep(output, "lutinrs_audio_output_inventory",
                           "verified Android-delivered output categories and retired listener suppression on ART",
                           checkAudioOutputs(context))
             && reportStep(output, "lutinrs_audio_output_snapshot",

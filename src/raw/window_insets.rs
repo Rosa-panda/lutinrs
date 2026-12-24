@@ -1,5 +1,5 @@
 //! App-owned window inset queries and explicit keyboard visibility requests.
-use super::super::{Error, JValue, OwnedRef};
+use super::super::{Error, JValue, LocalClass, OwnedRef};
 use super::{
     app_info::int_field,
     calls::{method_id, object_no_args},
@@ -265,15 +265,51 @@ impl MainThread<'_, '_> {
             Err(error) => return Err(error),
         };
         let class = env.find_class(c"android/view/WindowInsets")?;
+        // SAFETY: the exact framework getter returned this WindowInsets.
+        unsafe { self.decode_window_insets(root.ptr, &class) }.map(Some)
+    }
+
+    /// Decode the exact WindowInsets delivered to this app's view callback.
+    /// Unlike the root getter, this retains the effect of any ancestor that
+    /// already applied or consumed insets. The returned values are owned.
+    /// Returns None below API 30. This does not install or change a listener,
+    /// consume insets, or query visibility-independent IME size.
+    ///
+    /// # Safety
+    /// `event` is a live strong Java reference in this thread's JNI frame
+    /// from an app-owned view dispatch. It is borrowed only for this call.
+    pub unsafe fn app_window_insets_from_event(
+        &self,
+        event: NonNull<c_void>,
+    ) -> Result<Option<AppWindowInsets>, Error> {
+        let env = self.env();
+        if env.android_api_level()? < 30 {
+            return Ok(None);
+        }
+        let class = env.find_class(c"android/view/WindowInsets")?;
+        // SAFETY: the caller supplies the live reference; the class test
+        // rejects other objects before any WindowInsets member is invoked.
+        if !unsafe { class.is_instance(event) }? {
+            return Err(Error::UnexpectedJavaType("WindowInsets"));
+        }
+        unsafe { self.decode_window_insets(event, &class) }.map(Some)
+    }
+
+    unsafe fn decode_window_insets(
+        &self,
+        event: NonNull<c_void>,
+        class: &LocalClass<'_, '_>,
+    ) -> Result<AppWindowInsets, Error> {
+        let env = self.env();
         let insets_class = env.find_class(c"android/graphics/Insets")?;
         let get = method_id(
             env,
-            &class,
+            class,
             c"getInsets",
             c"(I)Landroid/graphics/Insets;",
             "WindowInsets.getInsets",
         )?;
-        let visible = method_id(env, &class, c"isVisible", c"(I)Z", "WindowInsets.isVisible")?;
+        let visible = method_id(env, class, c"isVisible", c"(I)Z", "WindowInsets.isVisible")?;
         let table = env.ready_table()?;
         // SAFETY: exact JNI entries.
         let (call, boolean, delete) = unsafe {
@@ -292,7 +328,7 @@ impl MainThread<'_, '_> {
             let raw = unsafe {
                 call(
                     env.ptr.as_ptr(),
-                    root.ptr.as_ptr(),
+                    event.as_ptr(),
                     get.as_ptr(),
                     args.as_ptr(),
                 )
@@ -317,7 +353,7 @@ impl MainThread<'_, '_> {
         let keyboard_visible = unsafe {
             boolean(
                 env.ptr.as_ptr(),
-                root.ptr.as_ptr(),
+                event.as_ptr(),
                 visible.as_ptr(),
                 args.as_ptr(),
             )
@@ -325,12 +361,12 @@ impl MainThread<'_, '_> {
         if env.exception_pending()? {
             return Err(Error::PendingException);
         }
-        Ok(Some(AppWindowInsets {
+        Ok(AppWindowInsets {
             system_bars,
             display_cutout,
             keyboard,
             keyboard_visible,
-        }))
+        })
     }
 
     /// Request normal IME show/hide for this Activity's own window, e.g.
