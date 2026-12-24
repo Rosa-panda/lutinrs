@@ -7083,6 +7083,7 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
             // preferences and retained-class diagnostics without Intent extras.
             let mut verify_retention = cloud_launcher;
             let mut verify_virtual_sensor = false;
+            let mut simulate_missing_seals = false;
             // SAFETY: NativeActivity owns this live Activity reference.
             if let Some(intent) = unsafe { env.activity_intent(activity) }? {
                 if intent.int_extra("lutinrs-smoke-count", 0)? == -17
@@ -7110,6 +7111,11 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                     verify_retention = true;
                     verify_virtual_sensor =
                         intent.bool_extra("lutinrs-test-virtual-sensor", false)?;
+                    simulate_missing_seals =
+                        intent.bool_extra("lutinrs-test-no-strict-seals", false)?;
+                    if simulate_missing_seals && !is_virtual_smoke_device() {
+                        return Err("missing-seals fixture is restricted to emulators".into());
+                    }
                 }
             }
             // A cloud Robo launcher need not supply Intent extras. Run the
@@ -7239,7 +7245,15 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 verify_native_shared_memory()?;
                 let sealed_supported = if env.android_api_level()? >= 30 {
                     use lutin_android_bridge::native::{SealedAppMemory, SealedMemorySupport};
-                    match SealedAppMemory::probe_support()? {
+                    // Override only the disposable demo's input to this branch. The library
+                    // always probes the actual kernel and never substitutes weaker seals.
+                    let support = if simulate_missing_seals {
+                        log::info!("LutinRS synthetic strict sealed memfd unavailability");
+                        SealedMemorySupport::LibcUnavailable
+                    } else {
+                        SealedAppMemory::probe_support()?
+                    };
+                    match support {
                         SealedMemorySupport::Available => true,
                         unavailable => {
                             log::info!("LutinRS strict sealed memfd unavailable: {unavailable:?}");
