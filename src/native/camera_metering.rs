@@ -82,9 +82,10 @@ impl CameraMeteringLimits {
             }
         }
         let output = &mut destination[..needed];
-        for (region, words) in regions.iter().zip(output.chunks_exact_mut(5)) {
+        let (slots, _) = output.as_chunks_mut::<5>();
+        for (region, words) in regions.iter().zip(slots) {
             let [left, top, right, bottom] = region.bounds;
-            words.copy_from_slice(&[left as i32, top as i32, right as i32, bottom as i32, i32::from(region.weight)]);
+            *words = [left as i32, top as i32, right as i32, bottom as i32, i32::from(region.weight)];
         }
         Ok(output)
     }
