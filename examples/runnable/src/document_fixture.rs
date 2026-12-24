@@ -20,7 +20,7 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readSli
     else { return 3 };
     let Ok(DocumentSelection::SelectedContentUri(document)) = result.document_selection(31)
     else { return 4 };
-    if scenario == 3 || scenario == 4 {
+    if (3..=7).contains(&scenario) {
         let Ok(cache) = (unsafe { env.app_cache_dir(context) }) else { return 6 };
         let root = cache.join(format!("lutinrs-stage-window-{}-{scenario}", std::process::id()));
         if std::fs::create_dir(&root).is_err() {
@@ -40,11 +40,76 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readSli
         if std::fs::write(&path, b"previous").is_err() {
             return 9;
         }
-        let output = unsafe {
-            env.stage_selected_document_slice(
-                context, &document, if scenario == 4 { 5 } else { 6 }, &directory, target,
-            )
+        use lutin_android_bridge::raw::{
+            android::{DocumentOpenCancelRequest, DocumentOpenCancellation}, Error,
         };
+        let Ok(vm) = env.java_vm() else { return 14 };
+        let cancellation = if scenario >= 5 {
+            let Ok(value) = DocumentOpenCancellation::new(&env, &vm) else { return 15 };
+            Some(value)
+        } else {
+            None
+        };
+        let output = if let Some(signal) = cancellation.as_ref() {
+            if scenario == 6 && signal.request_cancel() != Ok(DocumentOpenCancelRequest::Requested) {
+                return 16;
+            }
+            let stage = || unsafe {
+                env.stage_selected_document_slice_with_open_cancel(
+                    context, &document, 6, &directory, target, signal,
+                )
+            };
+            if scenario == 7 {
+                PROVIDER_OPEN_ENTERED.store(false, Ordering::Release);
+                let (opened, signalled) = std::thread::scope(|threads| {
+                    let control = threads.spawn(|| {
+                        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                        while !PROVIDER_OPEN_ENTERED.load(Ordering::Acquire) {
+                            if std::time::Instant::now() >= deadline { return false; }
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                        signal.request_cancel() == Ok(DocumentOpenCancelRequest::Requested)
+                    });
+                    (stage(), control.join())
+                });
+                if !matches!(signalled, Ok(true)) {
+                    let _ = env.discard_pending_exception();
+                    return 17;
+                }
+                opened
+            } else {
+                stage()
+            }
+        } else {
+            unsafe {
+                env.stage_selected_document_slice(
+                    context, &document, if scenario == 4 { 5 } else { 6 }, &directory, target,
+                )
+            }
+        };
+        if let Some(signal) = cancellation.as_ref() {
+            if signal.request_cancel() != Ok(DocumentOpenCancelRequest::OpenFinished) {
+                let _ = env.discard_pending_exception();
+                return 18;
+            }
+            if scenario >= 6 {
+                if matches!(output, Err(DocumentSliceError::Bridge(Error::PendingException)))
+                    && env.exception_pending().unwrap_or(false)
+                    && std::fs::read(&path).ok().as_deref() == Some(b"previous")
+                    && std::fs::read_dir(&root).is_ok_and(|entries| entries.count() == 1)
+                {
+                    return 0; // Preserve the real Java exception for the fixture.
+                }
+                let _ = env.discard_pending_exception();
+                return 19;
+            }
+            if !matches!(unsafe { env.read_selected_document_slice_with_open_cancel(
+                context, &document, 6, signal, |_| Err::<(), _>(std::io::Error::other("reused signal entered read"))
+            ) }, Err(DocumentSliceError::OpenSignalAlreadyUsed)) {
+                let _ = env.discard_pending_exception();
+                return 20;
+            }
+        }
         if std::fs::read(&path).ok().as_deref() != Some(b"previous") {
             return 10;
         }

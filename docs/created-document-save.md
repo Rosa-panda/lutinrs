@@ -195,3 +195,15 @@ descriptor until the transfer finishes; a successful close is required
 before handing back the uncommitted stage. The previous file remains
 visible until an explicit commit. Pipe-backed and unknown-length cases
 can continue using the separate document import interfaces.
+
+For a provider that may take time to open, use
+`read_selected_document_slice_with_open_cancel` or
+`stage_selected_document_slice_with_open_cancel` with a fresh
+`DocumentOpenCancellation`. The same one-shot signal type can be used by
+either an entire-file open or a subsection open, but never by both. An
+app-owned control thread can request cancellation before or during the
+[ContentResolver asset open](https://developer.android.com/reference/android/content/ContentResolver#openAssetFileDescriptor(android.net.Uri,java.lang.String,android.os.CancellationSignal)).
+It does not interrupt the read callback, bounded transfer or commit after
+open. A provider cancellation exception stays pending for the caller.
+The API 35 fixture uses app-private synthetic data to check both
+pre-cancellation and cancellation while the provider is waiting.

@@ -669,6 +669,18 @@ impl<'owner, 'vm> DocumentOpenCancellation<'owner, 'vm> {
         Ok(Self { vm, signal: vm.keep_instance(&local)?, phase: open_claim::Phase::new() })
     }
 
+    pub(super) fn with_open_signal<T, E: From<Error>>(
+        &self,
+        env: &super::super::Env<'_>,
+        already_used: E,
+        open: impl FnOnce(&super::super::LocalInstance<'_, '_>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        // Match the VM before consuming the one-shot claim.
+        let signal = self.signal.local(env)?;
+        let _claim = self.phase.claim().ok_or(already_used)?;
+        open(&signal)
+    }
+
     /// Request cancellation from an app-owned control thread. Calling this
     /// before the open is supported. It may call the provider's Binder remote;
     /// it is not advertised as nonblocking or suitable for the UI thread.
@@ -957,20 +969,14 @@ impl super::super::Env<'_> {
         let int = int.ok_or(Error::MissingFunction("CallIntMethodA"))?;
         let void = void.ok_or(Error::MissingFunction("CallVoidMethodA"))?;
         let mut stage = crate::native::AtomicAppFile::begin(directory, target)?;
-        let (local, claim) = match cancellation {
-            Some(value) => {
-                // Reject an incompatible JVM before claiming the one shot.
-                let local = value.signal.local(self)?;
-                let claim = value.phase.claim().ok_or(DocumentImportError::OpenSignalAlreadyUsed)?;
-                (Some(local), Some(claim))
-            }
-            None => (None, None),
-        };
         // SAFETY: live app Context and selected read token. Android checks
         // the current permission; no persistent grant is requested.
-        let opened = unsafe { self.open_picker_descriptor(context, document.as_uri(), "r", local.as_ref()) };
-        drop(claim); // Ends the cancellation window before any read starts.
-        drop(local);
+        let opened = match cancellation {
+            Some(value) => value.with_open_signal(self, DocumentImportError::OpenSignalAlreadyUsed, |signal| {
+                Ok(unsafe { self.open_picker_descriptor(context, document.as_uri(), "r", Some(signal)) }?)
+            }),
+            None => Ok(unsafe { self.open_picker_descriptor(context, document.as_uri(), "r", None) }?),
+        };
         let Some(pfd) = opened? else {
             return Ok(None);
         };

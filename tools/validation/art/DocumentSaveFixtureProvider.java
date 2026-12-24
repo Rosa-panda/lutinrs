@@ -27,6 +27,7 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
     private static final class SliceProbe {
         final java.io.File file;
         final boolean unknown;
+        final java.util.concurrent.atomic.AtomicInteger opens = new java.util.concurrent.atomic.AtomicInteger();
         final java.util.concurrent.CountDownLatch closed = new java.util.concurrent.CountDownLatch(1);
         SliceProbe(java.io.File file, boolean unknown) { this.file = file; this.unknown = unknown; }
     }
@@ -74,14 +75,17 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
             try (java.io.FileOutputStream output = new java.io.FileOutputStream(backing)) {
                 output.write("pre!abcdef!post".getBytes(StandardCharsets.UTF_8));
             }
-            for (int scenario = 0; scenario < 5; scenario++) {
+            for (int scenario = 0; scenario < 7; scenario++) {
                 SliceProbe probe = new SliceProbe(backing, scenario == 2);
                 if (!SLICE.compareAndSet(null, probe)) throw new IllegalStateException("slice already open");
                 try {
                     int status = readSliceFixture(context, new Intent().setData(SLICE_URI), scenario);
-                    if (status != 0 || !probe.closed.await(2, TimeUnit.SECONDS)) {
+                    if (scenario == 6 || status != 0 || !probe.closed.await(2, TimeUnit.SECONDS)
+                            || probe.opens.get() != 1) {
                         throw new IllegalStateException("document slice status " + status + ", scenario " + scenario);
                     }
+                } catch (android.os.OperationCanceledException expected) {
+                    if (scenario != 6 || probe.opens.get() != 0) throw expected;
                 } finally {
                     SLICE.compareAndSet(probe, null);
                 }
@@ -101,6 +105,7 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
         if (!SLICE_URI.equals(uri)) return super.openAssetFile(uri, mode);
         final SliceProbe probe = SLICE.get();
         if (!"r".equals(mode) || probe == null) throw new FileNotFoundException("absent synthetic read window");
+        probe.opens.incrementAndGet();
         try {
             ParcelFileDescriptor file = ParcelFileDescriptor.open(probe.file,
                     ParcelFileDescriptor.MODE_READ_ONLY, new android.os.Handler(android.os.Looper.getMainLooper()),
@@ -225,10 +230,19 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
     }
 
     static void verifyPendingOpenCancel(Context context) {
+        verifyPendingOpenCancel(context, false);
+    }
+
+    static void verifyPendingSliceOpenCancel(Context context) {
+        verifyPendingOpenCancel(context, true);
+    }
+
+    private static void verifyPendingOpenCancel(Context context, boolean slice) {
         Probe probe = new Probe("r", 6);
         if (!ACTIVE.compareAndSet(null, probe)) throw new IllegalStateException("fixture already active");
         try {
-            int status = readFixture(context, new Intent().setData(URI), 6);
+            Intent selected = new Intent().setData(URI);
+            int status = slice ? readSliceFixture(context, selected, 7) : readFixture(context, selected, 6);
             throw new IllegalStateException("pending provider open did not cancel: " + status);
         } catch (android.os.OperationCanceledException expected) {
             if (!probe.pending.get() || probe.opened.get() || probe.importWriter != null) {

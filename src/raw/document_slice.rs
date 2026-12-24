@@ -1,5 +1,7 @@
 //! Read only the explicit byte window returned for one selected document.
 use super::{document_grants::document_resolver_uri, SelectedDocument};
+#[cfg(target_os = "android")]
+use super::DocumentOpenCancellation;
 use super::super::{calls::method_id, intent::new_key};
 use super::super::super::{Env, Error, JValue};
 use core::{ffi::c_void, ptr::{self, addr_of, NonNull}};
@@ -20,6 +22,7 @@ pub enum DocumentSliceError {
     UnknownLength,
     InvalidExtent,
     ByteLimit,
+    OpenSignalAlreadyUsed,
     Read { error: io::Error, close: Option<Error> },
     Close(Error),
 }
@@ -33,6 +36,7 @@ impl core::fmt::Display for DocumentSliceError {
             Self::UnknownLength => f.write_str("selected provider did not declare a finite byte window"),
             Self::InvalidExtent => f.write_str("selected provider returned an invalid byte window"),
             Self::ByteLimit => f.write_str("selected document window exceeds caller byte budget"),
+            Self::OpenSignalAlreadyUsed => f.write_str("document open signal has already been used"),
             Self::Read { error, close } => {
                 error.fmt(f)?;
                 if let Some(close) = close {
@@ -127,13 +131,33 @@ impl Env<'_> {
     ) -> Result<Option<crate::native::AtomicAppFile<'directory>>, DocumentSliceError> {
         unsafe {
             self.read_selected_document_slice(context, document, max_bytes, |window| {
-                // Duplicate the borrowed provider fd only for bounded
-                // transfer; no owned fd escapes this closure.
-                let source = std::fs::File::from(window.fd.try_clone_to_owned()?);
-                crate::native::AtomicAppFile::begin_from_range(
-                    directory, target, &source, window.start, window.length,
-                )
+                stage_window(directory, target, window)
             })
+        }
+    }
+
+    /// Stage a finite subsection with cancellation of the provider open.
+    /// This does not cancel the bounded copy once the descriptor is open.
+    /// Nothing can be published until the caller commits the returned stage.
+    ///
+    /// # Safety
+    /// Same app Context, explicit selection and private destination as
+    /// stage_selected_document_slice. Run on an app worker.
+    #[cfg(target_os = "android")]
+    pub unsafe fn stage_selected_document_slice_with_open_cancel<'directory>(
+        &self,
+        context: NonNull<c_void>,
+        document: &SelectedDocument,
+        max_bytes: u64,
+        directory: &'directory std::fs::File,
+        target: &std::ffi::OsStr,
+        cancellation: &DocumentOpenCancellation<'_, '_>,
+    ) -> Result<Option<crate::native::AtomicAppFile<'directory>>, DocumentSliceError> {
+        unsafe {
+            self.read_selected_document_slice_with_open_cancel(
+                context, document, max_bytes, cancellation,
+                |window| stage_window(directory, target, window),
+            )
         }
     }
 
@@ -152,10 +176,52 @@ impl Env<'_> {
         max_bytes: u64,
         read: impl for<'fd> FnOnce(SelectedDocumentSlice<'fd>) -> io::Result<T>,
     ) -> Result<Option<T>, DocumentSliceError> {
+        unsafe {
+            self.read_selected_document_slice_impl(context, document, max_bytes, false,
+                |open| Ok(open(ptr::null_mut())), read)
+        }
+    }
+
+    /// Read a finite subsection with a fresh, single-use cancellation
+    /// signal for the Android resolver open. Provider exceptions remain
+    /// pending. Cancellation does not interrupt reads after open.
+    ///
+    /// # Safety
+    /// Same app Context and explicit selection as read_selected_document_slice.
+    #[cfg(target_os = "android")]
+    pub unsafe fn read_selected_document_slice_with_open_cancel<T>(
+        &self,
+        context: NonNull<c_void>,
+        document: &SelectedDocument,
+        max_bytes: u64,
+        cancellation: &DocumentOpenCancellation<'_, '_>,
+        read: impl for<'fd> FnOnce(SelectedDocumentSlice<'fd>) -> io::Result<T>,
+    ) -> Result<Option<T>, DocumentSliceError> {
+        unsafe {
+            self.read_selected_document_slice_impl(context, document, max_bytes, true, |open| {
+                cancellation.with_open_signal(self, DocumentSliceError::OpenSignalAlreadyUsed,
+                    |signal| Ok(open(signal.as_raw())))
+            }, read)
+        }
+    }
+
+    unsafe fn read_selected_document_slice_impl<T>(
+        &self,
+        context: NonNull<c_void>,
+        document: &SelectedDocument,
+        max_bytes: u64,
+        cancellable: bool,
+        launch: impl FnOnce(&mut dyn FnMut(*mut c_void) -> *mut c_void) -> Result<*mut c_void, DocumentSliceError>,
+        read: impl for<'fd> FnOnce(SelectedDocumentSlice<'fd>) -> io::Result<T>,
+    ) -> Result<Option<T>, DocumentSliceError> {
         let (resolver, uri) = unsafe { document_resolver_uri(self, context, document.as_uri())? };
         let class = self.find_class(c"android/content/ContentResolver")?;
-        let open = method_id(self, &class, c"openAssetFileDescriptor",
-            c"(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/res/AssetFileDescriptor;",
+        let signature = if cancellable {
+            c"(Landroid/net/Uri;Ljava/lang/String;Landroid/os/CancellationSignal;)Landroid/content/res/AssetFileDescriptor;"
+        } else {
+            c"(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/res/AssetFileDescriptor;"
+        };
+        let open = method_id(self, &class, c"openAssetFileDescriptor", signature,
             "ContentResolver.openAssetFileDescriptor read")?;
         let asset = self.find_class(c"android/content/res/AssetFileDescriptor")?;
         let close = method_id(self, &asset, c"close", c"()V", "AssetFileDescriptor.close")?;
@@ -180,13 +246,14 @@ impl Env<'_> {
         let int = int.ok_or(Error::MissingFunction("CallIntMethodA"))?;
         let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
         let jni = self.ptr.as_ptr();
-        let args = [JValue { object: uri.ptr.as_ptr() }, JValue { object: read_mode.ptr.as_ptr() }];
-        // SAFETY: the app selection and Context are valid, read mode is
-        // constant, and this exact SDK method returns AssetFileDescriptor.
-        let afd = match self.owned_ref(
-            unsafe { object(jni, resolver.ptr.as_ptr(), open.as_ptr(), args.as_ptr()) },
-            delete, "selected document window",
-        ) {
+        let raw_afd = launch(&mut |signal| {
+            let args = [JValue { object: uri.ptr.as_ptr() }, JValue { object: read_mode.ptr.as_ptr() },
+                JValue { object: signal }];
+            // SAFETY: valid app Context/selection, constant read mode and
+            // correct overload; cancellable caller keeps the signal alive.
+            unsafe { object(jni, resolver.ptr.as_ptr(), open.as_ptr(), args.as_ptr()) }
+        })?;
+        let afd = match self.owned_ref(raw_afd, delete, "selected document window") {
             Ok(afd) => afd,
             Err(Error::NullResult(_)) => return Ok(None),
             Err(error) => return Err(error.into()),
@@ -232,6 +299,17 @@ impl Env<'_> {
             }
         }
     }
+}
+
+#[cfg(target_os = "android")]
+fn stage_window<'directory>(
+    directory: &'directory std::fs::File,
+    target: &std::ffi::OsStr,
+    window: SelectedDocumentSlice<'_>,
+) -> io::Result<crate::native::AtomicAppFile<'directory>> {
+    // Duplicate only for the bounded transfer; the provider fd never escapes.
+    let source = std::fs::File::from(window.fd.try_clone_to_owned()?);
+    crate::native::AtomicAppFile::begin_from_range(directory, target, &source, window.start, window.length)
 }
 
 #[cfg(test)]
