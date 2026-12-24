@@ -7507,6 +7507,20 @@ fn verify_app_assets(
         // SAFETY: this is the live app-owned Activity's private cache.
         let cache = unsafe { env.app_cache_dir(activity) }?;
         verify_packaged_asset_stage(&cache, &mut nested, &FIXTURE[FIXTURE.len() - 5..FIXTURE.len() - 2])?;
+        let mut deflated = manager.open_with_mode("lutinrs-smoke.txt", lutin_android_bridge::raw::android::AssetMode::Streaming)?;
+        if deflated.try_region()?.is_some() {
+            return Err("deflated APK stage fixture unexpectedly offered a descriptor".into());
+        }
+        let before_stage = deflated.seek(SeekFrom::Start(7))?;
+        verify_asset_publication(&cache, &FIXTURE[1..5], |root, name, budget| {
+            lutin_android_bridge::native::AtomicAppFile::begin_from_asset_stream(
+                root, name, &mut deflated, 1, 4, budget,
+            )
+        })?;
+        if deflated.stream_position()? != before_stage {
+            return Err("deflated APK stage did not restore the source cursor".into());
+        }
+        log::info!("LutinRS verified compressed APK stream staged and published only after commit");
         region.rewind()?;
         let mut region_bytes = Vec::new();
         region.read_to_end(&mut region_bytes)?;
@@ -7531,8 +7545,29 @@ fn verify_packaged_asset_stage(
     window: &mut lutin_android_bridge::raw::android::AssetRegion,
     expected: &[u8],
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::native::AtomicAppFile;
-    use std::{ffi::OsStr, fs, io::Seek};
+    use std::io::Seek;
+    let before = window.stream_position()?;
+    if window.len() != expected.len() as u64 {
+        return Err("stored APK fixture extent differs from expected bytes".into());
+    }
+    verify_asset_publication(cache, expected, |root, name, budget| {
+        lutin_android_bridge::native::AtomicAppFile::begin_from_asset_region(root, name, window, budget)
+    })?;
+    if window.stream_position()? != before {
+        return Err("stored APK asset stage changed its source cursor".into());
+    }
+    log::info!("LutinRS verified exact APK asset window staged by native transfer and atomically published");
+    Ok(())
+}
+
+fn verify_asset_publication(
+    cache: &std::path::Path,
+    expected: &[u8],
+    mut stage: impl for<'directory> FnMut(
+        &'directory std::fs::File, &std::ffi::OsStr, u64,
+    ) -> std::io::Result<lutin_android_bridge::native::AtomicAppFile<'directory>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::{ffi::OsStr, fs};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let folder = cache.join(format!("lutinrs-apk-stage-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     fs::create_dir(&folder)?;
@@ -7548,31 +7583,25 @@ fn verify_packaged_asset_stage(
     let root = fs::File::open(&folder)?;
     let name = OsStr::new(ENTRY);
     let target = folder.join(name);
-    let before = window.stream_position()?;
-    let length = window.len();
-    if length != expected.len() as u64
-        || !matches!(
-            AtomicAppFile::begin_from_asset_region(&root, name, window, length - 1),
-            Err(error) if error.kind() == std::io::ErrorKind::InvalidInput
-        )
+    let length = u64::try_from(expected.len())?;
+    if !matches!(stage(&root, name, length - 1), Err(e) if e.kind() == std::io::ErrorKind::InvalidInput)
         || fs::read_dir(&folder)?.count() != 0
     {
-        return Err("native APK stage ignored its preflight byte limit".into());
+        return Err("APK stage ignored its preflight byte budget".into());
     }
     fs::write(&target, b"previous generation")?;
-    drop(AtomicAppFile::begin_from_asset_region(&root, name, window, length)?);
+    drop(stage(&root, name, length)?);
     if fs::read_dir(&folder)?.count() != 1 || fs::read(&target)? != b"previous generation" {
         return Err("aborted APK asset stage changed published content".into());
     }
-    let staged = AtomicAppFile::begin_from_asset_region(&root, name, window, length)?;
+    let staged = stage(&root, name, length)?;
     if fs::read(&target)? != b"previous generation" {
-        return Err("native APK asset stage published before commit".into());
+        return Err("APK asset stage changed published content before commit".into());
     }
     staged.commit()?;
-    if window.stream_position()? != before || fs::read(&target)? != expected {
-        return Err("native APK asset stage changed the cursor or copied adjacent bytes".into());
+    if fs::read(&target)? != expected {
+        return Err("APK asset stage copied the wrong range".into());
     }
-    log::info!("LutinRS verified exact APK asset window staged by native transfer and atomically published");
     Ok(())
 }
 

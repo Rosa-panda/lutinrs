@@ -865,6 +865,30 @@ impl<'directory> AtomicAppFile<'directory> {
         Self::begin_from_range(directory, target, file, start, length)
     }
 
+    /// Stage an exact stream range from this app's APK, even if compressed.
+    /// Check the source offset, length, and byte budget before creating a
+    /// private stage. Restore the asset's cursor, and leave publication to
+    /// the caller. On a read, write or restore error the stage is discarded
+    /// and an existing target is untouched. No memfd or whole-asset buffer
+    /// request is needed; Android may still decompress internally.
+    #[cfg(target_os = "android")]
+    pub fn begin_from_asset_stream(
+        directory: &'directory File,
+        target: &OsStr,
+        asset: &mut crate::raw::android::AppAsset<'_>,
+        offset: u64,
+        length: u64,
+        max_bytes: u64,
+    ) -> io::Result<Self> {
+        if length > max_bytes {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "APK stream exceeds stage byte budget"));
+        }
+        asset.validate_stream_extent(offset, length)?;
+        let mut stage = Self::begin(directory, target)?;
+        asset.copy_validated_extent(offset, length, &mut stage)?;
+        Ok(stage)
+    }
+
     /// Like `begin_from_range`, but reserve the nonempty destination
     /// range before any source bytes move. A failed reservation drops the
     /// private stage and never changes the published name.

@@ -20,12 +20,37 @@ fn buffer_length(length: u64, max_bytes: u64) -> Option<usize> {
 }
 
 #[cfg(any(target_os = "android", test))]
+fn asset_extent_fits(total: u64, offset: u64, length: u64) -> bool {
+    offset.checked_add(length).is_some_and(|end| end <= total && end <= i64::MAX as u64)
+}
+
+#[cfg(any(target_os = "android", test))]
 fn asset_extent_capacity(total: u64, offset: u64, length: u64, maximum: u64) -> Option<usize> {
-    let end = offset.checked_add(length)?;
-    if end > total || end > i64::MAX as u64 {
+    if !asset_extent_fits(total, offset, length) {
         return None;
     }
     buffer_length(length, maximum)
+}
+
+#[cfg(any(target_os = "android", test))]
+fn at_asset_position<S: std::io::Seek, R>(
+    stream: &mut S,
+    offset: u64,
+    read: impl FnOnce(&mut S) -> std::io::Result<R>,
+) -> std::io::Result<R> {
+    use std::io::{self, SeekFrom};
+
+    let saved = stream.stream_position()?;
+    let operation = (|| {
+        if stream.seek(SeekFrom::Start(offset))? != offset {
+            return Err(io::Error::other("APK asset did not reach requested extent"));
+        }
+        read(stream)
+    })();
+    if stream.seek(SeekFrom::Start(saved))? != saved {
+        return Err(io::Error::other("APK asset cursor could not be restored"));
+    }
+    operation
 }
 
 #[cfg(any(target_os = "android", test))]
@@ -34,19 +59,25 @@ fn read_exact_preserving_position(
     offset: u64,
     output: &mut [u8],
 ) -> std::io::Result<()> {
-    use std::io::{self, SeekFrom};
+    at_asset_position(stream, offset, |source| source.read_exact(output))
+}
 
-    let saved = stream.stream_position()?;
-    let operation = (|| {
-        if stream.seek(SeekFrom::Start(offset))? != offset {
-            return Err(io::Error::other("APK asset did not reach requested extent"));
-        }
-        stream.read_exact(output)
-    })();
-    if stream.seek(SeekFrom::Start(saved))? != saved {
-        return Err(io::Error::other("APK asset cursor could not be restored"));
+#[cfg(any(target_os = "android", test))]
+fn copy_exact_preserving_position(
+    stream: &mut (impl std::io::Read + std::io::Seek),
+    offset: u64,
+    length: u64,
+    output: &mut impl std::io::Write,
+) -> std::io::Result<()> {
+    if length == 0 {
+        return Ok(());
     }
-    operation
+    at_asset_position(stream, offset, |source| {
+        if std::io::copy(&mut source.take(length), output)? != length {
+            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "short APK asset range"));
+        }
+        Ok(())
+    })
 }
 
 #[cfg(target_os = "android")]
@@ -57,7 +88,10 @@ mod platform {
     use super::super::native_configuration::{
         ConfigurationChanges, NativeConfiguration, NativeConfigurationTracker,
     };
-    use super::{asset_extent_capacity, buffer_length, read_exact_preserving_position, valid_path};
+    use super::{
+        asset_extent_capacity, asset_extent_fits, buffer_length, copy_exact_preserving_position,
+        read_exact_preserving_position, valid_path,
+    };
     use crate::native::{SealedAppMemory, SealedMemoryGenerationError};
     use core::{
         ffi::{c_char, c_void, CStr},
@@ -343,6 +377,23 @@ mod platform {
             read_exact_preserving_position(self, offset, destination)
         }
 
+        pub(crate) fn validate_stream_extent(&self, offset: u64, length: u64) -> io::Result<()> {
+            if asset_extent_fits(self.len()?, offset, length) {
+                Ok(())
+            } else {
+                Err(io::Error::new(io::ErrorKind::InvalidInput, "APK asset stream extent"))
+            }
+        }
+
+        pub(crate) fn copy_validated_extent(
+            &mut self,
+            offset: u64,
+            length: u64,
+            output: &mut impl std::io::Write,
+        ) -> io::Result<()> {
+            copy_exact_preserving_position(self, offset, length, output)
+        }
+
         /// Stream only this APK asset range into newly sealed anonymous
         /// memory, without requesting a whole-asset buffer. This also works
         /// for a compressed asset without a file descriptor extent. Android
@@ -523,8 +574,35 @@ pub use platform::{AppAsset, AppAssetBuffer, AppAssetDir, AppAssets, AssetMode, 
 
 #[cfg(test)]
 mod tests {
-    use super::{buffer_length, read_exact_preserving_position, valid_path};
-    use std::io::{self, Cursor, Read, Seek, SeekFrom};
+    use super::{buffer_length, copy_exact_preserving_position, read_exact_preserving_position, valid_path};
+    use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
+
+    #[test]
+    fn stream_copy_preserves_source_cursor_after_output_error_or_short_input() {
+        struct Reject;
+        impl Write for Reject {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> io::Result<()> { Ok(()) }
+        }
+        let mut stream = Cursor::new(b"abcdef");
+        stream.set_position(3);
+        let mut output = Vec::new();
+        copy_exact_preserving_position(&mut stream, 1, 4, &mut output).unwrap();
+        assert_eq!(output, b"bcde");
+        assert_eq!(stream.position(), 3);
+        assert_eq!(
+            copy_exact_preserving_position(&mut stream, 1, 2, &mut Reject).unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe,
+        );
+        assert_eq!(stream.position(), 3);
+        assert_eq!(
+            copy_exact_preserving_position(&mut stream, 5, 2, &mut Vec::new()).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof,
+        );
+        assert_eq!(stream.position(), 3);
+    }
 
     #[test]
     fn positional_stream_read_restores_cursor_on_success_and_short_read() {
