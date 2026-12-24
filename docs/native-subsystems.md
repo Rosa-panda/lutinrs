@@ -130,3 +130,18 @@ without being consumed. It sends no packets and makes no DNS requests.
 
 References: [NDK networking](https://developer.android.com/ndk/reference/group/networking)
 and [AOSP libandroid socket binding](https://android.googlesource.com/platform/frameworks/base/+/1c42e7caeb0f/native/android/net.c).
+
+### Replace a timerfd schedule without a separate query
+
+`NativeTimer::replace_at` and `disarm_with_previous` pass the optional
+old-state slot to Bionic's existing timerfd ABI. The kernel snapshots the
+outgoing relative delay and period as it reprograms the same descriptor.
+This avoids a separate observation that can disagree with the swap.
+Unread expiration counts are cleared, previously delivered readiness may
+be stale, and the snapshot is not a restorable absolute phase. The
+disposable fixture verifies the old period, clearing an actually pending
+tick, disarming, and a fresh wake on the original ALooper token. This
+does not change the separate `PhaseAlignedTimer` delivery policy.
+
+References: [Bionic timerfd header](https://android.googlesource.com/platform/bionic/+/46cce4899/libc/include/sys/timerfd.h)
+and [Android common kernel timerfd, android14-6.1-2025-06_r9](https://android.googlesource.com/kernel/common/+/refs/tags/android14-6.1-2025-06_r9/fs/timerfd.c).

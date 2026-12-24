@@ -5862,9 +5862,43 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
         if timer.arm_at(wrong, None).is_ok() {
             return Err("absolute timer accepted a different clock domain".into());
         }
+        let past = TimerDeadline::at(timer.clock(), Duration::from_nanos(1))
+            .map_err(|e| e.to_string())?;
+        let period = Duration::from_secs(5);
+        timer.arm_at(past, Some(period)).map_err(|e| e.to_string())?;
+        let mut old_ready = false;
+        for _ in 0..10 {
+            let event = owner
+                .poll_once(Duration::from_millis(100))
+                .map_err(|e| e.to_string())?;
+            if matches!(event.event, PollEvent::Ready { token, events }
+                if token == timer_token && events.readable() && !events.error())
+            {
+                old_ready = true;
+                break;
+            }
+        }
+        let later = TimerDeadline::after(timer.clock(), Duration::from_secs(60))
+            .map_err(|e| e.to_string())?;
+        let previous = timer.replace_at(later, None).map_err(|e| e.to_string())?;
+        if !old_ready || previous.interval != Some(period)
+            || !previous.remaining.is_some_and(|remaining| remaining <= period)
+            || timer.read_expirations().map_err(|e| e.to_string())?.is_some()
+        {
+            return Err("timerfd schedule swap did not clear old unread periodic ticks".into());
+        }
+        let disarmed = timer.disarm_with_previous().map_err(|e| e.to_string())?;
+        if disarmed.interval.is_some() || disarmed.remaining.is_none()
+            || timer.schedule().map_err(|e| e.to_string())?.remaining.is_some()
+        {
+            return Err("timerfd disarm did not return and clear the replacement".into());
+        }
         let deadline = TimerDeadline::after(timer.clock(), Duration::from_millis(2))
             .map_err(|e| e.to_string())?;
-        timer.arm_at(deadline, None).map_err(|e| e.to_string())?;
+        let empty = timer.replace_at(deadline, None).map_err(|e| e.to_string())?;
+        if empty.remaining.is_some() || empty.interval.is_some() {
+            return Err("timerfd replacement of disarmed timer reported a schedule".into());
+        }
         let mut absolute_ready = false;
         for _ in 0..10 {
             let event = owner
@@ -5886,6 +5920,7 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
         {
             return Err("absolute native timer expiration missing".into());
         }
+        log::info!("LutinRS verified timerfd schedule swap preserved Looper registration and cleared old ticks");
         let mut boot = NativeTimer::new(TimerClock::BootTime).map_err(|e| e.to_string())?;
         boot.arm_after(Duration::from_secs(30), Some(Duration::from_secs(5)))
             .map_err(|e| e.to_string())?;

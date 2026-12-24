@@ -265,6 +265,26 @@ fn decode(time: Timespec) -> io::Result<Option<Duration>> {
     Ok((!duration.is_zero()).then_some(duration))
 }
 
+fn decode_schedule(spec: Itimerspec) -> io::Result<TimerSchedule> {
+    Ok(TimerSchedule {
+        remaining: decode(spec.value)?,
+        interval: decode(spec.interval)?,
+    })
+}
+
+fn arm_spec(first: Duration, interval: Option<Duration>) -> io::Result<Itimerspec> {
+    if first.is_zero() || interval.is_some_and(|duration| duration.is_zero()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "zero timer duration",
+        ));
+    }
+    Ok(Itimerspec {
+        interval: encode(interval.unwrap_or_default())?,
+        value: encode(first)?,
+    })
+}
+
 /// Nonblocking, close-on-exec kernel timer owned by the app. No implicit
 /// timer is armed until the app chooses a delay or deadline. A duplicate used by a
 /// Looper observes the same readiness but should not consume expirations.
@@ -303,29 +323,39 @@ impl NativeTimer {
         deadline: TimerDeadline,
         interval: Option<Duration>,
     ) -> io::Result<()> {
+        self.check_deadline(deadline)?;
+        self.arm(deadline.when, interval, TFD_TIMER_ABSTIME)
+    }
+
+    /// Replace an absolute schedule and capture the outgoing schedule in
+    /// one timerfd_settime call, without a separate gettime observation.
+    ///
+    /// The returned remaining delay is relative to the swap, even for an
+    /// old absolute deadline. It is not an expiration count or a way to
+    /// recover the old absolute phase. Unread counts are cleared. Existing
+    /// poll duplicates still refer to this timer; a previously returned
+    /// readiness event may be stale. Invalid input leaves it untouched.
+    pub fn replace_at(
+        &mut self,
+        deadline: TimerDeadline,
+        interval: Option<Duration>,
+    ) -> io::Result<TimerSchedule> {
+        self.check_deadline(deadline)?;
+        self.set_with_previous(arm_spec(deadline.when, interval)?, TFD_TIMER_ABSTIME)
+    }
+
+    fn check_deadline(&self, deadline: TimerDeadline) -> io::Result<()> {
         if deadline.clock != self.clock {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "timer deadline clock mismatch",
             ));
         }
-        self.arm(deadline.when, interval, TFD_TIMER_ABSTIME)
+        Ok(())
     }
 
     fn arm(&mut self, first: Duration, interval: Option<Duration>, flags: i32) -> io::Result<()> {
-        if first.is_zero() || interval.is_some_and(|duration| duration.is_zero()) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "zero timer duration",
-            ));
-        }
-        self.set(
-            Itimerspec {
-                interval: encode(interval.unwrap_or_default())?,
-                value: encode(first)?,
-            },
-            flags,
-        )
+        self.set(arm_spec(first, interval)?, flags)
     }
 
     /// Disarm and clear unread expirations from the old schedule.
@@ -333,9 +363,33 @@ impl NativeTimer {
         self.set(Itimerspec::default(), 0)
     }
 
+    /// Disarm and return the outgoing schedule from the same kernel call.
+    /// Like disarm, this clears unread counts; the snapshot is not a drain.
+    pub fn disarm_with_previous(&mut self) -> io::Result<TimerSchedule> {
+        self.set_with_previous(Itimerspec::default(), 0)
+    }
+
+    fn set_with_previous(&mut self, spec: Itimerspec, flags: i32) -> io::Result<TimerSchedule> {
+        let mut previous = Itimerspec::default();
+        self.set_raw(spec, flags, &mut previous)?;
+        // A malformed native snapshot is reported after the change; no
+        // rollback is attempted on that defensive error path.
+        decode_schedule(previous)
+    }
+
     fn set(&mut self, spec: Itimerspec, flags: i32) -> io::Result<()> {
-        // SAFETY: app-owned descriptor, known flag and native time layout.
-        if unsafe { timerfd_settime(self.file.as_raw_fd(), flags, &spec, ptr::null_mut()) } != 0 {
+        self.set_raw(spec, flags, ptr::null_mut())
+    }
+
+    fn set_raw(
+        &mut self,
+        spec: Itimerspec,
+        flags: i32,
+        previous: *mut Itimerspec,
+    ) -> io::Result<()> {
+        // SAFETY: app-owned descriptor, exact native layout and flags;
+        // callers pass null or an exclusive live output slot.
+        if unsafe { timerfd_settime(self.file.as_raw_fd(), flags, &spec, previous) } != 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(())
@@ -346,10 +400,7 @@ impl NativeTimer {
         if unsafe { timerfd_gettime(self.file.as_raw_fd(), &mut spec) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(TimerSchedule {
-            remaining: decode(spec.value)?,
-            interval: decode(spec.interval)?,
-        })
+        decode_schedule(spec)
     }
 
     pub fn try_clone_poll_fd(&self) -> io::Result<OwnedFd> {
@@ -622,6 +673,36 @@ mod tests {
             io::ErrorKind::TimedOut
         );
         assert!(ProcessCpuSample::checked(n(103), n(250), n(102), n(3)).is_err());
+    }
+
+    #[test]
+    fn replacement_returns_previous_kernel_schedule_and_clears_old_ticks() {
+        let clock = TimerClock::Monotonic;
+        let mut timer = NativeTimer::new(clock).unwrap();
+        let past = TimerDeadline::at(clock, Duration::from_nanos(1)).unwrap();
+        let period = Duration::from_secs(5);
+        timer.arm_at(past, Some(period)).unwrap();
+        let later = TimerDeadline::after(clock, Duration::from_secs(60)).unwrap();
+        let wrong = TimerDeadline::after(TimerClock::BootTime, period).unwrap();
+        assert_eq!(
+            timer.replace_at(wrong, None).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            timer.replace_at(later, Some(Duration::ZERO)).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        let old = timer.replace_at(later, None).unwrap();
+        assert_eq!(old.interval, Some(period));
+        assert!(old.remaining.is_some_and(|remaining| remaining <= period));
+        assert_eq!(timer.read_expirations().unwrap(), None);
+        let old = timer.disarm_with_previous().unwrap();
+        assert!(old.remaining.is_some());
+        assert_eq!(old.interval, None);
+        assert_eq!(
+            timer.disarm_with_previous().unwrap(),
+            TimerSchedule { remaining: None, interval: None }
+        );
     }
 
     #[test]
