@@ -834,3 +834,46 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateS
     };
     check().err().unwrap_or(0)
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateSegmentedWait(
+    _: *mut c_void, _: *mut c_void,
+) -> i32 {
+    use std::{net::UdpSocket, time::Duration};
+    use core::num::NonZeroU64;
+    use lutin_android_bridge::native::{
+        next_udp_datagram_size, ConnectedUdpBatchSender, DatagramParts, DatagramSendWait, NativeEventCounter,
+    };
+    let check = || -> Result<(), i32> {
+        let receiver = UdpSocket::bind("127.0.0.1:0").map_err(|_| 1)?;
+        let native = UdpSocket::bind("127.0.0.1:0").map_err(|_| 2)?;
+        native.connect(receiver.local_addr().map_err(|_| 3)?).map_err(|_| 4)?;
+        receiver.set_read_timeout(Some(Duration::from_secs(1))).map_err(|_| 5)?;
+        let mut sender = ConnectedUdpBatchSender::new(native).map_err(|_| 6)?;
+        let mut cancel = NativeEventCounter::new().map_err(|_| 7)?;
+        cancel.sender().map_err(|_| 8)?.notify(NonZeroU64::MIN).map_err(|_| 9)?;
+        let packets = [
+            DatagramParts { header: b"o", payload: b"ne" },
+            DatagramParts { header: b"", payload: b"ok" },
+        ];
+        if sender.wait_send_segmented_batch(&packets, Duration::ZERO, &cancel).map_err(|_| 10)?
+            != DatagramSendWait::Cancelled
+            || next_udp_datagram_size(&receiver).map_err(|_| 11)?.is_some()
+            || cancel.try_take().map_err(|_| 12)? != Some(NonZeroU64::MIN)
+        {
+            return Err(13);
+        }
+        if !matches!(sender.wait_send_segmented_batch(&packets, Duration::from_millis(900), &cancel)
+            .map_err(|_| 14)?, DatagramSendWait::Accepted(n) if n.get() == 2)
+        {
+            return Err(15);
+        }
+        let mut data = [0_u8; 8];
+        for expected in [b"one".as_slice(), b"ok".as_slice()] {
+            let count = receiver.recv(&mut data).map_err(|_| 16)?;
+            if &data[..count] != expected { return Err(17); }
+        }
+        Ok(())
+    };
+    check().err().unwrap_or(0)
+}

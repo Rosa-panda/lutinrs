@@ -27,6 +27,7 @@ send_wait='INSTRUMENTATION_RESULT: lutinrs_udp_send_wait=verified connected UDP 
 send_batch='INSTRUMENTATION_RESULT: lutinrs_udp_send_batch=verified scatter-gather datagrams and accepted prefix on private loopback only'
 segmented='INSTRUMENTATION_RESULT: lutinrs_udp_segmented=verified per-message UDP segmentation preserves private loopback datagrams and ordinary sends'
 scatter='INSTRUMENTATION_RESULT: lutinrs_udp_segmented_scatter=verified UDP segmentation directly from split app datagram slices on loopback'
+segment_wait='INSTRUMENTATION_RESULT: lutinrs_udp_segmented_wait=verified cancelled UDP segmentation preserves the signal and resumes on private loopback'
 tcp='INSTRUMENTATION_RESULT: lutinrs_tcp_info=verified TCP_INFO byte delta and send limitation times on private loopback only'
 tcp_wait='INSTRUMENTATION_RESULT: lutinrs_tcp_wait_cancel=verified cancelling a TCP scatter wait preserves unread loopback bytes and separate EOF'
 tcp_timeout='INSTRUMENTATION_RESULT: lutinrs_tcp_timeout=verified TCP_USER_TIMEOUT readback and reset on private loopback only'
@@ -49,6 +50,7 @@ if [[ "$mode" == socket ]]; then
     test "$(grep -Fxc "$send_wait" <<< "$result")" = 1
     test "$(grep -Fxc "$segmented" <<< "$result")" = 1
     test "$(grep -Fxc "$scatter" <<< "$result")" = 1
+    test "$(grep -Fxc "$segment_wait" <<< "$result")" = 1
     test "$(grep -Fxc "$same_socket" <<< "$result")" = 1
     test "$(grep -Fxc "$tcp" <<< "$result")" = 1
     test "$(grep -Fxc "$tcp_wait" <<< "$result")" = 1
@@ -69,6 +71,7 @@ else
     ! grep -Fxq "$send_wait" <<< "$result"
     ! grep -Fxq "$segmented" <<< "$result"
     ! grep -Fxq "$scatter" <<< "$result"
+    ! grep -Fxq "$segment_wait" <<< "$result"
     ! grep -Fxq "$same_socket" <<< "$result"
     ! grep -Fxq "$tcp" <<< "$result"
     ! grep -Fxq "$tcp_timeout" <<< "$result"

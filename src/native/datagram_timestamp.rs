@@ -466,13 +466,23 @@ impl ConnectedUdpBatchSender {
         datagrams: &[DatagramParts<'_>],
     ) -> io::Result<Option<core::num::NonZeroUsize>> {
         let (segment, total) = segmented_batch_layout(datagrams)?;
-        let empty = Iovec { base: ptr::null_mut(), len: 0 };
-        let mut iov = [empty; 2 * MAX_CONNECTED_DATAGRAM_SEND_BATCH];
-        for (parts, packet) in iov.as_chunks_mut::<2>().0.iter_mut().zip(datagrams) {
-            parts[0] = Iovec { base: packet.header.as_ptr().cast_mut().cast(), len: packet.header.len() };
-            parts[1] = Iovec { base: packet.payload.as_ptr().cast_mut().cast(), len: packet.payload.len() };
-        }
-        send_segmented_message(&self.0, &mut iov[..2 * datagrams.len()], total, segment, datagrams.len())
+        send_segmented_batch_prechecked(&self.0, datagrams, segment, total)
+    }
+
+    /// Wait for the first writable opportunity for a segmented batch.
+    /// Cancellation wins over simultaneously ready output and does not
+    /// consume the event counter. Shape is validated before polling.
+    /// A WouldBlock after readiness returns immediately. Use a positive
+    /// timeout only off the UI thread.
+    #[cfg(any(target_os = "android", test))]
+    pub fn wait_send_segmented_batch(
+        &mut self, datagrams: &[DatagramParts<'_>], timeout: std::time::Duration,
+        cancellation: &super::NativeEventCounter,
+    ) -> io::Result<DatagramSendWait> {
+        let (segment, total) = segmented_batch_layout(datagrams)?;
+        wait_connected_writable(&self.0, timeout, cancellation, || {
+            send_segmented_batch_prechecked(&self.0, datagrams, segment, total)
+        })
     }
 }
 
@@ -493,6 +503,21 @@ fn send_connected_segments(
     }
     let mut iov = [Iovec { base: payload.as_ptr().cast_mut().cast(), len: payload.len() }];
     send_segmented_message(socket, &mut iov, payload.len(), segment_bytes, count)
+}
+
+fn send_segmented_batch_prechecked(
+    socket: &UdpSocket,
+    datagrams: &[DatagramParts<'_>],
+    segment: core::num::NonZeroU16,
+    total: usize,
+) -> io::Result<Option<core::num::NonZeroUsize>> {
+    let empty = Iovec { base: ptr::null_mut(), len: 0 };
+    let mut iov = [empty; 2 * MAX_CONNECTED_DATAGRAM_SEND_BATCH];
+    for (parts, packet) in iov.as_chunks_mut::<2>().0.iter_mut().zip(datagrams) {
+        parts[0] = Iovec { base: packet.header.as_ptr().cast_mut().cast(), len: packet.header.len() };
+        parts[1] = Iovec { base: packet.payload.as_ptr().cast_mut().cast(), len: packet.payload.len() };
+    }
+    send_segmented_message(socket, &mut iov[..2 * datagrams.len()], total, segment, datagrams.len())
 }
 
 fn segmented_batch_layout(datagrams: &[DatagramParts<'_>]) -> io::Result<(core::num::NonZeroU16, usize)> {
@@ -570,21 +595,28 @@ fn wait_send_connected_batch(
     socket: &UdpSocket, datagrams: &[DatagramParts<'_>], timeout: std::time::Duration,
     cancellation: &super::NativeEventCounter,
 ) -> io::Result<DatagramSendWait> {
-    use super::fence_wait::{write_or_cancel_once, wait_until_ready, CancellableReadiness};
     check_send_shape(datagrams.len())?;
+    wait_connected_writable(socket, timeout, cancellation, || {
+        send_connected_batch(socket, datagrams).map(core::num::NonZeroUsize::new)
+    })
+}
+
+#[cfg(any(target_os = "android", test))]
+fn wait_connected_writable(
+    socket: &UdpSocket, timeout: std::time::Duration, cancellation: &super::NativeEventCounter,
+    mut offer: impl FnMut() -> io::Result<Option<core::num::NonZeroUsize>>,
+) -> io::Result<DatagramSendWait> {
+    use super::fence_wait::{write_or_cancel_once, wait_until_ready, CancellableReadiness};
     let cancel = cancellation.borrowed_poll_fd();
     let mut outcome = DatagramSendWait::TimedOut;
     wait_until_ready(timeout, std::time::Instant::now, |millis| {
         outcome = match write_or_cancel_once(socket.as_fd(), cancel, millis)?.0 {
             CancellableReadiness::Pending => return Ok(false),
             CancellableReadiness::Cancelled => DatagramSendWait::Cancelled,
-            CancellableReadiness::Ready => {
-                let sent = send_connected_batch(socket, datagrams)?;
-                match core::num::NonZeroUsize::new(sent) {
-                    Some(accepted) => DatagramSendWait::Accepted(accepted),
-                    None => DatagramSendWait::WouldBlock,
-                }
-            }
+            CancellableReadiness::Ready => match offer()? {
+                Some(accepted) => DatagramSendWait::Accepted(accepted),
+                None => DatagramSendWait::WouldBlock,
+            },
         };
         Ok(true)
     })?;
