@@ -162,6 +162,12 @@ The API 35 fixture compares current and maximum separately to the
 foreground Activity's SDK values; it does not exercise split screen or
 foldable hardware.
 
+For a stable layout that should reserve both system-bar and cutout space
+when bars hide, `app_current_window_layout` returns the current bounds and
+those combined insets from the same `WindowMetrics` object. This does not
+include the IME; query live keyboard insets separately for a focused editor.
+It does not show or hide system bars.
+
 ### Native window frame-rate preference
 
 `NativeWindow::request_frame_rate` submits a positive finite content rate

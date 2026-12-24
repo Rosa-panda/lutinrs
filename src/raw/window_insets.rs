@@ -1,5 +1,5 @@
 //! App-owned window inset queries and explicit keyboard visibility requests.
-use super::super::{Error, JValue};
+use super::super::{Error, JValue, OwnedRef};
 use super::{
     app_info::int_field,
     calls::{method_id, object_no_args},
@@ -61,6 +61,15 @@ impl AppWindowBounds {
     }
 }
 
+/// One current WindowMetrics snapshot for this app's own window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppWindowLayout {
+    pub bounds: AppWindowBounds,
+    /// Combined system bars and cutout insets ignoring visibility. The
+    /// keyboard is not a stable inset and is not included.
+    pub stable_system_insets: Insets,
+}
+
 /// Dark icons suitable for a light system bar background. Android decides
 /// the rendered contrast and can enforce edge-to-edge policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,8 +93,60 @@ impl MainThread<'_, '_> {
         let env = self.env();
         if env.android_api_level()? < 30 { return Ok(None); }
 
+        let metrics = unsafe { self.own_window_metrics(activity, kind) }?;
+        unsafe { self.window_bounds_from_metrics(metrics.ptr) }.map(Some)
+    }
+
+    /// Read the bounds and stable system-bar/cutout insets from the
+    /// same current metrics object. API 30 or newer. Does not alter
+    /// system-bar, cutout or IME visibility and does not read other windows.
+    ///
+    /// # Safety
+    /// Activity is a live app-owned Activity in this main-thread JNI frame.
+    pub unsafe fn app_current_window_layout(
+        &self, activity: NonNull<c_void>,
+    ) -> Result<Option<AppWindowLayout>, Error> {
+        let env = self.env();
+        if env.android_api_level()? < 30 { return Ok(None); }
+
+        let metrics = unsafe { self.own_window_metrics(activity, AppWindowBoundsKind::Current) }?;
+        let bounds = unsafe { self.window_bounds_from_metrics(metrics.ptr) }?;
+        let metrics_class = env.find_class(c"android/view/WindowMetrics")?;
+        let window_insets = unsafe { object_no_args(env, metrics.ptr, &metrics_class,
+            c"getWindowInsets", c"()Landroid/view/WindowInsets;", "WindowMetrics.getWindowInsets") }?;
+        let insets_class = env.find_class(c"android/view/WindowInsets")?;
+        let bits = self.inset_type(c"systemBars")? | self.inset_type(c"displayCutout")?;
+        let read = method_id(env, &insets_class, c"getInsetsIgnoringVisibility",
+            c"(I)Landroid/graphics/Insets;", "WindowInsets.getInsetsIgnoringVisibility")?;
+        let table = env.ready_table()?;
+        // SAFETY: obtain the exact public JNI call and deletion functions.
+        let (call, delete) = unsafe { (
+            addr_of!((*table).call_object_method_a).read(),
+            addr_of!((*table).delete_local_ref).read(),
+        ) };
+        let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        let args = [JValue { int: bits }];
+        // SAFETY: the object is the exact metrics' own WindowInsets. The
+        // type mask excludes IME by construction.
+        let raw = unsafe { call(env.ptr.as_ptr(), window_insets.ptr.as_ptr(), read.as_ptr(), args.as_ptr()) };
+        let value = env.owned_ref(raw, delete, "WindowInsets stable system insets")?;
+        let value_class = env.find_class(c"android/graphics/Insets")?;
+        let stable_system_insets = unsafe { Insets {
+            left: int_field(env, value.ptr, &value_class, c"left")?,
+            top: int_field(env, value.ptr, &value_class, c"top")?,
+            right: int_field(env, value.ptr, &value_class, c"right")?,
+            bottom: int_field(env, value.ptr, &value_class, c"bottom")?,
+        } };
+        Ok(Some(AppWindowLayout { bounds, stable_system_insets }))
+    }
+
+    unsafe fn own_window_metrics(
+        &self, activity: NonNull<c_void>, kind: AppWindowBoundsKind,
+    ) -> Result<OwnedRef<'_, '_>, Error> {
+        let env = self.env();
         let activity_class = env.find_class(c"android/app/Activity")?;
-        // SAFETY: the activity belongs to the caller; exact public getters.
+        // SAFETY: live app Activity and exact public SDK getters.
         let manager = unsafe { object_no_args(env, activity, &activity_class,
             c"getWindowManager", c"()Landroid/view/WindowManager;", "Activity.getWindowManager") }?;
         let window_manager = env.find_class(c"android/view/WindowManager")?;
@@ -93,10 +154,16 @@ impl MainThread<'_, '_> {
             AppWindowBoundsKind::Current => c"getCurrentWindowMetrics",
             AppWindowBoundsKind::Maximum => c"getMaximumWindowMetrics",
         };
-        let metrics = unsafe { object_no_args(env, manager.ptr, &window_manager, method,
-            c"()Landroid/view/WindowMetrics;", "WindowManager.windowMetrics") }?;
+        unsafe { object_no_args(env, manager.ptr, &window_manager, method,
+            c"()Landroid/view/WindowMetrics;", "WindowManager.windowMetrics") }
+    }
+
+    unsafe fn window_bounds_from_metrics(
+        &self, metrics: NonNull<c_void>,
+    ) -> Result<AppWindowBounds, Error> {
+        let env = self.env();
         let metrics_class = env.find_class(c"android/view/WindowMetrics")?;
-        let rect = unsafe { object_no_args(env, metrics.ptr, &metrics_class,
+        let rect = unsafe { object_no_args(env, metrics, &metrics_class,
             c"getBounds", c"()Landroid/graphics/Rect;", "WindowMetrics.getBounds") }?;
         let rect_class = env.find_class(c"android/graphics/Rect")?;
         // SAFETY: this is the Rect returned by the exact SDK getter.
@@ -106,7 +173,7 @@ impl MainThread<'_, '_> {
             int_field(env, rect.ptr, &rect_class, c"right")?,
             int_field(env, rect.ptr, &rect_class, c"bottom")?,
         ] };
-        AppWindowBounds::checked(edges).map(Some)
+        AppWindowBounds::checked(edges)
     }
 
     fn inset_type(&self, name: &CStr) -> Result<i32, Error> {

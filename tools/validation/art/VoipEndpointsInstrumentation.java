@@ -423,6 +423,19 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native boolean compareWindowBounds(
             Activity active, boolean maximum, int left, int top, int right, int bottom);
 
+    private static native boolean checkStableWindowLayoutNative(Activity active,
+            int left, int top, int right, int bottom,
+            int insetLeft, int insetTop, int insetRight, int insetBottom);
+
+    private static boolean compareStableWindowLayout(Activity active) {
+        android.view.WindowMetrics current = active.getWindowManager().getCurrentWindowMetrics();
+        android.graphics.Rect bounds = current.getBounds();
+        android.graphics.Insets insets = current.getWindowInsets().getInsetsIgnoringVisibility(
+                android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+        return checkStableWindowLayoutNative(active, bounds.left, bounds.top, bounds.right, bounds.bottom,
+                insets.left, insets.top, insets.right, insets.bottom);
+    }
+
     private static boolean compareWindowMetrics(Activity active) {
         android.view.WindowManager manager = active.getWindowManager();
         android.graphics.Rect current = manager.getCurrentWindowMetrics().getBounds();
@@ -654,21 +667,25 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             final AudioFocusFixtureActivity foreground = visible;
             final boolean[] displayModes = {false};
             final boolean[] windowMetrics = {false};
+            final boolean[] stableLayout = {false};
             final int[] rustFocus = {-1};
             runOnMainSync(new Runnable() {
                 @Override public void run() {
                     displayModes[0] = compareOwnDisplayModes(foreground);
                     windowMetrics[0] = compareWindowMetrics(foreground);
+                    stableLayout[0] = compareStableWindowLayout(foreground);
                     rustFocus[0] = verifyRustFocusOnlyRequest(foreground, foreground.getClassLoader());
                 }
             });
             if (rustFocus[0] != 0) throw new IllegalStateException("Rust focus-only request " + rustFocus[0]);
             if (!displayModes[0]) throw new IllegalStateException("Rust display mode catalog differs from SDK");
             if (!windowMetrics[0]) throw new IllegalStateException("Rust window bounds differ from SDK");
+            if (!stableLayout[0]) throw new IllegalStateException("Rust stable window layout differs from SDK");
             int floatRegion = verifyFloatArrayRegion(new float[] {59.94f, -0.0f, 144.0f}, new float[0]);
             if (floatRegion != 0) throw new IllegalStateException("Rust float array copy " + floatRegion);
             result.putString("lutinrs_jni_float_array",
                     "verified exact nonempty float values, signed zero, short refusal and empty array on ART");
+            result.putString("lutinrs_own_stable_window_layout", "verified stable system-bar and cutout insets from the current bounds snapshot against Android SDK");
             result.putString("lutinrs_own_window_bounds", "verified current and maximum app window bounds independently against the Android SDK");
             result.putString("lutinrs_own_display_modes",
                     "verified app display mode order, geometry and refresh against Android SDK");

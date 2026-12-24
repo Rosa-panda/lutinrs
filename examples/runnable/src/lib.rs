@@ -972,6 +972,21 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_compar
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_checkStableWindowLayoutNative(
+    raw: *mut c_void, _: *mut c_void, activity: *mut c_void,
+    left: i32, top: i32, right: i32, bottom: i32,
+    inset_left: i32, inset_top: i32, inset_right: i32, inset_bottom: i32,
+) -> u8 {
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 0; };
+    let Some(activity) = NonNull::new(activity) else { return 0; };
+    let Ok(Some(main)) = env.android_main_thread() else { return 0; };
+    let Ok(Some(layout)) = (unsafe { main.app_current_window_layout(activity) }) else { return 0; };
+    let insets = layout.stable_system_insets;
+    u8::from(layout.bounds.edges() == [left, top, right, bottom]
+        && [insets.left, insets.top, insets.right, insets.bottom] == [inset_left, inset_top, inset_right, inset_bottom])
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_ownDisplayModeReceipt(
     raw: *mut c_void,
     _: *mut c_void,

@@ -188,7 +188,7 @@ mod sharing;
 pub use notifications::{AppNotificationChannelPolicy, NotificationChannelGroupState, NotificationImportance, ReportedChannelImportance, TextNotification};
 #[path = "window_insets.rs"]
 mod window_insets;
-pub use window_insets::{AppSystemBarIcons, AppWindowBounds, AppWindowBoundsKind, AppWindowInsets, Insets};
+pub use window_insets::{AppSystemBarIcons, AppWindowBounds, AppWindowBoundsKind, AppWindowInsets, AppWindowLayout, Insets};
 #[path = "ui.rs"]
 mod ui;
 pub use ui::{HapticFeedback, ToastLength};
