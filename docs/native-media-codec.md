@@ -416,6 +416,23 @@ an exact two-sample AVC skip/seek sequence ending in EOF, and AAC preview
 and skip after replay on the same source. See [NDK extractor reference](https://developer.android.com/ndk/reference/group/media#amediaextractor_getsamplesize)
 and [AOSP extractor implementation](https://android.googlesource.com/platform/frameworks/av/+/android-cts-9.0_r2/media/ndk/NdkMediaExtractor.cpp).
 
+### Seek a bounded AAC track without reopening it
+
+`AacMediaExtractor::seek_sync` uses the public NDK sync modes through
+`MediaSyncSeek` and reports the actual validated access unit, leaving it
+positioned for preview, copy, or direct codec input. The AVC-specific
+`AvcSyncSeek` name remains valid. Out-of-range native timestamps are
+rejected without moving a successfully positioned sample. A native seek
+failure retires the extractor's ambiguous position. This does not seek or
+clear a decoder, PCM queue, or device stream; an app reusing its drained
+AAC decoder must call `restart_drained_aac` separately. Seek positions
+are not sample-accurate PCM trims or gapless playback guarantees.
+
+See [NDK media extractor seek](https://developer.android.com/ndk/reference/group/media#amediaextractor_seekto).
+The API 35 fixture uses a disposable app-owned synthetic MP4, checks
+previous/next/closest around a sample gap, and verifies the exact reported
+sample suffix reaches the same restarted decoder without reopening it.
+
 ### Inspect AVC timing before track selection
 
 `AvcMediaExtractor::track_format` returns an owned metadata snapshot

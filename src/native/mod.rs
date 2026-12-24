@@ -274,7 +274,7 @@ pub use image_reader::{AppRgbaFrame, AppRgbaImage, AppRgbaQueue, ImageQueueError
 mod media_container;
 #[cfg(target_os = "android")]
 pub use media_container::{
-    AacDecodeInput, AacMediaExtractor, AacMp4Muxer, AtomicAacError, AtomicAacMp4Muxer, AtomicAvcAacMp4Muxer, AtomicAvcError, AtomicAvcMp4Muxer, AvcDecodeInput, AvcMediaExtractor, AvcMp4Muxer, AvcSyncSeek, ExtractedSample, MediaContainerError, Mp4VideoOrientation,
+    AacDecodeInput, AacMediaExtractor, AacMp4Muxer, AtomicAacError, AtomicAacMp4Muxer, AtomicAvcAacMp4Muxer, AtomicAvcError, AtomicAvcMp4Muxer, AvcDecodeInput, AvcMediaExtractor, AvcMp4Muxer, AvcSyncSeek, ExtractedSample, MediaContainerError, MediaSyncSeek, Mp4VideoOrientation,
 };
 #[cfg(target_os = "android")]
 mod local_binder;

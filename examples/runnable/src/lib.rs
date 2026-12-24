@@ -4100,7 +4100,7 @@ fn verify_aac_container(
     packets: &[(Vec<u8>, u64)],
 ) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
-        AacAudioConfig, AacMediaExtractor, AacMp4Muxer, MediaContainerError, NativeAudioCodec,
+        AacAudioConfig, AacMediaExtractor, AacMp4Muxer, MediaContainerError, MediaSyncSeek, NativeAudioCodec,
     };
     static NEXT_FILE: AtomicUsize = AtomicUsize::new(0);
     let sequence = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
@@ -4144,8 +4144,14 @@ fn verify_aac_container(
     if extractor.track_count() != 1 {
         return Err("MP4 track count".into());
     }
-    if !matches!(extractor.rewind(), Err(MediaContainerError::NoTrackSelected)) {
-        return Err("native AAC extractor rewound before selecting a track".into());
+    use std::time::Duration;
+    if !matches!(extractor.rewind(), Err(MediaContainerError::NoTrackSelected))
+        || !matches!(
+            extractor.seek_sync(Duration::from_millis(1), MediaSyncSeek::Closest),
+            Err(MediaContainerError::NoTrackSelected)
+        )
+    {
+        return Err("native AAC extractor sought before selecting a track".into());
     }
     let extracted_format = extractor.select_aac_track(0)?;
     if extracted_format.int(c"sample-rate") != Some(48_000)
@@ -4216,7 +4222,37 @@ fn verify_aac_container(
     {
         return Err("AAC preview and skip did not preserve native sample order".into());
     }
+    let &[left, right, ..] = expected_samples.as_slice() else {
+        return Err("AAC seek fixture needs two distinct sync access units".into());
+    };
+    let interval = right.presentation_time_us - left.presentation_time_us;
+    if interval < 3 || !left.is_sync || !right.is_sync {
+        return Err("AAC fixture sample timestamps or flags cannot distinguish seek modes".into());
+    }
+    let between = Duration::from_micros((left.presentation_time_us + interval / 3) as u64);
+    let previous = extractor.seek_sync(between, MediaSyncSeek::Previous)?;
+    let next = extractor.seek_sync(between, MediaSyncSeek::Next)?;
+    if previous != Some(left) || next != Some(right)
+        || extractor.seek_sync(between, MediaSyncSeek::Closest)? != Some(left)
+    {
+        return Err(format!("native AAC seek modes selected unexpected units: prev={previous:?}, next={next:?}").into());
+    }
+    let target = Duration::from_micros(right.presentation_time_us as u64);
+    if extractor.seek_sync(target, MediaSyncSeek::Closest)? != Some(right)
+        || !matches!(
+            extractor.seek_sync(Duration::MAX, MediaSyncSeek::Closest),
+            Err(MediaContainerError::InvalidTimestamp)
+        )
+        || extractor.peek_sample()? != Some(right)
+    {
+        return Err("native AAC seek did not retain its positioned unit after overflow rejection".into());
+    }
+    decoder.restart_drained_aac()?;
+    if drain_aac_extractor(&mut extractor, &mut decoder)? != expected_samples[1..] {
+        return Err("AAC decoder replay after midstream seek did not match the expected suffix".into());
+    }
     decoder.close()?;
+    log::info!("LutinRS verified native AAC sync seek modes and exact suffix replay");
     log::info!("LutinRS verified native AAC rewind, preview and skip, and direct replay without reopening extractor or codec");
     log::info!("LutinRS verified direct AAC extractor-to-codec transfer");
     log::info!("LutinRS verified direct NDK own-file AAC MP4 container");

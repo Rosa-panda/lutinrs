@@ -782,7 +782,19 @@ impl AacMediaExtractor {
     /// The returned timestamp is the container's actual sample time.
     /// No attached decoder or downstream PCM queue is reset by this call.
     pub fn rewind(&mut self) -> Result<Option<ExtractedSample>, MediaContainerError> {
-        self.0.seek_native(std::time::Duration::ZERO, AvcSyncSeek::Closest)
+        self.0.seek_native(std::time::Duration::ZERO, MediaSyncSeek::Closest)
+    }
+
+    /// Reposition the selected AAC track on an Android-reported sync sample
+    /// without consuming it or reopening the source. The actual timestamp
+    /// may differ from the requested position. For decoder reuse, the app
+    /// must separately drain/restart the decoder and manage downstream PCM.
+    pub fn seek_sync(
+        &mut self,
+        position: std::time::Duration,
+        mode: MediaSyncSeek,
+    ) -> Result<Option<ExtractedSample>, MediaContainerError> {
+        self.0.seek_sync(position, mode)
     }
 
     /// Inspect the positioned unencrypted sample without consuming it or
@@ -852,12 +864,15 @@ pub enum AvcDecodeInput {
 
 /// Which native sync sample to choose around a requested media time.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AvcSyncSeek {
+pub enum MediaSyncSeek {
     Previous,
     Next,
     Closest,
 }
-impl AvcSyncSeek {
+/// Backward-compatible AVC name for the native sync seek mode.
+pub use self::MediaSyncSeek as AvcSyncSeek;
+
+impl MediaSyncSeek {
     fn native(self) -> i32 {
         match self {
             Self::Previous => 0,
@@ -914,12 +929,7 @@ impl AvcMediaExtractor {
         position: std::time::Duration,
         mode: AvcSyncSeek,
     ) -> Result<Option<ExtractedSample>, MediaContainerError> {
-        let sample = self.0.seek_native(position, mode)?;
-        if sample.is_some_and(|sample| !sample.is_sync) {
-            self.0.poisoned = true;
-            return Err(MediaContainerError::InvalidPacket);
-        }
-        Ok(sample)
+        self.0.seek_sync(position, mode)
     }
 
     /// Inspect the positioned unencrypted sample without consuming it or
@@ -1103,10 +1113,23 @@ impl RegularMediaExtractor {
         Ok(Some(sample))
     }
 
+    fn seek_sync(
+        &mut self,
+        position: std::time::Duration,
+        mode: MediaSyncSeek,
+    ) -> Result<Option<ExtractedSample>, MediaContainerError> {
+        let sample = self.seek_native(position, mode)?;
+        if sample.is_some_and(|sample| !sample.is_sync) {
+            self.poisoned = true;
+            return Err(MediaContainerError::InvalidPacket);
+        }
+        Ok(sample)
+    }
+
     fn seek_native(
         &mut self,
         position: std::time::Duration,
-        mode: AvcSyncSeek,
+        mode: MediaSyncSeek,
     ) -> Result<Option<ExtractedSample>, MediaContainerError> {
         if self.poisoned {
             return Err(MediaContainerError::Poisoned);
