@@ -2,6 +2,10 @@ package dev.lutinrs.runnable;
 
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.app.job.JobInfo;
+import android.app.job.JobParameters;
+import android.app.job.JobScheduler;
+import android.app.job.JobService;
 import android.app.usage.UsageStatsManager;
 import android.app.Application;
 import android.app.Instrumentation;
@@ -38,6 +42,7 @@ import java.util.concurrent.TimeUnit;
 public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkProtectedBinding(Context context);
     private static native int checkDirectBoot(Object context);
+    private static native int checkJobReason(Object scheduler, int jobId, int expected);
     private static native int checkBatterySnapshot(Context context, int level, int scale,
                                                    int status, int plugged);
     private static native long decodeWindowInsets(Object insetEvent);
@@ -498,6 +503,34 @@ public final class TelecomBindingProbe extends Instrumentation {
         return nativeStatus;
     }
 
+    public static final class InertJobService extends JobService {
+        @Override public boolean onStartJob(JobParameters params) { return false; }
+        @Override public boolean onStopJob(JobParameters params) { return false; }
+    }
+
+    private static int compareJobReason(Context context) {
+        final JobScheduler defaultScheduler = context.getSystemService(JobScheduler.class);
+        if (defaultScheduler == null) return 1;
+        final JobScheduler scoped = defaultScheduler.forNamespace("lutinrs-reason-fixture");
+        final int jobId = 127941;
+        final int absent = JobScheduler.PENDING_JOB_REASON_INVALID_JOB_ID;
+        final ComponentName service = new ComponentName(context, InertJobService.class);
+        final JobInfo job = new JobInfo.Builder(jobId, service)
+            .setMinimumLatency(TimeUnit.HOURS.toMillis(1))
+            .build();
+        try {
+            if (scoped.schedule(job) != JobScheduler.RESULT_SUCCESS) return 2;
+            final int expected = scoped.getPendingJobReason(jobId);
+            if (expected < 0 || checkJobReason(scoped, jobId, expected) != 0) return 3;
+            if (defaultScheduler.getPendingJobReason(jobId) != absent
+                || checkJobReason(defaultScheduler, jobId, absent) != 0) return 4;
+            if (checkJobReason(new Object(), jobId, Integer.MIN_VALUE) != 0) return 5;
+            return checkJobReason(scoped, jobId + 1, absent);
+        } finally {
+            scoped.cancel(jobId);
+        }
+    }
+
     private static int compareDirectBoot(Context context) {
         final Context device = context.createDeviceProtectedStorageContext();
         if (!device.isDeviceProtectedStorage()) return 1;
@@ -553,6 +586,9 @@ public final class TelecomBindingProbe extends Instrumentation {
             && reportStep(output, "lutinrs_direct_boot_state",
                           "verified app Direct Boot storage scope, absent service and exception identity",
                           compareDirectBoot(context))
+            && reportStep(output, "lutinrs_app_job_reason",
+                          "verified one pending app job against the Android SDK in its exact namespace",
+                          compareJobReason(context))
             && reportStep(output, "lutinrs_borrowed_window_insets",
                           "verified exact app-view WindowInsets and gesture geometries without changing listener return",
                           checkWindowInsetsEvent(context))

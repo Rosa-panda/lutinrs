@@ -5,7 +5,7 @@ import unittest
 import xml.etree.ElementTree as ET
 
 from build_binding_probe_apk import (
-    ANDROID, BIND_TELECOM, NULL_SERVICE, OWN_CALLS, PACKAGE, PRIVATE_SERVICE, PROBE, RUST_SERVICE, SERVICE,
+    ANDROID, BIND_JOB, BIND_TELECOM, JOB_SERVICE, NULL_SERVICE, OWN_CALLS, PACKAGE, PRIVATE_SERVICE, PROBE, RUST_SERVICE, SERVICE,
     manifest_from_overlay, verify_manifest,
 )
 
@@ -26,12 +26,14 @@ class BindingProbeManifestTests(unittest.TestCase):
             self.assertEqual([c.tag for c in xml], ["uses-sdk", "uses-permission", "application", "instrumentation"])
             self.assertEqual(xml.find("uses-permission").attrib, {f"{{{ANDROID}}}name": OWN_CALLS})
             services = xml.findall(".//service")
-            self.assertEqual(len(services), 4)
+            self.assertEqual(len(services), 5)
             expected = {f"{{{ANDROID}}}name": PRIVATE_SERVICE, f"{{{ANDROID}}}exported": "false"}
             self.assertEqual(services[0].get(f"{{{ANDROID}}}permission"), BIND_TELECOM)
             self.assertEqual(services[1].attrib, expected)
             self.assertEqual(services[2].attrib, {**expected, f"{{{ANDROID}}}name": NULL_SERVICE})
             self.assertEqual(services[3].attrib, {**expected, f"{{{ANDROID}}}name": RUST_SERVICE})
+            self.assertEqual(services[4].attrib, {**expected, f"{{{ANDROID}}}name": JOB_SERVICE,
+                                                 f"{{{ANDROID}}}permission": BIND_JOB})
 
     def test_signed_tree_rejects_weakened_or_additional_components(self):
         private = f'''    E: service (line=12)
@@ -40,6 +42,7 @@ class BindingProbeManifestTests(unittest.TestCase):
 '''
         null_service = private.replace(PRIVATE_SERVICE, NULL_SERVICE)
         rust_service = private.replace(PRIVATE_SERVICE, RUST_SERVICE)
+        job = private.replace(PRIVATE_SERVICE, JOB_SERVICE) + f'      A: android:permission(0x01010006)="{BIND_JOB}"\n'
         tree = f'''    E: service (line=8)
       A: android:name(0x01010003)="{SERVICE}"
       A: android:permission(0x01010006)="{BIND_TELECOM}"
@@ -47,7 +50,7 @@ class BindingProbeManifestTests(unittest.TestCase):
       E: intent-filter (line=9)
         E: action (line=10)
           A: android:name(0x01010003)="android.telecom.ConnectionService"
-{private}{null_service}{rust_service}    E: instrumentation (line=14)
+{private}{null_service}{rust_service}{job}    E: instrumentation (line=14)
       A: android:name(0x01010003)="{PROBE}"
       A: android:targetPackage(0x01010021)="{PACKAGE}"
 '''
@@ -61,6 +64,9 @@ class BindingProbeManifestTests(unittest.TestCase):
             tree.replace(null_service, private),
             tree.replace(null_service, ""),
             tree.replace(rust_service, ""),
+            tree.replace(job, ""),
+            tree.replace(BIND_JOB, "android.permission.INTERNET"),
+            tree.replace(job, job.replace("0x0\n", "0xffffffff\n")),
             tree.replace(private, private.replace("0x0\n", "0xffffffff\n")),
             tree.replace(private, private + private),
             tree.replace(private, private + '      A: android:permission(0x01010006)="android.permission.INTERNET"\n'),

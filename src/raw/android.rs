@@ -96,6 +96,9 @@ pub use battery::{AppBatteryChargeStatus, AppBatteryLevel, AppBatterySnapshot};
 #[path = "direct_boot.rs"]
 mod direct_boot;
 pub use direct_boot::AppDirectBootState;
+#[path = "job_pending_reason.rs"]
+mod job_pending_reason;
+pub use job_pending_reason::AppJobPendingReason;
 #[path = "power.rs"]
 mod power;
 pub use power::{AppPowerInfo, ThermalStatus};

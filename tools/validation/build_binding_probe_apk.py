@@ -20,6 +20,8 @@ RUST_SERVICE = f"{PACKAGE}.RustPrivateService"
 PROBE = "dev.lutinrs.runnable.TelecomBindingProbe"
 OWN_CALLS = "android.permission.MANAGE_OWN_CALLS"
 BIND_TELECOM = "android.permission.BIND_TELECOM_CONNECTION_SERVICE"
+JOB_SERVICE = f"{PROBE}$InertJobService"
+BIND_JOB = "android.permission.BIND_JOB_SERVICE"
 ANDROID = "http://schemas.android.com/apk/res/android"
 
 
@@ -37,6 +39,8 @@ def manifest_from_overlay(overlay, output):
     app.attrib.update({attr("extractNativeLibs"): "true", attr("usesCleartextTraffic"): "false"})
     for name in (PRIVATE_SERVICE, NULL_SERVICE, RUST_SERVICE):
         ET.SubElement(app, "service", {attr("name"): name, attr("exported"): "false"})
+    ET.SubElement(app, "service", {attr("name"): JOB_SERVICE, attr("exported"): "false",
+                                   attr("permission"): BIND_JOB})
     version = ET.Element("uses-sdk", {attr("minSdkVersion"): "34", attr("targetSdkVersion"): "35"})
     permission = ET.Element("uses-permission", {attr("name"): OWN_CALLS})
     root.insert(0, version)
@@ -55,7 +59,7 @@ def verify_manifest(tree, badging, abi):
     def has_attribute(block, name, value):
         return bool(re.search(r'android:' + name + r'[^=]*="' + re.escape(value) + r'"(?:\s|$)', block))
     protected = [block for block in services if has_attribute(block, "name", SERVICE)]
-    if (len(services) != 4 or len(protected) != 1
+    if (len(services) != 5 or len(protected) != 1
             or not has_attribute(protected[0], "permission", BIND_TELECOM)
             or not re.search(r"android:exported[^=]*=\(type 0x12\)0xffffffff(?:\s|$)", protected[0])
             or not has_attribute(tree, "name", "android.telecom.ConnectionService")):
@@ -66,6 +70,10 @@ def verify_manifest(tree, badging, abi):
                 or not re.search(r"android:exported[^=]*=\(type 0x12\)0x0(?:\s|$)", private[0])
                 or "android:permission" in private[0]):
             raise ValueError("binding probe lacks an exact non-exported fixture service")
+    job = [block for block in services if has_attribute(block, "name", JOB_SERVICE)]
+    if (len(job) != 1 or not has_attribute(job[0], "permission", BIND_JOB)
+            or not re.search(r"android:exported[^=]*=\(type 0x12\)0x0(?:\s|$)", job[0])):
+        raise ValueError("binding probe lacks the exact protected job fixture")
     if (len(instruments) != 1 or not has_attribute(instruments[0], "name", PROBE)
             or not has_attribute(instruments[0], "targetPackage", PACKAGE)):
         raise ValueError("binding probe lacks exact self-target instrumentation")
