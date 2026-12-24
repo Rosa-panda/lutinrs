@@ -7,12 +7,13 @@ use super::{
     ASensor_isWakeUpSensor, Duration, FdToken, LoopError, Manager, MaybeUninit, NativeLooper,
     NonNull, PollOutcome, Queue, RawEvent, Sensor, SensorBatch, SensorEpoch, SensorError, TimerClock,
 };
-use crate::native::sensor_types::{accept_ambient_light_sample, accept_humidity_sample, accept_pressure_sample, accept_proximity_sample};
-use crate::native::{AmbientLightProperties, AmbientLightSample, HumidityProperties, HumiditySample, MotionReportingMode, PressureProperties, PressureSample, ProximityProperties, ProximitySample, ProximityWakePolicy};
+use crate::native::sensor_types::{accept_ambient_light_sample, accept_ambient_temperature_sample, accept_humidity_sample, accept_pressure_sample, accept_proximity_sample};
+use crate::native::{AmbientLightProperties, AmbientLightSample, AmbientTemperatureProperties, AmbientTemperatureSample, HumidityProperties, HumiditySample, MotionReportingMode, PressureProperties, PressureSample, ProximityProperties, ProximitySample, ProximityWakePolicy};
 
 const LIGHT: i32 = 5;
 const PRESSURE: i32 = 6;
 const HUMIDITY: i32 = 12;
+const AMBIENT_TEMPERATURE: i32 = 13;
 const PROXIMITY: i32 = 8;
 const MAX_READ: usize = 32;
 
@@ -136,6 +137,31 @@ impl AppMotionSensors {
     ) -> Result<HumiditySensorQueue<'owner>, SensorError> {
         Ok(HumiditySensorQueue(ScalarSensorQueue::new(self, owner, HUMIDITY)?))
     }
+
+    /// Inspect an ambient sensor; do not fall back to a legacy, battery
+    /// or CPU temperature source if it is absent.
+    pub fn ambient_temperature_properties(&self) -> Result<Option<AmbientTemperatureProperties>, SensorError> {
+        let Some(sensor) = select_sensor(self.app_manager()?, AMBIENT_TEMPERATURE, ProximityWakePolicy::PlatformDefault) else {
+            return Ok(None);
+        };
+        // SAFETY: system-owned sensor selected from the app's live manager.
+        let (resolution, reporting, wake) = unsafe {
+            (ASensor_getResolution(sensor.as_ptr()), ASensor_getReportingMode(sensor.as_ptr()),
+             ASensor_isWakeUpSensor(sensor.as_ptr()))
+        };
+        Ok(Some(AmbientTemperatureProperties {
+            resolution_celsius: (resolution.is_finite() && resolution > 0.0).then_some(resolution),
+            reporting_mode: MotionReportingMode::from(reporting),
+            wake_up_sensor: wake,
+        }))
+    }
+
+    /// Open an empty app-owned ambient temperature queue.
+    pub fn open_ambient_temperature<'owner>(
+        &self, owner: &'owner mut NativeLooper,
+    ) -> Result<AmbientTemperatureSensorQueue<'owner>, SensorError> {
+        Ok(AmbientTemperatureSensorQueue(ScalarSensorQueue::new(self, owner, AMBIENT_TEMPERATURE)?))
+    }
 }
 
 /// App-owned proximity queue tied to its native worker's Looper. Users
@@ -222,6 +248,25 @@ impl HumiditySensorQueue<'_> {
     pub fn close(&mut self) -> Result<(), SensorError> { self.0.close() }
 }
 
+/// Ambient air temperature on the calling worker's app-local queue.
+pub struct AmbientTemperatureSensorQueue<'owner>(ScalarSensorQueue<'owner>);
+
+impl AmbientTemperatureSensorQueue<'_> {
+    pub fn token(&self) -> FdToken { self.0.token() }
+    pub fn poll_once(&mut self, timeout: Duration) -> Result<PollOutcome, LoopError> {
+        self.0.poll_once(timeout)
+    }
+    pub fn enable(&mut self) -> Result<(), SensorError> {
+        self.0.enable(ProximityWakePolicy::PlatformDefault)
+    }
+    pub fn disable(&mut self) -> Result<bool, SensorError> { self.0.disable() }
+    /// Read ambient Celsius values; valid values below zero are retained.
+    pub fn read(&mut self, output: &mut [AmbientTemperatureSample]) -> Result<SensorBatch, SensorError> {
+        self.0.read(output, accept_ambient_temperature_sample)
+    }
+    pub fn close(&mut self) -> Result<(), SensorError> { self.0.close() }
+}
+
 struct ScalarSensorQueue<'owner> {
     kind: i32,
     manager: NonNull<Manager>,
@@ -291,7 +336,7 @@ impl<'owner> ScalarSensorQueue<'owner> {
             let (kind, version) = unsafe { (addr_of!((*p).kind).read(), addr_of!((*p).version).read()) };
             if kind != self.kind || version != core::mem::size_of::<RawEvent>() as i32 { continue; }
             // SAFETY: initialized header and first float of the documented
-            // light/pressure/humidity/distance union. Never read vector fields or padding.
+            // environmental scalar/distance union. Never read vector fields or padding.
             let (handle, timestamp, value) = unsafe {
                 (addr_of!((*p).sensor).read(), addr_of!((*p).timestamp).read(),
                  addr_of!((*p).data.scalar).read())

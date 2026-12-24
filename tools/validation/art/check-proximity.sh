@@ -27,6 +27,7 @@ cleanup() {
     set_sensor light 30 || true
     set_sensor pressure 1013.25 || true
     set_sensor humidity 31 || true
+    set_sensor temperature 21 || true
 }
 trap cleanup EXIT
 adb_ci shell am instrument -w -r -e proximityFixture true "$component" >"$out" &
@@ -99,4 +100,19 @@ instrument=
 result=$(tr -d '\r' < "$out")
 printf '%s\n' "$result"
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_humidity=verified ordered virtual relative humidity percent through an app NDK Looper' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1
+
+set_sensor temperature 21
+adb_ci shell am force-stop "$package"
+adb_ci shell am instrument -w -r -e ambientTemperatureFixture true "$component" >"$out" &
+instrument=$!
+wait_for_marker 'LutinRS ambient temperature CI queue ready'
+set_sensor temperature -5.5
+wait_for_marker 'LutinRS ambient temperature CI received first celsius sample'
+set_sensor temperature 17.25
+wait "$instrument"
+instrument=
+result=$(tr -d '\r' < "$out")
+printf '%s\n' "$result"
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_ambient_temperature=verified ordered virtual ambient Celsius including a negative value through an app NDK Looper' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1

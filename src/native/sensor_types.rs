@@ -184,6 +184,40 @@ pub struct AmbientLightSample {
     pub lux: f32,
 }
 
+/// Passive description of the air temperature sensor, not internal device temperature.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AmbientTemperatureProperties {
+    pub resolution_celsius: Option<f32>,
+    pub reporting_mode: MotionReportingMode,
+    pub wake_up_sensor: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AmbientTemperatureSample {
+    pub timestamp_nanos: i64,
+    pub celsius: f32,
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn accept_ambient_temperature_sample(
+    epoch: &mut SensorEpoch, handle: i32, timestamp_nanos: i64, celsius: f32,
+) -> Option<AmbientTemperatureSample> {
+    (celsius >= -273.15 && epoch.accept(handle, timestamp_nanos, [celsius, 0.0, 0.0]))
+        .then_some(AmbientTemperatureSample { timestamp_nanos, celsius })
+}
+
+#[cfg(test)]
+#[test]
+fn ambient_temperature_preserves_negative_celsius_and_rejects_invalid_data() {
+    let mut epoch = SensorEpoch::new(Some(8), 100);
+    for bad in [-274.0, f32::NAN, f32::INFINITY] {
+        assert_eq!(accept_ambient_temperature_sample(&mut epoch, 8, 200, bad), None);
+    }
+    assert_eq!(accept_ambient_temperature_sample(&mut epoch, 8, 105, -5.5),
+        Some(AmbientTemperatureSample { timestamp_nanos: 105, celsius: -5.5 }));
+    assert_eq!(accept_ambient_temperature_sample(&mut epoch, 8, 99, 20.0), None);
+}
+
 /// Passive description of the default ambient humidity sensor.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HumidityProperties {
