@@ -9,6 +9,7 @@ on:
       - 'tools/validation/native_lifecycle.py'
       - 'tools/validation/test_native_lifecycle.py'
       - 'tools/validation/check-ndk-activity.sh'
+      - 'tools/validation/check-ndk-jni-layout.sh'
       - 'tools/validation/check-emulator-callback.sh'
       - 'tools/validation/check_callback_apk.py'
       - 'tools/validation/check-ndk-aaudio.sh'
@@ -126,6 +127,7 @@ jobs:
           sh ../../tools/validation/check-ndk-choreographer.sh
           sh ../../tools/validation/check-ndk-camera-metadata.sh
           sh ../../tools/validation/check-ndk-activity.sh
+          sh ../../tools/validation/check-ndk-jni-layout.sh
           cargo fetch --locked --target x86_64-linux-android
           CARGO_NET_OFFLINE=true cargo apk build --target x86_64-linux-android
           # cargo-apk caches hashed intermediates under a private build layout.

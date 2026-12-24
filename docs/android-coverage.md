@@ -63,6 +63,8 @@ offline APK/ABI check is not a physical test.
 
 ### First direct-ABI evidence
 
+The Android emulator workflow runs the JNI header layout and signature
+checks on all four ABIs. To reproduce just that check locally:
 `ANDROID_NDK_HOME=/path/to/ndk sh tools/validation/check-ndk-jni-layout.sh`
 checks slot offsets and prototypes with the NDK's compiler and header on
 Android arm64, armv7, x86, and x86_64. This passed with NDK r27c.
