@@ -131,6 +131,66 @@ if (( api >= 29 )); then
             { printf '%s\n' "$output" >&2; exit 1; }
     fi
 fi
+# Send one harmless synthetic touch to the foreground disposable fixture.
+# Require both projections in the exact same app PID and settled instance.
+foreground=$(adb_cmd shell dumpsys activity activities)
+if ! grep -Eq '(mResumedActivity|topResumedActivity).*dev[.]lutinrs[.]nativecore/android[.]app[.]NativeActivity' <<< "$foreground"; then
+    printf 'Refusing synthetic input: disposable native fixture is not foreground.\n' >&2
+    exit 1
+fi
+focused=0
+last_focus=''
+for ((attempt=0;attempt<12;attempt++)); do
+    observed=$(adb_cmd shell pidof -s "$package" | tr -d '\r' || true)
+    [[ "$observed" == "$pid" ]] || break
+    focus_log=$(adb_cmd logcat -d -v threadtime --pid="$pid" -s 'lutinrs-native:I' '*:S')
+    # Latest focus transition of the exact native lifecycle instance.
+    last_focus=$(awk -v id="$instance" '
+        $0 ~ ("LutinRS own native window focus gained instance=" id "$") { state="gained" }
+        $0 ~ ("LutinRS own native window focus lost instance=" id "$") { state="lost" }
+        END { print state }
+    ' <<< "$focus_log")
+    if [[ "$last_focus" == gained ]]; then
+        focused=1
+        break
+    fi
+    sleep 0.25
+done
+if (( ! focused )); then
+    printf 'Refusing synthetic input: disposable native window was not focused (PID %s, instance %s, latest focus %s).\n' \
+        "$pid" "$instance" "${last_focus:-unobserved}" >&2
+    exit 1
+fi
+# This private test Activity fills the display; use its center rather than
+# hard-coding a coordinate that could fall in a system bar on a small AVD.
+size=$(adb_cmd shell wm size | tr -d '\r' | awk '/^(Physical|Override) size: [0-9]+x[0-9]+$/ {last=$3} END {print last}')
+if [[ ! "$size" =~ ^([1-9][0-9]{1,3})x([1-9][0-9]{1,3})$ ]]; then
+    printf 'Refusing synthetic input: cannot verify disposable emulator display size.\n' >&2
+    exit 1
+fi
+x=$((BASH_REMATCH[1] / 2))
+y=$((BASH_REMATCH[2] / 2))
+# Recheck own foreground after the focus/display queries.
+foreground=$(adb_cmd shell dumpsys activity activities)
+grep -Eq '(mResumedActivity|topResumedActivity).*dev[.]lutinrs[.]nativecore/android[.]app[.]NativeActivity' <<< "$foreground"
+adb_cmd shell input touchscreen tap "$x" "$y"
+input_verified=0
+for ((attempt=0;attempt<16;attempt++)); do
+    output=$(adb_cmd logcat -d -v threadtime --pid="$pid" -s 'lutinrs-native:I' '*:S')
+    if grep -Eq "LutinRS verified own native motion projection down instance=$instance$" <<< "$output" \
+        && grep -Eq "LutinRS verified own native motion projection up instance=$instance$" <<< "$output" \
+        && python3 "$validator" input-finished "$pid" --instance "$instance" <<<"$output" \
+        && ! grep -q "LutinRS native input queue read error" <<<"$output"; then
+        input_verified=1
+        break
+    fi
+    sleep 0.5
+done
+if (( ! input_verified )); then printf '%s\n' "$output" >&2; exit 1; fi
+printf 'Own native input projection and managed queue teardown verified PID %s instance %s.\n' "$pid" "$instance"
+
+# A density override can trigger transient window focus changes. Run this
+# separate configuration check only after the focused touch has completed.
 # Require fresh main-thread notifications on the same Activity (not startup
 # markers or a replacement with newly read resources).
 density_transition() {
@@ -169,61 +229,6 @@ restore_density
 trap - EXIT
 printf 'Native resource tracker verified both density changes without recreating PID %s instance %s.\n' "$pid" "$instance"
 
-# Send one harmless synthetic touch to the foreground disposable fixture.
-# Require both projections in the exact same app PID and settled instance.
-foreground=$(adb_cmd shell dumpsys activity activities)
-if ! grep -Eq '(mResumedActivity|topResumedActivity).*dev[.]lutinrs[.]nativecore/android[.]app[.]NativeActivity' <<< "$foreground"; then
-    printf 'Refusing synthetic input: disposable native fixture is not foreground.\n' >&2
-    exit 1
-fi
-focused=0
-for ((attempt=0;attempt<12;attempt++)); do
-    observed=$(adb_cmd shell pidof -s "$package" | tr -d '\r' || true)
-    [[ "$observed" == "$pid" ]] || break
-    focus_log=$(adb_cmd logcat -d -v threadtime --pid="$pid" -s 'lutinrs-native:I' '*:S')
-    # Latest focus transition of the exact native lifecycle instance.
-    last_focus=$(awk -v id="$instance" '
-        $0 ~ ("LutinRS own native window focus gained instance=" id "$") { state="gained" }
-        $0 ~ ("LutinRS own native window focus lost instance=" id "$") { state="lost" }
-        END { print state }
-    ' <<< "$focus_log")
-    if [[ "$last_focus" == gained ]]; then
-        focused=1
-        break
-    fi
-    sleep 0.25
-done
-if (( ! focused )); then
-    printf 'Refusing synthetic input: no current focus callback from the disposable native window.\n' >&2
-    exit 1
-fi
-# This private test Activity fills the display; use its center rather than
-# hard-coding a coordinate that could fall in a system bar on a small AVD.
-size=$(adb_cmd shell wm size | tr -d '\r' | awk '/^(Physical|Override) size: [0-9]+x[0-9]+$/ {last=$3} END {print last}')
-if [[ ! "$size" =~ ^([1-9][0-9]{1,3})x([1-9][0-9]{1,3})$ ]]; then
-    printf 'Refusing synthetic input: cannot verify disposable emulator display size.\n' >&2
-    exit 1
-fi
-x=$((BASH_REMATCH[1] / 2))
-y=$((BASH_REMATCH[2] / 2))
-# Recheck own foreground after the focus/display queries.
-foreground=$(adb_cmd shell dumpsys activity activities)
-grep -Eq '(mResumedActivity|topResumedActivity).*dev[.]lutinrs[.]nativecore/android[.]app[.]NativeActivity' <<< "$foreground"
-adb_cmd shell input touchscreen tap "$x" "$y"
-input_verified=0
-for ((attempt=0;attempt<16;attempt++)); do
-    output=$(adb_cmd logcat -d -v threadtime --pid="$pid" -s 'lutinrs-native:I' '*:S')
-    if grep -Eq "LutinRS verified own native motion projection down instance=$instance$" <<< "$output" \
-        && grep -Eq "LutinRS verified own native motion projection up instance=$instance$" <<< "$output" \
-        && python3 "$validator" input-finished "$pid" --instance "$instance" <<<"$output" \
-        && ! grep -q "LutinRS native input queue read error" <<<"$output"; then
-        input_verified=1
-        break
-    fi
-    sleep 0.5
-done
-if (( ! input_verified )); then printf '%s\n' "$output" >&2; exit 1; fi
-printf 'Own native input projection and managed queue teardown verified PID %s instance %s.\n' "$pid" "$instance"
 # Induce an unwind only in the disposable app's opted-in input handler.
 # Android must remove that window normally without wedging its input queue.
 verify_native_input_panic_exit() {
