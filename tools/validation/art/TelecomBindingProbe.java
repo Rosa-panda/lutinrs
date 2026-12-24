@@ -50,6 +50,7 @@ public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkDirectBoot(Object context);
     private static native int checkThreadScheduling(int sdkNice);
     private static native int checkOwnRunQueue();
+    private static native long nativeHeapCounter(int field);
     private static native int checkProcessApplication(Object context, Object expected, int scenario);
     private static native int checkWeakApplication(Context context, Application expected);
     private static native int checkMotionPreflight(Context context, boolean gyro, int selection,
@@ -295,6 +296,28 @@ public final class TelecomBindingProbe extends Instrumentation {
             int ended = runAudioOutputsStep(context, 2);
             if (ended != 0) throw new IllegalStateException("audio callback removal failed");
         }
+    }
+
+    private static int compareNativeHeapCounters() {
+        // Process-wide counters may change between calls. Require an SDK
+        // observation bracketed by the same two Bionic counter reads.
+        for (int field = 0; field < 3; field++) {
+            boolean matched = false;
+            for (int attempt = 0; attempt < 8; attempt++) {
+                long before = nativeHeapCounter(field);
+                long sdk = field == 0 ? android.os.Debug.getNativeHeapSize()
+                    : (field == 1 ? android.os.Debug.getNativeHeapAllocatedSize()
+                                  : android.os.Debug.getNativeHeapFreeSize());
+                long after = nativeHeapCounter(field);
+                if (before < 0 || after < 0 || sdk < 0) return 1;
+                if (Math.min(before, after) <= sdk && sdk <= Math.max(before, after)) {
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) return field + 2;
+        }
+        return 0;
     }
 
     private static boolean reportOwnRunQueue(Bundle output) {
@@ -691,6 +714,8 @@ public final class TelecomBindingProbe extends Instrumentation {
                           "verified app Direct Boot storage scope, absent service and exception identity",
                           compareDirectBoot(context))
             && reportOwnRunQueue(output)
+            && reportStep(output, "lutinrs_native_heap",
+                          "verified native allocator size allocated and free counters against Android Debug", compareNativeHeapCounters())
             && reportStep(output, "lutinrs_native_thread_scheduling",
                           "verified native calling-thread priority matches Android without changing scheduler policy",
                           checkThreadScheduling(android.os.Process.getThreadPriority(android.os.Process.myTid())))

@@ -12,6 +12,7 @@ cat > "$src" <<'C'
 #include <sys/file.h>
 #include <sys/statvfs.h>
 #include <sys/resource.h>
+#include <malloc.h>
 _Static_assert(RLIMIT_NOFILE==7 && sizeof(struct rlimit64)==16
         && sizeof(((struct rlimit64*)0)->rlim_cur)==8, "getrlimit64 descriptor fields");
 _Static_assert(RLIM64_INFINITY==~0ULL, "64-bit unlimited sentinel");
@@ -28,6 +29,12 @@ _Static_assert(PROT_READ==1&&PROT_WRITE==2&&MAP_SHARED==1&&MAP_PRIVATE==2,"mappi
 _Static_assert(sizeof(off_t)==sizeof(void*),"native mmap offset width");
 TYPE(ASharedMemory_create,int(*)(const char*,size_t));
 TYPE(getrlimit64,int(*)(int,struct rlimit64*));
+TYPE(mallinfo,struct mallinfo(*)(void));
+_Static_assert(sizeof(struct mallinfo)==10*sizeof(size_t) &&
+               offsetof(struct mallinfo,usmblks)==5*sizeof(size_t) &&
+               offsetof(struct mallinfo,uordblks)==7*sizeof(size_t) &&
+               offsetof(struct mallinfo,fordblks)==8*sizeof(size_t),
+               "Bionic mallinfo layout");
 _Static_assert(sizeof(off64_t)==8 && FALLOC_FL_KEEP_SIZE==1,"staging allocation ABI");
 TYPE(fallocate64,int(*)(int,int,off64_t,off64_t));
 TYPE(sendfile64,ssize_t(*)(int,int,off64_t*,size_t));

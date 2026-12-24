@@ -390,6 +390,10 @@ mod process_usage;
 mod process_memory;
 #[cfg(any(target_os = "android", all(target_os = "linux", test)))]
 pub use process_memory::ProcessMemorySnapshot;
+#[cfg(any(target_os = "android", test))]
+mod bionic_heap;
+#[cfg(any(target_os = "android", test))]
+pub use bionic_heap::NativeHeapSnapshot;
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
 mod process_fd;
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
