@@ -14,6 +14,7 @@ use core::{
 use std::{rc::Rc, sync::OnceLock};
 type FrameCallback = unsafe extern "C" fn(i64, *mut c_void);
 type Post64 = unsafe extern "C" fn(*mut c_void, FrameCallback, *mut c_void);
+type PostDelayed64 = unsafe extern "C" fn(*mut c_void, FrameCallback, *mut c_void, u32);
 type VsyncCallback = unsafe extern "C" fn(*const c_void, *mut c_void);
 type PostVsync = unsafe extern "C" fn(*mut c_void, VsyncCallback, *mut c_void);
 type FrameTime = unsafe extern "C" fn(*const c_void) -> i64;
@@ -46,7 +47,11 @@ unsafe extern "C" {
     fn dlclose(handle: *mut c_void) -> i32;
 }
 static POST: OnceLock<Option<Post64>> = OnceLock::new();
-thread_local! { static SLOT: Cell<FrameSlot> = const { Cell::new(FrameSlot::new()) }; }
+static POST_DELAYED: OnceLock<Option<PostDelayed64>> = OnceLock::new();
+thread_local! {
+    static SLOT: Cell<FrameSlot> = const { Cell::new(FrameSlot::new()) };
+    static DELAYED_SLOT: Cell<FrameSlot> = const { Cell::new(FrameSlot::new()) };
+}
 
 fn post64() -> Option<Post64> {
     *POST.get_or_init(|| {
@@ -76,6 +81,87 @@ unsafe extern "C" fn deliver(nanos: i64, data: *mut c_void) {
         slot.deliver(id, FrameTiming::legacy(nanos));
         cell.set(slot);
     });
+}
+
+fn post_delayed64() -> Option<PostDelayed64> {
+    *POST_DELAYED.get_or_init(|| {
+        super::ndk_symbols::resolve_ndk_table(c"libandroid.so", |lookup| {
+            let symbol = lookup(c"AChoreographer_postFrameCallbackDelayed64")?;
+            // SAFETY: exact public API 29 NDK prototype, checked on all four ABIs.
+            Some(unsafe { core::mem::transmute::<*mut c_void, PostDelayed64>(symbol.as_ptr()) })
+        })
+    })
+}
+
+unsafe extern "C" fn deliver_delayed(nanos: i64, data: *mut c_void) {
+    let id = data.addr();
+    let _ = DELAYED_SLOT.try_with(|cell| {
+        let mut slot = cell.get();
+        slot.deliver(id, FrameTiming::legacy(nanos));
+        cell.set(slot);
+    });
+}
+
+/// An API 29+ one-shot frame notification following an explicit millisecond
+/// delay. This does not schedule rendering work or guarantee presentation.
+/// Each Looper thread may have only one outstanding delayed notification,
+/// independently of immediate frame or timeline requests.
+pub struct NativeDelayedFrameTicket {
+    id: usize,
+    _thread: PhantomData<Rc<()>>,
+}
+
+impl NativeDelayedFrameTicket {
+    /// Post to the current thread's native Choreographer. Zero requests the
+    /// next frame on the delayed lane. The exact u32 delay is passed to the
+    /// NDK. Returns Busy while the delayed lane has an outstanding ticket.
+    pub fn request(delay_millis: u32) -> Result<Self, FrameError> {
+        if !super::looper::has_thread_looper() {
+            return Err(FrameError::NoLooper);
+        }
+        let post = post_delayed64().ok_or(FrameError::Unavailable)?;
+        let instance =
+            NonNull::new(unsafe { AChoreographer_getInstance() }).ok_or(FrameError::Unavailable)?;
+        let id = DELAYED_SLOT.try_with(|cell| {
+            let mut slot = cell.get();
+            let id = slot.reserve()?;
+            cell.set(slot);
+            Ok::<_, FrameError>(id)
+        }).map_err(|_| FrameError::Unavailable)??;
+        // SAFETY: this thread owns the instance; data is the opaque bounded
+        // mailbox token, never a pointer to borrowed Rust application state.
+        unsafe {
+            post(
+                instance.as_ptr(),
+                deliver_delayed,
+                core::ptr::without_provenance_mut::<c_void>(id),
+                delay_millis,
+            )
+        };
+        Ok(Self { id, _thread: PhantomData })
+    }
+
+    /// Take the copied frame timestamp once after native dispatch.
+    pub fn try_take(&mut self) -> Result<Option<u64>, FrameError> {
+        DELAYED_SLOT.try_with(|cell| {
+            let mut slot = cell.get();
+            let result = slot.take(self.id);
+            cell.set(slot);
+            result.map(|timing| timing.map(|value| value.frame_time_ns))
+        }).map_err(|_| FrameError::Unavailable)?
+    }
+}
+
+impl Drop for NativeDelayedFrameTicket {
+    fn drop(&mut self) {
+        // No public NDK removal API. Cancel Rust observation but keep the
+        // lane busy until the platform drains this exact token.
+        let _ = DELAYED_SLOT.try_with(|cell| {
+            let mut slot = cell.get();
+            slot.cancel(self.id);
+            cell.set(slot);
+        });
+    }
 }
 
 fn vsync_api() -> Option<&'static VsyncApi> {

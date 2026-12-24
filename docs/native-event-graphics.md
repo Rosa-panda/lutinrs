@@ -635,3 +635,16 @@ without forcing device suspend or making a physical clock claim.
 
 Sources: [Linux elapsed clock semantics](https://man7.org/linux/man-pages/man3/clock_gettime.3.html)
 and [Linux 6.12 timekeeping](https://www.kernel.org/doc/html/v6.12/core-api/timekeeping.html).
+
+### Delayed frame notification
+
+`NativeDelayedFrameTicket::request(delay_millis)` posts one timestamp-only
+notification on the current native Looper's Choreographer (Android API 29+).
+It does not reserve the immediate frame or timeline lane. There is no
+public NDK cancellation call: dropping the ticket discards its Rust
+observation, but the delayed lane cannot be reused until the OS delivers
+the discarded callback. Keep delays short if the same thread must reschedule
+frequently. No Rust application data is given to the platform callback, and
+nothing reposts automatically. See
+[the NDK delayed callback contract](https://developer.android.com/ndk/reference/group/choreographer#achoreographer_postframecallbackdelayed64).
+The timestamp is not a presentation receipt.

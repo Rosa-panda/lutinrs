@@ -3906,7 +3906,9 @@ fn verify_native_frame_ticket(
     vm: lutin_android_bridge::raw::Vm<'_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     std::thread::spawn(move || -> Result<(), String> {
-        use lutin_android_bridge::native::{FrameError, NativeFrameTicket, NativeLooper};
+        use lutin_android_bridge::native::{
+            FrameError, NativeDelayedFrameTicket, NativeFrameTicket, NativeLooper,
+        };
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             let mut looper = NativeLooper::prepare()?;
             // Abandon one request: the OS must deliver it before allowing
@@ -3945,6 +3947,62 @@ fn verify_native_frame_ticket(
             }
             if !matches!(ticket.try_take(), Err(FrameError::Stale)) {
                 return Err("duplicate frame delivery".into());
+            }
+            if api_level >= 29 {
+                use std::time::{Duration, Instant};
+                let discarded = NativeDelayedFrameTicket::request(30)?;
+                drop(discarded);
+                if !matches!(NativeDelayedFrameTicket::request(0), Err(FrameError::Busy)) {
+                    return Err("abandoning a delayed notification freed its native slot early".into());
+                }
+                // The delayed cancellation must not claim the immediate lane.
+                let mut immediate = NativeFrameTicket::request()?;
+                let mut got_immediate = false;
+                for _ in 0..20 {
+                    looper.poll_once(Duration::from_millis(100))?;
+                    if immediate.try_take()?.is_some() {
+                        got_immediate = true;
+                        break;
+                    }
+                }
+                if !got_immediate {
+                    return Err("pending delayed notification suppressed immediate delivery".into());
+                }
+                let mut delayed = None;
+                for _ in 0..20 {
+                    let started = Instant::now();
+                    match NativeDelayedFrameTicket::request(125) {
+                        Ok(ticket) => {
+                            delayed = Some((started, ticket));
+                            break;
+                        }
+                        Err(FrameError::Busy) => {
+                            looper.poll_once(Duration::from_millis(100))?;
+                        }
+                        Err(other) => return Err(other.into()),
+                    }
+                }
+                let (started, mut delayed) = delayed.ok_or("abandoned delayed notification did not drain")?;
+                if !matches!(NativeDelayedFrameTicket::request(0), Err(FrameError::Busy))
+                    || delayed.try_take()?.is_some()
+                {
+                    return Err("invalid delayed frame mailbox before dispatch".into());
+                }
+                let mut fired = false;
+                for _ in 0..20 {
+                    looper.poll_once(Duration::from_millis(100))?;
+                    if let Some(timestamp) = delayed.try_take()? {
+                        if timestamp == 0 || started.elapsed() < Duration::from_millis(125) {
+                            return Err("delayed frame dispatched before its requested delay".into());
+                        }
+                        fired = true;
+                        break;
+                    }
+                }
+                if !fired || !matches!(delayed.try_take(), Err(FrameError::Stale)) {
+                    return Err("delayed native frame was absent or duplicated".into());
+                }
+                log::info!("LutinRS verified delayed native frame and independent immediate lane");
             }
             if api_level >= 33 {
                 let mut timeline = NativeFrameTicket::request_preferred_timeline()?;

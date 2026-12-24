@@ -9,6 +9,7 @@ cat > "$src" <<'C'
 #define TYPE(fn,sig) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn),sig),#fn " prototype")
 TYPE(AChoreographer_getInstance,AChoreographer*(*)(void));
 TYPE(AChoreographer_postFrameCallback64,void(*)(AChoreographer*,void(*)(int64_t,void*),void*));
+TYPE(AChoreographer_postFrameCallbackDelayed64,void(*)(AChoreographer*,void(*)(int64_t,void*),void*,uint32_t));
 #if __ANDROID_API__ >= 30
 TYPE(AChoreographer_registerRefreshRateCallback,void(*)(AChoreographer*,void(*)(int64_t,void*),void*));
 TYPE(AChoreographer_unregisterRefreshRateCallback,void(*)(AChoreographer*,void(*)(int64_t,void*),void*));
