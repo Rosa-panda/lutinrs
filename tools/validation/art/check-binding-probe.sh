@@ -48,6 +48,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_direct_boot_state=verified ap
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_app_job_reason=verified one pending app job against the Android SDK in its exact namespace' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_haptic_effect_support=verified bounded native haptic effect support against Android without starting vibration' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_haptic_primitive_durations=verified ordered primitive duration estimates and unsupported sentinels without vibration' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_motion_sensor_preflight=verified native motion sensor preflight against SDK without creating a sensor queue' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_borrowed_window_insets=verified exact app-view WindowInsets and gesture geometries without changing listener return' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_borrowed_window_animation=verified SDK animation progress, custom overshoot, unspecified duration and exception identity on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_audio_output_inventory=verified Android-delivered output categories and retired listener suppression on ART' <<< "$result")" = 1

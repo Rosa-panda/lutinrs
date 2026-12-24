@@ -28,6 +28,9 @@ import android.content.ServiceConnection;
 import android.content.res.Configuration;
 import android.media.AudioManager;
 import android.graphics.Insets;
+import android.hardware.Sensor;
+import android.hardware.SensorManager;
+import android.hardware.SensorDirectChannel;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsAnimation;
@@ -45,6 +48,9 @@ import java.util.concurrent.TimeUnit;
 public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkProtectedBinding(Context context);
     private static native int checkDirectBoot(Object context);
+    private static native int checkMotionPreflight(Context context, boolean gyro, int selection,
+        int max, int reserved, int minimumMicroseconds, float resolution, int reporting,
+        boolean wake, int highestDirectRate, boolean shared, boolean hardware);
     private static native int checkHapticDurations(Object vibrator, int a, int b, int c, int d);
     private static native int checkJobReason(Object scheduler, int jobId, int expected);
     private static native int checkHapticSupport(Object vibrator, Object wrong,
@@ -514,6 +520,32 @@ public final class TelecomBindingProbe extends Instrumentation {
         @Override public boolean onStopJob(JobParameters params) { return false; }
     }
 
+    private static int compareMotionPreflight(Context context) {
+        final SensorManager manager = context.getSystemService(SensorManager.class);
+        if (manager == null || manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) == null) return 1;
+        for (boolean gyro : new boolean[] {false, true}) {
+            final int type = gyro ? Sensor.TYPE_GYROSCOPE : Sensor.TYPE_ACCELEROMETER;
+            for (int pick = 0; pick < 3; pick++) {
+                final Sensor sensor = pick == 0 ? manager.getDefaultSensor(type)
+                    : manager.getDefaultSensor(type, pick == 1);
+                final int checked;
+                if (sensor == null) {
+                    checked = checkMotionPreflight(context, gyro, pick, -1, 0, 0, 0f, 0,
+                                                   false, 0, false, false);
+                } else {
+                    checked = checkMotionPreflight(context, gyro, pick,
+                        sensor.getFifoMaxEventCount(), sensor.getFifoReservedEventCount(),
+                        sensor.getMinDelay(), sensor.getResolution(), sensor.getReportingMode(),
+                        sensor.isWakeUpSensor(), sensor.getHighestDirectReportRateLevel(),
+                        sensor.isDirectChannelTypeSupported(SensorDirectChannel.TYPE_MEMORY_FILE),
+                        sensor.isDirectChannelTypeSupported(SensorDirectChannel.TYPE_HARDWARE_BUFFER));
+                }
+                if (checked != 0) return checked;
+            }
+        }
+        return 0;
+    }
+
     private static int compareHapticDurations(Context context) {
         final VibratorManager manager = context.getSystemService(VibratorManager.class);
         if (manager == null) return 1;
@@ -627,6 +659,9 @@ public final class TelecomBindingProbe extends Instrumentation {
             && reportStep(output, "lutinrs_haptic_primitive_durations",
                           "verified ordered primitive duration estimates and unsupported sentinels without vibration",
                           compareHapticDurations(context))
+            && reportStep(output, "lutinrs_motion_sensor_preflight",
+                          "verified native motion sensor preflight against SDK without creating a sensor queue",
+                          compareMotionPreflight(context))
             && reportStep(output, "lutinrs_borrowed_window_insets",
                           "verified exact app-view WindowInsets and gesture geometries without changing listener return",
                           checkWindowInsetsEvent(context))

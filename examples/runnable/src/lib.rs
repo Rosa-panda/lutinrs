@@ -39,6 +39,7 @@ mod background_policy_fixture;
 mod direct_boot_fixture;
 mod job_reason_fixture;
 mod haptic_support_fixture;
+mod motion_preflight_fixture;
 
 const APP_PACKAGE: &str = "dev.lutinrs.runnable";
 static DEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/callback.dex"));

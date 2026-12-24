@@ -118,6 +118,36 @@ fn get_handle_api() -> Option<GetSensorHandle> {
     })
 }
 
+fn sensor_capabilities(sensor: NonNull<Sensor>) -> Result<MotionSensorCapabilities, SensorError> {
+    let minimum = unsafe { ASensor_getMinDelay(sensor.as_ptr()) };
+    let capacity = unsafe { ASensor_getFifoMaxEventCount(sensor.as_ptr()) };
+    let reserved = unsafe { ASensor_getFifoReservedEventCount(sensor.as_ptr()) };
+    if capacity < 0 || reserved < 0 || reserved > capacity {
+        return Err(SensorError::InvalidFifo);
+    }
+    Ok(MotionSensorCapabilities {
+        minimum_period: (minimum > 0).then(|| Duration::from_micros(minimum as u64)),
+        fifo_capacity: capacity as u32,
+        fifo_reserved: reserved as u32,
+    })
+}
+
+fn sensor_properties(sensor: NonNull<Sensor>) -> MotionSensorProperties {
+    let sensor = sensor.as_ptr();
+    // SAFETY: all queries use the same borrowed sensor from
+    // our live app manager and the fixed public NDK channel constants.
+    unsafe {
+        MotionSensorProperties::from_native(
+            ASensor_getResolution(sensor),
+            ASensor_getReportingMode(sensor),
+            ASensor_isWakeUpSensor(sensor),
+            ASensor_getHighestDirectReportRateLevel(sensor),
+            ASensor_isDirectChannelTypeSupported(sensor, DIRECT_SHARED_MEMORY),
+            ASensor_isDirectChannelTypeSupported(sensor, DIRECT_HARDWARE_BUFFER),
+        )
+    }
+}
+
 struct EnabledSensor {
     sensor: NonNull<Sensor>,
     epoch: SensorEpoch,
@@ -186,7 +216,51 @@ impl Drop for DirectMotionChannel {
 pub struct AppMotionSensors {
     package: CString,
 }
+/// Select the same platform default as the existing queue, or require the
+/// exact wake-up class for a metadata-only preflight.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum MotionProbeSelection {
+    #[default]
+    PlatformDefault,
+    WakeUp,
+    NonWakeUp,
+}
+
+/// Owned snapshot of one app-visible sensor's advertised properties.
+/// It contains no raw pointers, identifiers, sample data or active handle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotionSensorPreflight {
+    pub capabilities: MotionSensorCapabilities,
+    pub properties: MotionSensorProperties,
+}
+
 impl AppMotionSensors {
+    /// Probe a motion sensor without opening a Looper, queue or direct
+    /// channel. None means no sensor matches that type and wake class.
+    /// The snapshot does not prove permission, measured rate or delivery.
+    pub fn preflight(
+        &self, kind: MotionSensor, selection: MotionProbeSelection,
+    ) -> Result<Option<MotionSensorPreflight>, SensorError> {
+        let manager = self.app_manager()?;
+        // SAFETY: process-owned manager and one standard motion type;
+        // exact selection is delegated to the public NDK getter.
+        let raw = unsafe {
+            match selection {
+                MotionProbeSelection::PlatformDefault =>
+                    ASensorManager_getDefaultSensor(manager.as_ptr(), kind.raw()),
+                MotionProbeSelection::WakeUp =>
+                    ASensorManager_getDefaultSensorEx(manager.as_ptr(), kind.raw(), true),
+                MotionProbeSelection::NonWakeUp =>
+                    ASensorManager_getDefaultSensorEx(manager.as_ptr(), kind.raw(), false),
+            }
+        };
+        let Some(sensor) = NonNull::new(raw.cast_mut()) else { return Ok(None) };
+        Ok(Some(MotionSensorPreflight {
+            capabilities: sensor_capabilities(sensor)?,
+            properties: sensor_properties(sensor),
+        }))
+    }
+
     pub(crate) fn own_package(package: String) -> Result<Self, SensorError> {
         Ok(Self {
             package: CString::new(package).map_err(|_| SensorError::InvalidPackage)?,
@@ -310,36 +384,13 @@ impl MotionSensorQueue<'_> {
         &self,
         kind: MotionSensor,
     ) -> Result<MotionSensorCapabilities, SensorError> {
-        let sensor = self.default_sensor(kind)?;
-        let minimum = unsafe { ASensor_getMinDelay(sensor.as_ptr()) };
-        let capacity = unsafe { ASensor_getFifoMaxEventCount(sensor.as_ptr()) };
-        let reserved = unsafe { ASensor_getFifoReservedEventCount(sensor.as_ptr()) };
-        if capacity < 0 || reserved < 0 || reserved > capacity {
-            return Err(SensorError::InvalidFifo);
-        }
-        Ok(MotionSensorCapabilities {
-            minimum_period: (minimum > 0).then(|| Duration::from_micros(minimum as u64)),
-            fifo_capacity: capacity as u32,
-            fifo_reserved: reserved as u32,
-        })
+        sensor_capabilities(self.default_sensor(kind)?)
     }
 
     /// Observe the selected sensor without enabling it or creating a direct
     /// channel. Advertised support is not permission or sampling evidence.
     pub fn properties(&self, kind: MotionSensor) -> Result<MotionSensorProperties, SensorError> {
-        let sensor = self.default_sensor(kind)?.as_ptr();
-        // SAFETY: all queries use the same borrowed default sensor from
-        // our live app manager and the fixed public NDK channel constants.
-        Ok(unsafe {
-            MotionSensorProperties::from_native(
-                ASensor_getResolution(sensor),
-                ASensor_getReportingMode(sensor),
-                ASensor_isWakeUpSensor(sensor),
-                ASensor_getHighestDirectReportRateLevel(sensor),
-                ASensor_isDirectChannelTypeSupported(sensor, DIRECT_SHARED_MEMORY),
-                ASensor_isDirectChannelTypeSupported(sensor, DIRECT_HARDWARE_BUFFER),
-            )
-        })
+        Ok(sensor_properties(self.default_sensor(kind)?))
     }
 
     /// Enable streaming at no more than 200Hz, respecting minimum period.
