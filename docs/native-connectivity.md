@@ -188,6 +188,20 @@ and clamping mean it is not the payload byte budget and it is not
 the current queue depth. The source is the
 [Linux v6.6 ordinary socket option implementation](https://github.com/torvalds/linux/blob/v6.6/net/core/sock.c).
 
+### Read the delivered traffic class and ECN bits
+
+`enable_traffic_class` opts into the ordinary receive option on a native
+IPv4 or IPv6 socket, without applying outgoing packet markings or any
+network policy. `try_receive_with_traffic_class` returns the exact octet
+with the same payload and timestamp. IPv4 uses the one-byte TOS control
+message; IPv6 uses the native integer traffic-class message. Absent,
+malformed and truncated controls are not treated as zero.
+
+The typed ECN field is only the two on-wire bits defined by
+[RFC 3168](https://www.rfc-editor.org/rfc/rfc3168#section-5). It is not a
+congestion or throughput measurement. The NDK fixture checks the full
+ancillary-buffer budget and Android loops back only disposable packets.
+
 ### Connected, bounded scatter/gather send
 
 `ConnectedUdpBatchSender` accepts an already-connected, application-owned

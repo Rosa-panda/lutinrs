@@ -1180,3 +1180,66 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateU
     };
     check().err().unwrap_or(0)
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateUdpTrafficClass(
+    _: *mut c_void, _: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::native::{DatagramEcn, DatagramStamp, DatagramTrafficClass, TimestampedUdp};
+    use std::{net::UdpSocket, os::fd::AsRawFd, time::{Duration, Instant}};
+    unsafe extern "C" {
+        fn setsockopt(fd: i32, level: i32, option: i32, value: *const c_void, length: u32) -> i32;
+    }
+    let check = |ipv6: bool, base: i32| -> Result<(), i32> {
+        let address = if ipv6 { "[::1]:0" } else { "127.0.0.1:0" };
+        let sender = UdpSocket::bind(address).map_err(|_| base + 1)?;
+        let receiver = UdpSocket::bind(address).map_err(|_| base + 2)?;
+        sender.connect(receiver.local_addr().map_err(|_| base + 3)?).map_err(|_| base + 4)?;
+        receiver.connect(sender.local_addr().map_err(|_| base + 5)?).map_err(|_| base + 6)?;
+        let mut receiver = TimestampedUdp::new(receiver).map_err(|_| base + 7)?;
+        let mut bytes = [0x42_u8; 3];
+        let mut read = |receiver: &mut TimestampedUdp| {
+            let deadline = Instant::now() + Duration::from_secs(1);
+            loop {
+                if let Some(receipt) = receiver.try_receive_with_traffic_class(&mut bytes).map_err(|_| base + 8)? {
+                    if receipt.datagram.copied != 2 || receipt.datagram.payload_truncated
+                        || !matches!(receipt.datagram.stamp, DatagramStamp::Realtime(_))
+                        || bytes != *b"okB"
+                    {
+                        return Err(base + 9);
+                    }
+                    return Ok(receipt.traffic_class);
+                }
+                if Instant::now() >= deadline { return Err(base + 10); }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        sender.send(b"ok").map_err(|_| base + 11)?;
+        if read(&mut receiver)? != DatagramTrafficClass::Absent { return Err(base + 12); }
+        receiver.enable_traffic_class().map_err(|_| base + 13)?;
+        receiver.enable_hop_limit().map_err(|_| base + 14)?;
+        receiver.enable_queue_drop_count().map_err(|_| base + 15)?;
+        let (level, option) = if ipv6 {
+            receiver.enable_ipv6_packet_info().map_err(|_| base + 16)?;
+            (41, 67)
+        } else {
+            receiver.enable_ipv4_packet_info().map_err(|_| base + 16)?;
+            (0, 1)
+        };
+        for (raw, ecn) in [(0x2a_u8, DatagramEcn::Ect0), (0xb3, DatagramEcn::CongestionExperienced)] {
+            let input = i32::from(raw);
+            // SAFETY: public integer TOS/TCLASS option on this isolated loopback sender only.
+            if unsafe { setsockopt(sender.as_raw_fd(), level, option, core::ptr::from_ref(&input).cast(), 4) } != 0 {
+                return Err(base + 17);
+            }
+            sender.send(b"ok").map_err(|_| base + 18)?;
+            let marking = read(&mut receiver)?;
+            let expected = if ipv6 { DatagramTrafficClass::Ipv6(raw) } else { DatagramTrafficClass::Ipv4(raw) };
+            if marking != expected || marking.dscp() != Some(raw >> 2) || marking.ecn() != Some(ecn) {
+                return Err(base + 19);
+            }
+        }
+        Ok(())
+    };
+    check(false, 0).and_then(|()| check(true, 20)).err().unwrap_or(0)
+}

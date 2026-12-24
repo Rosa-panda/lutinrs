@@ -16,14 +16,18 @@ const SO_TIMESTAMPNS_NEW: i32 = 64;
 const SO_RXQ_OVFL: i32 = 40;
 const IPPROTO_UDP: i32 = 17;
 const IPPROTO_IP: i32 = 0;
+const IP_TOS: i32 = 1;
 const IP_TTL: i32 = 2;
 const IP_PKTINFO: i32 = 8;
 const IP_RECVTTL: i32 = 12;
+const IP_RECVTOS: i32 = 13;
 const IPPROTO_IPV6: i32 = 41;
 const IPV6_RECVPKTINFO: i32 = 49;
 const IPV6_PKTINFO: i32 = 50;
 const IPV6_RECVHOPLIMIT: i32 = 51;
 const IPV6_HOPLIMIT: i32 = 52;
+const IPV6_RECVTCLASS: i32 = 66;
+const IPV6_TCLASS: i32 = 67;
 const UDP_SEGMENT: i32 = 103;
 const UDP_GRO: i32 = 104;
 const ENOPROTOOPT: i32 = 92;
@@ -32,9 +36,9 @@ const MSG_CTRUNC: i32 = 8;
 const MSG_TRUNC: i32 = 0x20;
 const MSG_DONTWAIT: i32 = 0x40;
 const CMSG_HEADER: usize = size_of::<usize>() + 8;
-// Fit timestamp, queue drops, packet info and hop limit together: 92 bytes
-// on ILP32, 120 on LP64. Keep the buffer aligned to the native CMSG word.
-const CONTROL_WORDS: usize = if usize::BITS == 32 { 24 } else { 16 };
+// Fit timestamp, queue drops, packet info, hop limit and traffic class:
+// 108 bytes on ILP32, 144 on LP64. Align to the native CMSG word.
+const CONTROL_WORDS: usize = if usize::BITS == 32 { 28 } else { 18 };
 /// Maximum number of datagrams drained by one bounded native batch.
 pub const MAX_TIMESTAMPED_DATAGRAM_BATCH: usize = 8;
 
@@ -206,6 +210,62 @@ pub enum Ipv6DatagramIngress {
 pub struct ReceivedIpv6Datagram {
     pub datagram: ReceivedDatagram,
     pub ingress: Ipv6DatagramIngress,
+}
+
+/// The two Explicit Congestion Notification bits from one received packet.
+/// This is a wire observation, not a local congestion estimate.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DatagramEcn {
+    NotEct,
+    Ect1,
+    Ect0,
+    CongestionExperienced,
+}
+
+/// Optional IPv4 Type of Service or IPv6 Traffic Class octet.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DatagramTrafficClass {
+    Absent,
+    Ipv4(u8),
+    Ipv6(u8),
+    TruncatedControl,
+    InvalidControl,
+}
+
+impl DatagramTrafficClass {
+    pub const fn octet(self) -> Option<u8> {
+        match self {
+            Self::Ipv4(raw) | Self::Ipv6(raw) => Some(raw),
+            _ => None,
+        }
+    }
+
+    /// Raw six-bit differentiated services codepoint, without classification.
+    pub const fn dscp(self) -> Option<u8> {
+        match self.octet() {
+            Some(raw) => Some(raw >> 2),
+            None => None,
+        }
+    }
+
+    pub const fn ecn(self) -> Option<DatagramEcn> {
+        match self.octet() {
+            Some(raw) => Some(match raw & 3 {
+                0 => DatagramEcn::NotEct,
+                1 => DatagramEcn::Ect1,
+                2 => DatagramEcn::Ect0,
+                _ => DatagramEcn::CongestionExperienced,
+            }),
+            None => None,
+        }
+    }
+}
+
+/// The delivered payload receipt and the traffic class of that same datagram.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReceivedTrafficDatagram {
+    pub datagram: ReceivedDatagram,
+    pub traffic_class: DatagramTrafficClass,
 }
 
 /// Network-header TTL or hop limit delivered with one app UDP datagram.
@@ -429,6 +489,45 @@ impl TimestampedUdp {
                 parse_hop_limit(bytes)
             };
             ReceivedHopDatagram { datagram, hop_limit }
+        })
+    }
+
+    /// Opt in to the traffic-class report for native IPv4 or native IPv6.
+    /// Does not change any packet's outgoing marking, route, or queue policy.
+    /// Rejects mixed or IPv4-mapped addresses before an option change.
+    pub fn enable_traffic_class(&mut self) -> io::Result<()> {
+        let local = self.0.local_addr()?;
+        let peer = self.0.peer_addr()?;
+        match (local, peer) {
+            (SocketAddr::V4(_), SocketAddr::V4(_)) =>
+                set_integer_option(&self.0, IPPROTO_IP, IP_RECVTOS, 1),
+            (SocketAddr::V6(local), SocketAddr::V6(peer))
+                if local.ip().to_ipv4_mapped().is_none() && peer.ip().to_ipv4_mapped().is_none() =>
+                set_integer_option(&self.0, IPPROTO_IPV6, IPV6_RECVTCLASS, 1),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "traffic-class reporting requires native IPv4 or native IPv6",
+            )),
+        }
+    }
+
+    /// Read one datagram and the optional traffic-class octet. Missing or
+    /// invalid control does not discard the already copied payload.
+    pub fn try_receive_with_traffic_class(
+        &mut self,
+        dest: &mut [u8],
+    ) -> io::Result<Option<ReceivedTrafficDatagram>> {
+        self.receive_one(dest, |datagram, message, ancillary| {
+            let traffic_class = if message.flags & MSG_CTRUNC != 0 {
+                DatagramTrafficClass::TruncatedControl
+            } else {
+                // SAFETY: receive_one validated this initialized byte range.
+                let bytes = unsafe {
+                    core::slice::from_raw_parts(ancillary.as_ptr().cast(), message.ancillary_len)
+                };
+                parse_traffic_class(bytes)
+            };
+            ReceivedTrafficDatagram { datagram, traffic_class }
         })
     }
 
@@ -1105,7 +1204,7 @@ fn packet_info_v6(payload: &[u8]) -> Option<Ipv6PacketInfo> {
 
 // Linux v6.6 ip_cmsg_recv_ttl and ip6_datagram_recv_specific_ctl both
 // send a native signed int, unlike the one-byte IPv4 TOS report.
-fn hop_field(payload: &[u8]) -> Option<u8> {
+fn native_header_octet(payload: &[u8]) -> Option<u8> {
     let raw = <[u8; 4]>::try_from(payload).ok()?;
     u8::try_from(i32::from_ne_bytes(raw)).ok()
 }
@@ -1124,10 +1223,37 @@ fn parse_hop_limit(mut bytes: &[u8]) -> DatagramHopLimit {
         if report != DatagramHopLimit::Absent {
             return DatagramHopLimit::InvalidControl;
         }
-        let Some(value) = hop_field(payload) else {
+        let Some(value) = native_header_octet(payload) else {
             return DatagramHopLimit::InvalidControl;
         };
         report = wrap(value);
+    }
+    report
+}
+
+// Linux v6.6 uses one byte for IPv4 TOS and a native int for IPv6 traffic class.
+fn parse_traffic_class(mut bytes: &[u8]) -> DatagramTrafficClass {
+    use DatagramTrafficClass as Class;
+    let mut report = Class::Absent;
+    while !bytes.is_empty() {
+        let Some((level, kind, payload)) = take_control_record(&mut bytes) else {
+            return Class::InvalidControl;
+        };
+        let value = match (level, kind) {
+            (IPPROTO_IP, IP_TOS) => match payload {
+                &[raw] => Class::Ipv4(raw),
+                _ => return Class::InvalidControl,
+            },
+            (IPPROTO_IPV6, IPV6_TCLASS) => match native_header_octet(payload) {
+                Some(raw) => Class::Ipv6(raw),
+                None => return Class::InvalidControl,
+            },
+            _ => continue,
+        };
+        if report != Class::Absent {
+            return Class::InvalidControl;
+        }
+        report = value;
     }
     report
 }
@@ -1170,10 +1296,10 @@ fn parse_ip_metadata(mut bytes: &[u8]) -> (DatagramPacketInfo, DatagramHopLimit)
                 packet = Packet::InvalidControl;
             }
             (IPPROTO_IP, IP_TTL) if hop == Hop::Absent => {
-                hop = hop_field(payload).map_or(Hop::InvalidControl, Hop::Ipv4Ttl);
+                hop = native_header_octet(payload).map_or(Hop::InvalidControl, Hop::Ipv4Ttl);
             }
             (IPPROTO_IPV6, IPV6_HOPLIMIT) if hop == Hop::Absent => {
-                hop = hop_field(payload).map_or(Hop::InvalidControl, Hop::Ipv6HopLimit);
+                hop = native_header_octet(payload).map_or(Hop::InvalidControl, Hop::Ipv6HopLimit);
             }
             (IPPROTO_IP, IP_TTL) | (IPPROTO_IPV6, IPV6_HOPLIMIT) => {
                 hop = Hop::InvalidControl;
@@ -1244,6 +1370,29 @@ mod tests {
     }
 
     #[test]
+    fn traffic_class_matches_the_two_distinct_kernel_field_widths() {
+        use DatagramTrafficClass as Class;
+        let a = control_record(IPPROTO_IP, IP_TOS, &[0x2a]);
+        let b = control_record(IPPROTO_IPV6, IPV6_TCLASS, &0xb3_i32.to_ne_bytes());
+        assert_eq!(parse_traffic_class(&a), Class::Ipv4(0x2a));
+        assert_eq!(parse_traffic_class(&b), Class::Ipv6(0xb3));
+        assert_eq!(Class::Ipv4(0x2a).dscp(), Some(10));
+        assert_eq!(Class::Ipv4(0x2a).ecn(), Some(DatagramEcn::Ect0));
+        assert_eq!(Class::Ipv6(0xb3).ecn(), Some(DatagramEcn::CongestionExperienced));
+        assert_eq!(Class::Ipv6(1).ecn(), Some(DatagramEcn::Ect1));
+        assert_eq!(Class::Ipv4(0).ecn(), Some(DatagramEcn::NotEct));
+        assert_eq!(Class::Absent.ecn(), None);
+        for malformed in [
+            control_record(IPPROTO_IP, IP_TOS, &0x2a_i32.to_ne_bytes()),
+            control_record(IPPROTO_IPV6, IPV6_TCLASS, &[0xb3]),
+            control_record(IPPROTO_IPV6, IPV6_TCLASS, &256_i32.to_ne_bytes()),
+            a.into_iter().chain(b).collect(),
+        ] {
+            assert_eq!(parse_traffic_class(&malformed), Class::InvalidControl);
+        }
+    }
+
+    #[test]
     fn full_ipv6_control_envelope_preserves_independent_records() {
         let mut packet = Ipv6Addr::LOCALHOST.octets().to_vec();
         packet.extend(1_u32.to_ne_bytes());
@@ -1253,7 +1402,8 @@ mod tests {
         let stamp = control_record(SOL_SOCKET, SO_TIMESTAMPNS_NEW, &timestamp);
         let drops = control_record(SOL_SOCKET, SO_RXQ_OVFL, &3_u32.to_ne_bytes());
         let hop = control_record(IPPROTO_IPV6, IPV6_HOPLIMIT, &34_i32.to_ne_bytes());
-        let batch: Vec<_> = stamp.into_iter().chain(drops).chain(packet.clone()).chain(hop).collect();
+        let class = control_record(IPPROTO_IPV6, IPV6_TCLASS, &0x2a_i32.to_ne_bytes());
+        let batch: Vec<_> = stamp.into_iter().chain(drops).chain(packet.clone()).chain(hop).chain(class).collect();
         assert!(batch.len() <= CONTROL_WORDS * size_of::<usize>());
         assert_eq!(
             parse_ancillary(&batch),
@@ -1263,6 +1413,7 @@ mod tests {
         let (packet_info, hop) = parse_ip_metadata(&batch);
         assert!(matches!(packet_info, DatagramPacketInfo::Ipv6(p) if p.header_destination == Ipv6Addr::LOCALHOST));
         assert_eq!(hop, DatagramHopLimit::Ipv6HopLimit(34));
+        assert_eq!(parse_traffic_class(&batch), DatagramTrafficClass::Ipv6(0x2a));
         let mut duplicate = batch.clone();
         duplicate.extend(packet);
         assert_eq!(parse_ip_metadata(&duplicate), (DatagramPacketInfo::InvalidControl, hop));

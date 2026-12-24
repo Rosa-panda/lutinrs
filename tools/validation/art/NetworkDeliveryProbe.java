@@ -25,6 +25,7 @@ public final class NetworkDeliveryProbe extends Instrumentation {
     private static native int verifyPrivateHopLimit();
     private static native int verifyPrivateIpBatch();
     private static native int verifyPrivateUdpBufferLimit();
+    private static native int verifyPrivateUdpTrafficClass();
     private static native int verifyPrivateUdpPathMtu();
     private static native int verifyMappedUdpPathMtu();
 
@@ -114,6 +115,9 @@ public final class NetworkDeliveryProbe extends Instrumentation {
                     int bufferLimit = verifyPrivateUdpBufferLimit();
                     if (bufferLimit == 0) output.putString("lutinrs_udp_receive_buffer", "verified UDP receive request and kernel memory readback without changing private loopback delivery");
                     else output.putInt("lutinrs_udp_receive_buffer_failure", bufferLimit);
+                    int trafficClass = verifyPrivateUdpTrafficClass();
+                    if (trafficClass == 0) output.putString("lutinrs_udp_traffic_class", "verified IPv4 and IPv6 traffic-class octets with their exact ECN bits on private loopback");
+                    else output.putInt("lutinrs_udp_traffic_class_failure", trafficClass);
                     output.putString("lutinrs_udp_send_batch", "verified scatter-gather datagrams and accepted prefix on private loopback only");
                     output.putString("lutinrs_udp_same_socket", "verified timestamped receive and scatter-gather reply on the same app socket");
                     int udpSize = verifyPrivateUdpPeek();
