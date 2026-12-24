@@ -29,4 +29,5 @@ adb_ci shell am force-stop dev.lutinrs.runnable
 back=$(adb_ci shell am instrument -w -r -e backFixture true "$component" | tr -d '\r')
 printf '%s\n' "$back"
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_committed_app_back=verified default Back after explicit unregister and Drop preserving the original Java throwable' <<< "$back")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_back_weak_window=verified dormant Back registration refuses activation after Activity destruction' <<< "$back")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$back")" = 1

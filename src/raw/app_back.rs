@@ -1,6 +1,6 @@
 //! Exact app-window Back registration through the public Android dispatcher.
 use super::{calls::{method_id, object_no_args}, MainThread};
-use super::super::{Env, Error, JValue, LocalClass, LocalInstance, Vm, VmGlobalInstance};
+use super::super::{Env, Error, JValue, LocalClass, LocalInstance, Vm, VmGlobalInstance, VmWeakInstance};
 use core::{ffi::c_void, marker::PhantomData, ptr::{addr_of, NonNull}};
 use std::rc::Rc;
 
@@ -18,7 +18,7 @@ impl core::fmt::Display for AppBackError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Bridge(error) => error.fmt(f),
-            Self::WindowRetired => f.write_str("Activity is finishing or destroyed"),
+            Self::WindowRetired => f.write_str("Activity or Back dispatcher is no longer live"),
             Self::WrongCallbackClass => f.write_str("expected a generated OnBackInvokedCallback class"),
             Self::RegistrationAlreadyUsed => f.write_str("app Back registration is one-shot"),
         }
@@ -56,14 +56,16 @@ fn cleanup_blocks_delivery_while_remaining_retryable() {
 
 
 /// One Activity's exact dispatcher and one freshly allocated callback.
+/// Weak handles never keep the Activity or its dispatcher alive after
+/// destruction. The stateless callback itself remains strongly held.
 /// Explicit close reports failures; Drop attempts cleanup on the same main
 /// thread only. The retired receiver can still receive already-posted Java
 /// calls, but no longer passes the Rust delivery fence.
 #[must_use = "retain and explicitly close an Activity Back registration"]
 pub struct AppBackRegistration<'owner, 'vm> {
     vm: &'owner Vm<'vm>,
-    activity: VmGlobalInstance<'owner, 'vm>,
-    dispatcher: VmGlobalInstance<'owner, 'vm>,
+    activity: VmWeakInstance<'owner, 'vm>,
+    dispatcher: VmWeakInstance<'owner, 'vm>,
     callback: VmGlobalInstance<'owner, 'vm>,
     register: NonNull<c_void>,
     unregister: NonNull<c_void>,
@@ -130,8 +132,8 @@ impl MainThread<'_, '_> {
             c"(Landroid/window/OnBackInvokedCallback;)V", "unregisterOnBackInvokedCallback")?;
         Ok(Some(AppBackRegistration {
             vm,
-            activity: vm.keep_instance(&local_activity)?,
-            dispatcher: vm.keep_instance(&LocalInstance(dispatcher))?,
+            activity: vm.keep_weak_instance(&local_activity)?,
+            dispatcher: vm.keep_weak_instance(&LocalInstance(dispatcher))?,
             callback: vm.keep_instance(&listener)?,
             register,
             unregister,
@@ -150,7 +152,7 @@ impl AppBackRegistration<'_, '_> {
         }
         let env = main.env();
         self.vm.check_env(env)?;
-        let activity = self.activity.local(env)?;
+        let activity = self.activity.local(env)?.ok_or(AppBackError::WindowRetired)?;
         if unsafe {
             main.activity_is_finishing(activity.0.ptr)?
                 || main.activity_is_destroyed(activity.0.ptr)?
@@ -184,7 +186,7 @@ impl AppBackRegistration<'_, '_> {
         if !unsafe { env.is_same_object(expected.0.ptr, receiver)? } {
             return Ok(false);
         }
-        let activity = self.activity.local(env)?;
+        let Some(activity) = self.activity.local(env)? else { return Ok(false) };
         Ok(!unsafe {
             main.activity_is_finishing(activity.0.ptr)?
                 || main.activity_is_destroyed(activity.0.ptr)?
@@ -208,7 +210,9 @@ impl AppBackRegistration<'_, '_> {
     }
 
     fn call(&self, env: &Env<'_>, register: bool) -> Result<(), AppBackError> {
-        let dispatcher = self.dispatcher.local(env)?;
+        // Do not pretend unregister completed if the VM could not give us
+        // the dispatcher. Cleanup stays fenced and close reports retirement.
+        let dispatcher = self.dispatcher.local(env)?.ok_or(AppBackError::WindowRetired)?;
         let callback = self.callback.local(env)?;
         let table = env.ready_table()?;
         let call = unsafe { addr_of!((*table).call_void_method_a).read() }

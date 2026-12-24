@@ -410,3 +410,19 @@ returns the SDK's exact Application identity and distinguishes null,
 wrong Context, and a returned non-Application. A throwing Context
 keeps the original Java throwable. The fixture checks references only;
 it does not open a window or adopt the caller's Activity.
+
+### Android Back references and retirement
+
+A Back guard holds the Activity and dispatcher weakly. The stateless
+callback is held strongly until cleanup. Calls promote to a strong
+thread-local reference only for their duration. Closing explicitly in
+`onDestroy` remains recommended: reference cleanup is not a substitute
+for unregistering. A retired Activity cannot activate a prepared guard;
+if the dispatcher cannot be promoted for cleanup, close reports
+`WindowRetired` and keeps Rust delivery off.
+
+On API 35 the disposable fixture verifies committed Back, explicit
+unregister, Drop with the original Java throwable, and refusal to
+activate a still-held dormant guard after its Activity was destroyed.
+It does not force collection or measure heap retention on a physical
+device.

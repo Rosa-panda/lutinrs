@@ -590,6 +590,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private boolean liveAudioFocusFixture;
     private boolean backFixture;
     private static native int installOwnBack(Activity activity, ClassLoader loader);
+    private static native int prepareDormantBack(Activity activity, ClassLoader loader);
+    private static native int activateRetiredBack();
     private static native int uninstallOwnBack();
     private static native int dropOwnBackWithPending(Activity activity);
     private static native int ownBackDeliveries();
@@ -881,6 +883,14 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                     }
                 });
                 if (status[0] != 0) throw new IllegalStateException("Back uninstall " + status[0]);
+                if (!useDrop) {
+                    runOnMainSync(new Runnable() {
+                        @Override public void run() {
+                            status[0] = prepareDormantBack(window, window.getClassLoader());
+                        }
+                    });
+                    if (status[0] != 0) throw new IllegalStateException("Back dormant prepare " + status[0]);
+                }
 
                 // Root Activity Back may finish or background the task,
                 // depending on launcher configuration and Android version.
@@ -905,10 +915,17 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 if (!window.awaitDestroyed())
                     throw new IllegalStateException("Back fixture destroy not delivered: generation " + generation);
                 waitForIdleSync();
+                if (!useDrop) {
+                    runOnMainSync(new Runnable() {
+                        @Override public void run() { status[0] = activateRetiredBack(); }
+                    });
+                    if (status[0] != 0) throw new IllegalStateException("Back allowed retired window: " + status[0]);
+                }
                 current = null;
             }
             result.putString("lutinrs_committed_app_back",
                     "verified default Back after explicit unregister and Drop preserving the original Java throwable");
+            result.putString("lutinrs_back_weak_window", "verified dormant Back registration refuses activation after Activity destruction");
             code = Activity.RESULT_OK;
         } catch (Throwable failure) {
             result.putString("error", failure.toString());

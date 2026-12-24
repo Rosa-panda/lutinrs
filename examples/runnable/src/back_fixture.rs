@@ -1,7 +1,7 @@
 //! Disposable API 35 own Activity Back acceptance, not normal demo navigation.
 use core::{ffi::c_void, ptr::NonNull, sync::atomic::{AtomicI32, Ordering}};
 use std::{cell::RefCell, sync::OnceLock};
-use lutin_android_bridge::raw::{android::AppBackRegistration, Env, Vm};
+use lutin_android_bridge::raw::{android::{AppBackError, AppBackRegistration}, Env, Vm};
 
 static VM: OnceLock<Vm<'static>> = OnceLock::new();
 static DELIVERIES: AtomicI32 = AtomicI32::new(0);
@@ -30,6 +30,19 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_instal
     activity: *mut c_void,
     loader: *mut c_void,
 ) -> i32 {
+    prepare_back_fixture(raw, activity, loader, true)
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_prepareDormantBack(
+    raw: *mut c_void, _: *mut c_void, activity: *mut c_void, loader: *mut c_void,
+) -> i32 {
+    prepare_back_fixture(raw, activity, loader, false)
+}
+
+fn prepare_back_fixture(
+    raw: *mut c_void, activity: *mut c_void, loader: *mut c_void, activate: bool,
+) -> i32 {
     let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 1 };
     let Ok(Some(main)) = env.android_main_thread() else { return 2 };
     let (Some(activity), Some(loader)) = (NonNull::new(activity), NonNull::new(loader)) else { return 3 };
@@ -51,12 +64,24 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_instal
         }
         let Ok(Some(mut registration)) = (unsafe { main.prepare_app_back(owner, activity, &class) })
         else { return 9 };
-        if registration.activate(&main).is_err() {
+        if activate && registration.activate(&main).is_err() {
             return 10;
         }
         *slot = Some(registration);
         0
     })
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_activateRetiredBack(
+    raw: *mut c_void, _: *mut c_void,
+) -> i32 {
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 1 };
+    let Ok(Some(main)) = env.android_main_thread() else { return 2 };
+    let Some(mut guard) = REGISTRATION.with(|slot| slot.try_borrow_mut().ok()?.take()) else { return 3 };
+    let retired = guard.activate(&main) == Err(AppBackError::WindowRetired);
+    let closed = guard.close(&main).is_ok();
+    if retired && closed { 0 } else { 4 }
 }
 
 #[no_mangle]
