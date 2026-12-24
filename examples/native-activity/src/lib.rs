@@ -12,6 +12,7 @@ use lutin_android_bridge::raw::android::{
     ConfigurationChanges, NativeConfiguration, NativeConfigurationTracker, ResourceDensity,
     ResourceNightMode, ResourceOrientation,
 };
+#[cfg(not(feature = "invalid-bootstrap-fixture"))]
 use lutin_android_bridge::rust_native_activity;
 use std::{
     ffi::CString,
@@ -492,4 +493,23 @@ fn paint_own_parent(window: &mut NativeWindow) -> Result<(), Box<dyn std::error:
     Ok(())
 }
 
+#[cfg(not(feature = "invalid-bootstrap-fixture"))]
 rust_native_activity!(Demo);
+
+#[cfg(feature = "invalid-bootstrap-fixture")]
+#[no_mangle]
+pub unsafe extern "C" fn ANativeActivity_onCreate(
+    activity: *mut core::ffi::c_void,
+    _: *mut core::ffi::c_void,
+    _: usize,
+) {
+    use lutin_android_bridge::native::{install_native_activity, NativeActivityError};
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: Android owns the live Activity on this thread. The
+        // synthetic null restore buffer is rejected before any read.
+        let result = unsafe { install_native_activity::<Demo>(activity, core::ptr::null_mut(), 1) };
+        if matches!(result, Err(NativeActivityError::InvalidSavedState)) {
+            log(c"LutinRS rejected a synthetic invalid restore envelope before installing callbacks");
+        }
+    }));
+}

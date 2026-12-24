@@ -3,7 +3,7 @@
 set -euo pipefail
 apk=${1:?native-only APK}
 input_mode=${2:-managed}
-[[ "$input_mode" == managed || "$input_mode" == unmanaged ]]
+[[ "$input_mode" == managed || "$input_mode" == unmanaged || "$input_mode" == invalid-bootstrap ]]
 package=dev.lutinrs.nativecore
 launch="$package/android.app.NativeActivity"
 validator="$(cd "$(dirname "$0")" && pwd)/native_lifecycle.py"
@@ -51,6 +51,29 @@ verify_native_lifecycle_panic_exit() {
     printf '%s\n' "$logs" >&2
     return 1
 }
+if [[ "$input_mode" == invalid-bootstrap ]]; then
+    adb_cmd shell am force-stop "$package"
+    adb_cmd shell am start -W -n "$launch"
+    pid=""
+    logs=""
+    for ((attempt=0;attempt<24;attempt++)); do
+        pid=$(adb_cmd shell pidof -s "$package" | tr -d '\r' || true)
+        if [[ "$pid" =~ ^[0-9]+$ ]]; then
+            logs=$(adb_cmd logcat -d -v threadtime --pid="$pid" -s 'lutinrs-native:I' '*:S')
+            if grep -Eq "^\S+\s+\S+\s+$pid\s+$pid\s+I\s+lutinrs-native:\s+LutinRS rejected a synthetic invalid restore envelope before installing callbacks$" <<< "$logs" \
+                && ! grep -Fq 'LutinRS direct NativeActivity create instance=' <<< "$logs"; then
+                foreground=$(adb_cmd shell dumpsys activity activities)
+                if ! grep -Eq '(mResumedActivity|topResumedActivity).*dev[.]lutinrs[.]nativecore/android[.]app[.]NativeActivity' <<< "$foreground"; then
+                    printf 'NativeActivity retired after rejecting a synthetic invalid restore envelope (PID %s).\n' "$pid"
+                    exit 0
+                fi
+            fi
+        fi
+        sleep 0.25
+    done
+    printf '%s\n' "$logs" >&2
+    exit 1
+fi
 if [[ "$input_mode" == unmanaged ]]; then
     verify_native_lifecycle_panic_exit resume
     exit 0

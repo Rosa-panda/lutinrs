@@ -353,3 +353,8 @@ reopen a screen. `MAX_BYTES` is a Rust allocation ceiling, not a target
 size or a safe Android Binder payload: other state, parcel overhead, and
 concurrent transactions share the buffer. See Android's
 [transaction size guidance](https://developer.android.com/reference/android/os/TransactionTooLargeException).
+
+The invalid-bootstrap CI fixture runs only on the disposable emulator.
+It uses an Android-supplied Activity pointer with a synthetic null
+restore buffer and positive size, expects typed rejection without entering
+the application, then checks that Android retires the Activity.

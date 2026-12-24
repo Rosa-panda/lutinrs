@@ -681,8 +681,11 @@ unsafe extern "C" fn destroy<A: NativeActivityHandler>(raw: *mut RawActivity) {
 /// Install the app's Rust-owned native Activity callbacks. Called exactly
 /// once from Android's ANativeActivity_onCreate entry and main thread.
 /// # Safety
-/// activity, saved_state and size must be the exact NDK arguments for this
-/// unclaimed app NativeActivity. No other bootstrap may own its instance.
+/// `activity` is the exact live NDK Activity argument, unclaimed by another
+/// bootstrap. A non-null `saved_state` whose positive size is within
+/// `NativeSavedState::MAX_BYTES` must be readable for that many bytes until
+/// the call returns. A null buffer with positive size, or a size above the
+/// ceiling, is rejected without reading the buffer.
 /// If an unclaimed Activity cannot be installed, the bridge requests its
 /// normal Android finish rather than leaving an Activity without callbacks.
 pub unsafe fn install_native_activity<A: NativeActivityHandler>(
