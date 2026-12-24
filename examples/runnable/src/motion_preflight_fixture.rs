@@ -36,3 +36,22 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkMotionPref
         || props.hardware_buffer_direct_channel != (hardware != 0) { return 8; }
     0
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyNativeButtonEdge(
+    raw: *mut c_void, _: *mut c_void, event: *mut c_void, is_button: u8,
+) -> i32 {
+    use lutin_android_bridge::native::{MotionAction, MotionButtonRead};
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 821 };
+    let Some(event) = NonNull::new(event) else { return 822 };
+    let Ok(snapshot) = (unsafe { env.copy_app_motion_event(event) }) else { return 823 };
+    let borrowed = snapshot.event();
+    let Some(motion) = borrowed.motion() else { return 824 };
+    let (action, expected) = if is_button == 0 {
+        (MotionAction::Move, MotionButtonRead::NotButtonAction)
+    } else {
+        (MotionAction::ButtonPress, MotionButtonRead::InvalidActionButton)
+    };
+    if motion.action() != action || motion.button_edge() != expected { return 825; }
+    0
+}

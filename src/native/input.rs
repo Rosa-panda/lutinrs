@@ -2,7 +2,7 @@
 //! event injection, key logging or other-window access.
 use super::{
     AppKeySnapshot, NativeMotionMetadata, FdToken, InputError, KeyDetails, LoopError, MotionAction, MotionAxesSample, MotionAxis,
-    MotionBatchPointer, MotionClassification, MotionContactChange, MotionCoordinateSpaces, MotionSampleTime, NativeLooper, PointerSample,
+    MotionBatchPointer, MotionButtonRead, MotionClassification, MotionContactChange, MotionCoordinateSpaces, MotionSampleTime, NativeLooper, PointerSample,
     PointerTool, PollOutcome,
 };
 use core::{
@@ -215,6 +215,27 @@ impl MotionEvent<'_> {
         }).as_ref()?;
         // SAFETY: MotionEvent proves this pointer is live and correctly typed.
         Some(MotionClassification::from_raw(unsafe { get(self.ptr.as_ptr()) }))
+    }
+
+    /// Read the button changed by ACTION_BUTTON_PRESS or ACTION_BUTTON_RELEASE.
+    /// The public getter is optional (API 33+) and is never invoked for
+    /// other actions, where Android leaves its result undefined.
+    pub fn button_edge(&self) -> MotionButtonRead {
+        super::input_types::decode_button_edge(self.action(), || {
+            use std::sync::OnceLock;
+            type Get = unsafe extern "C" fn(*const Event) -> i32;
+            static API: OnceLock<Option<Get>> = OnceLock::new();
+            let get = API.get_or_init(|| {
+                let symbol = super::lookup_native_symbol(c"libandroid.so", c"AMotionEvent_getActionButton")?;
+                // SAFETY: the public NDK input.h declares this exact signature.
+                Some(unsafe { core::mem::transmute::<*mut c_void, Get>(symbol.as_ptr()) })
+            }).as_ref()?;
+            // SAFETY: the decoder calls this closure for button edges only;
+            // the borrowed MotionEvent keeps the immutable native event live.
+            Some(unsafe {
+                (get(self.ptr.as_ptr()) as u32, AMotionEvent_getButtonState(self.ptr.as_ptr()) as u32)
+            })
+        })
     }
 
     /// Decode this app event's contact edge without dispatching or tracking a

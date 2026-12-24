@@ -64,6 +64,45 @@ impl MotionAction {
         }
     }
 }
+/// Mouse/stylus button transition from the app's existing motion event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MotionButtonEdge {
+    /// The single changed platform bit. Future platform button bits survive.
+    pub changed_button: core::num::NonZeroU32,
+    /// True for ACTION_BUTTON_PRESS; false for ACTION_BUTTON_RELEASE.
+    pub pressed: bool,
+    /// Platform button state reported on this event, not a prior snapshot.
+    pub held_buttons: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MotionButtonRead {
+    NotButtonAction,
+    Unavailable,
+    InvalidActionButton,
+    Edge(MotionButtonEdge),
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn decode_button_edge(
+    action: MotionAction,
+    read: impl FnOnce() -> Option<(u32, u32)>,
+) -> MotionButtonRead {
+    let pressed = match action {
+        MotionAction::ButtonPress => true,
+        MotionAction::ButtonRelease => false,
+        _ => return MotionButtonRead::NotButtonAction,
+    };
+    let Some((changed, held_buttons)) = read() else { return MotionButtonRead::Unavailable };
+    if !changed.is_power_of_two() {
+        return MotionButtonRead::InvalidActionButton;
+    }
+    let Some(changed_button) = core::num::NonZeroU32::new(changed) else {
+        return MotionButtonRead::InvalidActionButton;
+    };
+    MotionButtonRead::Edge(MotionButtonEdge { changed_button, pressed, held_buttons })
+}
+
 /// Contact transition carried by one app MotionEvent. The pointer ID
 /// can be tracked through a gesture; the index is local to this event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -405,4 +444,21 @@ mod tests {
         assert_eq!(MotionAction::from_raw(2), MotionAction::Move);
         assert_eq!(MotionAction::from_raw(200), MotionAction::Other(200));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn button_edge_keeps_transition_and_current_state_separate() {
+    use MotionAction::{ButtonPress, ButtonRelease, HoverMove};
+    use MotionButtonRead::{Edge, InvalidActionButton, NotButtonAction, Unavailable};
+    assert_eq!(decode_button_edge(HoverMove, || panic!("must not read hover action button")), NotButtonAction);
+    assert_eq!(decode_button_edge(ButtonRelease, || None), Unavailable);
+    assert_eq!(decode_button_edge(ButtonPress, || Some((0, 4))), InvalidActionButton);
+    assert_eq!(decode_button_edge(ButtonPress, || Some((3, 4))), InvalidActionButton);
+    assert_eq!(decode_button_edge(ButtonPress, || Some((4, 7))), Edge(MotionButtonEdge {
+        changed_button: core::num::NonZeroU32::new(4).unwrap(), pressed: true, held_buttons: 7,
+    }));
+    assert_eq!(decode_button_edge(ButtonRelease, || Some((1 << 31, 1))), Edge(MotionButtonEdge {
+        changed_button: core::num::NonZeroU32::new(1 << 31).unwrap(), pressed: false, held_buttons: 1,
+    }));
 }

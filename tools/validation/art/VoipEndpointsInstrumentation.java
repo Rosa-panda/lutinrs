@@ -276,6 +276,20 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
 
     private static native MotionEvent makeJavaMotionPeer(MotionEvent event);
     private static native int verifyMotionClassification(MotionEvent event, int sdkValue);
+    private static native int verifyNativeButtonEdge(MotionEvent event, boolean isButton);
+
+    private static int checkNativeButtonEdge() {
+        MotionEvent move = MotionEvent.obtain(1000L, 1010L, MotionEvent.ACTION_MOVE, 3.5f, 4.25f, 0);
+        MotionEvent edge = MotionEvent.obtain(1000L, 1010L, MotionEvent.ACTION_BUTTON_PRESS, 3.5f, 4.25f, 0);
+        try {
+            if (edge.getActionButton() != 0) return 826; // Public obtain does not set the action button.
+            int ordinary = verifyNativeButtonEdge(move, false);
+            return ordinary == 0 ? verifyNativeButtonEdge(edge, true) : ordinary;
+        } finally {
+            move.recycle();
+            edge.recycle();
+        }
+    }
 
     private static int checkMotionClassification() {
         MotionEvent sample = MotionEvent.obtain(1000L, 1010L, MotionEvent.ACTION_MOVE, 3.5f, 4.25f, 0);
@@ -1543,6 +1557,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 int classification = checkMotionClassification();
                 if (classification == 0) result.putString("lutinrs_motion_classification", "verified NDK classifies an ordinary app motion event the same as the SDK");
                 else result.putInt("lutinrs_motion_classification_failure", classification);
+                int buttonEdge = checkNativeButtonEdge();
+                if (buttonEdge == 0) result.putString("lutinrs_motion_button_edge", "verified native button getter is skipped for move and rejects a synthetic edge with no action button");
+                else result.putInt("lutinrs_motion_button_edge_failure", buttonEdge);
             }
             int keyCharacter = checkOwnKeyCharacter();
             if (keyCharacter == 0) result.putString("lutinrs_java_key_character", "verified app key character mapping with recorded and explicit meta state on ART");

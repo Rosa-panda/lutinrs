@@ -40,3 +40,16 @@ test distinguishes different synthetic active/default metadata, while
 API 35 checks exact preflight agreement during the virtual non-wake
 registration and default fallback after disable. No physical device
 with dual wake-class variants was tested.
+
+
+### Changed mouse or stylus button on a borrowed app event
+
+`MotionEvent::button_edge` reads the one changed button for an app-supplied
+button press or release. It returns the action button separately from the
+platform's complete held-buttons mask after the event. It never calls the
+[NDK action-button getter](https://developer.android.com/ndk/reference/group/input#amotionevent_getactionbutton)
+on move, scroll, or any other non-button action where the value is undefined.
+This is opt-in, API 33+ via native symbol resolution; an unavailable symbol
+is distinct from zero or multiple changed bits. Known and future one-bit
+values survive unchanged. There is no input dispatch, injection, or
+system-wide listening here.

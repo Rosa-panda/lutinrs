@@ -85,6 +85,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_hardware_buffer_identity=same
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_motion=verified native app MotionEvent copy and batched axes after recycle on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_motion_peer=verified native app motion remains independent after copying back into Java' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_motion_classification=verified NDK classifies an ordinary app motion event the same as the SDK' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_motion_button_edge=verified native button getter is skipped for move and rejects a synthetic edge with no action button' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_key_character=verified app key character mapping with recorded and explicit meta state on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_dead_key=verified native calls to Android dead-key composition distinguish composed and uncombined characters' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_byte_region=verified JNI byte array subsection copies into caller storage and preserves sentinel bytes' <<< "$result")" = 1
