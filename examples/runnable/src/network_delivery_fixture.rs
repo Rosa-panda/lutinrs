@@ -1064,8 +1064,10 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateI
     _: *mut c_void,
     _: *mut c_void,
 ) -> i32 {
-    use lutin_android_bridge::native::{DatagramHopLimit, DatagramPacketInfo, DatagramStamp, TimestampedUdp};
-    use std::net::{Ipv4Addr, UdpSocket};
+    use lutin_android_bridge::native::{
+        DatagramBatchWait, DatagramHopLimit, DatagramPacketInfo, DatagramStamp, NativeEventCounter, TimestampedUdp,
+    };
+    use std::{net::{Ipv4Addr, UdpSocket}, num::NonZeroU64, time::Duration};
 
     let check = || -> Result<(), i32> {
         let sender = UdpSocket::bind("127.0.0.1:0").map_err(|_| 1)?;
@@ -1099,6 +1101,36 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateI
             || b.datagram.copied != 0 || b.datagram.payload_truncated
         {
             return Err(18);
+        }
+
+        let mut cancel = NativeEventCounter::new().map_err(|_| 19)?;
+        let mut next = [0x55_u8; 3];
+        let mut receipts = [Some(a)];
+        sender.set_ttl(83).map_err(|_| 20)?;
+        sender.send(b"ok").map_err(|_| 21)?;
+        let one = NonZeroU64::MIN;
+        cancel.sender().map_err(|_| 22)?.notify(one).map_err(|_| 23)?;
+        let stopped = receiver.wait_receive_ip_batch(&mut [&mut next], &mut receipts, Duration::ZERO, &cancel)
+            .map_err(|_| 24)?;
+        if stopped != DatagramBatchWait::Cancelled || next != [0x55; 3] || receipts != [Some(a)]
+            || cancel.try_take().map_err(|_| 25)? != Some(one)
+        {
+            return Err(26);
+        }
+        let resumed = receiver.wait_receive_ip_batch(&mut [&mut next], &mut receipts, Duration::from_secs(1), &cancel)
+            .map_err(|_| 27)?;
+        if !matches!(resumed, DatagramBatchWait::Received(n) if n.get() == 1) || next != *b"okU"
+            || !matches!(receipts[0], Some(p) if p.hop_limit == DatagramHopLimit::Ipv4Ttl(83)
+                && matches!(p.packet_info, DatagramPacketInfo::Ipv4(info) if info.header_destination == Ipv4Addr::LOCALHOST)
+                && matches!(p.datagram.stamp, DatagramStamp::Realtime(_)) && p.datagram.copied == 2)
+        {
+            return Err(28);
+        }
+        let unchanged = receipts;
+        if receiver.wait_receive_ip_batch(&mut [&mut next], &mut receipts, Duration::ZERO, &cancel)
+            .map_err(|_| 29)? != DatagramBatchWait::TimedOut || next != *b"okU" || receipts != unchanged
+        {
+            return Err(30);
         }
         Ok(())
     };

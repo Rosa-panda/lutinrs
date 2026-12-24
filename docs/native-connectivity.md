@@ -172,6 +172,12 @@ and the [Linux IPv6 control-message writer](https://github.com/torvalds/linux/bl
 The NDK check covers native header width and control alignment across four
 ABIs; loopback exercises data/metadata ordering, not real-network throughput.
 
+`wait_receive_ip_batch` applies the same per-slot metadata on a worker's
+bounded wait. Simultaneous cancellation consumes neither the datagram nor
+the cancellation signal, and a timeout preserves existing bytes and
+reports. Clear the app-owned cancellation signal explicitly before
+trying again; do not wait on the UI thread.
+
 ### Connected, bounded scatter/gather send
 
 `ConnectedUdpBatchSender` accepts an already-connected, application-owned

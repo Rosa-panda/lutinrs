@@ -488,6 +488,33 @@ impl TimestampedUdp {
         timeout: std::time::Duration,
         cancel: &super::NativeEventCounter,
     ) -> io::Result<DatagramBatchWait> {
+        self.wait_batch(buffers, reports, timeout, cancel, |receipt, _, _| receipt)
+    }
+
+    /// Wait for one bounded IP-metadata batch without consuming queued
+    /// datagrams or changing reports on timeout or simultaneous cancellation.
+    /// A ready batch has the same per-slot metadata as `try_receive_ip_batch`.
+    /// Use a worker thread and clear cancellation explicitly before resuming.
+    #[cfg(any(target_os = "android", test))]
+    pub fn wait_receive_ip_batch(
+        &mut self,
+        buffers: &mut [&mut [u8]],
+        reports: &mut [Option<ReceivedIpDatagram>],
+        timeout: std::time::Duration,
+        cancel: &super::NativeEventCounter,
+    ) -> io::Result<DatagramBatchWait> {
+        self.wait_batch(buffers, reports, timeout, cancel, decode_ip_metadata)
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    fn wait_batch<T: Copy>(
+        &mut self,
+        buffers: &mut [&mut [u8]],
+        reports: &mut [Option<T>],
+        timeout: std::time::Duration,
+        cancel: &super::NativeEventCounter,
+        finish: impl Fn(ReceivedDatagram, &Message, &[usize; CONTROL_WORDS]) -> T,
+    ) -> io::Result<DatagramBatchWait> {
         use super::fence_wait::{read_or_cancel_once, wait_until_ready, CancellableReadiness};
         Self::check_batch_shape(buffers.len(), reports.len())?;
         let cancellation = cancel.borrowed_poll_fd();
@@ -497,7 +524,7 @@ impl TimestampedUdp {
                 CancellableReadiness::Pending => return Ok(false),
                 CancellableReadiness::Cancelled => DatagramBatchWait::Cancelled,
                 CancellableReadiness::Ready => {
-                    let count = self.receive_ready_batch(buffers, reports, |receipt, _, _| receipt)?;
+                    let count = self.receive_ready_batch(buffers, reports, &finish)?;
                     let Some(nonzero) = core::num::NonZeroUsize::new(count) else {
                         return Ok(false);
                     };
