@@ -46,9 +46,30 @@ that revision. It refuses an existing destination. To inspect the available
 declaration shapes, see the [TOML examples](tools/lutinrs/specs).
 Emitting a manifest-class DEX is not the same as injecting or signing an APK.
 
-## Try the standalone example
+## Start a new app with the Rust-owned NativeActivity
 
-The example uses the system NativeActivity and Runnable. A Cargo build
+Use `--direct-native` for an app that uses LutinRS's Rust-owned Activity
+bootstrap without the `android-activity` adapter. From a publicly pushed
+checkout, pin the revision and generate a new project:
+
+```sh
+REV="$(git rev-parse HEAD)"
+cargo run --locked -p lutinrs -- new my-app --rev "$REV" --direct-native \
+  --package-id dev.example.myapp
+cd my-app
+cargo apk build
+```
+
+The starter is a callback smoke app, not a finished UI. It deliberately
+renders no screen content. Look for `Android delivered Runnable.run() to Rust`
+in logcat after launching the APK, not just a successful compile. See the
+[tested direct-host profile](docs/consumer-smoke.md#generate-the-direct-nativeactivity-host)
+for setup, device acceptance and which code the fixture adds in CI.
+
+## Run the in-tree callback smoke (adapter)
+
+`examples/runnable` uses the separate `android-activity` adapter with the
+system NativeActivity and Runnable. A Cargo build
 script generates app-owned DEX, and the app registers the native method
 once, then posts the callback to Android's UI thread. No Java or Kotlin
 source is needed. The blank Activity is intentional: observe the callback
@@ -87,8 +108,9 @@ these entry points without touching a device. An eligible API is not
 proof an allocator, socket policy or app registration is available.
 
 Pin a known verified commit rather than the moving development branch.
-The [development PR's validation record](https://github.com/Rosa-panda/lutinrs/pull/1)
-separates host/ABI/build results, synthetic Android emulator results, and
+The [foundation PR](https://github.com/Rosa-panda/lutinrs/pull/1) and
+[runtime follow-up draft](https://github.com/Rosa-panda/lutinrs/pull/2)
+separate host/ABI/build results, synthetic Android emulator results, and
 physical-device tests. Emulator success does not certify all Android
 devices, protocols, or API levels.
 

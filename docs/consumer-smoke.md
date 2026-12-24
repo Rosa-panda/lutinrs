@@ -155,6 +155,11 @@ This profile is not a physical-device or performance claim.
 
 Build the host CLI from the revision you intend to exercise, then generate
 a new standalone project in an empty destination outside the checkout.
+The commands below use the default `android-activity` adapter. Add
+`--direct-native` to the generation command to select the Rust-owned
+bootstrap instead. Both generated starters are intentionally blank; verify
+the callback in logcat before adding your own UI.
+
 The generator supplies the APK manifest metadata, exact callback declaration,
 build script, a minimal Rust Activity loop, and a packaged asset. The
 full in-tree demo, its test-only cloud receiver, and its isolated
