@@ -685,6 +685,23 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     0
 }
 
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_makeJavaMotionPeer(
+    raw: *mut c_void,
+    _: *mut c_void,
+    event: *mut c_void,
+) -> *mut c_void {
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return core::ptr::null_mut() };
+    let Some(event) = NonNull::new(event) else { return core::ptr::null_mut() };
+    let Ok(native) = (unsafe { env.copy_app_motion_event(event) }) else { return core::ptr::null_mut() };
+    let borrow = native.event();
+    let Some(motion) = borrow.motion() else { return core::ptr::null_mut() };
+    match env.copy_native_motion_to_java(&motion) {
+        Ok(peer) => peer.into_raw(),
+        Err(_) => core::ptr::null_mut(),
+    }
+}
+
 thread_local! {
     static RETAINED_JAVA_MOTION: std::cell::RefCell<Option<lutin_android_bridge::native::AppMotionSnapshot>> =
         const { std::cell::RefCell::new(None) };

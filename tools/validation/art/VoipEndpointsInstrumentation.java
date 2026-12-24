@@ -188,6 +188,36 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         return verifyOwnKeyEvent(event, new Object());
     }
 
+    private static native MotionEvent makeJavaMotionPeer(MotionEvent event);
+
+    private static int checkJavaMotionPeer() {
+        MotionEvent sample = MotionEvent.obtain(1000L, 1010L, MotionEvent.ACTION_MOVE, 3.5f, 4.25f, 0);
+        MotionEvent peer;
+        try {
+            sample.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+            sample.addBatch(1020L, 5.25f, 6.5f, 0.75f, 1.0f, 0);
+            peer = makeJavaMotionPeer(sample);
+            if (peer == sample) return 1;
+            if (peer == null) return 2;
+            sample.offsetLocation(16.0f, 32.0f);
+        } finally {
+            sample.recycle();
+        }
+        try {
+            if (peer.getSource() != android.view.InputDevice.SOURCE_TOUCHSCREEN
+                    || peer.getActionMasked() != MotionEvent.ACTION_MOVE
+                    || peer.getDownTime() != 1000L || peer.getEventTime() != 1020L
+                    || peer.getPointerCount() != 1 || peer.getHistorySize() != 1
+                    || peer.getHistoricalEventTime(0) != 1010L
+                    || peer.getHistoricalX(0) != 3.5f || peer.getHistoricalY(0) != 4.25f
+                    || peer.getX() != 5.25f || peer.getY() != 6.5f
+                    || peer.getPressure() != 0.75f) return 3;
+            return 0;
+        } finally {
+            peer.recycle();
+        }
+    }
+
     private static native int copyOwnMotionEvent(Object event, Object wrong);
     private static native int inspectCopiedMotionEvent();
 
@@ -1294,6 +1324,11 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             else result.putInt("lutinrs_java_surface_failure", surface);
             if (motion == 0) result.putString("lutinrs_java_motion", "verified native app MotionEvent copy and batched axes after recycle on ART");
             else result.putInt("lutinrs_java_motion_failure", motion);
+            if (android.os.Build.VERSION.SDK_INT >= 35) {
+                int javaPeer = checkJavaMotionPeer();
+                if (javaPeer == 0) result.putString("lutinrs_java_motion_peer", "verified native app motion remains independent after copying back into Java");
+                else result.putInt("lutinrs_java_motion_peer_failure", javaPeer);
+            }
             int keyCharacter = checkOwnKeyCharacter();
             if (keyCharacter == 0) result.putString("lutinrs_java_key_character", "verified app key character mapping with recorded and explicit meta state on ART");
             else result.putInt("lutinrs_java_key_character_failure", keyCharacter);

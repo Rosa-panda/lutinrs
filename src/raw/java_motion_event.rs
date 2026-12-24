@@ -1,6 +1,6 @@
 //! App-supplied input event copy through the public Android NDK JNI boundary.
-use super::super::{Env, Error, RawEnv};
-use crate::native::{AppKeySnapshot, AppMotionSnapshot, OwnedInputCopy};
+use super::super::{Env, Error, LocalInstance, RawEnv};
+use crate::native::{AppKeySnapshot, AppMotionSnapshot, MotionEvent, OwnedInputCopy};
 use core::{ffi::{c_void, CStr}, ptr::NonNull};
 use std::sync::OnceLock;
 
@@ -23,7 +23,35 @@ fn api(symbol: &'static CStr, cache: &OnceLock<Option<(Copy, Release)>>) -> Opti
     })
 }
 
-impl Env<'_> {
+impl<'thread> Env<'thread> {
+    /// Make a Java-owned copy of this app's native motion event (API 35+).
+    /// The result belongs to this JNI frame and does not borrow the
+    /// native event. This does not dispatch, acknowledge, or capture input.
+    /// On older Android, the missing public symbol is reported as an error.
+    /// Android itself can abort if it cannot construct the Java MotionEvent
+    /// (for example, on allocation failure). This is not a fallible allocator.
+    pub fn copy_native_motion_to_java(
+        &self,
+        event: &MotionEvent<'_>,
+    ) -> Result<LocalInstance<'_, 'thread>, Error> {
+        // Android 15 NDK android/input.h and frameworks/base/native/android/input.cpp.
+        type ToJava = unsafe extern "C" fn(*mut RawEnv, *const c_void) -> *mut c_void;
+        static API: OnceLock<Option<ToJava>> = OnceLock::new();
+        let table = self.ready_table()?;
+        // SAFETY: this is the fixed JNI DeleteLocalRef slot, valid during exceptions.
+        let delete = unsafe { core::ptr::addr_of!((*table).delete_local_ref).read() }
+            .ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        let to_java = API.get_or_init(|| {
+            let function = crate::native::lookup_native_symbol(c"libandroid.so", c"AInputEvent_toJava")?;
+            // SAFETY: the symbol has the public C ABI above; lookup retains the library.
+            Some(unsafe { core::mem::transmute::<*mut c_void, ToJava>(function.as_ptr()) })
+        }).ok_or(Error::MissingFunction("AInputEvent_toJava"))?;
+        // SAFETY: MotionEvent proves a live, correctly typed app event. NDK
+        // returns a new JNI local reference and does not take the native event.
+        let result = unsafe { to_java(self.ptr.as_ptr(), event.raw_for_java()) };
+        self.owned_ref(result, delete, "AInputEvent_toJava").map(LocalInstance)
+    }
+
     /// Copy a MotionEvent already delivered to this app (API31+), without
     /// handing it to another window, queue, or process. The NativeActivity
     /// input queue's separate ownership and dispatch are unchanged.

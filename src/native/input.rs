@@ -193,6 +193,10 @@ pub struct MotionEvent<'event> {
     _thread: PhantomData<Rc<()>>,
 }
 impl MotionEvent<'_> {
+    pub(crate) fn raw_for_java(&self) -> *const c_void {
+        self.ptr.as_ptr().cast()
+    }
+
     pub fn action(&self) -> MotionAction {
         MotionAction::from_raw(unsafe { AMotionEvent_getAction(self.ptr.as_ptr()) })
     }
