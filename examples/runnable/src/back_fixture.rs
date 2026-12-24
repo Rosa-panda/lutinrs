@@ -1,9 +1,13 @@
 //! Disposable API 35 own Activity Back acceptance, not normal demo navigation.
 use core::{ffi::c_void, ptr::NonNull, sync::atomic::{AtomicI32, Ordering}};
 use std::{cell::RefCell, sync::OnceLock};
-use lutin_android_bridge::raw::{android::{AppBackError, AppBackRegistration}, Env, Vm};
+use lutin_android_bridge::raw::{android::{AppBackError, AppBackRegistration}, Env, Vm, VmGlobalClass};
 
 static VM: OnceLock<Vm<'static>> = OnceLock::new();
+// The fixture has one app class loader and one process-wide ART VM. Only
+// the stateless callback class is cached; no Activity/window is retained.
+static LISTENER_CLASS: OnceLock<VmGlobalClass<'static, 'static>> = OnceLock::new();
+static CLASS_BINDINGS: AtomicI32 = AtomicI32::new(0);
 static DELIVERIES: AtomicI32 = AtomicI32::new(0);
 thread_local! {
     static REGISTRATION: RefCell<Option<AppBackRegistration<'static, 'static>>> =
@@ -51,12 +55,23 @@ fn prepare_back_fixture(
     // the entire process lifetime. No fixture destroys or replaces it.
     let Ok(stable) = (unsafe { Vm::from_raw(vm.as_raw()) }) else { return 5 };
     let owner = VM.get_or_init(|| stable);
-    let Ok(Some(class)) = (unsafe {
-        env.bind_app_back_listener_class(
-            Some(loader), "Ldev/lutinrs/runnable/OwnBackListener;",
-            include_bytes!(concat!(env!("OUT_DIR"), "/app-back-listener.dex")), on_back,
-        )
-    }) else { return 6 };
+    // All initialization is confined to the Android main thread, so a
+    // second Activity can reuse the already initialized global.
+    if LISTENER_CLASS.get().is_none() {
+        let Ok(Some(local)) = (unsafe {
+            env.bind_app_back_listener_class(
+                Some(loader), "Ldev/lutinrs/runnable/OwnBackListener;",
+                include_bytes!(concat!(env!("OUT_DIR"), "/app-back-listener.dex")), on_back,
+            )
+        }) else { return 6 };
+        let Ok(global) = owner.keep_class(&local) else { return 11 };
+        if LISTENER_CLASS.set(global).is_err() {
+            return 12;
+        }
+        CLASS_BINDINGS.fetch_add(1, Ordering::Release);
+    }
+    let Some(global) = LISTENER_CLASS.get() else { return 13 };
+    let Ok(class) = global.local(&env) else { return 14 };
     REGISTRATION.with(|slot| {
         let Ok(mut slot) = slot.try_borrow_mut() else { return 7 };
         if slot.is_some() {
@@ -117,6 +132,13 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_dropOw
     } else {
         5
     }
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_ownBackClassBindings(
+    _: *mut c_void, _: *mut c_void,
+) -> i32 {
+    CLASS_BINDINGS.load(Ordering::Acquire)
 }
 
 #[no_mangle]

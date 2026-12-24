@@ -29,6 +29,7 @@ adb_ci shell am force-stop dev.lutinrs.runnable
 back=$(adb_ci shell am instrument -w -r -e backFixture true "$component" | tr -d '\r')
 printf '%s\n' "$back"
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_committed_app_back=verified default Back after explicit unregister and Drop preserving the original Java throwable' <<< "$back")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_back_cached_class=verified one Back DEX binding across two Activities and a dormant registration' <<< "$back")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_back_weak_window=verified dormant Back registration refuses activation after Activity destruction' <<< "$back")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_activity_window_reader=verified frame-local Activity window reader reuses bindings before and after destruction' <<< "$back")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_activity_window_snapshot=verified exact Activity window state before and after destruction without mode changes' <<< "$back")" = 1

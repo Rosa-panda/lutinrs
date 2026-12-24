@@ -424,9 +424,17 @@ for unregistering. A retired Activity cannot activate a prepared guard;
 if the dispatcher cannot be promoted for cleanup, close reports
 `WindowRetired` and keeps Rust delivery off.
 
-On API 35 the disposable fixture verifies committed Back, explicit
-unregister, Drop with the original Java throwable, and refusal to
-activate a still-held dormant guard after its Activity was destroyed.
+Bind the listener DEX once per application class loader. Retain its
+class with `Vm::keep_class`, then use `VmGlobalClass::local` in each new
+JNI frame to prepare that Activity's registration. Cache the class, not
+the listener instance, Activity, or dispatcher. Each window still owns
+and closes its own registration. See
+[Android JNI reference lifetime guidance](https://developer.android.com/ndk/guides/jni-tips#local-and-global-references).
+
+On API 35 the disposable fixture checks one binding across two Activity
+instances and a dormant registration. It also verifies committed Back,
+explicit unregister, Drop with the original Java throwable, and refusal
+to activate the dormant guard after its Activity was destroyed.
 It does not force collection or measure heap retention on a physical
 device.
 

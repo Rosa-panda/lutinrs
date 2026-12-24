@@ -709,6 +709,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int uninstallOwnBack();
     private static native int dropOwnBackWithPending(Activity activity);
     private static native int ownBackDeliveries();
+    private static native int ownBackClassBindings();
     private static native AudioManager.OnAudioFocusChangeListener newLiveAudioFocusFixture(ClassLoader loader);
     private static native void armLiveAudioFocusFixture(int handlerTid);
     private static native int liveAudioFocusPhase();
@@ -963,6 +964,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         try {
             System.loadLibrary("lutinrs_runnable_demo");
             int count = ownBackDeliveries();
+            final ClassLoader appLoader = getTargetContext().getClassLoader();
             for (int generation = 0; generation < 2; generation++) {
                 current = (AudioFocusFixtureActivity) startActivitySync(
                         new android.content.Intent(getTargetContext(), AudioFocusFixtureActivity.class)
@@ -979,7 +981,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                                    || verifyActivityWindowSnapshot(new Object(), -1) != 0) {
                             status[0] = -4;
                         } else {
-                            status[0] = installOwnBack(window, window.getClassLoader());
+                            status[0] = installOwnBack(window, appLoader);
                         }
                     }
                 });
@@ -1014,7 +1016,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 if (!useDrop) {
                     runOnMainSync(new Runnable() {
                         @Override public void run() {
-                            status[0] = prepareDormantBack(window, window.getClassLoader());
+                            status[0] = prepareDormantBack(window, appLoader);
                         }
                     });
                     if (status[0] != 0) throw new IllegalStateException("Back dormant prepare " + status[0]);
@@ -1054,6 +1056,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 }
                 current = null;
             }
+            if (ownBackClassBindings() != 1)
+                throw new IllegalStateException("Back DEX binding count " + ownBackClassBindings());
+            result.putString("lutinrs_back_cached_class", "verified one Back DEX binding across two Activities and a dormant registration");
             result.putString("lutinrs_committed_app_back",
                     "verified default Back after explicit unregister and Drop preserving the original Java throwable");
             result.putString("lutinrs_back_weak_window", "verified dormant Back registration refuses activation after Activity destruction");
