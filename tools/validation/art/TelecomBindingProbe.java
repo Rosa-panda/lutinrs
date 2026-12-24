@@ -17,6 +17,9 @@ import android.content.pm.PackageManager;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.os.UserManager;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.BatteryManager;
@@ -43,6 +46,8 @@ public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkProtectedBinding(Context context);
     private static native int checkDirectBoot(Object context);
     private static native int checkJobReason(Object scheduler, int jobId, int expected);
+    private static native int checkHapticSupport(Object vibrator, Object wrong,
+                                                  int a, int b, int c, int d, int e);
     private static native int checkBatterySnapshot(Context context, int level, int scale,
                                                    int status, int plugged);
     private static native long decodeWindowInsets(Object insetEvent);
@@ -508,6 +513,19 @@ public final class TelecomBindingProbe extends Instrumentation {
         @Override public boolean onStopJob(JobParameters params) { return false; }
     }
 
+    private static int compareHapticSupport(Context context) {
+        final VibratorManager manager = context.getSystemService(VibratorManager.class);
+        if (manager == null) return 1;
+        final Vibrator vibrator = manager.getDefaultVibrator();
+        final int[] support = vibrator.areEffectsSupported(
+            VibrationEffect.EFFECT_TICK, VibrationEffect.EFFECT_CLICK,
+            VibrationEffect.EFFECT_HEAVY_CLICK, VibrationEffect.EFFECT_DOUBLE_CLICK,
+            VibrationEffect.EFFECT_TICK);
+        if (support.length != 5) return 2;
+        return checkHapticSupport(vibrator, new Object(), support[0], support[1],
+                                  support[2], support[3], support[4]);
+    }
+
     private static int compareJobReason(Context context) {
         final JobScheduler defaultScheduler = context.getSystemService(JobScheduler.class);
         if (defaultScheduler == null) return 1;
@@ -589,6 +607,9 @@ public final class TelecomBindingProbe extends Instrumentation {
             && reportStep(output, "lutinrs_app_job_reason",
                           "verified one pending app job against the Android SDK in its exact namespace",
                           compareJobReason(context))
+            && reportStep(output, "lutinrs_haptic_effect_support",
+                          "verified bounded native haptic effect support against Android without starting vibration",
+                          compareHapticSupport(context))
             && reportStep(output, "lutinrs_borrowed_window_insets",
                           "verified exact app-view WindowInsets and gesture geometries without changing listener return",
                           checkWindowInsetsEvent(context))

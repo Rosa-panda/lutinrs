@@ -99,6 +99,9 @@ pub use direct_boot::AppDirectBootState;
 #[path = "job_pending_reason.rs"]
 mod job_pending_reason;
 pub use job_pending_reason::AppJobPendingReason;
+#[path = "haptic_support.rs"]
+mod haptic_support;
+pub use haptic_support::{HapticEffectSupport, HapticSupportError, PredefinedHapticEffect};
 #[path = "power.rs"]
 mod power;
 pub use power::{AppPowerInfo, ThermalStatus};
