@@ -20,6 +20,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1
 binding='INSTRUMENTATION_RESULT: lutinrs_network_socket=bound and cleared one idle app socket through the NDK'
 timestamp='INSTRUMENTATION_RESULT: lutinrs_udp_ingress_clock=verified time64 ingress on private loopback only'
 overflow='INSTRUMENTATION_RESULT: lutinrs_udp_queue_overflow=verified cumulative overflow on private loopback only'
+clock_bracket='INSTRUMENTATION_RESULT: lutinrs_udp_clock_bracket=verified app datagram realtime timestamp is bounded by local monotonic observations'
 batch_wait='INSTRUMENTATION_RESULT: lutinrs_udp_batch_wait=verified UDP batch cancellation preserves reports and queued loopback packets including an empty datagram'
 batch='INSTRUMENTATION_RESULT: lutinrs_udp_receive_batch=verified bounded recvmmsg on private loopback only'
 send_batch='INSTRUMENTATION_RESULT: lutinrs_udp_send_batch=verified scatter-gather datagrams and accepted prefix on private loopback only'
@@ -40,6 +41,7 @@ if [[ "$mode" == socket ]]; then
     test "$(grep -Fxc "$overflow" <<< "$result")" = 1
     test "$(grep -Fxc "$batch" <<< "$result")" = 1
     test "$(grep -Fxc "$batch_wait" <<< "$result")" = 1
+    test "$(grep -Fxc "$clock_bracket" <<< "$result")" = 1
     test "$(grep -Fxc "$send_batch" <<< "$result")" = 1
     test "$(grep -Fxc "$same_socket" <<< "$result")" = 1
     test "$(grep -Fxc "$tcp" <<< "$result")" = 1

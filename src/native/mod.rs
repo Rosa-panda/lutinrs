@@ -425,7 +425,7 @@ mod clock_correlation;
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_pointer_width = "64")))]
 pub use clock_correlation::{
     BootTimestampRange, CameraTimestampProjectionError, ClockOffsetChange, MonotonicTimestampRange,
-    NativeClockCorrelation,
+    NativeClockCorrelation, RealtimeClockSample, RealtimeProjectionError,
 };
 
 #[cfg(any(target_os = "android", test))]

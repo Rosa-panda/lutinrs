@@ -286,7 +286,7 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateD
 ) -> i32 {
     use lutin_android_bridge::native::{
         ConnectedUdpBatchSender, DatagramBatchWait, DatagramParts, DatagramQueueDrops,
-        DatagramStamp, NativeEventCounter, TimestampedUdp,
+        DatagramStamp, NativeEventCounter, ReceivedDatagram, TimestampedUdp,
     };
     use std::os::fd::AsRawFd;
     #[link(name = "c")]
@@ -385,6 +385,30 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateD
             || reports != unchanged || a != *b"wi" || c != *b"ok"
         {
             return Err(47);
+        }
+
+        use lutin_android_bridge::native::{RealtimeClockSample, TimerClock};
+        let outer_before = TimerClock::Monotonic.now().map_err(|_| 49)?;
+        let before = RealtimeClockSample::sample(Duration::from_millis(100)).map_err(|_| 49)?;
+        if sender.try_send_batch(&[parts[2]]).map_err(|_| 50)? != 1 {
+            return Err(50);
+        }
+        if !matches!(receiver.wait_receive_batch(&mut [&mut a], &mut reports[..1],
+            Duration::from_millis(900), &cancel).map_err(|_| 51)?,
+            DatagramBatchWait::Received(n) if n.get() == 1)
+        {
+            return Err(51);
+        }
+        let Some(ReceivedDatagram { stamp: DatagramStamp::Realtime(stamp), .. }) = reports[0] else {
+            return Err(52);
+        };
+        let after = RealtimeClockSample::sample(Duration::from_millis(100)).map_err(|_| 53)?;
+        let outer_after = TimerClock::Monotonic.now().map_err(|_| 53)?;
+        let interval = before.datagram_to_monotonic(after, stamp, Duration::from_secs(1))
+            .map_err(|_| 54)?;
+        if interval.earliest < outer_before || interval.latest > outer_after
+            || interval.earliest > interval.latest || a != *b"ok" {
+            return Err(55);
         }
 
         // The oversized middle datagram never enters the loopback queue.

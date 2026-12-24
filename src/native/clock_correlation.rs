@@ -128,6 +128,106 @@ impl NativeClockCorrelation {
     }
 }
 
+/// One short wall-clock read bracketed by monotonic observations.
+/// This is not an estimate of elapsed time or a persistent clock offset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RealtimeClockSample {
+    before: Duration,
+    wall_ns: i128,
+    after: Duration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RealtimeProjectionError {
+    InvalidTimestamp,
+    UnorderedSamples,
+    WindowTooWide,
+    OutsideBracket,
+    InconsistentClock,
+}
+
+impl RealtimeClockSample {
+    /// Read CLOCK_REALTIME through SystemTime between two CLOCK_MONOTONIC
+    /// reads. Refuse an unexpectedly slow sampling window.
+    pub fn sample(max_probe: Duration) -> io::Result<Self> {
+        let before = TimerClock::Monotonic.now()?;
+        let wall_ns = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            Ok(value) => ns(value),
+            Err(before_epoch) => -ns(before_epoch.duration()),
+        };
+        let after = TimerClock::Monotonic.now()?;
+        let span = after.checked_sub(before)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "wall probe monotonic clock regressed"))?;
+        if span > max_probe {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "wall probe exceeded its bracket"));
+        }
+        Ok(Self { before, wall_ns, after })
+    }
+
+    /// Project a kernel software receive timestamp captured between these
+    /// two short observations. Samples must not overlap. Refuse an older
+    /// queued datagram, a too-wide interval or disagreement about the
+    /// clock offset; agreeing offsets do not prove no clock adjustment.
+    /// Keep the bracket local to the operation and discard it after any
+    /// clock change or suspend. The result is conditional, not latency.
+    #[cfg(any(target_os = "android", all(target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "x86", target_arch = "arm", target_arch = "aarch64"))))]
+    pub fn datagram_to_monotonic(
+        self, later: Self, received: super::DatagramRealtime, maximum_window: Duration,
+    ) -> Result<MonotonicTimestampRange, RealtimeProjectionError> {
+        if received.nanoseconds >= 1_000_000_000 {
+            return Err(RealtimeProjectionError::InvalidTimestamp);
+        }
+        let wall = i128::from(received.seconds) * 1_000_000_000 + i128::from(received.nanoseconds);
+        self.project_wall_ns(later, wall, maximum_window)
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    fn project_wall_ns(
+        self, later: Self, wall_ns: i128, maximum_window: Duration,
+    ) -> Result<MonotonicTimestampRange, RealtimeProjectionError> {
+        use RealtimeProjectionError::*;
+        if self.after > later.before || self.wall_ns > later.wall_ns {
+            return Err(UnorderedSamples);
+        }
+        if later.after - self.before > maximum_window {
+            return Err(WindowTooWide);
+        }
+        if !(self.wall_ns..=later.wall_ns).contains(&wall_ns) {
+            return Err(OutsideBracket);
+        }
+        let smallest = (self.wall_ns - ns(self.after)).max(later.wall_ns - ns(later.after));
+        let largest = (self.wall_ns - ns(self.before)).min(later.wall_ns - ns(later.before));
+        if smallest > largest {
+            return Err(InconsistentClock);
+        }
+        let earliest = to_duration(wall_ns - largest).ok_or(InconsistentClock)?.max(self.before);
+        let latest = to_duration(wall_ns - smallest).ok_or(InconsistentClock)?.min(later.after);
+        if earliest > latest {
+            return Err(InconsistentClock);
+        }
+        Ok(MonotonicTimestampRange { earliest, latest })
+    }
+}
+
+#[cfg(test)]
+mod realtime_tests {
+    use super::*;
+
+    #[test]
+    fn realtime_bracket_keeps_uncertainty_and_rejects_stale_packets_or_clock_steps() {
+        let d = Duration::from_nanos;
+        let start = RealtimeClockSample { before: d(100), wall_ns: 1_100, after: d(102) };
+        let end = RealtimeClockSample { before: d(110), wall_ns: 1_110, after: d(113) };
+        assert_eq!(start.project_wall_ns(end, 1_105, d(20)),
+            Ok(MonotonicTimestampRange { earliest: d(105), latest: d(107) }));
+        assert_eq!(start.project_wall_ns(end, 1_099, d(20)), Err(RealtimeProjectionError::OutsideBracket));
+        assert_eq!(start.project_wall_ns(end, 1_105, d(10)), Err(RealtimeProjectionError::WindowTooWide));
+        let jumped = RealtimeClockSample { wall_ns: 1_250, ..end };
+        assert_eq!(start.project_wall_ns(jumped, 1_120, d(20)), Err(RealtimeProjectionError::InconsistentClock));
+    }
+}
+
 fn offset_duration(nonnegative: i128) -> Duration {
     let nanos = nonnegative as u128;
     Duration::new(
