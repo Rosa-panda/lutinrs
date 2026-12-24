@@ -354,6 +354,10 @@ pub use worker_affinity::{
     WorkerCpuEndpoints, WorkerCpuMask,
 };
 #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+mod thread_label;
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+pub use thread_label::{with_native_thread_label, NativeThreadLabel};
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
 mod thread_scheduling;
 #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
 pub use thread_scheduling::{NativeThreadPolicy, NativeThreadScheduling};

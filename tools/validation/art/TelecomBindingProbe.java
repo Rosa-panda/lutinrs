@@ -49,6 +49,7 @@ public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkProtectedBinding(Context context);
     private static native int checkDirectBoot(Object context);
     private static native int checkThreadScheduling(int sdkNice);
+    private static native int checkNativeThreadLabel();
     private static native int checkOwnRunQueue();
     private static native long nativeHeapCounter(int field);
     private static native int checkOwnResidentEstimate();
@@ -720,6 +721,9 @@ public final class TelecomBindingProbe extends Instrumentation {
                           "verified native allocator size allocated and free counters against Android Debug", compareNativeHeapCounters())
             && reportStep(output, "lutinrs_process_resident_estimate",
                           "verified bounded own-process statm estimate scaled by the current native page size", checkOwnResidentEstimate())
+            && reportStep(output, "lutinrs_native_thread_label",
+                          "verified only a disposable worker receives a scoped native label and its original label is restored",
+                          checkNativeThreadLabel())
             && reportStep(output, "lutinrs_native_thread_scheduling",
                           "verified native calling-thread priority matches Android without changing scheduler policy",
                           checkThreadScheduling(android.os.Process.getThreadPriority(android.os.Process.myTid())))

@@ -9,6 +9,8 @@ cat > "$src" <<'C'
 #include <android/sharedmem.h>
 #include <android/sharedmem_jni.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
+#include <pthread.h>
 #include <sys/file.h>
 #include <sys/statvfs.h>
 #include <sys/resource.h>
@@ -27,6 +29,12 @@ _Static_assert(RLIM64_INFINITY==~0ULL, "64-bit unlimited sentinel");
 #define TYPE(fn,sig) _Static_assert(__builtin_types_compatible_p(__typeof__(&fn),sig),#fn " prototype")
 _Static_assert(PROT_READ==1&&PROT_WRITE==2&&MAP_SHARED==1&&MAP_PRIVATE==2,"mapping flags");
 _Static_assert(sizeof(off_t)==sizeof(void*),"native mmap offset width");
+TYPE(prctl,int(*)(int,...));
+TYPE(pthread_self,pthread_t(*)(void));
+TYPE(pthread_getname_np,int(*)(pthread_t,char*,size_t));
+_Static_assert(__builtin_types_compatible_p(pthread_t,long), "Bionic pthread_t ABI");
+_Static_assert(PR_GET_NAME==16 && PR_SET_NAME==15 && sizeof(unsigned long)==sizeof(void*),
+               "native current-thread diagnostic label ABI");
 TYPE(ASharedMemory_create,int(*)(const char*,size_t));
 TYPE(getrlimit64,int(*)(int,struct rlimit64*));
 TYPE(mallinfo,struct mallinfo(*)(void));
