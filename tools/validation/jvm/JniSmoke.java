@@ -41,6 +41,7 @@ public final class JniSmoke {
         return communicationAudioFixture(context, mode,
                 new android.media.AudioDeviceInfo(12, 2), new android.media.AudioDeviceInfo(99, 2));
     }
+    private static native int longArrayRegion(long[] values, Object wrong);
     private static native int voipCallId(Object control, boolean throwing);
     private static native int voipControl(
             android.telecom.CallControl control, java.util.concurrent.Executor executor,
@@ -842,6 +843,13 @@ public final class JniSmoke {
             }
         }
         if (normalizePlatformRefs() != 0) throw new AssertionError("JNI returned reference ownership mismatch");
+        long[] longs = {11L, 0x200000001L, -0x300000002L, 33L};
+        byte[] notLong = {4, 6};
+        if (longArrayRegion(longs, notLong) != 0
+                || !java.util.Arrays.equals(longs, new long[] {11L, Long.MIN_VALUE + 7, 0x100000003L, 33L})
+                || !java.util.Arrays.equals(notLong, new byte[] {4, 6})) {
+            throw new AssertionError("JNI long region copy changed the wrong elements");
+        }
         System.out.println("Direct JNI smoke passed");
     }
 }

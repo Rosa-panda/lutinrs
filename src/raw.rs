@@ -1233,7 +1233,7 @@ impl<'thread> Env<'thread> {
         output: &mut [u8],
     ) -> Result<(), Error> {
         // SAFETY: the caller guarantees a live reference in this frame.
-        let (table, start, count) = unsafe { self.checked_byte_region(array, offset, output.len())? };
+        let (table, start, count) = unsafe { self.checked_primitive_region(array, offset, output.len(), c"[B", "byte[]")? };
         if count != 0 {
             // SAFETY: the slot was checked against the JNI layout and NDK header.
             let copy = unsafe { core::ptr::addr_of!((*table).get_byte_array_region).read() }
@@ -1265,7 +1265,7 @@ impl<'thread> Env<'thread> {
         input: &[u8],
     ) -> Result<(), Error> {
         // SAFETY: the caller guarantees a live reference in this frame.
-        let (table, start, count) = unsafe { self.checked_byte_region(array, offset, input.len())? };
+        let (table, start, count) = unsafe { self.checked_primitive_region(array, offset, input.len(), c"[B", "byte[]")? };
         if count != 0 {
             // SAFETY: the slot was checked against the JNI layout and NDK header.
             let copy = unsafe { core::ptr::addr_of!((*table).set_byte_array_region).read() }
@@ -1281,28 +1281,85 @@ impl<'thread> Env<'thread> {
         Ok(())
     }
 
+    /// Copy the requested Java long-array region into existing Rust storage.
+    /// Offset and length count 64-bit elements, not bytes. The source is
+    /// type-checked and bounded before the direct JNI region copy.
+    ///
+    /// # Safety
+    /// `array` must be a live app-owned strong reference in this JNI frame.
+    /// Prevent concurrent source writes for a stable snapshot.
+    pub unsafe fn long_array_region_into(
+        &self,
+        array: NonNull<c_void>,
+        offset: usize,
+        output: &mut [i64],
+    ) -> Result<(), Error> {
+        // SAFETY: caller supplies a live JNI reference in this frame.
+        let (table, start, count) = unsafe { self.checked_primitive_region(array, offset, output.len(), c"[J", "long[]")? };
+        if count != 0 {
+            let copy = unsafe { core::ptr::addr_of!((*table).get_long_array_region).read() }
+                .ok_or(Error::MissingFunction("GetLongArrayRegion"))?;
+            // SAFETY: checked [J type and element range, plus a live count-element i64 destination.
+            unsafe { copy(self.ptr.as_ptr(), array.as_ptr(), start, count, output.as_mut_ptr()) };
+            if self.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        Ok(())
+    }
+
+    /// Copy Rust long elements directly into a bounded region on an
+    /// existing Java long array. End-of-array empty writes are valid.
+    /// No buffer is allocated or pinned, and Java exceptions are preserved.
+    ///
+    /// # Safety
+    /// `array` must be a live app-owned strong reference in this JNI frame.
+    /// Exclude concurrent access to the target region and do not alias it
+    /// with `input`.
+    pub unsafe fn long_array_region_from(
+        &self,
+        array: NonNull<c_void>,
+        offset: usize,
+        input: &[i64],
+    ) -> Result<(), Error> {
+        // SAFETY: caller supplies a live JNI reference in this frame.
+        let (table, start, count) = unsafe { self.checked_primitive_region(array, offset, input.len(), c"[J", "long[]")? };
+        if count != 0 {
+            let copy = unsafe { core::ptr::addr_of!((*table).set_long_array_region).read() }
+                .ok_or(Error::MissingFunction("SetLongArrayRegion"))?;
+            // SAFETY: checked [J type and element range, initialized, non-overlapping input.
+            unsafe { copy(self.ptr.as_ptr(), array.as_ptr(), start, count, input.as_ptr()) };
+            if self.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        Ok(())
+    }
+
     // JNI specification, Set/Get<PrimitiveType>ArrayRegion; ART
-    // runtime/jni/jni_internal.cc, SetPrimitiveArrayRegion.
-    // Caller must supply a live strong reference valid in this frame.
-    unsafe fn checked_byte_region(
+    // runtime/jni/jni_internal.cc, Get/SetPrimitiveArrayRegion.
+    // Caller supplies a live strong ref and a fixed primitive array descriptor.
+    unsafe fn checked_primitive_region(
         &self,
         array: NonNull<c_void>,
         offset: usize,
         count: usize,
+        descriptor: &CStr,
+        type_name: &'static str,
     ) -> Result<(*const NativeInterface, i32, i32), Error> {
         let start = i32::try_from(offset).map_err(|_| Error::ArrayTooLarge)?;
         let count = i32::try_from(count).map_err(|_| Error::ArrayTooLarge)?;
         let end = start.checked_add(count).ok_or(Error::ArrayTooLarge)?;
-        let class = self.find_class(c"[B")?;
+        let class = self.find_class(descriptor)?;
         // SAFETY: the caller supplies a live strong reference valid in this frame.
         if !unsafe { class.is_instance(array) }? {
-            return Err(Error::UnexpectedJavaType("byte[]"));
+            return Err(Error::UnexpectedJavaType(type_name));
         }
         let table = self.ready_table()?;
         // SAFETY: the slot was checked against the JNI layout and NDK header.
         let length = unsafe { core::ptr::addr_of!((*table).get_array_length).read() }
             .ok_or(Error::MissingFunction("GetArrayLength"))?;
-        // SAFETY: the strong [B instance was checked above.
+        // SAFETY: the strong primitive array instance was checked above.
         let length = unsafe { length(self.ptr.as_ptr(), array.as_ptr()) };
         if self.exception_pending()? {
             return Err(Error::PendingException);
