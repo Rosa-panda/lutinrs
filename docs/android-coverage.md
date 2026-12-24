@@ -1009,3 +1009,8 @@ The native-audio inventory separates performance preference and platform-chosen
 sample rate (AAudio API 26) from optional per-stream spatialization (API 32).
 The CLI clears only the platform-version check; results still depend on an
 app-owned stream opening and the native readback. See [native audio](native-audio.md).
+
+The NDK C header checks and the shipped Rust JNI table layout now compile
+independently on ARM64, ARMv7, x86 and x86-64. The latter uses const assertions
+for every typed slot, including throwable inspection and rethrow. Host
+CheckJNI and the configured API 35 ART emulator remain separate runtime tests.

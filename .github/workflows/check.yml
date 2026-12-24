@@ -13,7 +13,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Install verified Rust toolchain
-        run: rustup toolchain install 1.100.1 --profile minimal --component clippy --target aarch64-linux-android
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component clippy \
+            --target aarch64-linux-android --target armv7-linux-androideabi \
+            --target i686-linux-android --target x86_64-linux-android
       - name: Native Activity lifecycle fixture model
         run: python3 -m unittest discover -s tools/validation -p test_native_lifecycle.py
       - name: Independent consumer receipt model
@@ -27,6 +30,12 @@ jobs:
         run: RUSTUP_TOOLCHAIN=1.100.1 sh tools/validation/check-host-jni.sh
       - name: Host lint
         run: cargo +1.100.1 clippy --workspace --locked --all-features --all-targets -- -D warnings
+      - name: Compile actual Rust JNI tables for four Android targets
+        run: |
+          for target in aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android; do
+            cargo +1.100.1 check --locked --lib --no-default-features --target "$target"
+            printf 'Rust JNI table layout compiled: %s\n' "$target"
+          done
       - name: Android ARM64 library lint (direct native ABI)
         run: cargo +1.100.1 clippy --locked --all-features --target aarch64-linux-android -- -D warnings
       - name: Android ARM64 compile and lint

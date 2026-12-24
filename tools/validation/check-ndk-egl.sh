@@ -26,6 +26,11 @@ TYPE(eglCreatePbufferSurface,EGLSurface(*)(EGLDisplay,EGLConfig,const EGLint*));
 TYPE(eglCreateWindowSurface,EGLSurface(*)(EGLDisplay,EGLConfig,EGLNativeWindowType,const EGLint*));
 TYPE(eglDestroySurface,EGLBoolean(*)(EGLDisplay,EGLSurface));
 TYPE(eglGetCurrentContext,EGLContext(*)(void));
+TYPE(eglGetCurrentDisplay,EGLDisplay(*)(void));
+TYPE(eglGetCurrentSurface,EGLSurface(*)(EGLint));
+TYPE(eglSwapInterval,EGLBoolean(*)(EGLDisplay,EGLint));
+_Static_assert(EGL_MIN_SWAP_INTERVAL==0x303b && EGL_MAX_SWAP_INTERVAL==0x303c
+    && EGL_DRAW==0x3059,"window pacing ABI");
 TYPE(eglMakeCurrent,EGLBoolean(*)(EGLDisplay,EGLSurface,EGLSurface,EGLContext));
 TYPE(eglSwapBuffers,EGLBoolean(*)(EGLDisplay,EGLSurface));
 _Static_assert(__builtin_types_compatible_p(PFNEGLSWAPBUFFERSWITHDAMAGEKHRPROC,

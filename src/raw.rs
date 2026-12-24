@@ -215,6 +215,94 @@ struct NativeInterface {
     get_object_ref_type: Option<GetObjectRefTypeFn>,
 }
 
+// Check the actual shipping Rust tables on every target, not a rewritten
+// test-only table. The independent NDK C check validates the same indexes.
+macro_rules! assert_jni_slots {
+    ($table:ty; $($slot:ident = $index:literal),+ $(,)?) => {
+        $(assert!(core::mem::offset_of!($table, $slot)
+            == $index * core::mem::size_of::<*mut c_void>(), stringify!($slot));)+
+    };
+}
+
+const _: () = {
+    let size = core::mem::size_of::<*mut c_void>();
+    assert!(core::mem::size_of::<Slot>() == size);
+    assert!(core::mem::size_of::<NativeInterface>() == 233 * size);
+    assert!(core::mem::size_of::<InvokeInterface>() == 7 * size);
+    assert_jni_slots!(NativeInterface;
+        get_version = 4,
+        find_class = 6,
+        throw = 13,
+        exception_occurred = 15,
+        exception_clear = 17,
+        new_global_ref = 21,
+        delete_global_ref = 22,
+        delete_local_ref = 23,
+        is_same_object = 24,
+        new_local_ref = 25,
+        alloc_object = 27,
+        new_object_a = 30,
+        is_instance_of = 32,
+        get_method_id = 33,
+        call_object_method_a = 36,
+        call_boolean_method_a = 39,
+        call_int_method_a = 51,
+        call_long_method_a = 54,
+        call_float_method_a = 57,
+        call_double_method_a = 60,
+        call_void_method_a = 63,
+        get_field_id = 94,
+        get_object_field = 95,
+        get_boolean_field = 96,
+        get_int_field = 100,
+        get_long_field = 101,
+        get_float_field = 102,
+        get_static_method_id = 113,
+        call_static_object_method_a = 116,
+        call_static_int_method_a = 131,
+        call_static_long_method_a = 134,
+        call_static_float_method_a = 137,
+        get_static_field_id = 144,
+        get_static_object_field = 145,
+        get_static_int_field = 150,
+        new_string = 163,
+        get_string_length = 164,
+        new_string_utf = 167,
+        get_array_length = 171,
+        new_object_array = 172,
+        get_object_array_element = 173,
+        set_object_array_element = 174,
+        new_byte_array = 176,
+        new_int_array = 179,
+        new_long_array = 180,
+        get_byte_array_region = 200,
+        get_int_array_region = 203,
+        get_long_array_region = 204,
+        get_float_array_region = 205,
+        set_byte_array_region = 208,
+        set_int_array_region = 211,
+        set_long_array_region = 212,
+        register_natives = 215,
+        get_java_vm = 219,
+        get_string_region = 220,
+        exception_check = 228,
+        get_object_ref_type = 232,
+    );
+    assert_jni_slots!(InvokeInterface;
+        attach_current_thread = 4,
+        detach_current_thread = 5,
+        get_env = 6,
+    );
+    assert!(core::mem::size_of::<JValue>() == 8);
+    assert!(core::mem::align_of::<JValue>() == core::mem::align_of::<i64>());
+    assert!(core::mem::size_of::<NativeMethod<'_>>() == 3 * size);
+    assert_jni_slots!(NativeMethod<'_>;
+        name = 0,
+        descriptor = 1,
+        function = 2,
+    );
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     NullEnv,
@@ -1561,246 +1649,6 @@ mod tests {
     }
     unsafe extern "system" fn pending(_: *mut RawEnv) -> u8 {
         1
-    }
-
-    #[test]
-    fn rust_layout_matches_the_jni_slots() {
-        let size = core::mem::size_of::<*mut c_void>();
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, get_version),
-            4 * size
-        );
-        assert_eq!(core::mem::offset_of!(NativeInterface, find_class), 6 * size);
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, new_global_ref),
-            21 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, delete_global_ref),
-            22 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, delete_local_ref),
-            23 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, register_natives),
-            215 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, new_local_ref),
-            25 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, is_instance_of),
-            32 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, is_same_object),
-            24 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, get_method_id),
-            33 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, call_object_method_a),
-            36 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, new_string_utf),
-            167 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, get_field_id),
-            94 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, get_object_field),
-            95 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, get_boolean_field),
-            96 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, get_long_field),
-            101 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, get_int_field),
-            100 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, get_float_field),
-            102 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, call_static_int_method_a),
-            131 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, call_static_long_method_a),
-            134 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, call_static_float_method_a),
-            137 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, get_static_method_id),
-            113 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, call_static_object_method_a),
-            116 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, get_array_length),
-            171 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, get_object_array_element),
-            173 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, new_object_array),
-            172 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, set_object_array_element),
-            174 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, new_byte_array),
-            176 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, new_int_array),
-            179 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, new_long_array),
-            180 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, get_int_array_region),
-            203 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, get_long_array_region),
-            204 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, get_float_array_region),
-            205 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, set_int_array_region),
-            211 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, set_long_array_region),
-            212 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, get_byte_array_region),
-            200 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, set_byte_array_region),
-            208 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, new_object_a),
-            30 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, alloc_object),
-            27 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, get_java_vm),
-            219 * size
-        );
-        assert_eq!(core::mem::offset_of!(InvokeInterface, get_env), 6 * size);
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, exception_clear),
-            17 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(InvokeInterface, attach_current_thread),
-            4 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(InvokeInterface, detach_current_thread),
-            5 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, call_float_method_a),
-            57 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, call_double_method_a),
-            60 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, call_void_method_a),
-            63 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, get_static_field_id),
-            144 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, get_static_object_field),
-            145 * core::mem::size_of::<Slot>()
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, get_static_int_field),
-            150 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, call_boolean_method_a),
-            39 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, call_long_method_a),
-            54 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, call_int_method_a),
-            51 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, new_string),
-            163 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, get_string_length),
-            164 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, get_string_region),
-            220 * size
-        );
-        assert_eq!(core::mem::size_of::<JValue>(), 8);
-        assert_eq!(
-            core::mem::align_of::<JValue>(),
-            core::mem::align_of::<i64>()
-        );
-        assert_eq!(core::mem::size_of::<NativeMethod<'_>>(), 3 * size);
-        assert_eq!(core::mem::offset_of!(NativeMethod<'_>, name), 0);
-        assert_eq!(core::mem::offset_of!(NativeMethod<'_>, descriptor), size);
-        assert_eq!(core::mem::offset_of!(NativeMethod<'_>, function), 2 * size);
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, get_object_ref_type),
-            232 * size
-        );
-        assert_eq!(
-            core::mem::offset_of!(NativeInterface, exception_check),
-            228 * size
-        );
     }
 
     #[test]
