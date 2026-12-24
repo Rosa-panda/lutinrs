@@ -519,3 +519,10 @@ measurement.
 
 References: [AOSP AAudio sharing contract](https://android.googlesource.com/platform/frameworks/av/+/7bca01a47344db605adc927f7b12b4e60310177f/media/libaaudio/include/aaudio/AAudio.h)
 and [AOSP Oboe builder sharing contract](https://android.googlesource.com/platform/external/oboe/+/97157061e8c3535f4d4633bd59b04af12f35d416/include/oboe/AudioStreamBuilder.h).
+
+AAudio callback userdata is an owned raw allocation obtained via
+[`Box::into_raw`](https://doc.rust-lang.org/std/boxed/struct.Box.html#method.into_raw),
+not a pointer borrowed from a `Box` that the controller then moves.
+The controller does not reconstruct that Box until native close
+succeeds. An uncertain close intentionally keeps the allocation instead
+of guessing that the callback can no longer arrive.

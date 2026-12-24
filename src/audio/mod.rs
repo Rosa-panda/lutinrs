@@ -40,6 +40,8 @@ pub use ring::{pcm_ring, PcmConsumer, PcmGenerateError, PcmProducer, PcmRingErro
 mod stream_notices;
 #[cfg(target_os = "android")]
 pub use stream_notices::{AudioCallbackFault, AudioNoticeSnapshot, AudioOutputNotices};
+#[cfg(any(target_os = "android", test))]
+mod callback_allocation;
 #[cfg(target_os = "android")]
 mod aaudio;
 #[cfg(any(target_os = "android", test))]

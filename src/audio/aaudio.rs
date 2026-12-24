@@ -670,7 +670,7 @@ impl<T: PcmSample> OutputBufferTuner<'_, T> {
 /// consumes without JNI or locks. No capture or recording path.
 pub struct AudioOutputStream<T: PcmSample> {
     stream: Option<NonNull<Stream>>,
-    callback: Option<Box<CallbackState<T>>>,
+    callback: Option<super::callback_allocation::CallbackAllocation<CallbackState<T>>>,
     format: OutputFormat,
     effect_session: Option<NonZeroI32>,
     layout: Option<OutputChannelLayout>,
@@ -1261,7 +1261,9 @@ fn open_output_inner<T: PcmSample>(
         Some(rate)
     };
     let (producer, consumer) = pcm_ring::<T>(config.ring_frames, config.channels)?;
-    let mut callback = Box::new(CallbackState {
+    // Own the raw allocation before creating the later-dropping builder.
+    // Moving the stream owner does not move a Box after exposing its pointer.
+    let callback = super::callback_allocation::CallbackAllocation::new(CallbackState {
         consumer: UnsafeCell::new(consumer),
         input_close: producer.input_close_handle(),
         gate,
@@ -1324,9 +1326,10 @@ fn open_output_inner<T: PcmSample>(
         // SAFETY: one unopened builder and a live matching API-32 symbol.
         unsafe { (api.set)(ptr, *behavior as i32) };
     }
-    // SAFETY: stable heap callback state survives successful open until
-    // native close; state remains live during builder destruction.
-    let user = (&mut *callback as *mut CallbackState<T>).cast::<c_void>();
+    // Use the pointer returned by Box::into_raw directly, without deriving
+    // one from a mutable Box borrow or later recreating Box while native owns
+    // the callback address. Builder drops first on an unsuccessful open.
+    let user = callback.as_user_data();
     unsafe {
         let callback = if fixed_frames.is_some() {
             data_callback::<T, true>
