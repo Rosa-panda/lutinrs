@@ -1,6 +1,8 @@
 //! Direct public Android NDK resource ownership. No Java UI or private service.
 #[cfg(target_os = "android")]
 mod activity;
+#[cfg(any(target_os = "android", test))]
+mod activity_bootstrap;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 mod saved_state;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]

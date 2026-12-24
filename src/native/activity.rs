@@ -683,6 +683,8 @@ unsafe extern "C" fn destroy<A: NativeActivityHandler>(raw: *mut RawActivity) {
 /// # Safety
 /// activity, saved_state and size must be the exact NDK arguments for this
 /// unclaimed app NativeActivity. No other bootstrap may own its instance.
+/// If an unclaimed Activity cannot be installed, the bridge requests its
+/// normal Android finish rather than leaving an Activity without callbacks.
 pub unsafe fn install_native_activity<A: NativeActivityHandler>(
     activity: *mut c_void,
     saved_state: *mut c_void,
@@ -690,15 +692,32 @@ pub unsafe fn install_native_activity<A: NativeActivityHandler>(
 ) -> Result<(), NativeActivityError> {
     let mut raw =
         NonNull::new(activity.cast::<RawActivity>()).ok_or(NativeActivityError::NullActivity)?;
-    if size > NativeSavedState::MAX_BYTES || (size != 0 && saved_state.is_null()) {
-        return Err(NativeActivityError::InvalidSavedState);
+    use super::activity_bootstrap::{BootstrapDisposition, disposition};
+
+    // SAFETY: the platform owns a live RawActivity for this entry call.
+    // Read ownership first: an existing instance is not ours to retire.
+    let unclaimed = unsafe { raw.as_ref() };
+    let callbacks = NonNull::new(unclaimed.callbacks);
+    let rejection = match disposition(
+        !unclaimed.instance.is_null(),
+        callbacks.is_some(),
+        size,
+        !saved_state.is_null(),
+    ) {
+        BootstrapDisposition::Install => None,
+        BootstrapDisposition::AlreadyOwned => return Err(NativeActivityError::AlreadyInstalled),
+        BootstrapDisposition::RejectSavedState => Some(NativeActivityError::InvalidSavedState),
+        BootstrapDisposition::RejectCallbacks => Some(NativeActivityError::NullCallbacks),
+    };
+    if let Some(error) = rejection {
+        // SAFETY: this is still the unclaimed live framework Activity.
+        // Finishing posts to its main thread; no callback table has been installed.
+        unsafe { ANativeActivity_finish(raw.as_ptr()) };
+        return Err(error);
     }
-    // SAFETY: framework-owned live Activity and writable callback table.
+    let mut table = callbacks.ok_or(NativeActivityError::NullCallbacks)?;
+    // SAFETY: unclaimed Activity and writable callback table on its main thread.
     let value = unsafe { raw.as_mut() };
-    if !value.instance.is_null() {
-        return Err(NativeActivityError::AlreadyInstalled);
-    }
-    let mut table = NonNull::new(value.callbacks).ok_or(NativeActivityError::NullCallbacks)?;
     let state = Rc::new(State::<A> {
         alive: Cell::new(true),
         poisoned: Cell::new(false),

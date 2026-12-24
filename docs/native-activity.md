@@ -338,3 +338,10 @@ variant. Its injected resume panic must retire the matching Activity
 without any input being delivered. The normal fixture still runs the
 managed input, resume, and save panic regressions separately. These are
 disposable runtime tests, not examples of handling input without a queue.
+
+If native bootstrap rejects an invalid restore buffer or a missing callback
+table before installing its handlers, it returns the typed error and requests
+normal Android retirement while the Activity is still unclaimed. It does not
+read the invalid saved bytes, change the callback table on rejection, or
+finish an existing instance. This is a request to Android, not synchronous
+teardown. See the [NDK NativeActivity lifecycle contract](https://developer.android.com/ndk/reference/group/native-activity).
