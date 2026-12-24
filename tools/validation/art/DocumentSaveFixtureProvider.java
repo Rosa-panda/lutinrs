@@ -25,6 +25,33 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
     private static final AtomicReference<SliceProbe> SLICE = new AtomicReference<>();
     private static final Uri META_URI = Uri.parse("content://dev.lutinrs.runnable.fixture.save/metadata");
     private static final AtomicReference<MetadataProbe> META = new AtomicReference<>();
+    private static final Uri MIME_URI = Uri.parse("content://dev.lutinrs.runnable.fixture.save/mime");
+    private static final AtomicReference<MimeProbe> MIME = new AtomicReference<>();
+
+    private static final class MimeProbe {
+        final int scenario;
+        final java.util.concurrent.atomic.AtomicInteger gets = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger queries = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger opens = new java.util.concurrent.atomic.AtomicInteger();
+        MimeProbe(int scenario) { this.scenario = scenario; }
+    }
+
+    private static native int readMimeFixture(Context context, Intent result, int scenario);
+
+    static void verifyMime(Context context) {
+        for (int scenario = 0; scenario < 5; scenario++) {
+            MimeProbe probe = new MimeProbe(scenario);
+            if (!MIME.compareAndSet(null, probe)) throw new IllegalStateException("MIME fixture already active");
+            try {
+                int status = readMimeFixture(context, new Intent().setData(MIME_URI), scenario);
+                if (status != 0 || probe.gets.get() != 1 || probe.queries.get() != 0 || probe.opens.get() != 0) {
+                    throw new IllegalStateException("MIME fixture " + scenario + ": " + status);
+                }
+            } finally {
+                MIME.compareAndSet(probe, null);
+            }
+        }
+    }
 
     private static final class MetadataProbe {
         final int scenario;
@@ -140,6 +167,8 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
             throws FileNotFoundException {
         MetadataProbe meta = META.get();
         if (META_URI.equals(uri) && meta != null) meta.contentOpens++;
+        MimeProbe mime = MIME.get();
+        if (MIME_URI.equals(uri) && mime != null) mime.opens.incrementAndGet();
         if (!SLICE_URI.equals(uri)) return super.openAssetFile(uri, mode);
         final SliceProbe probe = SLICE.get();
         if (!"r".equals(mode) || probe == null) throw new FileNotFoundException("absent synthetic read window");
@@ -325,6 +354,8 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         MetadataProbe meta = META.get();
         if (META_URI.equals(uri) && meta != null) meta.contentOpens++;
+        MimeProbe mime = MIME.get();
+        if (MIME_URI.equals(uri) && mime != null) mime.opens.incrementAndGet();
         Probe probe = ACTIVE.get();
         if (!URI.equals(uri) || probe == null || !probe.mode.equals(mode)
                 || !probe.opened.compareAndSet(false, true)) {
@@ -431,9 +462,28 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
         return new Receipt(collected.toByteArray(), pipeError);
     }
 
-    @Override public String getType(Uri uri) { return URI.equals(uri) || SLICE_URI.equals(uri) ? "application/octet-stream" : null; }
+    @Override public String getType(Uri uri) {
+        MimeProbe probe = MIME.get();
+        if (!MIME_URI.equals(uri) || probe == null) {
+            return URI.equals(uri) || SLICE_URI.equals(uri) ? "application/octet-stream" : null;
+        }
+        probe.gets.incrementAndGet();
+        switch (probe.scenario) {
+            case 0: return "application/vnd.lutinrs+json";
+            case 1: return null;
+            case 2: return "text/*";
+            case 3: return "text/plain; charset=utf-8";
+            case 4:
+                char[] value = new char[271];
+                Arrays.fill(value, 'a');
+                return "text/" + new String(value);
+            default: throw new IllegalStateException("unknown MIME scenario");
+        }
+    }
     @Override public Cursor query(Uri uri, String[] projection, String selection, String[] args, String sortOrder) {
         final MetadataProbe probe = META.get();
+        MimeProbe mime = MIME.get();
+        if (MIME_URI.equals(uri) && mime != null) mime.queries.incrementAndGet();
         if (!META_URI.equals(uri) || probe == null || selection != null || args != null
                 || sortOrder != null || projection == null || projection.length != 2
                 || !"_size".equals(projection[0]) || !"_display_name".equals(projection[1])) {

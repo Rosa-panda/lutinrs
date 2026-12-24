@@ -10,6 +10,27 @@ use std::sync::atomic::{AtomicBool, Ordering};
 static PROVIDER_OPEN_ENTERED: AtomicBool = AtomicBool::new(false);
 
 #[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readMimeFixture(
+    ptr: *mut c_void, _: *mut c_void, context: *mut c_void, intent: *mut c_void, scenario: i32,
+) -> i32 {
+    use lutin_android_bridge::raw::{android::DocumentSelection, Error};
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 1 };
+    let Some(context) = NonNull::new(context) else { return 2 };
+    let Ok(result) = (unsafe { env.borrow_activity_result(31, -1, NonNull::new(intent)) })
+    else { return 3 };
+    let Ok(DocumentSelection::SelectedContentUri(document)) = result.document_selection(31)
+    else { return 4 };
+    match (scenario, unsafe { env.selected_document_mime_type(context, &document) }) {
+        (0, Ok(Some(value))) if value == "application/vnd.lutinrs+json" => 0,
+        (1, Ok(None)) | (2 | 3, Err(Error::InvalidDocumentDescriptor)) | (4, Err(Error::StringTooLong)) => 0,
+        _ => {
+            let _ = env.discard_pending_exception();
+            5
+        }
+    }
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readMetadataFixture(
     ptr: *mut c_void, _: *mut c_void, context: *mut c_void, intent: *mut c_void, scenario: i32,
 ) -> i32 {

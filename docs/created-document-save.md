@@ -210,6 +210,14 @@ pre-cancellation and cancellation while the provider is waiting.
 
 ### Preview provider metadata without opening content
 
+Use `selected_document_mime_type` when an app only needs the provider's
+reported media type before considering an import. It does not query a
+cursor, open content, or infer a type from an extension. Null remains
+unknown. The reply is bounded and must be a concrete type without
+wildcards or parameters. Provider MIME is advisory, not a signature
+check, size limit or grant. Call it off the UI thread.
+See [Android ContentResolver.getType](https://developer.android.com/reference/android/content/ContentResolver#getType(android.net.Uri)).
+
 For a selected document, `selected_document_metadata` reads the provider's
 display name and optional size in one query. Use the name only as display
 text, never as a path or a trustworthy extension. No row is different

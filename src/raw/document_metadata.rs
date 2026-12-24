@@ -23,6 +23,47 @@ pub struct SelectedDocumentMetadata {
 }
 
 impl Env<'_> {
+    /// Read the provider's advisory concrete MIME type without a cursor,
+    /// content open, URI-derived guess, or grant change. Null is unknown.
+    /// Malformed or wildcard replies are rejected. Call off the UI thread:
+    /// the provider can block and its answer is not proof of the format.
+    ///
+    /// # Safety
+    /// Context is live and app-owned. Selection came from the app's own
+    /// picker result or its verified persisted READ records.
+    pub unsafe fn selected_document_mime_type(
+        &self,
+        context: NonNull<c_void>,
+        selection: &SelectedDocument,
+    ) -> Result<Option<String>, Error> {
+        let (resolver, uri) = unsafe { document_resolver_uri(self, context, selection.as_uri())? };
+        let class = self.find_class(c"android/content/ContentResolver")?;
+        let get = method_id(
+            self, &class, c"getType", c"(Landroid/net/Uri;)Ljava/lang/String;",
+            "ContentResolver.getType selected document",
+        )?;
+        let table = self.ready_table()?;
+        // SAFETY: exact JNI object-return and local-ref deletion slots.
+        let (call, delete) = unsafe {
+            (addr_of!((*table).call_object_method_a).read(), addr_of!((*table).delete_local_ref).read())
+        };
+        let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        let args = [JValue { object: uri.ptr.as_ptr() }];
+        // SAFETY: live resolver, its exact getter and the app's selected URI.
+        let raw = unsafe { call(self.ptr.as_ptr(), resolver.ptr.as_ptr(), get.as_ptr(), args.as_ptr()) };
+        let text = match self.owned_ref(raw, delete, "selected document MIME type") {
+            Ok(value) => value,
+            Err(Error::NullResult(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let (mime, _) = copy_string_bounded(text, 256)?;
+        if !super::mime_filter(&mime) || mime.contains('*') {
+            return Err(Error::InvalidDocumentDescriptor);
+        }
+        Ok(Some(mime))
+    }
+
     /// Query only OpenableColumns.SIZE for one selected URI, without opening
     /// document contents. The provider may block or change; call off the UI
     /// thread. Zero is a real size and null is not converted to zero.
