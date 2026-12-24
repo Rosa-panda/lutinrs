@@ -404,3 +404,9 @@ worker on its own.
 Sources: [application Context](https://developer.android.com/reference/android/content/Context#getApplicationContext()),
 [Android JNI thread guidance](https://developer.android.com/ndk/guides/jni-tips),
 and [app process exit reasons](https://developer.android.com/reference/android/app/ActivityManager#getHistoricalProcessExitReasons(java.lang.String,int,int)).
+
+The separate ART binding fixture verifies that the public helper
+returns the SDK's exact Application identity and distinguishes null,
+wrong Context, and a returned non-Application. A throwing Context
+keeps the original Java throwable. The fixture checks references only;
+it does not open a window or adopt the caller's Activity.

@@ -48,6 +48,7 @@ import java.util.concurrent.TimeUnit;
 public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkProtectedBinding(Context context);
     private static native int checkDirectBoot(Object context);
+    private static native int checkProcessApplication(Object context, Object expected, int scenario);
     private static native int checkMotionPreflight(Context context, boolean gyro, int selection,
         int max, int reserved, int minimumMicroseconds, float resolution, int reporting,
         boolean wake, int highestDirectRate, boolean shared, boolean hardware);
@@ -595,6 +596,31 @@ public final class TelecomBindingProbe extends Instrumentation {
         }
     }
 
+    private static int compareApplicationIdentity(Context context) {
+        final Context application = context.getApplicationContext();
+        if (!(application instanceof Application)) return 1;
+        if (checkProcessApplication(context, application, 0) != 0) return 2;
+        final Context nullApplication = new ContextWrapper(context) {
+            @Override public Context getApplicationContext() { return null; }
+        };
+        final Context wrapperInsteadOfApplication = new ContextWrapper(context) {
+            @Override public Context getApplicationContext() { return this; }
+        };
+        if (checkProcessApplication(nullApplication, null, 1) != 0
+            || checkProcessApplication(wrapperInsteadOfApplication, null, 2) != 0
+            || checkProcessApplication(new Object(), null, 3) != 0) return 3;
+        final RuntimeException failure = new IllegalStateException("application context fixture");
+        final Context throwing = new ContextWrapper(context) {
+            @Override public Context getApplicationContext() { throw failure; }
+        };
+        try {
+            checkProcessApplication(throwing, null, 4);
+            return 4;
+        } catch (RuntimeException observed) {
+            return observed == failure ? 0 : 5;
+        }
+    }
+
     private static int compareDirectBoot(Context context) {
         final Context device = context.createDeviceProtectedStorageContext();
         if (!device.isDeviceProtectedStorage()) return 1;
@@ -650,6 +676,9 @@ public final class TelecomBindingProbe extends Instrumentation {
             && reportStep(output, "lutinrs_direct_boot_state",
                           "verified app Direct Boot storage scope, absent service and exception identity",
                           compareDirectBoot(context))
+            && reportStep(output, "lutinrs_process_application_identity",
+                          "verified exact Application identity, no Activity fallback, and original throwable on ART",
+                          compareApplicationIdentity(context))
             && reportStep(output, "lutinrs_app_job_reason",
                           "verified one pending app job against the Android SDK in its exact namespace",
                           compareJobReason(context))
