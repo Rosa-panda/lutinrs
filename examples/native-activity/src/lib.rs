@@ -177,6 +177,47 @@ fn verify_resource_matching(configuration: &NativeConfiguration) -> std::io::Res
     Ok(true)
 }
 
+fn verify_resource_size_qualifiers() -> std::io::Result<bool> {
+    let mut requested = NativeConfiguration::unqualified()?;
+    requested.set_orientation(ResourceOrientation::Landscape)?;
+    requested.set_size_qualifiers(Some(760), Some(800), Some(600))?;
+    let before = requested.layout_metrics();
+    if before.width_dp != Some(760) || before.height_dp != Some(800)
+        || before.smallest_width_dp != Some(600)
+        || before.orientation != ResourceOrientation::Landscape
+    {
+        return Ok(false);
+    }
+    if requested.set_size_qualifiers(Some(2), Some(3), Some(65_536)).is_ok()
+        || requested.set_size_qualifiers(Some(0), None, None).is_ok()
+        || requested.layout_metrics() != before
+    {
+        return Ok(false);
+    }
+    let candidate = |width, height, smallest| -> std::io::Result<NativeConfiguration> {
+        let mut config = NativeConfiguration::unqualified()?;
+        config.set_size_qualifiers(width, height, smallest)?;
+        Ok(config)
+    };
+    let default = candidate(None, None, None)?;
+    let below = candidate(Some(600), Some(700), Some(590))?;
+    let exact = candidate(Some(760), Some(800), Some(600))?;
+    let too_wide = candidate(Some(761), Some(800), Some(600))?;
+    let too_tall = candidate(Some(760), Some(801), Some(600))?;
+    let too_large = candidate(Some(760), Some(800), Some(601))?;
+    let unsupported = [&too_wide, &too_tall, &too_large];
+    if requested.best_resource_match(unsupported).is_some()
+        || !requested.best_resource_match([&below, &too_wide, &default, &exact])
+            .is_some_and(|selected| core::ptr::eq(selected, &exact))
+    {
+        return Ok(false);
+    }
+    requested.set_size_qualifiers(None, Some(65_535), None)?;
+    let cleared = requested.layout_metrics();
+    Ok(cleared.width_dp.is_none() && cleared.smallest_width_dp.is_none()
+        && cleared.height_dp == Some(65_535) && cleared.orientation == before.orientation)
+}
+
 const SAVED_MAGIC: &[u8; 8] = b"LRS\0ST\xff1";
 const SAVED_TAIL: [u8; 4] = [0, 0xff, 0x5a, 0xa5];
 
@@ -287,6 +328,14 @@ impl NativeActivityHandler for Demo {
         }
         if let Ok(message) = CString::new(format!(
             "LutinRS native resource qualifier matching verified instance={id}"
+        )) {
+            log(&message);
+        }
+        if !verify_resource_size_qualifiers().map_err(|_| NativeActivityError::AppRejected)? {
+            return Err(NativeActivityError::AppRejected);
+        }
+        if let Ok(message) = CString::new(format!(
+            "LutinRS native DP resource qualifiers verified instance={id}"
         )) {
             log(&message);
         }

@@ -22,6 +22,9 @@ unsafe extern "C" {
     ) -> i32;
     fn AConfiguration_setOrientation(config: *mut Configuration, orientation: i32);
     fn AConfiguration_setUiModeNight(config: *mut Configuration, night: i32);
+    fn AConfiguration_setScreenWidthDp(config: *mut Configuration, width: i32);
+    fn AConfiguration_setScreenHeightDp(config: *mut Configuration, height: i32);
+    fn AConfiguration_setSmallestScreenWidthDp(config: *mut Configuration, width: i32);
     fn AConfiguration_getDensity(config: *mut Configuration) -> i32;
     fn AConfiguration_getOrientation(config: *mut Configuration) -> i32;
     fn AConfiguration_getScreenWidthDp(config: *mut Configuration) -> i32;
@@ -187,6 +190,42 @@ impl NativeConfiguration {
             }
         };
         unsafe { AConfiguration_setUiModeNight(self.raw.as_ptr(), value) };
+        Ok(())
+    }
+
+    /// Replace the width, height and smallest-width DP qualifiers together.
+    /// None removes that qualifier. Explicit zero and values above 65535
+    /// are rejected before any write; orientation and other qualifiers stay
+    /// unchanged. Only this owned configuration changes, not Android's state.
+    pub fn set_size_qualifiers(
+        &mut self,
+        width_dp: Option<u32>,
+        height_dp: Option<u32>,
+        smallest_width_dp: Option<u32>,
+    ) -> io::Result<()> {
+        fn encode(value: Option<u32>) -> io::Result<i32> {
+            match value {
+                None => Ok(0),
+                Some(n @ 1..=65535) => Ok(n as i32),
+                Some(_) => Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "resource size qualifier must fit a nonzero uint16",
+                )),
+            }
+        }
+        // Public setters take int32_t, but AOSP ResTable_config stores each
+        // DP field as uint16_t. Validate all three before writing any of them.
+        let width = encode(width_dp)?;
+        let height = encode(height_dp)?;
+        let smallest = encode(smallest_width_dp)?;
+        let raw = self.raw.as_ptr();
+        // SAFETY: this configuration is exclusively owned and all inputs
+        // fit the NDK's storage layout.
+        unsafe {
+            AConfiguration_setScreenWidthDp(raw, width);
+            AConfiguration_setScreenHeightDp(raw, height);
+            AConfiguration_setSmallestScreenWidthDp(raw, smallest);
+        }
         Ok(())
     }
 

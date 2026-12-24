@@ -17,6 +17,9 @@ TYPE(AConfiguration_match,int32_t(*)(AConfiguration*,AConfiguration*));
 TYPE(AConfiguration_isBetterThan,int32_t(*)(AConfiguration*,AConfiguration*,AConfiguration*));
 TYPE(AConfiguration_setOrientation,void(*)(AConfiguration*,int32_t));
 TYPE(AConfiguration_setUiModeNight,void(*)(AConfiguration*,int32_t));
+TYPE(AConfiguration_setScreenWidthDp,void(*)(AConfiguration*,int32_t));
+TYPE(AConfiguration_setScreenHeightDp,void(*)(AConfiguration*,int32_t));
+TYPE(AConfiguration_setSmallestScreenWidthDp,void(*)(AConfiguration*,int32_t));
 #define GET(fn) TYPE(fn,int32_t(*)(AConfiguration*))
 GET(AConfiguration_getDensity);
 GET(AConfiguration_getOrientation);
