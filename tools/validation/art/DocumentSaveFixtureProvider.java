@@ -63,8 +63,13 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
     private static native void announcePendingOpen();
     private static native int readSliceFixture(Context context, Intent result, int scenario);
 
-    static void verifySlices(Context context) throws IOException, InterruptedException {
-        java.io.File backing = java.io.File.createTempFile("lutinrs-provider-slice-", ".bin", context.getCacheDir());
+    static void verifySlices(Context context) {
+        final java.io.File backing;
+        try {
+            backing = java.io.File.createTempFile("lutinrs-provider-slice-", ".bin", context.getCacheDir());
+        } catch (IOException failure) {
+            throw new IllegalStateException("cannot create the synthetic provider file", failure);
+        }
         try {
             try (java.io.FileOutputStream output = new java.io.FileOutputStream(backing)) {
                 output.write("pre!abcdef!post".getBytes(StandardCharsets.UTF_8));
@@ -81,8 +86,13 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
                     SLICE.compareAndSet(probe, null);
                 }
             }
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("provider slice wait interrupted", failure);
+        } catch (IOException failure) {
+            throw new IllegalStateException("synthetic provider I/O failed", failure);
         } finally {
-            if (!backing.delete()) throw new IOException("could not clean the synthetic provider file");
+            if (!backing.delete()) throw new IllegalStateException("could not clean the synthetic provider file");
         }
     }
 
