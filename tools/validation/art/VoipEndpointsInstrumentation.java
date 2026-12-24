@@ -79,6 +79,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int verifyMandatoryCameraStreams(Context context, int fixtureId, int rowCount);
     private static native int verifyNativeCameraPair(Context context, int fixtureId, boolean advertised);
     private static native int verifyLogicalCamera(int fixtureId, int sdkMembers);
+    private static native int verifyAutoLocks(int id, int ae, int awb);
     private static native AudioManager.OnCommunicationDeviceChangedListener newCommunicationRouteFixture(ClassLoader loader);
     private static native int communicationRouteFixtureCount();
     private static native AudioManager.OnAudioFocusChangeListener newAudioFocusFixture(ClassLoader loader);
@@ -581,6 +582,11 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 compensation == null ? 0 : compensation.getUpper(),
                 step == null ? 0 : step.getNumerator(), step == null ? 0 : step.getDenominator());
         if (compensationStatus != 0) return compensationStatus;
+        Boolean aeLock = characteristics.get(android.hardware.camera2.CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE);
+        Boolean awbLock = characteristics.get(android.hardware.camera2.CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE);
+        int locks = verifyAutoLocks(id, aeLock == null ? -1 : aeLock ? 1 : 0,
+                                   awbLock == null ? -1 : awbLock ? 1 : 0);
+        if (locks != 0) return locks;
         return verifyStaticCameraMetadata(id, ae == null ? -1 : ae,
                 awb == null ? -1 : awb, af == null ? -1 : af);
     }
@@ -1233,6 +1239,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 result.putString("lutinrs_camera_manual_preflight", "verified native manual capability and exact stream preflight without capture");
                 result.putString("lutinrs_camera_zoom", "verified native camera zoom and crop preflight on copied metadata without capture");
                 result.putString("lutinrs_camera_ae_compensation", "verified native AE compensation range and rational step against Camera2 without capture");
+                result.putString("lutinrs_camera_auto_locks", "verified native AE and AWB lock availability and exact request bytes without capture");
                 result.putString("lutinrs_camera_metering", "verified native camera metering limits against Camera2 and packed caller-owned request words without capture");
                 result.putString("lutinrs_camera_manual_limits", "verified native manual sensor limits survived metadata copy without capture");
                 result.putString("lutinrs_camera_sensor_arrays", "verified native sensor array bounds survived metadata copy without capture");

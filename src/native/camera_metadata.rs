@@ -54,6 +54,7 @@ pub enum CameraMetadataError {
     MalformedOutputTiming,
     MalformedAeRates,
     MalformedAeCompensation,
+    MalformedAutoLockAvailability,
     MalformedOutputCapacity,
     MalformedDynamicRangeProfiles,
     MalformedPipelineMetadata,
@@ -1632,6 +1633,15 @@ mod android {
             &mut self,
         ) -> Result<Option<super::super::CameraMeteringLimits>, CameraMetadataError> {
             super::super::CameraMeteringLimits::decode(self.entry(CONTROL_MAX_REGIONS)?)
+        }
+
+        /// Read separately advertised AE and AWB lock capabilities.
+        /// Missing metadata and explicit unsupported remain distinct.
+        pub fn auto_lock_capabilities(&mut self) -> Result<super::super::CameraAutoLockCapabilities, CameraMetadataError> {
+            use super::super::camera_auto_lock::{decode_lock_availability, AE_LOCK_AVAILABLE, AWB_LOCK_AVAILABLE};
+            let exposure = decode_lock_availability(self.entry(AE_LOCK_AVAILABLE)?)?;
+            let white_balance = decode_lock_availability(self.entry(AWB_LOCK_AVAILABLE)?)?;
+            Ok(super::super::CameraAutoLockCapabilities { exposure, white_balance })
         }
 
         /// Read static AE compensation bounds and exact rational EV step.

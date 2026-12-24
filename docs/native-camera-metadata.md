@@ -468,3 +468,22 @@ capacity, and checks the copied metadata again. No capture is performed.
 
 References: [AOSP NDK metering tag layout](https://android.googlesource.com/platform/frameworks/av/+/46d5355af96d582b81d6fae0ff1d3ceb745863f5/camera/ndk/include/camera/NdkCameraMetadataTags.h)
 and [Camera2 synthetic maxima mapping](https://android.googlesource.com/platform/frameworks/base/+/8da2e133e4bd25881529b1d3b6534e578ef6502a/core/java/android/hardware/camera2/impl/CameraMetadataNative.java).
+
+### Automatic exposure and white balance locks
+
+`auto_lock_capabilities` copies the two documented native availability
+bytes and preserves missing versus explicit false. When a caller
+requests a lock or unlock explicitly, the conservative planner requires
+affirmative advertised support for that control. Omitted controls leave
+their request entries untouched. The plan has up to two exact one-byte
+entries and does not open a camera or apply a request. A camera session
+still has to choose compatible AE/AWB modes and observe its results;
+this preflight never proves convergence or a physical lock.
+
+Host tests cover invalid tag types/values, no-partial-output refusals
+and exact request tags. The API 35 test compares the same virtual
+camera's availability to Camera2 without capture, then checks request
+bytes for supported controls. No physical camera or permission was used.
+See [NDK camera metadata](https://developer.android.com/ndk/reference/group/camera),
+[AE lock](https://developer.android.com/reference/android/hardware/camera2/CaptureRequest#CONTROL_AE_LOCK)
+and [AWB lock](https://developer.android.com/reference/android/hardware/camera2/CaptureRequest#CONTROL_AWB_LOCK).

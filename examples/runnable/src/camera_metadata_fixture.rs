@@ -449,6 +449,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         Err(CameraMetadataError::MalformedManualSensorLimits) => 43,
         Err(CameraMetadataError::MalformedRequestCapabilities) => 47,
         Err(CameraMetadataError::MalformedAeCompensation) => 146,
+        Err(CameraMetadataError::MalformedAutoLockAvailability) => 154,
     }
 }
 
@@ -502,4 +503,30 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         Ok(Q::Listed(catalog)) if i32::try_from(catalog.rows().len()) == Ok(row_count) => 0,
         _ => 93,
     }
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyAutoLocks(
+    _: *mut c_void, _: *mut c_void, camera: i32, sdk_ae: i32, sdk_awb: i32,
+) -> i32 {
+    use lutin_android_bridge::native::{CameraAutoLockControl, CameraAutoLockRequest};
+    let Ok(id) = std::ffi::CString::new(camera.to_string()) else { return 151 };
+    let Ok(mut source) = CameraCharacteristicsSource::new() else { return 152 };
+    let Ok(mut metadata) = source.characteristics(&id) else { return 153 };
+    let Ok(support) = metadata.auto_lock_capabilities() else { return 154 };
+    let to_sdk = |value: Option<bool>| value.map_or(-1, i32::from);
+    if to_sdk(support.exposure) != sdk_ae || to_sdk(support.white_balance) != sdk_awb { return 155; }
+    let Ok(plan) = support.plan(CameraAutoLockRequest {
+        exposure: (sdk_ae == 1).then_some(true),
+        white_balance: (sdk_awb == 1).then_some(false),
+    }) else { return 156 };
+    let mut items = plan.entries();
+    if sdk_ae == 1 && items.next().is_none_or(|entry| {
+        entry.control != CameraAutoLockControl::Exposure || entry.control.request_tag() != 0x0001_0002 || entry.value != 1
+    }) { return 157; }
+    if sdk_awb == 1 && items.next().is_none_or(|entry| {
+        entry.control != CameraAutoLockControl::WhiteBalance || entry.control.request_tag() != 0x0001_000a || entry.value != 0
+    }) { return 158; }
+    if items.next().is_some() { return 159; }
+    0
 }

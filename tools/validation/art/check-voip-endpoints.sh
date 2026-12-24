@@ -43,6 +43,7 @@ test "$(grep -Fxc "$camera_timestamp_domain_marker" <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_manual_preflight=verified native manual capability and exact stream preflight without capture' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_zoom=verified native camera zoom and crop preflight on copied metadata without capture' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_ae_compensation=verified native AE compensation range and rational step against Camera2 without capture' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_camera_auto_locks=verified native AE and AWB lock availability and exact request bytes without capture' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_slice=verified declared subsection and bounded unknown whole regular file, with provider close on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_scatter=verified native document scatter read preserves subsection and unused caller bytes' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_mime=verified exact provider MIME, null and invalid replies without query or content open on ART' <<< "$result")" = 1
