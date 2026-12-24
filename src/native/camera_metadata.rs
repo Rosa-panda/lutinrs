@@ -98,6 +98,49 @@ pub struct CameraRawStaticLevels {
     pub white_level: Option<u32>,
 }
 
+/// Static nominal code bounds for each position of a Bayer mosaic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CameraBayerStaticCodeRange {
+    black: [u32; 4],
+    white: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CameraBayerRangeError {
+    MissingMetadata,
+    NotBayer,
+    EmptyChannelRange,
+}
+
+impl CameraRawStaticLevels {
+    /// Prepare ranges once, rejecting non-Bayer patterns and metadata
+    /// whose white code is not strictly greater than every black code. This does not
+    /// replace capture-specific dynamic black or white levels.
+    pub fn bayer_code_range(self) -> Result<CameraBayerStaticCodeRange, CameraBayerRangeError> {
+        let filter = self.color_filter_arrangement.ok_or(CameraBayerRangeError::MissingMetadata)?;
+        if filter > 3 {
+            return Err(CameraBayerRangeError::NotBayer);
+        }
+        let black = self.black_offsets.ok_or(CameraBayerRangeError::MissingMetadata)?;
+        let white = self.white_level.ok_or(CameraBayerRangeError::MissingMetadata)?;
+        if black.into_iter().any(|offset| offset >= white) {
+            return Err(CameraBayerRangeError::EmptyChannelRange);
+        }
+        Ok(CameraBayerStaticCodeRange { black, white })
+    }
+}
+
+impl CameraBayerStaticCodeRange {
+    /// Inclusive nominal black and white codes at one RAW array coordinate.
+    /// Pass the original RAW column and row, including any subcrop offset,
+    /// not a processed preview coordinate.
+    pub const fn at(self, column: u32, row: u32) -> (u32, u32) {
+        let parity = (((row & 1) << 1) | (column & 1)) as usize;
+        (self.black[parity], self.white)
+    }
+}
+
 fn static_raw_filter(value: Option<CameraMetadataValues<'_>>) -> Result<Option<u8>, CameraMetadataError> {
     match value {
         None => Ok(None),
@@ -1993,6 +2036,24 @@ pub use android::{CameraCharacteristicsSource, CameraMetadataRef, CameraMetadata
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bayer_range_rejects_missing_or_non_bayer_data_and_preserves_parity() {
+        let levels = CameraRawStaticLevels {
+            color_filter_arrangement: Some(0), black_offsets: Some([2, 3, 5, 7]), white_level: Some(1023),
+        };
+        let range = levels.bayer_code_range().unwrap();
+        assert_eq!(range.at(0, 0), (2, 1023));
+        assert_eq!(range.at(7, 16), (3, 1023));
+        assert_eq!(range.at(8, 17), (5, 1023));
+        assert_eq!(range.at(u32::MAX, u32::MAX), (7, 1023));
+        assert_eq!(CameraRawStaticLevels { color_filter_arrangement: Some(5), ..levels }.bayer_code_range(),
+            Err(CameraBayerRangeError::NotBayer));
+        assert_eq!(CameraRawStaticLevels { white_level: None, ..levels }.bayer_code_range(),
+            Err(CameraBayerRangeError::MissingMetadata));
+        assert_eq!(CameraRawStaticLevels { white_level: Some(7), ..levels }.bayer_code_range(),
+            Err(CameraBayerRangeError::EmptyChannelRange));
+    }
 
     #[test]
     fn raw_static_levels_keep_mosaic_order_and_reject_malformed_metadata() {

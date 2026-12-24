@@ -633,3 +633,25 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     }
     0
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyStaticBayerRange(
+    _: *mut c_void, _: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::native::{CameraBayerRangeError, CameraRawStaticLevels};
+    let levels = CameraRawStaticLevels {
+        color_filter_arrangement: Some(0), black_offsets: Some([53, 64, 127, 200]), white_level: Some(4095),
+    };
+    let Ok(range) = levels.bayer_code_range() else { return 1 };
+    if [(5, 4), (6, 4), (5, 5), (6, 5)].map(|(x, y)| range.at(x, y))
+        != [(64, 4095), (53, 4095), (200, 4095), (127, 4095)]
+    {
+        return 2;
+    }
+    if (CameraRawStaticLevels { white_level: Some(200), ..levels }).bayer_code_range()
+        != Err(CameraBayerRangeError::EmptyChannelRange)
+    {
+        return 3;
+    }
+    0
+}
