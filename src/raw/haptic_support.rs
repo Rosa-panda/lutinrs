@@ -1,7 +1,7 @@
 //! Bounded read-only native haptic-effect support query.
 use super::super::{Env, Error, JValue};
 use super::calls::method_id;
-use core::{ffi::c_void, ptr::{addr_of, NonNull}};
+use core::{ffi::{c_void, CStr}, num::NonZeroU32, ptr::{addr_of, NonNull}};
 
 const EFFECT_LIMIT: usize = 8;
 
@@ -19,6 +19,32 @@ impl PredefinedHapticEffect {
             Self::DoubleClick => 1,
             Self::Tick => 2,
             Self::HeavyClick => 5,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PredefinedHapticPrimitive {
+    Click,
+    Thud,
+    Spin,
+    QuickRise,
+    SlowRise,
+    QuickFall,
+    Tick,
+    LowTick,
+}
+impl PredefinedHapticPrimitive {
+    const fn raw(self) -> i32 {
+        match self {
+            Self::Click => 1,
+            Self::Thud => 2,
+            Self::Spin => 3,
+            Self::QuickRise => 4,
+            Self::SlowRise => 5,
+            Self::QuickFall => 6,
+            Self::Tick => 7,
+            Self::LowTick => 8,
         }
     }
 }
@@ -56,6 +82,7 @@ pub enum HapticSupportError {
     EffectLimit,
     OutputTooShort,
     InvalidReplyLength,
+    InvalidDuration,
     Jni(Error),
 }
 impl core::fmt::Display for HapticSupportError {
@@ -80,13 +107,50 @@ impl Env<'_> {
         output: &mut [HapticEffectSupport],
     ) -> Result<Option<usize>, HapticSupportError> {
         let count = effects.len();
-        if count > EFFECT_LIMIT {
-            return Err(HapticSupportError::EffectLimit);
+        check_haptic_bounds(count, output.len())?;
+        let mut values = [0_i32; EFFECT_LIMIT];
+        for (value, effect) in values.iter_mut().zip(effects) {
+            *value = effect.raw();
         }
-        if output.len() < count {
-            return Err(HapticSupportError::OutputTooShort);
+        let Some(values) = (unsafe { self.haptic_int_query(
+            vibrator, 30, c"areEffectsSupported", values, count,
+        ) })? else { return Ok(None) };
+        for (slot, &raw) in output.iter_mut().zip(&values[..count]) {
+            *slot = HapticEffectSupport::from_raw(raw);
         }
-        if self.android_api_level()? < 30 {
+        Ok(Some(count))
+    }
+
+    /// Estimates of the selected native primitives in whole milliseconds
+    /// (API 31+). None per entry means Android reported zero (unsupported);
+    /// outer None means the API is unavailable. Not a playback duration,
+    /// completion notification or guarantee. No vibration occurs.
+    ///
+    /// # Safety
+    /// `vibrator` is live and strong in this frame on this JNI thread.
+    pub unsafe fn app_haptic_primitive_durations(
+        &self, vibrator: NonNull<c_void>, primitives: &[PredefinedHapticPrimitive],
+        output: &mut [Option<NonZeroU32>],
+    ) -> Result<Option<usize>, HapticSupportError> {
+        let count = primitives.len();
+        check_haptic_bounds(count, output.len())?;
+        let mut values = [0_i32; EFFECT_LIMIT];
+        for (value, primitive) in values.iter_mut().zip(primitives) {
+            *value = primitive.raw();
+        }
+        let Some(values) = (unsafe { self.haptic_int_query(
+            vibrator, 31, c"getPrimitiveDurations", values, count,
+        ) })? else { return Ok(None) };
+        copy_haptic_durations(&values[..count], output)?;
+        Ok(Some(count))
+    }
+
+    // Caller bounds count and supplies one of the SDK's ([I)[I queries.
+    unsafe fn haptic_int_query(
+        &self, vibrator: NonNull<c_void>, min_api: i32, name: &CStr,
+        mut values: [i32; EFFECT_LIMIT], count: usize,
+    ) -> Result<Option<[i32; EFFECT_LIMIT]>, HapticSupportError> {
+        if self.android_api_level()? < min_api {
             return Ok(None);
         }
         let class = self.find_class(c"android/os/Vibrator")?;
@@ -94,10 +158,9 @@ impl Env<'_> {
             return Err(Error::UnexpectedJavaType("Vibrator").into());
         }
         if count == 0 {
-            return Ok(Some(0));
+            return Ok(Some(values));
         }
-        let method = method_id(self, &class, c"areEffectsSupported", c"([I)[I",
-            "Vibrator.areEffectsSupported")?;
+        let method = method_id(self, &class, name, c"([I)[I", "Vibrator int-array query")?;
         let table = self.ready_table()?;
         // SAFETY: each typed function pointer is read from its checked JNI slot.
         let (new, write, call, length, read, delete) = unsafe { (
@@ -114,10 +177,6 @@ impl Env<'_> {
         let length = length.ok_or(Error::MissingFunction("GetArrayLength"))?;
         let read = read.ok_or(Error::MissingFunction("GetIntArrayRegion"))?;
         let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
-        let mut values = [0_i32; EFFECT_LIMIT];
-        for (value, effect) in values.iter_mut().zip(effects) {
-            *value = effect.raw();
-        }
         let n = count as i32;
         // SAFETY: count is positive and at most the fixed stack capacity.
         let query = self.owned_ref(unsafe { new(self.ptr.as_ptr(), n) }, delete, "NewIntArray")?;
@@ -130,7 +189,7 @@ impl Env<'_> {
         // SAFETY: checked Vibrator, strong int[] arg and exact ([I)[I method.
         let returned = self.owned_ref(unsafe {
             call(self.ptr.as_ptr(), vibrator.as_ptr(), method.as_ptr(), args.as_ptr())
-        }, delete, "Vibrator.areEffectsSupported")?;
+        }, delete, "Vibrator int-array query")?;
         // SAFETY: the declared return type is int[] and the local reference is live.
         let returned_length = unsafe { length(self.ptr.as_ptr(), returned.ptr.as_ptr()) };
         if self.exception_pending()? {
@@ -144,11 +203,28 @@ impl Env<'_> {
         if self.exception_pending()? {
             return Err(Error::PendingException.into());
         }
-        for (slot, &raw) in output.iter_mut().zip(&values[..count]) {
-            *slot = HapticEffectSupport::from_raw(raw);
-        }
-        Ok(Some(count))
+        Ok(Some(values))
     }
+}
+
+fn check_haptic_bounds(count: usize, output: usize) -> Result<(), HapticSupportError> {
+    if count > EFFECT_LIMIT {
+        return Err(HapticSupportError::EffectLimit);
+    }
+    if output < count {
+        return Err(HapticSupportError::OutputTooShort);
+    }
+    Ok(())
+}
+
+fn copy_haptic_durations(raw: &[i32], output: &mut [Option<NonZeroU32>]) -> Result<(), HapticSupportError> {
+    if raw.iter().any(|&value| value < 0) {
+        return Err(HapticSupportError::InvalidDuration);
+    }
+    for (slot, &value) in output.iter_mut().zip(raw) {
+        *slot = NonZeroU32::new(value as u32);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -160,4 +236,18 @@ fn native_haptic_support_distinguishes_no_from_not_reported() {
     assert_eq!([PredefinedHapticEffect::Click, PredefinedHapticEffect::DoubleClick,
         PredefinedHapticEffect::Tick, PredefinedHapticEffect::HeavyClick]
         .map(PredefinedHapticEffect::raw), [0, 1, 2, 5]);
+}
+
+#[cfg(test)]
+#[test]
+fn primitive_duration_conversion_rejects_negatives_before_writing() {
+    let guard = NonZeroU32::new(99);
+    let mut output = [guard; 4];
+    assert_eq!(copy_haptic_durations(&[15, 0, -3], &mut output), Err(HapticSupportError::InvalidDuration));
+    assert_eq!(output, [guard; 4]);
+    copy_haptic_durations(&[15, 0, i32::MAX], &mut output).unwrap();
+    assert_eq!(output, [NonZeroU32::new(15), None, NonZeroU32::new(i32::MAX as u32), guard]);
+    use PredefinedHapticPrimitive::*;
+    assert_eq!([Click, Thud, Spin, QuickRise, SlowRise, QuickFall, Tick, LowTick]
+        .map(PredefinedHapticPrimitive::raw), [1, 2, 3, 4, 5, 6, 7, 8]);
 }

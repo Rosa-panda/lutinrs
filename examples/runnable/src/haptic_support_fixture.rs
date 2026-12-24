@@ -30,3 +30,24 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkHapticSupp
         || result.map(HapticEffectSupport::raw) != [a, b, c, d, e, PAD.raw()] { return 6; }
     0
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkHapticDurations(
+    raw: *mut c_void, _class: *mut c_void, vibrator: *mut c_void,
+    a: i32, b: i32, c: i32, d: i32,
+) -> i32 {
+    use core::num::NonZeroU32;
+    use lutin_android_bridge::raw::android::PredefinedHapticPrimitive::*;
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 1 };
+    let Some(vibrator) = NonNull::new(vibrator) else { return 2 };
+    let requests = [LowTick, Click, QuickRise, LowTick];
+    let guard = NonZeroU32::new(u32::MAX);
+    let mut output = [guard; 5];
+    if unsafe { env.app_haptic_primitive_durations(vibrator, &requests, &mut output[..3]) }
+        != Err(HapticSupportError::OutputTooShort) || output != [guard; 5] { return 3; }
+    if [a, b, c, d].iter().any(|&duration| duration < 0) { return 4; }
+    if unsafe { env.app_haptic_primitive_durations(vibrator, &requests, &mut output) }
+        != Ok(Some(4)) || output.map(|entry| entry.map_or(0, NonZeroU32::get))
+        != [a as u32, b as u32, c as u32, d as u32, u32::MAX] { return 5; }
+    0
+}

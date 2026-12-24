@@ -101,7 +101,7 @@ mod job_pending_reason;
 pub use job_pending_reason::AppJobPendingReason;
 #[path = "haptic_support.rs"]
 mod haptic_support;
-pub use haptic_support::{HapticEffectSupport, HapticSupportError, PredefinedHapticEffect};
+pub use haptic_support::{HapticEffectSupport, HapticSupportError, PredefinedHapticEffect, PredefinedHapticPrimitive};
 #[path = "power.rs"]
 mod power;
 pub use power::{AppPowerInfo, ThermalStatus};

@@ -18,3 +18,20 @@ about a physical device's actuator.
 References: [Android Vibrator](https://developer.android.com/reference/android/os/Vibrator#areEffectsSupported(int...)),
 [predefined IDs](https://developer.android.com/reference/android/os/VibrationEffect),
 and [AOSP Android 14 Vibrator](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android14-gsi/core/java/android/os/Vibrator.java).
+
+## Primitive duration estimates
+
+`Env::app_haptic_primitive_durations` uses the same bounded, typed
+int-array bridge from API 31. The entries are positive millisecond
+estimates; Android reports zero for unsupported primitives. The Rust
+API keeps those as None per entry, distinct from API unavailability.
+Malformed negative replies are rejected before any output is updated.
+These numbers do not estimate app scheduling costs or prove completion.
+
+The ART fixture compares selected ordered primitives and a duplicate
+with the SDK and verifies short-buffer refusal. Host tests distinguish
+zero from a positive duration and confirm no partial update on negative
+data. Neither path builds nor submits a vibration pattern.
+
+See [Vibrator.getPrimitiveDurations](https://developer.android.com/reference/android/os/Vibrator#getPrimitiveDurations(int...))
+and [public primitive IDs](https://developer.android.com/reference/android/os/VibrationEffect.Composition).

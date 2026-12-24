@@ -45,6 +45,7 @@ import java.util.concurrent.TimeUnit;
 public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkProtectedBinding(Context context);
     private static native int checkDirectBoot(Object context);
+    private static native int checkHapticDurations(Object vibrator, int a, int b, int c, int d);
     private static native int checkJobReason(Object scheduler, int jobId, int expected);
     private static native int checkHapticSupport(Object vibrator, Object wrong,
                                                   int a, int b, int c, int d, int e);
@@ -513,6 +514,19 @@ public final class TelecomBindingProbe extends Instrumentation {
         @Override public boolean onStopJob(JobParameters params) { return false; }
     }
 
+    private static int compareHapticDurations(Context context) {
+        final VibratorManager manager = context.getSystemService(VibratorManager.class);
+        if (manager == null) return 1;
+        final Vibrator vibrator = manager.getDefaultVibrator();
+        final int[] durations = vibrator.getPrimitiveDurations(
+            VibrationEffect.Composition.PRIMITIVE_LOW_TICK,
+            VibrationEffect.Composition.PRIMITIVE_CLICK,
+            VibrationEffect.Composition.PRIMITIVE_QUICK_RISE,
+            VibrationEffect.Composition.PRIMITIVE_LOW_TICK);
+        if (durations.length != 4) return 2;
+        return checkHapticDurations(vibrator, durations[0], durations[1], durations[2], durations[3]);
+    }
+
     private static int compareHapticSupport(Context context) {
         final VibratorManager manager = context.getSystemService(VibratorManager.class);
         if (manager == null) return 1;
@@ -610,6 +624,9 @@ public final class TelecomBindingProbe extends Instrumentation {
             && reportStep(output, "lutinrs_haptic_effect_support",
                           "verified bounded native haptic effect support against Android without starting vibration",
                           compareHapticSupport(context))
+            && reportStep(output, "lutinrs_haptic_primitive_durations",
+                          "verified ordered primitive duration estimates and unsupported sentinels without vibration",
+                          compareHapticDurations(context))
             && reportStep(output, "lutinrs_borrowed_window_insets",
                           "verified exact app-view WindowInsets and gesture geometries without changing listener return",
                           checkWindowInsetsEvent(context))
