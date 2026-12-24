@@ -6151,7 +6151,7 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
             (OutputSharingMode::Shared, 1) => "shared fallback",
             _ => return Err("AAudio reported unrecognized sharing negotiation".into()),
         };
-        if preferred.stream.state()? != PlaybackState::Open || preferred.stream.stats().callbacks != 0 {
+        if preferred.stream.state()? != PlaybackState::Open || preferred.stream.stats()?.callbacks != 0 {
             return Err("AAudio sharing probe unexpectedly started".into());
         }
         preferred.stream.close()?;
