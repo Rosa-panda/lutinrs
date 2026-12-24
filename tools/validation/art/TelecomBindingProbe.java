@@ -31,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkProtectedBinding(Context context);
     private static native long decodeWindowInsets(Object insetEvent);
+    private static native long decodeWindowGestureInsets(Object insetEvent);
     private static native int checkWindowInsetsAnimation(Object value, int types, long durationMs,
                                                          float fraction, float interpolated);
     private static native int beginPrivateService(Context context, ServiceConnection connection);
@@ -368,6 +369,20 @@ public final class TelecomBindingProbe extends Instrumentation {
         return value;
     }
 
+    private static long sdkGestureInsetsBits(WindowInsets event) {
+        long packed = 0;
+        for (int type : new int[] { WindowInsets.Type.systemGestures(),
+                                    WindowInsets.Type.mandatorySystemGestures(),
+                                    WindowInsets.Type.tappableElement() }) {
+            final Insets item = event.getInsets(type);
+            for (int field : new int[] { item.left, item.top, item.right, item.bottom }) {
+                if (field < 0 || field >= 32) return -4;
+                packed = (packed << 5) | field;
+            }
+        }
+        return packed;
+    }
+
     private int checkWindowInsetsEvent(Context context) {
         final int[] result = { 20 };
         runOnMainSync(new Runnable() {
@@ -378,11 +393,18 @@ public final class TelecomBindingProbe extends Instrumentation {
                 final WindowInsets visible = new WindowInsets.Builder()
                     .setInsets(bars, Insets.of(2, 11, 3, 7)).setVisible(bars, true)
                     .setInsets(cutout, Insets.of(0, 3, 1, 0)).setVisible(cutout, true)
+                    .setInsets(WindowInsets.Type.systemGestures(), Insets.of(4, 9, 6, 8))
+                    .setVisible(WindowInsets.Type.systemGestures(), true)
+                    .setInsets(WindowInsets.Type.mandatorySystemGestures(), Insets.of(1, 5, 2, 3))
+                    .setVisible(WindowInsets.Type.mandatorySystemGestures(), true)
+                    .setInsets(WindowInsets.Type.tappableElement(), Insets.of(6, 2, 9, 7))
+                    .setVisible(WindowInsets.Type.tappableElement(), true)
                     .setInsets(ime, Insets.of(5, 0, 6, 0)).setVisible(ime, true).build();
                 final WindowInsets hidden = new WindowInsets.Builder(visible)
                     .setInsets(ime, Insets.NONE).setVisible(ime, false).build();
                 if (!visible.isVisible(ime) || visible.getInsets(ime).bottom != 0
-                    || hidden.isVisible(ime) || decodeWindowInsets(new Object()) != -2L) {
+                    || hidden.isVisible(ime) || decodeWindowInsets(new Object()) != -2L
+                    || decodeWindowGestureInsets(new Object()) != -2L || sdkGestureInsetsBits(visible) <= 0) {
                     result[0] = 21;
                     return;
                 }
@@ -398,7 +420,9 @@ public final class TelecomBindingProbe extends Instrumentation {
                     @Override public WindowInsets onApplyWindowInsets(View view, WindowInsets event) {
                         callbacks[0]++;
                         final long expected = sdkInsetsBits(event);
-                        exact[0] &= view == child && expected >= 0 && decodeWindowInsets(event) == expected;
+                        final long gestures = sdkGestureInsetsBits(event);
+                        exact[0] &= view == child && expected >= 0 && decodeWindowInsets(event) == expected
+                            && gestures > 0 && decodeWindowGestureInsets(event) == gestures;
                         return callbacks[0] == 1 ? WindowInsets.CONSUMED : event;
                     }
                 });
@@ -448,7 +472,7 @@ public final class TelecomBindingProbe extends Instrumentation {
     private boolean checkNativeResourceContracts(Bundle output, Context context) throws InterruptedException {
         // The snapshot runs on the instrumentation thread after the listener was retired.
         return reportStep(output, "lutinrs_borrowed_window_insets",
-                          "verified exact app-view synthetic WindowInsets dispatch without changing listener return",
+                          "verified exact app-view WindowInsets and gesture geometries without changing listener return",
                           checkWindowInsetsEvent(context))
             && reportStep(output, "lutinrs_borrowed_window_animation",
                           "verified SDK animation progress, custom overshoot, unspecified duration and exception identity on ART",

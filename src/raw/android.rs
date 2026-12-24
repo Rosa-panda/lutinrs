@@ -193,7 +193,7 @@ mod window_insets;
 #[path = "window_insets_animation.rs"]
 mod window_insets_animation;
 pub use window_insets_animation::AppWindowInsetsAnimation;
-pub use window_insets::{AppSystemBarIcons, AppWindowBounds, AppWindowBoundsKind, AppWindowInsets, AppWindowLayout, Insets};
+pub use window_insets::{AppWindowGestureInsets, AppSystemBarIcons, AppWindowBounds, AppWindowBoundsKind, AppWindowInsets, AppWindowLayout, Insets};
 #[path = "ui.rs"]
 mod ui;
 pub use ui::{HapticFeedback, ToastLength};

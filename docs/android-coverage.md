@@ -1037,3 +1037,9 @@ interpolator overshoot remains intact. The API 35 test constructs SDK
 animation objects with known values and a throwing interpolator; the exact
 Java throwable returns to the caller. No keyboard UI, animation scheduling
 or hardware is involved. See [WindowInsetsAnimation](https://developer.android.com/reference/android/view/WindowInsetsAnimation).
+
+`app_window_gesture_insets_from_event` keeps system gesture areas,
+mandatory gesture areas, and tappable-element areas separate. It reads
+the current app callback object, does not define or mutate exclusion
+rectangles, and does not infer navigation mode. See
+[Android's WindowInsets.Type contracts](https://developer.android.com/reference/android/view/WindowInsets.Type).

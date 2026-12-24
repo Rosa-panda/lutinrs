@@ -60,3 +60,25 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkWindowInse
         _ => -3,
     }
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_decodeWindowGestureInsets(
+    raw: *mut c_void, _class: *mut c_void, view_event: *mut c_void,
+) -> i64 {
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return -1 };
+    let Ok(Some(main)) = env.android_main_thread() else { return -1 };
+    let Some(event) = NonNull::new(view_event) else { return -1 };
+    let value = match unsafe { main.app_window_gesture_insets_from_event(event) } {
+        Ok(Some(value)) => value,
+        Err(Error::UnexpectedJavaType("WindowInsets")) => return -2,
+        _ => return -1,
+    };
+    let mut packed = 0_i64;
+    for item in [value.system_gestures, value.mandatory_system_gestures, value.tappable_elements] {
+        for field in [item.left, item.top, item.right, item.bottom] {
+            if !(0..32).contains(&field) { return -3; }
+            packed = (packed << 5) | i64::from(field);
+        }
+    }
+    packed
+}

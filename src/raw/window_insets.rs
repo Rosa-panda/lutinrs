@@ -25,6 +25,17 @@ pub struct AppWindowInsets {
     pub keyboard: Insets,
     pub keyboard_visible: bool,
 }
+/// Gestural and tappable edge distances from the exact app callback snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppWindowGestureInsets {
+    /// Edges where system gestures take priority over app gestures.
+    pub system_gestures: Insets,
+    /// The subset that an app cannot override with gesture exclusion.
+    pub mandatory_system_gestures: Insets,
+    /// Bounds to account for when placing app elements that need a tap.
+    pub tappable_elements: Insets,
+}
+
 /// Which Android window-metrics snapshot to request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppWindowBoundsKind {
@@ -286,87 +297,100 @@ impl MainThread<'_, '_> {
         if env.android_api_level()? < 30 {
             return Ok(None);
         }
-        let class = env.find_class(c"android/view/WindowInsets")?;
-        // SAFETY: the caller supplies the live reference; the class test
-        // rejects other objects before any WindowInsets member is invoked.
-        if !unsafe { class.is_instance(event) }? {
-            return Err(Error::UnexpectedJavaType("WindowInsets"));
-        }
+        let class = unsafe { self.checked_window_insets_event(event) }?;
         unsafe { self.decode_window_insets(event, &class) }.map(Some)
     }
 
+    /// Read the three distinct Android gesture/tap areas from the supplied
+    /// callback event (API 30+). No consumption, exclusion or layout changes.
+    ///
+    /// # Safety
+    /// `event` is a live strong reference in the current app-owned
+    /// main-thread view callback frame.
+    pub unsafe fn app_window_gesture_insets_from_event(
+        &self, event: NonNull<c_void>,
+    ) -> Result<Option<AppWindowGestureInsets>, Error> {
+        if self.env().android_api_level()? < 30 {
+            return Ok(None);
+        }
+        let class = unsafe { self.checked_window_insets_event(event) }?;
+        let masks = [
+            self.inset_type(c"systemGestures")?,
+            self.inset_type(c"mandatorySystemGestures")?,
+            self.inset_type(c"tappableElement")?,
+        ];
+        let [system_gestures, mandatory_system_gestures, tappable_elements] =
+            unsafe { self.read_inset_geometries(event, &class, masks) }?;
+        Ok(Some(AppWindowGestureInsets {
+            system_gestures, mandatory_system_gestures, tappable_elements,
+        }))
+    }
+
+    unsafe fn checked_window_insets_event(
+        &self, event: NonNull<c_void>,
+    ) -> Result<LocalClass<'_, '_>, Error> {
+        let class = self.env().find_class(c"android/view/WindowInsets")?;
+        // SAFETY: the app supplies a live reference. Reject a different class
+        // before executing any Android WindowInsets method.
+        if !unsafe { class.is_instance(event) }? {
+            return Err(Error::UnexpectedJavaType("WindowInsets"));
+        }
+        Ok(class)
+    }
+
+    unsafe fn read_inset_geometries<const N: usize>(
+        &self, event: NonNull<c_void>, class: &LocalClass<'_, '_>, masks: [i32; N],
+    ) -> Result<[Insets; N], Error> {
+        let env = self.env();
+        let value_class = env.find_class(c"android/graphics/Insets")?;
+        let get = method_id(env, class, c"getInsets", c"(I)Landroid/graphics/Insets;", "WindowInsets.getInsets")?;
+        let table = env.ready_table()?;
+        // SAFETY: access the exact JNI call and deletion slots.
+        let (call, delete) = unsafe { (
+            addr_of!((*table).call_object_method_a).read(),
+            addr_of!((*table).delete_local_ref).read(),
+        ) };
+        let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        let mut result = [Insets { left: 0, top: 0, right: 0, bottom: 0 }; N];
+        for (target, mask) in result.iter_mut().zip(masks) {
+            let args = [JValue { int: mask }];
+            // SAFETY: checked live WindowInsets and the exact SDK signature.
+            let raw = unsafe { call(env.ptr.as_ptr(), event.as_ptr(), get.as_ptr(), args.as_ptr()) };
+            let value = env.owned_ref(raw, delete, "WindowInsets.getInsets")?;
+            *target = unsafe { Insets {
+                left: int_field(env, value.ptr, &value_class, c"left")?,
+                top: int_field(env, value.ptr, &value_class, c"top")?,
+                right: int_field(env, value.ptr, &value_class, c"right")?,
+                bottom: int_field(env, value.ptr, &value_class, c"bottom")?,
+            } };
+        }
+        Ok(result)
+    }
+
     unsafe fn decode_window_insets(
-        &self,
-        event: NonNull<c_void>,
-        class: &LocalClass<'_, '_>,
+        &self, event: NonNull<c_void>, class: &LocalClass<'_, '_>,
     ) -> Result<AppWindowInsets, Error> {
         let env = self.env();
-        let insets_class = env.find_class(c"android/graphics/Insets")?;
-        let get = method_id(
-            env,
-            class,
-            c"getInsets",
-            c"(I)Landroid/graphics/Insets;",
-            "WindowInsets.getInsets",
-        )?;
+        let ime = self.inset_type(c"ime")?;
+        let [system_bars, display_cutout, keyboard] = unsafe {
+            self.read_inset_geometries(event, class, [
+                self.inset_type(c"systemBars")?, self.inset_type(c"displayCutout")?, ime,
+            ])
+        }?;
         let visible = method_id(env, class, c"isVisible", c"(I)Z", "WindowInsets.isVisible")?;
         let table = env.ready_table()?;
-        // SAFETY: exact JNI entries.
-        let (call, boolean, delete) = unsafe {
-            (
-                addr_of!((*table).call_object_method_a).read(),
-                addr_of!((*table).call_boolean_method_a).read(),
-                addr_of!((*table).delete_local_ref).read(),
-            )
-        };
-        let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
-        let boolean = boolean.ok_or(Error::MissingFunction("CallBooleanMethodA"))?;
-        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
-        let read = |kind| -> Result<Insets, Error> {
-            let args = [JValue { int: kind }];
-            // SAFETY: exact int mask to a live WindowInsets, result is Insets.
-            let raw = unsafe {
-                call(
-                    env.ptr.as_ptr(),
-                    event.as_ptr(),
-                    get.as_ptr(),
-                    args.as_ptr(),
-                )
-            };
-            let value = env.owned_ref(raw, delete, "WindowInsets.getInsets")?;
-            // SAFETY: matching Insets fields and live result.
-            Ok(unsafe {
-                Insets {
-                    left: int_field(env, value.ptr, &insets_class, c"left")?,
-                    top: int_field(env, value.ptr, &insets_class, c"top")?,
-                    right: int_field(env, value.ptr, &insets_class, c"right")?,
-                    bottom: int_field(env, value.ptr, &insets_class, c"bottom")?,
-                }
-            })
-        };
-        let system_bars = read(self.inset_type(c"systemBars")?)?;
-        let display_cutout = read(self.inset_type(c"displayCutout")?)?;
-        let ime = self.inset_type(c"ime")?;
-        let keyboard = read(ime)?;
+        let boolean = unsafe { addr_of!((*table).call_boolean_method_a).read() }
+            .ok_or(Error::MissingFunction("CallBooleanMethodA"))?;
         let args = [JValue { int: ime }];
-        // SAFETY: exact boolean mask query and live WindowInsets.
+        // SAFETY: exact visibility query and a checked live WindowInsets.
         let keyboard_visible = unsafe {
-            boolean(
-                env.ptr.as_ptr(),
-                event.as_ptr(),
-                visible.as_ptr(),
-                args.as_ptr(),
-            )
+            boolean(env.ptr.as_ptr(), event.as_ptr(), visible.as_ptr(), args.as_ptr())
         } != 0;
         if env.exception_pending()? {
             return Err(Error::PendingException);
         }
-        Ok(AppWindowInsets {
-            system_bars,
-            display_cutout,
-            keyboard,
-            keyboard_visible,
-        })
+        Ok(AppWindowInsets { system_bars, display_cutout, keyboard, keyboard_visible })
     }
 
     /// Request normal IME show/hide for this Activity's own window, e.g.
