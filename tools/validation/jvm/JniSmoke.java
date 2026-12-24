@@ -44,6 +44,8 @@ public final class JniSmoke {
     private static native int longArrayRegion(long[] values, Object wrong);
     private static native int intArrayRegion(int[] values, Object wrong);
     private static native int shortArrayRegion(short[] values, Object wrong);
+    private static native int floatBitsRegion(float[] values, Object wrong);
+    private static native int doubleBitsRegion(double[] values, Object wrong);
     private static native int voipCallId(Object control, boolean throwing);
     private static native int voipControl(
             android.telecom.CallControl control, java.util.concurrent.Executor executor,
@@ -865,6 +867,22 @@ public final class JniSmoke {
                 || !java.util.Arrays.equals(shorts, new short[] {11, Short.MIN_VALUE + 9, 0x7007, 33})
                 || !java.util.Arrays.equals(notShort, new int[] {4, 6})) {
             throw new AssertionError("JNI short region copy changed the wrong elements");
+        }
+        float[] floatBits = {11, -0.0f, Float.intBitsToFloat(0x7fc01234), 33};
+        int[] notFloat = {4, 6};
+        if (floatBitsRegion(floatBits, notFloat) != 0 || floatBits[0] != 11 || floatBits[3] != 33
+                || Float.floatToRawIntBits(floatBits[1]) != 1
+                || Float.floatToRawIntBits(floatBits[2]) != 0x7fc05678
+                || !java.util.Arrays.equals(notFloat, new int[] {4, 6})) {
+            throw new AssertionError("JNI exact float region changed bits or surrounding values");
+        }
+        double[] doubleBits = {11, -0.0, Double.longBitsToDouble(0x7ff8000000001234L), 33};
+        int[] notDouble = {4, 6};
+        if (doubleBitsRegion(doubleBits, notDouble) != 0 || doubleBits[0] != 11 || doubleBits[3] != 33
+                || Double.doubleToRawLongBits(doubleBits[1]) != 1
+                || Double.doubleToRawLongBits(doubleBits[2]) != 0x7ff8000000005678L
+                || !java.util.Arrays.equals(notDouble, new int[] {4, 6})) {
+            throw new AssertionError("JNI exact double region changed bits or surrounding values");
         }
         System.out.println("Direct JNI smoke passed");
     }

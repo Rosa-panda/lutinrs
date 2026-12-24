@@ -653,6 +653,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int verifyLongArrayRegion(long[] values, Object wrong);
     private static native int verifyIntArrayRegion(int[] values, Object wrong);
     private static native int verifyShortArrayRegion(short[] values, Object wrong);
+    private static native int verifyFloatBitsRegion(float[] values, Object wrong);
+    private static native int verifyDoubleBitsRegion(double[] values, Object wrong);
 
     private static boolean compareOwnDisplayModes(Activity active) {
         android.view.Display display = active.getDisplay();
@@ -1018,6 +1020,23 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 throw new IllegalStateException("Rust short array region " + shortStatus);
             }
             result.putString("lutinrs_jni_short_region", "verified direct signed 16-bit array region reads and writes with untouched neighbors on ART");
+            float[] floatBits = {11, -0.0f, Float.intBitsToFloat(0x7fc01234), 33};
+            int[] notFloat = {4, 6};
+            if (verifyFloatBitsRegion(floatBits, notFloat) != 0 || floatBits[0] != 11 || floatBits[3] != 33
+                    || Float.floatToRawIntBits(floatBits[1]) != 1
+                    || Float.floatToRawIntBits(floatBits[2]) != 0x7fc05678
+                    || !java.util.Arrays.equals(notFloat, new int[] {4, 6})) {
+                throw new IllegalStateException("JNI exact float region changed bits or surrounding values");
+            }
+            double[] doubleBits = {11, -0.0, Double.longBitsToDouble(0x7ff8000000001234L), 33};
+            int[] notDouble = {4, 6};
+            if (verifyDoubleBitsRegion(doubleBits, notDouble) != 0 || doubleBits[0] != 11 || doubleBits[3] != 33
+                    || Double.doubleToRawLongBits(doubleBits[1]) != 1
+                    || Double.doubleToRawLongBits(doubleBits[2]) != 0x7ff8000000005678L
+                    || !java.util.Arrays.equals(notDouble, new int[] {4, 6})) {
+                throw new IllegalStateException("JNI exact double region changed bits or surrounding values");
+            }
+            result.putString("lutinrs_jni_float_double_regions", "verified bounded float and double array regions preserve signed zero and exact payload bits on ART");
             result.putString("lutinrs_own_stable_window_layout", "verified stable system-bar and cutout insets from the current bounds snapshot against Android SDK");
             result.putString("lutinrs_own_window_bounds", "verified current and maximum app window bounds independently against the Android SDK");
             result.putString("lutinrs_own_display_modes",

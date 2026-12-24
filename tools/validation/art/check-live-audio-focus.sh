@@ -17,6 +17,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_jni_float_array=verified exac
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_jni_long_region=verified direct signed 64-bit array region reads and writes with untouched neighbors on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_jni_int_region=verified direct signed 32-bit array region reads and writes with untouched neighbors on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_jni_short_region=verified direct signed 16-bit array region reads and writes with untouched neighbors on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_jni_float_double_regions=verified bounded float and double array regions preserve signed zero and exact payload bits on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_focus_pcm_gate=verified focus-owned AAudio gate stays pending before start and is retired on abandon' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_live_audio_focus_permanent=verified native permanent loss and no regain in a bounded check after replacement release' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_output_performance=verified native none preference and negotiated none for an unstarted output' <<< "$result")" = 1

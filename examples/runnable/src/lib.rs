@@ -9120,3 +9120,65 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     };
     check().err().unwrap_or(0)
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyFloatBitsRegion(
+    ptr: *mut c_void, _: *mut c_void, values: *mut c_void, wrong: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::Error;
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 901 };
+    let (Some(values), Some(wrong)) = (NonNull::new(values), NonNull::new(wrong)) else { return 902 };
+    let mut read = [-77.0_f32; 2];
+    if unsafe { env.float_array_region_into(wrong, 0, &mut read) } != Err(Error::UnexpectedJavaType("float[]"))
+        || unsafe { env.float_array_region_from(wrong, 0, &[9.0]) } != Err(Error::UnexpectedJavaType("float[]"))
+        || unsafe { env.float_array_region_into(values, 3, &mut read) } != Err(Error::ArrayTooLarge)
+        || read != [-77.0; 2]
+    {
+        return 903;
+    }
+    if unsafe { env.float_array_region_into(values, 1, &mut read) }.is_err()
+        || read.map(f32::to_bits) != [0x8000_0000, 0x7fc0_1234]
+    {
+        return 904;
+    }
+    let input = [f32::from_bits(1), f32::from_bits(0x7fc0_5678)];
+    if unsafe { env.float_array_region_from(values, 3, &input) } != Err(Error::ArrayTooLarge)
+        || unsafe { env.float_array_region_from(values, 4, &[]) }.is_err()
+        || unsafe { env.float_array_region_into(values, 4, &mut []) }.is_err()
+        || unsafe { env.float_array_region_from(values, 1, &input) }.is_err()
+    {
+        return 905;
+    }
+    0
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyDoubleBitsRegion(
+    ptr: *mut c_void, _: *mut c_void, values: *mut c_void, wrong: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::Error;
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 901 };
+    let (Some(values), Some(wrong)) = (NonNull::new(values), NonNull::new(wrong)) else { return 902 };
+    let mut read = [-77.0_f64; 2];
+    if unsafe { env.double_array_region_into(wrong, 0, &mut read) } != Err(Error::UnexpectedJavaType("double[]"))
+        || unsafe { env.double_array_region_from(wrong, 0, &[9.0]) } != Err(Error::UnexpectedJavaType("double[]"))
+        || unsafe { env.double_array_region_into(values, 3, &mut read) } != Err(Error::ArrayTooLarge)
+        || read != [-77.0; 2]
+    {
+        return 903;
+    }
+    if unsafe { env.double_array_region_into(values, 1, &mut read) }.is_err()
+        || read.map(f64::to_bits) != [0x8000_0000_0000_0000, 0x7ff8_0000_0000_1234]
+    {
+        return 904;
+    }
+    let input = [f64::from_bits(1), f64::from_bits(0x7ff8_0000_0000_5678)];
+    if unsafe { env.double_array_region_from(values, 3, &input) } != Err(Error::ArrayTooLarge)
+        || unsafe { env.double_array_region_from(values, 4, &[]) }.is_err()
+        || unsafe { env.double_array_region_into(values, 4, &mut []) }.is_err()
+        || unsafe { env.double_array_region_from(values, 1, &input) }.is_err()
+    {
+        return 905;
+    }
+    0
+}

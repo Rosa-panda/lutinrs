@@ -89,6 +89,9 @@ type SetShortArrayRegionFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void,
 type GetIntArrayRegionFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *mut i32);
 type GetLongArrayRegionFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *mut i64);
 type GetFloatArrayRegionFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *mut f32);
+type SetFloatArrayRegionFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *const f32);
+type GetDoubleArrayRegionFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *mut f64);
+type SetDoubleArrayRegionFn = unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *const f64);
 type SetIntArrayRegionFn =
     unsafe extern "system" fn(*mut RawEnv, *mut c_void, i32, i32, *const i32);
 type SetLongArrayRegionFn =
@@ -204,13 +207,15 @@ struct NativeInterface {
     get_int_array_region: Option<GetIntArrayRegionFn>,
     get_long_array_region: Option<GetLongArrayRegionFn>,
     get_float_array_region: Option<GetFloatArrayRegionFn>,
-    _before_set_byte_array_region: [Slot; 2],
+    get_double_array_region: Option<GetDoubleArrayRegionFn>,
+    _set_boolean_array_region: Slot,
     set_byte_array_region: Option<SetByteArrayRegionFn>,
     _set_char_array_region: Slot,
     set_short_array_region: Option<SetShortArrayRegionFn>,
     set_int_array_region: Option<SetIntArrayRegionFn>,
     set_long_array_region: Option<SetLongArrayRegionFn>,
-    _before_register_natives: [Slot; 2],
+    set_float_array_region: Option<SetFloatArrayRegionFn>,
+    set_double_array_region: Option<SetDoubleArrayRegionFn>,
     register_natives: Option<RegisterNativesFn>,
     _before_get_java_vm: [Slot; 3],
     get_java_vm: Option<GetJavaVmFn>,
@@ -290,10 +295,13 @@ const _: () = {
         get_int_array_region = 203,
         get_long_array_region = 204,
         get_float_array_region = 205,
+        get_double_array_region = 206,
         set_byte_array_region = 208,
         set_short_array_region = 210,
         set_int_array_region = 211,
         set_long_array_region = 212,
+        set_float_array_region = 213,
+        set_double_array_region = 214,
         register_natives = 215,
         get_java_vm = 219,
         get_string_region = 220,
@@ -1452,6 +1460,116 @@ impl<'thread> Env<'thread> {
         Ok(())
     }
 
+    /// Copy the requested Java float-array region into existing Rust storage.
+    /// Offset and length count 32-bit elements, not bytes. The source is
+    /// type-checked and bounded before the direct JNI region copy.
+    ///
+    /// # Safety
+    /// `array` must be a live app-owned strong reference in this JNI frame.
+    /// Prevent concurrent source writes for a stable snapshot.
+    pub unsafe fn float_array_region_into(
+        &self,
+        array: NonNull<c_void>,
+        offset: usize,
+        output: &mut [f32],
+    ) -> Result<(), Error> {
+        // SAFETY: caller supplies a live JNI reference in this frame.
+        let (table, start, count) = unsafe { self.checked_primitive_region(array, offset, output.len(), c"[F", "float[]")? };
+        if count != 0 {
+            let copy = unsafe { core::ptr::addr_of!((*table).get_float_array_region).read() }
+                .ok_or(Error::MissingFunction("GetFloatArrayRegion"))?;
+            // SAFETY: checked [F type and element range, plus a live count-element f32 destination.
+            unsafe { copy(self.ptr.as_ptr(), array.as_ptr(), start, count, output.as_mut_ptr()) };
+            if self.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        Ok(())
+    }
+
+    /// Copy Rust float elements directly into a bounded region on an
+    /// existing Java float array. End-of-array empty writes are valid.
+    /// No buffer is allocated or pinned, and Java exceptions are preserved.
+    ///
+    /// # Safety
+    /// `array` must be a live app-owned strong reference in this JNI frame.
+    /// Exclude concurrent access to the target region and do not alias it
+    /// with `input`.
+    pub unsafe fn float_array_region_from(
+        &self,
+        array: NonNull<c_void>,
+        offset: usize,
+        input: &[f32],
+    ) -> Result<(), Error> {
+        // SAFETY: caller supplies a live JNI reference in this frame.
+        let (table, start, count) = unsafe { self.checked_primitive_region(array, offset, input.len(), c"[F", "float[]")? };
+        if count != 0 {
+            let copy = unsafe { core::ptr::addr_of!((*table).set_float_array_region).read() }
+                .ok_or(Error::MissingFunction("SetFloatArrayRegion"))?;
+            // SAFETY: checked [F type and element range, initialized, non-overlapping input.
+            unsafe { copy(self.ptr.as_ptr(), array.as_ptr(), start, count, input.as_ptr()) };
+            if self.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        Ok(())
+    }
+
+    /// Copy the requested Java double-array region into existing Rust storage.
+    /// Offset and length count 64-bit elements, not bytes. The source is
+    /// type-checked and bounded before the direct JNI region copy.
+    ///
+    /// # Safety
+    /// `array` must be a live app-owned strong reference in this JNI frame.
+    /// Prevent concurrent source writes for a stable snapshot.
+    pub unsafe fn double_array_region_into(
+        &self,
+        array: NonNull<c_void>,
+        offset: usize,
+        output: &mut [f64],
+    ) -> Result<(), Error> {
+        // SAFETY: caller supplies a live JNI reference in this frame.
+        let (table, start, count) = unsafe { self.checked_primitive_region(array, offset, output.len(), c"[D", "double[]")? };
+        if count != 0 {
+            let copy = unsafe { core::ptr::addr_of!((*table).get_double_array_region).read() }
+                .ok_or(Error::MissingFunction("GetDoubleArrayRegion"))?;
+            // SAFETY: checked [D type and element range, plus a live count-element f64 destination.
+            unsafe { copy(self.ptr.as_ptr(), array.as_ptr(), start, count, output.as_mut_ptr()) };
+            if self.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        Ok(())
+    }
+
+    /// Copy Rust double elements directly into a bounded region on an
+    /// existing Java double array. End-of-array empty writes are valid.
+    /// No buffer is allocated or pinned, and Java exceptions are preserved.
+    ///
+    /// # Safety
+    /// `array` must be a live app-owned strong reference in this JNI frame.
+    /// Exclude concurrent access to the target region and do not alias it
+    /// with `input`.
+    pub unsafe fn double_array_region_from(
+        &self,
+        array: NonNull<c_void>,
+        offset: usize,
+        input: &[f64],
+    ) -> Result<(), Error> {
+        // SAFETY: caller supplies a live JNI reference in this frame.
+        let (table, start, count) = unsafe { self.checked_primitive_region(array, offset, input.len(), c"[D", "double[]")? };
+        if count != 0 {
+            let copy = unsafe { core::ptr::addr_of!((*table).set_double_array_region).read() }
+                .ok_or(Error::MissingFunction("SetDoubleArrayRegion"))?;
+            // SAFETY: checked [D type and element range, initialized, non-overlapping input.
+            unsafe { copy(self.ptr.as_ptr(), array.as_ptr(), start, count, input.as_ptr()) };
+            if self.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        Ok(())
+    }
+
     // JNI specification, Set/Get<PrimitiveType>ArrayRegion; ART
     // runtime/jni/jni_internal.cc, Get/SetPrimitiveArrayRegion.
     // Caller supplies a live strong ref and a fixed primitive array descriptor.
@@ -2124,13 +2242,15 @@ mod tests {
             get_int_array_region: None,
             get_long_array_region: None,
             get_float_array_region: None,
-            _before_set_byte_array_region: [None; 2],
+            get_double_array_region: None,
+            _set_boolean_array_region: None,
             set_byte_array_region: None,
             _set_char_array_region: None,
             set_short_array_region: None,
             set_int_array_region: None,
             set_long_array_region: None,
-            _before_register_natives: [None; 2],
+            set_float_array_region: None,
+            set_double_array_region: None,
             register_natives: None,
             _before_get_java_vm: [None; 3],
             get_java_vm: None,
@@ -2252,13 +2372,15 @@ mod tests {
             get_int_array_region: None,
             get_long_array_region: None,
             get_float_array_region: None,
-            _before_set_byte_array_region: [None; 2],
+            get_double_array_region: None,
+            _set_boolean_array_region: None,
             set_byte_array_region: None,
             _set_char_array_region: None,
             set_short_array_region: None,
             set_int_array_region: None,
             set_long_array_region: None,
-            _before_register_natives: [None; 2],
+            set_float_array_region: None,
+            set_double_array_region: None,
             register_natives: None,
             _before_get_java_vm: [None; 3],
             get_java_vm: None,
