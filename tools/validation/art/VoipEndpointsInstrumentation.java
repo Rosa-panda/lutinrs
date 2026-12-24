@@ -843,12 +843,14 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 current = (AudioFocusFixtureActivity) startActivitySync(
                         new android.content.Intent(getTargetContext(), AudioFocusFixtureActivity.class)
                                 .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
-                if (!current.awaitWindowFocus()) throw new IllegalStateException("Back fixture not foreground");
+                if (!current.awaitWindowFocus())
+                    throw new IllegalStateException("Back fixture not foreground: generation " + generation);
                 final AudioFocusFixtureActivity window = current;
                 final int[] status = {-1};
                 runOnMainSync(new Runnable() {
                     @Override public void run() {
-                        status[0] = installOwnBack(window, window.getClassLoader());
+                        status[0] = window.hasWindowFocus() && !window.isDestroyed() && !window.isFinishing()
+                            ? installOwnBack(window, window.getClassLoader()) : -2;
                     }
                 });
                 if (status[0] != 0) throw new IllegalStateException("Back install " + status[0]);
@@ -896,8 +898,12 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 if (!left[0] || ownBackDeliveries() != count)
                     throw new IllegalStateException("normal Back did not resume after unregister");
                 runOnMainSync(new Runnable() {
-                    @Override public void run() { window.finish(); }
+                    @Override public void run() {
+                        if (!window.isDestroyed() && !window.isFinishing()) window.finish();
+                    }
                 });
+                if (!window.awaitDestroyed())
+                    throw new IllegalStateException("Back fixture destroy not delivered: generation " + generation);
                 waitForIdleSync();
                 current = null;
             }

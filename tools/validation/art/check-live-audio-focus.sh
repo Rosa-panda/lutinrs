@@ -23,6 +23,9 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_output_content_type=ve
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_output_generation=verified old unstarted PCM input and notices retire without affecting a fresh AAudio stream' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1
 
+# Start the independent Back instrumentation after the audio Activity/task
+# has been retired. The package and emulator are the disposable CI fixture.
+adb_ci shell am force-stop dev.lutinrs.runnable
 back=$(adb_ci shell am instrument -w -r -e backFixture true "$component" | tr -d '\r')
 printf '%s\n' "$back"
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_committed_app_back=verified default Back after explicit unregister and Drop preserving the original Java throwable' <<< "$back")" = 1

@@ -8,6 +8,7 @@ import java.util.concurrent.TimeUnit;
 /** Visible but empty, non-exported Activity only in the disposable CI APK. */
 public final class AudioFocusFixtureActivity extends Activity {
     private final CountDownLatch focused = new CountDownLatch(1);
+    private final CountDownLatch destroyed = new CountDownLatch(1);
     RuntimeException backDropFixtureError;
 
     @Override public void setTitle(CharSequence title) {
@@ -24,6 +25,15 @@ public final class AudioFocusFixtureActivity extends Activity {
     @Override public void onWindowFocusChanged(boolean active) {
         super.onWindowFocusChanged(active);
         if (active) focused.countDown();
+    }
+
+    @Override protected void onDestroy() {
+        super.onDestroy();
+        destroyed.countDown();
+    }
+
+    boolean awaitDestroyed() throws InterruptedException {
+        return destroyed.await(5, TimeUnit.SECONDS);
     }
 
     boolean awaitWindowFocus() throws InterruptedException {
