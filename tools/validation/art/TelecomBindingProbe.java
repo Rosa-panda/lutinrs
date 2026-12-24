@@ -49,6 +49,7 @@ public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkProtectedBinding(Context context);
     private static native int checkDirectBoot(Object context);
     private static native int checkProcessApplication(Object context, Object expected, int scenario);
+    private static native int checkWeakApplication(Context context, Application expected);
     private static native int checkMotionPreflight(Context context, boolean gyro, int selection,
         int max, int reserved, int minimumMicroseconds, float resolution, int reporting,
         boolean wake, int highestDirectRate, boolean shared, boolean hardware);
@@ -679,6 +680,9 @@ public final class TelecomBindingProbe extends Instrumentation {
             && reportStep(output, "lutinrs_process_application_identity",
                           "verified exact Application identity, no Activity fallback, and original throwable on ART",
                           compareApplicationIdentity(context))
+            && reportStep(output, "lutinrs_weak_application_reference",
+                          "verified real weak JNI promotion and independent local ownership after weak release",
+                          checkWeakApplication(context, (Application) context.getApplicationContext()))
             && reportStep(output, "lutinrs_app_job_reason",
                           "verified one pending app job against the Android SDK in its exact namespace",
                           compareJobReason(context))

@@ -209,7 +209,9 @@ struct NativeInterface {
     _before_get_java_vm: [Slot; 3],
     get_java_vm: Option<GetJavaVmFn>,
     get_string_region: Option<GetStringRegionFn>,
-    _before_exception_check: [Slot; 7],
+    _before_new_weak_global_ref: [Slot; 5],
+    new_weak_global_ref: Option<NewGlobalRefFn>,
+    delete_weak_global_ref: Option<DeleteRefFn>,
     exception_check: Option<ExceptionCheckFn>,
     _before_get_object_ref_type: [Slot; 3],
     get_object_ref_type: Option<GetObjectRefTypeFn>,
@@ -285,6 +287,8 @@ const _: () = {
         register_natives = 215,
         get_java_vm = 219,
         get_string_region = 220,
+        new_weak_global_ref = 226,
+        delete_weak_global_ref = 227,
         exception_check = 228,
         get_object_ref_type = 232,
     );
@@ -560,7 +564,7 @@ impl<'vm> Vm<'vm> {
         &'owner self,
         class: &LocalClass<'_, '_>,
     ) -> Result<VmGlobalClass<'owner, 'vm>, Error> {
-        self.keep_reference(&class.0).map(VmGlobalClass)
+        self.keep_reference(&class.0, GlobalRefKind::Strong).map(VmGlobalClass)
     }
 
     /// Retain an app-owned object independently of its creating JNI frame.
@@ -570,34 +574,49 @@ impl<'vm> Vm<'vm> {
         &'owner self,
         instance: &LocalInstance<'_, '_>,
     ) -> Result<VmGlobalInstance<'owner, 'vm>, Error> {
-        self.keep_reference(&instance.0).map(VmGlobalInstance)
+        self.keep_reference(&instance.0, GlobalRefKind::Strong).map(VmGlobalInstance)
+    }
+
+    /// Hold an app-owned object without keeping it reachable. Use
+    /// `VmWeakInstance::local` before any invocation. This does not
+    /// change Android's thread ownership or lifecycle.
+    pub fn keep_weak_instance<'owner>(
+        &'owner self, instance: &LocalInstance<'_, '_>,
+    ) -> Result<VmWeakInstance<'owner, 'vm>, Error> {
+        self.keep_reference(&instance.0, GlobalRefKind::Weak).map(VmWeakInstance)
     }
 
     fn keep_reference<'owner>(
         &'owner self,
         value: &OwnedRef<'_, '_>,
+        kind: GlobalRefKind,
     ) -> Result<VmOwnedRef<'owner, 'vm>, Error> {
         self.check_env(value.env)?;
         let env = value.env;
         let table = env.ready_table()?;
-        // SAFETY: exact NewGlobalRef and DeleteGlobalRef slots.
-        let (new, delete) = unsafe {
-            (
-                core::ptr::addr_of!((*table).new_global_ref).read(),
-                core::ptr::addr_of!((*table).delete_global_ref).read(),
-            )
+        // SAFETY: choose the checked JNI constructor and its matching destructor.
+        let (new, delete, new_name, delete_name) = unsafe {
+            match kind {
+                GlobalRefKind::Strong => (
+                    core::ptr::addr_of!((*table).new_global_ref).read(),
+                    core::ptr::addr_of!((*table).delete_global_ref).read(),
+                    "NewGlobalRef", "DeleteGlobalRef",
+                ),
+                GlobalRefKind::Weak => (
+                    core::ptr::addr_of!((*table).new_weak_global_ref).read(),
+                    core::ptr::addr_of!((*table).delete_weak_global_ref).read(),
+                    "NewWeakGlobalRef", "DeleteWeakGlobalRef",
+                ),
+            }
         };
-        let new = new.ok_or(Error::MissingFunction("NewGlobalRef"))?;
-        let delete = delete.ok_or(Error::MissingFunction("DeleteGlobalRef"))?;
+        let new = new.ok_or(Error::MissingFunction(new_name))?;
+        let delete = delete.ok_or(Error::MissingFunction(delete_name))?;
         // SAFETY: live value is in the same VM as self.
         let ptr = unsafe { new(env.ptr.as_ptr(), value.ptr.as_ptr()) };
-        let global = env.owned_ref(ptr, delete, "NewGlobalRef")?;
+        let global = env.owned_ref(ptr, delete, new_name)?;
         let ptr = global.ptr;
         core::mem::forget(global);
-        Ok(VmOwnedRef {
-            vm: self,
-            ptr: Some(ptr),
-        })
+        Ok(VmOwnedRef { vm: self, ptr: Some(ptr), kind })
     }
 
     /// Run with the current thread's already-attached JNI 1.6 environment.
@@ -709,9 +728,21 @@ pub struct VmGlobalClass<'owner, 'vm>(VmOwnedRef<'owner, 'vm>);
 /// ```
 pub struct VmGlobalInstance<'owner, 'vm>(VmOwnedRef<'owner, 'vm>);
 
+/// Non-owning object reachability with VM-owned weak reference cleanup.
+/// The reference does not extend the object's lifetime and has no raw
+/// dereference operation. Release does not cancel any Android activity.
+pub struct VmWeakInstance<'owner, 'vm>(VmOwnedRef<'owner, 'vm>);
+
+#[derive(Clone, Copy)]
+enum GlobalRefKind {
+    Strong,
+    Weak,
+}
+
 struct VmOwnedRef<'owner, 'vm> {
     vm: &'owner Vm<'vm>,
     ptr: Option<NonNull<c_void>>,
+    kind: GlobalRefKind,
 }
 
 // SAFETY: this owns a JNI global reference, not a local reference or a
@@ -750,6 +781,22 @@ impl VmGlobalInstance<'_, '_> {
     }
 }
 
+impl VmWeakInstance<'_, '_> {
+    /// Try to acquire a strong local reference on this attached thread.
+    /// None means the VM did not return a reference and no Java exception
+    /// was pending. An active Java exception is never converted to None.
+    pub fn local<'env, 'thread>(
+        &self, env: &'env Env<'thread>,
+    ) -> Result<Option<LocalInstance<'env, 'thread>>, Error> {
+        Ok(self.0.try_local(env)?.map(LocalInstance))
+    }
+
+    /// Delete the weak global reference, not the object or app registration.
+    pub fn close(self) -> Result<(), Error> {
+        self.0.close()
+    }
+}
+
 impl VmOwnedRef<'_, '_> {
     /// Make a distinct, frame-local reference on an attached thread.
     /// Reject the wrong VM before using the global reference there.
@@ -757,23 +804,16 @@ impl VmOwnedRef<'_, '_> {
         &self,
         env: &'env Env<'thread>,
     ) -> Result<OwnedRef<'env, 'thread>, Error> {
+        self.try_local(env)?.ok_or(Error::NullResult("NewLocalRef"))
+    }
+
+    fn try_local<'env, 'thread>(
+        &self, env: &'env Env<'thread>,
+    ) -> Result<Option<OwnedRef<'env, 'thread>>, Error> {
         self.vm.check_env(env)?;
-        let table = env.ready_table()?;
-        // SAFETY: slots 25 (NewLocalRef) and 23 (DeleteLocalRef).
-        let (new, delete) = unsafe {
-            (
-                core::ptr::addr_of!((*table).new_local_ref).read(),
-                core::ptr::addr_of!((*table).delete_local_ref).read(),
-            )
-        };
-        let new = new.ok_or(Error::MissingFunction("NewLocalRef"))?;
-        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
-        let global = self
-            .ptr
-            .ok_or(Error::NullResult("closed global reference"))?;
-        // SAFETY: the object is held by this guard, and env belongs to its VM.
-        let local = unsafe { new(env.ptr.as_ptr(), global.as_ptr()) };
-        env.owned_ref(local, delete, "NewLocalRef")
+        let global = self.ptr.ok_or(Error::NullResult("closed global reference"))?;
+        // SAFETY: global is a live strong or weak JNI handle from this VM.
+        unsafe { env.try_promote_global_ref(global) }
     }
 
     /// Release the global reference explicitly and report VM errors.
@@ -791,9 +831,18 @@ impl VmOwnedRef<'_, '_> {
         // Java exception, and a borrowed Java caller must keep that exception.
         self.vm.with_attached_env(|env| {
             let table = env.table()?;
-            // SAFETY: exact stable JNI DeleteGlobalRef slot.
-            let delete = unsafe { core::ptr::addr_of!((*table).delete_global_ref).read() }
-                .ok_or(Error::MissingFunction("DeleteGlobalRef"))?;
+            // SAFETY: each handle is released through its matching JNI slot.
+            let (delete, name) = unsafe {
+                match self.kind {
+                    GlobalRefKind::Strong => (
+                        core::ptr::addr_of!((*table).delete_global_ref).read(), "DeleteGlobalRef",
+                    ),
+                    GlobalRefKind::Weak => (
+                        core::ptr::addr_of!((*table).delete_weak_global_ref).read(), "DeleteWeakGlobalRef",
+                    ),
+                }
+            };
+            let delete = delete.ok_or(Error::MissingFunction(name))?;
             if let Some(ptr) = self.ptr.take() {
                 // SAFETY: guard owns the sole deletion responsibility.
                 // Take before deletion, so a subsequent detach error never
@@ -1482,6 +1531,30 @@ impl<'thread> Env<'thread> {
         self.owned_ref(loader, delete, "NewObjectA")
     }
 
+    // global is a live strong or weak global reference belonging to this VM.
+    unsafe fn try_promote_global_ref(
+        &self, global: NonNull<c_void>,
+    ) -> Result<Option<OwnedRef<'_, 'thread>>, Error> {
+        let table = self.ready_table()?;
+        // SAFETY: exact NewLocalRef/DeleteLocalRef slots from this live table.
+        let (new, delete) = unsafe {
+            (
+                core::ptr::addr_of!((*table).new_local_ref).read(),
+                core::ptr::addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let new = new.ok_or(Error::MissingFunction("NewLocalRef"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        // SAFETY: NewLocalRef promotes the weak reference atomically, or
+        // returns null; checking IsSameObject first would leave a GC race.
+        let local = unsafe { new(self.ptr.as_ptr(), global.as_ptr()) };
+        match self.owned_ref(local, delete, "NewLocalRef") {
+            Ok(local) => Ok(Some(local)),
+            Err(Error::NullResult(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     fn owned_ref(
         &self,
         ptr: *mut c_void,
@@ -1654,6 +1727,45 @@ mod tests {
     }
 
     #[test]
+    fn weak_local_promotion_preserves_missing_and_pending_distinction() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        static DELETED: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "system" fn promote(_: *mut RawEnv, object: *mut c_void) -> *mut c_void {
+            object
+        }
+        unsafe extern "system" fn cleared(_: *mut RawEnv, _: *mut c_void) -> *mut c_void {
+            core::ptr::null_mut()
+        }
+        unsafe extern "system" fn release(_: *mut RawEnv, _: *mut c_void) {
+            DELETED.fetch_add(1, Ordering::Relaxed);
+        }
+        // SAFETY: the C table's fields are raw pointers or nullable JNI
+        // fn pointers; zero represents null for every unused test slot.
+        let mut table: NativeInterface = unsafe { core::mem::zeroed() };
+        table.new_local_ref = Some(promote);
+        table.delete_local_ref = Some(release);
+        table.exception_check = Some(fake_exception);
+        let mut raw: RawEnv = &table;
+        let env = unsafe { Env::from_raw(core::ptr::addr_of_mut!(raw).cast()) }.unwrap();
+        let simulated = NonNull::<u8>::dangling().cast();
+        let local = unsafe { env.try_promote_global_ref(simulated) }.unwrap().unwrap();
+        assert_eq!(local.ptr, simulated);
+        drop(local);
+        assert_eq!(DELETED.load(Ordering::Relaxed), 1);
+
+        table.new_local_ref = Some(cleared);
+        let mut raw: RawEnv = &table;
+        let env = unsafe { Env::from_raw(core::ptr::addr_of_mut!(raw).cast()) }.unwrap();
+        assert!(unsafe { env.try_promote_global_ref(simulated) }.unwrap().is_none());
+
+        table.exception_check = Some(pending);
+        let mut raw: RawEnv = &table;
+        let env = unsafe { Env::from_raw(core::ptr::addr_of_mut!(raw).cast()) }.unwrap();
+        assert!(matches!(unsafe { env.try_promote_global_ref(simulated) }, Err(Error::PendingException)));
+        assert_eq!(DELETED.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
     fn invokes_only_the_selected_slots() {
         let table = NativeInterface {
             reserved: [core::ptr::null_mut(); 4],
@@ -1747,7 +1859,9 @@ mod tests {
             _before_get_java_vm: [None; 3],
             get_java_vm: None,
             get_string_region: None,
-            _before_exception_check: [None; 7],
+            _before_new_weak_global_ref: [None; 5],
+            new_weak_global_ref: None,
+            delete_weak_global_ref: None,
             exception_check: Some(fake_exception),
             _before_get_object_ref_type: [None; 3],
             get_object_ref_type: None,
@@ -1869,7 +1983,9 @@ mod tests {
             _before_get_java_vm: [None; 3],
             get_java_vm: None,
             get_string_region: None,
-            _before_exception_check: [None; 7],
+            _before_new_weak_global_ref: [None; 5],
+            new_weak_global_ref: None,
+            delete_weak_global_ref: None,
             exception_check: None,
             _before_get_object_ref_type: [None; 3],
             get_object_ref_type: None,

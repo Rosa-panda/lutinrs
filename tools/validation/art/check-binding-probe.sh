@@ -46,6 +46,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_battery_snapshot=verified rea
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_app_background_policy=verified own background restrictions and standby bucket via public SDK without policy changes' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_direct_boot_state=verified app Direct Boot storage scope, absent service and exception identity' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_process_application_identity=verified exact Application identity, no Activity fallback, and original throwable on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_weak_application_reference=verified real weak JNI promotion and independent local ownership after weak release' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_app_job_reason=verified one pending app job against the Android SDK in its exact namespace' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_haptic_effect_support=verified bounded native haptic effect support against Android without starting vibration' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_haptic_primitive_durations=verified ordered primitive duration estimates and unsupported sentinels without vibration' <<< "$result")" = 1
