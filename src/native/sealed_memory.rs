@@ -510,8 +510,24 @@ mod tests {
     use super::*;
     use std::os::unix::fs::FileExt;
 
+    fn strict_memfd_for_host_fixture() -> bool {
+        match SealedAppMemory::probe_support().expect("strict memfd probe returned an unexpected policy or native error") {
+            SealedMemorySupport::Available => true,
+            unavailable => {
+                assert_ne!(
+                    std::env::var_os("LUTINRS_REQUIRE_STRICT_MEMFD_FIXTURES").as_deref(),
+                    Some(std::ffi::OsStr::new("1")),
+                    "strict memfd fixtures are required on this runner: {unavailable:?}"
+                );
+                eprintln!("strict memfd fixture unavailable on test host: {unavailable:?}");
+                false
+            }
+        }
+    }
+
     #[test]
     fn advice_on_unaligned_two_page_view_preserves_sealed_bytes_and_other_views() {
+        if !strict_memfd_for_host_fixture() { return; }
         let page = NativePageSize::current().unwrap().bytes();
         let data = SealedAppMemory::try_generate(c"page-advice", page + 16, |bytes| {
             bytes[page - 2..page + 3].copy_from_slice(b"cache");
@@ -532,6 +548,7 @@ mod tests {
 
     #[test]
     fn prefaults_a_window_spanning_two_pages_without_changing_view_bounds() {
+        if !strict_memfd_for_host_fixture() { return; }
         let page = NativePageSize::current().unwrap().bytes();
         let data = SealedAppMemory::try_generate(c"prefault", page + 3, |bytes| {
             bytes[page - 2..page + 3].copy_from_slice(b"pages");
@@ -552,6 +569,7 @@ mod tests {
 
     #[test]
     fn maps_exact_ranges_on_both_sides_of_the_native_page_boundary() {
+        if !strict_memfd_for_host_fixture() { return; }
         let page = NativePageSize::current().unwrap().bytes();
         let data = SealedAppMemory::try_generate(c"page-boundary", page + 5, |bytes| {
             bytes[page - 1..page + 3].copy_from_slice(b"wide");
@@ -567,6 +585,7 @@ mod tests {
 
     #[test]
     fn generates_into_new_pages_and_seals_only_the_declared_prefix() {
+        if !strict_memfd_for_host_fixture() { return; }
         let generated = SealedAppMemory::try_generate(c"generated", 16, |bytes| {
             assert_eq!(bytes, [0; 16]);
             bytes[..3].copy_from_slice(b"abc");
@@ -600,6 +619,7 @@ mod tests {
 
     #[test]
     fn distinguishes_inheritable_even_when_the_content_is_fully_sealed() {
+        if !strict_memfd_for_host_fixture() { return; }
         let create = memfd_api().unwrap();
         let raw = unsafe { create(c"inheritable-test".as_ptr(), MFD_NOEXEC_SEAL) };
         assert!(raw >= 0);
@@ -678,10 +698,7 @@ mod tests {
 
     #[test]
     fn checks_immutability_after_independent_descriptor_adoption() {
-        assert_eq!(
-            SealedAppMemory::probe_support().unwrap(),
-            SealedMemorySupport::Available
-        );
+        if !strict_memfd_for_host_fixture() { return; }
         let source = SealedAppMemory::from_bytes(c"test", &[8, 3, 112], 3).unwrap();
         assert_eq!(source.map().unwrap().bytes(), [8, 3, 112]);
         let flags = unsafe { fcntl(source.as_fd().as_raw_fd(), GET_SEALS) };

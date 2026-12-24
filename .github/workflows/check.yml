@@ -21,6 +21,7 @@ jobs:
       - name: Host tests
         env:
           LUTINRS_REQUIRE_IPV6_FIXTURES: '1'
+          LUTINRS_REQUIRE_STRICT_MEMFD_FIXTURES: '1'
         run: cargo +1.100.1 test --workspace --locked --all-features
       - name: Direct ABI smoke on the host JVM
         run: RUSTUP_TOOLCHAIN=1.100.1 sh tools/validation/check-host-jni.sh

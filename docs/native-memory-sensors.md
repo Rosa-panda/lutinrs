@@ -502,3 +502,10 @@ with weaker flags. A host test substitutes fixed libc responses at the
 library boundary; it is not a run on an old Android kernel. See
 [Linux memfd_create](https://man7.org/linux/man-pages/man2/memfd_create.2.html)
 and [the kernel's non-executable memfd policy](https://www.kernel.org/doc/html/latest/userspace-api/mfd_noexec.html).
+
+The real Linux strict-seal fixtures may report an explicit unavailable
+result when run on an older development kernel. Hosted CI sets
+`LUTINRS_REQUIRE_STRICT_MEMFD_FIXTURES=1` to make the positive native
+fixtures mandatory. Unexpected permission, resource or seal-verification
+failures are errors everywhere; simulated library classification tests
+run independently of real strict-seal support.
