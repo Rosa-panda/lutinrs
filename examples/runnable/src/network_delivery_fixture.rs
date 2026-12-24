@@ -1058,3 +1058,49 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateH
 
     check(false, 0).and_then(|()| check(true, 20)).err().unwrap_or(0)
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateIpBatch(
+    _: *mut c_void,
+    _: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::native::{DatagramHopLimit, DatagramPacketInfo, DatagramStamp, TimestampedUdp};
+    use std::net::{Ipv4Addr, UdpSocket};
+
+    let check = || -> Result<(), i32> {
+        let sender = UdpSocket::bind("127.0.0.1:0").map_err(|_| 1)?;
+        let receiver = UdpSocket::bind("127.0.0.1:0").map_err(|_| 2)?;
+        sender.connect(receiver.local_addr().map_err(|_| 3)?).map_err(|_| 4)?;
+        receiver.connect(sender.local_addr().map_err(|_| 5)?).map_err(|_| 6)?;
+        let mut receiver = TimestampedUdp::new(receiver).map_err(|_| 7)?;
+        receiver.enable_ipv4_packet_info().map_err(|_| 8)?;
+        receiver.enable_hop_limit().map_err(|_| 9)?;
+        sender.set_ttl(33).map_err(|_| 10)?;
+        sender.send(b"abc").map_err(|_| 11)?;
+        sender.set_ttl(211).map_err(|_| 12)?;
+        sender.send(&[]).map_err(|_| 13)?;
+        let (mut a, mut b, mut c) = ([0x6d; 2], [0x6d; 4], [0x6d; 4]);
+        let mut reports = [None; 3];
+        let count = receiver.try_receive_ip_batch(&mut [&mut a, &mut b, &mut c], &mut reports)
+            .map_err(|_| 14)?;
+        if count != 2 || a != *b"ab" || b != *b"mmmm" || c != *b"mmmm" || reports[2].is_some() {
+            return Err(15);
+        }
+        let (Some(a), Some(b)) = (reports[0], reports[1]) else { return Err(16) };
+        for report in [a, b] {
+            if !matches!(report.packet_info, DatagramPacketInfo::Ipv4(p) if p.header_destination == Ipv4Addr::LOCALHOST)
+                || !matches!(report.datagram.stamp, DatagramStamp::Realtime(_))
+            {
+                return Err(17);
+            }
+        }
+        if a.hop_limit != DatagramHopLimit::Ipv4Ttl(33) || b.hop_limit != DatagramHopLimit::Ipv4Ttl(211)
+            || a.datagram.copied != 2 || !a.datagram.payload_truncated
+            || b.datagram.copied != 0 || b.datagram.payload_truncated
+        {
+            return Err(18);
+        }
+        Ok(())
+    };
+    check().err().unwrap_or(0)
+}

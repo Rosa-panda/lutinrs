@@ -129,6 +129,49 @@ and [the kernel nonblocking receive loop](https://android.googlesource.com/kerne
 This reduces native calls for queued bursts; no latency or throughput
 benchmark is claimed.
 
+### Destination and TTL in one receive batch
+
+For a connected native IPv4 socket, opt into destination and interface
+metadata with `enable_ipv4_packet_info()`. For native IPv6 use
+`enable_ipv6_packet_info()`; IPv4-mapped sockets are not accepted by
+those options. Opt into the received IPv4 TTL or IPv6 hop limit separately
+with `enable_hop_limit()`. These are receive options on the caller's
+socket, not route or outgoing TTL settings.
+
+```rust,no_run
+use lutin_android_bridge::native::TimestampedUdp;
+use std::{io, net::UdpSocket};
+
+fn receive_ready(socket: UdpSocket) -> io::Result<usize> {
+    let mut receiver = TimestampedUdp::new(socket).map_err(|(_, error)| error)?;
+    receiver.enable_ipv4_packet_info()?;
+    receiver.enable_hop_limit()?;
+
+    let mut first = [0_u8; 2048];
+    let mut second = [0_u8; 2048];
+    let mut reports = [None; 2];
+    let n = receiver.try_receive_ip_batch(&mut [&mut first, &mut second], &mut reports)?;
+    for (slot, report) in reports[..n].iter().enumerate() {
+        if let Some(report) = report {
+            println!("slot {slot}: {:?} {:?}", report.packet_info, report.hop_limit);
+        }
+    }
+    Ok(n)
+}
+```
+
+`try_receive_ip_batch` uses one nonblocking `recvmmsg` for one through
+eight destinations and publishes reports only for received slots. An empty
+packet still gets a report; an empty queue gets none. Payload truncation and
+control truncation are separate. Optional metadata can be absent, truncated,
+or invalid without losing the already copied bytes. TTL and hop limit are
+received header fields, not a count of traversed routers.
+
+The reference layouts follow the [Linux IPv4 control-message writer](https://github.com/torvalds/linux/blob/v6.6/net/ipv4/ip_sockglue.c)
+and the [Linux IPv6 control-message writer](https://github.com/torvalds/linux/blob/v6.6/net/ipv6/datagram.c).
+The NDK check covers native header width and control alignment across four
+ABIs; loopback exercises data/metadata ordering, not real-network throughput.
+
 ### Connected, bounded scatter/gather send
 
 `ConnectedUdpBatchSender` accepts an already-connected, application-owned

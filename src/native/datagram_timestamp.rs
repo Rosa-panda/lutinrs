@@ -225,6 +225,24 @@ pub struct ReceivedHopDatagram {
     pub hop_limit: DatagramHopLimit,
 }
 
+/// Destination and interface of a native IPv4 or IPv6 datagram.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DatagramPacketInfo {
+    Absent,
+    Ipv4(Ipv4PacketInfo),
+    Ipv6(Ipv6PacketInfo),
+    TruncatedControl,
+    InvalidControl,
+}
+
+/// Delivery and network-header metadata of the same consumed datagram.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReceivedIpDatagram {
+    pub datagram: ReceivedDatagram,
+    pub packet_info: DatagramPacketInfo,
+    pub hop_limit: DatagramHopLimit,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DatagramBatchWait {
     /// Number of datagrams, not bytes. An empty datagram counts as one.
@@ -439,7 +457,22 @@ impl TimestampedUdp {
     ) -> io::Result<usize> {
         Self::check_batch_shape(buffers.len(), reports.len())?;
         reports.fill(None);
-        self.receive_ready_batch(buffers, reports)
+        self.receive_ready_batch(buffers, reports, |receipt, _, _| receipt)
+    }
+
+    /// Drain at most eight datagrams into caller buffers with one
+    /// `recvmmsg`, preserving separate destination, hop-limit, and timestamp
+    /// reports. Enable the relevant packet-info and hop-limit options
+    /// separately before receiving. Absent metadata does not make the
+    /// payload invalid. A valid request clears reports even on WouldBlock.
+    pub fn try_receive_ip_batch(
+        &mut self,
+        buffers: &mut [&mut [u8]],
+        reports: &mut [Option<ReceivedIpDatagram>],
+    ) -> io::Result<usize> {
+        Self::check_batch_shape(buffers.len(), reports.len())?;
+        reports.fill(None);
+        self.receive_ready_batch(buffers, reports, decode_ip_metadata)
     }
 
     /// Wait off the UI thread for one bounded receive batch. Cancellation
@@ -464,7 +497,7 @@ impl TimestampedUdp {
                 CancellableReadiness::Pending => return Ok(false),
                 CancellableReadiness::Cancelled => DatagramBatchWait::Cancelled,
                 CancellableReadiness::Ready => {
-                    let count = self.receive_ready_batch(buffers, reports)?;
+                    let count = self.receive_ready_batch(buffers, reports, |receipt, _, _| receipt)?;
                     let Some(nonzero) = core::num::NonZeroUsize::new(count) else {
                         return Ok(false);
                     };
@@ -486,10 +519,11 @@ impl TimestampedUdp {
         Ok(())
     }
 
-    fn receive_ready_batch(
+    fn receive_ready_batch<T: Copy>(
         &mut self,
         buffers: &mut [&mut [u8]],
-        reports: &mut [Option<ReceivedDatagram>],
+        reports: &mut [Option<T>],
+        finish: impl Fn(ReceivedDatagram, &Message, &[usize; CONTROL_WORDS]) -> T,
     ) -> io::Result<usize> {
         let count = buffers.len();
         let mut vectors = [Iovec {
@@ -543,12 +577,14 @@ impl TimestampedUdp {
         }
         let mut decoded = [None; MAX_TIMESTAMPED_DATAGRAM_BATCH];
         for i in 0..received {
-            decoded[i] = Some(decode_datagram(
+            let message = &batch[i].message;
+            let receipt = decode_datagram(
                 batch[i].transferred as usize,
                 buffers[i].len(),
-                &batch[i].message,
+                message,
                 &controls[i],
-            )?);
+            )?;
+            decoded[i] = Some(finish(receipt, message, &controls[i]));
         }
         if received != 0 {
             reports.copy_from_slice(&decoded[..count]);
@@ -976,14 +1012,15 @@ fn parse_ipv4_ingress(bytes: &[u8]) -> Ipv4DatagramIngress {
         Ok(None) => return Ipv4DatagramIngress::Absent,
         Err(()) => return Ipv4DatagramIngress::InvalidControl,
     };
-    let Ok(raw) = <[u8; 12]>::try_from(payload) else {
-        return Ipv4DatagramIngress::InvalidControl;
-    };
+    packet_info_v4(payload)
+        .map_or(Ipv4DatagramIngress::InvalidControl, Ipv4DatagramIngress::Present)
+}
+
+fn packet_info_v4(payload: &[u8]) -> Option<Ipv4PacketInfo> {
+    let raw = <[u8; 12]>::try_from(payload).ok()?;
     let number = i32::from_ne_bytes([raw[0], raw[1], raw[2], raw[3]]);
-    let Some(interface_index) = u32::try_from(number).ok().and_then(core::num::NonZeroU32::new) else {
-        return Ipv4DatagramIngress::InvalidControl;
-    };
-    Ipv4DatagramIngress::Present(Ipv4PacketInfo {
+    let interface_index = core::num::NonZeroU32::new(u32::try_from(number).ok()?)?;
+    Some(Ipv4PacketInfo {
         interface_index,
         local_address: Ipv4Addr::new(raw[4], raw[5], raw[6], raw[7]),
         header_destination: Ipv4Addr::new(raw[8], raw[9], raw[10], raw[11]),
@@ -996,16 +1033,17 @@ fn parse_ipv6_ingress(bytes: &[u8]) -> Ipv6DatagramIngress {
         Ok(None) => return Ipv6DatagramIngress::Absent,
         Err(()) => return Ipv6DatagramIngress::InvalidControl,
     };
-    let Ok(raw) = <[u8; 20]>::try_from(payload) else {
-        return Ipv6DatagramIngress::InvalidControl;
-    };
+    packet_info_v6(payload)
+        .map_or(Ipv6DatagramIngress::InvalidControl, Ipv6DatagramIngress::Present)
+}
+
+fn packet_info_v6(payload: &[u8]) -> Option<Ipv6PacketInfo> {
+    let raw = <[u8; 20]>::try_from(payload).ok()?;
     let number = u32::from_ne_bytes([raw[16], raw[17], raw[18], raw[19]]);
-    let Some(interface_index) = core::num::NonZeroU32::new(number) else {
-        return Ipv6DatagramIngress::InvalidControl;
-    };
+    let interface_index = core::num::NonZeroU32::new(number)?;
     let mut address = [0_u8; 16];
     address.copy_from_slice(&raw[..16]);
-    Ipv6DatagramIngress::Present(Ipv6PacketInfo {
+    Some(Ipv6PacketInfo {
         interface_index,
         header_destination: Ipv6Addr::from(address),
     })
@@ -1013,6 +1051,11 @@ fn parse_ipv6_ingress(bytes: &[u8]) -> Ipv6DatagramIngress {
 
 // Linux v6.6 ip_cmsg_recv_ttl and ip6_datagram_recv_specific_ctl both
 // send a native signed int, unlike the one-byte IPv4 TOS report.
+fn hop_field(payload: &[u8]) -> Option<u8> {
+    let raw = <[u8; 4]>::try_from(payload).ok()?;
+    u8::try_from(i32::from_ne_bytes(raw)).ok()
+}
+
 fn parse_hop_limit(mut bytes: &[u8]) -> DatagramHopLimit {
     let mut report = DatagramHopLimit::Absent;
     while !bytes.is_empty() {
@@ -1027,15 +1070,67 @@ fn parse_hop_limit(mut bytes: &[u8]) -> DatagramHopLimit {
         if report != DatagramHopLimit::Absent {
             return DatagramHopLimit::InvalidControl;
         }
-        let Ok(raw) = <[u8; 4]>::try_from(payload) else {
-            return DatagramHopLimit::InvalidControl;
-        };
-        let Ok(value) = u8::try_from(i32::from_ne_bytes(raw)) else {
+        let Some(value) = hop_field(payload) else {
             return DatagramHopLimit::InvalidControl;
         };
         report = wrap(value);
     }
     report
+}
+
+fn decode_ip_metadata(
+    datagram: ReceivedDatagram,
+    message: &Message,
+    ancillary: &[usize; CONTROL_WORDS],
+) -> ReceivedIpDatagram {
+    let (packet_info, hop_limit) = if message.flags & MSG_CTRUNC != 0 {
+        (DatagramPacketInfo::TruncatedControl, DatagramHopLimit::TruncatedControl)
+    } else if message.ancillary_len > size_of_val(ancillary) {
+        (DatagramPacketInfo::InvalidControl, DatagramHopLimit::InvalidControl)
+    } else {
+        // SAFETY: the byte range was checked in this initialized buffer.
+        let bytes = unsafe {
+            core::slice::from_raw_parts(ancillary.as_ptr().cast(), message.ancillary_len)
+        };
+        parse_ip_metadata(bytes)
+    };
+    ReceivedIpDatagram { datagram, packet_info, hop_limit }
+}
+
+fn parse_ip_metadata(mut bytes: &[u8]) -> (DatagramPacketInfo, DatagramHopLimit) {
+    use DatagramPacketInfo as Packet;
+    use DatagramHopLimit as Hop;
+    let (mut packet, mut hop) = (Packet::Absent, Hop::Absent);
+    while !bytes.is_empty() {
+        let Some((level, kind, payload)) = take_control_record(&mut bytes) else {
+            return (Packet::InvalidControl, Hop::InvalidControl);
+        };
+        match (level, kind) {
+            (IPPROTO_IP, IP_PKTINFO) if packet == Packet::Absent => {
+                packet = packet_info_v4(payload).map_or(Packet::InvalidControl, Packet::Ipv4);
+            }
+            (IPPROTO_IPV6, IPV6_PKTINFO) if packet == Packet::Absent => {
+                packet = packet_info_v6(payload).map_or(Packet::InvalidControl, Packet::Ipv6);
+            }
+            (IPPROTO_IP, IP_PKTINFO) | (IPPROTO_IPV6, IPV6_PKTINFO) => {
+                packet = Packet::InvalidControl;
+            }
+            (IPPROTO_IP, IP_TTL) if hop == Hop::Absent => {
+                hop = hop_field(payload).map_or(Hop::InvalidControl, Hop::Ipv4Ttl);
+            }
+            (IPPROTO_IPV6, IPV6_HOPLIMIT) if hop == Hop::Absent => {
+                hop = hop_field(payload).map_or(Hop::InvalidControl, Hop::Ipv6HopLimit);
+            }
+            (IPPROTO_IP, IP_TTL) | (IPPROTO_IPV6, IPV6_HOPLIMIT) => {
+                hop = Hop::InvalidControl;
+            }
+            _ => {}
+        }
+    }
+    if matches!((packet, hop), (Packet::Ipv4(_), Hop::Ipv6HopLimit(_)) | (Packet::Ipv6(_), Hop::Ipv4Ttl(_))) {
+        return (Packet::InvalidControl, Hop::InvalidControl);
+    }
+    (packet, hop)
 }
 
 fn parse_ancillary(mut bytes: &[u8]) -> (DatagramStamp, DatagramQueueDrops) {
@@ -1084,25 +1179,93 @@ fn parse_ancillary(mut bytes: &[u8]) -> (DatagramStamp, DatagramQueueDrops) {
 mod tests {
     use super::*;
 
+    fn control_record(level: i32, kind: i32, payload: &[u8]) -> Vec<u8> {
+        let len = CMSG_HEADER + payload.len();
+        let mut record = Vec::from(len.to_ne_bytes());
+        record.extend(level.to_ne_bytes());
+        record.extend(kind.to_ne_bytes());
+        record.extend(payload);
+        record.resize(len.next_multiple_of(size_of::<usize>()), 0);
+        record
+    }
+
+    #[test]
+    fn full_ipv6_control_envelope_preserves_independent_records() {
+        let mut packet = Ipv6Addr::LOCALHOST.octets().to_vec();
+        packet.extend(1_u32.to_ne_bytes());
+        let packet = control_record(IPPROTO_IPV6, IPV6_PKTINFO, &packet);
+        let mut timestamp = Vec::from(9_i64.to_ne_bytes());
+        timestamp.extend(88_i64.to_ne_bytes());
+        let stamp = control_record(SOL_SOCKET, SO_TIMESTAMPNS_NEW, &timestamp);
+        let drops = control_record(SOL_SOCKET, SO_RXQ_OVFL, &3_u32.to_ne_bytes());
+        let hop = control_record(IPPROTO_IPV6, IPV6_HOPLIMIT, &34_i32.to_ne_bytes());
+        let batch: Vec<_> = stamp.into_iter().chain(drops).chain(packet.clone()).chain(hop).collect();
+        assert!(batch.len() <= CONTROL_WORDS * size_of::<usize>());
+        assert_eq!(
+            parse_ancillary(&batch),
+            (DatagramStamp::Realtime(DatagramRealtime { seconds: 9, nanoseconds: 88 }),
+             DatagramQueueDrops::Cumulative(3))
+        );
+        let (packet_info, hop) = parse_ip_metadata(&batch);
+        assert!(matches!(packet_info, DatagramPacketInfo::Ipv6(p) if p.header_destination == Ipv6Addr::LOCALHOST));
+        assert_eq!(hop, DatagramHopLimit::Ipv6HopLimit(34));
+        let mut duplicate = batch.clone();
+        duplicate.extend(packet);
+        assert_eq!(parse_ip_metadata(&duplicate), (DatagramPacketInfo::InvalidControl, hop));
+    }
+
+    #[test]
+    fn ip_batch_keeps_packet_and_hop_metadata_with_their_payload_slot() {
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sender.connect(receiver.local_addr().unwrap()).unwrap();
+        receiver.connect(sender.local_addr().unwrap()).unwrap();
+        let mut receiver = TimestampedUdp::new(receiver).unwrap();
+        receiver.enable_ipv4_packet_info().unwrap();
+        receiver.enable_hop_limit().unwrap();
+        sender.set_ttl(17).unwrap();
+        sender.send(b"ab").unwrap();
+        sender.set_ttl(101).unwrap();
+        sender.send(&[]).unwrap();
+        let mut a = [0x5b; 1];
+        let mut b = [0x6c; 3];
+        let mut c = [0x7d; 3];
+        let mut reports = [None; 3];
+        assert_eq!(receiver.try_receive_ip_batch(&mut [&mut a, &mut b, &mut c], &mut reports).unwrap(), 2);
+        let first = reports[0].unwrap();
+        let second = reports[1].unwrap();
+        assert_eq!(first.hop_limit, DatagramHopLimit::Ipv4Ttl(17));
+        assert_eq!(second.hop_limit, DatagramHopLimit::Ipv4Ttl(101));
+        for r in [first, second] {
+            assert!(matches!(
+                r.packet_info,
+                DatagramPacketInfo::Ipv4(p) if p.header_destination == Ipv4Addr::LOCALHOST
+            ));
+            assert!(matches!(r.datagram.stamp, DatagramStamp::Realtime(_)));
+        }
+        assert_eq!(first.datagram.copied, 1);
+        assert!(first.datagram.payload_truncated);
+        assert_eq!(second.datagram.copied, 0);
+        assert!(!second.datagram.payload_truncated);
+        assert!(reports[2].is_none());
+        assert_eq!(a, *b"a");
+        assert_eq!(b, [0x6c; 3]);
+        assert_eq!(c, [0x7d; 3]);
+        assert_eq!(receiver.try_receive_ip_batch(&mut [&mut a, &mut b, &mut c], &mut reports).unwrap(), 0);
+        assert_eq!(reports, [None; 3]);
+    }
+
     #[test]
     fn hop_limit_checks_native_int_width_range_and_family() {
-        fn record(level: i32, kind: i32, payload: &[u8]) -> Vec<u8> {
-            let len = CMSG_HEADER + payload.len();
-            let mut r = Vec::from(len.to_ne_bytes());
-            r.extend(level.to_ne_bytes());
-            r.extend(kind.to_ne_bytes());
-            r.extend(payload);
-            r.resize(len.next_multiple_of(size_of::<usize>()), 0);
-            r
-        }
-        let v4 = record(IPPROTO_IP, IP_TTL, &255_i32.to_ne_bytes());
-        let v6 = record(IPPROTO_IPV6, IPV6_HOPLIMIT, &0_i32.to_ne_bytes());
+        let v4 = control_record(IPPROTO_IP, IP_TTL, &255_i32.to_ne_bytes());
+        let v6 = control_record(IPPROTO_IPV6, IPV6_HOPLIMIT, &0_i32.to_ne_bytes());
         assert_eq!(parse_hop_limit(&v4), DatagramHopLimit::Ipv4Ttl(255));
         assert_eq!(parse_hop_limit(&v6), DatagramHopLimit::Ipv6HopLimit(0));
         let duplicate: Vec<_> = v4.into_iter().chain(v6).collect();
         assert_eq!(parse_hop_limit(&duplicate), DatagramHopLimit::InvalidControl);
-        for bad in [record(IPPROTO_IP, IP_TTL, &[64]), record(IPPROTO_IPV6, IPV6_HOPLIMIT, &(-1_i32).to_ne_bytes()),
-                    record(IPPROTO_IP, IP_TTL, &256_i32.to_ne_bytes())] {
+        for bad in [control_record(IPPROTO_IP, IP_TTL, &[64]),
+                    control_record(IPPROTO_IPV6, IPV6_HOPLIMIT, &(-1_i32).to_ne_bytes()),
+                    control_record(IPPROTO_IP, IP_TTL, &256_i32.to_ne_bytes())] {
             assert_eq!(parse_hop_limit(&bad), DatagramHopLimit::InvalidControl);
         }
         assert_eq!(parse_hop_limit(&[]), DatagramHopLimit::Absent);
