@@ -5624,6 +5624,7 @@ fn verify_native_work_timing() -> Result<(), Box<dyn std::error::Error>> {
         return Err("native process memory rollup returned inconsistent live counts".into());
     }
     log::info!("LutinRS verified own-process RSS and proportional residency from native rollup");
+    verify_native_descriptor_count()?;
     log::info!("LutinRS verified native thread CPU and bracketed process resource accounting");
     use lutin_android_bridge::native::{NativeClockCorrelation, TimerClock};
     let before = TimerClock::Monotonic.now()?;
@@ -5652,6 +5653,32 @@ fn verify_native_work_timing() -> Result<(), Box<dyn std::error::Error>> {
     log::info!("LutinRS verified bounded correlation of native boot and monotonic clocks");
 
     Ok(())
+}
+
+fn verify_native_descriptor_count() -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::ProcessFdSnapshot;
+    use std::{fs::File, io::ErrorKind};
+    const BUDGET: usize = 65_536;
+    const OWNED: usize = 16;
+    if ProcessFdSnapshot::snapshot(1).err().map(|err| err.kind()) != Some(ErrorKind::InvalidData) {
+        return Err("descriptor census accepted an insufficient budget".into());
+    }
+    // Framework threads can open or close descriptors concurrently. Retry
+    // a bounded number of brackets; only an exact, stable bracket passes.
+    for _ in 0..4 {
+        let before = ProcessFdSnapshot::snapshot(BUDGET)?.open_descriptors;
+        let held = (0..OWNED)
+            .map(|_| File::open("/dev/null"))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        let during = ProcessFdSnapshot::snapshot(BUDGET)?.open_descriptors;
+        drop(held);
+        let after = ProcessFdSnapshot::snapshot(BUDGET)?.open_descriptors;
+        if before == after && before.checked_add(OWNED) == Some(during) {
+            log::info!("LutinRS verified bounded own-process descriptor count and cleanup");
+            return Ok(());
+        }
+    }
+    Err("could not bracket the app-owned descriptor count without concurrent churn".into())
 }
 
 fn verify_app_fd_channel() -> Result<(), Box<dyn std::error::Error>> {

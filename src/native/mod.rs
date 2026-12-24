@@ -356,6 +356,10 @@ mod process_usage;
 mod process_memory;
 #[cfg(any(target_os = "android", all(target_os = "linux", test)))]
 pub use process_memory::ProcessMemorySnapshot;
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+mod process_fd;
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+pub use process_fd::ProcessFdSnapshot;
 #[cfg(any(target_os = "android", all(target_os = "linux", test)))]
 pub use process_usage::{ProcessResourceDelta, ProcessResourceUsage, WorkerResourceDelta, WorkerResourceUsage};
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_pointer_width = "64")))]
