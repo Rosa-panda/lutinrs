@@ -961,6 +961,16 @@ pub fn verify_atomic_mux(cache: &std::path::Path) -> Result<(), Box<dyn std::err
     for (bytes, info) in &samples {
         muxer.write_sample(bytes, info.presentation_time_us, info.is_sync)?;
     }
+    let first_time = samples.first().ok_or("missing AVC head sample")?.1.presentation_time_us;
+    let last_time = samples.last().ok_or("missing AVC tail sample")?.1.presentation_time_us;
+    let video_end = last_time.checked_add(250_000).ok_or("invalid synthetic AVC end")?;
+    if !matches!(muxer.end_at(last_time), Err(MediaContainerError::InvalidPacket)) {
+        return Err("AVC mux accepted a zero-duration last sample".into());
+    }
+    muxer.end_at(video_end)?;
+    if !matches!(muxer.end_at(video_end + 1), Err(MediaContainerError::InvalidPacket)) {
+        return Err("AVC mux accepted a duplicate end marker".into());
+    }
     if fs::read(&target_path)? != PREVIOUS {
         return Err("AVC output published before finalization".into());
     }
@@ -974,8 +984,13 @@ pub fn verify_atomic_mux(cache: &std::path::Path) -> Result<(), Box<dyn std::err
     let file = fs::File::open(&target_path)?;
     let length = file.metadata()?.len();
     let mut check = AvcMediaExtractor::new(file, 0, length)?;
-    if check.select_avc_track(0)?.int(c"rotation-degrees") != Some(90) {
+    let exported = check.select_avc_track(0)?;
+    if exported.int(c"rotation-degrees") != Some(90) {
         return Err("AVC MP4 did not retain its 90-degree playback matrix".into());
+    }
+    let duration = exported.reported_duration()?.ok_or("AVC MP4 is missing track duration")?;
+    if duration.as_micros().abs_diff(u128::try_from(video_end - first_time)?) > 34 {
+        return Err("AVC MP4 did not retain the requested final sample duration".into());
     }
     let mut first_input = None;
     let mut first_output = None;
@@ -995,7 +1010,7 @@ pub fn verify_atomic_mux(cache: &std::path::Path) -> Result<(), Box<dyn std::err
     if check.read_sample(&mut scratch)?.is_some() {
         return Err("unexpected AVC sample in finalized MP4".into());
     }
-    log::info!("LutinRS verified native atomic AVC MP4 mux and exact extracted samples with 90-degree metadata");
+    log::info!("LutinRS verified native atomic AVC MP4 mux and exact extracted samples with 90-degree metadata and explicit track ends");
     Ok(())
 }
 
@@ -1093,6 +1108,15 @@ pub fn verify_atomic_paired_mux(
             muxer.write_audio_sample(bytes, time, sync)?;
         }
     }
+    let last_video = video.last().ok_or("missing video sample")?.1.presentation_time_us - video_base;
+    let last_audio = i64::try_from(audio.last().ok_or("missing audio sample")?.1 - audio_base)?;
+    let video_end = last_video.checked_add(190_000).ok_or("invalid video tail")?;
+    let audio_end = last_audio.checked_add(64_000).ok_or("invalid audio tail")?;
+    muxer.end_video_at(video_end)?;
+    if muxer.write_video_sample(&video[0].0, video_end + 1, true).is_ok() {
+        return Err("paired video accepted a sample after its end marker".into());
+    }
+    muxer.end_audio_at(audio_end)?;
     if fs::read(&target)? != PRIOR {
         return Err("paired output visible before finalization".into());
     }
@@ -1108,11 +1132,19 @@ pub fn verify_atomic_paired_mux(
     let vi = (0..2)
         .find(|&index| video_out.select_avc_track(index).is_ok())
         .ok_or("missing AVC lane")?;
-    if video_out.track_format(vi)?.int(c"rotation-degrees") != Some(270) {
+    let video_format = video_out.track_format(vi)?;
+    if video_format.int(c"rotation-degrees") != Some(270) {
         return Err("paired MP4 did not retain its 270-degree video playback matrix".into());
     }
-    if audio_out.select_aac_track(1 - vi)?.int(c"rotation-degrees").is_some_and(|degrees| degrees != 0) {
+    let audio_format = audio_out.select_aac_track(1 - vi)?;
+    if audio_format.int(c"rotation-degrees").is_some_and(|degrees| degrees != 0) {
         return Err("paired MP4 attached video rotation to the AAC track".into());
+    }
+    for (format, end) in [(video_format, video_end), (audio_format, audio_end)] {
+        let duration = format.reported_duration()?.ok_or("paired MP4 is missing track duration")?;
+        if duration.as_micros().abs_diff(u128::try_from(end)?) > 34 {
+            return Err("paired MP4 changed an explicit independent track duration".into());
+        }
     }
     for (bytes, expected) in &video {
         let actual = video_out
@@ -1140,7 +1172,7 @@ pub fn verify_atomic_paired_mux(
     {
         return Err("paired MP4 contained unexpected sample counts".into());
     }
-    log::info!("LutinRS verified native atomic AVC AAC MP4 with independent track timestamps and 270-degree video metadata");
+    log::info!("LutinRS verified native atomic AVC AAC MP4 with independent track timestamps and 270-degree video metadata and explicit track ends");
     Ok(())
 }
 

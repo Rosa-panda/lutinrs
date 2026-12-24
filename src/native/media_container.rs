@@ -39,6 +39,7 @@ const _: () = {
     assert!(core::mem::offset_of!(SampleBufferInfo, flags) == 16);
 };
 const SAMPLE_SYNC: u32 = 1;
+const SAMPLE_END_OF_STREAM: u32 = 4;
 const SAMPLE_ENCRYPTED: u32 = 2;
 type SampleSize = unsafe extern "C" fn(*mut Extractor) -> isize;
 
@@ -207,6 +208,13 @@ impl AacMp4Muxer {
         self.0.write_sample(0, bytes, presentation_time_us, is_sync)
     }
 
+    /// End this nonempty track at a strictly later presentation time than
+    /// its final sample. Writes a zero-byte EOS timing marker, not a packet.
+    /// Further samples are rejected; call finish to finalize the file.
+    pub fn end_at(&mut self, end_time_us: i64) -> Result<(), MediaContainerError> {
+        self.0.end_at(0, end_time_us)
+    }
+
     pub fn finish(self) -> Result<File, MediaContainerError> {
         self.0.finish()
     }
@@ -261,6 +269,13 @@ impl AvcMp4Muxer {
         self.write_sample(packet.bytes(), info.presentation_time_us, info.is_sync())
     }
 
+    /// End this nonempty track at a strictly later presentation time than
+    /// its final sample. Writes a zero-byte EOS timing marker, not a packet.
+    /// Further samples are rejected; call finish to finalize the file.
+    pub fn end_at(&mut self, end_time_us: i64) -> Result<(), MediaContainerError> {
+        self.0.end_at(0, end_time_us)
+    }
+
     pub fn finish(self) -> Result<File, MediaContainerError> {
         self.0.finish()
     }
@@ -273,6 +288,7 @@ struct Mp4Writer<const N: usize> {
     started: bool,
     poisoned: bool,
     last_time: [Option<i64>; N],
+    ended: [bool; N],
     _thread: PhantomData<Rc<()>>,
 }
 impl<const N: usize> Mp4Writer<N> {
@@ -297,6 +313,7 @@ impl<const N: usize> Mp4Writer<N> {
             started: false,
             poisoned: false,
             last_time: [None; N],
+            ended: [false; N],
             _thread: PhantomData,
         };
         for (index, format) in formats.into_iter().enumerate() {
@@ -363,7 +380,7 @@ impl<const N: usize> Mp4Writer<N> {
             .tracks
             .get(slot)
             .ok_or(MediaContainerError::InvalidTrack)?;
-        if bytes.is_empty()
+        if self.ended[slot] || bytes.is_empty()
             || presentation_time_us < 0
             || self.last_time[slot].is_some_and(|last| last > presentation_time_us)
         {
@@ -387,6 +404,35 @@ impl<const N: usize> Mp4Writer<N> {
         }
         result
     }
+    fn end_at(&mut self, slot: usize, end_time_us: i64) -> Result<(), MediaContainerError> {
+        if self.poisoned || !self.started {
+            return Err(MediaContainerError::Poisoned);
+        }
+        let track = *self.tracks.get(slot).ok_or(MediaContainerError::InvalidTrack)?;
+        if self.ended[slot] || self.last_time[slot].is_none_or(|last| end_time_us <= last) {
+            return Err(MediaContainerError::InvalidPacket);
+        }
+        let info = SampleBufferInfo {
+            offset: 0,
+            size: 0,
+            time_us: end_time_us,
+            flags: SAMPLE_END_OF_STREAM,
+        };
+        let raw = self.raw.ok_or(MediaContainerError::Poisoned)?;
+        // NDK forms data + offset even for a zero-length buffer. Supply
+        // a real non-null address; size remains zero and no byte is a sample.
+        let backing = [0u8];
+        let result = check("AMediaMuxer_writeSampleData(EOS)", unsafe {
+            AMediaMuxer_writeSampleData(raw.as_ptr(), track, backing.as_ptr(), &info)
+        });
+        if result.is_err() {
+            self.poisoned = true;
+        } else {
+            self.ended[slot] = true;
+        }
+        result
+    }
+
     /// Finalize and return the original file only after native stop/delete
     /// succeed. No success is inferred from Drop or a partial output.
     fn finish(mut self) -> Result<File, MediaContainerError> {
@@ -475,6 +521,11 @@ impl<'directory> AtomicAacMp4Muxer<'directory> {
 
     /// Close native muxing before syncing and publishing the replacement.
     /// An error reported after publication is not a rollback.
+    /// End the staged AAC track without publishing the file.
+    pub fn end_at(&mut self, end_time_us: i64) -> Result<(), MediaContainerError> {
+        self.muxer.end_at(end_time_us)
+    }
+
     pub fn finish(self) -> Result<(), AtomicAacError> {
         let Self { muxer, stage } = self;
         drop(muxer.finish().map_err(AtomicAacError::Finalize)?);
@@ -554,6 +605,11 @@ impl<'directory> AtomicAvcMp4Muxer<'directory> {
 
     pub fn write_packet(&mut self, packet: &CodecPacket<'_>) -> Result<(), MediaContainerError> {
         self.muxer.write_packet(packet)
+    }
+
+    /// End the staged AVC track without publishing the file.
+    pub fn end_at(&mut self, end_time_us: i64) -> Result<(), MediaContainerError> {
+        self.muxer.end_at(end_time_us)
     }
 
     /// Closes native writer before atomic publication; a durability error
@@ -654,6 +710,16 @@ impl<'directory> AtomicAvcAacMp4Muxer<'directory> {
 
     /// Both lanes must have a complete sample before finishing or the
     /// staging file is discarded. A post-publication sync error is not rollback.
+    /// Set the final duration of the video track without ending audio.
+    pub fn end_video_at(&mut self, end_time_us: i64) -> Result<(), MediaContainerError> {
+        self.writer.end_at(0, end_time_us)
+    }
+
+    /// Set the final duration of the audio track without ending video.
+    pub fn end_audio_at(&mut self, end_time_us: i64) -> Result<(), MediaContainerError> {
+        self.writer.end_at(1, end_time_us)
+    }
+
     pub fn finish(self) -> Result<(), AtomicAvcError> {
         let Self { writer, stage } = self;
         drop(writer.finish().map_err(AtomicAvcError::Finalize)?);

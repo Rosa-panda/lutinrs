@@ -176,6 +176,17 @@ constructors do not set a hint. The Android fixtures extract 90 degrees
 from standalone AVC and 270 from the AVC track of a paired file while
 comparing payloads, sync status and timestamps.
 
+For an exact final sample duration, mark the last presentation boundary
+with `end_at` or the paired writer's `end_video_at` / `end_audio_at`. An
+explicit end must be strictly later than the last accepted sample and is
+final for that track; its sibling remains independent. The bridge sends a
+zero-length EOS timing marker, not an extra sample. Leaving the end unset
+keeps the existing platform behavior. Native failure leaves an atomic
+export unpublished; successful finalization still depends on the usual
+file commit. Android can represent durations only in container timescale
+ticks. See [MediaMuxer last-sample timing](https://developer.android.com/reference/android/media/MediaMuxer#writeSampleData(int,java.nio.ByteBuffer,android.media.MediaCodec.BufferInfo))
+and the pinned [AOSP MPEG4 writer EOS handling](https://android.googlesource.com/platform/frameworks/av/+/51b882c2a996be51f4fd2108348949e7435dcbbb/media/libstagefright/MPEG4Writer.cpp).
+
 Use an encoder's AVC track format and output frames with strictly increasing
 presentation times. `AvcMp4Muxer` begins at a sync frame and borrows an existing
 encoded packet without a Rust staging buffer. Put codec-specific data in
