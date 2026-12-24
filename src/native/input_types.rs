@@ -128,7 +128,29 @@ impl PointerTool {
         }
     }
 }
-/// Current coordinates for one pointer on the same app-delivered event.
+/// Owned event-wide metadata for a motion event supplied to this app.
+/// Raw Android bitfields are preserved, including unfamiliar bits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AppMotionSnapshot {
+    pub action: MotionAction,
+    pub source: i32,
+    /// Platform-local device ID, not a stable device identity.
+    pub device_id: i32,
+    /// Android motion flags, not proof of event provenance.
+    pub flags: i32,
+    pub edge_flags: i32,
+    pub meta_state: i32,
+    /// All pressed buttons, not the button that changed.
+    pub button_state: i32,
+    /// Gesture start in Android's monotonic nanoTime time base.
+    pub down_time_nanos: i64,
+    /// Latest sample time in the same time base.
+    pub event_time_nanos: i64,
+    /// Device-reported X/Y coordinate precision, not screen DPI.
+    pub precision: [f32; 2],
+}
+
+/// Coordinates for one current or historical sample on the same app event.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MotionCoordinateSpaces {
     /// Android's coordinates after the event's local transform.

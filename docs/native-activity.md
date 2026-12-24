@@ -172,7 +172,16 @@ constructs its own two-pointer event and a historical batch, offsets the
 local transform, and checks Java's public local historical coordinates.
 After recycling Java's event, Rust reads both native coordinate spaces
 for each current and historical pointer and rejects invalid slots.
-No event is injected or intercepted.
+`MotionEvent::snapshot` copies event-wide metadata without walking pointer
+samples. It keeps native monotonic down/sample times separate, preserves
+Android's raw flag, edge, modifier and button masks, and reports device
+ID, source and coordinate precision as carried by the event. These fields
+do not identify physical hardware or authenticate input. The
+[NDK input contract](https://developer.android.com/ndk/reference/group/input)
+and [AOSP getters](https://android.googlesource.com/platform/frameworks/base/+/f51538f444ca9448d194cf184af4fd8f0554d723/native/android/input.cpp)
+define the types and time base. The fixture checks explicit values in
+Java, then independently checks the Rust snapshot after Java recycles
+its original. No event is injected or intercepted.
 
 ### Saved-state handoff across process death
 

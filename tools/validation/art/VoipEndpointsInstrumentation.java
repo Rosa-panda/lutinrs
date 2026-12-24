@@ -179,11 +179,13 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 new MotionEvent.PointerProperties[] {first, second},
                 new MotionEvent.PointerCoords[] {
                     pointerCoords(1.5f, 2.25f, 0.25f), pointerCoords(11.5f, 12.25f, 0.5f)
-                }, 0, 0, 1.0f, 1.0f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
+                }, android.view.KeyEvent.META_SHIFT_ON, 0, 0.5f, 2.0f, 23,
+                MotionEvent.EDGE_TOP | MotionEvent.EDGE_LEFT, android.view.InputDevice.SOURCE_TOUCHSCREEN,
+                MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED);
         try {
             sample.addBatch(2020L, new MotionEvent.PointerCoords[] {
                 pointerCoords(3.5f, 4.25f, 0.75f), pointerCoords(13.5f, 14.25f, 0.625f)
-            }, 0);
+            }, android.view.KeyEvent.META_SHIFT_ON);
             // Only the local transform changes. Do not inject the fixture.
             sample.offsetLocation(32.0f, -4.0f);
             if (sample.getRawX(0) != 3.5f || sample.getRawY(0) != 4.25f
@@ -192,6 +194,14 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                     || sample.getHistorySize() != 1
                     || sample.getHistoricalX(0, 0) != 33.5f || sample.getHistoricalY(0, 0) != -1.75f
                     || sample.getHistoricalX(1, 0) != 43.5f || sample.getHistoricalY(1, 0) != 8.25f) return 18;
+            if (sample.getActionMasked() != MotionEvent.ACTION_MOVE
+                    || sample.getSource() != android.view.InputDevice.SOURCE_TOUCHSCREEN
+                    || sample.getDeviceId() != 23 || sample.getButtonState() != 0
+                    || sample.getFlags() != MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED
+                    || sample.getEdgeFlags() != (MotionEvent.EDGE_TOP | MotionEvent.EDGE_LEFT)
+                    || sample.getMetaState() != android.view.KeyEvent.META_SHIFT_ON
+                    || sample.getDownTime() != 2000L || sample.getEventTime() != 2020L
+                    || sample.getXPrecision() != 0.5f || sample.getYPrecision() != 2.0f) return 22;
             int copied = copyOwnMotionEvent(sample, new Object());
             if (copied != 0) return copied;
         } finally {
@@ -859,7 +869,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             if (ownKey == 0) result.putString("lutinrs_java_key", "verified app key metadata including device scan and flags with wrong Java type refusal on ART");
             else result.putInt("lutinrs_java_key_failure", ownKey);
             int multiMotion = checkMultiMotionEventCopy();
-            if (multiMotion == 0) result.putString("lutinrs_java_multi_motion", "verified two reordered app pointers and independent current and historical coordinates on ART");
+            if (multiMotion == 0) result.putString("lutinrs_java_multi_motion", "verified reordered app pointers, coordinate history and native gesture metadata on ART");
             else result.putInt("lutinrs_java_multi_motion_error", multiMotion);
             if (hardware == 0) {
                 result.putString("lutinrs_java_hardware_buffer", "verified independent app HardwareBuffer owners across JNI on ART");

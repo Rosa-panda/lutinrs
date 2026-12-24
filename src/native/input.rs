@@ -1,7 +1,7 @@
 //! Own-app native input queue/event lifetimes. No system input interception,
 //! event injection, key logging or other-window access.
 use super::{
-    AppKeySnapshot, FdToken, InputError, KeyDetails, LoopError, MotionAction, MotionAxesSample, MotionAxis,
+    AppKeySnapshot, AppMotionSnapshot, FdToken, InputError, KeyDetails, LoopError, MotionAction, MotionAxesSample, MotionAxis,
     MotionBatchPointer, MotionCoordinateSpaces, MotionSampleTime, NativeLooper, PointerSample,
     PointerTool, PollOutcome,
 };
@@ -38,6 +38,12 @@ unsafe extern "C" {
     fn AMotionEvent_getPointerId(event: *const Event, index: usize) -> i32;
     fn AMotionEvent_getToolType(event: *const Event, index: usize) -> i32;
     fn AMotionEvent_getButtonState(event: *const Event) -> i32;
+    fn AMotionEvent_getFlags(event: *const Event) -> i32;
+    fn AMotionEvent_getEdgeFlags(event: *const Event) -> i32;
+    fn AMotionEvent_getMetaState(event: *const Event) -> i32;
+    fn AMotionEvent_getDownTime(event: *const Event) -> i64;
+    fn AMotionEvent_getXPrecision(event: *const Event) -> f32;
+    fn AMotionEvent_getYPrecision(event: *const Event) -> f32;
     fn AMotionEvent_getAxisValue(event: *const Event, axis: i32, index: usize) -> f32;
     fn AMotionEvent_getHistoricalAxisValue(
         event: *const Event,
@@ -191,6 +197,30 @@ impl MotionEvent<'_> {
     pub fn action(&self) -> MotionAction {
         MotionAction::from_raw(unsafe { AMotionEvent_getAction(self.ptr.as_ptr()) })
     }
+    /// Copy event-wide gesture metadata without walking pointer samples.
+    pub fn snapshot(&self) -> AppMotionSnapshot {
+        let event = self.ptr.as_ptr();
+        // SAFETY: all getters read the same live, immutable app motion
+        // event; none retain or modify it.
+        unsafe {
+            AppMotionSnapshot {
+                action: self.action(),
+                source: AInputEvent_getSource(event),
+                device_id: AInputEvent_getDeviceId(event),
+                flags: AMotionEvent_getFlags(event),
+                edge_flags: AMotionEvent_getEdgeFlags(event),
+                meta_state: AMotionEvent_getMetaState(event),
+                button_state: AMotionEvent_getButtonState(event),
+                down_time_nanos: AMotionEvent_getDownTime(event),
+                event_time_nanos: self.time_nanos(),
+                precision: [
+                    AMotionEvent_getXPrecision(event),
+                    AMotionEvent_getYPrecision(event),
+                ],
+            }
+        }
+    }
+
     pub fn time_nanos(&self) -> i64 {
         unsafe { AMotionEvent_getEventTime(self.ptr.as_ptr()) }
     }
