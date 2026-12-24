@@ -60,11 +60,13 @@ cd my-app
 cargo apk build
 ```
 
-The starter is a callback smoke app, not a finished UI. It deliberately
-renders no screen content. Look for `Android delivered Runnable.run() to Rust`
-in logcat after launching the APK, not just a successful compile. See the
-[tested direct-host profile](docs/consumer-smoke.md#generate-the-direct-nativeactivity-host)
-for setup, device acceptance and which code the fixture adds in CI.
+The default direct starter is a callback smoke app and deliberately draws
+nothing. Look for `Android delivered Runnable.run() to Rust` in logcat
+after launching, not just a successful compile. For a copyable visible
+start, add `--visible-frame` next to `--direct-native`. That opt-in variant
+draws a static amber stripe on a dark window and keeps no window or locked
+buffer beyond the callback. See the
+[direct-host setup and evidence](docs/consumer-smoke.md#generate-the-direct-nativeactivity-host).
 
 ## Run the in-tree callback smoke (adapter)
 

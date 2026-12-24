@@ -259,6 +259,26 @@ jobs:
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --apk target/debug/apk/consumer-smoke.apk --package dev.example.consumer.direct \
             --min-api 26 --abi x86_64 --library libconsumer_smoke.so --dex "${dex_files[0]}"
+      - name: Build independent opt-in visible NativeActivity
+        if: env.ANDROID_TEST_API == '35'
+        env:
+          CONSUMER_REV: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          target/debug/lutinrs new consumer-smoke --rev "$CONSUMER_REV" --direct-native --visible-frame \
+            --package-id dev.example.consumer.visible -o "$RUNNER_TEMP/visible-consumer"
+          python3 tools/validation/consumer/prepare.py "$RUNNER_TEMP/visible-consumer"
+          cd "$RUNNER_TEMP/visible-consumer"
+          cargo generate-lockfile
+          python3 -c 'import tomllib; lock=tomllib.load(open("Cargo.lock", "rb")); assert all(p["name"] != "android-activity" for p in lock["package"])'
+          cargo fetch --locked --target x86_64-linux-android
+          CARGO_NET_OFFLINE=true cargo apk build --target x86_64-linux-android
+          mapfile -t dex_files < <(find target/x86_64-linux-android/debug/build -type f -path '*/out/callback.dex')
+          test "${#dex_files[@]}" = 1
+          python3 "$GITHUB_WORKSPACE/tools/validation/check_callback_apk.py" \
+            --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --apk target/debug/apk/consumer-smoke.apk --package dev.example.consumer.visible \
+            --min-api 26 --abi x86_64 --library libconsumer_smoke.so --dex "${dex_files[0]}"
       - name: Build and verify the same direct consumer for ARM64
         if: env.ANDROID_TEST_API == '35'
         working-directory: ${{ runner.temp }}/consumer-arm64
@@ -399,6 +419,25 @@ jobs:
                 --arch x86_64 --page 4096 "$RUNNER_TEMP/lutinrs-launch-driver.log"; then
                 grep -E '^INSTRUMENTATION_(CODE|RESULT: lutinrs_driver_error|FAILED)' \
                   "$RUNNER_TEMP/lutinrs-launch-driver.log" >&2 || true
+                exit 1
+              fi
+            ); then
+              failed=1
+            fi
+            if ! (
+              set -o pipefail
+              visible_apk="$RUNNER_TEMP/visible-consumer/target/debug/apk/consumer-smoke.apk"
+              original=$(sha256sum "$visible_apk") || exit 1
+              [[ $(timeout 25 adb -s emulator-5554 shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]] || exit 1
+              timeout 25 adb -s emulator-5554 install -r "$visible_apk" || exit 1
+              timeout 55 adb -s emulator-5554 shell am instrument -w -r -e visible_frame 1 \
+                dev.lutinrs.consumerdriver/dev.lutinrs.consumerdriver.ConsumerLaunchDriver \
+                > "$RUNNER_TEMP/lutinrs-visible-driver.log" || exit 1
+              [[ "$original" == "$(sha256sum "$visible_apk")" ]] || exit 1
+              if ! python3 tools/validation/consumer/check_launch_driver.py --api "$ANDROID_TEST_API" \
+                --arch x86_64 --page 4096 --visible-frame "$RUNNER_TEMP/lutinrs-visible-driver.log"; then
+                grep -E '^INSTRUMENTATION_(CODE|RESULT: lutinrs_driver_error|FAILED)' \
+                  "$RUNNER_TEMP/lutinrs-visible-driver.log" >&2 || true
                 exit 1
               fi
             ); then

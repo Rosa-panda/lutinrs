@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import sys
 
-from check_device_log import check, InvalidEvidence
+from check_device_log import LINE, check, InvalidEvidence
 
 KEYS = {
     "lutinrs_driver_api", "lutinrs_driver_arch", "lutinrs_driver_page",
@@ -16,7 +16,8 @@ KEYS = {
 }
 
 
-def validate(lines, api, arch, page=None):
+def validate(lines, api, arch, page=None, visible_frame=False):
+    expected_keys = KEYS | ({"lutinrs_launch1_visible", "lutinrs_launch2_visible"} if visible_frame else set())
     fields = {}
     statuses = []
     for line in lines:
@@ -28,12 +29,12 @@ def validate(lines, api, arch, page=None):
         key, _, value = line.removeprefix("INSTRUMENTATION_RESULT: ").partition("=")
         if key == "lutinrs_driver_error":
             raise InvalidEvidence("standalone driver reported failure")
-        if key not in KEYS:
+        if key not in expected_keys:
             continue
         if key in fields:
             raise InvalidEvidence("duplicate driver field: " + key)
         fields[key] = value
-    if fields.keys() != KEYS or statuses != ["-1"]:
+    if fields.keys() != expected_keys or statuses != ["-1"]:
         raise InvalidEvidence("incomplete standalone instrumentation result")
     actual_page = fields["lutinrs_driver_page"]
     if not re.fullmatch(r"[1-9][0-9]{3,7}", actual_page):
@@ -57,6 +58,21 @@ def validate(lines, api, arch, page=None):
         result = check(content.splitlines(), int(pid), api, arch, actual_page)
         if result is None:
             raise InvalidEvidence(f"launch {i} has incomplete original consumer evidence")
+        if visible_frame:
+            if fields[f"lutinrs_launch{i}_visible"] != "app-owned stripe observed":
+                raise InvalidEvidence(f"launch {i} lacks a foreground stripe observation")
+            submitted = any(
+                line and line[1] == pid and line[2] == pid and line[3] == "I"
+                and line[4].rstrip() == "lutinrs-demo"
+                and re.fullmatch(
+                    r"(?:consumer_smoke: )?Native first-frame submitted surface=Created "
+                    r"width=[1-9][0-9]* height=[1-9][0-9]*", line[5]
+                )
+                for line in map(LINE.fullmatch, content.splitlines())
+            )
+            if not submitted:
+                raise InvalidEvidence(f"launch {i} lacks a same-PID main-thread first post")
+            result += " visible=matched"
         receipts.append(result)
     return receipts
 
@@ -66,15 +82,19 @@ if __name__ == "__main__":
     parser.add_argument("--api", required=True, type=int)
     parser.add_argument("--arch", required=True, choices=("aarch64", "x86_64"))
     parser.add_argument("--page", type=int)
+    parser.add_argument("--visible-frame", action="store_true")
     parser.add_argument("log", type=Path)
     args = parser.parse_args()
     if args.api < 35:
         parser.error("requires Android API 35+")
     try:
         with args.log.open(encoding="utf-8") as source:
-            for receipt in validate(source, args.api, args.arch, args.page):
+            for receipt in validate(source, args.api, args.arch, args.page, args.visible_frame):
                 print(receipt)
     except (InvalidEvidence, OSError) as exc:
         print(f"standalone launch evidence rejected: {exc}", file=sys.stderr)
         sys.exit(1)
-    print("Standalone driver verified two unmodified direct-consumer launches.")
+    if args.visible_frame:
+        print("Standalone driver verified two separate visible direct-consumer process launches.")
+    else:
+        print("Standalone driver verified two unmodified direct-consumer launches.")

@@ -5,7 +5,7 @@ import unittest
 from check_launch_driver import InvalidEvidence, validate
 
 
-def evidence(pid):
+def evidence(pid, visible=False, wrong_thread=False):
     prefix = f"12-22 14:15:33.100 {pid}"
     records = [
         f"{prefix} {pid} I lutinrs-demo: Independent consumer runtime api=35 arch=x86_64 page=4096",
@@ -13,6 +13,9 @@ def evidence(pid):
         f"{prefix} 91 I lutinrs-demo: Independent consumer verified limited BT.709 RGBA",
         f"{prefix} 91 I lutinrs-demo: Independent consumer verified hardware RGBA equivalence",
     ]
+    if visible:
+        thread = 91 if wrong_thread else pid
+        records.append(f"{prefix} {thread} I lutinrs-demo: Native first-frame submitted surface=Created width=100 height=200")
     return base64.b64encode("\n".join(records).encode()).decode()
 
 
@@ -46,3 +49,16 @@ class SeparateLaunchResults(unittest.TestCase):
         ):
             with self.subTest(invalid=invalid), self.assertRaises(InvalidEvidence):
                 validate(invalid, 35, "x86_64", 4096)
+
+    def test_visible_requires_matching_observation_and_main_thread_post(self):
+        def visible_rows(wrong=False):
+            rows = [line for line in results() if "_log=" not in line]
+            for index, pid in [(1, 200), (2, 201)]:
+                rows.append(f"INSTRUMENTATION_RESULT: lutinrs_launch{index}_log={evidence(pid, True, wrong and index == 1)}")
+                rows.append(f"INSTRUMENTATION_RESULT: lutinrs_launch{index}_visible=app-owned stripe observed")
+            return rows
+        self.assertTrue(all("visible=matched" in row for row in validate(visible_rows(), 35, "x86_64", 4096, True)))
+        with self.assertRaises(InvalidEvidence):
+            validate(results(), 35, "x86_64", 4096, True)
+        with self.assertRaises(InvalidEvidence):
+            validate(visible_rows(True), 35, "x86_64", 4096, True)

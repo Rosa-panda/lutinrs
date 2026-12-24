@@ -151,13 +151,30 @@ category. ARM64 archive metadata must also declare that launcher. This does not 
 provider will launch it. Older default-host artifacts are distinct.
 This profile is not a physical-device or performance claim.
 
+### Opt in to a visible first frame
+
+Add `--visible-frame` to the direct-native generation command. The callback
+and pinned dependencies stay the same. The opt-in template posts an opaque
+RGBA frame at window creation, resize and redraw. It uses the app's existing
+`ANativeWindow` producer, writes only visible rows, and retains no window
+or locked buffer after the callback. There is no render loop, platform
+permission request, or Java source to integrate.
+
+The separate generated test package is launched in two new API 35 processes
+on the disposable emulator. The driver checks the main-thread Rust callback
+and frame submission for the same PID, then checks the actual foreground
+stripe colors before discarding the screenshot in memory. A post marker
+alone does not verify presentation, and this is not a physical-device or
+performance claim. The default direct and adapter smoke artifacts remain
+unchanged.
+
 ## Run from outside the repository
 
 Build the host CLI from the revision you intend to exercise, then generate
 a new standalone project in an empty destination outside the checkout.
 The commands below use the default `android-activity` adapter. Add
 `--direct-native` to the generation command to select the Rust-owned
-bootstrap instead. Both generated starters are intentionally blank; verify
+bootstrap instead. Both default starters are intentionally blank; verify
 the callback in logcat before adding your own UI.
 
 The generator supplies the APK manifest metadata, exact callback declaration,

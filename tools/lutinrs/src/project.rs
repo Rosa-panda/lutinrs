@@ -11,12 +11,14 @@ const CALLBACK: &str = include_str!("../../../examples/runnable/callback.rs");
 const APP: &str = include_str!("../templates/app.rs");
 const EXISTING_HOST: &str = include_str!("../templates/host_android_activity.rs");
 const DIRECT_HOST: &str = include_str!("../templates/host_direct_native.rs");
+const VISIBLE_DIRECT_HOST: &str = include_str!("../templates/host_direct_visible.rs");
 const ACTIVITY_DEP: &str = "android-activity = { version = \"0.6.2\", features = [\"native-activity\"] }\n";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActivityHost {
     AndroidActivity,
     DirectNative,
+    DirectNativeVisible,
 }
 const ASSET: &[u8] = include_bytes!("../../../examples/runnable/assets/lutinrs-smoke.txt");
 const OLD_ID: &str = "dev.lutinrs.runnable";
@@ -86,11 +88,19 @@ pub fn create(
             DIRECT_HOST,
             "LutinRS direct NativeActivity host",
         ),
+        ActivityHost::DirectNativeVisible => (
+            manifest.replace(ACTIVITY_DEP, ""),
+            VISIBLE_DIRECT_HOST,
+            "LutinRS direct NativeActivity host with one visible frame",
+        ),
     };
     let class = format!("L{}/Callback;", id.replace('.', "/"));
     let callback = CALLBACK.replace(OLD_CLASS, &class);
     let app = format!("{}\n{host_source}", APP.replace(OLD_ID, id));
-    let readme = format!("# {name}\n\nStandalone ARM64 Android Runnable smoke app ({host_name}). Bridge revision: `{rev}`.\n\nWith Android SDK/NDK and cargo-apk installed, run `cargo apk build`. On an API 26+ device start package `{id}` and check `adb logcat -s lutinrs-demo:I` for the callback line.\n");
+    let mut readme = format!("# {name}\n\nStandalone ARM64 Android Runnable smoke app ({host_name}). Bridge revision: `{rev}`.\n\nWith Android SDK/NDK and cargo-apk installed, run `cargo apk build`. On an API 26+ device start package `{id}` and check `adb logcat -s lutinrs-demo:I` for the callback line.\n");
+    if host == ActivityHost::DirectNativeVisible {
+        readme.push_str("\nThe starter draws an amber vertical stripe on a dark window at create, resize or redraw. Each buffer and window ref stays inside its native callback; there is no display loop or Java glue. A successful native post is not by itself proof of screen presentation.\n");
+    }
 
     // Atomic refusal if the destination already exists, including empty directories.
     fs::create_dir(path)?;
@@ -119,7 +129,11 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let rev = "0123456789abcdef0123456789abcdef01234567";
         let package = "dev.example.smoke";
-        for (name, host) in [("bridge", ActivityHost::AndroidActivity), ("direct", ActivityHost::DirectNative)] {
+        for (name, host) in [
+            ("bridge", ActivityHost::AndroidActivity),
+            ("direct", ActivityHost::DirectNative),
+            ("visible", ActivityHost::DirectNativeVisible),
+        ] {
             let dir = root.path().join(name);
             create(&dir, name, rev, Some(package), host).unwrap();
             let app = fs::read_to_string(dir.join("src/lib.rs")).unwrap();
@@ -128,7 +142,8 @@ mod tests {
             assert!(app.contains(package));
             assert!(app.contains("Android delivered Runnable.run() to Rust"));
             assert_eq!(manifest.contains("android-activity ="), host == ActivityHost::AndroidActivity);
-            assert_eq!(app.contains("rust_native_activity!(DirectConsumer)"), host == ActivityHost::DirectNative);
+            assert_eq!(app.contains("rust_native_activity!(DirectConsumer)"), host != ActivityHost::AndroidActivity);
+            assert_eq!(app.contains("Native first-frame submitted"), host == ActivityHost::DirectNativeVisible);
             assert!(create(&dir, name, rev, Some(package), host).is_err());
         }
     }

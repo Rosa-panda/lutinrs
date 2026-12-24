@@ -96,6 +96,9 @@ enum Command {
         /// Use LutinRS's Rust-owned NativeActivity entry without android-activity.
         #[arg(long)]
         direct_native: bool,
+        /// Draw one simple app-owned frame on window events; requires --direct-native.
+        #[arg(long, requires = "direct_native")]
+        visible_frame: bool,
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
@@ -153,10 +156,13 @@ fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             rev,
             package_id,
             direct_native,
+            visible_frame,
             output,
         } => {
             let output = output.unwrap_or_else(|| PathBuf::from(&name));
-            let host = if direct_native {
+            let host = if visible_frame {
+                project::ActivityHost::DirectNativeVisible
+            } else if direct_native {
                 project::ActivityHost::DirectNative
             } else {
                 project::ActivityHost::AndroidActivity
