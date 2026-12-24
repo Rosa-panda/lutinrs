@@ -6614,10 +6614,13 @@ fn verify_native_work_timing() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{ProcessCpuSample, ProcessResourceUsage};
     let usage_before = ProcessResourceUsage::snapshot()?;
     let process_before = ProcessCpuSample::now(Duration::from_millis(250))?;
+    // Keep the joined worker above coarse emulator CPU-accounting intervals.
+    // This is a fixed, bounded workload, not a benchmark or a retry.
+    const WORKER_ITERATIONS: u64 = 4 * ITERATIONS;
     let worker = std::thread::spawn(|| {
         measure_native_work(|| {
             let mut sum = 0_u64;
-            for i in 0..150_000_u64 {
+            for i in 0..WORKER_ITERATIONS {
                 sum = sum.wrapping_add(black_box(i));
             }
             black_box(sum)
@@ -6626,13 +6629,15 @@ fn verify_native_work_timing() -> Result<(), Box<dyn std::error::Error>> {
     let (worker_result, worker_timing) = worker.join().map_err(|_| "process CPU fixture worker panicked")?;
     let worker_timing = worker_timing?;
     let process = ProcessCpuSample::now(Duration::from_millis(250))?.since(process_before)?;
-    if worker_result != 11_249_925_000
+    if worker_result != WORKER_ITERATIONS * (WORKER_ITERATIONS - 1) / 2
         || worker_timing.thread_cpu.is_zero()
         || process.process_cpu < worker_timing.thread_cpu
         || process.elapsed_max < worker_timing.elapsed
         || !process.core_equivalents().is_some_and(|(low, high)| low > 0.0 && high >= low)
     {
-        return Err("process CPU clock did not include the native worker or bound its elapsed time".into());
+        return Err(format!(
+            "process CPU clock did not include the native worker or bound its elapsed time: result={worker_result}, worker={worker_timing:?}, process={process:?}"
+        ).into());
     }
     let usage_after = ProcessResourceUsage::snapshot()?;
     let delta = usage_after.since(usage_before)?;
