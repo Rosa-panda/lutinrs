@@ -154,7 +154,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyPressureFixture(
     ptr: *mut c_void, _: *mut c_void, context: *mut c_void,
 ) -> i32 {
-    use lutin_android_bridge::native::PressureSample;
+    use lutin_android_bridge::native::{PressureSample, SensorSampling};
     if !super::is_virtual_smoke_device() { return 1; }
     let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 2 };
     let Some(context) = NonNull::new(context) else { return 3 };
@@ -162,13 +162,18 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     android_logger::init_once(android_logger::Config::default()
         .with_tag("lutinrs-demo").with_max_level(log::LevelFilter::Info));
     match std::thread::spawn(move || -> Result<(), i32> {
-        let _properties = sensors.pressure_properties().map_err(|_| 5)?.ok_or(6)?;
+        let properties = sensors.pressure_properties().map_err(|_| 5)?.ok_or(6)?;
         let mut owner = NativeLooper::prepare().map_err(|_| 8)?;
         let mut queue = sensors.open_pressure(&mut owner).map_err(|_| 9)?;
         let sentinel = PressureSample { timestamp_nanos: -1, pressure_hpa: -1.0 };
         let mut samples = [sentinel; 4];
         if !matches!(queue.read(&mut samples), Err(SensorError::InactiveSensor)) { return Err(10); }
-        queue.enable().map_err(|_| 11)?;
+        let invalid = SensorSampling { period: Duration::from_millis(1), max_report_latency: Duration::ZERO };
+        if !matches!(queue.enable_with_timing(invalid), Err(SensorError::InvalidPeriod)) { return Err(24); }
+        let request = SensorSampling { period: Duration::from_nanos(5_249_500), max_report_latency: Duration::ZERO };
+        let using = queue.enable_with_timing(request).map_err(|_| 11)?;
+        let expected = Duration::from_micros(5_250).max(properties.minimum_period.unwrap_or_default());
+        if using.period != expected || !using.max_report_latency.is_zero() { return Err(25); }
         if !matches!(queue.enable(), Err(SensorError::AlreadyEnabled)) { return Err(12); }
 
         log::info!("LutinRS pressure CI queue ready");

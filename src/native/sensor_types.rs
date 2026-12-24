@@ -123,6 +123,9 @@ pub struct MotionSampling {
     pub period: Duration,
     pub max_report_latency: Duration,
 }
+/// Sampling request for native sensors that advertise continuous reporting.
+pub type SensorSampling = MotionSampling;
+
 impl MotionSampling {
     #[cfg(any(target_os = "android", test))]
     pub(crate) fn native(self) -> Result<(i32, i64), SensorError> {
@@ -260,6 +263,7 @@ fn humidity_rejects_invalid_data_without_advancing_the_active_epoch() {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PressureProperties {
     pub resolution_hpa: Option<f32>,
+    pub minimum_period: Option<Duration>,
     pub reporting_mode: MotionReportingMode,
     pub wake_up_sensor: bool,
 }

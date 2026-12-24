@@ -1241,6 +1241,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 int status = verifyPressureFixture(getTargetContext());
                 if (status != 0) throw new IllegalStateException("native pressure fixture " + status);
                 result.putString("lutinrs_native_pressure", "verified ordered virtual barometer hPa on an app NDK Looper with explicit disable");
+                result.putString("lutinrs_native_pressure_timing", "verified native barometer rejects too-fast requests and reports rounded submitted timing");
                 code = Activity.RESULT_OK;
             } catch (Throwable failure) {
                 result.putString("error", failure.toString());

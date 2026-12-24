@@ -62,7 +62,7 @@ mod shared_memory;
 pub use sensor_types::{
     LatestMotionBatch, MotionAccuracy, MotionDirectRate, MotionReportingMode, MotionSample, MotionSampleWithAccuracy,
     MotionSampling, MotionSensor, MotionSensorCapabilities, MotionSensorProperties, SensorBatch,
-    AmbientLightProperties, AmbientLightSample, AmbientTemperatureProperties, AmbientTemperatureSample, HumidityProperties, HumiditySample, PressureProperties, PressureSample, ProximityProperties, ProximitySample, ProximityWakePolicy, SensorError,
+    AmbientLightProperties, AmbientLightSample, AmbientTemperatureProperties, AmbientTemperatureSample, HumidityProperties, HumiditySample, PressureProperties, PressureSample, ProximityProperties, ProximitySample, ProximityWakePolicy, SensorError, SensorSampling,
 };
 #[cfg(target_os = "android")]
 pub use shared_memory::{

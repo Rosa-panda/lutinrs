@@ -1,14 +1,15 @@
 //! App-owned scalar sensors, each on a separate NDK Looper queue.
 use super::{
     addr_of, get_handle_api, status, AppMotionSensors, ASensorEventQueue_disableSensor,
-    ASensorEventQueue_enableSensor, ASensorEventQueue_getEvents, ASensorManager_destroyEventQueue,
+    ASensorEventQueue_enableSensor, ASensorEventQueue_getEvents, ASensorEventQueue_registerSensor,
+    ASensorManager_destroyEventQueue, ASensor_getMinDelay,
     ASensorManager_getDefaultSensor, ASensorManager_getDefaultSensorEx, ASensor_getReportingMode,
     ASensor_getResolution,
     ASensor_isWakeUpSensor, Duration, FdToken, LoopError, Manager, MaybeUninit, NativeLooper,
     NonNull, PollOutcome, Queue, RawEvent, Sensor, SensorBatch, SensorEpoch, SensorError, TimerClock,
 };
 use crate::native::sensor_types::{accept_ambient_light_sample, accept_ambient_temperature_sample, accept_humidity_sample, accept_pressure_sample, accept_proximity_sample};
-use crate::native::{AmbientLightProperties, AmbientLightSample, AmbientTemperatureProperties, AmbientTemperatureSample, HumidityProperties, HumiditySample, MotionReportingMode, PressureProperties, PressureSample, ProximityProperties, ProximitySample, ProximityWakePolicy};
+use crate::native::{AmbientLightProperties, AmbientLightSample, AmbientTemperatureProperties, AmbientTemperatureSample, HumidityProperties, HumiditySample, MotionReportingMode, PressureProperties, PressureSample, ProximityProperties, ProximitySample, ProximityWakePolicy, SensorSampling};
 
 const LIGHT: i32 = 5;
 const PRESSURE: i32 = 6;
@@ -100,8 +101,11 @@ impl AppMotionSensors {
             (ASensor_getResolution(sensor.as_ptr()), ASensor_getReportingMode(sensor.as_ptr()),
              ASensor_isWakeUpSensor(sensor.as_ptr()))
         };
+        // SAFETY: the same live system-owned default barometer.
+        let minimum_us = unsafe { ASensor_getMinDelay(sensor.as_ptr()) };
         Ok(Some(PressureProperties {
             resolution_hpa: (resolution.is_finite() && resolution > 0.0).then_some(resolution),
+            minimum_period: (minimum_us > 0).then(|| Duration::from_micros(minimum_us as u64)),
             reporting_mode: MotionReportingMode::from(reporting),
             wake_up_sensor: wake,
         }))
@@ -220,6 +224,30 @@ impl PressureSensorQueue<'_> {
     pub fn enable(&mut self) -> Result<(), SensorError> {
         self.0.enable(ProximityWakePolicy::PlatformDefault)
     }
+    /// Request timing only on a continuously reporting barometer. The
+    /// return is the rounded/clamped native request Android accepted,
+    /// not a measurement of delivery cadence or hardware batching.
+    pub fn enable_with_timing(&mut self, requested: SensorSampling) -> Result<SensorSampling, SensorError> {
+        let (period, latency) = requested.native()?;
+        self.0.register(ProximityWakePolicy::PlatformDefault, |queue, sensor| {
+            // SAFETY: same selected live sensor; no new queue is bound.
+            let (mode, minimum) = unsafe {
+                (ASensor_getReportingMode(sensor.as_ptr()), ASensor_getMinDelay(sensor.as_ptr()))
+            };
+            if MotionReportingMode::from(mode) != MotionReportingMode::Continuous {
+                return Err(SensorError::StreamingOnly);
+            }
+            let period = period.max(minimum);
+            // SAFETY: exact NDK endpoints and checked signed timing widths.
+            status("ASensorEventQueue_registerSensor", unsafe {
+                ASensorEventQueue_registerSensor(queue.as_ptr(), sensor.as_ptr(), period, latency)
+            })?;
+            Ok(SensorSampling {
+                period: Duration::from_micros(period as u64),
+                max_report_latency: Duration::from_micros(latency as u64),
+            })
+        })
+    }
     pub fn disable(&mut self) -> Result<bool, SensorError> { self.0.disable() }
     /// Read up to 32 native events. Skips malformed/stale events and
     /// preserves caller output beyond the returned sample count.
@@ -293,6 +321,18 @@ impl<'owner> ScalarSensorQueue<'owner> {
     }
 
     fn enable(&mut self, policy: ProximityWakePolicy) -> Result<(), SensorError> {
+        self.register(policy, |queue, sensor| {
+            // SAFETY: exact NDK queue and borrowed sensor on the owning worker.
+            status("ASensorEventQueue_enableSensor", unsafe {
+                ASensorEventQueue_enableSensor(queue.as_ptr(), sensor.as_ptr())
+            })
+        })
+    }
+
+    fn register<R>(
+        &mut self, policy: ProximityWakePolicy,
+        apply: impl FnOnce(NonNull<Queue>, NonNull<Sensor>) -> Result<R, SensorError>,
+    ) -> Result<R, SensorError> {
         let queue = self.pointer()?;
         if self.enabled.is_some() { return Err(SensorError::AlreadyEnabled) }
         let sensor = select_sensor(self.manager, self.kind, policy).ok_or(SensorError::Unavailable)?;
@@ -300,12 +340,9 @@ impl<'owner> ScalarSensorQueue<'owner> {
         let start = TimerClock::BootTime.now()
             .map_err(|error| SensorError::EpochClockUnavailable(error.raw_os_error()))?;
         let start = i64::try_from(start.as_nanos()).map_err(|_| SensorError::EpochTimestampOverflow)?;
-        // SAFETY: exact NDK queue and borrowed sensor on the owning worker.
-        status("ASensorEventQueue_enableSensor", unsafe {
-            ASensorEventQueue_enableSensor(queue.as_ptr(), sensor.as_ptr())
-        })?;
+        let result = apply(queue, sensor)?;
         self.enabled = Some((sensor, SensorEpoch::new(handle, start)));
-        Ok(())
+        Ok(result)
     }
 
     pub fn disable(&mut self) -> Result<bool, SensorError> {
