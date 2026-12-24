@@ -17,6 +17,8 @@ use std::{
 const MFD_CLOEXEC: u32 = 1;
 // Since Linux 6.3 this explicitly chooses non-executable, sealable memfd.
 const MFD_NOEXEC_SEAL: u32 = 8;
+// Linux memfd includes the six-byte memfd: prefix in its name limit.
+const MAX_MEMFD_NAME_BYTES: usize = 249;
 const EINVAL: i32 = 22;
 const ENOSYS: i32 = 38;
 const ADD_SEALS: i32 = 1033;
@@ -109,11 +111,29 @@ pub enum SealedMemorySupport {
     KernelUnavailable { errno: i32 },
 }
 
+fn unavailable_create_errno(error: &io::Error) -> Option<i32> {
+    // Only used at creation, for a checked name and fixed strict flags.
+    error.raw_os_error().filter(|errno| matches!(*errno, EINVAL | ENOSYS))
+}
+
 fn classify_probe_create_error(error: io::Error) -> io::Result<SealedMemorySupport> {
-    match error.raw_os_error() {
-        // Only used for a fixed valid name and flag combination, at creation.
-        Some(errno @ (EINVAL | ENOSYS)) => Ok(SealedMemorySupport::KernelUnavailable { errno }),
-        _ => Err(error),
+    unavailable_create_errno(&error)
+        .map(|errno| SealedMemorySupport::KernelUnavailable { errno })
+        .ok_or(error)
+}
+
+#[derive(Debug)]
+struct StrictMemfdUnavailable(io::Error);
+
+impl core::fmt::Display for StrictMemfdUnavailable {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "strict non-executable memfd is unavailable: {}", self.0)
+    }
+}
+
+impl std::error::Error for StrictMemfdUnavailable {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
     }
 }
 
@@ -150,10 +170,35 @@ impl<E> From<io::Error> for SealedMemoryGenerationError<E> {
 }
 
 fn private_file(name: &CStr) -> io::Result<File> {
-    let create = memfd_api().ok_or_else(|| {
+    private_file_with(memfd_api(), name)
+}
+
+fn private_file_with(create: Option<Create>, name: &CStr) -> io::Result<File> {
+    if name.to_bytes().len() > MAX_MEMFD_NAME_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "memfd name exceeds 249 bytes"));
+    }
+    let create = create.ok_or_else(|| {
         io::Error::new(io::ErrorKind::Unsupported, "memfd_create is not available")
     })?;
-    create_private_file(create, name)
+    create_private_file(create, name).map_err(|error| {
+        if unavailable_create_errno(&error).is_some() {
+            io::Error::new(io::ErrorKind::Unsupported, StrictMemfdUnavailable(error))
+        } else {
+            error
+        }
+    })
+}
+
+fn probe_support_with(create: Option<Create>) -> io::Result<SealedMemorySupport> {
+    let Some(create) = create else {
+        return Ok(SealedMemorySupport::LibcUnavailable);
+    };
+    let file = match create_private_file(create, c"lutinrs-seal-capability") {
+        Ok(file) => file,
+        Err(error) => return classify_probe_create_error(error),
+    };
+    let _probe = publish_file(file, 0)?;
+    Ok(SealedMemorySupport::Available)
 }
 
 fn create_private_file(create: Create, name: &CStr) -> io::Result<File> {
@@ -251,20 +296,14 @@ impl SealedAppMemory {
     /// Permission denials, resource failures and seal verification errors remain
     /// errors. Never retries with weaker flags or overrides platform policy.
     pub fn probe_support() -> io::Result<SealedMemorySupport> {
-        let Some(create) = memfd_api() else {
-            return Ok(SealedMemorySupport::LibcUnavailable);
-        };
-        let file = match create_private_file(create, c"lutinrs-seal-capability") {
-            Ok(file) => file,
-            Err(error) => return classify_probe_create_error(error),
-        };
-        let _probe = publish_file(file, 0)?;
-        Ok(SealedMemorySupport::Available)
+        probe_support_with(memfd_api())
     }
 
     /// Copy initialized app bytes once into a new anonymous file and apply
     /// all required seals before exposing it. This never maps writable code
     /// and does not substitute ASharedMemory when full seals are unavailable.
+    /// Unsupported means the strict creation entry point or flags were
+    /// unavailable. Policy and resource errors remain separate.
     pub fn from_bytes(name: &CStr, bytes: &[u8], maximum: usize) -> io::Result<Self> {
         if bytes.len() > maximum || bytes.len() > isize::MAX as usize {
             return Err(size_error());
@@ -597,6 +636,44 @@ mod tests {
                 Some(errno)
             );
         }
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn library_probe_and_strict_create_refuse_an_unavailable_kernel_without_fallback() {
+        #[link(name = "c")]
+        unsafe extern "C" {
+            fn __errno_location() -> *mut i32;
+        }
+        unsafe extern "C" fn reject_flags(_: *const c_char, flags: u32) -> i32 {
+            // SAFETY: testing this thread's libc errno. Mismatched/weakened
+            // flags deliberately return a different error.
+            unsafe {
+                __errno_location().write(if flags == (MFD_CLOEXEC | MFD_NOEXEC_SEAL) { EINVAL } else { 1 });
+            }
+            -1
+        }
+        unsafe extern "C" fn reject_policy(_: *const c_char, _: u32) -> i32 {
+            unsafe { __errno_location().write(1) };
+            -1
+        }
+        assert_eq!(probe_support_with(None).unwrap(), SealedMemorySupport::LibcUnavailable);
+        assert_eq!(private_file_with(None, c"fixture").unwrap_err().kind(), io::ErrorKind::Unsupported);
+        assert_eq!(
+            probe_support_with(Some(reject_flags)).unwrap(),
+            SealedMemorySupport::KernelUnavailable { errno: EINVAL },
+        );
+        let error = private_file_with(Some(reject_flags), c"fixture").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(
+            error.get_ref().and_then(|e| e.downcast_ref::<StrictMemfdUnavailable>())
+                .and_then(|e| e.0.raw_os_error()),
+            Some(EINVAL),
+        );
+        assert_eq!(probe_support_with(Some(reject_policy)).unwrap_err().raw_os_error(), Some(1));
+        assert_eq!(private_file_with(Some(reject_policy), c"fixture").unwrap_err().raw_os_error(), Some(1));
+        let oversize = std::ffi::CString::new(vec![b'x'; MAX_MEMFD_NAME_BYTES + 1]).unwrap();
+        assert_eq!(private_file_with(Some(reject_policy), &oversize).unwrap_err().kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]

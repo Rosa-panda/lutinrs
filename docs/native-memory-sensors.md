@@ -491,3 +491,14 @@ A proximity reading may be binary. The bridge does not turn a distance
 into a threshold, change screen power or audio policy, request a wake
 lock, or use ambient monitoring. See [NDK proximity sensor](https://developer.android.com/ndk/reference/group/sensor#asensor_type_proximity)
 and [AOSP reporting modes](https://source.android.com/docs/core/interaction/sensors/report-modes).
+
+Strict memfd creation reports `Unsupported` if the runtime libc has no
+entry point or the kernel rejects the fixed non-executable creation
+flags with an unavailable error. The original native error is retained
+as context. An invalid debug name, permission denial, descriptor limit,
+or failed seal validation is not reclassified as unavailable. Use
+`probe_support` for the specific libc/kernel result. This never retries
+with weaker flags. A host test substitutes fixed libc responses at the
+library boundary; it is not a run on an old Android kernel. See
+[Linux memfd_create](https://man7.org/linux/man-pages/man2/memfd_create.2.html)
+and [the kernel's non-executable memfd policy](https://www.kernel.org/doc/html/latest/userspace-api/mfd_noexec.html).
