@@ -28,6 +28,27 @@ fn asset_extent_capacity(total: u64, offset: u64, length: u64, maximum: u64) -> 
     buffer_length(length, maximum)
 }
 
+#[cfg(any(target_os = "android", test))]
+fn read_exact_preserving_position(
+    stream: &mut (impl std::io::Read + std::io::Seek),
+    offset: u64,
+    output: &mut [u8],
+) -> std::io::Result<()> {
+    use std::io::{self, SeekFrom};
+
+    let saved = stream.stream_position()?;
+    let operation = (|| {
+        if stream.seek(SeekFrom::Start(offset))? != offset {
+            return Err(io::Error::other("APK asset did not reach requested extent"));
+        }
+        stream.read_exact(output)
+    })();
+    if stream.seek(SeekFrom::Start(saved))? != saved {
+        return Err(io::Error::other("APK asset cursor could not be restored"));
+    }
+    operation
+}
+
 #[cfg(target_os = "android")]
 mod platform {
     use super::super::super::{Env, Error, OwnedRef, RawEnv};
@@ -36,7 +57,7 @@ mod platform {
     use super::super::native_configuration::{
         ConfigurationChanges, NativeConfiguration, NativeConfigurationTracker,
     };
-    use super::{asset_extent_capacity, buffer_length, valid_path};
+    use super::{asset_extent_capacity, buffer_length, read_exact_preserving_position, valid_path};
     use crate::native::{SealedAppMemory, SealedMemoryGenerationError};
     use core::{
         ffi::{c_char, c_void, CStr},
@@ -301,6 +322,27 @@ mod platform {
                 .map_err(|_| io::Error::other("invalid APK asset length"))
         }
 
+        /// Fill an exact range of this APK asset, including compressed assets,
+        /// into caller-owned memory without a descriptor or whole-asset buffer.
+        /// The sequential cursor is restored. Android may still decompress
+        /// internally; prefer [`Self::try_region`] for repeated positional
+        /// reads of uncompressed assets.
+        ///
+        /// An invalid range is rejected before modifying the destination.
+        /// A native read may overwrite part of it before failing, as with
+        /// `Read::read_exact`. A restore failure takes precedence.
+        pub fn read_exact_at(&mut self, offset: u64, destination: &mut [u8]) -> io::Result<()> {
+            let length = u64::try_from(destination.len()).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "APK asset destination length")
+            })?;
+            asset_extent_capacity(self.len()?, offset, length, length)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "APK asset range"))?;
+            if destination.is_empty() {
+                return Ok(());
+            }
+            read_exact_preserving_position(self, offset, destination)
+        }
+
         /// Stream only this APK asset range into newly sealed anonymous
         /// memory, without requesting a whole-asset buffer. This also works
         /// for a compressed asset without a file descriptor extent. Android
@@ -315,19 +357,10 @@ mod platform {
         ) -> io::Result<SealedAppMemory> {
             let capacity = asset_extent_capacity(self.len()?, offset, length, max_bytes)
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "APK asset extent or byte limit"))?;
-            let saved = self.stream_position()?;
-            let mut touched_cursor = false;
             let sealed = SealedAppMemory::try_generate(name, capacity, |target| {
-                touched_cursor = true;
-                if self.seek(SeekFrom::Start(offset))? != offset {
-                    return Err(io::Error::other("APK asset did not reach requested extent"));
-                }
-                self.read_exact(target)?;
+                read_exact_preserving_position(self, offset, target)?;
                 Ok(target.len())
             });
-            if touched_cursor && self.seek(SeekFrom::Start(saved))? != saved {
-                return Err(io::Error::other("APK asset cursor could not be restored"));
-            }
             sealed.map_err(|failure| match failure {
                 SealedMemoryGenerationError::Generate(error)
                 | SealedMemoryGenerationError::Native(error) => error,
@@ -490,7 +523,49 @@ pub use platform::{AppAsset, AppAssetBuffer, AppAssetDir, AppAssets, AssetMode, 
 
 #[cfg(test)]
 mod tests {
-    use super::{buffer_length, valid_path};
+    use super::{buffer_length, read_exact_preserving_position, valid_path};
+    use std::io::{self, Cursor, Read, Seek, SeekFrom};
+
+    #[test]
+    fn positional_stream_read_restores_cursor_on_success_and_short_read() {
+        let mut stream = Cursor::new(b"abcdef");
+        stream.seek(SeekFrom::Start(3)).unwrap();
+        let mut pair = [0; 2];
+        read_exact_preserving_position(&mut stream, 1, &mut pair).unwrap();
+        assert_eq!(&pair, b"bc");
+        assert_eq!(stream.position(), 3);
+        assert_eq!(
+            read_exact_preserving_position(&mut stream, 5, &mut pair).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof,
+        );
+        assert_eq!(stream.position(), 3);
+    }
+
+    #[test]
+    fn failed_cursor_restore_is_not_reported_as_a_successful_read() {
+        struct NoRestore(Cursor<&'static [u8]>);
+        impl Read for NoRestore {
+            fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+                self.0.read(dst)
+            }
+        }
+        impl Seek for NoRestore {
+            fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+                if position == SeekFrom::Start(3) {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                self.0.seek(position)
+            }
+        }
+        let mut inner = Cursor::new(&b"abcdef"[..]);
+        inner.set_position(3);
+        let mut stream = NoRestore(inner);
+        assert_eq!(
+            read_exact_preserving_position(&mut stream, 0, &mut [0; 2]).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied,
+        );
+    }
+
     #[test]
     fn buffer_cap_is_inclusive_and_checks_rust_slice_limit() {
         assert_eq!(buffer_length(0, 0), Some(0));

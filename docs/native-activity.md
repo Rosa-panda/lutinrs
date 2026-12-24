@@ -358,3 +358,13 @@ The invalid-bootstrap CI fixture runs only on the disposable emulator.
 It uses an Android-supplied Activity pointer with a synthetic null
 restore buffer and positive size, expects typed rejection without entering
 the application, then checks that Android retires the Activity.
+
+For positional reads of compressed APK assets, `AppAsset::read_exact_at`
+fills an exact caller-owned slice without opening another descriptor or
+asking Android for the entire uncompressed buffer. It restores the
+original streaming position, including after a short read. If restoration
+fails, the error is reported instead of returning successfully. Android
+may still seek and decompress internally. Prefer `AssetRegion` for many
+random reads of uncompressed large assets. See the
+[NDK asset API](https://developer.android.com/ndk/reference/group/asset) and
+[Android's compressed asset implementation](https://github.com/LineageOS/android_frameworks_base/blob/652182c4d30d4897138c288f8044432c502567c5/libs/androidfw/Asset.cpp).

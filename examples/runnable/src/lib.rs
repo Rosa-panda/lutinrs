@@ -7398,6 +7398,22 @@ fn verify_app_assets(
             return Err("compressed APK asset unexpectedly offered a descriptor".into());
         }
         let limit = FIXTURE.len() as u64;
+        let original = asset.seek(SeekFrom::Start(3))?;
+        let mut prefix = [0_u8; 5];
+        asset.read_exact_at(1, &mut prefix)?;
+        let mut unchanged = [0x88_u8];
+        if prefix.as_slice() != &FIXTURE[1..6]
+            || asset.read_exact_at(limit, &mut unchanged).err().map(|e| e.kind())
+                != Some(std::io::ErrorKind::InvalidInput)
+            || unchanged != [0x88]
+        {
+            return Err("bounded compressed APK read accepted an invalid range or returned wrong bytes".into());
+        }
+        asset.read_exact_at(limit, &mut [])?;
+        if asset.stream_position()? != original {
+            return Err("bounded compressed APK read did not restore the stream cursor".into());
+        }
+        log::info!("LutinRS verified bounded positional compressed APK read with preserved cursor");
         if asset.borrow_buffer(limit - 1).err().map(|e| e.kind())
             != Some(std::io::ErrorKind::InvalidInput)
         {
