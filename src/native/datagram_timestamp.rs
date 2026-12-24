@@ -2,7 +2,7 @@
 use core::{ffi::c_void, mem::size_of, ptr};
 use std::{
     io,
-    net::UdpSocket,
+    net::{Ipv4Addr, UdpSocket},
     os::fd::{AsFd, AsRawFd, BorrowedFd},
 };
 
@@ -14,6 +14,8 @@ const SOL_SOCKET: i32 = 1;
 const SO_TIMESTAMPNS_NEW: i32 = 64;
 const SO_RXQ_OVFL: i32 = 40;
 const IPPROTO_UDP: i32 = 17;
+const IPPROTO_IP: i32 = 0;
+const IP_PKTINFO: i32 = 8;
 const UDP_SEGMENT: i32 = 103;
 const UDP_GRO: i32 = 104;
 const ENOPROTOOPT: i32 = 92;
@@ -154,6 +156,29 @@ pub struct ReceivedDatagram {
     pub queue_drops: DatagramQueueDrops,
 }
 
+/// Kernel IPv4 ingress metadata for this app socket's own received packet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ipv4PacketInfo {
+    /// Ingress interface index in the app socket's network namespace.
+    pub interface_index: core::num::NonZeroU32,
+    pub local_address: Ipv4Addr,
+    pub header_destination: Ipv4Addr,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ipv4DatagramIngress {
+    Present(Ipv4PacketInfo),
+    Absent,
+    TruncatedControl,
+    InvalidControl,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReceivedIpv4Datagram {
+    pub datagram: ReceivedDatagram,
+    pub ingress: Ipv4DatagramIngress,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DatagramBatchWait {
     /// Number of datagrams, not bytes. An empty datagram counts as one.
@@ -220,6 +245,43 @@ impl TimestampedUdp {
     /// datagram, not that the app received an empty valid datagram.
     /// MSG_TRUNC and MSG_CTRUNC remain independent observations.
     pub fn try_receive(&mut self, dest: &mut [u8]) -> io::Result<Option<ReceivedDatagram>> {
+        self.receive_one(dest, |report, _, _| report)
+    }
+
+    /// Opt in to IPv4 ingress interface/address metadata on an existing
+    /// app-owned IPv4 socket. Does not bind an interface, change a route,
+    /// or read traffic from any other socket. Does not support mapped IPv6.
+    pub fn enable_ipv4_packet_info(&mut self) -> io::Result<()> {
+        if !self.0.local_addr()?.is_ipv4() || !self.0.peer_addr()?.is_ipv4() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "IPv4 packet info requires an IPv4 socket"));
+        }
+        set_integer_option(&self.0, IPPROTO_IP, IP_PKTINFO, 1)
+    }
+
+    /// Receive one record and classify its own optional IPv4 packet info.
+    /// Payload, timestamp, and drop count retain ordinary receive semantics.
+    /// Absence is distinct from truncated or invalid control metadata.
+    pub fn try_receive_with_ipv4_info(&mut self, dest: &mut [u8]) -> io::Result<Option<ReceivedIpv4Datagram>> {
+        self.receive_one(dest, |datagram, message, ancillary| {
+            let ingress = if message.flags & MSG_CTRUNC != 0 {
+                Ipv4DatagramIngress::TruncatedControl
+            } else {
+                // SAFETY: receive_one validated the native length against
+                // this live, initialized buffer before invoking the closure.
+                let bytes = unsafe {
+                    core::slice::from_raw_parts(ancillary.as_ptr().cast(), message.ancillary_len)
+                };
+                parse_ipv4_ingress(bytes)
+            };
+            ReceivedIpv4Datagram { datagram, ingress }
+        })
+    }
+
+    fn receive_one<T>(
+        &mut self,
+        dest: &mut [u8],
+        finish: impl FnOnce(ReceivedDatagram, &Message, &[usize; CONTROL_WORDS]) -> T,
+    ) -> io::Result<Option<T>> {
         // A word-aligned, zero-initialized ancillary area: native padding
         // is never interpreted as a timestamp or exposed to callers.
         let mut ancillary = [0_usize; CONTROL_WORDS];
@@ -247,7 +309,8 @@ impl TimestampedUdp {
                 Err(error)
             };
         }
-        decode_datagram(count as usize, dest.len(), &message, &ancillary).map(Some)
+        let report = decode_datagram(count as usize, dest.len(), &message, &ancillary)?;
+        Ok(Some(finish(report, &message, &ancillary)))
     }
 
     /// Drain at most eight already-ready datagrams with one native
@@ -742,11 +805,15 @@ fn require_individual_udp_records(socket: &UdpSocket) -> io::Result<()> {
 }
 
 fn set_socket_int(socket: &UdpSocket, option: i32, value: i32) -> io::Result<()> {
+    set_integer_option(socket, SOL_SOCKET, option, value)
+}
+
+fn set_integer_option(socket: &UdpSocket, level: i32, option: i32, value: i32) -> io::Result<()> {
     // SAFETY: exact Linux/Bionic integer option, live own V4/V6 UDP fd.
     let status = unsafe {
         setsockopt(
             socket.as_raw_fd(),
-            SOL_SOCKET,
+            level,
             option,
             ptr::from_ref(&value).cast(),
             size_of::<i32>() as u32,
@@ -773,6 +840,34 @@ fn take_control_record<'a>(bytes: &mut &'a [u8]) -> Option<(i32, i32, &'a [u8])>
     let aligned = len.checked_add(word - 1)? & !(word - 1);
     *bytes = &current[aligned.min(current.len())..];
     Some((level, kind, payload))
+}
+
+fn parse_ipv4_ingress(mut bytes: &[u8]) -> Ipv4DatagramIngress {
+    let mut found = None;
+    while !bytes.is_empty() {
+        let Some((level, kind, payload)) = take_control_record(&mut bytes) else {
+            return Ipv4DatagramIngress::InvalidControl;
+        };
+        if (level, kind) != (IPPROTO_IP, IP_PKTINFO) {
+            continue;
+        }
+        let Ok(raw) = <[u8; 12]>::try_from(payload) else {
+            return Ipv4DatagramIngress::InvalidControl;
+        };
+        let number = i32::from_ne_bytes([raw[0], raw[1], raw[2], raw[3]]);
+        let Some(interface_index) = u32::try_from(number).ok().and_then(core::num::NonZeroU32::new) else {
+            return Ipv4DatagramIngress::InvalidControl;
+        };
+        let present = Ipv4PacketInfo {
+            interface_index,
+            local_address: Ipv4Addr::new(raw[4], raw[5], raw[6], raw[7]),
+            header_destination: Ipv4Addr::new(raw[8], raw[9], raw[10], raw[11]),
+        };
+        if found.replace(present).is_some() {
+            return Ipv4DatagramIngress::InvalidControl;
+        }
+    }
+    found.map_or(Ipv4DatagramIngress::Absent, Ipv4DatagramIngress::Present)
 }
 
 fn parse_ancillary(mut bytes: &[u8]) -> (DatagramStamp, DatagramQueueDrops) {
@@ -820,6 +915,28 @@ fn parse_ancillary(mut bytes: &[u8]) -> (DatagramStamp, DatagramQueueDrops) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ipv4_ingress_preserves_network_order_and_rejects_duplicate_control() {
+        let mut record = Vec::new();
+        record.extend((CMSG_HEADER + 12).to_ne_bytes());
+        record.extend(IPPROTO_IP.to_ne_bytes());
+        record.extend(IP_PKTINFO.to_ne_bytes());
+        record.extend(7i32.to_ne_bytes());
+        record.extend([127, 0, 0, 2, 198, 51, 100, 6]);
+        let alignment = size_of::<usize>();
+        record.resize(record.len().div_ceil(alignment) * alignment, 0);
+        assert_eq!(parse_ipv4_ingress(&record), Ipv4DatagramIngress::Present(Ipv4PacketInfo {
+            interface_index: core::num::NonZeroU32::new(7).unwrap(),
+            local_address: Ipv4Addr::new(127, 0, 0, 2),
+            header_destination: Ipv4Addr::new(198, 51, 100, 6),
+        }));
+        assert_eq!(parse_ipv4_ingress(&record[..CMSG_HEADER + 10]), Ipv4DatagramIngress::InvalidControl);
+        let copy = record.clone();
+        record.extend(copy);
+        assert_eq!(parse_ipv4_ingress(&record), Ipv4DatagramIngress::InvalidControl);
+        assert_eq!(parse_ipv4_ingress(&[]), Ipv4DatagramIngress::Absent);
+    }
 
     #[test]
     fn udp_peek_distinguishes_empty_queue_and_empty_packet_without_consuming_either() {

@@ -915,3 +915,37 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyUdpGroAd
     };
     check().err().unwrap_or(0)
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateIpv4Ingress(
+    _: *mut c_void, _: *mut c_void,
+) -> i32 {
+    use std::{net::{Ipv4Addr, UdpSocket}, time::{Duration, Instant}};
+    use lutin_android_bridge::native::{DatagramStamp, Ipv4DatagramIngress, TimestampedUdp};
+    let check = || -> Result<(), i32> {
+        let sender = UdpSocket::bind("127.0.0.1:0").map_err(|_| 1)?;
+        let receiver = UdpSocket::bind("127.0.0.1:0").map_err(|_| 2)?;
+        sender.connect(receiver.local_addr().map_err(|_| 3)?).map_err(|_| 4)?;
+        receiver.connect(sender.local_addr().map_err(|_| 5)?).map_err(|_| 6)?;
+        let mut receiver = TimestampedUdp::new(receiver).map_err(|_| 7)?;
+        receiver.enable_ipv4_packet_info().map_err(|_| 8)?;
+        let mut bytes = [0x6d_u8; 8];
+        if receiver.try_receive_with_ipv4_info(&mut bytes).map_err(|_| 9)?.is_some() { return Err(10); }
+        sender.send(b"info").map_err(|_| 11)?;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let receipt = loop {
+            if let Some(receipt) = receiver.try_receive_with_ipv4_info(&mut bytes).map_err(|_| 12)? { break receipt; }
+            if Instant::now() >= deadline { return Err(13); }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let Ipv4DatagramIngress::Present(info) = receipt.ingress else { return Err(14) };
+        if info.local_address != Ipv4Addr::LOCALHOST || info.header_destination != Ipv4Addr::LOCALHOST
+            || receipt.datagram.copied != 4 || receipt.datagram.payload_truncated
+            || !matches!(receipt.datagram.stamp, DatagramStamp::Realtime(_)) || &bytes != b"infommmm"
+        {
+            return Err(15);
+        }
+        Ok(())
+    };
+    check().err().unwrap_or(0)
+}
