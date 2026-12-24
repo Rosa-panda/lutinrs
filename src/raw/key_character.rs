@@ -16,6 +16,7 @@ pub enum AppKeyCharacter {
 pub enum AppKeyCharacterError {
     Jni(Error),
     InvalidScalar,
+    UnsupportedCompositionOperand,
 }
 
 impl From<Error> for AppKeyCharacterError {
@@ -27,6 +28,7 @@ impl core::fmt::Display for AppKeyCharacterError {
         match self {
             Self::Jni(error) => core::fmt::Display::fmt(error, f),
             Self::InvalidScalar => f.write_str("Android key mapping did not return a Unicode scalar"),
+            Self::UnsupportedCompositionOperand => f.write_str("dead-key composition requires nonzero BMP scalars"),
         }
     }
 }
@@ -35,7 +37,7 @@ impl std::error::Error for AppKeyCharacterError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Jni(error) => Some(error),
-            Self::InvalidScalar => None,
+            Self::InvalidScalar | Self::UnsupportedCompositionOperand => None,
         }
     }
 }
@@ -57,7 +59,58 @@ fn decode(raw: i32) -> Result<AppKeyCharacter, AppKeyCharacterError> {
     })
 }
 
+fn composition_operand(character: char) -> Result<i32, AppKeyCharacterError> {
+    let value = character as u32;
+    // AOSP KeyCharacterMap packs the operands into a cache key and puts the
+    // base in one UTF-16 code unit. Reject outside that domain before JNI.
+    if !(1..=0xffff).contains(&value) {
+        return Err(AppKeyCharacterError::UnsupportedCompositionOperand);
+    }
+    Ok(value as i32)
+}
+
 impl Env<'_> {
+    /// Ask Android to combine one dead accent with one base character.
+    /// No combination returns None; the caller decides how to keep the
+    /// original inputs. This is not IME or multi-character normalization.
+    /// Null and supplementary characters are rejected before JNI because
+    /// the platform's historical implementation packs UTF-16 code units.
+    pub fn compose_app_dead_key(
+        &self,
+        accent: char,
+        base: char,
+    ) -> Result<Option<char>, AppKeyCharacterError> {
+        let accent = composition_operand(accent)?;
+        let base = composition_operand(base)?;
+        let class = self.find_class(c"android/view/KeyCharacterMap")?;
+        let table = self.ready_table()?;
+        // SAFETY: JNI slot layouts are checked against NDK headers.
+        let (get, call) = unsafe {
+            (
+                addr_of!((*table).get_static_method_id).read(),
+                addr_of!((*table).call_static_int_method_a).read(),
+            )
+        };
+        let get = get.ok_or(Error::MissingFunction("GetStaticMethodID"))?;
+        let call = call.ok_or(Error::MissingFunction("CallStaticIntMethodA"))?;
+        let raw_class = class.0.ptr.as_ptr();
+        // SAFETY: exact SDK static method on the frame-local class.
+        let id = unsafe {
+            get(self.ptr.as_ptr(), raw_class, c"getDeadChar".as_ptr(), c"(II)I".as_ptr())
+        };
+        let id = self.checked_pointer(id, "KeyCharacterMap.getDeadChar")?;
+        let args = [JValue { int: accent }, JValue { int: base }];
+        // SAFETY: the two JNI integers match the verified method descriptor.
+        let result = unsafe { call(self.ptr.as_ptr(), raw_class, id.as_ptr(), args.as_ptr()) };
+        if self.exception_pending()? {
+            return Err(Error::PendingException.into());
+        }
+        if result == 0 {
+            return Ok(None);
+        }
+        char::from_u32(result as u32).map(Some).ok_or(AppKeyCharacterError::InvalidScalar)
+    }
+
     /// Map one KeyEvent already delivered to this app. None uses the
     /// event's recorded meta state; Some uses exactly the supplied mask.
     /// This does not attach a listener, log events, compose IME text, or
@@ -97,6 +150,15 @@ impl Env<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dead_key_operands_never_alias_android_cache_words() {
+        assert_eq!(composition_operand('e'), Ok(101));
+        assert_eq!(composition_operand('\u{fffd}'), Ok(0xfffd));
+        for invalid in ['\0', '😀'] {
+            assert_eq!(composition_operand(invalid), Err(AppKeyCharacterError::UnsupportedCompositionOperand));
+        }
+    }
 
     #[test]
     fn distinguishes_unmapped_scalar_and_uncommitted_dead_accent() {

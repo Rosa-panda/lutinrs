@@ -554,6 +554,23 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     0
 }
 
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyOwnDeadKey(
+    raw: *mut c_void,
+    _: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::android::AppKeyCharacterError;
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 1 };
+    if env.compose_app_dead_key('`', 'e') != Ok(Some('è'))
+        || env.compose_app_dead_key('^', ' ') != Ok(Some('^'))
+        || env.compose_app_dead_key('^', '3') != Ok(None)
+        || env.compose_app_dead_key('`', '😀') != Err(AppKeyCharacterError::UnsupportedCompositionOperand)
+    {
+        return 2;
+    }
+    0
+}
+
 thread_local! {
     static RETAINED_JAVA_MOTION: std::cell::RefCell<Option<lutin_android_bridge::native::AppMotionSnapshot>> =
         const { std::cell::RefCell::new(None) };

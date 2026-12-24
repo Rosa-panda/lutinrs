@@ -139,6 +139,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
 
     private static native int verifyOwnKeyEvent(Object event, Object wrong);
     private static native int verifyOwnKeyCharacter(Object mapped, Object unmapped, Object wrong);
+    private static native int verifyOwnDeadKey();
 
     private static int checkOwnKeyCharacter() {
         android.view.KeyEvent mapped = new android.view.KeyEvent(1100L, 1125L,
@@ -1269,6 +1270,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             int keyCharacter = checkOwnKeyCharacter();
             if (keyCharacter == 0) result.putString("lutinrs_java_key_character", "verified app key character mapping with recorded and explicit meta state on ART");
             else result.putInt("lutinrs_java_key_character_failure", keyCharacter);
+            int deadKey = verifyOwnDeadKey();
+            if (deadKey == 0) result.putString("lutinrs_java_dead_key", "verified native calls to Android dead-key composition distinguish composed and uncombined characters");
+            else result.putInt("lutinrs_java_dead_key_failure", deadKey);
             int ownKey = checkOwnKeyEventCopy();
             if (ownKey == 0) result.putString("lutinrs_java_key", "verified app key metadata including device scan and flags with wrong Java type refusal on ART");
             else result.putInt("lutinrs_java_key_failure", ownKey);
