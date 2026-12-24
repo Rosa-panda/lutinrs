@@ -886,8 +886,10 @@ impl<T: PcmSample> AudioOutputStream<T> {
     pub fn request_pause(&mut self) -> Result<(), AudioError> {
         self.control("AAudioStream_requestPause", AAudioStream_requestPause)
     }
-    /// Flush native hardware queue only. Software PCM remains queued; close
-    /// and create a new stream/ring to discard it at a call boundary.
+    /// Flush the native hardware queue only. This neither requests nor
+    /// acknowledges a software discard. Producers can separately use
+    /// `PcmProducer::request_discard_queued`; it affects subsequent renders,
+    /// not audio already handed to this native stream.
     pub fn request_flush(&mut self) -> Result<(), AudioError> {
         self.control("AAudioStream_requestFlush", AAudioStream_requestFlush)
     }

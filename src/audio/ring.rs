@@ -85,12 +85,18 @@ impl<E: std::error::Error + 'static> std::error::Error for PcmGenerateError<E> {
 
 #[repr(align(64))]
 struct Cursor(AtomicUsize);
+
+// Zero means no request. A tag and the low cursor bits fit in a single
+// native word even on LP32. The live queue is far shorter than the modulus.
+const DISCARD_TAG: usize = 1 << (usize::BITS - 1);
+const DISCARD_CURSOR_MASK: usize = DISCARD_TAG - 1;
 struct Ring<T: PcmSample> {
     data: Box<[UnsafeCell<T>]>,
     frames: usize,
     channels: usize,
     head: Cursor,
     tail: Cursor,
+    discard: Cursor,
     input_closed: AtomicBool,
 }
 // SAFETY: only one Producer writes slots and one Consumer reads them. Head
@@ -141,6 +147,7 @@ pub fn pcm_ring<T: PcmSample>(
         channels,
         head: Cursor(AtomicUsize::new(0)),
         tail: Cursor(AtomicUsize::new(0)),
+        discard: Cursor(AtomicUsize::new(0)),
         input_closed: AtomicBool::new(false),
     });
     Ok((PcmProducer(Arc::clone(&inner)), PcmConsumer(inner)))
@@ -170,6 +177,23 @@ impl<T: PcmSample> PcmProducer<T> {
         let tail = self.0.tail.0.load(Ordering::Acquire);
         self.0.frames.saturating_sub(head.wrapping_sub(tail))
     }
+    /// Ask the consumer to drop only software frames published so far.
+    /// Requests may coalesce to the newest producer cursor. Frames pushed
+    /// after that cursor remain eligible for rendering. This is not a
+    /// synchronous flush or a native device-buffer discard; an in-flight
+    /// render may already have consumed old frames. Space is reclaimed by
+    /// the consumer, not by this call. A paused consumer must render again
+    /// before an outstanding request can take effect.
+    pub fn request_discard_queued(&mut self) -> Result<(), PcmRingError> {
+        if self.is_input_closed() {
+            return Err(PcmRingError::InputClosed);
+        }
+        let ring = &self.0;
+        let head = ring.head.0.load(Ordering::Relaxed);
+        ring.discard.0.store(DISCARD_TAG | (head & DISCARD_CURSOR_MASK), Ordering::Release);
+        Ok(())
+    }
+
     /// Accept a prefix of whole frames, up to available capacity. The
     /// unwritten suffix stays with the caller (no silent overwrite).
     pub fn push(&mut self, data: &[T]) -> Result<usize, PcmRingError> {
@@ -307,8 +331,24 @@ impl<T: PcmSample> PcmConsumer<T> {
         if !output.len().is_multiple_of(ring.channels) {
             return Err(PcmRingError::PartialFrame);
         }
-        let tail = ring.tail.0.load(Ordering::Relaxed);
+        let mut tail = ring.tail.0.load(Ordering::Relaxed);
+        let discard = if ring.discard.0.load(Ordering::Relaxed) == 0 {
+            0
+        } else {
+            // Acquire the latest request before sampling head. Only this
+            // consumer clears requests. A racing later store stays pending.
+            ring.discard.0.swap(0, Ordering::Acquire)
+        };
         let head = ring.head.0.load(Ordering::Acquire);
+        let queued = head.wrapping_sub(tail).min(ring.frames);
+        if discard != 0 {
+            let skip = (discard & DISCARD_CURSOR_MASK).wrapping_sub(tail) & DISCARD_CURSOR_MASK;
+            // Do not move backwards if a previous render or an app gate
+            // already passed the cutoff. Never advance beyond published head.
+            if skip <= queued {
+                tail = tail.wrapping_add(skip);
+            }
+        }
         let count = (output.len() / ring.channels).min(head.wrapping_sub(tail).min(ring.frames));
         let index = tail & (ring.frames - 1);
         let first = count.min(ring.frames - index);
@@ -338,6 +378,43 @@ impl<T: PcmSample> PcmConsumer<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn software_discard_coalesces_across_cursor_wrap_without_dropping_new_pcm() {
+        let (mut producer, mut consumer) = pcm_ring::<i16>(8, 2).unwrap();
+        let origin = usize::MAX - 2;
+        producer.0.head.0.store(origin, Ordering::Relaxed);
+        producer.0.tail.0.store(origin, Ordering::Relaxed);
+        assert_eq!(producer.push(&[1, -1, 2, -2]), Ok(2));
+        producer.request_discard_queued().unwrap();
+        assert_eq!(producer.push(&[3, -3]), Ok(1));
+        producer.request_discard_queued().unwrap(); // cutoff encoded at cursor zero
+        assert_eq!(producer.push(&[4, -4, 5, -5]), Ok(2));
+        assert_eq!(producer.free_frames(), 3);
+        let mut output = [9_i16; 8];
+        assert_eq!(consumer.render(&mut output), Ok(2));
+        assert_eq!(output, [4, -4, 5, -5, 0, 0, 0, 0]);
+        assert_eq!(producer.free_frames(), 8);
+    }
+
+    #[test]
+    fn software_discard_never_rewinds_a_consumer_that_already_passed_the_cutoff() {
+        let (mut producer, mut consumer) = pcm_ring::<i16>(4, 1).unwrap();
+        assert_eq!(producer.push(&[1, 2]), Ok(2));
+        producer.request_discard_queued().unwrap();
+        assert_eq!(producer.push(&[3]), Ok(1));
+        consumer.discard_pending(); // e.g. a closed playback gate already dropped these
+        assert_eq!(producer.push(&[4]), Ok(1));
+        let mut output = [9_i16; 3];
+        assert_eq!(consumer.render(&mut output), Ok(1));
+        assert_eq!(output, [4, 0, 0]);
+        assert_eq!(producer.push(&[5, 6, 7, 8]), Ok(4));
+        producer.request_discard_queued().unwrap();
+        assert_eq!(consumer.render(&mut []), Ok(0));
+        assert_eq!(producer.free_frames(), 4);
+        drop(consumer);
+        assert_eq!(producer.request_discard_queued(), Err(PcmRingError::InputClosed));
+    }
+
     #[test]
     fn pcm16_byte_push_handles_unaligned_stereo_wrap_and_backpressure() {
         let (mut producer, mut consumer) = pcm_ring::<i16>(4, 2).unwrap();

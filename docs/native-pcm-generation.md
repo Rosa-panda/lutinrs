@@ -22,3 +22,19 @@ source error separately from ring closure. The entire attempted prefix
 is discarded on failure even when one contiguous span had already been
 written. Existing published data remains available; the caller owns any
 external generator cursor or side effects.
+
+## Drop queued software PCM at a source boundary
+
+The sole producer can call `request_discard_queued` to mark its current
+write cursor. The consumer applies the newest observed cutoff before
+taking its next frames; incoming frames after that cutoff are not discarded
+by the request. The consumer alone advances its read cursor, using the
+same release step that safely returns storage to the producer. A request
+does not free space until the consumer processes it, and cannot recall
+frames from an in-flight render or from AAudio's native output buffer.
+Pause, native flush, and any app timeline reset stay explicit. This path
+does not allocate, block, or call JNI from the render callback. See
+[Rust atomic ordering](https://doc.rust-lang.org/std/sync/atomic/enum.Ordering.html)
+and [Linux SPSC circular-buffer ownership](https://www.kernel.org/doc/html/latest/core-api/circular-buffers.html).
+The patterned regression is software only; it is not a playback timing
+or acoustic result.

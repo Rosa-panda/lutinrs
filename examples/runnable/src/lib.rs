@@ -6614,6 +6614,19 @@ fn verify_native_audio_output(api_level: i32) -> Result<(), Box<dyn std::error::
         return Err("native smoke PCM generation lost stereo order around wrap".into());
     }
     log::info!("LutinRS verified direct PCM generation across wrap and bounded stereo publication");
+    generated.push(&[21, -21, 22, -22])?;
+    generated.request_discard_queued()?;
+    generated.push(&[23, -23])?;
+    generated.request_discard_queued()?;
+    generated.push(&[24, -24])?;
+    if generated.free_frames() != 0
+        || consume.render(&mut produced)? != 1
+        || produced != [24, -24, 0, 0, 0, 0, 0, 0]
+        || generated.free_frames() != 4
+    {
+        return Err("software PCM discard did not preserve the post-cutoff stereo frame".into());
+    }
+    log::info!("LutinRS verified software PCM discard preserves frames after its cutoff");
     stream.request_start()?;
     let started = stream.wait_for_start(Duration::from_millis(750))?;
     if started != PlaybackStartOutcome::Started {
