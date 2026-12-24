@@ -177,6 +177,18 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readSli
         }
         return 0;
     }
+    if scenario == 8 {
+        let whole = unsafe { env.read_selected_document_slice(context, &document, 15, |view| {
+            let mut bytes = [0xba; 16];
+            if view.len() != 15 || view.read_at(0, &mut bytes)? != 15
+                || &bytes[..15] != b"pre!abcdef!post" || bytes[15] != 0xba
+            {
+                return Err(std::io::Error::other("unknown whole regular file lost its exact bound"));
+            }
+            Ok(())
+        }) };
+        return if matches!(whole, Ok(Some(()))) { 0 } else { 21 };
+    }
     let mut called = false;
     // The non-exported provider exposes a known window in an isolated
     // synthetic file; sentinel bytes before and after must not be returned.
@@ -201,7 +213,7 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readSli
     match (scenario, called, receipt) {
         (0, true, Ok(Some(())))
         | (1, false, Err(DocumentSliceError::ByteLimit))
-        | (2, false, Err(DocumentSliceError::UnknownLength)) => 0,
+        | (2, false, Err(DocumentSliceError::ByteLimit)) => 0,
         _ => 5,
     }
 }

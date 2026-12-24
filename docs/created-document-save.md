@@ -179,12 +179,13 @@ and the [Android document metadata guide](https://developer.android.com/training
 
 For a document already selected by the app, use
 `read_selected_document_slice` off the Android main thread when the
-provider declares a finite `AssetFileDescriptor` window. Some providers
+provider declares a finite `AssetFileDescriptor` window or returns its
+whole-file, zero-offset form backed by a regular file. Some providers
 return a slice of a backing file, which the usual
 [openFileDescriptor contract](https://developer.android.com/reference/android/content/ContentResolver#openFileDescriptor(android.net.Uri,java.lang.String))
-does not accept. The bridge reads only the declared window through
-positional reads, never exposes the surrounding backing descriptor,
-and refuses unknown length or an extent larger than the caller's budget.
+does not accept. Positional reads stay within the declared window or
+verified whole-file size; the backing descriptor is never exposed and
+an extent larger than the caller's budget is refused.
 A zero-length extent is valid. The wrapper closes the provider asset on
 success, refusal, and unwind without persisting any additional access.
 
@@ -193,8 +194,8 @@ For importing that section into an app-private file,
 without building a Rust copy of the payload. The provider owns its
 descriptor until the transfer finishes; a successful close is required
 before handing back the uncommitted stage. The previous file remains
-visible until an explicit commit. Pipe-backed and unknown-length cases
-can continue using the separate document import interfaces.
+visible until an explicit commit. For pipes or other cases without a bounded regular extent, use the
+separate streaming document import interfaces.
 
 For a provider that may take time to open, use
 `read_selected_document_slice_with_open_cancel` or
@@ -225,3 +226,15 @@ from a row with unknown fields; a reported zero-byte size is known.
 Pass a UTF-16 copy budget appropriate for the UI (the library also caps
 the copy at 4096 units). The old `selected_document_size` still requests
 only size when the caller does not need the display name.
+
+### Provider whole files with unknown declared length
+
+The platform's whole-file `AssetFileDescriptor` form may report
+`UNKNOWN_LENGTH` and start at zero. The selected-document window reader
+then accepts only an opened regular file's current stat size, checked
+against the same byte budget and positional read limits. It does not use
+cursor metadata, guess an extent from the URI, or reinterpret a stream
+or an unknown nonzero offset. A short file during the read is still an
+error; this is not a guarantee that a provider keeps the bytes or size
+unchanged. Use the bounded streaming path for pipes. See
+[Android's whole-file descriptor contract](https://developer.android.com/reference/android/content/res/AssetFileDescriptor#UNKNOWN_LENGTH).

@@ -1,4 +1,4 @@
-//! Read only the explicit byte window returned for one selected document.
+//! Read only a provider-declared window or bounded whole regular file selected by the app.
 use super::{document_grants::document_resolver_uri, SelectedDocument};
 #[cfg(target_os = "android")]
 use super::DocumentOpenCancellation;
@@ -33,7 +33,7 @@ impl core::fmt::Display for DocumentSliceError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Bridge(error) | Self::Close(error) => error.fmt(f),
-            Self::UnknownLength => f.write_str("selected provider did not declare a finite byte window"),
+            Self::UnknownLength => f.write_str("selected provider did not supply a finite byte window or whole regular file"),
             Self::InvalidExtent => f.write_str("selected provider returned an invalid byte window"),
             Self::ByteLimit => f.write_str("selected document window exceeds caller byte budget"),
             Self::OpenSignalAlreadyUsed => f.write_str("document open signal has already been used"),
@@ -111,6 +111,22 @@ fn validate_window(start: i64, length: i64, max_bytes: u64) -> Result<(u64, u64)
     Ok((start as u64, length as u64))
 }
 
+fn whole_regular_window(
+    descriptor: BorrowedFd<'_>,
+    max_bytes: u64,
+) -> Result<(u64, u64), DocumentSliceError> {
+    let io_error = |error| DocumentSliceError::Read { error, close: None };
+    // Read only fstat metadata on this exact provider descriptor. The
+    // temporary duplicate owns no position changes and never escapes.
+    let file = std::fs::File::from(descriptor.try_clone_to_owned().map_err(io_error)?);
+    let metadata = file.metadata().map_err(io_error)?;
+    if !metadata.is_file() {
+        return Err(DocumentSliceError::UnknownLength);
+    }
+    let size = i64::try_from(metadata.len()).map_err(|_| DocumentSliceError::InvalidExtent)?;
+    validate_window(0, size, max_bytes)
+}
+
 impl Env<'_> {
     /// Stage an app-selected finite document subsection into one app-private
     /// destination without a Rust payload buffer. The provider must supply
@@ -163,8 +179,11 @@ impl Env<'_> {
 
     /// Read a provider-declared subsection for the app's explicitly selected
     /// document. Android still checks the current READ grant. This does not
-    /// persist a permission, detach the backing file or treat unknown length
-    /// as the rest of that file. Call off the Android main thread.
+    /// persist a permission or detach the backing file. For Android's
+    /// whole-file descriptor form (start zero, UNKNOWN_LENGTH), only an
+    /// actual regular file may supply its current bounded stat size.
+    /// Unknown nonzero offsets and streams are not treated as finite.
+    /// Call off the Android main thread.
     ///
     /// # Safety
     /// Context belongs to this app and JNI frame. The token is from the
@@ -264,7 +283,13 @@ impl Env<'_> {
                 let value = unsafe { wide(jni, afd.ptr.as_ptr(), getter.as_ptr(), ptr::null()) };
                 if self.exception_pending()? { Err(Error::PendingException) } else { Ok(value) }
             };
-            let (start, length) = validate_window(read_wide(start)?, read_wide(length)?, max_bytes)?;
+            let start = read_wide(start)?;
+            let declared = read_wide(length)?;
+            let explicit = match validate_window(start, declared, max_bytes) {
+                Ok(bounds) => Some(bounds),
+                Err(DocumentSliceError::UnknownLength) if start == 0 => None,
+                Err(error) => return Err(error),
+            };
             let wrapper = self.owned_ref(
                 unsafe { object(jni, afd.ptr.as_ptr(), fd_ref.as_ptr(), ptr::null()) },
                 delete, "document window descriptor",
@@ -278,7 +303,16 @@ impl Env<'_> {
             }
             // The HRTB bounds the borrow to this call; close occurs only
             // after it returns, and the callback cannot access the raw fd.
-            let window = SelectedDocumentSlice { fd: unsafe { BorrowedFd::borrow_raw(raw) }, start, length };
+            let fd = unsafe { BorrowedFd::borrow_raw(raw) };
+            let bounds = match explicit {
+                Some(bounds) => bounds,
+                None => match whole_regular_window(fd, max_bytes) {
+                    Ok(bounds) => bounds,
+                    Err(DocumentSliceError::Read { error, .. }) => return Ok(Err(error)),
+                    Err(error) => return Err(error),
+                },
+            };
+            let window = SelectedDocumentSlice { fd, start: bounds.0, length: bounds.1 };
             Ok(read(window))
         }));
         // Close the AssetFileDescriptor, not its borrowed subobject. If
@@ -320,6 +354,22 @@ fn declared_extent_budget_keeps_unknown_zero_and_overflow_distinct() {
     assert!(matches!(validate_window(i64::MAX, 1, 100), Err(DocumentSliceError::InvalidExtent)));
     assert!(matches!(validate_window(10, 9, 8), Err(DocumentSliceError::ByteLimit)));
     assert!(matches!(validate_window(10, 0, 0), Ok((10, 0))));
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn unknown_whole_extent_uses_only_regular_file_metadata_and_retains_budget() {
+    use std::{fs, io::{Seek, SeekFrom}, os::{fd::AsFd, unix::net::UnixStream}};
+    let path = std::env::temp_dir().join(format!("lutinrs-whole-window-{}", std::process::id()));
+    fs::write(&path, b"eight123").unwrap();
+    let mut file = fs::File::open(&path).unwrap();
+    fs::remove_file(path).unwrap();
+    file.seek(SeekFrom::Start(3)).unwrap();
+    assert!(matches!(whole_regular_window(file.as_fd(), 8), Ok((0, 8))));
+    assert!(matches!(whole_regular_window(file.as_fd(), 7), Err(DocumentSliceError::ByteLimit)));
+    assert_eq!(file.stream_position().unwrap(), 3);
+    let (socket, _peer) = UnixStream::pair().unwrap();
+    assert!(matches!(whole_regular_window(socket.as_fd(), 8), Err(DocumentSliceError::UnknownLength)));
 }
 
 #[cfg(all(test, target_os = "linux"))]

@@ -138,8 +138,8 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
             try (java.io.FileOutputStream output = new java.io.FileOutputStream(backing)) {
                 output.write("pre!abcdef!post".getBytes(StandardCharsets.UTF_8));
             }
-            for (int scenario = 0; scenario < 7; scenario++) {
-                SliceProbe probe = new SliceProbe(backing, scenario == 2);
+            for (int scenario : new int[] {0, 1, 2, 3, 4, 5, 6, 8}) {
+                SliceProbe probe = new SliceProbe(backing, scenario == 2 || scenario == 8);
                 if (!SLICE.compareAndSet(null, probe)) throw new IllegalStateException("slice already open");
                 try {
                     int status = readSliceFixture(context, new Intent().setData(SLICE_URI), scenario);
