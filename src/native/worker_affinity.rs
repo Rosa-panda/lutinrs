@@ -9,7 +9,37 @@ const WORDS: usize = LIMIT / WORD_BITS;
 #[link(name = "c")]
 unsafe extern "C" {
     fn sched_getaffinity(pid: i32, bytes: usize, mask: *mut c_void) -> i32;
+    fn sched_getcpu() -> i32;
     fn sched_setaffinity(pid: i32, bytes: usize, mask: *const c_void) -> i32;
+}
+
+/// Read the logical CPU executing the calling worker at this instant.
+/// This is independent of its allowed affinity mask. The caller may be
+/// migrated again immediately after the observation.
+pub fn current_worker_cpu() -> io::Result<usize> {
+    // SAFETY: the public libc call observes only the calling thread.
+    let cpu = unsafe { sched_getcpu() };
+    usize::try_from(cpu).map_err(|_| io::Error::last_os_error())
+}
+
+/// The two observed endpoints of one synchronous calling-worker operation.
+/// Equal observations do not rule out intermediate migration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkerCpuEndpoints {
+    pub before: usize,
+    pub after: usize,
+}
+
+/// Observe the same worker before and after running the operation once.
+/// Neither observation changes affinity. An observation failure does not
+/// prevent the operation and is returned separately from its result.
+pub fn observe_worker_cpu_endpoints<T>(
+    work: impl FnOnce() -> T,
+) -> (T, io::Result<WorkerCpuEndpoints>) {
+    let before = current_worker_cpu();
+    let result = work();
+    let after = current_worker_cpu();
+    (result, before.and_then(|before| after.map(|after| WorkerCpuEndpoints { before, after })))
 }
 
 /// CPU IDs in a fixed native-word mask. CPUs are a kernel allowance, not
@@ -189,8 +219,12 @@ mod tests {
             let previous = current_worker_cpu_mask().unwrap();
             let index = previous.cpus().next().unwrap();
             let one = WorkerCpuMask::from_cpus(&[index]).unwrap();
-            let outcome = with_narrowed_worker_affinity(&one, current_worker_cpu_mask).unwrap();
-            assert_eq!(outcome.result.unwrap(), one);
+            let outcome = with_narrowed_worker_affinity(&one, || {
+                observe_worker_cpu_endpoints(current_worker_cpu_mask)
+            }).unwrap();
+            let (mask, endpoints) = outcome.result;
+            assert_eq!(mask.unwrap(), one);
+            assert_eq!(endpoints.unwrap(), WorkerCpuEndpoints { before: index, after: index });
             outcome.restoration.unwrap();
             assert_eq!(current_worker_cpu_mask().unwrap(), previous);
             let panicked = std::panic::catch_unwind(|| {

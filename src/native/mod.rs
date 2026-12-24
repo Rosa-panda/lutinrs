@@ -331,7 +331,11 @@ pub use tcp_transport_info::{
 #[cfg(any(target_os = "android", target_os = "linux"))]
 mod worker_affinity;
 #[cfg(any(target_os = "android", target_os = "linux"))]
-pub use worker_affinity::{current_worker_cpu_mask, with_narrowed_worker_affinity, WorkerAffinityOutcome, WorkerAffinityStartError, WorkerCpuMask};
+pub use worker_affinity::{
+    current_worker_cpu, current_worker_cpu_mask, observe_worker_cpu_endpoints,
+    with_narrowed_worker_affinity, WorkerAffinityOutcome, WorkerAffinityStartError,
+    WorkerCpuEndpoints, WorkerCpuMask,
+};
 #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
 mod thread_scheduling;
 #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]

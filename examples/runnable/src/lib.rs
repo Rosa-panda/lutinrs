@@ -6656,17 +6656,24 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
         }
         log::info!("LutinRS verified native permit cancellation preserves both fd signals and pending work");
         use lutin_android_bridge::native::{
-            current_worker_cpu_mask, with_narrowed_worker_affinity, WorkerCpuMask, WorkerResourceUsage,
+            current_worker_cpu_mask, observe_worker_cpu_endpoints, with_narrowed_worker_affinity,
+            WorkerCpuEndpoints, WorkerCpuMask, WorkerResourceUsage,
         };
         let original = current_worker_cpu_mask().map_err(|e| e.to_string())?;
         let first_cpu = original.cpus().next().ok_or("native worker has no allowed CPU")?;
         let target = WorkerCpuMask::from_cpus(&[first_cpu]).map_err(|e| e.to_string())?;
         let before_cpu_scope = WorkerResourceUsage::snapshot().map_err(|e| e.to_string())?;
         let scoped = with_narrowed_worker_affinity(&target, || {
-            Ok::<_, std::io::Error>((current_worker_cpu_mask()?, WorkerResourceUsage::snapshot()?))
+            observe_worker_cpu_endpoints(|| {
+                Ok::<_, std::io::Error>((current_worker_cpu_mask()?, WorkerResourceUsage::snapshot()?))
+            })
         }).map_err(|e| format!("{e}; restore after apply: {:?}", e.restoration))?;
         scoped.restoration.map_err(|e| e.to_string())?;
-        let (effective, in_cpu_scope) = scoped.result.map_err(|e| e.to_string())?;
+        let (measured, endpoints) = scoped.result;
+        let (effective, in_cpu_scope) = measured.map_err(|e| e.to_string())?;
+        if endpoints.map_err(|e| e.to_string())? != (WorkerCpuEndpoints { before: first_cpu, after: first_cpu }) {
+            return Err("native worker placement escaped its single-CPU observation scope".into());
+        }
         in_cpu_scope.since(&before_cpu_scope).map_err(|e| e.to_string())?;
         if effective != target
             || current_worker_cpu_mask().map_err(|e| e.to_string())? != original
@@ -6675,6 +6682,7 @@ fn verify_native_looper() -> Result<(), Box<dyn std::error::Error>> {
         }
         log::info!("LutinRS verified scoped native worker CPU allowance readback and restoration");
         log::info!("LutinRS verified resource delta for the same native worker");
+        log::info!("LutinRS verified native worker CPU observations inside restored single-CPU scope");
 
         // An app-local one-shot timer must wake the native Looper, and
         // its owner (not a duplicate poll fd) consumes the kernel count.

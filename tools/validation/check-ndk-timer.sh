@@ -23,6 +23,7 @@ _Static_assert(sizeof(struct sched_param)==sizeof(int) && offsetof(struct sched_
                "sched_param layout");
 _Static_assert(PRIO_PROCESS == 0, "getpriority selection constants");
 TYPE(sched_getscheduler,int(*)(pid_t));
+TYPE(sched_getcpu,int(*)(void));
 TYPE(sched_getparam,int(*)(pid_t,struct sched_param*));
 TYPE(getpriority,int(*)(int,id_t));
 TYPE(sched_getaffinity,int(*)(pid_t,size_t,cpu_set_t*));
