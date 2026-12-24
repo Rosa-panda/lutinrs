@@ -15,6 +15,8 @@ TYPE(AConfiguration_copy,void(*)(AConfiguration*,AConfiguration*));
 TYPE(AConfiguration_diff,int32_t(*)(AConfiguration*,AConfiguration*));
 TYPE(AConfiguration_match,int32_t(*)(AConfiguration*,AConfiguration*));
 TYPE(AConfiguration_isBetterThan,int32_t(*)(AConfiguration*,AConfiguration*,AConfiguration*));
+TYPE(AConfiguration_setLanguage,void(*)(AConfiguration*,const char*));
+TYPE(AConfiguration_setCountry,void(*)(AConfiguration*,const char*));
 TYPE(AConfiguration_setOrientation,void(*)(AConfiguration*,int32_t));
 TYPE(AConfiguration_setUiModeNight,void(*)(AConfiguration*,int32_t));
 TYPE(AConfiguration_setScreenWidthDp,void(*)(AConfiguration*,int32_t));

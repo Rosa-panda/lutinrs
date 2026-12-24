@@ -1,5 +1,5 @@
 //! Public NDK resource-configuration snapshots and exact diff masks.
-use core::{ffi::c_void, marker::PhantomData, ptr::NonNull};
+use core::{ffi::{c_char, c_void}, marker::PhantomData, ptr::NonNull};
 use std::{io, rc::Rc};
 
 #[repr(C)]
@@ -20,6 +20,8 @@ unsafe extern "C" {
         current: *mut Configuration,
         requested: *mut Configuration,
     ) -> i32;
+    fn AConfiguration_setLanguage(config: *mut Configuration, language: *const c_char);
+    fn AConfiguration_setCountry(config: *mut Configuration, country: *const c_char);
     fn AConfiguration_setOrientation(config: *mut Configuration, orientation: i32);
     fn AConfiguration_setUiModeNight(config: *mut Configuration, night: i32);
     fn AConfiguration_setDensity(config: *mut Configuration, density: i32);
@@ -157,6 +159,39 @@ impl NativeConfiguration {
     /// An empty resource candidate: no qualifiers constrain the match.
     pub fn unqualified() -> io::Result<Self> {
         Self::allocate()
+    }
+
+    /// Create an otherwise unqualified native candidate with a two-letter
+    /// language and optional two-letter region. Input is case-normalized
+    /// ASCII, not a BCP-47 parser. For scripts, variants, or app locale changes
+    /// use the platform's separate locale APIs instead.
+    ///
+    /// Start with a fresh configuration rather than overwriting part of an
+    /// existing locale, which would leave unrelated native qualifiers intact.
+    /// This creates resource matching data only; it does not change device
+    /// or application language.
+    pub fn legacy_locale_candidate(language: &str, region: Option<&str>) -> io::Result<Self> {
+        fn letters(value: &str) -> io::Result<[u8; 2]> {
+            let [first, second] = value.as_bytes() else {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected two ASCII locale letters"));
+            };
+            if !first.is_ascii_alphabetic() || !second.is_ascii_alphabetic() {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected two ASCII locale letters"));
+            }
+            Ok([*first, *second])
+        }
+        let language = letters(language)?.map(|b| b.to_ascii_lowercase());
+        let region = region.map(letters).transpose()?.map(|bytes| bytes.map(|b| b.to_ascii_uppercase()));
+        let candidate = Self::allocate()?;
+        // SAFETY: owned new configuration. The NDK methods copy exactly
+        // two bytes, not a NUL-terminated string.
+        unsafe {
+            AConfiguration_setLanguage(candidate.raw.as_ptr(), language.as_ptr().cast());
+            if let Some(region) = region {
+                AConfiguration_setCountry(candidate.raw.as_ptr(), region.as_ptr().cast());
+            }
+        }
+        Ok(candidate)
     }
 
     /// Set a resource candidate's orientation. Unknown observed values are

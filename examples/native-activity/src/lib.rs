@@ -264,6 +264,29 @@ fn verify_resource_render_qualifiers() -> std::io::Result<bool> {
         && cleared.width_dp == before.width_dp && cleared.smallest_width_dp == before.smallest_width_dp)
 }
 
+fn verify_legacy_locale_candidates() -> std::io::Result<bool> {
+    let request = NativeConfiguration::legacy_locale_candidate("EN", Some("us"))?;
+    let french = NativeConfiguration::legacy_locale_candidate("fr", Some("FR"))?;
+    let english = NativeConfiguration::legacy_locale_candidate("en", None)?;
+    let american = NativeConfiguration::legacy_locale_candidate("en", Some("US"))?;
+    let generic = NativeConfiguration::unqualified()?;
+    if NativeConfiguration::legacy_locale_candidate("en-US", None).is_ok()
+        || NativeConfiguration::legacy_locale_candidate("é", None).is_ok()
+        || NativeConfiguration::legacy_locale_candidate("en", Some("001")).is_ok()
+        || NativeConfiguration::legacy_locale_candidate("en", Some("U0")).is_ok()
+    {
+        return Ok(false);
+    }
+    if request.best_resource_match([&french]).is_some() {
+        return Ok(false);
+    }
+    let uses = |value: Option<&NativeConfiguration>, expected: &NativeConfiguration| {
+        value.is_some_and(|value| core::ptr::eq(value, expected))
+    };
+    Ok(uses(request.best_resource_match([&generic, &french, &english]), &english)
+        && uses(request.best_resource_match([&english, &french, &american]), &american))
+}
+
 const SAVED_MAGIC: &[u8; 8] = b"LRS\0ST\xff1";
 const SAVED_TAIL: [u8; 4] = [0, 0xff, 0x5a, 0xa5];
 
@@ -390,6 +413,14 @@ impl NativeActivityHandler for Demo {
         }
         if let Ok(message) = CString::new(format!(
             "LutinRS native density and direction qualifiers verified instance={id}"
+        )) {
+            log(&message);
+        }
+        if !verify_legacy_locale_candidates().map_err(|_| NativeActivityError::AppRejected)? {
+            return Err(NativeActivityError::AppRejected);
+        }
+        if let Ok(message) = CString::new(format!(
+            "LutinRS native language and region resource candidates verified instance={id}"
         )) {
             log(&message);
         }
