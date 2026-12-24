@@ -2,7 +2,7 @@
 use core::{ffi::c_void, mem::size_of, ptr};
 use std::{
     io,
-    net::{Ipv4Addr, UdpSocket},
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
     os::fd::{AsFd, AsRawFd, BorrowedFd},
 };
 
@@ -16,6 +16,9 @@ const SO_RXQ_OVFL: i32 = 40;
 const IPPROTO_UDP: i32 = 17;
 const IPPROTO_IP: i32 = 0;
 const IP_PKTINFO: i32 = 8;
+const IPPROTO_IPV6: i32 = 41;
+const IPV6_RECVPKTINFO: i32 = 49;
+const IPV6_PKTINFO: i32 = 50;
 const UDP_SEGMENT: i32 = 103;
 const UDP_GRO: i32 = 104;
 const ENOPROTOOPT: i32 = 92;
@@ -179,6 +182,25 @@ pub struct ReceivedIpv4Datagram {
     pub ingress: Ipv4DatagramIngress,
 }
 
+/// IPv6 ingress metadata for one datagram addressed to this socket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ipv6PacketInfo {
+    pub interface_index: core::num::NonZeroU32,
+    pub header_destination: Ipv6Addr,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ipv6DatagramIngress {
+    Present(Ipv6PacketInfo),
+    Absent,
+    TruncatedControl,
+    InvalidControl,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReceivedIpv6Datagram {
+    pub datagram: ReceivedDatagram,
+    pub ingress: Ipv6DatagramIngress,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DatagramBatchWait {
     /// Number of datagrams, not bytes. An empty datagram counts as one.
@@ -274,6 +296,33 @@ impl TimestampedUdp {
                 parse_ipv4_ingress(bytes)
             };
             ReceivedIpv4Datagram { datagram, ingress }
+        })
+    }
+
+    /// Opt in to native IPv6 packet destination/interface reports.
+    /// Excludes IPv4-mapped peers. Does not bind to an interface or
+    /// reconfigure this connection's route.
+    pub fn enable_ipv6_packet_info(&mut self) -> io::Result<()> {
+        let native_ipv6 = |address| matches!(address, SocketAddr::V6(v6) if v6.ip().to_ipv4_mapped().is_none());
+        if !native_ipv6(self.0.local_addr()?) || !native_ipv6(self.0.peer_addr()?) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "IPv6 packet info requires a native IPv6 socket"));
+        }
+        set_integer_option(&self.0, IPPROTO_IPV6, IPV6_RECVPKTINFO, 1)
+    }
+
+    /// Receive one record with its optional IPv6 ingress metadata.
+    pub fn try_receive_with_ipv6_info(&mut self, dest: &mut [u8]) -> io::Result<Option<ReceivedIpv6Datagram>> {
+        self.receive_one(dest, |datagram, message, ancillary| {
+            let ingress = if message.flags & MSG_CTRUNC != 0 {
+                Ipv6DatagramIngress::TruncatedControl
+            } else {
+                // SAFETY: receive_one validated this initialized native slice.
+                let bytes = unsafe {
+                    core::slice::from_raw_parts(ancillary.as_ptr().cast(), message.ancillary_len)
+                };
+                parse_ipv6_ingress(bytes)
+            };
+            ReceivedIpv6Datagram { datagram, ingress }
         })
     }
 
@@ -842,32 +891,58 @@ fn take_control_record<'a>(bytes: &mut &'a [u8]) -> Option<(i32, i32, &'a [u8])>
     Some((level, kind, payload))
 }
 
-fn parse_ipv4_ingress(mut bytes: &[u8]) -> Ipv4DatagramIngress {
+fn find_single_control(
+    mut bytes: &[u8], expected_level: i32, expected_kind: i32,
+) -> Result<Option<&[u8]>, ()> {
     let mut found = None;
     while !bytes.is_empty() {
-        let Some((level, kind, payload)) = take_control_record(&mut bytes) else {
-            return Ipv4DatagramIngress::InvalidControl;
-        };
-        if (level, kind) != (IPPROTO_IP, IP_PKTINFO) {
-            continue;
-        }
-        let Ok(raw) = <[u8; 12]>::try_from(payload) else {
-            return Ipv4DatagramIngress::InvalidControl;
-        };
-        let number = i32::from_ne_bytes([raw[0], raw[1], raw[2], raw[3]]);
-        let Some(interface_index) = u32::try_from(number).ok().and_then(core::num::NonZeroU32::new) else {
-            return Ipv4DatagramIngress::InvalidControl;
-        };
-        let present = Ipv4PacketInfo {
-            interface_index,
-            local_address: Ipv4Addr::new(raw[4], raw[5], raw[6], raw[7]),
-            header_destination: Ipv4Addr::new(raw[8], raw[9], raw[10], raw[11]),
-        };
-        if found.replace(present).is_some() {
-            return Ipv4DatagramIngress::InvalidControl;
+        let (level, kind, payload) = take_control_record(&mut bytes).ok_or(())?;
+        if (level, kind) == (expected_level, expected_kind) && found.replace(payload).is_some() {
+            return Err(());
         }
     }
-    found.map_or(Ipv4DatagramIngress::Absent, Ipv4DatagramIngress::Present)
+    Ok(found)
+}
+
+fn parse_ipv4_ingress(bytes: &[u8]) -> Ipv4DatagramIngress {
+    let payload = match find_single_control(bytes, IPPROTO_IP, IP_PKTINFO) {
+        Ok(Some(payload)) => payload,
+        Ok(None) => return Ipv4DatagramIngress::Absent,
+        Err(()) => return Ipv4DatagramIngress::InvalidControl,
+    };
+    let Ok(raw) = <[u8; 12]>::try_from(payload) else {
+        return Ipv4DatagramIngress::InvalidControl;
+    };
+    let number = i32::from_ne_bytes([raw[0], raw[1], raw[2], raw[3]]);
+    let Some(interface_index) = u32::try_from(number).ok().and_then(core::num::NonZeroU32::new) else {
+        return Ipv4DatagramIngress::InvalidControl;
+    };
+    Ipv4DatagramIngress::Present(Ipv4PacketInfo {
+        interface_index,
+        local_address: Ipv4Addr::new(raw[4], raw[5], raw[6], raw[7]),
+        header_destination: Ipv4Addr::new(raw[8], raw[9], raw[10], raw[11]),
+    })
+}
+
+fn parse_ipv6_ingress(bytes: &[u8]) -> Ipv6DatagramIngress {
+    let payload = match find_single_control(bytes, IPPROTO_IPV6, IPV6_PKTINFO) {
+        Ok(Some(payload)) => payload,
+        Ok(None) => return Ipv6DatagramIngress::Absent,
+        Err(()) => return Ipv6DatagramIngress::InvalidControl,
+    };
+    let Ok(raw) = <[u8; 20]>::try_from(payload) else {
+        return Ipv6DatagramIngress::InvalidControl;
+    };
+    let number = u32::from_ne_bytes([raw[16], raw[17], raw[18], raw[19]]);
+    let Some(interface_index) = core::num::NonZeroU32::new(number) else {
+        return Ipv6DatagramIngress::InvalidControl;
+    };
+    let mut address = [0_u8; 16];
+    address.copy_from_slice(&raw[..16]);
+    Ipv6DatagramIngress::Present(Ipv6PacketInfo {
+        interface_index,
+        header_destination: Ipv6Addr::from(address),
+    })
 }
 
 fn parse_ancillary(mut bytes: &[u8]) -> (DatagramStamp, DatagramQueueDrops) {
@@ -915,6 +990,28 @@ fn parse_ancillary(mut bytes: &[u8]) -> (DatagramStamp, DatagramQueueDrops) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ipv6_ingress_preserves_address_bytes_and_native_index_order() {
+        let mut record = Vec::new();
+        record.extend((CMSG_HEADER + 20).to_ne_bytes());
+        record.extend(IPPROTO_IPV6.to_ne_bytes());
+        record.extend(IPV6_PKTINFO.to_ne_bytes());
+        let address = Ipv6Addr::new(0x2001, 0x0db8, 0, 1, 2, 3, 4, 5);
+        record.extend(address.octets());
+        record.extend(100u32.to_ne_bytes());
+        let alignment = size_of::<usize>();
+        record.resize(record.len().div_ceil(alignment) * alignment, 0);
+        assert_eq!(parse_ipv6_ingress(&record), Ipv6DatagramIngress::Present(Ipv6PacketInfo {
+            interface_index: core::num::NonZeroU32::new(100).unwrap(),
+            header_destination: address,
+        }));
+        assert_eq!(parse_ipv6_ingress(&record[..CMSG_HEADER + 19]), Ipv6DatagramIngress::InvalidControl);
+        let copy = record.clone();
+        record.extend(copy);
+        assert_eq!(parse_ipv6_ingress(&record), Ipv6DatagramIngress::InvalidControl);
+        assert_eq!(parse_ipv6_ingress(&[]), Ipv6DatagramIngress::Absent);
+    }
 
     #[test]
     fn ipv4_ingress_preserves_network_order_and_rejects_duplicate_control() {

@@ -329,7 +329,7 @@ pub use performance_hint::{with_current_hint_worker, AppHintWorker, AppHintWorke
 #[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
 mod datagram_timestamp;
 #[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
-pub use datagram_timestamp::{next_udp_datagram_size, ConnectedUdpBatchSender, DatagramBatchWait, DatagramParts, DatagramSendWait, MAX_CONNECTED_DATAGRAM_SEND_BATCH, DatagramQueueDrops, DatagramRealtime, DatagramStamp, ReceivedDatagram, Ipv4PacketInfo, Ipv4DatagramIngress, ReceivedIpv4Datagram, TimestampedUdp, TcpInqRead, TcpInqReader, TcpInqWait, TcpReceiveQueueHint, MAX_TCP_INQ_READ_VECTORS, MAX_TIMESTAMPED_DATAGRAM_BATCH};
+pub use datagram_timestamp::{next_udp_datagram_size, ConnectedUdpBatchSender, DatagramBatchWait, DatagramParts, DatagramSendWait, MAX_CONNECTED_DATAGRAM_SEND_BATCH, DatagramQueueDrops, DatagramRealtime, DatagramStamp, ReceivedDatagram, Ipv4PacketInfo, Ipv4DatagramIngress, ReceivedIpv4Datagram, Ipv6PacketInfo, Ipv6DatagramIngress, ReceivedIpv6Datagram, TimestampedUdp, TcpInqRead, TcpInqReader, TcpInqWait, TcpReceiveQueueHint, MAX_TCP_INQ_READ_VECTORS, MAX_TIMESTAMPED_DATAGRAM_BATCH};
 #[cfg(any(target_os = "android", target_os = "linux"))]
 mod udp_path_mtu;
 #[cfg(any(target_os = "android", target_os = "linux"))]
