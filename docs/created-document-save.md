@@ -238,3 +238,19 @@ or an unknown nonzero offset. A short file during the read is still an
 error; this is not a guarantee that a provider keeps the bytes or size
 unchanged. Use the bounded streaming path for pipes. See
 [Android's whole-file descriptor contract](https://developer.android.com/reference/android/content/res/AssetFileDescriptor#UNKNOWN_LENGTH).
+
+### Scatter from a finite provider window
+
+`SelectedDocumentSlice::read_vectored_at` fills up to sixteen nonempty
+mutable slices using the same bounded positional native helper as
+stored APK assets. Empty slices are skipped. Only remaining window
+bytes can be written, the descriptor cursor stays put, and an early
+provider EOF before the declared end is an error if bytes were
+requested. The method does not expose the provider descriptor or change
+the selected URI grant. Reads can still block; use an app worker.
+
+Linux tests a real backing file with distinct surrounding bytes and
+checks its cursor; API 35 checks an app-selected synthetic provider
+subsection and untouched suffix. No user document was read.
+See [Bionic preadv64](https://android.googlesource.com/platform/bionic/+/master/libc/include/sys/uio.h)
+and [preadv](https://man7.org/linux/man-pages/man2/preadv.2.html).

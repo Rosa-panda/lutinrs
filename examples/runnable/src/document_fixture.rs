@@ -237,6 +237,18 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_readSli
             {
                 return Err(std::io::Error::other("document window end was not enforced"));
             }
+            use std::io::IoSliceMut;
+            let mut header = [0xa7_u8; 2];
+            let mut tail = [0x5a_u8; 5];
+            let mut slices = [IoSliceMut::new(&mut header), IoSliceMut::new(&mut []), IoSliceMut::new(&mut tail)];
+            if view.read_vectored_at(1, &mut slices)? != 5
+                || &slices[0][..] != b"bc" || &slices[2][..3] != b"def"
+                || slices[2][3..] != [0x5a; 2] || view.read_vectored_at(6, &mut slices)? != 0
+                || view.read_vectored_at(7, &mut slices).err().map(|e| e.kind())
+                    != Some(std::io::ErrorKind::InvalidInput)
+            {
+                return Err(std::io::Error::other("document scatter range or untouched suffix changed"));
+            }
             Ok(())
         })
     };

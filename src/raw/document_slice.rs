@@ -60,6 +60,32 @@ impl SelectedDocumentSlice<'_> {
     pub const fn len(&self) -> u64 { self.length }
     pub const fn is_empty(&self) -> bool { self.length == 0 }
 
+    /// Fill at most sixteen nonempty output slices with one positional
+    /// scatter read. Nothing is read past the declared window or into
+    /// unused output. The provider's shared descriptor cursor is unchanged.
+    /// At the window end or with all empty slices, returns zero. If the
+    /// provider reaches EOF before the window end on a nonempty read,
+    /// reports UnexpectedEof.
+    #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+    pub fn read_vectored_at(
+        &self, position: u64, output: &mut [io::IoSliceMut<'_>],
+    ) -> io::Result<usize> {
+        let left = self.length.checked_sub(position)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "document offset past window"))?;
+        let start = self.start + position;
+        loop {
+            match super::super::positioned_io::read_bounded_at(self.fd, start, left, output) {
+                Ok(read) if read.bytes == 0 && read.requested != 0 => {
+                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "provider shortened declared window"));
+                }
+                Ok(read) => return Ok(read.bytes),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+
     /// Read at most the remaining window bytes without moving the provider
     /// descriptor offset or touching unused destination bytes. A short
     /// positive read is possible; zero before the declared boundary is
@@ -391,6 +417,21 @@ fn pread_keeps_both_backing_boundaries_and_the_shared_cursor() {
         assert_eq!(window.read_at(8, &mut output).unwrap_err().kind(), io::ErrorKind::InvalidInput);
         let short = SelectedDocumentSlice { fd: backing.as_fd(), start: 20, length: 4 };
         assert_eq!(short.read_at(0, &mut output).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        #[cfg(target_env = "gnu")]
+        {
+            use std::io::IoSliceMut;
+            let mut lead = [0xa5_u8; 3];
+            let mut tail = [0x5a_u8; 7];
+            let mut slots = [IoSliceMut::new(&mut lead), IoSliceMut::new(&mut []), IoSliceMut::new(&mut tail)];
+            assert_eq!(window.read_vectored_at(1, &mut slots).unwrap(), 6);
+            assert_eq!(&slots[0][..], b"AYL");
+            assert_eq!(&slots[2][..3], b"OAD");
+            assert_eq!(&slots[2][3..], &[0x5a; 4]);
+            assert_eq!(window.read_vectored_at(7, &mut slots).unwrap(), 0);
+            assert_eq!(window.read_vectored_at(8, &mut slots).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(short.read_vectored_at(0, &mut slots).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+            assert_eq!(short.read_vectored_at(0, &mut []).unwrap(), 0);
+        }
     }
     assert_eq!(backing.stream_position().unwrap(), 2);
 }

@@ -11,26 +11,7 @@ use std::{
 ))]
 use {
     core::{ffi::c_void, marker::PhantomData, ptr::NonNull},
-    std::{io::IoSliceMut, os::fd::AsRawFd},
-};
-
-#[cfg(any(
-    target_os = "android",
-    all(test, target_os = "linux", target_env = "gnu")
-))]
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct NativeIoVec {
-    base: *mut c_void,
-    length: usize,
-}
-
-#[cfg(any(
-    target_os = "android",
-    all(test, target_os = "linux", target_env = "gnu")
-))]
-const _: () = {
-    assert!(core::mem::size_of::<NativeIoVec>() == 2 * core::mem::size_of::<usize>());
+    std::{io::IoSliceMut, os::fd::{AsFd, AsRawFd}},
 };
 
 #[cfg(any(
@@ -39,7 +20,6 @@ const _: () = {
 ))]
 #[link(name = "c")]
 unsafe extern "C" {
-    fn preadv64(fd: i32, iov: *const NativeIoVec, count: i32, offset: i64) -> isize;
     fn mmap64(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut c_void;
     fn munmap(addr: *mut c_void, len: usize) -> i32;
 }
@@ -213,54 +193,12 @@ impl AssetRegion {
         offset: u64,
         output: &mut [IoSliceMut<'_>],
     ) -> io::Result<usize> {
-        let bound = usize::try_from(self.length.saturating_sub(offset))
-            .unwrap_or(usize::MAX)
-            .min(isize::MAX as usize);
-        if bound == 0 {
+        let remaining = self.length.saturating_sub(offset);
+        if remaining == 0 {
             return Ok(0);
         }
-        let mut vectors = [NativeIoVec {
-            base: core::ptr::null_mut(),
-            length: 0,
-        }; 16];
-        let (mut reserved, mut entries) = (0, 0);
-        for slice in output.iter_mut().filter(|s| !s.is_empty()) {
-            let size = (bound - reserved).min(slice.len());
-            if size == 0 || entries == vectors.len() {
-                break;
-            }
-            vectors[entries] = NativeIoVec {
-                base: slice.as_mut_ptr().cast(),
-                length: size,
-            };
-            entries += 1;
-            reserved += size;
-        }
-        if entries == 0 {
-            return Ok(0);
-        }
-        // SAFETY: at least one checked nonempty disjoint output slice,
-        // cumulative native lengths are in-extent, and construction
-        // checked start + length <= i64::MAX. The file remains owned.
-        let read = unsafe {
-            preadv64(
-                self.file.as_raw_fd(),
-                vectors.as_ptr(),
-                entries as i32,
-                (self.start + offset) as i64,
-            )
-        };
-        if read < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let read = read as usize;
-        if read > reserved {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "native scatter read exceeded extent",
-            ));
-        }
-        Ok(read)
+        let result = super::positioned_io::read_bounded_at(self.file.as_fd(), self.start + offset, remaining, output)?;
+        Ok(result.bytes)
     }
 }
 

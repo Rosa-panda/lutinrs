@@ -4,6 +4,9 @@
 #[cfg(any(target_os = "android", all(test, unix)))]
 #[path = "asset_region.rs"]
 mod asset_region;
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+#[path = "positioned_io.rs"]
+mod positioned_io;
 #[cfg(any(target_os = "android", test))]
 #[path = "assets.rs"]
 mod assets;
