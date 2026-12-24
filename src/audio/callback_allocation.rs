@@ -8,8 +8,7 @@ pub(super) struct CallbackAllocation<T>(NonNull<T>);
 
 impl<T> CallbackAllocation<T> {
     pub(super) fn new(state: T) -> Self {
-        // SAFETY: Box::into_raw returns the exact owned non-null allocation.
-        Self(unsafe { NonNull::new_unchecked(Box::into_raw(Box::new(state))) })
+        Self(NonNull::new(Box::into_raw(Box::new(state))).expect("Box pointers are never null"))
     }
 
     pub(super) fn as_user_data(&self) -> *mut c_void {
@@ -37,7 +36,10 @@ impl<T> Drop for CallbackAllocation<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::{cell::Cell, sync::atomic::{AtomicUsize, Ordering}};
+    use core::{
+        cell::Cell,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
 
     struct TestState<'a> {
         calls: Cell<usize>,
@@ -52,7 +54,10 @@ mod tests {
     #[test]
     fn callback_pointer_remains_valid_across_owner_moves_and_releases_once() {
         let destroyed = AtomicUsize::new(0);
-        let owner = CallbackAllocation::new(TestState { calls: Cell::new(0), dropped: &destroyed });
+        let owner = CallbackAllocation::new(TestState {
+            calls: Cell::new(0),
+            dropped: &destroyed,
+        });
         let userdata = owner.as_user_data().cast::<TestState<'_>>();
         let mut holder = Some(owner);
         let moved = holder.take().unwrap();
