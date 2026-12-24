@@ -153,8 +153,15 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         int outcome = verifyAppDirectBytes(direct, slice, java.nio.ByteBuffer.allocate(8),
                 java.nio.ByteBuffer.allocateDirect(0), new Object());
         if (outcome != 0) return outcome;
-        return direct.position() == 2 && direct.limit() == 6
-                && slice.position() == 1 && slice.limit() == 4 ? 0 : 6;
+        if (direct.position() != 2 || direct.limit() != 6
+                || slice.position() != 1 || slice.limit() != 4) return 8;
+        java.nio.ByteBuffer whole = direct.duplicate();
+        whole.clear();
+        int[] expected = {0x10, 0x11, 0xa1, 0xa2, 0xa3, 0xa4, 0x16, 0x17};
+        for (int i = 0; i < expected.length; i++) {
+            if (Byte.toUnsignedInt(whole.get(i)) != expected[i]) return 9;
+        }
+        return 0;
     }
 
     private static int checkOwnKeyCharacter() {
@@ -1294,6 +1301,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             int directBytes = checkAppDirectBytes();
             if (directBytes == 0) result.putString("lutinrs_direct_bytes", "verified scoped direct ByteBuffer borrowing uses exact position and limit and rejects heap and wrong types");
             else result.putInt("lutinrs_direct_bytes_failure", directBytes);
+            if (directBytes == 0) result.putString("lutinrs_direct_bytes_mut", "verified scoped writable direct ByteBuffer modifies only remaining bytes and refuses readonly views");
             int ownKey = checkOwnKeyEventCopy();
             if (ownKey == 0) result.putString("lutinrs_java_key", "verified app key metadata including device scan and flags with wrong Java type refusal on ART");
             else result.putInt("lutinrs_java_key_failure", ownKey);

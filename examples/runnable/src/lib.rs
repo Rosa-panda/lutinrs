@@ -606,6 +606,23 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     {
         return 5;
     }
+    if unsafe { env.with_app_direct_bytes_mut(slice, 3, |_| called.set(true)) }
+        != Err(DirectBytesError::ReadOnly)
+        || unsafe { env.with_app_direct_bytes_mut(direct, 3, |_| called.set(true)) }
+            != Err(DirectBytesError::ByteBudget)
+        || called.get()
+    {
+        return 6;
+    }
+    // SAFETY: Java's synthetic buffer is exclusively held for this call;
+    // the overlapping readonly view is not accessed during the write.
+    if unsafe { env.with_app_direct_bytes_mut(direct, 4, |b| {
+        b.copy_from_slice(&[0xa1, 0xa2, 0xa3, 0xa4]);
+    }) }.is_err()
+        || unsafe { env.with_app_direct_bytes_mut(empty, 0, |b| b.is_empty()) } != Ok(true)
+    {
+        return 7;
+    }
     0
 }
 

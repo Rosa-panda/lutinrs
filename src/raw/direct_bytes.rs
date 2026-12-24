@@ -1,4 +1,4 @@
-//! Scoped JNI borrow of an existing app-owned direct ByteBuffer.
+//! Scoped JNI access to an existing app-owned direct ByteBuffer.
 use super::calls::method_id;
 use super::super::{Env, Error};
 use core::{ffi::c_void, ops::Range, ptr::{addr_of, NonNull}};
@@ -11,6 +11,7 @@ pub enum DirectBytesError {
     InvalidWindow,
     ByteBudget,
     MissingAddress,
+    ReadOnly,
 }
 
 impl From<Error> for DirectBytesError {
@@ -25,6 +26,7 @@ impl core::fmt::Display for DirectBytesError {
             Self::InvalidWindow => f.write_str("invalid direct ByteBuffer position, limit or capacity"),
             Self::ByteBudget => f.write_str("direct ByteBuffer window exceeds caller budget"),
             Self::MissingAddress => f.write_str("nonempty direct ByteBuffer has no native address"),
+            Self::ReadOnly => f.write_str("direct ByteBuffer is read-only"),
         }
     }
 }
@@ -69,6 +71,43 @@ impl Env<'_> {
         maximum: usize,
         use_bytes: impl for<'bytes> FnOnce(&'bytes [u8]) -> R,
     ) -> Result<R, DirectBytesError> {
+        // SAFETY: caller keeps the app buffer live and consistent.
+        let window = unsafe { self.direct_window(buffer, maximum, false) }?;
+        let Some((base, len)) = window else { return Ok(use_bytes(&[])); };
+        // SAFETY: caller guarantees this exact buffer window is
+        // initialized, stable and not mutated even inside the closure.
+        let bytes = unsafe { core::slice::from_raw_parts(base.as_ptr(), len) };
+        Ok(use_bytes(bytes))
+    }
+
+    /// Exclusively borrow position..limit from an app-owned, writable
+    /// direct ByteBuffer within one callback. Refuses read-only views,
+    /// including empty ones, and does not modify Java indices.
+    ///
+    /// # Safety
+    /// The caller must supply a live strong app reference valid on this
+    /// thread and keep the current window initialized and writable.
+    /// No other pointer or Java alias may read or write the window or
+    /// change its indices, recycle or unmap the buffer during the call.
+    /// This includes any actions taken by `use_bytes`.
+    pub unsafe fn with_app_direct_bytes_mut<R>(
+        &self,
+        buffer: NonNull<c_void>,
+        maximum: usize,
+        use_bytes: impl for<'bytes> FnOnce(&'bytes mut [u8]) -> R,
+    ) -> Result<R, DirectBytesError> {
+        // SAFETY: caller holds the required exclusive stable window.
+        let window = unsafe { self.direct_window(buffer, maximum, true) }?;
+        let Some((base, len)) = window else { return Ok(use_bytes(&mut [])); };
+        // SAFETY: caller guarantees this exact window is initialized
+        // and exclusively accessible for this short Rust borrow.
+        let bytes = unsafe { core::slice::from_raw_parts_mut(base.as_ptr(), len) };
+        Ok(use_bytes(bytes))
+    }
+
+    unsafe fn direct_window(
+        &self, buffer: NonNull<c_void>, maximum: usize, writable: bool,
+    ) -> Result<Option<(NonNull<u8>, usize)>, DirectBytesError> {
         let class = self.find_class(c"java/nio/ByteBuffer")?;
         // SAFETY: current app frame and live reference required by caller.
         if !unsafe { class.is_instance(buffer)? } {
@@ -101,8 +140,22 @@ impl Env<'_> {
             if self.exception_pending()? { Err(Error::PendingException) } else { Ok(value) }
         };
         let range = checked_range(capacity, index(c"position")?, index(c"limit")?, maximum)?;
+        if writable {
+            let method = method_id(self, &class, c"isReadOnly", c"()Z", "ByteBuffer.isReadOnly")?;
+            let table = self.ready_table()?;
+            // SAFETY: checked JNI slot, exact readonly query and receiver.
+            let test = unsafe { addr_of!((*table).call_boolean_method_a).read() }
+                .ok_or(Error::MissingFunction("CallBooleanMethodA"))?;
+            let read_only = unsafe { test(self.ptr.as_ptr(), buffer.as_ptr(), method.as_ptr(), core::ptr::null()) };
+            if self.exception_pending()? {
+                return Err(Error::PendingException.into());
+            }
+            if read_only != 0 {
+                return Err(DirectBytesError::ReadOnly);
+            }
+        }
         if range.is_empty() {
-            return Ok(use_bytes(&[]));
+            return Ok(None);
         }
         // SAFETY: live, validated java.nio.ByteBuffer.
         let address = unsafe { address(self.ptr.as_ptr(), buffer.as_ptr()) };
@@ -110,10 +163,9 @@ impl Env<'_> {
             return Err(Error::PendingException.into());
         }
         let base = NonNull::new(address.cast::<u8>()).ok_or(DirectBytesError::MissingAddress)?;
-        // SAFETY: the checked indices are relative to this JNI view's base;
-        // caller ensures this window is live, initialized and read-only.
-        let bytes = unsafe { core::slice::from_raw_parts(base.as_ptr().add(range.start), range.len()) };
-        Ok(use_bytes(bytes))
+        // SAFETY: checked indices within the known live JNI buffer region.
+        let first = unsafe { base.add(range.start) };
+        Ok(Some((first, range.len())))
     }
 }
 
