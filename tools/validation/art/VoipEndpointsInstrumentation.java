@@ -158,7 +158,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         return inspectCopiedMotionEvent();
     }
 
-    private static native int inspectMultiMotionEvent();
+    private static native int inspectMultiMotionEvent(boolean reversed);
 
     private static MotionEvent.PointerCoords pointerCoords(float x, float y, float pressure) {
         MotionEvent.PointerCoords value = new MotionEvent.PointerCoords();
@@ -170,31 +170,44 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     }
 
     private static int checkMultiMotionEventCopy() {
+        int forward = checkMultiMotionEventCopy(false);
+        if (forward != 0) return forward;
+        int reversed = checkMultiMotionEventCopy(true);
+        return reversed == 0 ? 0 : 100 + reversed;
+    }
+
+    private static int checkMultiMotionEventCopy(boolean reversed) {
+        final int firstIndex = reversed ? 1 : 0;
+        final int secondIndex = reversed ? 0 : 1;
         MotionEvent.PointerProperties first = new MotionEvent.PointerProperties();
         first.id = 2;
         first.toolType = MotionEvent.TOOL_TYPE_FINGER;
         MotionEvent.PointerProperties second = new MotionEvent.PointerProperties();
         second.id = 8;
         second.toolType = MotionEvent.TOOL_TYPE_FINGER;
+        MotionEvent.PointerProperties[] properties = new MotionEvent.PointerProperties[2];
+        properties[firstIndex] = first;
+        properties[secondIndex] = second;
+        MotionEvent.PointerCoords[] history = new MotionEvent.PointerCoords[2];
+        history[firstIndex] = pointerCoords(1.5f, 2.25f, 0.25f);
+        history[secondIndex] = pointerCoords(11.5f, 12.25f, 0.5f);
         MotionEvent sample = MotionEvent.obtain(2000L, 2010L, MotionEvent.ACTION_MOVE, 2,
-                new MotionEvent.PointerProperties[] {first, second},
-                new MotionEvent.PointerCoords[] {
-                    pointerCoords(1.5f, 2.25f, 0.25f), pointerCoords(11.5f, 12.25f, 0.5f)
-                }, android.view.KeyEvent.META_SHIFT_ON, 0, 0.5f, 2.0f, 23,
+                properties, history, android.view.KeyEvent.META_SHIFT_ON, 0, 0.5f, 2.0f, 23,
                 MotionEvent.EDGE_TOP | MotionEvent.EDGE_LEFT, android.view.InputDevice.SOURCE_TOUCHSCREEN,
                 MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED);
         try {
-            sample.addBatch(2020L, new MotionEvent.PointerCoords[] {
-                pointerCoords(3.5f, 4.25f, 0.75f), pointerCoords(13.5f, 14.25f, 0.625f)
-            }, android.view.KeyEvent.META_SHIFT_ON);
+            MotionEvent.PointerCoords[] current = new MotionEvent.PointerCoords[2];
+            current[firstIndex] = pointerCoords(3.5f, 4.25f, 0.75f);
+            current[secondIndex] = pointerCoords(13.5f, 14.25f, 0.625f);
+            sample.addBatch(2020L, current, android.view.KeyEvent.META_SHIFT_ON);
             // Only the local transform changes. Do not inject the fixture.
             sample.offsetLocation(32.0f, -4.0f);
-            if (sample.getRawX(0) != 3.5f || sample.getRawY(0) != 4.25f
-                    || sample.getRawX(1) != 13.5f || sample.getRawY(1) != 14.25f
-                    || sample.getX(1) != 45.5f || sample.getY(1) != 10.25f
+            if (sample.getRawX(firstIndex) != 3.5f || sample.getRawY(firstIndex) != 4.25f
+                    || sample.getRawX(secondIndex) != 13.5f || sample.getRawY(secondIndex) != 14.25f
+                    || sample.getX(secondIndex) != 45.5f || sample.getY(secondIndex) != 10.25f
                     || sample.getHistorySize() != 1
-                    || sample.getHistoricalX(0, 0) != 33.5f || sample.getHistoricalY(0, 0) != -1.75f
-                    || sample.getHistoricalX(1, 0) != 43.5f || sample.getHistoricalY(1, 0) != 8.25f) return 18;
+                    || sample.getHistoricalX(firstIndex, 0) != 33.5f || sample.getHistoricalY(firstIndex, 0) != -1.75f
+                    || sample.getHistoricalX(secondIndex, 0) != 43.5f || sample.getHistoricalY(secondIndex, 0) != 8.25f) return 18;
             if (sample.getActionMasked() != MotionEvent.ACTION_MOVE
                     || sample.getSource() != android.view.InputDevice.SOURCE_TOUCHSCREEN
                     || sample.getDeviceId() != 23 || sample.getButtonState() != 0
@@ -208,7 +221,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         } finally {
             sample.recycle();
         }
-        return inspectMultiMotionEvent();
+        return inspectMultiMotionEvent(reversed);
     }
 
     private static native Surface exportOwnSurface();
@@ -1048,7 +1061,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             if (ownKey == 0) result.putString("lutinrs_java_key", "verified app key metadata including device scan and flags with wrong Java type refusal on ART");
             else result.putInt("lutinrs_java_key_failure", ownKey);
             int multiMotion = checkMultiMotionEventCopy();
-            if (multiMotion == 0) result.putString("lutinrs_java_multi_motion", "verified reordered app pointers, coordinate history and native gesture metadata on ART");
+            if (multiMotion == 0) result.putString("lutinrs_java_multi_motion", "verified stable pointer IDs across both event orders, coordinate history and native gesture metadata on ART");
             else result.putInt("lutinrs_java_multi_motion_error", multiMotion);
             if (hardware == 0) {
                 result.putString("lutinrs_java_hardware_buffer", "verified independent app HardwareBuffer owners across JNI on ART");

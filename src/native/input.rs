@@ -226,6 +226,25 @@ impl MotionEvent<'_> {
     pub fn pointer_count(&self) -> usize {
         unsafe { AMotionEvent_getPointerCount(self.ptr.as_ptr()) }
     }
+    /// Find the current event index for a gesture pointer ID.
+    /// Android may reorder pointer indices between events. Do not cache
+    /// this result across events; an ID absent from this event returns None.
+    pub fn pointer_index(&self, id: i32) -> Option<usize> {
+        self.pointer_indices(&[id]).map(|[index]| index)
+    }
+
+    /// Resolve a small fixed set of gesture IDs in caller order with one
+    /// native scan. Repeated IDs return the same index; any missing ID
+    /// returns None without exposing partial results.
+    pub fn pointer_indices<const N: usize>(&self, ids: &[i32; N]) -> Option<[usize; N]> {
+        let event = self.ptr.as_ptr();
+        let observed = (0..self.pointer_count()).map(|index| {
+            // SAFETY: immutable motion event and index bounded by its own count.
+            unsafe { AMotionEvent_getPointerId(event, index) }
+        });
+        super::input_types::resolve_motion_pointer_ids(ids, observed)
+    }
+
     pub fn history_count(&self) -> usize {
         unsafe { AMotionEvent_getHistorySize(self.ptr.as_ptr()) }
     }
@@ -361,6 +380,22 @@ impl MotionEvent<'_> {
         let mut metadata = [None];
         self.axes_for_pointers_into(&[pointer], samples, axes, output, time_nanos, &mut metadata)?;
         Ok(metadata[0].expect("successful single-pointer batch has metadata"))
+    }
+
+    /// Project a fixed set of gesture pointer IDs rather than event indices.
+    /// An ID absent from this event returns PointerOutOfRange. No axis,
+    /// timestamp, or metadata output is changed on any validation error.
+    pub fn axes_for_pointer_ids_into<const N: usize>(
+        &self,
+        ids: &[i32; N],
+        samples: &[MotionSampleTime],
+        axes: &[MotionAxis],
+        output: &mut [f32],
+        time_nanos: &mut [i64],
+        metadata: &mut [Option<MotionBatchPointer>],
+    ) -> Result<(), InputError> {
+        let indices = self.pointer_indices(ids).ok_or(InputError::PointerOutOfRange)?;
+        self.axes_for_pointers_into(&indices, samples, axes, output, time_nanos, metadata)
     }
 
     /// Project several pointers and time samples from a single event.

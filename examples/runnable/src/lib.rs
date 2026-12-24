@@ -591,6 +591,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspec
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspectMultiMotionEvent(
     _: *mut c_void,
     _: *mut c_void,
+    reversed: u8,
 ) -> i32 {
     use lutin_android_bridge::native::{InputError, MotionAxis, MotionSampleTime, PointerTool};
     let Some(owner) = RETAINED_JAVA_MOTION.with(|state| state.take()) else { return 1; };
@@ -598,6 +599,14 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspec
     let Some(event) = borrowed.motion() else { return 2; };
     if event.pointer_count() != 2 || event.history_count() != 1 {
         return 3;
+    }
+    let (first_index, second_index) = if reversed == 0 { (0, 1) } else { (1, 0) };
+    if event.pointer_index(2) != Some(first_index)
+        || event.pointer_index(8) != Some(second_index)
+        || event.pointer_index(-1).is_some()
+        || event.pointer_indices(&[8, 2, 8]) != Some([second_index, first_index, second_index])
+    {
+        return 23;
     }
     let axes = [MotionAxis::X, MotionAxis::Y, MotionAxis::Pressure];
     let samples = [MotionSampleTime::Historical(0), MotionSampleTime::Current];
@@ -610,7 +619,13 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspec
     ) || values != [-9.0; 12] || times != [-3; 2] || pointers != [None; 2] {
         return 4;
     }
-    if event.axes_for_pointers_into(&[1, 0], &samples, &axes, &mut values, &mut times, &mut pointers).is_err()
+    if !matches!(
+        event.axes_for_pointer_ids_into(&[8, 3], &samples, &axes, &mut values, &mut times, &mut pointers),
+        Err(InputError::PointerOutOfRange)
+    ) || values != [-9.0; 12] || times != [-3; 2] || pointers != [None; 2] {
+        return 24;
+    }
+    if event.axes_for_pointer_ids_into(&[8, 2], &samples, &axes, &mut values, &mut times, &mut pointers).is_err()
         || values != [43.5, 8.25, 0.5, 33.5, -1.75, 0.25, 45.5, 10.25, 0.625, 35.5, 0.25, 0.75]
         || times != [2_010_000_000, 2_020_000_000]
     {
@@ -623,20 +638,20 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspec
         return 7;
     }
     use lutin_android_bridge::native::MotionCoordinateSpaces;
-    if event.coordinate_spaces(0) != Some(MotionCoordinateSpaces {
+    if event.coordinate_spaces(first_index) != Some(MotionCoordinateSpaces {
             local: [35.5, 0.25], display: [3.5, 4.25]
         })
-        || event.coordinate_spaces(1) != Some(MotionCoordinateSpaces {
+        || event.coordinate_spaces(second_index) != Some(MotionCoordinateSpaces {
             local: [45.5, 10.25], display: [13.5, 14.25]
         })
         || event.coordinate_spaces(2).is_some()
     {
         return 19;
     }
-    if event.historical_coordinate_spaces(0, 0) != Some(MotionCoordinateSpaces {
+    if event.historical_coordinate_spaces(first_index, 0) != Some(MotionCoordinateSpaces {
             local: [33.5, -1.75], display: [1.5, 2.25]
         })
-        || event.historical_coordinate_spaces(1, 0) != Some(MotionCoordinateSpaces {
+        || event.historical_coordinate_spaces(second_index, 0) != Some(MotionCoordinateSpaces {
             local: [43.5, 8.25], display: [11.5, 12.25]
         })
         || event.historical_coordinate_spaces(2, 0).is_some()

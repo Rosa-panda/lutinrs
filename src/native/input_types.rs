@@ -198,6 +198,32 @@ impl core::fmt::Display for InputError {
 }
 impl std::error::Error for InputError {}
 
+// Android guarantees stable pointer IDs while active, not stable event array
+// positions. https://developer.android.com/develop/ui/views/touch-and-input/gestures/multi
+#[cfg(any(target_os = "android", test))]
+pub(super) fn resolve_motion_pointer_ids<const N: usize>(
+    requested: &[i32; N],
+    observed: impl IntoIterator<Item = i32>,
+) -> Option<[usize; N]> {
+    let mut indices = [usize::MAX; N];
+    let mut remaining = N;
+    if remaining == 0 {
+        return Some(indices);
+    }
+    for (index, id) in observed.into_iter().enumerate() {
+        for (&request, slot) in requested.iter().zip(&mut indices) {
+            if request == id && *slot == usize::MAX {
+                *slot = index;
+                remaining -= 1;
+            }
+        }
+        if remaining == 0 {
+            return Some(indices);
+        }
+    }
+    None
+}
+
 // The NDK forwards Android status_t. On the supported Bionic ABIs
 // WOULD_BLOCK is -EAGAIN and an interrupted native operation is -EINTR.
 #[cfg(any(target_os = "android", test))]
@@ -238,6 +264,14 @@ impl ManagedInputReadFailures {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn motion_ids_resolve_in_requested_order_without_assuming_event_index() {
+        assert_eq!(resolve_motion_pointer_ids(&[8, 2, 8], [2, 8]), Some([1, 0, 1]));
+        assert_eq!(resolve_motion_pointer_ids(&[8, 2, 8], [8, 2]), Some([0, 1, 0]));
+        assert_eq!(resolve_motion_pointer_ids(&[8, -1], [8, 2]), None);
+        assert_eq!(resolve_motion_pointer_ids(&[], std::iter::from_fn(|| panic!("empty selection read an ID"))), Some([]));
+    }
+
     #[test]
     fn nonblocking_dequeue_does_not_turn_empty_or_interruption_into_queue_failure() {
         let mut outcomes = [(-4, None), (-11, None), (0, Some(7))].into_iter();
