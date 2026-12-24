@@ -38,6 +38,8 @@ SET(AAudioStreamBuilder_setSharingMode);
 SET(AAudioStreamBuilder_setPerformanceMode);
 SET(AAudioStreamBuilder_setSharingMode);
 SET(AAudioStreamBuilder_setUsage);
+TYPE(AAudioStream_getUsage, aaudio_usage_t (*)(AAudioStream*));
+_Static_assert(AAUDIO_UNSPECIFIED==0 && AAUDIO_USAGE_MEDIA==1 && AAUDIO_USAGE_VOICE_COMMUNICATION==2, "AAudio usage values");
 SET(AAudioStreamBuilder_setContentType);
 SET(AAudioStreamBuilder_setSessionId);
 TYPE(AAudioStream_getSessionId,int32_t (*)(AAudioStream*));

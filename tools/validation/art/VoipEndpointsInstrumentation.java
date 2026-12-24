@@ -850,6 +850,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native void armLiveAudioFocusFixture(int handlerTid);
     private static native int liveAudioFocusPhase();
     private static native int verifyRustFocusOnlyRequest(Context context, ClassLoader loader);
+    private static native int verifyNativeStreamUsage();
     private static native int verifyProximityFixture(Context context);
     private static native int verifyNativeWorkerSleep();
     private static native int verifyNativeCadence();
@@ -987,6 +988,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                     "verified platform-chosen positive rate and exact reopen before playback");
             result.putString("lutinrs_native_output_performance",
                     "verified native none preference and negotiated none for an unstarted output");
+            int streamUsage = verifyNativeStreamUsage();
+            if (streamUsage != 0) throw new IllegalStateException("Rust AAudio usage " + streamUsage);
+            result.putString("lutinrs_native_output_usage", "verified unstarted AAudio reports media voice communication then media on separate app streams");
             result.putString("lutinrs_native_focus_only_request",
                     "verified Rust app focus-only prepare request and abandon on the foreground emulator Activity");
             result.putString("lutinrs_native_focus_pcm_gate",

@@ -197,3 +197,26 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkAudioOutpu
     }
     0
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyNativeStreamUsage(
+    _: *mut c_void, _: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::audio::{open_output, AudioUsage, OutputConfig, PlaybackState, ReportedOutputUsage};
+    for (usage, expected) in [
+        (AudioUsage::Media, ReportedOutputUsage::Media),
+        (AudioUsage::VoiceCommunication, ReportedOutputUsage::VoiceCommunication),
+        (AudioUsage::Media, ReportedOutputUsage::Media),
+    ] {
+        let Ok((_producer, stream)) = open_output::<i16>(OutputConfig {
+            sample_rate_hz: 48_000, channels: 1, ring_frames: 4_096, usage,
+        }) else { return 831 };
+        if stream.state() != Ok(PlaybackState::Open) { return 832; }
+        let Ok(reported) = stream.reported_usage() else { return 833 };
+        if reported != Some(expected) {
+            return 834;
+        }
+        if stream.close().is_err() { return 835; }
+    }
+    0
+}

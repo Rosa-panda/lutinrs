@@ -484,6 +484,16 @@ reported value fail before returning the stream. The smoke test reads
 back media Speech without playback and refuses a voice-plus-Music pair.
 See [AAudio content types and stream builder](https://developer.android.com/ndk/reference/group/audio#AAudioStreamBuilder_setContentType).
 
+### Read app AAudio stream usage without requesting focus
+
+`AudioOutputStream::reported_usage` reads the
+[API 28 native stream attribute](https://developer.android.com/ndk/reference/group/audio#AAudioStream_getUsage).
+It distinguishes an unavailable getter, explicit unspecified usage, media,
+voice communication, and other values. Query from the stream-owning control
+thread. The result is the attribute AAudio reports, not a promise about
+physical routing, a carrier call, or audio focus. Nothing starts the stream
+or changes communication mode.
+
 ### Retire old PCM admission before reopening a stream
 
 A consumer drop, native terminal callback fault, or AAudio close retires

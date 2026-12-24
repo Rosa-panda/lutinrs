@@ -113,6 +113,37 @@ pub enum AudioUsage {
     Media,
     VoiceCommunication,
 }
+
+/// Usage that the native AAudio stream reports, not a builder intent or a
+/// statement about audio focus, routing, playback, or phone service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReportedOutputUsage {
+    Unspecified,
+    Media,
+    VoiceCommunication,
+    Other(i32),
+}
+
+impl ReportedOutputUsage {
+    pub const fn from_ndk(raw: i32) -> Self {
+        match raw {
+            0 => Self::Unspecified,
+            1 => Self::Media,
+            2 => Self::VoiceCommunication,
+            raw => Self::Other(raw),
+        }
+    }
+
+    pub const fn as_ndk(self) -> i32 {
+        match self {
+            Self::Unspecified => 0,
+            Self::Media => 1,
+            Self::VoiceCommunication => 2,
+            Self::Other(raw) => raw,
+        }
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OutputConfig {
     /// Exact requested rate unless the app explicitly selects a platform-chosen rate.
@@ -770,6 +801,25 @@ impl<T: PcmSample> AudioOutputStream<T> {
             return Err(AudioError::OutputDeviceNotConfirmed);
         }
         Ok(())
+    }
+
+    /// Report how this app-owned native stream is tagged (API 28+).
+    /// `None` means the getter is unavailable, not an untagged stream;
+    /// Android's explicit unspecified value is returned separately.
+    /// This is a control-thread observation; it does not change policy or start playback.
+    pub fn reported_usage(&self) -> Result<Option<ReportedOutputUsage>, AudioError> {
+        use std::sync::OnceLock;
+        type GetUsage = unsafe extern "C" fn(*mut Stream) -> i32;
+        static API: OnceLock<Option<GetUsage>> = OnceLock::new();
+        let stream = self.pointer()?;
+        let getter = API.get_or_init(|| {
+            let symbol = crate::native::lookup_native_symbol(c"libaaudio.so", c"AAudioStream_getUsage")?;
+            // SAFETY: exact public aaudio_usage_t (*)(AAudioStream*) ABI;
+            // the shared symbol loader retains the native library.
+            Some(unsafe { core::mem::transmute::<*mut c_void, GetUsage>(symbol.as_ptr()) })
+        });
+        // SAFETY: self owns the native stream throughout this read.
+        Ok(getter.map(|get| ReportedOutputUsage::from_ndk(unsafe { get(stream.as_ptr()) })))
     }
 
     /// AAudio's negotiated fixed callback size, or None if sizes can vary.
