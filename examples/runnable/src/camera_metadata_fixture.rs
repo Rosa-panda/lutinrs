@@ -79,6 +79,53 @@ fn profile_summary(catalog: CameraDynamicRangeCatalog<'_>) -> (u64, u64) {
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyExposureCompensation(
+    _: *mut c_void,
+    _: *mut c_void,
+    fixture_id: i32,
+    min: i32,
+    max: i32,
+    numerator: i32,
+    denominator: i32,
+) -> i32 {
+    use lutin_android_bridge::native::CameraRational;
+    if !(0..=65_535).contains(&fixture_id) {
+        return 140;
+    }
+    let checked = || -> Result<i32, CameraMetadataError> {
+        let selected = std::ffi::CString::new(fixture_id.to_string())
+            .map_err(|_| CameraMetadataError::InvalidCameraId)?;
+        let mut source = CameraCharacteristicsSource::new()?;
+        let mut catalog = source.characteristics(&selected)?;
+        let limits = catalog.view().ae_compensation()?;
+        if min > max {
+            return Ok(if limits.is_none() { 0 } else { 141 });
+        }
+        let Some(limits) = limits else { return Ok(142) };
+        if limits.index_bounds() != [min, max] {
+            return Ok(143);
+        }
+        let zero = CameraRational { numerator: 0, denominator: 1 };
+        if min == 0 && max == 0 {
+            return Ok(if limits.ev_step().is_none() && limits.index_for_ev(zero) == Some(0) {
+                0
+            } else {
+                144
+            });
+        }
+        let step = CameraRational { numerator, denominator };
+        if limits.ev_step() != Some(step)
+            || ((min..=max).contains(&0) && limits.index_for_ev(zero) != Some(0))
+            || ((min..=max).contains(&1) && limits.index_for_ev(step) != Some(1))
+        {
+            return Ok(145);
+        }
+        Ok(0)
+    };
+    checked().unwrap_or(146)
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyStaticCameraMetadata(
     _: *mut c_void,
     _: *mut c_void,

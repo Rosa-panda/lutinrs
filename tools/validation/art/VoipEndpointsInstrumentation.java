@@ -75,6 +75,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native ConnectivityManager.NetworkCallback newNetworkFixture(ClassLoader loader);
     private static native int networkFixtureCount();
     private static native int verifyStaticCameraMetadata(int fixtureId, int exposure, int whiteBalance, int focus);
+    private static native int verifyExposureCompensation(int id, int min, int max, int numerator, int denominator);
     private static native int verifyMandatoryCameraStreams(Context context, int fixtureId, int rowCount);
     private static native int verifyNativeCameraPair(Context context, int fixtureId, boolean advertised);
     private static native int verifyLogicalCamera(int fixtureId, int sdkMembers);
@@ -474,6 +475,15 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         Integer ae = characteristics.get(android.hardware.camera2.CameraCharacteristics.CONTROL_MAX_REGIONS_AE);
         Integer awb = characteristics.get(android.hardware.camera2.CameraCharacteristics.CONTROL_MAX_REGIONS_AWB);
         Integer af = characteristics.get(android.hardware.camera2.CameraCharacteristics.CONTROL_MAX_REGIONS_AF);
+        android.util.Range<Integer> compensation = characteristics.get(
+                android.hardware.camera2.CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE);
+        android.util.Rational step = characteristics.get(
+                android.hardware.camera2.CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP);
+        int compensationStatus = verifyExposureCompensation(id,
+                compensation == null ? 1 : compensation.getLower(),
+                compensation == null ? 0 : compensation.getUpper(),
+                step == null ? 0 : step.getNumerator(), step == null ? 0 : step.getDenominator());
+        if (compensationStatus != 0) return compensationStatus;
         return verifyStaticCameraMetadata(id, ae == null ? -1 : ae,
                 awb == null ? -1 : awb, af == null ? -1 : af);
     }
@@ -967,6 +977,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 result.putString("lutinrs_camera_placement", "verified lens facing sensor orientation and hardware level on copied native metadata");
                 result.putString("lutinrs_camera_manual_preflight", "verified native manual capability and exact stream preflight without capture");
                 result.putString("lutinrs_camera_zoom", "verified native camera zoom and crop preflight on copied metadata without capture");
+                result.putString("lutinrs_camera_ae_compensation", "verified native AE compensation range and rational step against Camera2 without capture");
                 result.putString("lutinrs_camera_metering", "verified native camera metering limits against Camera2 and packed caller-owned request words without capture");
                 result.putString("lutinrs_camera_manual_limits", "verified native manual sensor limits survived metadata copy without capture");
                 result.putString("lutinrs_camera_sensor_arrays", "verified native sensor array bounds survived metadata copy without capture");

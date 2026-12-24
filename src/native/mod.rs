@@ -33,7 +33,7 @@ mod event;
 mod event_counter;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 pub use event_counter::{
-    EventNotify, NativeCounterWait, NativeEventCounter, NativeEventSemaphore, NativeEventSender, NativePermitWait,
+    EventNotify, NativeEventCounter, NativeEventSemaphore, NativeEventSender, NativePermitWait,
 };
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 mod directory_watch;
@@ -217,6 +217,10 @@ pub use camera_availability::{
 };
 #[cfg(any(target_os = "android", test))]
 mod camera_metadata;
+#[cfg(any(target_os = "android", test))]
+mod camera_ae_compensation;
+#[cfg(any(target_os = "android", test))]
+pub use camera_ae_compensation::CameraAeCompensation;
 #[cfg(any(target_os = "android", test))]
 mod camera_metering;
 #[cfg(any(target_os = "android", test))]

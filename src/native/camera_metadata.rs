@@ -53,6 +53,7 @@ pub enum CameraMetadataError {
     MalformedStreamCatalog,
     MalformedOutputTiming,
     MalformedAeRates,
+    MalformedAeCompensation,
     MalformedOutputCapacity,
     MalformedDynamicRangeProfiles,
     MalformedPipelineMetadata,
@@ -1631,6 +1632,23 @@ mod android {
             &mut self,
         ) -> Result<Option<super::super::CameraMeteringLimits>, CameraMetadataError> {
             super::super::CameraMeteringLimits::decode(self.entry(CONTROL_MAX_REGIONS)?)
+        }
+
+        /// Read static AE compensation bounds and exact rational EV step.
+        /// None means no range was reported, unlike Android's fixed [0, 0].
+        pub fn ae_compensation(&mut self) -> Result<Option<super::super::CameraAeCompensation>, CameraMetadataError> {
+            use super::super::camera_ae_compensation::{
+                CameraAeCompensation, AE_COMPENSATION_RANGE, AE_COMPENSATION_STEP,
+            };
+            let Some(range) = CameraAeCompensation::read_range(self.entry(AE_COMPENSATION_RANGE)?)? else {
+                return Ok(None);
+            };
+            let step = if range == [0, 0] {
+                None
+            } else {
+                self.entry(AE_COMPENSATION_STEP)?
+            };
+            CameraAeCompensation::from_range(range, step).map(Some)
         }
 
         pub fn sensor_arrays(&mut self) -> Result<CameraSensorArrays, CameraMetadataError> {

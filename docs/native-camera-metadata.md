@@ -128,6 +128,24 @@ Sources: [AOSP NDK tag declaration](https://android.googlesource.com/platform/fr
 [Android AE target and stream duration constraints](https://developer.android.com/reference/android/hardware/camera2/CaptureRequest#CONTROL_AE_TARGET_FPS_RANGE).
 
 
+### Auto-exposure compensation in rational EV units
+
+`ae_compensation` reads the exact native range and rational step for the
+selected camera. Missing range metadata differs from Android's explicit
+`[0, 0]` unsupported range, which only admits a neutral offset. An adjustable
+range must have a valid positive step. `index_for_ev` uses exact integer
+arithmetic, chooses the nearest signed request index with midpoint ties
+away from zero, and refuses EV values outside the advertised interval
+rather than clamping. It does not open the camera, change AE mode, or
+predict actual exposure or image brightness.
+
+The [Camera2 contract](https://developer.android.com/reference/android/hardware/camera2/CameraCharacteristics#CONTROL_AE_COMPENSATION_RANGE)
+describes the range and unsupported sentinel. A pinned
+[NDK metadata header](https://android.googlesource.com/platform/frameworks/av/+/dc4f375d570965775634d90856719b812aee9865/camera/ndk/include/camera/NdkCameraMetadataTags.h)
+defines the signed request tag and rational step. The API 35 fixture
+compares native metadata against the same virtual camera's SDK result;
+host tests separately cover adjustable and malformed cases.
+
 ### Output stream count preflight
 
 `CameraMetadataRef::output_capacity` reads the native maximum count tuple
