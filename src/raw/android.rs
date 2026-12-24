@@ -492,6 +492,8 @@ pub use java_shared_memory::JavaSharedMemoryError;
 #[cfg(target_os = "android")]
 mod java_hardware_buffer;
 
+mod key_character;
+pub use key_character::{AppKeyCharacter, AppKeyCharacterError};
 #[cfg(target_os = "android")]
 mod java_motion_event;
 

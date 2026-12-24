@@ -73,6 +73,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_shared_memory=verified i
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_hardware_buffer=verified independent app HardwareBuffer owners across JNI on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_hardware_buffer_identity=same allocation across JNI handoffs with different identity for a separate allocation' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_motion=verified native app MotionEvent copy and batched axes after recycle on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_key_character=verified app key character mapping with recorded and explicit meta state on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_key=verified app key metadata including device scan and flags with wrong Java type refusal on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_multi_motion=verified stable pointer IDs across both event orders, coordinate history and native gesture metadata on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_java_contact_changes=verified app contact edges distinguish pointer cancellation from a normal release and gesture cancellation on ART' <<< "$result")" = 1

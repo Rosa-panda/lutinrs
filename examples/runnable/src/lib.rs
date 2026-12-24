@@ -525,6 +525,35 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     0
 }
 
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyOwnKeyCharacter(
+    raw: *mut c_void,
+    _: *mut c_void,
+    mapped: *mut c_void,
+    unmapped: *mut c_void,
+    wrong: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::{
+        android::{AppKeyCharacter, AppKeyCharacterError}, Error,
+    };
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return 1 };
+    let (Some(mapped), Some(unmapped), Some(wrong)) =
+        (NonNull::new(mapped), NonNull::new(unmapped), NonNull::new(wrong))
+    else { return 2 };
+    if !matches!(unsafe { env.app_key_character(wrong, None) },
+        Err(AppKeyCharacterError::Jni(Error::UnexpectedJavaType("KeyEvent"))))
+    {
+        return 3;
+    }
+    if unsafe { env.app_key_character(mapped, None) } != Ok(AppKeyCharacter::Character('A'))
+        || unsafe { env.app_key_character(mapped, Some(0)) } != Ok(AppKeyCharacter::Character('a'))
+        || unsafe { env.app_key_character(unmapped, None) } != Ok(AppKeyCharacter::Unmapped)
+    {
+        return 4;
+    }
+    0
+}
+
 thread_local! {
     static RETAINED_JAVA_MOTION: std::cell::RefCell<Option<lutin_android_bridge::native::AppMotionSnapshot>> =
         const { std::cell::RefCell::new(None) };

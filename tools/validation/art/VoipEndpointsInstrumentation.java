@@ -138,6 +138,21 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     }
 
     private static native int verifyOwnKeyEvent(Object event, Object wrong);
+    private static native int verifyOwnKeyCharacter(Object mapped, Object unmapped, Object wrong);
+
+    private static int checkOwnKeyCharacter() {
+        android.view.KeyEvent mapped = new android.view.KeyEvent(1100L, 1125L,
+                android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_A, 0,
+                android.view.KeyEvent.META_SHIFT_ON, android.view.KeyCharacterMap.VIRTUAL_KEYBOARD,
+                0, 0, android.view.InputDevice.SOURCE_KEYBOARD);
+        android.view.KeyEvent unmapped = new android.view.KeyEvent(1100L, 1125L,
+                android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_SHIFT_LEFT, 0,
+                0, android.view.KeyCharacterMap.VIRTUAL_KEYBOARD,
+                0, 0, android.view.InputDevice.SOURCE_KEYBOARD);
+        if (mapped.getUnicodeChar() != 'A' || mapped.getUnicodeChar(0) != 'a'
+                || unmapped.getUnicodeChar() != 0) return 5;
+        return verifyOwnKeyCharacter(mapped, unmapped, new Object());
+    }
 
     private static int checkOwnKeyEventCopy() {
         android.view.KeyEvent event = new android.view.KeyEvent(1100L, 1125L,
@@ -1251,6 +1266,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             else result.putInt("lutinrs_java_surface_failure", surface);
             if (motion == 0) result.putString("lutinrs_java_motion", "verified native app MotionEvent copy and batched axes after recycle on ART");
             else result.putInt("lutinrs_java_motion_failure", motion);
+            int keyCharacter = checkOwnKeyCharacter();
+            if (keyCharacter == 0) result.putString("lutinrs_java_key_character", "verified app key character mapping with recorded and explicit meta state on ART");
+            else result.putInt("lutinrs_java_key_character_failure", keyCharacter);
             int ownKey = checkOwnKeyEventCopy();
             if (ownKey == 0) result.putString("lutinrs_java_key", "verified app key metadata including device scan and flags with wrong Java type refusal on ART");
             else result.putInt("lutinrs_java_key_failure", ownKey);
