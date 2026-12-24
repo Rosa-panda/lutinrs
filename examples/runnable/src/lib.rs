@@ -1478,6 +1478,20 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_postOw
     {
         return -6;
     }
+    let outside_layout = PixelRect::new(7, 3, 9, 5).expect("fixture invalid destination");
+    let overlay = PixelRect::new(6, 3, 8, 5).expect("fixture redraw subregion");
+    if locked.fill_rgba8888_region(outside_layout, [210, 220, 230, 255]).is_ok() {
+        return -8;
+    }
+    if !actual.x().contains(&0) || !actual.y().contains(&0) {
+        let outside_redraw = PixelRect::new(0, 0, 1, 1).expect("fixture pixel");
+        if locked.fill_rgba8888_region(outside_redraw, [210, 220, 230, 255]).is_ok() {
+            return -9;
+        }
+    }
+    if locked.fill_rgba8888_region(overlay, [130, 140, 150, 255]).is_err() {
+        return -10;
+    }
     if locked.post().is_err() { return -7; }
     let (x, y) = (actual.x(), actual.y());
     i32::try_from(x.start | (y.start << 4) | (x.end << 8) | (y.end << 12)).unwrap()

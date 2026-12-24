@@ -489,6 +489,21 @@ impl WindowBuffer<'_> {
         Ok(())
     }
 
+    /// Fill a RGBA8888 rectangle within the locked window's redraw area.
+    /// Refuses coordinates outside the actual dirty bounds; callers must
+    /// still initialize the rest of the required redraw before posting.
+    pub fn fill_rgba8888_region(&mut self, rect: PixelRect, rgba: [u8; 4]) -> Result<(), WindowError> {
+        if !rect.fits_in(self.layout.width(), self.layout.height())
+            || self.redraw.is_some_and(|required| !required.covers(rect))
+        {
+            return Err(WindowError::InvalidDamage);
+        }
+        // SAFETY: the guard holds exclusive access to the successfully
+        // locked producer buffer, and the rectangle was just bounded.
+        unsafe { super::surface_layout::fill_rgba8888_redraw(self.layout, self.bits, Some(rect), rgba) }?;
+        Ok(())
+    }
+
     /// Fill visible row bytes. Does not access stride padding.
     pub fn fill_row(&mut self, row: usize, value: u8) -> Result<(), WindowError> {
         let output = self.row_mut(row).ok_or(WindowError::InvalidRow)?;

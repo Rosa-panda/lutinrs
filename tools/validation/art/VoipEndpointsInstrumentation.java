@@ -710,7 +710,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                             int at = start + y * planes[0].getRowStride() + x * 4;
                             boolean uniform = frame == 2 && x >= left && x < right && y >= top && y < bottom;
                             boolean changed = frame >= 1 && x >= 2 && x < 5 && y >= 1 && y < 3;
-                            int red = uniform ? 90 : changed ? 50 : 10;
+                            boolean overlay = frame == 2 && x >= 6 && x < 8 && y >= 3 && y < 5;
+                            int red = overlay ? 130 : uniform ? 90 : changed ? 50 : 10;
                             if (at + 3 >= bytes.limit() || (bytes.get(at) & 255) != red
                                     || (bytes.get(at + 1) & 255) != red + 10
                                     || (bytes.get(at + 2) & 255) != red + 20
@@ -1553,7 +1554,10 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             int redraw = verifyOwnWindowRedraw();
             if (redraw == 0) result.putString("lutinrs_window_redraw", "verified first-frame expansion and a bounded partial redraw tile on an app-owned RGBA surface");
             else result.putInt("lutinrs_window_redraw_error", redraw);
-            if (redraw == 0) result.putString("lutinrs_window_uniform_redraw", "verified uniform RGBA8888 fills the actual redraw rectangle without touching neighboring pixels");
+            if (redraw == 0) {
+                result.putString("lutinrs_window_uniform_redraw", "verified uniform RGBA8888 fills the actual redraw rectangle without touching neighboring pixels");
+                result.putString("lutinrs_window_region", "verified RGBA8888 subregion fill respects the active redraw and preserves other pixels");
+            }
             int texture = verifySurfaceTextureProducer();
             int producerFence = checkOwnYuvProducerFence();
             int p010 = checkOwnP010Producer();

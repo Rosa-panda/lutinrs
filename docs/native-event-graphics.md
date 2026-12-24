@@ -56,6 +56,9 @@ the platform-returned redraw rectangle, or the complete visible frame
 on a full lock. It does not allocate a source tile, read old pixels,
 touch row padding, or post the buffer. Alpha is copied as supplied;
 it is not premultiplied for you. Other formats are refused before writing.
+`fill_rgba8888_region` applies a second color to a rectangle within that
+redraw. It refuses coordinates outside the buffer or its active dirty
+rectangle; it does not initialize the rest of the buffer by itself.
 
 Use the actual dirty bounds, not just the requested region. The
 [NDK lock contract](https://developer.android.com/ndk/reference/group/a-native-window#anativewindow_lock)

@@ -1,7 +1,6 @@
-use core::mem::MaybeUninit;
 use lutin_android_bridge::native::{
     ActivityEvent, ActivityWindow, NativeActivityContext, NativeActivityError, NativeActivityHandler,
-    NativeWindow, PixelFormat, SurfaceEvent,
+    NativeWindow, PixelFormat, PixelRect, SurfaceEvent,
 };
 use lutin_android_bridge::rust_native_activity;
 
@@ -21,19 +20,13 @@ fn post_visible_frame(
     }
     let mut buffer = window.lock()?;
     let layout = buffer.layout();
-    if layout.format() != PixelFormat::Rgba8888 {
-        return Err("unexpected first-frame pixel format".into());
-    }
-    let margin = layout.width() / 3;
-    let stripe = margin..layout.width() - margin;
-    let background = [0x19_u8, 0x26, 0x38, 0xff].map(MaybeUninit::new);
-    let accent = [0xfb_u8, 0xb9, 0x5c, 0xff].map(MaybeUninit::new);
-    for row in 0..layout.height() {
-        let row = buffer.row_mut(row).ok_or("unexpected first-frame row geometry")?;
-        for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            *pixel = if stripe.contains(&x) { accent } else { background };
-        }
-    }
+    let width = i32::try_from(layout.width())?;
+    let height = i32::try_from(layout.height())?;
+    let margin = width / 3;
+    let stripe = PixelRect::new(margin, 0, width - margin, height)
+        .ok_or("unexpected first-frame rectangle")?;
+    buffer.fill_rgba8888_redraw([0x19, 0x26, 0x38, 0xff])?;
+    buffer.fill_rgba8888_region(stripe, [0xfb, 0xb9, 0x5c, 0xff])?;
     buffer.post()?;
     log::info!(
         "Native first-frame submitted surface={event:?} width={} height={}",
