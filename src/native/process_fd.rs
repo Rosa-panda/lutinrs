@@ -4,7 +4,7 @@ use core::{
     mem::offset_of,
     ptr::NonNull,
 };
-use std::io;
+use std::{fmt, io};
 
 // https://android.googlesource.com/platform/bionic/+/refs/tags/android-15.0.0_r1/libc/include/dirent.h
 // Bionic Android 15 __DIRENT64_BODY has the same readdir64
@@ -32,7 +32,8 @@ unsafe extern "C" {
     fn errno_slot() -> *mut c_int;
 }
 
-// Bionic getrlimit64 uses the same pair of unsigned 64-bit words on LP32 and LP64.
+// Bionic and the GNU test host use two unsigned 64-bit limit words.
+// GNU resource/sys/resource.h declares an int parameter without GNU extensions.
 #[repr(C)]
 #[derive(Default)]
 struct NativeFdLimits {
@@ -40,7 +41,7 @@ struct NativeFdLimits {
     hard: u64,
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
 #[link(name = "c")]
 unsafe extern "C" {
     fn getrlimit64(resource: c_int, result: *mut NativeFdLimits) -> c_int;
@@ -82,7 +83,6 @@ impl ProcessFdLimits {
 
     /// Query the calling process's current limits without opening a new
     /// descriptor. This also works when a procfs census cannot open a directory.
-    #[cfg(target_os = "android")]
     pub fn snapshot() -> io::Result<Self> {
         const RLIMIT_NOFILE: c_int = 7;
         let mut result = NativeFdLimits::default();
@@ -98,7 +98,7 @@ impl ProcessFdLimits {
 /// Bounded process census with its observed nofile limits. Descriptors
 /// already open above a lowered soft limit need not disappear, so the
 /// total is deliberately separate from the count below that threshold.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProcessFdPressure {
     pub limits: ProcessFdLimits,
@@ -107,7 +107,7 @@ pub struct ProcessFdPressure {
     pub open_below_soft_limit: Option<usize>,
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
 impl ProcessFdPressure {
     /// Observe limits before and after one bounded census. Reject a visible
     /// change instead of mixing different limits. Concurrent opens/closes
@@ -130,6 +130,22 @@ impl ProcessFdPressure {
     }
 }
 
+/// Descriptor census exceeded the caller's count limit, without returning a
+/// partial result. This is the cause of a specific `io::ErrorKind::InvalidData`;
+/// callers can downcast the inner error instead of matching a message.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProcessFdBudgetExceeded {
+    pub max_descriptors: usize,
+}
+
+impl fmt::Display for ProcessFdBudgetExceeded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "descriptor count exceeds budget of {}", self.max_descriptors)
+    }
+}
+
+impl std::error::Error for ProcessFdBudgetExceeded {}
+
 /// Bounded sample of this process's open descriptor count, including sockets and
 /// pipes. It is not atomic with concurrent opens or closes. No descriptor
 /// numbers, linked paths, or other processes' data are exposed.
@@ -141,8 +157,8 @@ pub struct ProcessFdSnapshot {
 impl ProcessFdSnapshot {
     /// Read `/proc/self/fd` without following any entry or including the
     /// directory stream's own descriptor. Returns InvalidInput for a zero
-    /// budget or InvalidData when the count exceeds the budget; never returns
-    /// a partial count. Procfs and I/O errors otherwise propagate. Use this
+    /// budget, or InvalidData with a [`ProcessFdBudgetExceeded`] cause when
+    /// the count exceeds the budget. Never returns a partial count. Procfs and I/O errors otherwise propagate. Use this
     /// off the UI or real-time audio thread, especially with a large budget.
     pub fn snapshot(max_descriptors: usize) -> io::Result<Self> {
         let count = Census::scan(max_descriptors, None)?;
@@ -214,7 +230,10 @@ impl Census {
             }
             self.scanner_seen = true;
         } else if self.open >= budget {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "descriptor count exceeds budget"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                ProcessFdBudgetExceeded { max_descriptors: budget },
+            ));
         } else {
             self.open += 1;
             if self.soft.is_some_and(|limit| (number as u64) < limit) {
@@ -255,7 +274,15 @@ mod tests {
         for name in [b".".as_slice(), b"..", b"0", b"72", b"2147483647"] {
             count.record(name, 72, 2).unwrap();
         }
-        assert_eq!(count.record(b"2147483646", 72, 2).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        let exceeded = count.record(b"2147483646", 72, 2).unwrap_err();
+        assert_eq!(exceeded.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            exceeded.get_ref().and_then(|e| e.downcast_ref::<ProcessFdBudgetExceeded>()),
+            Some(&ProcessFdBudgetExceeded { max_descriptors: 2 }),
+        );
+        let malformed = count.record(b"invalid", 72, 2).unwrap_err();
+        assert_eq!(malformed.kind(), io::ErrorKind::InvalidData);
+        assert!(malformed.get_ref().unwrap().downcast_ref::<ProcessFdBudgetExceeded>().is_none());
         assert_eq!(count.finish().unwrap().open, 2);
     }
 
@@ -269,6 +296,32 @@ mod tests {
         let mut count = Census::default();
         count.record(b"3", 3, 1).unwrap();
         assert_eq!(count.record(b"3", 3, 1).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn real_nofile_limits_match_own_procfs() {
+        let contents = std::fs::read_to_string("/proc/self/limits").unwrap();
+        let counts = contents.lines().find_map(|line| line.strip_prefix("Max open files")).unwrap();
+        let mut counts = counts.split_whitespace();
+        let decode = |code: &str| if code == "unlimited" {
+            ProcessFdLimit::Unlimited
+        } else {
+            ProcessFdLimit::Finite(code.parse().unwrap())
+        };
+        let expected = ProcessFdLimits {
+            soft: decode(counts.next().unwrap()),
+            hard: decode(counts.next().unwrap()),
+        };
+        assert_eq!(ProcessFdLimits::snapshot().unwrap(), expected);
+        let sampled = ProcessFdPressure::snapshot(65_536).unwrap();
+        assert_eq!(sampled.limits, expected);
+        match (expected.soft, sampled.open_below_soft_limit) {
+            (ProcessFdLimit::Unlimited, None) => {}
+            (ProcessFdLimit::Finite(limit), Some(open)) => {
+                assert!(open <= sampled.open_descriptors && open as u64 <= limit);
+            }
+            _ => panic!("inconsistent descriptor threshold"),
+        }
     }
 
     #[test]

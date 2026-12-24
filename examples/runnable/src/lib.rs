@@ -6046,7 +6046,10 @@ fn verify_native_work_timing() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn verify_native_descriptor_count() -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::native::{ProcessFdLimit, ProcessFdLimits, ProcessFdPressure, ProcessFdSnapshot};
+    use lutin_android_bridge::native::{
+        ProcessFdBudgetExceeded, ProcessFdLimit, ProcessFdLimits, ProcessFdPressure,
+        ProcessFdSnapshot,
+    };
     use std::{fs::File, io::ErrorKind};
     const BUDGET: usize = 65_536;
     let expected = std::fs::read_to_string("/proc/self/limits")?;
@@ -6072,8 +6075,14 @@ fn verify_native_descriptor_count() -> Result<(), Box<dyn std::error::Error>> {
     }
     log::info!("LutinRS verified own descriptor limits and bounded census against procfs");
     const OWNED: usize = 16;
-    if ProcessFdSnapshot::snapshot(1).err().map(|err| err.kind()) != Some(ErrorKind::InvalidData) {
-        return Err("descriptor census accepted an insufficient budget".into());
+    let budget_error = ProcessFdSnapshot::snapshot(1)
+        .err()
+        .ok_or("descriptor census accepted an insufficient budget")?;
+    if budget_error.kind() != ErrorKind::InvalidData
+        || budget_error.get_ref().and_then(|e| e.downcast_ref::<ProcessFdBudgetExceeded>())
+            != Some(&ProcessFdBudgetExceeded { max_descriptors: 1 })
+    {
+        return Err("descriptor census did not identify its exhausted budget".into());
     }
     // Framework threads can open or close descriptors concurrently. Retry
     // a bounded number of brackets; only an exact, stable bracket passes.
