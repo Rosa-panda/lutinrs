@@ -83,6 +83,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_device_telecom_features=verif
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_avc_track_color=verified native AVC color metadata selects only its explicit limited BT709 SDR matrix on Android' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_decoded_codec_sdr=verified decoded AVC SDR color drives byte-identical caller RGBA and hardware buffer on Android' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_yuv_full_range=verified explicit full-range BT601 and BT709 synthetic odd-crop conversion and untouched padding' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_p010_full_range=verified explicit full-range P010 odd-crop conversion into exact packed RGBA10 words' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_codec_regular_fixture=verified codec probes on regular files independently of strict memfd' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_own_notification_channel=verified absent and existing own notification channel policy without posting on Android' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_own_notification_group=verified own notification channel group state without posting or requesting permission on Android' <<< "$result")" = 1

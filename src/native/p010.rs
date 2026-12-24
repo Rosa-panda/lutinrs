@@ -33,18 +33,33 @@ pub enum P010RgbaMatrix {
     Bt601Limited,
     Bt709Limited,
     Bt2020NonConstantLimited,
+    Bt601Full,
+    Bt709Full,
+    Bt2020NonConstantFull,
 }
 
 impl P010RgbaMatrix {
+    fn luma_scale_bias(self) -> (i32, i32) {
+        match self {
+            Self::Bt601Limited | Self::Bt709Limited | Self::Bt2020NonConstantLimited => {
+                (4783, 2048 - 4783 * 64)
+            }
+            Self::Bt601Full | Self::Bt709Full | Self::Bt2020NonConstantFull => (4096, 2048),
+        }
+    }
+
     fn offsets(self, cb: u16, cr: u16) -> [i32; 3] {
         let u = i32::from(cb) - 512;
         let v = i32::from(cr) - 512;
-        // Rational limited-range 10-bit scales with 12 fractional bits;
-        // coefficients follow each standard's non-constant-luminance matrix.
+        // Q12 coefficients follow each standard's non-constant-luminance
+        // matrix. Limited and full ranges use different chroma denominators.
         match self {
             Self::Bt601Limited => [6557 * v, -1609 * u - 3340 * v, 8287 * u],
             Self::Bt709Limited => [7365 * v, -876 * u - 2189 * v, 8678 * u],
             Self::Bt2020NonConstantLimited => [6896 * v, -770 * u - 2672 * v, 8799 * u],
+            Self::Bt601Full => [5743 * v, -1410 * u - 2925 * v, 7258 * u],
+            Self::Bt709Full => [6450 * v, -767 * u - 1917 * v, 7601 * u],
+            Self::Bt2020NonConstantFull => [6040 * v, -674 * u - 2340 * v, 7706 * u],
         }
     }
 }
@@ -245,6 +260,7 @@ fn convert_pixels(
     mut write_word: impl FnMut(usize, usize, u32),
 ) {
     let (width, height) = (crop.right - crop.left, crop.bottom - crop.top);
+    let (luma_scale, luma_bias) = matrix.luma_scale_bias();
     for row in 0..height {
         let y = crop.top + row;
         let mut offsets = [0; 3];
@@ -254,7 +270,7 @@ fn convert_pixels(
                 let [cb, cr] = read_chroma(absolute / 2, y / 2);
                 offsets = matrix.offsets(cb, cr);
             }
-            let luma = 4783 * (i32::from(read_luma(absolute, y)) - 64) + 2048;
+            let luma = luma_scale * i32::from(read_luma(absolute, y)) + luma_bias;
             let code = |offset: i32| ((luma + offset) >> 12).clamp(0, 1023) as u32;
             let word =
                 (3 << 30) | (code(offsets[2]) << 20) | (code(offsets[1]) << 10) | code(offsets[0]);
@@ -431,10 +447,13 @@ mod tests {
         assert_eq!(view.sample(0, 0), Some([310, 672, 480]));
         assert_eq!(view.sample(1, 0), Some([540, 334, 640]));
         assert_eq!(view.sample(0, 1), Some([310, 420, 352]));
-        for (matrix, kr, kb) in [
-            (P010RgbaMatrix::Bt601Limited, 0.299, 0.114),
-            (P010RgbaMatrix::Bt709Limited, 0.2126, 0.0722),
-            (P010RgbaMatrix::Bt2020NonConstantLimited, 0.2627, 0.0593),
+        for (matrix, kr, kb, full) in [
+            (P010RgbaMatrix::Bt601Limited, 0.299, 0.114, false),
+            (P010RgbaMatrix::Bt709Limited, 0.2126, 0.0722, false),
+            (P010RgbaMatrix::Bt2020NonConstantLimited, 0.2627, 0.0593, false),
+            (P010RgbaMatrix::Bt601Full, 0.299, 0.114, true),
+            (P010RgbaMatrix::Bt709Full, 0.2126, 0.0722, true),
+            (P010RgbaMatrix::Bt2020NonConstantFull, 0.2627, 0.0593, true),
         ] {
             let mut output = [0x123; 12];
             assert_eq!(
@@ -450,8 +469,13 @@ mod tests {
                     continue;
                 }
                 let [luma, cb, cr] = view.sample(x, row).unwrap().map(f64::from);
-                let l = (luma - 64.0) / 876.0;
-                let (cb, cr) = ((cb - 512.0) / 896.0, (cr - 512.0) / 896.0);
+                let (black, luma_extent, chroma_extent) = if full {
+                    (0.0, 1023.0, 1023.0)
+                } else {
+                    (64.0, 876.0, 896.0)
+                };
+                let l = (luma - black) / luma_extent;
+                let (cb, cr) = ((cb - 512.0) / chroma_extent, (cr - 512.0) / chroma_extent);
                 let (r, b) = (l + 2.0 * (1.0 - kr) * cr, l + 2.0 * (1.0 - kb) * cb);
                 let g = (l - kr * r - kb * b) / (1.0 - kr - kb);
                 let pixel = PackedRgba10::from_word(word);

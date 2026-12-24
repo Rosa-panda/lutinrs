@@ -100,6 +100,7 @@ public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkAvcTrackColor(Context context);
     private static native int checkDecodedCodecSdr(Context context);
     private static native int checkFullRangeYuvSdr();
+    private static native int checkFullRangeP010();
     private static native int checkNativeNotificationChannel(Context context, boolean present,
                                                             int importance, boolean appEnabled);
     private static native int checkNativeNotificationGroup(Context context, boolean present, boolean blocked);
@@ -821,6 +822,7 @@ public final class TelecomBindingProbe extends Instrumentation {
                           "verified decoded AVC SDR color drives byte-identical caller RGBA and hardware buffer on Android",
                           checkDecodedCodecSdr(context))
             && reportStep(output, "lutinrs_yuv_full_range", "verified explicit full-range BT601 and BT709 synthetic odd-crop conversion and untouched padding", checkFullRangeYuvSdr())
+            && reportStep(output, "lutinrs_p010_full_range", "verified explicit full-range P010 odd-crop conversion into exact packed RGBA10 words", checkFullRangeP010())
             && reportStep(output, "lutinrs_codec_regular_fixture",
                           "verified codec probes on regular files independently of strict memfd",
                           0)

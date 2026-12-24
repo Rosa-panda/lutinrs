@@ -1686,3 +1686,42 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkFullRangeY
     }
     0
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkFullRangeP010(
+    _: *mut c_void, _: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::native::{P010RgbaMatrix, P010Rows, P010View, PackedRgba10};
+    let mut y = [0_u8; 16];
+    let mut uv = [0_u8; 8];
+    // P010 stores the 10-bit sample in the high half of each LE word;
+    // the deliberately nonzero low six bits must not affect conversion.
+    for (slot, sample) in y.as_chunks_mut::<2>().0.iter_mut().zip([1_u16, 2, 3, 4, 512, 480, 0, 1023]) {
+        *slot = ((sample << 6) | 0x35).to_le_bytes();
+    }
+    for (slot, sample) in uv.as_chunks_mut::<2>().0.iter_mut().zip([384_u16, 704, 512, 512]) {
+        *slot = ((sample << 6) | 0x35).to_le_bytes();
+    }
+    let Ok(view) = P010View::new(
+        4, 2, YuvCrop { left: 1, top: 1, right: 4, bottom: 2 },
+        P010Rows { bytes: &y, stride_bytes: 8 }, P010Rows { bytes: &uv, stride_bytes: 8 },
+    ) else { return 871 };
+    for (matrix, expected) in [
+        (P010RgbaMatrix::Bt601Full, [749, 387, 253]),
+        (P010RgbaMatrix::Bt709Full, [782, 414, 242]),
+        (P010RgbaMatrix::Bt2020NonConstantFull, [763, 391, 239]),
+    ] {
+        let mut rgba = [0x55_5555_u32; 6];
+        if view.to_rgba10(matrix, &mut rgba, 6) != Ok(3) || rgba[3..] != [0x55_5555; 3] {
+            return 872;
+        }
+        let [color, black, white] = [rgba[0], rgba[1], rgba[2]].map(PackedRgba10::from_word);
+        if [color.red, color.green, color.blue] != expected || color.alpha != 3
+            || [black.red, black.green, black.blue] != [0; 3] || black.alpha != 3
+            || [white.red, white.green, white.blue] != [1023; 3] || white.alpha != 3
+        {
+            return 873;
+        }
+    }
+    0
+}

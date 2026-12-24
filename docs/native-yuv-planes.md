@@ -116,6 +116,19 @@ The emulator test uses synthetic pixels, not camera or codec calibration.
 
 ## P010 ten-bit input
 
+Explicit full-range input can select `Bt601Full`, `Bt709Full` or
+`Bt2020NonConstantFull` on `P010RgbaMatrix`; full-range luma is 0–1023
+and neutral chroma is 512. The source samples remain the upper ten bits
+of the little-endian words. Input range is never inferred from chroma
+packing, a hardware format, or transfer metadata. No gamut conversion,
+linearization, or HDR tone mapping is applied.
+
+The full-range code interval follows the
+[ITU-R 10-bit digital representation](https://www.itu.int/dms_pubrec/itu-r/rec/bt/R-REC-BT.2100-2-201807-S%21%21PDF-E.pdf#page=12)
+while the numerical matrix remains an explicit caller selection. The
+API 35 proof here is synthetic sample math and packed destination words,
+not physical camera or codec output.
+
 `P010View` reads app-owned initialized bytes for a full even-sized P010
 allocation: luma and a separate, Cb-first interleaved chroma view with
 independent strides. It reads little-endian words, uses the upper ten bits,
