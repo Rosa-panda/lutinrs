@@ -109,6 +109,8 @@ if [[ ! "$pid" =~ ^[0-9]+$ || -z "$snapshot" ]]; then
     exit 1
 fi
 read -r instance creates resumes pauses <<< "$snapshot"
+grep -Eq "^[^ ]+[[:space:]]+[^ ]+[[:space:]]+$pid[[:space:]]+$pid[[:space:]]+I[[:space:]]+lutinrs-native:[[:space:]]+LutinRS native density and direction qualifiers verified instance=$instance$" <<< "$output" ||
+    { printf '%s\n' "$output" >&2; exit 1; }
 grep -Eq "^[^ ]+[[:space:]]+[^ ]+[[:space:]]+$pid[[:space:]]+$pid[[:space:]]+I[[:space:]]+lutinrs-native:[[:space:]]+LutinRS native DP resource qualifiers verified instance=$instance$" <<< "$output" ||
     { printf '%s\n' "$output" >&2; exit 1; }
 grep -Eq "^[^ ]+[[:space:]]+[^ ]+[[:space:]]+$pid[[:space:]]+$pid[[:space:]]+I[[:space:]]+lutinrs-native:[[:space:]]+LutinRS native resource qualifier matching verified instance=$instance$" <<< "$output" ||

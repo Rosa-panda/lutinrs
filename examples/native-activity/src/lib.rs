@@ -218,6 +218,52 @@ fn verify_resource_size_qualifiers() -> std::io::Result<bool> {
         && cleared.height_dp == Some(65_535) && cleared.orientation == before.orientation)
 }
 
+fn verify_resource_render_qualifiers() -> std::io::Result<bool> {
+    use lutin_android_bridge::raw::android::{ResourceDensity as D, ResourceLayoutDirection as L};
+    let mut requested = NativeConfiguration::unqualified()?;
+    requested.set_size_qualifiers(Some(760), Some(800), Some(600))?;
+    requested.set_density(D::Dpi(320))?;
+    requested.set_layout_direction(L::RightToLeft)?;
+    let before = requested.layout_metrics();
+    if before.density != D::Dpi(320) || before.direction != L::RightToLeft
+        || before.width_dp != Some(760) || before.smallest_width_dp != Some(600)
+    {
+        return Ok(false);
+    }
+    for invalid in [D::Dpi(0), D::Dpi(0xfffe), D::Dpi(0xffff), D::Dpi(65536), D::Unrecognized(-1)] {
+        if requested.set_density(invalid).is_ok() {
+            return Ok(false);
+        }
+    }
+    if requested.set_layout_direction(L::Unrecognized(3)).is_ok()
+        || requested.layout_metrics() != before
+    {
+        return Ok(false);
+    }
+    let candidate = |density, direction| -> std::io::Result<NativeConfiguration> {
+        let mut config = NativeConfiguration::unqualified()?;
+        config.set_density(density)?;
+        config.set_layout_direction(direction)?;
+        Ok(config)
+    };
+    let ltr = candidate(D::Dpi(320), L::LeftToRight)?;
+    let exact = candidate(D::Dpi(320), L::RightToLeft)?;
+    let any = candidate(D::Any, L::RightToLeft)?;
+    let none = candidate(D::None, L::Unspecified)?;
+    if any.layout_metrics().density != D::Any || none.layout_metrics().density != D::None
+        || requested.best_resource_match([&ltr]).is_some()
+        || !requested.best_resource_match([&ltr, &exact, &any])
+            .is_some_and(|value| core::ptr::eq(value, &any))
+    {
+        return Ok(false);
+    }
+    requested.set_density(D::Default)?;
+    requested.set_layout_direction(L::Unspecified)?;
+    let cleared = requested.layout_metrics();
+    Ok(cleared.density == D::Default && cleared.direction == L::Unspecified
+        && cleared.width_dp == before.width_dp && cleared.smallest_width_dp == before.smallest_width_dp)
+}
+
 const SAVED_MAGIC: &[u8; 8] = b"LRS\0ST\xff1";
 const SAVED_TAIL: [u8; 4] = [0, 0xff, 0x5a, 0xa5];
 
@@ -336,6 +382,14 @@ impl NativeActivityHandler for Demo {
         }
         if let Ok(message) = CString::new(format!(
             "LutinRS native DP resource qualifiers verified instance={id}"
+        )) {
+            log(&message);
+        }
+        if !verify_resource_render_qualifiers().map_err(|_| NativeActivityError::AppRejected)? {
+            return Err(NativeActivityError::AppRejected);
+        }
+        if let Ok(message) = CString::new(format!(
+            "LutinRS native density and direction qualifiers verified instance={id}"
         )) {
             log(&message);
         }

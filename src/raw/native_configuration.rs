@@ -22,6 +22,8 @@ unsafe extern "C" {
     ) -> i32;
     fn AConfiguration_setOrientation(config: *mut Configuration, orientation: i32);
     fn AConfiguration_setUiModeNight(config: *mut Configuration, night: i32);
+    fn AConfiguration_setDensity(config: *mut Configuration, density: i32);
+    fn AConfiguration_setLayoutDirection(config: *mut Configuration, direction: i32);
     fn AConfiguration_setScreenWidthDp(config: *mut Configuration, width: i32);
     fn AConfiguration_setScreenHeightDp(config: *mut Configuration, height: i32);
     fn AConfiguration_setSmallestScreenWidthDp(config: *mut Configuration, width: i32);
@@ -190,6 +192,41 @@ impl NativeConfiguration {
             }
         };
         unsafe { AConfiguration_setUiModeNight(self.raw.as_ptr(), value) };
+        Ok(())
+    }
+
+    /// Set the density qualifier of this owned resource configuration.
+    /// The native anydpi and nodpi tags are distinct from ordinary DPI;
+    /// callers must select the corresponding variant rather than a number.
+    pub fn set_density(&mut self, density: ResourceDensity) -> io::Result<()> {
+        let value = match density {
+            ResourceDensity::Default => 0,
+            ResourceDensity::Any => 0xfffe,
+            ResourceDensity::None => 0xffff,
+            ResourceDensity::Dpi(n @ 1..=0xfffd) => n as i32,
+            ResourceDensity::Dpi(_) | ResourceDensity::Unrecognized(_) => {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid resource density"));
+            }
+        };
+        // SAFETY: owned configuration and an exact, valid NDK tag.
+        unsafe { AConfiguration_setDensity(self.raw.as_ptr(), value) };
+        Ok(())
+    }
+
+    /// Set only the layout-direction qualifier on this owned configuration.
+    /// This does not set app languages or change any on-screen layout.
+    pub fn set_layout_direction(&mut self, direction: ResourceLayoutDirection) -> io::Result<()> {
+        let value = match direction {
+            ResourceLayoutDirection::Unspecified => 0,
+            ResourceLayoutDirection::LeftToRight => 1,
+            ResourceLayoutDirection::RightToLeft => 2,
+            ResourceLayoutDirection::Unrecognized(_) => {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid layout direction"));
+            }
+        };
+        // SAFETY: owned configuration and an unshifted NDK enum value. The
+        // platform masks and shifts only the layout-direction bits.
+        unsafe { AConfiguration_setLayoutDirection(self.raw.as_ptr(), value) };
         Ok(())
     }
 
