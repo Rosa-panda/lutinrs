@@ -5806,7 +5806,8 @@ fn verify_native_descriptor_count() -> Result<(), Box<dyn std::error::Error>> {
 
 fn verify_app_fd_channel() -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
-        app_fd_channel, FdInterest, NativeLooper, PollEvent, ReceivedAppFd,
+        app_fd_channel, AppFdWait, FdInterest, NativeEventCounter, NativeLooper, PollEvent,
+        ReceivedAppFd,
     };
     use std::{
         io::{Read, Write},
@@ -5858,6 +5859,10 @@ fn verify_app_fd_channel() -> Result<(), Box<dyn std::error::Error>> {
         ) {
             return Err("bounded descriptor receive did not time out while its peer was live".into());
         }
+        let mut cancel = NativeEventCounter::new().map_err(|e| e.to_string())?;
+        if !matches!(receiver.receive_cancellable(Duration::ZERO, &cancel).map_err(|e| e.to_string())?, AppFdWait::TimedOut) {
+            return Err("empty single-descriptor receive did not time out".into());
+        }
         let (offer, mut peer) = UnixStream::pair().map_err(|e| e.to_string())?;
         sender.send(offer.as_fd()).map_err(|e| e.to_string())?;
         drop(offer);
@@ -5878,10 +5883,38 @@ fn verify_app_fd_channel() -> Result<(), Box<dyn std::error::Error>> {
         ) {
             return Err("bounded descriptor receive did not return data before EOF".into());
         }
+        let (sender, mut receiver) = app_fd_channel().map_err(|e| e.to_string())?;
+        let (offer, mut peer) = UnixStream::pair().map_err(|e| e.to_string())?;
+        sender.send(offer.as_fd()).map_err(|e| e.to_string())?;
+        drop((offer, sender));
+        let signal = std::num::NonZeroU64::MIN;
+        cancel.sender().and_then(|signal_fd| signal_fd.notify(signal)).map_err(|e| e.to_string())?;
+        for _ in 0..2 {
+            if !matches!(receiver.receive_cancellable(Duration::ZERO, &cancel).map_err(|e| e.to_string())?, AppFdWait::Cancelled) {
+                return Err("single-descriptor cancellation did not take priority".into());
+            }
+        }
+        if cancel.try_take().map_err(|e| e.to_string())? != Some(signal) {
+            return Err("single-descriptor receive consumed its cancellation signal".into());
+        }
+        let AppFdWait::Descriptor(input) = receiver.receive_cancellable(Duration::ZERO, &cancel).map_err(|e| e.to_string())? else {
+            return Err("cancelled single-descriptor receive lost its queued file".into());
+        };
+        peer.write_all(b"one").map_err(|e| e.to_string())?;
+        let mut input = UnixStream::from(input);
+        input.set_read_timeout(Some(Duration::from_millis(400))).map_err(|e| e.to_string())?;
+        let mut bytes = [0; 3];
+        input.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+        if bytes != *b"one"
+            || !matches!(receiver.receive_cancellable(Duration::ZERO, &cancel).map_err(|e| e.to_string())?, AppFdWait::Closed)
+        {
+            return Err("single-descriptor receive did not deliver data, then EOF".into());
+        }
         Ok(())
     }).join().map_err(|_| "private fd receiver panicked")??;
     log::info!("LutinRS verified app-local descriptor transfer and native Looper readiness");
     log::info!("LutinRS verified bounded app descriptor receive drains data before peer closure");
+    log::info!("LutinRS verified single descriptor cancellation preserves queued data before close");
     Ok(())
 }
 

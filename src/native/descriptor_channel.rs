@@ -87,6 +87,15 @@ pub enum ReceivedAppFd {
     Descriptor(OwnedFd),
 }
 
+/// Outcome of an explicitly cancellable single-descriptor wait.
+#[derive(Debug)]
+pub enum AppFdWait {
+    TimedOut,
+    Closed,
+    Cancelled,
+    Descriptor(OwnedFd),
+}
+
 /// Create a close-on-exec, nonblocking, unnamed Unix descriptor pair.
 pub fn app_fd_channel() -> io::Result<(AppFdSender, AppFdReceiver)> {
     let (send, receive) = owned_packet_pair()?;
@@ -215,6 +224,25 @@ impl AppFdReceiver {
         receive_rights_with_timeout(self.0.as_fd(), Wire::Single, timeout).map(single_result)
     }
 
+    /// Wait for one descriptor or an app-owned cancellation counter. If
+    /// both are ready together, cancellation wins without consuming
+    /// either. After the caller drains cancellation, queued data is
+    /// received before orderly peer closure. Zero only checks readiness.
+    /// Positive waits belong on workers, never main or real-time threads.
+    pub fn receive_cancellable(
+        &mut self,
+        timeout: Duration,
+        cancellation: &NativeEventCounter,
+    ) -> io::Result<AppFdWait> {
+        let received = receive_rights_cancellable(self.0.as_fd(), Wire::Single, timeout, cancellation)?;
+        Ok(match received {
+            AppFdBatchWait::TimedOut => AppFdWait::TimedOut,
+            AppFdBatchWait::Closed => AppFdWait::Closed,
+            AppFdBatchWait::Cancelled => AppFdWait::Cancelled,
+            AppFdBatchWait::Batch(batch) => AppFdWait::Descriptor(single_descriptor(batch)),
+        })
+    }
+
     /// Receive one close-on-exec descriptor. Invalid records publish none.
     pub fn receive(&mut self) -> io::Result<ReceivedAppFd> {
         receive_rights(self.0.as_fd(), Wire::Single).map(single_result)
@@ -243,22 +271,7 @@ impl AppFdBatchReceiver {
         timeout: Duration,
         cancellation: &NativeEventCounter,
     ) -> io::Result<AppFdBatchWait> {
-        let fd = self.0.as_fd();
-        let cancel = cancellation.borrowed_poll_fd();
-        let mut received = None;
-        wait_until_ready(timeout, Instant::now, |millis| {
-            received = match read_or_cancel_once(fd, cancel, millis)? {
-                CancellableReadiness::Pending => None,
-                CancellableReadiness::Cancelled => Some(AppFdBatchWait::Cancelled),
-                CancellableReadiness::Ready => match receive_rights(fd, Wire::Batch)? {
-                    ReceivedAppFdBatch::WouldBlock => None,
-                    ReceivedAppFdBatch::Closed => Some(AppFdBatchWait::Closed),
-                    ReceivedAppFdBatch::Batch(batch) => Some(AppFdBatchWait::Batch(batch)),
-                },
-            };
-            Ok(received.is_some())
-        })?;
-        Ok(received.unwrap_or(AppFdBatchWait::TimedOut))
+        receive_rights_cancellable(self.0.as_fd(), Wire::Batch, timeout, cancellation)
     }
 
     /// Receive an entire record or none. Each received descriptor is
@@ -272,13 +285,35 @@ fn single_result(result: ReceivedAppFdBatch) -> ReceivedAppFd {
     match result {
         ReceivedAppFdBatch::WouldBlock => ReceivedAppFd::WouldBlock,
         ReceivedAppFdBatch::Closed => ReceivedAppFd::Closed,
-        ReceivedAppFdBatch::Batch(batch) => ReceivedAppFd::Descriptor(
-            batch
-                .into_descriptors()
-                .next()
-                .expect("validated single record"),
-        ),
+        ReceivedAppFdBatch::Batch(batch) => ReceivedAppFd::Descriptor(single_descriptor(batch)),
     }
+}
+
+fn single_descriptor(batch: AppFdBatch) -> OwnedFd {
+    batch.into_descriptors().next().expect("validated single record")
+}
+
+fn receive_rights_cancellable(
+    fd: BorrowedFd<'_>,
+    wire: Wire,
+    timeout: Duration,
+    cancellation: &NativeEventCounter,
+) -> io::Result<AppFdBatchWait> {
+    let cancel = cancellation.borrowed_poll_fd();
+    let mut received = None;
+    wait_until_ready(timeout, Instant::now, |millis| {
+        received = match read_or_cancel_once(fd, cancel, millis)? {
+            CancellableReadiness::Pending => None,
+            CancellableReadiness::Cancelled => Some(AppFdBatchWait::Cancelled),
+            CancellableReadiness::Ready => match receive_rights(fd, wire)? {
+                ReceivedAppFdBatch::WouldBlock => None,
+                ReceivedAppFdBatch::Closed => Some(AppFdBatchWait::Closed),
+                ReceivedAppFdBatch::Batch(batch) => Some(AppFdBatchWait::Batch(batch)),
+            },
+        };
+        Ok(received.is_some())
+    })?;
+    Ok(received.unwrap_or(AppFdBatchWait::TimedOut))
 }
 
 fn send_rights(socket: BorrowedFd<'_>, wire: Wire, fds: &[BorrowedFd<'_>]) -> io::Result<()> {
@@ -456,6 +491,47 @@ mod tests {
 
     unsafe extern "C" {
         fn fcntl(fd: i32, command: i32, ...) -> i32;
+    }
+
+    #[test]
+    fn cancellation_preserves_single_record_even_if_peer_already_closed() {
+        use core::num::NonZeroU64;
+        let (sender, mut receiver) = app_fd_channel().unwrap();
+        let mut cancel = NativeEventCounter::new().unwrap();
+        assert!(matches!(
+            receiver.receive_cancellable(Duration::ZERO, &cancel).unwrap(),
+            AppFdWait::TimedOut
+        ));
+        let (offer, mut peer) = UnixStream::pair().unwrap();
+        sender.send(offer.as_fd()).unwrap();
+        drop(offer);
+        drop(sender);
+        cancel.sender().unwrap().notify(NonZeroU64::MIN).unwrap();
+        for _ in 0..2 {
+            assert!(matches!(
+                receiver.receive_cancellable(Duration::ZERO, &cancel).unwrap(),
+                AppFdWait::Cancelled
+            ));
+        }
+        assert_eq!(cancel.try_take().unwrap(), Some(NonZeroU64::MIN));
+        let AppFdWait::Descriptor(received) = receiver.receive_cancellable(Duration::ZERO, &cancel).unwrap() else {
+            panic!("cancellation consumed the queued descriptor");
+        };
+        const F_GETFD: i32 = 1;
+        const FD_CLOEXEC: i32 = 1;
+        // SAFETY: F_GETFD does not mutate this live owned descriptor.
+        let flags = unsafe { fcntl(received.as_raw_fd(), F_GETFD) };
+        assert!(flags >= 0 && flags & FD_CLOEXEC != 0);
+        peer.write_all(b"c").unwrap();
+        let mut read = UnixStream::from(received);
+        read.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        let mut byte = [0];
+        read.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, *b"c");
+        assert!(matches!(
+            receiver.receive_cancellable(Duration::ZERO, &cancel).unwrap(),
+            AppFdWait::Closed
+        ));
     }
 
     #[test]
