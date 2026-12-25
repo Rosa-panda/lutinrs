@@ -27,6 +27,60 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
     private static final AtomicReference<MetadataProbe> META = new AtomicReference<>();
     private static final Uri MIME_URI = Uri.parse("content://dev.lutinrs.runnable.fixture.save/mime");
     private static final AtomicReference<MimeProbe> MIME = new AtomicReference<>();
+    private static final Uri TREE_ROOT = Uri.parse("content://dev.lutinrs.runnable.fixture.save/tree/root");
+    private static final Uri TREE_CHILDREN = Uri.parse("content://dev.lutinrs.runnable.fixture.save/tree/root/document/root/children");
+    private static final AtomicReference<TreeChildrenProbe> TREE_LISTING = new AtomicReference<>();
+
+    private static final class TreeChildrenProbe {
+        final int scenario;
+        int queries, closes, reads, opens;
+        TreeChildrenProbe(int scenario) { this.scenario = scenario; }
+    }
+
+    private static native int listTreeChildrenFixture(Context context, Intent result, int scenario);
+
+    static void verifyTreeChildren(Context context) {
+        for (int scenario = 0; scenario < 5; ++scenario) {
+            TreeChildrenProbe probe = new TreeChildrenProbe(scenario);
+            if (!TREE_LISTING.compareAndSet(null, probe)) throw new IllegalStateException("tree fixture already active");
+            try {
+                Intent result = new Intent().setData(TREE_ROOT).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                int status = listTreeChildrenFixture(context, result, scenario);
+                int queryCount = scenario == 3 ? 0 : 1;
+                int closeCount = scenario >= 3 ? 0 : 1;
+                if (status != 0 || probe.queries != queryCount || probe.closes != closeCount || probe.opens != 0
+                        || (scenario == 0 && probe.reads != 6))
+                    throw new IllegalStateException("tree children fixture case " + scenario + " status "
+                            + status + " query=" + probe.queries + " close=" + probe.closes
+                            + " reads=" + probe.reads + " opens=" + probe.opens);
+            } finally {
+                TREE_LISTING.compareAndSet(probe, null);
+            }
+        }
+    }
+
+    private static Cursor fixtureTreeChildren(
+            final TreeChildrenProbe probe, String[] projection, String selection, String[] args, String sortOrder) {
+        if (!Arrays.equals(projection, new String[] {"document_id", "_display_name", "mime_type"})
+                || selection != null || args != null || sortOrder != null || ++probe.queries != 1)
+            throw new IllegalStateException("unexpected tree child query shape");
+        if (probe.scenario == 4) return null;
+        android.database.MatrixCursor cursor = new android.database.MatrixCursor(
+                new String[] {"mime_type", "_display_name", "document_id"}) {
+            @Override public String getString(int column) {
+                ++probe.reads;
+                return super.getString(column);
+            }
+            @Override public void close() {
+                super.close();
+                ++probe.closes;
+            }
+        };
+        cursor.addRow(new Object[] {"vnd.android.document/directory", "相册", "dir-id"});
+        cursor.addRow(new Object[] {"image/png", "界.png", probe.scenario == 2 ? 42 : "image-id"});
+        cursor.addRow(new Object[] {"text/plain", "must-not-read-third-row", "third-id"});
+        return cursor;
+    }
 
     private static final class MimeProbe {
         final int scenario;
@@ -418,6 +472,8 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
     @Override public boolean onCreate() { return true; }
 
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        TreeChildrenProbe tree = TREE_LISTING.get();
+        if (tree != null) ++tree.opens;
         MetadataProbe meta = META.get();
         if (META_URI.equals(uri) && meta != null) meta.contentOpens++;
         MimeProbe mime = MIME.get();
@@ -553,6 +609,8 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
         }
     }
     @Override public Cursor query(Uri uri, String[] projection, String selection, String[] args, String sortOrder) {
+        TreeChildrenProbe tree = TREE_LISTING.get();
+        if (TREE_CHILDREN.equals(uri) && tree != null) return fixtureTreeChildren(tree, projection, selection, args, sortOrder);
         final MetadataProbe probe = META.get();
         MimeProbe mime = MIME.get();
         if (MIME_URI.equals(uri) && mime != null) mime.queries.incrementAndGet();

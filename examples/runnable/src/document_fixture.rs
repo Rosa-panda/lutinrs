@@ -984,3 +984,37 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_classi
         _ => -4,
     }
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_listTreeChildrenFixture(
+    raw: *mut c_void, _: *mut c_void, context: *mut c_void, intent: *mut c_void, scenario: i32,
+) -> i32 {
+    use lutin_android_bridge::raw::android::{DocumentTreeChildrenError, DocumentTreeChildrenLimits, DocumentTreeSelection};
+    let (Ok(env), Some(context)) = (unsafe { Env::from_raw(raw) }, NonNull::new(context))
+        else { return 1; };
+    let Ok(result) = (unsafe { env.borrow_activity_result(44, -1, NonNull::new(intent)) }) else { return 2; };
+    let Ok(DocumentTreeSelection::Selected(tree)) = (unsafe { result.document_tree_selection(44) })
+        else { return 3; };
+    let limits = DocumentTreeChildrenLimits {
+        max_entries: if scenario == 3 { 65 } else { 2 },
+        max_total_utf16_units: if scenario == 1 { 8 } else { 512 },
+    };
+    let listing = unsafe { env.list_selected_document_tree_children(context, &tree, limits) };
+    match (scenario, listing) {
+        (0, Ok(listing)) => {
+            let [dir, image] = listing.entries.as_slice() else { return 4; };
+            if !listing.has_more || !dir.is_directory() || dir.document_id != "dir-id" || dir.display_name != "相册"
+                || image.is_directory() || image.document_id != "image-id" || image.display_name != "界.png"
+                || image.mime_type != "image/png"
+            {
+                return 5;
+            }
+            0
+        }
+        (1, Err(DocumentTreeChildrenError::MetadataBudgetExceeded))
+        | (2, Err(DocumentTreeChildrenError::InvalidProviderRow))
+        | (3, Err(DocumentTreeChildrenError::InvalidLimits))
+        | (4, Err(DocumentTreeChildrenError::NoCursor)) => 0,
+        _ => 6,
+    }
+}

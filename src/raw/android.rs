@@ -189,6 +189,8 @@ pub use telecom_features::{DeviceTelecomFeatures, TelecomFeatureState};
 #[path = "documents.rs"]
 mod documents;
 mod document_tree;
+mod document_tree_children;
+pub use document_tree_children::{DocumentTreeChild, DocumentTreeChildren, DocumentTreeChildrenError, DocumentTreeChildrenLimits};
 pub use document_tree::{DocumentTreeSelection, SelectedDocumentTree};
 #[cfg(unix)]
 mod file_range_export;

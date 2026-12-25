@@ -21,3 +21,18 @@ define this capability. API 35 intercepts the exact launch intent and
 checks synthetic Activity results including percent-encoded IDs, malformed
 and oversized input. It does not display a real picker, enumerate a real
 directory or claim an Android grant was acquired.
+
+For a bounded immediate listing, pass that root to
+`Env::list_selected_document_tree_children` on an attached worker. The
+SDK constructs the children URI from the matching tree and its root ID;
+the bridge reads only provider document ID, display name and MIME. A list
+is bounded by caller limits (at most 64 rows and 16,384 UTF-16 units).
+One extra cursor row establishes `has_more` without reading its values.
+The bridge does not recurse, sort, open any child, take a grant or infer a
+filesystem location from an opaque document ID. It closes the Cursor even
+on malformed rows or budget failure. The bounds are for Rust consumption,
+not a promise about how much work the provider does.
+
+The API 35 non-exported test provider reorders columns and verifies exact
+names and types, cursor closure and no file open. That fixture uses a
+synthetic tree selection, not a real DocumentsUI grant.
