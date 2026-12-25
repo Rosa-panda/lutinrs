@@ -42,6 +42,9 @@ pub use app_info::AppInfo;
 pub use components::{AppActivityResultCode, AppIntent, ReceivedActivityResult};
 #[path = "intent.rs"]
 pub(crate) mod intent;
+#[path = "incoming_share.rs"]
+mod incoming_share;
+pub use incoming_share::{IncomingImageShare, IncomingImageShareResult};
 #[path = "permissions.rs"]
 mod permissions;
 pub use permissions::{PermissionDecision, PermissionResult, PermissionState};

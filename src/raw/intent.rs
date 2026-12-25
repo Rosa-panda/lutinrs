@@ -427,6 +427,18 @@ impl ActivityIntent<'_, '_> {
         self.text_metadata(c"getDataString")
     }
 
+    /// Read one already-delivered image ACTION_SEND with an explicit
+    /// EXTRA_STREAM. API 34+ only; older Android is reported separately.
+    /// Does not read companion text, fall back to ClipData, handle lists,
+    /// open a provider, take a grant, or choose a recipient.
+    pub fn incoming_image_share(
+        &self,
+    ) -> Result<super::incoming_share::IncomingImageShareResult, Error> {
+        super::incoming_share::inspect_image_share(self.reader.env, self.intent.ptr, || {
+            self.has_extra("android.intent.extra.STREAM")
+        })
+    }
+
     /// Inspect an incoming ACTION_DIAL as a plain, untrusted dial-screen
     /// prefill. Does not launch the dialer, resolve contacts, or place calls.
     pub fn incoming_plain_dial(&self) -> Result<super::dialer::IncomingDialIntent, Error> {

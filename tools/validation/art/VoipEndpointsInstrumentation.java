@@ -873,6 +873,24 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int checkImagePasteUri(Activity activity, long previousTime);
     private static native int checkPrivateShareProvider(Activity activity);
     private static native int checkPrivateSharePath(Activity activity);
+    private static native int inspectIncomingImageShare(android.content.Intent intent);
+
+    private static boolean verifyIncomingImageShareContract() {
+        String key = android.content.Intent.EXTRA_STREAM;
+        android.content.Intent image = new android.content.Intent(android.content.Intent.ACTION_SEND)
+                .setType("image/png");
+        if (inspectIncomingImageShare(image) != 2) return false;
+        image.putExtra(key, android.net.Uri.parse("content://fixture.shared/%F0%9F%A6%80"));
+        if (inspectIncomingImageShare(image) != 5) return false;
+        image.putExtra(key, new android.content.Intent("fixture.wrong"));
+        if (inspectIncomingImageShare(image) != 3) return false;
+        image.putExtra(key, android.net.Uri.parse("file:///invalid"));
+        if (inspectIncomingImageShare(image) != 3) return false;
+        image.putExtra(key, android.net.Uri.parse("content://fixture.shared/" + new String(new char[4096]).replace('\0', 'x')));
+        if (inspectIncomingImageShare(image) != 4) return false;
+        return inspectIncomingImageShare(new android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE)
+                    .setType("image/png")) == 0;
+    }
     private static native int checkOwnAttachmentChooser(Activity activity, boolean eligible);
 
     private static boolean checkOwnAttachmentChooserShape(AudioFocusFixtureActivity activity) {
@@ -1286,6 +1304,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 throw new IllegalStateException("Rust repeated local int array " + localStatus);
             }
             result.putString("lutinrs_jni_local_int_array", "verified one validated local int array supports repeated bounded reads and writes on ART");
+            if (!verifyIncomingImageShareContract()) throw new IllegalStateException("incoming image share contract failed");
+            result.putString("lutinrs_incoming_image_share", "verified bounded typed single image SEND metadata without dispatch or provider access");
             result.putString("lutinrs_own_stable_window_layout", "verified stable system-bar and cutout insets from the current bounds snapshot against Android SDK");
             result.putString("lutinrs_own_window_bounds", "verified current and maximum app window bounds independently against the Android SDK");
             result.putString("lutinrs_own_display_modes",

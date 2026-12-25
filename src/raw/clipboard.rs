@@ -199,7 +199,7 @@ fn first_item<'env, 'thread>(
     env.owned_ref(item, delete, "ClipData.getItemAt").map(Some)
 }
 
-fn content_uri_shape(text: &str) -> bool {
+pub(super) fn content_uri_shape(text: &str) -> bool {
     let Some(rest) = text.strip_prefix("content://") else { return false };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     !authority.is_empty()

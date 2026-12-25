@@ -108,6 +108,7 @@ public final class JniSmoke {
     private static native long clipboardImageOffer(android.app.Activity activity);
     private static native int privateShareProvider(android.app.Activity activity);
     private static native int clipboardImagePaste(android.app.Activity activity, long expectedTime);
+    private static native int incomingImageShare(android.content.Intent intent);
     private static native int cameraConcurrentStreams(android.content.Context context, int scenario);
     private static native int cameraPair(android.content.Context context, int scenario);
     private static native int incomingDialFixture(android.content.Intent intent, int scenario);
@@ -483,6 +484,45 @@ public final class JniSmoke {
             "image/png", 81, "content://dev.lutinrs.fixture/" + "a".repeat(4096), false));
         if (clipboardImagePaste(pasteActivity, 0) != 3)
             throw new AssertionError("oversized URI not rejected");
+
+        final String streamKey = "android.intent.extra.STREAM";
+        final String sendImage = "android.intent.action.SEND";
+        android.content.Intent incoming = new android.content.Intent(sendImage).setType("image/png");
+        if (incomingImageShare(incoming) != 2 || incoming.fixtureTypedReads != 0)
+            throw new AssertionError("missing stream invoked typed getter");
+        incoming.putExtra(streamKey, android.net.Uri.parse("content://fixture.shared/%F0%9F%A6%80"));
+        if (incomingImageShare(incoming) != 5 || incoming.fixtureTypedReads != 1)
+            throw new AssertionError("typed content URI not returned");
+        android.os.Build.VERSION.SDK_INT = 33;
+        try {
+            if (incomingImageShare(incoming) != 1 || incoming.fixtureTypedReads != 1)
+                throw new AssertionError("legacy Android attempted typed read");
+        } finally {
+            android.os.Build.VERSION.SDK_INT = 35;
+        }
+        if (incomingImageShare(new android.content.Intent(sendImage).setType("text/plain")) != 0
+                || incomingImageShare(new android.content.Intent("android.intent.action.SEND_MULTIPLE").setType("image/png")) != 0)
+            throw new AssertionError("non-image/single contract accepted");
+        incoming.putExtra(streamKey, "content://fixture.shared/wrong-type");
+        if (incomingImageShare(incoming) != 3)
+            throw new AssertionError("present wrong stream mixed with absent");
+        incoming.fixtureWrongTypedObject = true;
+        if (incomingImageShare(incoming) != 3)
+            throw new AssertionError("independent Uri instance check missing");
+        incoming.fixtureWrongTypedObject = false;
+        incoming.putExtra(streamKey, android.net.Uri.parse("file:///private/not-an-image"));
+        if (incomingImageShare(incoming) != 3)
+            throw new AssertionError("non-content stream accepted");
+        incoming.putExtra(streamKey, android.net.Uri.parse("content://fixture.shared/" + "x".repeat(4096)));
+        if (incomingImageShare(incoming) != 4)
+            throw new AssertionError("over-budget URI read through");
+        incoming.fixtureThrowTyped = true;
+        try {
+            incomingImageShare(incoming);
+            throw new AssertionError("typed getter throwable was swallowed");
+        } catch (IllegalStateException expected) {
+            if (!"fixture typed object failure".equals(expected.getMessage())) throw expected;
+        }
 
         if (appIntents(fixtureActivity) != 0
                 || !fixtureActivity.lastBroadcast.targetPackage.equals("dev.lutinrs.fixture")

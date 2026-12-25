@@ -792,6 +792,25 @@ provider, guarantee that a file exists, approve a recipient, or check
 any of Android's later runtime policies. The disposable ART fixture
 checks encoded and literal paths, a rejected neighbor, and zero opens.
 
+### Inspect one incoming image share without opening content
+
+`ActivityIntent::incoming_image_share` inspects only an already-delivered
+single ACTION_SEND with an image MIME hint and explicit EXTRA_STREAM.
+It follows AndroidX's API 34 typed-getter floor and independently checks
+the returned Uri class. Older Android returns `UnsupportedPlatform`
+without reading extras. Missing, present-invalid and over-budget streams
+are separate results. URI text is capped at 4096 UTF-16 units and only
+content URI shape is accepted. Sources:
+[Android receive guide](https://developer.android.com/training/sharing/receive)
+and [IntentCompat's typed getter contract](https://developer.android.com/reference/androidx/core/content/IntentCompat).
+
+The result is untrusted metadata for the caller's own UI and policy.
+No companion text, multi-share list, optional ClipData fallback,
+provider I/O, grant changes, observer, exported component, or lifecycle
+transition is added. An advertised URI is not verified image data and
+does not prove access. The isolated JVM and API 35 fixtures construct
+synthetic Intents without dispatch or provider resolution.
+
 ### Explicit single attachment through Android's chooser
 
 `MainThread::show_private_attachment_sharesheet` accepts a concrete MIME

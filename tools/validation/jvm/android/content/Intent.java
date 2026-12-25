@@ -78,4 +78,16 @@ public final class Intent {
     public Intent putExtra(String name, long[] value) { extras.put(name, value); return this; }
     public long[] getLongArrayExtra(String name) { Object value = extras.get(name); return value instanceof long[] x ? x : null; }
     public boolean hasExtra(String name) { return extras.containsKey(name); }
+    public int fixtureTypedReads;
+    public boolean fixtureThrowTyped, fixtureWrongTypedObject;
+    @SuppressWarnings("unchecked")
+    public <T> T getParcelableExtra(String name, Class<T> expected) {
+        fixtureTypedReads++;
+        if (!name.equals("android.intent.extra.STREAM") || expected != android.net.Uri.class)
+            throw new AssertionError("not the known typed image URI request");
+        if (fixtureThrowTyped) throw new IllegalStateException("fixture typed object failure");
+        if (fixtureWrongTypedObject) return (T) new Object();
+        Object value = extras.get(name);
+        return expected.isInstance(value) ? expected.cast(value) : null;
+    }
 }

@@ -839,6 +839,29 @@ extern "system" fn Java_JniSmoke_privateShareProvider(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_incomingImageShare(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    intent: *mut c_void,
+) -> i32 {
+    use raw::android::IncomingImageShareResult::*;
+    // SAFETY: current host JNI frame and verification-only delivered Intent.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let intent = unsafe { env.borrow_intent(NonNull::new(intent).unwrap()) }.unwrap();
+    match intent.incoming_image_share() {
+        Ok(NotImageSend) => 0,
+        Ok(UnsupportedPlatform) => 1,
+        Ok(MissingStream) => 2,
+        Ok(MalformedStream) => 3,
+        Ok(OverBudget) => 4,
+        Ok(Image(image))
+            if image.mime_type == "image/png" && image.content_uri == "content://fixture.shared/%F0%9F%A6%80" => 5,
+        Err(raw::Error::PendingException) => -2,
+        _ => -1,
+    }
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_clipboardImagePaste(
     ptr: *mut c_void,
     _: *mut c_void,
