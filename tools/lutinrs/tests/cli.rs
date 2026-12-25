@@ -159,12 +159,22 @@ fn capabilities_reports_explicit_android_api_and_abi_without_acting_on_a_device(
             .lines()
             .any(|line| line == "aaudio-playback-timestamp\t26\tneeds-runtime-probe"));
     }
-    for api in [18, 19, 23, 24, 27, 28, 29, 30, 31, 32, 33, 34, 35] {
+    for api in [18, 19, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35] {
         let api_arg = api.to_string();
         let run = invoke(tmp.path(), &["capabilities", "--api", &api_arg, "--abi", "arm64-v8a"]);
         assert!(run.status.success());
         let output = String::from_utf8(run.stdout).unwrap();
         for (name, floor) in [
+            ("app-device-protected-context", 24),
+            ("app-private-preference-listener", 26),
+            ("app-magnetic-field-queue", 26),
+            ("system-font-catalog", 29),
+            ("gallery-image-publication", 29),
+            ("published-gallery-image-sharesheet", 29),
+            ("window-preallocation-hint", 30),
+            ("native-image-animation-metadata", 31),
+            ("app-committed-back", 33),
+            ("app-predictive-back", 34),
             ("native-image-crop", 30),
             ("native-image-straight-alpha", 30),
             ("native-image-half-float", 30),

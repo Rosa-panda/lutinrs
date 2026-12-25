@@ -145,6 +145,16 @@ pub enum NativeFacility {
     OwnDialerRoleObservation,
     AppOwnedVoipAdmission,
     SystemFontMatching,
+    AppDeviceProtectedContext,
+    AppPrivatePreferenceListener,
+    AppMagneticFieldQueue,
+    SystemFontCatalog,
+    GalleryImagePublication,
+    PublishedGalleryImageSharesheet,
+    WindowPreallocationHint,
+    NativeImageAnimationMetadata,
+    AppCommittedBack,
+    AppPredictiveBack,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NativeRequirement {
@@ -306,6 +316,16 @@ impl NativeFacility {
         Self::OwnDialerRoleObservation,
         Self::AppOwnedVoipAdmission,
         Self::SystemFontMatching,
+        Self::AppDeviceProtectedContext,
+        Self::AppPrivatePreferenceListener,
+        Self::AppMagneticFieldQueue,
+        Self::SystemFontCatalog,
+        Self::GalleryImagePublication,
+        Self::PublishedGalleryImageSharesheet,
+        Self::WindowPreallocationHint,
+        Self::NativeImageAnimationMetadata,
+        Self::AppCommittedBack,
+        Self::AppPredictiveBack,
     ];
     /// Stable identifier used by the host capability matrix.
     pub const fn key(self) -> &'static str {
@@ -452,6 +472,16 @@ impl NativeFacility {
             Self::OwnDialerRoleObservation => "own-dialer-role-observation",
             Self::AppOwnedVoipAdmission => "app-owned-voip-admission",
             Self::SystemFontMatching => "system-font-matching",
+            Self::AppDeviceProtectedContext => "app-device-protected-context",
+            Self::AppPrivatePreferenceListener => "app-private-preference-listener",
+            Self::AppMagneticFieldQueue => "app-magnetic-field-queue",
+            Self::SystemFontCatalog => "system-font-catalog",
+            Self::GalleryImagePublication => "gallery-image-publication",
+            Self::PublishedGalleryImageSharesheet => "published-gallery-image-sharesheet",
+            Self::WindowPreallocationHint => "window-preallocation-hint",
+            Self::NativeImageAnimationMetadata => "native-image-animation-metadata",
+            Self::AppCommittedBack => "app-committed-back",
+            Self::AppPredictiveBack => "app-predictive-back",
         }
     }
 
@@ -482,6 +512,16 @@ impl NativeFacility {
             | EglPartialRedrawHint
             | EglFrameEventTimestamps
             | EglCompositorTiming => (26, true),
+            // Static admission floors only. In particular: a Context
+            // scope is not an unlock state, a valid window may decline a
+            // hint, and Activity/MediaStore policy still applies.
+            AppDeviceProtectedContext => (24, true),
+            AppPrivatePreferenceListener | AppMagneticFieldQueue => (26, true),
+            SystemFontCatalog | GalleryImagePublication | PublishedGalleryImageSharesheet => (29, true),
+            WindowPreallocationHint => (30, true),
+            NativeImageAnimationMetadata => (31, true),
+            AppCommittedBack => (33, true),
+            AppPredictiveBack => (34, true),
             WindowBufferRotation => (26, false),
             WindowProducerDataSpace => (28, true),
             // These require a physical graphics queue plus compatible host
@@ -736,6 +776,16 @@ mod tests {
     fn modern_native_facilities_have_explicit_floor_and_probe() {
         use NativeFacility::*;
         for (facility, floor) in [
+            (AppDeviceProtectedContext, 24),
+            (AppPrivatePreferenceListener, 26),
+            (AppMagneticFieldQueue, 26),
+            (SystemFontCatalog, 29),
+            (GalleryImagePublication, 29),
+            (PublishedGalleryImageSharesheet, 29),
+            (WindowPreallocationHint, 30),
+            (NativeImageAnimationMetadata, 31),
+            (AppCommittedBack, 33),
+            (AppPredictiveBack, 34),
             (WindowProducerDataSpace, 28),
             (EglSwapDamage, 26),
             (EglBufferAgeRepair, 26),

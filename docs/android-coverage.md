@@ -46,6 +46,14 @@ coverage. See the subsystem guides for version floors and fixture limits:
 [consumer packaging](consumer-smoke.md). A synthetic platform object or an
 offline APK/ABI check is not a physical test.
 
+The host inventory exposes version floors for device-protected Context,
+private preference listeners, the calibrated magnetic queue, system font
+enumeration, gallery publication and the published-image chooser, the
+native-window preallocation hint, animation metadata, committed Back and
+predictive Back. These rows deliberately require a runtime check after
+the version floor. The CLI does not attach to a device, inspect storage
+unlock state, measure frame latency or verify a physical feature.
+
 ## Verification checkpoints
 
 - Rust direct ABI: compare the exact signatures, pointer layout and slot
