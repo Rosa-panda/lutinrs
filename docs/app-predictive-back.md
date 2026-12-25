@@ -22,3 +22,10 @@ define the exact public contract. API 35 uses synthetic BackEvent payloads
 for progress, then exercises one real dispatcher-routed committed Back
 on the registered app window. The fixture does not claim physical edge
 animation, launcher transition behavior, or OEM gesture timing.
+
+For a series of animation frames, prepare an `AppBackEventReader` once on
+the main thread and reuse it. The reader keeps the platform class and
+its four method IDs, not a Java environment, window or input event.
+Each use checks its current frame and exact event type. This avoids
+repeating class and method lookup without changing how applications
+admit callbacks or promising a measured frame-rate improvement.

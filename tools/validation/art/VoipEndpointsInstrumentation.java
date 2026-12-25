@@ -2314,7 +2314,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 throw new IllegalStateException("predictive Back did not retire cleanly");
             current = null;
             result.putString("lutinrs_predictive_app_back",
-                    "verified generated predictive Back phases with synthetic payloads and actual registered Back commit");
+                    "verified cached predictive Back reads across callback frames and actual registered Back commit");
             result.putString("lutinrs_back_cached_class", "verified one Back DEX binding across two Activities and a dormant registration");
             result.putString("lutinrs_committed_app_back",
                     "verified default Back after explicit unregister and Drop preserving the original Java throwable");

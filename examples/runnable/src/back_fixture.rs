@@ -12,6 +12,8 @@ static DELIVERIES: AtomicI32 = AtomicI32::new(0);
 thread_local! {
     static REGISTRATION: RefCell<Option<AppBackRegistration<'static, 'static>>> =
         const { RefCell::new(None) };
+    static BACK_READER: RefCell<Option<lutin_android_bridge::raw::android::AppBackEventReader<'static, 'static>>> =
+        const { RefCell::new(None) };
 }
 
 unsafe extern "system" fn on_back(raw: *mut c_void, receiver: *mut c_void) {
@@ -176,6 +178,17 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     }
 }
 
+unsafe fn read_fixture_back_event(
+    main: &lutin_android_bridge::raw::android::MainThread<'_, '_>, event: NonNull<c_void>,
+) -> Result<lutin_android_bridge::raw::android::AppBackEventSnapshot, lutin_android_bridge::raw::android::AppBackEventError> {
+    BACK_READER.with(|reader| {
+        let reader = reader.borrow();
+        let reader = reader.as_ref().ok_or(lutin_android_bridge::raw::Error::NullResult("fixture Back reader"))?;
+        // SAFETY: forwards the caller's real frame-local BackEvent.
+        unsafe { reader.read(main, event) }
+    })
+}
+
 const PREDICTIVE_NAME: &str = "Ldev/lutinrs/runnable/OwnPredictiveBackListener;";
 static PREDICTIVE_CLASS: OnceLock<VmGlobalClass<'static, 'static>> = OnceLock::new();
 static PREDICTIVE_PHASES: AtomicI32 = AtomicI32::new(0);
@@ -184,9 +197,12 @@ unsafe extern "system" fn back_started(raw: *mut c_void, _: *mut c_void, event: 
     use lutin_android_bridge::raw::android::{AppBackEventSnapshot, BackSwipeEdge};
     let (Ok(env), Some(event)) = (unsafe { Env::from_raw(raw) }, NonNull::new(event)) else { return; };
     let Ok(Some(main)) = env.android_main_thread() else { return; };
-    if unsafe { main.back_event_snapshot(event) } == Ok(Some(AppBackEventSnapshot {
+    let expected = AppBackEventSnapshot {
         touch: Some([-3.5, 87.0]), progress: 0.0, edge: BackSwipeEdge::Left,
-    })) {
+    };
+    if unsafe { read_fixture_back_event(&main, event) } == Ok(expected)
+        && unsafe { main.back_event_snapshot(event) } == Ok(Some(expected))
+    {
         PREDICTIVE_PHASES.fetch_or(1, Ordering::Relaxed);
     }
 }
@@ -195,11 +211,11 @@ unsafe extern "system" fn back_progressed(raw: *mut c_void, _: *mut c_void, even
     use lutin_android_bridge::raw::android::{AppBackEventError, AppBackEventSnapshot, BackSwipeEdge};
     let (Ok(env), Some(event)) = (unsafe { Env::from_raw(raw) }, NonNull::new(event)) else { return; };
     let Ok(Some(main)) = env.android_main_thread() else { return; };
-    let bit = match unsafe { main.back_event_snapshot(event) } {
-        Ok(Some(AppBackEventSnapshot {
+    let bit = match unsafe { read_fixture_back_event(&main, event) } {
+        Ok(AppBackEventSnapshot {
             touch: Some([44.25, 10.0]), progress: 0.625, edge: BackSwipeEdge::Right,
-        })) => 2,
-        Ok(Some(AppBackEventSnapshot { touch: None, progress: 1.0, edge: BackSwipeEdge::Left })) => 4,
+        }) => 2,
+        Ok(AppBackEventSnapshot { touch: None, progress: 1.0, edge: BackSwipeEdge::Left }) => 4,
         Err(AppBackEventError::InvalidProgress) => 8,
         _ => 0,
     };
@@ -244,9 +260,12 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_makeSy
 ) -> *mut c_void {
     let (Ok(env), Some(loader)) = (unsafe { Env::from_raw(raw) }, NonNull::new(loader))
         else { return core::ptr::null_mut(); };
-    if !matches!(env.android_main_thread(), Ok(Some(_))) { return core::ptr::null_mut(); }
-    PREDICTIVE_PHASES.store(0, Ordering::Relaxed);
+    let Ok(Some(main)) = env.android_main_thread() else { return core::ptr::null_mut(); };
     let Some(class) = predictive_class(&env, loader) else { return core::ptr::null_mut(); };
+    let Some(vm) = VM.get() else { return core::ptr::null_mut(); };
+    let Ok(Some(reader)) = main.prepare_back_event_reader(vm) else { return core::ptr::null_mut(); };
+    BACK_READER.with(|slot| *slot.borrow_mut() = Some(reader));
+    PREDICTIVE_PHASES.store(0, Ordering::Relaxed);
     unsafe { class.alloc_instance() }.ok()
         .map_or(core::ptr::null_mut(), lutin_android_bridge::raw::LocalInstance::into_raw)
 }

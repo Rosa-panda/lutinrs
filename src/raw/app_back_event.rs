@@ -1,5 +1,5 @@
 //! Checked snapshot of the app's public predictive BackEvent.
-use super::super::Error;
+use super::super::{Env, Error, LocalClass, Vm, VmGlobalClass};
 use super::{calls::method_id, MainThread};
 use core::{ffi::c_void, ptr::{self, addr_of, NonNull}};
 
@@ -41,28 +41,32 @@ fn snapshot(x: f32, y: f32, progress: f32, edge: i32) -> Result<AppBackEventSnap
     })
 }
 
-impl MainThread<'_, '_> {
-    /// Copy one API 34+ callback payload. No listener is registered and
-    /// no gesture is observed outside the supplied callback. On API < 34
-    /// return None before attempting to resolve BackEvent.
-    ///
-    /// # Safety
-    /// The supplied reference must be live in this JNI frame. For actual
-    /// app-window events, use the owning registration's admission gate
-    /// before reading this payload.
-    pub unsafe fn back_event_snapshot(
-        &self, event: NonNull<c_void>,
-    ) -> Result<Option<AppBackEventSnapshot>, AppBackEventError> {
-        let env = self.env();
-        if env.android_api_level()? < 34 { return Ok(None); }
-        let class = env.find_class(c"android/window/BackEvent")?;
+const BACK_EVENT: &core::ffi::CStr = c"android/window/BackEvent";
+
+struct BackEventGetters {
+    x: NonNull<c_void>,
+    y: NonNull<c_void>,
+    progress: NonNull<c_void>,
+    edge: NonNull<c_void>,
+}
+
+impl BackEventGetters {
+    fn resolve(env: &Env<'_>, class: &LocalClass<'_, '_>) -> Result<Self, Error> {
+        Ok(Self {
+            x: method_id(env, class, c"getTouchX", c"()F", "BackEvent.getTouchX")?,
+            y: method_id(env, class, c"getTouchY", c"()F", "BackEvent.getTouchY")?,
+            progress: method_id(env, class, c"getProgress", c"()F", "BackEvent.getProgress")?,
+            edge: method_id(env, class, c"getSwipeEdge", c"()I", "BackEvent.getSwipeEdge")?,
+        })
+    }
+
+    // SAFETY: event must be a live strong reference in the JNI frame.
+    unsafe fn read(
+        &self, env: &Env<'_>, class: &LocalClass<'_, '_>, event: NonNull<c_void>,
+    ) -> Result<AppBackEventSnapshot, AppBackEventError> {
         if !unsafe { class.is_instance(event) }? {
             return Err(Error::UnexpectedJavaType("BackEvent").into());
         }
-        let x = method_id(env, &class, c"getTouchX", c"()F", "BackEvent.getTouchX")?;
-        let y = method_id(env, &class, c"getTouchY", c"()F", "BackEvent.getTouchY")?;
-        let progress = method_id(env, &class, c"getProgress", c"()F", "BackEvent.getProgress")?;
-        let edge = method_id(env, &class, c"getSwipeEdge", c"()I", "BackEvent.getSwipeEdge")?;
         let table = env.ready_table()?;
         // SAFETY: exact JNI zero-argument numeric calls on the validated receiver.
         let (float, int) = unsafe {
@@ -74,10 +78,66 @@ impl MainThread<'_, '_> {
             let value = unsafe { float(env.ptr.as_ptr(), event.as_ptr(), method.as_ptr(), ptr::null()) };
             if env.exception_pending()? { Err(Error::PendingException) } else { Ok(value) }
         };
-        let (x, y, progress) = (read(x)?, read(y)?, read(progress)?);
-        let edge = unsafe { int(env.ptr.as_ptr(), event.as_ptr(), edge.as_ptr(), ptr::null()) };
+        let (x, y, progress) = (read(self.x)?, read(self.y)?, read(self.progress)?);
+        let edge = unsafe { int(env.ptr.as_ptr(), event.as_ptr(), self.edge.as_ptr(), ptr::null()) };
         if env.exception_pending()? { return Err(Error::PendingException.into()); }
-        snapshot(x, y, progress, edge).map(Some)
+        snapshot(x, y, progress, edge)
+    }
+}
+
+/// A checked BackEvent reader for repeated callbacks in the same VM. It holds
+/// the boot class and exact method IDs, never an event, Activity or JNIEnv.
+pub struct AppBackEventReader<'owner, 'vm> {
+    class: VmGlobalClass<'owner, 'vm>,
+    getters: BackEventGetters,
+}
+
+impl AppBackEventReader<'_, '_> {
+    /// Take a snapshot using the cached getter IDs. The current Android
+    /// main-thread frame and actual event type are still checked.
+    ///
+    /// # Safety
+    /// The event is a live JNI reference in the supplied frame. Admit it
+    /// through the owning window registration before reading real callbacks.
+    pub unsafe fn read(
+        &self, main: &MainThread<'_, '_>, event: NonNull<c_void>,
+    ) -> Result<AppBackEventSnapshot, AppBackEventError> {
+        let env = main.env();
+        let class = self.class.local(env)?;
+        // SAFETY: the class belongs to the same live VM and the caller owns the event.
+        unsafe { self.getters.read(env, &class, event) }
+    }
+}
+
+impl MainThread<'_, '_> {
+    /// Resolve BackEvent getter IDs once for a series of API 34+ callbacks.
+    pub fn prepare_back_event_reader<'owner, 'vm>(
+        &self, vm: &'owner Vm<'vm>,
+    ) -> Result<Option<AppBackEventReader<'owner, 'vm>>, AppBackEventError> {
+        let env = self.env();
+        vm.check_env(env)?;
+        if env.android_api_level()? < 34 { return Ok(None); }
+        let class = env.find_class(BACK_EVENT)?;
+        let getters = BackEventGetters::resolve(env, &class)?;
+        Ok(Some(AppBackEventReader { getters, class: vm.keep_class(&class)? }))
+    }
+
+    /// Copy one API 34+ callback payload. No listener is registered and
+    /// no gesture is observed outside the supplied callback. Before API 34
+    /// return None without resolving BackEvent.
+    ///
+    /// # Safety
+    /// The supplied reference must be live in this JNI frame. For actual
+    /// app-window events, use the owning registration's admission gate
+    /// before reading this payload.
+    pub unsafe fn back_event_snapshot(
+        &self, event: NonNull<c_void>,
+    ) -> Result<Option<AppBackEventSnapshot>, AppBackEventError> {
+        let env = self.env();
+        if env.android_api_level()? < 34 { return Ok(None); }
+        let class = env.find_class(BACK_EVENT)?;
+        let getters = BackEventGetters::resolve(env, &class)?;
+        unsafe { getters.read(env, &class, event) }.map(Some)
     }
 }
 
