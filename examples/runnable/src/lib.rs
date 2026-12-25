@@ -9260,13 +9260,23 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_checkP
     // SAFETY: dedicated disposable emulator supplies its own live Activity.
     let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return -1 };
     let Some(activity) = NonNull::new(activity) else { return -2 };
-    for (authority, expected) in [
+    for (index, (authority, expected)) in [
         ("dev.lutinrs.runnable.fixture.clipboard", PrivateShareProvider::PathScopedGrants),
         ("dev.lutinrs.runnable.fixture.save", PrivateShareProvider::GrantsNotDeclared),
         ("dev.lutinrs.runnable.fixture.absent", PrivateShareProvider::Unavailable),
         ("dev.external.unrelated", PrivateShareProvider::Unavailable),
-    ] {
-        if unsafe { env.private_share_provider(activity, authority) } != Ok(expected) { return 1; }
+    ].into_iter().enumerate() {
+        let observed = match unsafe { env.private_share_provider(activity, authority) } {
+            Ok(value) if value == expected => continue,
+            Ok(PrivateShareProvider::Unavailable) => 1,
+            Ok(PrivateShareProvider::Disabled) => 2,
+            Ok(PrivateShareProvider::Exported) => 3,
+            Ok(PrivateShareProvider::GrantsNotDeclared) => 4,
+            Ok(PrivateShareProvider::PathScopedGrants) => 5,
+            Ok(PrivateShareProvider::Ready) => 6,
+            Err(_) => 9,
+        };
+        return ((index + 1) as i32) * 10 + observed;
     }
     0
 }

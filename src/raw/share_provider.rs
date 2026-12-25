@@ -38,6 +38,19 @@ fn own_authority(package: &str, authority: &str) -> bool {
 
 const GET_URI_PERMISSION_PATTERNS: i32 = 0x0000_0800;
 
+fn has_path_patterns(env: &Env<'_>, field: Option<super::super::OwnedRef<'_, '_>>) -> Result<bool, Error> {
+    let Some(array) = field else { return Ok(false) };
+    let table = env.ready_table()?;
+    // SAFETY: exact GetArrayLength slot; the field descriptor is PatternMatcher[].
+    let length = unsafe { addr_of!((*table).get_array_length).read() }
+        .ok_or(Error::MissingFunction("GetArrayLength"))?;
+    let count = unsafe { length(env.ptr.as_ptr(), array.ptr.as_ptr()) };
+    if env.exception_pending()? {
+        return Err(Error::PendingException);
+    }
+    Ok(usize::try_from(count).map_err(|_| Error::ArrayTooLarge)? != 0)
+}
+
 struct ProviderFlags {
     enabled: bool,
     exported: bool,
@@ -146,7 +159,7 @@ impl Env<'_> {
                 enabled: unsafe { boolean_field(self, info.ptr, enabled_id)? },
                 exported: unsafe { boolean_field(self, info.ptr, exported_id)? },
                 grant_uri_permissions: unsafe { boolean_field(self, info.ptr, grant_id)? },
-                path_scoped: unsafe { object_field(self, info.ptr, patterns_id)? }.is_some(),
+                path_scoped: has_path_patterns(self, unsafe { object_field(self, info.ptr, patterns_id)? })?,
             },
         ))
     }

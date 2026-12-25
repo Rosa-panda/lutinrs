@@ -1047,8 +1047,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 if (!clipboardMetadata[0]) throw new IllegalStateException("clipboard description fixture failed");
                 result.putString("lutinrs_clipboard_image_offer", "verified foreground synthetic clip MIME and copy time through metadata only on API 35");
                 result.putString("lutinrs_clipboard_image_paste", "verified explicit image paste returns the same-clip synthetic URI without provider opens");
-                if (checkPrivateShareProvider(foreground) != 0)
-                    throw new IllegalStateException("private share provider fixture failed");
+                int providerStatus = checkPrivateShareProvider(foreground);
+                if (providerStatus != 0)
+                    throw new IllegalStateException("private share provider fixture failed: " + providerStatus);
                 result.putString("lutinrs_private_share_provider", "verified own path-only and no-grant manifest metadata without opening a provider");
             }
             if (rustFocus[0] != 0) throw new IllegalStateException("Rust focus-only request " + rustFocus[0]);

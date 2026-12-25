@@ -6,5 +6,5 @@ public final class ProviderInfo {
     public boolean enabled;
     public boolean exported;
     public boolean grantUriPermissions;
-    public android.os.PatternMatcher[] uriPermissionPatterns;
+    public android.os.PatternMatcher[] uriPermissionPatterns = new android.os.PatternMatcher[0];
 }
