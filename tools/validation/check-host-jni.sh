@@ -23,6 +23,7 @@ set -- "$root/tools/validation/jvm/android/content/SharedPreferences.java" \
     "$root/tools/validation/jvm/android/content/pm/ServiceInfo.java" \
     "$root/tools/validation/jvm/android/content/pm/ProviderInfo.java" \
     "$root/tools/validation/jvm/android/os/PatternMatcher.java" \
+    "$root/tools/validation/jvm/android/os/Parcelable.java" \
     "$root/tools/validation/jvm/android/content/pm/ResolveInfo.java" \
     "$root/tools/validation/jvm/android/content/pm/PackageManager.java" \
     "$root/tools/validation/jvm/android/os/Build.java" \

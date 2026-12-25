@@ -792,6 +792,23 @@ provider, guarantee that a file exists, approve a recipient, or check
 any of Android's later runtime policies. The disposable ART fixture
 checks encoded and literal paths, a rejected neighbor, and zero opens.
 
+### Explicit single attachment through Android's chooser
+
+`MainThread::show_private_attachment_sharesheet` accepts a concrete MIME
+type and one previously selected app-owned `content://` attachment.
+It checks private provider/path metadata before building Android
+[ACTION_SEND with EXTRA_STREAM](https://developer.android.com/training/sharing/send),
+and includes that same URI as the grant carrier via
+[`ClipData.newRawUri`](https://developer.android.com/reference/android/content/ClipData#newRawUri(java.lang.CharSequence,%20android.net.Uri)).
+It uses only the read grant, with no prefix, persisted or write access,
+and launches only the OS chooser during an explicit Share action. The
+user chooses whether and where to share. No provider query or content
+read is used to build the chooser; the caller supplies the MIME.
+A host CheckJNI fixture checks both copies of the URI, exact flags,
+rejection of malformed/foreign/path-mismatched input and no direct
+destination. No external target or chooser interaction is exercised in
+that fixture.
+
 ### Explicit text sharing through Android's chooser
 
 The main-thread helper can open the Android Sharesheet for an explicit

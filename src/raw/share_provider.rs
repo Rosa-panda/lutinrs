@@ -144,7 +144,7 @@ fn pattern_matches_path(
     Ok(false)
 }
 
-fn decoded_uri_path<'env, 'thread>(
+pub(super) fn parse_share_uri<'env, 'thread>(
     env: &'env Env<'thread>, uri: &str,
 ) -> Result<OwnedRef<'env, 'thread>, Error> {
     let class = env.find_class(c"android/net/Uri")?;
@@ -169,10 +169,17 @@ fn decoded_uri_path<'env, 'thread>(
     let method = env.checked_pointer(method, "Uri.parse")?;
     let args = [JValue { object: text.ptr.as_ptr() }];
     // SAFETY: exact class/static method and live Java String.
-    let parsed = env.owned_ref(
+    env.owned_ref(
         unsafe { call(env.ptr.as_ptr(), class.0.ptr.as_ptr(), method.as_ptr(), args.as_ptr()) },
         delete, "Uri.parse",
-    )?;
+    )
+}
+
+fn decoded_uri_path<'env, 'thread>(
+    env: &'env Env<'thread>, uri: &str,
+) -> Result<OwnedRef<'env, 'thread>, Error> {
+    let parsed = parse_share_uri(env, uri)?;
+    let class = env.find_class(c"android/net/Uri")?;
     // SAFETY: public, exact Uri.getPath getter, decoding according to Android.
     unsafe { object_no_args(env, parsed.ptr, &class, c"getPath", c"()Ljava/lang/String;", "Uri.getPath") }
 }

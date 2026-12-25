@@ -13,6 +13,7 @@ public final class Intent {
     public int syntheticFlags;
     public int getFlags() { return syntheticFlags; }
     public Intent chooserPayload;
+    public ClipData clipData;
     private final Map<String,Object> extras = new HashMap<>();
     public Intent() {}
     public Intent(String action) { this.action=action; }
@@ -25,7 +26,10 @@ public final class Intent {
     public Intent setType(String value) { mime=value; return this; }
     public static Intent createChooser(Intent payload, CharSequence title) {
         Intent value = new Intent("android.intent.action.CHOOSER");
-        value.chooserPayload = payload; return value;
+        value.chooserPayload = payload;
+        value.clipData = payload.clipData;
+        value.syntheticFlags = payload.syntheticFlags & (1 | 2 | 64 | 128);
+        return value;
     }
     public Intent setClassName(Context context, String name) {
         targetPackage = context.getPackageName();
@@ -38,6 +42,10 @@ public final class Intent {
     public String getDataString() { return syntheticData; }
     public String getType() { return mime; }
     public Intent putExtra(String name, String value) { extras.put(name, value); return this; }
+    public Intent putExtra(String name, android.os.Parcelable value) { extras.put(name, value); return this; }
+    public Object fixtureExtra(String name) { return extras.get(name); }
+    public Intent addFlags(int flags) { syntheticFlags |= flags; return this; }
+    public void setClipData(ClipData value) { clipData = value; }
     public Intent putExtra(String name, int value) { extras.put(name, value); return this; }
     public Intent putExtra(String name, long value) { extras.put(name, value); return this; }
     public Intent putExtra(String name, boolean value) { extras.put(name, value); return this; }

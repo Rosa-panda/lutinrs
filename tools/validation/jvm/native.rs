@@ -943,6 +943,34 @@ extern "system" fn Java_JniSmoke_dialer(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_attachmentSharesheet(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    activity: *mut c_void,
+    launch: u8,
+) -> i32 {
+    // SAFETY: actual JVM frame backed by an inert stand-in Activity.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let main = env.android_main_thread().unwrap().unwrap();
+    let activity = NonNull::new(activity).unwrap();
+    let own = "content://dev.lutinrs.fixture.pathOnly/%6fne";
+    if launch == 0 {
+        for (uri, mime) in [
+            ("content://dev.lutinrs.fixture.pathOnly/one-neighbor", "image/png"),
+            ("content://dev.external.files/one", "image/png"),
+            (own, "image/*"),
+            (own, "image/png;other"),
+        ] {
+            if unsafe { main.show_private_attachment_sharesheet(activity, uri, mime) } != Ok(false) {
+                return 1;
+            }
+        }
+        return 0;
+    }
+    if unsafe { main.show_private_attachment_sharesheet(activity, own, "image/png") } == Ok(true) { 0 } else { 2 }
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_sharesheet(
     ptr: *mut c_void,
     _: *mut c_void,

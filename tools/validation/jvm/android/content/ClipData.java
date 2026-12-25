@@ -12,6 +12,9 @@ public final class ClipData {
     public static ClipData newPlainText(CharSequence label, CharSequence text) {
         return new ClipData(text, null, new ClipDescription("text/plain", 0), false);
     }
+    public static ClipData newRawUri(CharSequence label, android.net.Uri uri) {
+        return new ClipData(null, uri, new ClipDescription("text/uri-list", 0), false);
+    }
     public static ClipData nonTextFixture() { return new ClipData(null, null, null, false); }
     public static ClipData uriFixture(String mime, long timestamp, String uri, boolean rejectItemAccess) {
         return new ClipData(null, uri == null ? null : android.net.Uri.parse(uri),

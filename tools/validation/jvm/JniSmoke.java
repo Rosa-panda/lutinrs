@@ -32,6 +32,7 @@ public final class JniSmoke {
     private static native int configuration(android.content.Context context);
     private static native int windowInsetsMissing(android.app.Activity activity);
     private static native int sharesheet(android.app.Activity activity);
+    private static native int attachmentSharesheet(android.app.Activity activity, boolean launch);
     private static native int dialer(android.app.Activity activity, boolean prefill);
     private static native int notifications(android.app.Activity activity, boolean available);
     private static native int appAudioFocusFixture(android.content.Context context, int scenario);
@@ -407,6 +408,25 @@ public final class JniSmoke {
             if (!"description fixture error".equals(expected.getMessage())) throw expected;
         }
 
+
+        android.app.Activity attachment = new android.app.Activity();
+        if (attachmentSharesheet(attachment, false) != 0 || attachment.lastStarted != null)
+            throw new AssertionError("refused attachment still launched an activity");
+        if (attachmentSharesheet(attachment, true) != 0 || attachment.lastStarted == null)
+            throw new AssertionError("attachment chooser did not prepare");
+        android.content.Intent attachmentChooser = attachment.lastStarted;
+        android.content.Intent attachmentIntent = attachmentChooser.chooserPayload;
+        android.net.Uri attachmentUri = android.net.Uri.parse("content://dev.lutinrs.fixture.pathOnly/%6fne");
+        if (!"android.intent.action.CHOOSER".equals(attachmentChooser.getAction())
+                || attachmentIntent == null || !"android.intent.action.SEND".equals(attachmentIntent.getAction())
+                || !"image/png".equals(attachmentIntent.getType())
+                || attachmentChooser.getFlags() != 1 || attachmentIntent.getFlags() != 1
+                || attachmentIntent.targetPackage != null || attachmentIntent.targetClass != null
+                || !attachmentUri.equals(attachmentIntent.fixtureExtra("android.intent.extra.STREAM"))
+                || attachmentIntent.clipData == null || attachmentIntent.clipData.getItemCount() != 1
+                || attachmentChooser.clipData != attachmentIntent.clipData
+                || !attachmentUri.equals(attachmentIntent.clipData.getItemAt(0).getUri()))
+            throw new AssertionError("attachment chooser read flag, target or URI shape");
 
         android.app.Activity pasteActivity = new android.app.Activity();
         if (privateShareProvider(pasteActivity) != 0)
