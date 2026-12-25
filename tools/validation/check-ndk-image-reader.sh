@@ -9,6 +9,10 @@ cat > "$src" <<'C'
 #include <android/hardware_buffer.h>
 #include <android/native_window.h>
 #include <android/data_space.h>
+#if __ANDROID_API__ >= 31
+#include <stdbool.h>
+#include <android/imagedecoder.h>
+#endif
 #include <stddef.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -41,6 +45,16 @@ TYPE(AImage_getNumberOfPlanes,media_status_t(*)(const AImage*,int32_t*));
 _Static_assert(AIMAGE_FORMAT_YUV_420_888==0x23,"YUV420 format");
 TYPE(AImage_getCropRect,media_status_t(*)(const AImage*,AImageCropRect*));
 TYPE(AImage_getTimestamp,media_status_t(*)(const AImage*,int64_t*));
+#if __ANDROID_API__ >= 31
+_Static_assert(sizeof(ARect)==16 && _Alignof(ARect)==4 && offsetof(ARect,bottom)==12,"animation ARect ABI");
+TYPE(AImageDecoderFrameInfo_getFrameRect,ARect(*)(const AImageDecoderFrameInfo*));
+TYPE(AImageDecoderFrameInfo_hasAlphaWithinBounds,bool(*)(const AImageDecoderFrameInfo*));
+TYPE(AImageDecoderFrameInfo_getBlendOp,int32_t(*)(const AImageDecoderFrameInfo*));
+TYPE(AImageDecoderFrameInfo_getDisposeOp,int32_t(*)(const AImageDecoderFrameInfo*));
+_Static_assert(ANDROID_IMAGE_DECODER_DISPOSE_OP_NONE==1 && ANDROID_IMAGE_DECODER_DISPOSE_OP_BACKGROUND==2 &&
+    ANDROID_IMAGE_DECODER_DISPOSE_OP_PREVIOUS==3 && ANDROID_IMAGE_DECODER_BLEND_OP_SRC==1 &&
+    ANDROID_IMAGE_DECODER_BLEND_OP_SRC_OVER==2,"animation policy ABI");
+#endif
 #if __ANDROID_API__ >= 34
 TYPE(AImageReader_newWithDataSpace,media_status_t(*)(int32_t,int32_t,uint64_t,int32_t,uint32_t,int32_t,AImageReader**));
 TYPE(ANativeWindow_setBuffersDataSpace,int32_t(*)(ANativeWindow*,int32_t));

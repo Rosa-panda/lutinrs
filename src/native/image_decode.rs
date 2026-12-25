@@ -13,6 +13,7 @@ pub enum ImageDecodeError {
     NotAnimated,
     FrameInfoAllocationFailed,
     InvalidFrameDuration(i64),
+    InvalidSourceFrameRect { rect: EncodedAnimationFrameRect, width: i32, height: i32 },
     TargetSpaceRequiresF16,
     AnimationFaulted,
     AnimationRequiresPremultipliedAlpha,
@@ -307,6 +308,83 @@ pub struct DecodedHardwareRgba {
     pub alpha_mode: DecodedAlphaMode,
 }
 
+/// How Android disposes of the encoded frame before showing its successor.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AnimatedFrameDisposal { Keep, RestoreBackground, RestorePrevious, Unrecognized(i32) }
+
+/// How Android combines this encoded frame with the prior composited image.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AnimatedFrameBlend { Replace, SourceOver, Unrecognized(i32) }
+
+/// Half-open bounds in the original encoded animation canvas.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EncodedAnimationFrameRect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AnimatedFrameMetadata {
+    pub source_width: i32,
+    pub source_height: i32,
+    /// Half-open encoded canvas rectangle, not a composited output-damage rect.
+    pub source_rect: EncodedAnimationFrameRect,
+    pub disposal: AnimatedFrameDisposal,
+    pub blend: AnimatedFrameBlend,
+    /// Whether this encoded rectangle may contain alpha, not a pixel scan.
+    pub may_have_alpha_in_rect: bool,
+}
+
+#[cfg(any(target_os = "android", test))]
+fn validate_animation_metadata(
+    [width, height]: [i32; 2], rect: EncodedAnimationFrameRect, disposal: i32, blend: i32, alpha: bool,
+) -> Result<AnimatedFrameMetadata, ImageDecodeError> {
+    if width <= 0 || height <= 0 || rect.left < 0 || rect.top < 0
+        || rect.right < rect.left || rect.bottom < rect.top
+        || rect.right > width || rect.bottom > height
+    {
+        return Err(ImageDecodeError::InvalidSourceFrameRect { rect, width, height });
+    }
+    Ok(AnimatedFrameMetadata {
+        source_width: width, source_height: height, source_rect: rect,
+        disposal: match disposal {
+            1 => AnimatedFrameDisposal::Keep,
+            2 => AnimatedFrameDisposal::RestoreBackground,
+            3 => AnimatedFrameDisposal::RestorePrevious,
+            code => AnimatedFrameDisposal::Unrecognized(code),
+        },
+        blend: match blend {
+            1 => AnimatedFrameBlend::Replace,
+            2 => AnimatedFrameBlend::SourceOver,
+            code => AnimatedFrameBlend::Unrecognized(code),
+        },
+        may_have_alpha_in_rect: alpha,
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn animated_metadata_bounds_use_encoded_canvas_and_preserve_unknown_modes() {
+    let rect = EncodedAnimationFrameRect { left: 1, top: 2, right: 4, bottom: 3 };
+    let frame = validate_animation_metadata([4, 3], rect, 3, 2, true).unwrap();
+    assert_eq!(frame.source_rect, rect);
+    assert_eq!(frame.disposal, AnimatedFrameDisposal::RestorePrevious);
+    assert_eq!(frame.blend, AnimatedFrameBlend::SourceOver);
+    assert!(frame.may_have_alpha_in_rect);
+    let unknown = validate_animation_metadata([4, 3], rect, 29, 41, false).unwrap();
+    assert_eq!(unknown.disposal, AnimatedFrameDisposal::Unrecognized(29));
+    assert_eq!(unknown.blend, AnimatedFrameBlend::Unrecognized(41));
+    for bad in [EncodedAnimationFrameRect { left: -1, ..rect }, EncodedAnimationFrameRect { right: 0, ..rect },
+        EncodedAnimationFrameRect { bottom: 4, ..rect }, EncodedAnimationFrameRect { top: 3, bottom: 2, ..rect }]
+    {
+        assert_eq!(validate_animation_metadata([4, 3], bad, 1, 1, false),
+            Err(ImageDecodeError::InvalidSourceFrameRect { rect: bad, width: 4, height: 3 }));
+    }
+}
+
 /// Number of repeats *after* the first play-through. Does not auto-loop.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AnimatedImageRepeat {
@@ -317,7 +395,8 @@ pub enum AnimatedImageRepeat {
 #[cfg(target_os = "android")]
 mod android {
     use super::{
-        AnimatedImageRepeat, DecodedAlphaMode, DecodedColorSpace, DecodedHardwareRgba, ImageCrop,
+        AnimatedFrameMetadata, AnimatedImageRepeat, DecodedAlphaMode, DecodedColorSpace, DecodedHardwareRgba, ImageCrop,
+        EncodedAnimationFrameRect, validate_animation_metadata,
         ImageDecodeError, ImageDecodeTargetSpace, PackedRgba10, RgbaDecodeLayout,
         SampledImageDecode, ImageHeaderAlpha, NativeImageSourceHeader, header_size_within_limit,
     };
@@ -362,6 +441,21 @@ mod android {
     type NewFrameInfo = unsafe extern "C" fn() -> *mut c_void;
     type GetFrameInfo = unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32;
     type FrameDuration = unsafe extern "C" fn(*const c_void) -> i64;
+    type FrameRect = unsafe extern "C" fn(*const c_void) -> EncodedAnimationFrameRect;
+    const _: () = {
+        assert!(core::mem::size_of::<EncodedAnimationFrameRect>() == 16);
+        assert!(core::mem::align_of::<EncodedAnimationFrameRect>() == 4);
+        assert!(core::mem::offset_of!(EncodedAnimationFrameRect, bottom) == 12);
+    };
+    type FrameAlpha = unsafe extern "C" fn(*const c_void) -> bool;
+
+    #[derive(Clone, Copy)]
+    struct FrameMetadataApi {
+        rect: FrameRect,
+        alpha: FrameAlpha,
+        disposal: Dimension,
+        blend: Dimension,
+    }
 
     struct AnimationApi {
         animated: IsAnimated,
@@ -372,6 +466,7 @@ mod android {
         delete_info: Delete,
         get_info: GetFrameInfo,
         duration: FrameDuration,
+        metadata: Option<FrameMetadataApi>,
     }
 
     struct Api {
@@ -440,6 +535,12 @@ mod android {
                     delete_info: opt_sym!(c"AImageDecoderFrameInfo_delete", Delete)?,
                     get_info: opt_sym!(c"AImageDecoder_getFrameInfo", GetFrameInfo)?,
                     duration: opt_sym!(c"AImageDecoderFrameInfo_getDuration", FrameDuration)?,
+                    metadata: (|| Some(FrameMetadataApi {
+                        rect: opt_sym!(c"AImageDecoderFrameInfo_getFrameRect", FrameRect)?,
+                        alpha: opt_sym!(c"AImageDecoderFrameInfo_hasAlphaWithinBounds", FrameAlpha)?,
+                        disposal: opt_sym!(c"AImageDecoderFrameInfo_getDisposeOp", Dimension)?,
+                        blend: opt_sym!(c"AImageDecoderFrameInfo_getBlendOp", Dimension)?,
+                    }))(),
                 })
             })();
             let result = Api {
@@ -1117,6 +1218,7 @@ mod android {
                 stride,
                 repeat,
                 state: AnimationState::First,
+                source_dimensions: None,
             })
         }
 
@@ -1217,6 +1319,7 @@ mod android {
         stride: usize,
         repeat: AnimatedImageRepeat,
         state: AnimationState,
+        source_dimensions: Option<[i32; 2]>,
     }
 
     pub struct NativeAnimatedImageFrame<'frame> {
@@ -1245,6 +1348,45 @@ mod android {
         pub fn next_frame(
             &mut self,
         ) -> Result<Option<NativeAnimatedImageFrame<'_>>, ImageDecodeError> {
+            Ok(self.next_with(|_| Ok(()))?.map(|(frame, ())| frame))
+        }
+
+        /// Decode the next composited frame and return its encoded-frame
+        /// geometry and policy. Metadata is opt-in; unavailable getters do
+        /// not advance the cursor or affect the ordinary decode path.
+        pub fn next_frame_with_metadata(
+            &mut self,
+        ) -> Result<Option<(NativeAnimatedImageFrame<'_>, AnimatedFrameMetadata)>, ImageDecodeError> {
+            let metadata = self.api.metadata.ok_or(ImageDecodeError::Unavailable)?;
+            self.next_with(|animation| animation.frame_metadata(metadata))
+        }
+
+        fn frame_metadata(&mut self, metadata: FrameMetadataApi) -> Result<AnimatedFrameMetadata, ImageDecodeError> {
+            let dimensions = match self.source_dimensions {
+                Some(dimensions) => dimensions,
+                None => {
+                    let handle = &self.decoder.handle;
+                    // SAFETY: the native header is borrowed from this live decoder.
+                    let header = unsafe { (handle.api.header)(handle.raw.as_ptr()) };
+                    if header.is_null() { return Err(ImageDecodeError::InvalidGeometry); }
+                    // SAFETY: a non-null header obtained from the same handle.
+                    let dimensions = unsafe { [(handle.api.width)(header), (handle.api.height)(header)] };
+                    self.source_dimensions = Some(dimensions);
+                    dimensions
+                }
+            };
+            let frame = self.info.raw.as_ptr();
+            // SAFETY: populated by the successful getFrameInfo call in next_with.
+            let (rect, disposal, blend, alpha) = unsafe {
+                ((metadata.rect)(frame), (metadata.disposal)(frame), (metadata.blend)(frame),
+                 (metadata.alpha)(frame))
+            };
+            validate_animation_metadata(dimensions, rect, disposal, blend, alpha)
+        }
+
+        fn next_with<T>(
+            &mut self, inspect: impl FnOnce(&mut Self) -> Result<T, ImageDecodeError>,
+        ) -> Result<Option<(NativeAnimatedImageFrame<'_>, T)>, ImageDecodeError> {
             let decoder = self.decoder.handle.raw.as_ptr();
             match self.state {
                 AnimationState::Ended => return Ok(None),
@@ -1268,9 +1410,10 @@ mod android {
             let duration = u64::try_from(nanos)
                 .map(Duration::from_nanos)
                 .map_err(|_| ImageDecodeError::InvalidFrameDuration(nanos))?;
+            let metadata = inspect(self)?;
             let pixels = self.decoder.decode_into(self.output, self.stride)?;
             self.state = AnimationState::Advance;
-            Ok(Some(NativeAnimatedImageFrame { duration, pixels }))
+            Ok(Some((NativeAnimatedImageFrame { duration, pixels }, metadata)))
         }
     }
 

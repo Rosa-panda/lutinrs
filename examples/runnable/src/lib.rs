@@ -3688,7 +3688,8 @@ fn verify_native_region_decode() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn verify_native_animation_decode() -> Result<(), Box<dyn std::error::Error>> {
-    use lutin_android_bridge::native::{AnimatedImageRepeat, NativeImageDecoder};
+    use lutin_android_bridge::native::{AnimatedFrameBlend, AnimatedFrameDisposal, AnimatedImageRepeat,
+        EncodedAnimationFrameRect, NativeImageDecoder};
     use std::time::Duration;
 
     // Synthetic 4×3 GIF: an all-red frame, a one-pixel blue update with
@@ -3712,10 +3713,23 @@ fn verify_native_animation_decode() -> Result<(), Box<dyn std::error::Error>> {
         if animation.repeat() != AnimatedImageRepeat::Finite(2) {
             return Err("native GIF repeat count mismatch".into());
         }
-        for (index, millis) in [120, 220, 340].into_iter().enumerate() {
-            let frame = animation
-                .next_frame()?
+        let rectangles = [
+            EncodedAnimationFrameRect { left: 0, top: 0, right: 4, bottom: 3 },
+            EncodedAnimationFrameRect { left: 1, top: 1, right: 2, bottom: 2 },
+            EncodedAnimationFrameRect { left: 3, top: 2, right: 4, bottom: 3 },
+        ];
+        for (index, (millis, rect)) in [120, 220, 340].into_iter().zip(rectangles).enumerate() {
+            let (frame, metadata) = animation
+                .next_frame_with_metadata()?
                 .ok_or("missing native animation frame")?;
+            let disposal = if index == 1 { AnimatedFrameDisposal::RestorePrevious } else { AnimatedFrameDisposal::Keep };
+            if metadata.source_rect != rect || [metadata.source_width, metadata.source_height] != [4, 3]
+                || metadata.disposal != disposal
+                || !matches!(metadata.blend, AnimatedFrameBlend::Replace | AnimatedFrameBlend::SourceOver)
+                || (index == 0 && metadata.may_have_alpha_in_rect)
+            {
+                return Err(format!("native GIF metadata mismatch for frame {index}: {metadata:?}").into());
+            }
             if frame.duration != Duration::from_millis(millis) {
                 return Err("native animation frame duration mismatch".into());
             }
@@ -3762,7 +3776,7 @@ fn verify_native_animation_decode() -> Result<(), Box<dyn std::error::Error>> {
     if output[56..] != [0x7f; 4] {
         return Err("native animation wrote past the authorized output span".into());
     }
-    log::info!("LutinRS verified native GIF prior-frame restoration and rewind");
+    log::info!("LutinRS verified native GIF encoded frame metadata, prior-frame restoration and rewind");
     Ok(())
 }
 
