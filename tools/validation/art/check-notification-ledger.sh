@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Only the known disposable API 35 AVD and its fixed test APK.
+set -euo pipefail
+readonly package=dev.lutinrs.runnable
+readonly permission=android.permission.POST_NOTIFICATIONS
+readonly component=$package/dev.lutinrs.runnable.VoipEndpointsInstrumentation
+adb_ci() { timeout 45 adb -s emulator-5554 "$@"; }
+[[ $(adb_ci shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
+[[ $(adb_ci shell getprop ro.build.version.sdk | tr -d '\r') == 35 ]]
+adb_ci shell pm revoke "$package" "$permission"
+trap 'adb_ci shell pm revoke "$package" "$permission" >/dev/null' EXIT
+denied=$(adb_ci shell am instrument -w -r -e notificationLedgerFixture denied "$component" | tr -d '\r')
+printf '%s\n' "$denied"
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_notification_denied=verified rejected synthetic post without an own ledger entry' <<< "$denied")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$denied")" = 1
+adb_ci shell pm grant "$package" "$permission"
+granted=$(adb_ci shell am instrument -w -r -e notificationLedgerFixture granted "$component" | tr -d '\r')
+printf '%s\n' "$granted"
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_notification_ledger=verified one own synthetic notification posted replaced and cancelled' <<< "$granted")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$granted")" = 1

@@ -1047,6 +1047,17 @@ a runtime guarantee. The EGL rows use the toolkit's minimum package API;
 a driver probe is still necessary for each extension. Codec, layer and
 Telecom permissions and support remain explicit at the point of use.
 
+### Disposable API 35 notification ledger
+
+The opt-in x86_64 CI APK declares only the notification permission for
+this test; normal smoke APKs remain permission-free. The test starts
+denied, then temporarily grants only this fixture package. Rust posts to
+a dedicated minimum-importance channel, replaces the same ID, and
+cancels it. The Android fixture reads only its own
+[active notification ledger](https://developer.android.com/reference/android/app/NotificationManager#getActiveNotifications())
+to confirm content and cleanup, then revokes the permission. This is not
+an assertion about physical-device banners, sounds, or tap routing.
+
 ### Distinguish missing local notification channels from disabled posting
 
 `MainThread::app_notification_channel_policy` reads the existing

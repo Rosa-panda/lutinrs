@@ -9251,6 +9251,37 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_notificationLedgerAction(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+    stage: i32,
+    small_icon: i32,
+) -> i32 {
+    use lutin_android_bridge::raw::android::{NotificationImportance, TextNotification};
+    const ID: i32 = 0x4c52_0135;
+    const CHANNEL: &str = "lutinrs.ci.ledger";
+    // SAFETY: JNI verification runs on main with its own disposable app Context.
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return -1 };
+    let Ok(Some(main)) = env.android_main_thread() else { return -2 };
+    let Some(context) = NonNull::new(context) else { return -3 };
+    if stage == 3 {
+        return if unsafe { main.cancel_notification(context, ID) }.is_ok() { 0 } else { 3 };
+    }
+    if stage == 1 && unsafe {
+        main.ensure_notification_channel(context, CHANNEL, "Disposable test", NotificationImportance::Min)
+    }.is_err() { return 4; }
+    let text = match stage {
+        0 => "synthetic denied",
+        1 => "synthetic first",
+        2 => "synthetic replacement",
+        _ => return -4,
+    };
+    let spec = TextNotification { id: ID, channel_id: CHANNEL, small_icon, title: "LutinRS CI", text };
+    if unsafe { main.post_text_notification(context, spec) } == Ok(stage != 0) { 0 } else { 5 }
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_checkPrivateShareProvider(
     ptr: *mut c_void,
     _: *mut c_void,

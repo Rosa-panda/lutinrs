@@ -179,7 +179,7 @@ jobs:
             --callback-dex "${dex_files[0]}" --lutinrs target/debug/lutinrs \
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
-            --abi x86_64 --voip-art --output "$RUNNER_TEMP/cloud-smoke.apk"
+            --abi x86_64 --voip-art --notification-art --output "$RUNNER_TEMP/cloud-smoke.apk"
       - name: Package the standalone document-grant provider fixture
         if: env.ANDROID_TEST_API == '35'
         run: |
@@ -383,6 +383,9 @@ jobs:
               failed=1
             fi
             if ! bash tools/validation/art/check-live-audio-focus.sh; then
+              failed=1
+            fi
+            if ! bash tools/validation/art/check-notification-ledger.sh; then
               failed=1
             fi
             if ! bash tools/validation/art/check-persisted-document.sh "$RUNNER_TEMP/document-grant-provider.apk"; then

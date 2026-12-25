@@ -874,6 +874,84 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int checkPrivateShareProvider(Activity activity);
     private static native int checkPrivateSharePath(Activity activity);
     private boolean disposableClipboardFixture;
+    private String notificationLedgerFixture;
+    private static native int notificationLedgerAction(Context context, int stage, int smallIcon);
+
+    private static final int NOTIFICATION_FIXTURE_ID = 0x4c520135;
+    private static final String NOTIFICATION_FIXTURE_CHANNEL = "lutinrs.ci.ledger";
+
+    private void notificationFixtureAction(Context context, int stage) {
+        final int[] status = {-99};
+        runOnMainSync(() -> status[0] = notificationLedgerAction(
+                context, stage, android.R.drawable.ic_dialog_info));
+        if (status[0] != 0)
+            throw new IllegalStateException("Rust notification fixture stage " + stage + ": " + status[0]);
+    }
+
+    private static void awaitOwnNotification(android.app.NotificationManager manager, String expected)
+            throws InterruptedException {
+        final long limit = android.os.SystemClock.elapsedRealtime() + 3500;
+        do {
+            android.service.notification.StatusBarNotification found = null;
+            for (android.service.notification.StatusBarNotification item : manager.getActiveNotifications()) {
+                if (item.getId() == NOTIFICATION_FIXTURE_ID && item.getTag() == null) {
+                    if (found != null) throw new IllegalStateException("duplicate fixture ledger entry");
+                    found = item;
+                }
+            }
+            if (expected == null) {
+                if (found == null) return;
+            } else if (found != null) {
+                android.app.Notification item = found.getNotification();
+                if (NOTIFICATION_FIXTURE_CHANNEL.equals(item.getChannelId())
+                        && android.text.TextUtils.equals(expected,
+                            item.extras.getCharSequence(android.app.Notification.EXTRA_TEXT))) return;
+            }
+            Thread.sleep(25);
+        } while (android.os.SystemClock.elapsedRealtime() < limit);
+        throw new IllegalStateException("notification ledger did not converge");
+    }
+
+    private void runNotificationLedgerFixture() {
+        Bundle result = new Bundle();
+        int code = Activity.RESULT_CANCELED;
+        try {
+            System.loadLibrary("lutinrs_runnable_demo");
+            Context context = getTargetContext();
+            android.app.NotificationManager manager =
+                    context.getSystemService(android.app.NotificationManager.class);
+            if (manager == null) throw new IllegalStateException("no own notification service");
+            if ("denied".equals(notificationLedgerFixture)) {
+                if (manager.areNotificationsEnabled()) throw new IllegalStateException("fixture permission not denied");
+                notificationFixtureAction(context, 0);
+                awaitOwnNotification(manager, null);
+                result.putString("lutinrs_notification_denied", "verified rejected synthetic post without an own ledger entry");
+            } else if ("granted".equals(notificationLedgerFixture)) {
+                if (!manager.areNotificationsEnabled()) throw new IllegalStateException("fixture permission not granted");
+                try {
+                    notificationFixtureAction(context, 1);
+                    android.app.NotificationChannel channel = manager.getNotificationChannel(NOTIFICATION_FIXTURE_CHANNEL);
+                    if (channel == null || channel.getImportance() != android.app.NotificationManager.IMPORTANCE_MIN)
+                        throw new IllegalStateException("fixture channel is not quiet");
+                    awaitOwnNotification(manager, "synthetic first");
+                    notificationFixtureAction(context, 2);
+                    awaitOwnNotification(manager, "synthetic replacement");
+                    notificationFixtureAction(context, 3);
+                    awaitOwnNotification(manager, null);
+                } finally {
+                    manager.cancel(NOTIFICATION_FIXTURE_ID);
+                    manager.deleteNotificationChannel(NOTIFICATION_FIXTURE_CHANNEL);
+                }
+                result.putString("lutinrs_notification_ledger", "verified one own synthetic notification posted replaced and cancelled");
+            } else {
+                throw new IllegalStateException("unknown notification fixture phase");
+            }
+            code = Activity.RESULT_OK;
+        } catch (Throwable failure) {
+            result.putString("error", failure.toString());
+        }
+        finish(code, result);
+    }
 
     private static boolean verifyOwnSyntheticClipboardOffer(Activity activity) {
         if (!activity.hasWindowFocus()) return false;
@@ -929,6 +1007,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
+        notificationLedgerFixture = arguments == null ? null : arguments.getString("notificationLedgerFixture");
         documentGrantPhase = arguments == null ? null : arguments.getString("documentGrantPhase");
         liveAudioFocusFixture = arguments != null && "true".equals(arguments.getString("liveAudioFocusFixture"));
         disposableClipboardFixture = arguments != null
@@ -1396,6 +1475,10 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     }
 
     @Override public void onStart() {
+        if (notificationLedgerFixture != null) {
+            runNotificationLedgerFixture();
+            return;
+        }
         if (backFixture) {
             runBackFixture();
             return;

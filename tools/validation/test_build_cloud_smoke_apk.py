@@ -20,6 +20,19 @@ class ReceiverManifestTests(unittest.TestCase):
     def test_accepts_one_explicit_non_exported_receiver(self):
         check_receiver_manifest(VALID, "")
 
+    def test_notification_permission_only_in_explicit_opt_in(self):
+        notification = "uses-permission: name='android.permission.POST_NOTIFICATIONS'\n"
+        check_receiver_manifest(VALID, notification, notification_art=True)
+        for badging, opted_in in [
+            (notification, False),
+            ("", True),
+            (notification + notification, True),
+            (notification + "uses-permission: name='android.permission.INTERNET'\n", True),
+            ("uses-permission-sdk-23: name='android.permission.POST_NOTIFICATIONS'\n", True),
+        ]:
+            with self.assertRaises(ValueError):
+                check_receiver_manifest(VALID, badging, notification_art=opted_in)
+
     def test_rejects_other_or_exported_receiver(self):
         for value in (
             VALID + VALID,
