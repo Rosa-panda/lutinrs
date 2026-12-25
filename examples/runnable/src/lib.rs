@@ -9339,6 +9339,29 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_checkP
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_checkOwnAttachmentChooser(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    activity: *mut c_void,
+    eligible: u8,
+) -> i32 {
+    // SAFETY: this is the disposable test Activity's foreground JNI frame.
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return -1 };
+    let Ok(Some(main)) = env.android_main_thread() else { return -2 };
+    let Some(activity) = NonNull::new(activity) else { return -3 };
+    let uri = if eligible == 0 {
+        "content://dev.lutinrs.runnable.fixture.clipboard/one-synthetic-uri-neighbor"
+    } else {
+        "content://dev.lutinrs.runnable.fixture.clipboard/%6fne-synthetic-uri"
+    };
+    if unsafe { main.show_private_attachment_sharesheet(activity, uri, "image/png") } == Ok(eligible != 0) {
+        0
+    } else {
+        1
+    }
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_checkImagePasteUri(
     ptr: *mut c_void,
     _: *mut c_void,

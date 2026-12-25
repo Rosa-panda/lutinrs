@@ -873,6 +873,39 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int checkImagePasteUri(Activity activity, long previousTime);
     private static native int checkPrivateShareProvider(Activity activity);
     private static native int checkPrivateSharePath(Activity activity);
+    private static native int checkOwnAttachmentChooser(Activity activity, boolean eligible);
+
+    private static boolean checkOwnAttachmentChooserShape(AudioFocusFixtureActivity activity) {
+        if (!activity.hasWindowFocus()) return false;
+        int opens = ClipboardUriFixtureProvider.OPENS.get();
+        activity.captureOwnAttachmentChooser = true;
+        try {
+            if (checkOwnAttachmentChooser(activity, false) != 0
+                    || activity.capturedOwnAttachmentChooser != null) return false;
+            if (checkOwnAttachmentChooser(activity, true) != 0) return false;
+            android.content.Intent chooser = activity.capturedOwnAttachmentChooser;
+            if (chooser == null || !android.content.Intent.ACTION_CHOOSER.equals(chooser.getAction())
+                    || chooser.getComponent() != null || chooser.getPackage() != null
+                    || chooser.getFlags() != android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) return false;
+            android.content.Intent send = chooser.getParcelableExtra(
+                    android.content.Intent.EXTRA_INTENT, android.content.Intent.class);
+            if (send == null || !android.content.Intent.ACTION_SEND.equals(send.getAction())
+                    || send.getComponent() != null || send.getPackage() != null
+                    || !"image/png".equals(send.getType())
+                    || send.getFlags() != android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) return false;
+            android.net.Uri expected = android.net.Uri.parse(
+                    "content://dev.lutinrs.runnable.fixture.clipboard/%6fne-synthetic-uri");
+            android.net.Uri extra = send.getParcelableExtra(android.content.Intent.EXTRA_STREAM, android.net.Uri.class);
+            android.content.ClipData payload = send.getClipData(), envelope = chooser.getClipData();
+            return expected.equals(extra)
+                && payload != null && payload.getItemCount() == 1 && expected.equals(payload.getItemAt(0).getUri())
+                && envelope != null && envelope.getItemCount() == 1 && expected.equals(envelope.getItemAt(0).getUri())
+                && ClipboardUriFixtureProvider.OPENS.get() == opens;
+        } finally {
+            activity.captureOwnAttachmentChooser = false;
+            activity.capturedOwnAttachmentChooser = null;
+        }
+    }
     private boolean disposableClipboardFixture;
     private String notificationLedgerFixture;
     private static native int notificationLedgerAction(Context context, int stage, int smallIcon);
@@ -1107,6 +1140,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             final boolean[] stableLayout = {false};
             final boolean[] screenFlag = {false};
             final boolean[] clipboardMetadata = {false};
+            final boolean[] attachmentChooser = {false};
             final RuntimeException[] clipboardFailure = {null};
             final int[] rustFocus = {-1};
             runOnMainSync(new Runnable() {
@@ -1118,6 +1152,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                     if (disposableClipboardFixture) {
                         try {
                             clipboardMetadata[0] = verifyOwnSyntheticClipboardOffer(foreground);
+                            attachmentChooser[0] = checkOwnAttachmentChooserShape(foreground);
                         } catch (RuntimeException error) {
                             clipboardFailure[0] = error;
                         }
@@ -1139,6 +1174,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 if (pathStatus != 0 || ClipboardUriFixtureProvider.OPENS.get() != opens)
                     throw new IllegalStateException("private share path fixture failed: " + pathStatus);
                 result.putString("lutinrs_private_share_path", "verified one exact decoded Android grant path and rejected its neighbor without provider opens");
+                if (!attachmentChooser[0]) throw new IllegalStateException("own attachment chooser fixture failed");
+                result.putString("lutinrs_private_attachment_chooser", "verified same URI and only read flags on Android chooser and payload without dispatch");
             }
             if (rustFocus[0] != 0) throw new IllegalStateException("Rust focus-only request " + rustFocus[0]);
             if (!displayModes[0]) throw new IllegalStateException("Rust display mode catalog differs from SDK");

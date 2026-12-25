@@ -10,6 +10,18 @@ public final class AudioFocusFixtureActivity extends Activity {
     private final CountDownLatch focused = new CountDownLatch(1);
     private final CountDownLatch destroyed = new CountDownLatch(1);
     RuntimeException backDropFixtureError;
+    boolean captureOwnAttachmentChooser;
+    android.content.Intent capturedOwnAttachmentChooser;
+
+    @Override public void startActivity(android.content.Intent intent) {
+        if (!captureOwnAttachmentChooser) {
+            super.startActivity(intent);
+            return;
+        }
+        if (capturedOwnAttachmentChooser != null)
+            throw new IllegalStateException("duplicate attachment chooser fixture launch");
+        capturedOwnAttachmentChooser = intent;
+    }
 
     @Override public void setTitle(CharSequence title) {
         if (backDropFixtureError != null && "lutinrs-back-drop-fixture".contentEquals(title)) {

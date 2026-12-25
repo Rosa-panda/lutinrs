@@ -806,8 +806,11 @@ user chooses whether and where to share. No provider query or content
 read is used to build the chooser; the caller supplies the MIME.
 A host CheckJNI fixture checks both copies of the URI, exact flags,
 rejection of malformed/foreign/path-mismatched input and no direct
-destination. No external target or chooser interaction is exercised in
-that fixture.
+destination. The disposable API 35 fixture also inspects Android's real
+chooser and nested SEND Intent at the test Activity's start boundary.
+It verifies both URI carriers, exact read flags, wrong-path refusal, and
+zero provider opens. The fixture intercepts the launch itself, so there
+is no chooser UI, dispatch, recipient, grant or delivered data.
 
 ### Explicit text sharing through Android's chooser
 
