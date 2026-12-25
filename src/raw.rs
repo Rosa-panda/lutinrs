@@ -439,8 +439,10 @@ impl core::fmt::Display for Error {
             Self::InvalidUtf16 => f.write_str("Java string contains an unpaired UTF-16 surrogate"),
             Self::InvalidFieldName => f.write_str("expected a non-empty ASCII JNI field name"),
             Self::InvalidClassName => f.write_str("expected a non-empty ASCII JNI class name"),
+            Self::InvalidBooleanArrayValue => {
+                f.write_str("Java boolean region accepts only JNI_FALSE (0) or JNI_TRUE (1)")
+            }
             Self::ArrayTooLarge => {
-            Self::InvalidBooleanArrayValue => f.write_str("Java boolean region accepts only JNI_FALSE (0) or JNI_TRUE (1)"),
                 f.write_str("array exceeds the caller-provided size limit or JNI jsize")
             }
             Self::CommunicationAudioBusy => f.write_str("app communication audio already has an owner or cleanup is unresolved"),
