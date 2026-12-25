@@ -1350,3 +1350,15 @@ alarm, or connection can proceed. See the SDK's
 [background restriction](https://developer.android.com/reference/android/app/ActivityManager#isBackgroundRestricted())
 and [calling-app standby bucket](https://developer.android.com/reference/android/app/usage/UsageStatsManager#getAppStandbyBucket())
 contracts.
+
+### Bounded explicit clipboard paste
+
+`MainThread::paste_plain_text_bounded` reuses the existing foreground paste
+path and rejects text whose Java UTF-16 length exceeds the supplied budget
+before copying any units into Rust. No truncation or `coerceToText`: the
+[existing item text](https://developer.android.com/reference/android/content/ClipData.Item#getText())
+is the only source. A URI-only or missing clip returns None; an existing
+empty string is still present. The budget does not bound Android's clipboard
+transport or the Java CharSequence conversion. The disposable API 35
+fixture covers Chinese plus a surrogate pair, the exact limit and one
+unit less, empty text and an own URI-only clip with no provider opens.

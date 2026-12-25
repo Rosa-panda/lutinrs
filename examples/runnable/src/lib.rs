@@ -9627,6 +9627,42 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspec
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_checkBoundedPlainPaste(
+    raw: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+    scenario: i32,
+) -> i32 {
+    use lutin_android_bridge::raw::Error;
+    let (Ok(env), Some(context)) = (unsafe { Env::from_raw(raw) }, NonNull::new(context)) else {
+        return 1;
+    };
+    let Ok(Some(main)) = env.android_main_thread() else { return 2 };
+    match scenario {
+        0 => {
+            let normal = unsafe { main.paste_plain_text(context) };
+            let bounded = unsafe { main.paste_plain_text_bounded(context, 4) };
+            let short = unsafe { main.paste_plain_text_bounded(context, 3) };
+            if normal.as_ref().ok().and_then(|value| value.as_deref()) != Some("A界🦀")
+                || bounded != normal
+                || short != Err(Error::StringTooLong)
+            { return 3; }
+        }
+        1 => {
+            if unsafe { main.paste_plain_text_bounded(context, 0) } != Ok(None)
+                || unsafe { main.paste_plain_text(context) } != Ok(None)
+            { return 4; }
+        }
+        2 => {
+            let bounded = unsafe { main.paste_plain_text_bounded(context, 0) };
+            if bounded.as_ref().ok().and_then(|value| value.as_deref()) != Some("") { return 5; }
+        }
+        _ => return 6,
+    }
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_checkImagePasteUri(
     ptr: *mut c_void,
     _: *mut c_void,

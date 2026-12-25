@@ -2,7 +2,7 @@
 //! No listener, background polling, coercion, provider or URI resolution.
 use super::super::{Env, Error, JValue, OwnedRef};
 use super::{
-    calls::{copy_string, copy_string_bounded, method_id, object_no_args},
+    calls::{copy_string_bounded, method_id, object_no_args},
     intent::new_key,
     MainThread,
 };
@@ -407,6 +407,23 @@ impl MainThread<'_, '_> {
         &self,
         context: NonNull<c_void>,
     ) -> Result<Option<String>, Error> {
+        // SAFETY: this wrapper has the same foreground and explicit-paste contract.
+        unsafe { self.paste_plain_text_bounded(context, usize::MAX) }
+    }
+
+    /// Read the first existing plain-text item with a UTF-16 code-unit budget.
+    /// Over-budget text returns StringTooLong before Rust copies it; it is
+    /// never truncated. Empty text is Some("") even at budget zero. Missing
+    /// clipboard, URI-only items, and similar non-text items return None.
+    /// The bound is on the Rust copy, not Android transport or CharSequence.toString.
+    /// # Safety
+    /// Same foreground Context and explicit-paste requirements as
+    /// [Self::paste_plain_text]. Does not open a content provider or coerce text.
+    pub unsafe fn paste_plain_text_bounded(
+        &self,
+        context: NonNull<c_void>,
+        max_utf16_units: usize,
+    ) -> Result<Option<String>, Error> {
         let env = self.env();
         // SAFETY: caller supplies the live foreground app Context.
         let Some(clip) = (unsafe { primary_clip(env, context) })? else {
@@ -443,6 +460,6 @@ impl MainThread<'_, '_> {
                 "CharSequence.toString",
             )
         }?;
-        copy_string(text).map(Some)
+        copy_string_bounded(text, max_utf16_units).map(|(text, _)| Some(text))
     }
 }

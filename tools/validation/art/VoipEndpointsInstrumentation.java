@@ -876,6 +876,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native AudioManager.OnAudioFocusChangeListener newLiveAudioFocusFixture(ClassLoader loader);
     private static native long readClipboardImageOffer(Activity activity);
     private static native int checkImagePasteUri(Activity activity, long previousTime);
+    private static native int checkBoundedPlainPaste(Activity activity, int scenario);
     private static native int checkPrivateShareProvider(Activity activity);
     private static native int checkPrivateSharePath(Activity activity);
     private static native int inspectIncomingImageShare(android.content.Intent intent);
@@ -1347,17 +1348,22 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             if (current == null || current.getTimestamp() <= 1) return 7;
             if (checkImagePasteUri(activity, current.getTimestamp() - 1) != 1) return 8;
             if (checkImagePasteUri(activity, current.getTimestamp()) != 2) return 9;
+            if (checkBoundedPlainPaste(activity, 1) != 0) return 14;
             if (ClipboardUriFixtureProvider.OPENS.get() != opens) return 10;
-            manager.setPrimaryClip(android.content.ClipData.newPlainText(label, "synthetic fixture"));
+            manager.setPrimaryClip(android.content.ClipData.newPlainText(label, "A界🦀"));
             if (checkImagePasteUri(activity, 0) != 0) return 11;
             if (readClipboardImageOffer(activity) != -1) return 12;
+            if (checkBoundedPlainPaste(activity, 0) != 0) return 15;
+            manager.setPrimaryClip(android.content.ClipData.newPlainText(label, ""));
+            if (checkBoundedPlainPaste(activity, 2) != 0) return 16;
         } finally {
             android.content.ClipDescription current = manager.getPrimaryClipDescription();
             if (current != null && android.text.TextUtils.equals(current.getLabel(), label)) {
                 manager.clearPrimaryClip();
             }
         }
-        return manager.getPrimaryClipDescription() == null && readClipboardImageOffer(activity) == -1 ? 0 : 13;
+        return manager.getPrimaryClipDescription() == null && readClipboardImageOffer(activity) == -1
+                && checkBoundedPlainPaste(activity, 1) == 0 ? 0 : 13;
     }
     private static native void armLiveAudioFocusFixture(int handlerTid);
     private static native int liveAudioFocusPhase();
@@ -1576,6 +1582,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                     throw new IllegalStateException("clipboard description fixture step " + clipboardMetadata[0]);
                 result.putString("lutinrs_clipboard_image_offer", "verified foreground synthetic clip MIME and copy time through metadata only on API 35");
                 result.putString("lutinrs_clipboard_image_paste", "verified explicit image paste returns the same-clip synthetic URI without provider opens");
+                result.putString("lutinrs_clipboard_plain_budget",
+                        "verified exact UTF-16 paste budget and empty or URI-only behavior without a provider open");
                 int providerStatus = checkPrivateShareProvider(foreground);
                 if (providerStatus != 0)
                     throw new IllegalStateException("private share provider fixture failed: " + providerStatus);
