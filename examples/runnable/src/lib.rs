@@ -6706,8 +6706,12 @@ fn verify_native_directory_watch(
                     if !moved.directory_changed || moved.observed_events != 0 {
                         return Err("kernel mask hid the watched directory's move barrier".into());
                     }
-                    log::info!("LutinRS verified kernel directory filter keeps close and directory move");
-                    log::info!("LutinRS verified filtered directory watch waits for writer close");
+                    // One log record keeps these two adjacent receipts
+                    // together after both independent assertions above.
+                    log::info!(concat!(
+                        "LutinRS verified kernel directory filter keeps close and directory move; ",
+                        "LutinRS verified filtered directory watch waits for writer close",
+                    ));
                     log::info!("LutinRS verified native app directory watch and rename cookie");
                     return Ok(());
                 }
