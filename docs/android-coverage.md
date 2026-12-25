@@ -1098,7 +1098,9 @@ and never establish a grant. Register pending state first and do not hold
 callback-needed locks across the request.
 Neither fixture automates a prompt or verifies physical devices.
 
-The same opt-in generated Activity also has a `singleTop` warm-intent path.
+The [generated Activity recipe](native-activity-callback-recipe.md) describes
+how to package the callback class for an app. The same opt-in generated
+Activity also has a `singleTop` warm-intent path.
 The test sends its own bridge-posted synthetic notification token, verifies
 the callback's new extra against the Activity's still-original Intent,
 then explicitly changes the Intent using the public Android

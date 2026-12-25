@@ -73,10 +73,13 @@ in the same type of valid app frame. To add a user-controlled tap, use
 `post_text_notification_with_activity_tap_and_presentation` with an
 explicit Activity from this app and a stable nonzero request code separate
 for each item. Changing extras does not create a different tap token.
-The bridge does not send the token or implement warm return handling.
+Submitting the notification does not send the token. To handle an Intent
+delivered to an already-open Activity, see the
+[generated Activity recipe](native-activity-callback-recipe.md).
 See [PendingIntent](https://developer.android.com/reference/android/app/PendingIntent).
 
 The [disposable API 35 ledger test](../tools/validation/art/check-notification-ledger.sh)
 checks refusal, one entry per ID, exact collapsed and expanded text, the
-only-alert-once flag, an own tap token without launching it, and cancel.
-It is not physical shade rendering or sound testing.
+only-alert-once flag, token identity and cancellation. In a separate step
+it sends one own synthetic token to verify the Rust warm callback on the
+same Activity. It is not a shade-click, rendering or sound test.
