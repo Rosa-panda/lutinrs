@@ -9249,3 +9249,36 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
     }
     0
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyLocalIntArray(
+    ptr: *mut c_void, _: *mut c_void, values: *mut c_void, wrong: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::Error;
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 931 };
+    let (Some(values), Some(wrong)) = (NonNull::new(values), NonNull::new(wrong)) else { return 932 };
+    if !matches!(unsafe { env.local_int_array(wrong) }, Err(Error::UnexpectedJavaType("int[]"))) {
+        return 933;
+    }
+    let Ok(mut array) = (unsafe { env.local_int_array(values) }) else { return 934 };
+    if array.len() != 4 || array.is_empty() { return 935; }
+    let mut first = [-77; 2];
+    if array.read_region(usize::MAX, &mut first) != Err(Error::ArrayTooLarge)
+        || array.write_region(3, &[0, 0]) != Err(Error::ArrayTooLarge)
+        || first != [-77; 2]
+        || array.read_region(1, &mut first).is_err()
+        || first != [-8, 17]
+    {
+        return 936;
+    }
+    if array.write_region(1, &[i32::MIN + 5]).is_err()
+        || array.write_region(2, &[0x7000_0009]).is_err()
+        || array.read_region(1, &mut first).is_err()
+        || array.read_region(4, &mut []).is_err()
+        || array.write_region(4, &[]).is_err()
+        || first != [i32::MIN + 5, 0x7000_0009]
+    {
+        return 937;
+    }
+    0
+}

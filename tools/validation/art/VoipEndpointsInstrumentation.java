@@ -655,6 +655,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int verifyShortArrayRegion(short[] values, Object wrong);
     private static native int verifyCharArrayRegion(char[] values, Object wrong);
     private static native int verifyBooleanArrayRegion(boolean[] values, Object wrong);
+    private static native int verifyLocalIntArray(int[] values, Object wrong);
     private static native int verifyFloatBitsRegion(float[] values, Object wrong);
     private static native int verifyDoubleBitsRegion(double[] values, Object wrong);
 
@@ -1057,6 +1058,15 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 throw new IllegalStateException("Rust boolean array region " + boolStatus);
             }
             result.putString("lutinrs_jni_boolean_region", "verified bounded Java boolean array regions reject noncanonical JNI bytes before writing on ART");
+            int[] localInts = {31, -8, 17, 62};
+            byte[] wrongLocal = {4, 6};
+            int localStatus = verifyLocalIntArray(localInts, wrongLocal);
+            if (localStatus != 0
+                    || !java.util.Arrays.equals(localInts, new int[] {31, Integer.MIN_VALUE + 5, 0x70000009, 62})
+                    || !java.util.Arrays.equals(wrongLocal, new byte[] {4, 6})) {
+                throw new IllegalStateException("Rust repeated local int array " + localStatus);
+            }
+            result.putString("lutinrs_jni_local_int_array", "verified one validated local int array supports repeated bounded reads and writes on ART");
             result.putString("lutinrs_own_stable_window_layout", "verified stable system-bar and cutout insets from the current bounds snapshot against Android SDK");
             result.putString("lutinrs_own_window_bounds", "verified current and maximum app window bounds independently against the Android SDK");
             result.putString("lutinrs_own_display_modes",

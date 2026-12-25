@@ -20,6 +20,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_jni_short_region=verified dir
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_jni_float_double_regions=verified bounded float and double array regions preserve signed zero and exact payload bits on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_jni_char_region=verified bounded Java char array regions preserve surrogate and zero code units on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_jni_boolean_region=verified bounded Java boolean array regions reject noncanonical JNI bytes before writing on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_jni_local_int_array=verified one validated local int array supports repeated bounded reads and writes on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_focus_pcm_gate=verified focus-owned AAudio gate stays pending before start and is retired on abandon' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_live_audio_focus_permanent=verified native permanent loss and no regain in a bounded check after replacement release' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_output_performance=verified native none preference and negotiated none for an unstarted output' <<< "$result")" = 1

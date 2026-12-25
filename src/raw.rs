@@ -912,6 +912,73 @@ impl LocalInstance<'_, '_> {
     }
 }
 
+/// One validated Java int[] in the current JNI frame. Each read and write
+/// checks its region against the immutable length without looking up the
+/// class, verifying the object type, or fetching the array length again.
+/// The owned local ref does not pin or copy the array.
+pub struct LocalIntArray<'env, 'thread> {
+    array: OwnedRef<'env, 'thread>,
+    length: usize,
+    read: GetIntArrayRegionFn,
+    write: SetIntArrayRegionFn,
+}
+
+impl LocalIntArray<'_, '_> {
+    pub fn len(&self) -> usize {
+        self.length
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.length == 0
+    }
+
+    fn extent(&self, offset: usize, count: usize) -> Result<(i32, i32), Error> {
+        if offset.checked_add(count).ok_or(Error::ArrayTooLarge)? > self.length {
+            return Err(Error::ArrayTooLarge);
+        }
+        // The immutable length originated from a nonnegative JNI jsize.
+        Ok((offset as i32, count as i32))
+    }
+
+    /// Copy a bounded region into caller storage, preserving exact-end
+    /// empty ranges. JNI exceptions remain pending.
+    pub fn read_region(&self, offset: usize, output: &mut [i32]) -> Result<(), Error> {
+        let (start, count) = self.extent(offset, output.len())?;
+        let env = self.array.env;
+        if env.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        if count != 0 {
+            // SAFETY: the guard owns a live int[] of the checked length,
+            // exposes no array storage, and output has count writable i32s.
+            unsafe { (self.read)(env.ptr.as_ptr(), self.array.ptr.as_ptr(), start, count, output.as_mut_ptr()) };
+            if env.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        Ok(())
+    }
+
+    /// Write a bounded region without touching surrounding elements.
+    /// The caller's synchronization contract remains in effect.
+    pub fn write_region(&mut self, offset: usize, input: &[i32]) -> Result<(), Error> {
+        let (start, count) = self.extent(offset, input.len())?;
+        let env = self.array.env;
+        if env.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        if count != 0 {
+            // SAFETY: exact class and range, initialized input, no overlap
+            // with the Java array's undisclosed native storage.
+            unsafe { (self.write)(env.ptr.as_ptr(), self.array.ptr.as_ptr(), start, count, input.as_ptr()) };
+            if env.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A Java-owned byte buffer referenced by the current JNI local frame.
 /// The buffer never borrows the Rust slice used to initialize it.
 pub struct LocalByteBuffer<'env, 'thread>(OwnedRef<'env, 'thread>);
@@ -1361,6 +1428,50 @@ impl<'thread> Env<'thread> {
             }
         }
         Ok(())
+    }
+
+    /// Retain one checked app-owned int[] for repeated region copies.
+    /// Type, size and both method slots are verified at this boundary.
+    ///
+    /// # Safety
+    /// The input must be a live app-owned JNI strong reference usable in
+    /// this frame during construction. For the guard's use, coordinate
+    /// concurrent Java access and do not alias the array's underlying
+    /// storage with Rust slices. Keep the current JNI local frame active.
+    pub unsafe fn local_int_array(
+        &self,
+        array: NonNull<c_void>,
+    ) -> Result<LocalIntArray<'_, 'thread>, Error> {
+        let class = self.find_class(c"[I")?;
+        if !unsafe { class.is_instance(array) }? {
+            return Err(Error::UnexpectedJavaType("int[]"));
+        }
+        let table = self.ready_table()?;
+        let (length, duplicate, delete, read, write) = unsafe {
+            (
+                core::ptr::addr_of!((*table).get_array_length).read(),
+                core::ptr::addr_of!((*table).new_local_ref).read(),
+                core::ptr::addr_of!((*table).delete_local_ref).read(),
+                core::ptr::addr_of!((*table).get_int_array_region).read(),
+                core::ptr::addr_of!((*table).set_int_array_region).read(),
+            )
+        };
+        let length = length.ok_or(Error::MissingFunction("GetArrayLength"))?;
+        let duplicate = duplicate.ok_or(Error::MissingFunction("NewLocalRef"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        let read = read.ok_or(Error::MissingFunction("GetIntArrayRegion"))?;
+        let write = write.ok_or(Error::MissingFunction("SetIntArrayRegion"))?;
+        // SAFETY: this exact strong reference was checked as int[].
+        let length = unsafe { length(self.ptr.as_ptr(), array.as_ptr()) };
+        if self.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        let length = usize::try_from(length).map_err(|_| Error::ArrayTooLarge)?;
+        // SAFETY: original reference is still valid; the duplicate belongs
+        // to this environment and its matching local-frame deletion slot.
+        let local = unsafe { duplicate(self.ptr.as_ptr(), array.as_ptr()) };
+        let array = self.owned_ref(local, delete, "local int array reference")?;
+        Ok(LocalIntArray { array, length, read, write })
     }
 
     /// Copy the requested Java int-array region into existing Rust storage.
