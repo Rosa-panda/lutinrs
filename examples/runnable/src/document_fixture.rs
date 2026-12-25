@@ -580,6 +580,67 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
 const PERSISTENCE_FIXTURE_URI: &str = "content://dev.lutinrs.document.fixture.provider/synthetic";
 
 #[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_stageDeliveredImage(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+    intent: *mut c_void,
+    main_probe: u8,
+) -> i32 {
+    use lutin_android_bridge::raw::android::{
+        DocumentImportError, DocumentOpenCancellation, IncomingImageShareResult, SharedImageStageError,
+    };
+    use std::{ffi::OsStr, fs, path::PathBuf, sync::atomic::AtomicUsize};
+    // SAFETY: actual isolated result and its held own receiving Activity Context.
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 1 };
+    let (Some(context), Some(intent)) = (NonNull::new(context), NonNull::new(intent)) else { return 2 };
+    let Ok(intent) = (unsafe { env.borrow_intent(intent) }) else { return 3 };
+    let Ok(IncomingImageShareResult::Image(image)) = intent.incoming_image_share() else { return 4 };
+    if image.content_uri != "content://dev.lutinrs.document.fixture.provider/synthetic-image-file" { return 5; }
+    let Ok(cache) = (unsafe { env.app_cache_dir(context) }) else { return 6 };
+    let Ok(vm) = env.java_vm() else { return 7 };
+    let Ok(signal) = DocumentOpenCancellation::new(&env, &vm) else { return 8 };
+    let target = OsStr::new("received-fixture");
+    if main_probe != 0 {
+        let Ok(dir) = fs::File::open(cache) else { return 9 };
+        return if matches!(unsafe {
+            env.stage_received_image_import_with_open_cancel(context, &image, &dir, target, 6, &signal)
+        }, Err(SharedImageStageError::WorkerRequired)) { 0 } else { 10 };
+    }
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+    let dir = cache.join(format!("fixture-shared-{}-{}",
+        std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    if fs::create_dir(&dir).is_err() { return 11; }
+    let scratch = Scratch(dir);
+    let Ok(dir) = fs::File::open(&scratch.0) else { return 12 };
+    let published = scratch.0.join(target);
+    // SAFETY: the fixture Activity remains alive, this JNI thread is a worker,
+    // and the synthetic provider's grant only covers the selected read.
+    if !matches!(unsafe {
+        env.stage_received_image_import_with_open_cancel(context, &image, &dir, target, 2, &signal)
+    }, Err(SharedImageStageError::Import(DocumentImportError::ByteLimitExceeded))) || published.exists() {
+        return 13;
+    }
+    if !matches!(unsafe {
+        env.stage_received_image_import_with_open_cancel(context, &image, &dir, target, 6, &signal)
+    }, Err(SharedImageStageError::Import(DocumentImportError::OpenSignalAlreadyUsed))) {
+        return 14;
+    }
+    let Ok(signal) = DocumentOpenCancellation::new(&env, &vm) else { return 15 };
+    let Ok(Some(staged)) = (unsafe {
+        env.stage_received_image_import_with_open_cancel(context, &image, &dir, target, 6, &signal)
+    }) else { return 16 };
+    if staged.bytes() != 6 || published.exists() { return 17; }
+    if staged.commit_if_absent().is_err() { return 18; }
+    if !fs::read(published).is_ok_and(|bytes| bytes.as_slice() == b"RUST32") { return 19; }
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_inspectDeliveredImageMetadata(
     ptr: *mut c_void,
     _: *mut c_void,

@@ -13,12 +13,32 @@ import java.io.IOException;
 /** Private provider with a single fixed read-only synthetic byte stream. */
 public final class SyntheticDocumentProvider extends ContentProvider {
     private static final byte[] PAYLOAD = {76, 85, 84, 73, 78};
+    private static final byte[] IMAGE_FILE_PAYLOAD = {82, 85, 83, 84, 51, 50};
 
     @Override public boolean onCreate() { return true; }
     @Override public String getType(Uri uri) {
+        if (OfferActivity.IMAGE_FILE.equals(uri)) return "image/png";
         return OfferActivity.DOCUMENT.equals(uri) ? "application/octet-stream" : null;
     }
+    private ParcelFileDescriptor openSyntheticImageFile() throws FileNotFoundException {
+        java.io.File file = null;
+        try {
+            file = java.io.File.createTempFile("synthetic-image", ".fixture", getContext().getCacheDir());
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) {
+                out.write(IMAGE_FILE_PAYLOAD);
+            }
+            return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
+        } catch (IOException failure) {
+            FileNotFoundException error = new FileNotFoundException("could not create disposable regular file");
+            error.initCause(failure);
+            throw error;
+        } finally {
+            if (file != null) file.delete();
+        }
+    }
+
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        if (OfferActivity.IMAGE_FILE.equals(uri) && "r".equals(mode)) return openSyntheticImageFile();
         if (!OfferActivity.DOCUMENT.equals(uri) || !"r".equals(mode))
             throw new FileNotFoundException("fixture serves only the fixed document in read mode");
         ParcelFileDescriptor read = null;

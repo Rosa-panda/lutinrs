@@ -11,6 +11,7 @@ import java.util.concurrent.TimeUnit;
 /** Non-exported CI-only Activity. Receives an actual cross-package result. */
 public final class DocumentGrantClientFixture extends Activity {
     static final Uri DOCUMENT = Uri.parse("content://dev.lutinrs.document.fixture.provider/synthetic");
+    static final Uri IMAGE_FILE = Uri.parse("content://dev.lutinrs.document.fixture.provider/synthetic-image-file");
     private static CountDownLatch destroyed;
     private static volatile int status;
 
@@ -29,16 +30,21 @@ public final class DocumentGrantClientFixture extends Activity {
     static native int readAndReleaseDocument(android.content.Context context);
 
     static native int inspectDeliveredImageMetadata(Intent data);
+    static native int stageDeliveredImage(android.content.Context context, Intent data, boolean mainProbe);
 
     static void requireNoImageGrant(android.content.Context context) {
-        checkImageGrant(context, false);
+        checkImageGrant(context, DOCUMENT, false);
     }
 
-    private static void checkImageGrant(android.content.Context context, boolean expectedRead) {
+    static void requireNoImageFileGrant(android.content.Context context) {
+        checkImageGrant(context, IMAGE_FILE, false);
+    }
+
+    private static void checkImageGrant(android.content.Context context, Uri uri, boolean expectedRead) {
         int pid = android.os.Process.myPid(), uid = android.os.Process.myUid();
-        boolean read = context.checkUriPermission(DOCUMENT, pid, uid, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        boolean read = context.checkUriPermission(uri, pid, uid, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 == android.content.pm.PackageManager.PERMISSION_GRANTED;
-        boolean write = context.checkUriPermission(DOCUMENT, pid, uid, Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        boolean write = context.checkUriPermission(uri, pid, uid, Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                 == android.content.pm.PackageManager.PERMISSION_GRANTED;
         if (read != expectedRead || write) throw new IllegalStateException("incorrect temporary URI grant scope");
     }
@@ -46,12 +52,15 @@ public final class DocumentGrantClientFixture extends Activity {
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         boolean image = getIntent().getBooleanExtra("imageMetadataFixture", false);
-        Intent request = new Intent(image ? "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_IMAGE_METADATA"
+        boolean transfer = getIntent().getBooleanExtra("imageImportFixture", false);
+        Intent request = new Intent(transfer ? "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_IMAGE_IMPORT"
+                : image ? "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_IMAGE_METADATA"
                 : "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_DOCUMENT")
                 .setComponent(new ComponentName("dev.lutinrs.document.fixture",
                         "dev.lutinrs.document.fixture.OfferActivity"));
-        if (image) requireNoImageGrant(this);
-        startActivityForResult(request, image ? 32 : 31);
+        if (transfer) requireNoImageFileGrant(this);
+        else if (image) requireNoImageGrant(this);
+        startActivityForResult(request, transfer ? 33 : image ? 32 : 31);
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
@@ -64,12 +73,39 @@ public final class DocumentGrantClientFixture extends Activity {
                 if (resultCode != RESULT_OK || data == null) {
                     status = -110;
                 } else {
-                    checkImageGrant(this, true);
+                    checkImageGrant(this, DOCUMENT, true);
                     status = inspectDeliveredImageMetadata(data);
                 }
             } catch (RuntimeException failure) {
                 status = -111;
             } finally {
+                finish();
+            }
+        } else if (requestCode == 33) {
+            try {
+                if (resultCode != RESULT_OK || data == null) throw new IllegalStateException("missing image import result");
+                checkImageGrant(this, IMAGE_FILE, true);
+                if (stageDeliveredImage(this, data, true) != 0) throw new IllegalStateException("provider import admitted UI");
+                final Intent delivered = data;
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        int result;
+                        try {
+                            result = stageDeliveredImage(DocumentGrantClientFixture.this, delivered, false);
+                        } catch (RuntimeException failure) {
+                            result = -121;
+                        }
+                        final int completion = result;
+                        runOnUiThread(new Runnable() {
+                            @Override public void run() {
+                                status = completion;
+                                finish();
+                            }
+                        });
+                    }
+                }, "fixture-image-worker").start();
+            } catch (RuntimeException failure) {
+                status = -120;
                 finish();
             }
         }

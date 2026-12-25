@@ -859,6 +859,13 @@ Activity/grant while its worker runs. A provider read, local write,
 or image validation is not covered by open cancellation; the caller
 must decide if and when to publish the untrusted bytes.
 
+A separate disposable two-UID fixture selects six synthetic bytes via
+a fixed regular file. It rejects staging from the main thread, checks
+that a two-byte budget publishes nothing, refuses signal reuse, and
+verifies exact bytes only after explicit no-replace publication in the
+worker's test directory. It does not claim the synthetic bytes form a
+valid image or that real devices/production providers behave the same.
+
 ### Explicit single attachment through Android's chooser
 
 `MainThread::show_private_attachment_sharesheet` accepts a concrete MIME
