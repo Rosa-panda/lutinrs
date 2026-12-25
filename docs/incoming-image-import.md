@@ -61,8 +61,11 @@ discards the stage even if some bytes arrived.
 Treat a successful stage as opaque bytes. It exposes the received byte count
 and provider reliability, not a decoder. `read_header_exact` lets the
 worker check up to 4096 staged bytes from offset zero without reopening the
-provider, moving the cursor, or publishing. It is only a header preflight;
-use your decoder for format and size checks. Drop the stage if you no
+provider, moving the cursor, or publishing. Use `read_probe_exact_at` to
+inspect a small trailer or a bounded byte window elsewhere in the same stage.
+A window crossing the recorded end is refused without changing the output.
+These are byte probes, not image validation; use your decoder for format
+and size checks. Drop the stage if you no
 longer want the item. If you keep it, use `commit_if_absent()` into
 a **private quarantine location**; it does not overwrite an existing name.
 Inspect a commit error before retrying: a directory sync error can be

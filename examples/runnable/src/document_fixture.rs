@@ -768,6 +768,21 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_stageDel
     {
         return 39;
     }
+    let mut trailer = [0; 4];
+    if staged.read_probe_exact_at(4, &mut trailer[..2]).is_err()
+        || trailer != [b'3', b'2', 0, 0]
+        || !matches!(staged.read_probe_exact_at(5, &mut trailer[..2]),
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidInput)
+        || !matches!(staged.read_probe_exact_at(u64::MAX, &mut trailer[..1]),
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidInput)
+        || staged.read_probe_exact_at(6, &mut []).is_err()
+        || !matches!(staged.read_probe_exact_at(7, &mut []),
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidInput)
+        || trailer != [b'3', b'2', 0, 0]
+        || published.exists()
+    {
+        return 48;
+    }
     if staged.commit_if_absent().is_err() { return 18; }
     if !fs::read(&published).is_ok_and(|bytes| bytes.as_slice() == b"RUST32") { return 19; }
 

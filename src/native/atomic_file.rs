@@ -1110,9 +1110,9 @@ impl<'directory> AtomicAppFile<'directory> {
     }
 
     #[cfg(any(target_os = "android", test))]
-    pub(crate) fn read_exact_staged_prefix(&self, output: &mut [u8]) -> io::Result<()> {
+    pub(crate) fn read_exact_stage_at(&self, offset: u64, output: &mut [u8]) -> io::Result<()> {
         use std::os::unix::fs::FileExt;
-        self.file.read_exact_at(output, 0)
+        self.file.read_exact_at(output, offset)
     }
 
     /// In-crate native writers hold this private staging inode, never the
@@ -1211,8 +1211,10 @@ mod tests {
         stage.file.write_all(b"ABCDEF").unwrap();
 
         let mut output = [0_u8; 5];
-        stage.read_exact_staged_prefix(&mut output[..3]).unwrap();
+        stage.read_exact_stage_at(0, &mut output[..3]).unwrap();
         assert_eq!(output, [b'A', b'B', b'C', 0, 0]);
+        stage.read_exact_stage_at(3, &mut output[..3]).unwrap();
+        assert_eq!(output, [b'D', b'E', b'F', 0, 0]);
         assert_eq!(stage.file.stream_position().unwrap(), 6);
         assert!(!path.join("target").exists());
         drop(stage);

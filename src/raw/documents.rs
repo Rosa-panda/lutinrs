@@ -803,13 +803,24 @@ impl StagedDocumentImport<'_> {
     /// after a filesystem error it may be partially filled. This does not
     /// move the staging cursor, reopen the provider, or validate a format.
     pub fn read_header_exact(&self, output: &mut [u8]) -> std::io::Result<()> {
-        if output.len() > 4096 || output.len() as u64 > self.bytes {
+        self.read_probe_exact_at(0, output)
+    }
+
+    /// Inspect an exact window of at most 4096 staged bytes without changing
+    /// the file cursor or publishing. An empty window at EOF is accepted;
+    /// offsets beyond EOF are refused even for an empty buffer.
+    /// An invalid window does not touch output. A filesystem read failure
+    /// may partially fill it, as with Unix FileExt::read_exact_at.
+    pub fn read_probe_exact_at(&self, offset: u64, output: &mut [u8]) -> std::io::Result<()> {
+        let within_stage = self.bytes.checked_sub(offset)
+            .is_some_and(|remaining| output.len() as u64 <= remaining);
+        if output.len() > 4096 || !within_stage {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "header exceeds the staging or header size bound",
+                "probe exceeds the staged window or 4096-byte limit",
             ));
         }
-        self.file.read_exact_staged_prefix(output)
+        self.file.read_exact_stage_at(offset, output)
     }
 
     /// Whether the Android wrapper reported a reliable peer-status channel.
