@@ -1195,6 +1195,9 @@ app is responsible for handling later Activity intents.
 
 ### App-owned notification replacement alert policy
 
+The [copyable app notification recipe](native-notification-updates.md) shows the normal
+submission, same-ID update and cleanup sequence.
+
 `NotificationUpdateAlert::OnlyAlertOnce` opts one submission into
 [Android's only-alert-once flag](https://developer.android.com/reference/android/app/Notification.Builder#setOnlyAlertOnce(boolean)).
 To update a still-visible notification without asking Android to alert
