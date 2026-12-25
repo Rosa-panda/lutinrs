@@ -1112,6 +1112,12 @@ impl<'directory> AtomicAppFile<'directory> {
     /// In-crate native writers hold this private staging inode, never the
     /// published destination. They must finish before the stage is committed.
     #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn read_exact_staged_prefix(&self, output: &mut [u8]) -> io::Result<()> {
+        use std::os::unix::fs::FileExt;
+        self.file.read_exact_at(output, 0)
+    }
+
     pub(super) fn try_clone_staging_file(&self) -> io::Result<File> {
         self.file.try_clone()
     }
@@ -1189,6 +1195,29 @@ impl Drop for AtomicAppFile<'_> {
 mod tests {
     use super::*;
     use std::{fs, io::Read, path::PathBuf};
+
+    #[test]
+    fn exact_stage_prefix_leaves_cursor_and_target_untouched() {
+        use std::io::Seek;
+        let path = std::env::temp_dir().join(format!("lutinrs-stage-prefix-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let directory = File::open(&path).unwrap();
+        let mut stage = AtomicAppFile::begin(&directory, OsStr::new("target")).unwrap();
+        stage.file.write_all(b"ABCDEF").unwrap();
+
+        let mut output = [0_u8; 5];
+        stage.read_exact_staged_prefix(&mut output[..3]).unwrap();
+        assert_eq!(output, [b'A', b'B', b'C', 0, 0]);
+        assert_eq!(stage.file.stream_position().unwrap(), 6);
+        assert!(!path.join("target").exists());
+        drop(stage);
+        assert!(fs::read_dir(&path).unwrap().next().is_none());
+    }
 
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[test]

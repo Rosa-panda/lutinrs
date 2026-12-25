@@ -798,6 +798,20 @@ pub struct StagedDocumentImport<'directory> {
 impl StagedDocumentImport<'_> {
     pub fn bytes(&self) -> u64 { self.bytes }
 
+    /// Inspect up to 4096 bytes at offset zero before publication.
+    /// The caller owns the output. Rejected lengths leave it unchanged;
+    /// after a filesystem error it may be partially filled. This does not
+    /// move the staging cursor, reopen the provider, or validate a format.
+    pub fn read_header_exact(&self, output: &mut [u8]) -> std::io::Result<()> {
+        if output.len() > 4096 || output.len() as u64 > self.bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "header exceeds the staging or header size bound",
+            ));
+        }
+        self.file.read_exact_staged_prefix(output)
+    }
+
     /// Whether the Android wrapper reported a reliable peer-status channel.
     pub fn reliable_provider_status(&self) -> bool { self.reliable_status }
 

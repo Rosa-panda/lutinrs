@@ -709,6 +709,15 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_stageDel
             env.stage_received_image_pipe_with_session(context, &image, &dir, target, limits(6), &session)
         }) else { return 25 };
         if staged.bytes() != 6 || !staged.reliable_provider_status() || published.exists() { return 26; }
+        let mut header = [0_u8; 7];
+        if staged.read_header_exact(&mut header[..4]).is_err()
+            || &header != b"RUST\0\0\0"
+            || !matches!(staged.read_header_exact(&mut header), Err(e) if e.kind() == std::io::ErrorKind::InvalidInput)
+            || &header != b"RUST\0\0\0"
+            || published.exists()
+        {
+            return 38;
+        }
         if staged.commit_if_absent().is_err() { return 27; }
         return if fs::read(published).is_ok_and(|bytes| bytes.as_slice() == b"RUST32") { 0 } else { 28 };
     }
@@ -729,6 +738,15 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_stageDel
         env.stage_received_image_import_with_open_cancel(context, &image, &dir, target, 6, &signal)
     }) else { return 16 };
     if staged.bytes() != 6 || published.exists() { return 17; }
+    let mut header = [0_u8; 7];
+    if staged.read_header_exact(&mut header[..4]).is_err()
+        || &header != b"RUST\0\0\0"
+        || !matches!(staged.read_header_exact(&mut header), Err(e) if e.kind() == std::io::ErrorKind::InvalidInput)
+        || &header != b"RUST\0\0\0"
+        || published.exists()
+    {
+        return 39;
+    }
     if staged.commit_if_absent().is_err() { return 18; }
     if !fs::read(published).is_ok_and(|bytes| bytes.as_slice() == b"RUST32") { return 19; }
     0

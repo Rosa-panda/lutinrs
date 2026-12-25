@@ -55,8 +55,11 @@ discards the stage even if some bytes arrived.
 ## 3. Keep byte acceptance separate from image acceptance
 
 Treat a successful stage as opaque bytes. It exposes the received byte count
-and provider reliability, not a decoder or a preview handle. Drop it if
-you no longer want the item. If you keep it, use `commit_if_absent()` into
+and provider reliability, not a decoder. `read_header_exact` lets the
+worker check up to 4096 staged bytes from offset zero without reopening the
+provider, moving the cursor, or publishing. It is only a header preflight;
+use your decoder for format and size checks. Drop the stage if you no
+longer want the item. If you keep it, use `commit_if_absent()` into
 a **private quarantine location**; it does not overwrite an existing name.
 Inspect a commit error before retrying: a directory sync error can be
 reported after the file was published.
