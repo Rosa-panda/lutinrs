@@ -1,11 +1,11 @@
 // Verification-only clipboard ABI stub; never opens a provider.
 package android.content;
 public final class ClipData {
-    private final Item item;
+    private Item[] items;
     private final ClipDescription description;
     private final boolean rejectItemAccess;
     private ClipData(CharSequence value, android.net.Uri uri, ClipDescription description, boolean rejectItemAccess) {
-        item = new Item(value, uri);
+        items = new Item[] {new Item(value, uri)};
         this.description = description;
         this.rejectItemAccess = rejectItemAccess;
     }
@@ -21,13 +21,19 @@ public final class ClipData {
                 new ClipDescription(mime, timestamp), rejectItemAccess);
     }
     public ClipDescription getDescription() { return description; }
+    public static ClipData fixtureUriList(android.net.Uri... uris) {
+        ClipData clip = new ClipData(null, null, null, false);
+        clip.items = new Item[uris.length];
+        for (int i = 0; i < uris.length; i++) clip.items[i] = new Item(null, uris[i]);
+        return clip;
+    }
     public int getItemCount() {
         if (rejectItemAccess) throw new AssertionError("item count read before metadata check");
-        return 1;
+        return items.length;
     }
     public Item getItemAt(int index) {
-        if (rejectItemAccess || index != 0) throw new AssertionError("wrong clipboard item access");
-        return item;
+        if (rejectItemAccess || index < 0 || index >= items.length) throw new AssertionError("wrong clip item access");
+        return items[index];
     }
     public static final class Item {
         private final CharSequence text;

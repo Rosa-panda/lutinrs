@@ -461,6 +461,18 @@ impl ActivityIntent<'_, '_> {
         })
     }
 
+    /// Opt in to URI-only ClipData fallback on an already-delivered
+    /// image SEND or SEND_MULTIPLE. Never used when EXTRA_STREAM is
+    /// present, even if its value is null or malformed. One item for
+    /// SEND, at most eight for SEND_MULTIPLE; no provider or grant work.
+    pub fn incoming_image_clip(
+        &self,
+    ) -> Result<super::incoming_share::IncomingImageClipResult, Error> {
+        super::incoming_share::inspect_image_clip(self.reader.env, self.intent.ptr, || {
+            self.has_extra("android.intent.extra.STREAM")
+        })
+    }
+
     /// Inspect an incoming ACTION_DIAL as a plain, untrusted dial-screen
     /// prefill. Does not launch the dialer, resolve contacts, or place calls.
     pub fn incoming_plain_dial(&self) -> Result<super::dialer::IncomingDialIntent, Error> {

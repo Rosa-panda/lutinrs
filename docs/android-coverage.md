@@ -832,6 +832,14 @@ empty from missing/wrong type, and never coerces other extras. The image
 stream decoders do not automatically read or log captions. Host and API
 35 fixtures cover an exact multi-unit emoji boundary and zero budget.
 
+`ActivityIntent::incoming_image_clip` is a separate opt-in metadata
+fallback for image deliveries that omit EXTRA_STREAM entirely. A present
+explicit value, even null or wrong, always blocks fallback. This avoids
+choosing a different payload after an invalid explicit stream. It checks
+one URI for SEND, at most eight for SEND_MULTIPLE, the same per-URI and
+total UTF-16 limits, and returns no partial results. It does not coerce
+ClipData text, follow item Intents, open providers, add grants, or dispatch.
+
 ### Explicit single attachment through Android's chooser
 
 `MainThread::show_private_attachment_sharesheet` accepts a concrete MIME

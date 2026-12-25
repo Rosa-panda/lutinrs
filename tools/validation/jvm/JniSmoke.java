@@ -111,6 +111,7 @@ public final class JniSmoke {
     private static native int incomingImageShare(android.content.Intent intent);
     private static native int boundedIntentCaption(android.content.Intent intent, int maxUnits);
     private static native int incomingImageShares(android.content.Intent intent);
+    private static native int incomingImageClip(android.content.Intent intent);
     private static native int cameraConcurrentStreams(android.content.Context context, int scenario);
     private static native int cameraPair(android.content.Context context, int scenario);
     private static native int incomingDialFixture(android.content.Intent intent, int scenario);
@@ -571,6 +572,25 @@ public final class JniSmoke {
         caption.putExtra("android.intent.extra.TEXT", 101);
         if (boundedIntentCaption(caption, 100) != 0)
             throw new AssertionError("non-string caption was coerced");
+
+        android.content.Intent clipFallback = new android.content.Intent("android.intent.action.SEND_MULTIPLE").setType("image/*");
+        if (incomingImageClip(clipFallback) != 2)
+            throw new AssertionError("missing incoming ClipData not distinguished");
+        clipFallback.setClipData(android.content.ClipData.fixtureUriList(firstShared, otherShared, firstShared));
+        if (incomingImageClip(clipFallback) != 5)
+            throw new AssertionError("ClipData URI order changed");
+        int readsBeforeExplicit = clipFallback.fixtureClipReads;
+        clipFallback.putExtra(streamKey, "malformed explicit extra");
+        if (incomingImageClip(clipFallback) != 1 || clipFallback.fixtureClipReads != readsBeforeExplicit)
+            throw new AssertionError("fallback ran despite present stream");
+        android.content.Intent singleClip = new android.content.Intent(sendImage).setType("image/*");
+        singleClip.setClipData(android.content.ClipData.fixtureUriList(firstShared, otherShared));
+        if (incomingImageClip(singleClip) != 3)
+            throw new AssertionError("single SEND accepted multiple clip items");
+        android.content.Intent badClip = new android.content.Intent("android.intent.action.SEND_MULTIPLE").setType("image/*");
+        badClip.setClipData(android.content.ClipData.fixtureUriList(firstShared, null));
+        if (incomingImageClip(badClip) != 3)
+            throw new AssertionError("missing URI returned partial result");
 
         if (appIntents(fixtureActivity) != 0
                 || !fixtureActivity.lastBroadcast.targetPackage.equals("dev.lutinrs.fixture")

@@ -889,6 +889,28 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         return checkBoundedIntentCaption(caption, 100) == 0;
     }
     private static native int inspectIncomingImageShares(android.content.Intent intent);
+    private static native int inspectIncomingImageClip(android.content.Intent intent);
+
+    private static boolean verifyIncomingImageClipContract() {
+        final android.content.Intent share = new android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE)
+                .setType("image/*");
+        if (inspectIncomingImageClip(share) != 2) return false;
+        android.net.Uri one = android.net.Uri.parse("content://fixture.shared/one");
+        android.net.Uri two = android.net.Uri.parse("content://fixture.shared/two");
+        android.content.ClipData clip = android.content.ClipData.newRawUri("fixture", one);
+        clip.addItem(new android.content.ClipData.Item(two));
+        clip.addItem(new android.content.ClipData.Item(one));
+        share.setClipData(clip);
+        if (inspectIncomingImageClip(share) != 5) return false;
+        share.putExtra(android.content.Intent.EXTRA_STREAM, "present but malformed");
+        if (inspectIncomingImageClip(share) != 1) return false;
+        android.content.Intent invalid = new android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE)
+                .setType("image/*");
+        android.content.ClipData bad = android.content.ClipData.newRawUri("fixture", one);
+        bad.addItem(new android.content.ClipData.Item("no URI"));
+        invalid.setClipData(bad);
+        return inspectIncomingImageClip(invalid) == 3;
+    }
 
     private static android.content.Intent roundTripSyntheticIntent(android.content.Intent value) {
         android.os.Parcel parcel = android.os.Parcel.obtain();
@@ -1382,6 +1404,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             result.putString("lutinrs_incoming_image_share", "verified bounded typed single image SEND metadata without dispatch or provider access");
             if (!verifyIncomingImageSharesContract()) throw new IllegalStateException("incoming image share list failed");
             result.putString("lutinrs_incoming_image_shares", "verified bounded typed image SEND_MULTIPLE preserves sender order and rejects invalid lists");
+            if (!verifyIncomingImageClipContract()) throw new IllegalStateException("incoming image ClipData contract failed");
+            result.putString("lutinrs_incoming_image_clip", "verified opt-in incoming ClipData URI order and strict explicit stream precedence");
             if (!verifyParceledImageShareMetadata()) throw new IllegalStateException("parceled image share failed");
             result.putString("lutinrs_incoming_image_parcel", "verified typed single and ordered multi image metadata from Android-parceled Intents");
             if (!verifyBoundedIntentCaption()) throw new IllegalStateException("bounded Intent caption failed");

@@ -839,6 +839,29 @@ extern "system" fn Java_JniSmoke_privateShareProvider(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_incomingImageClip(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    intent: *mut c_void,
+) -> i32 {
+    use raw::android::IncomingImageClipResult::*;
+    // SAFETY: synthetic own Intent in the current JVM test frame.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let intent = unsafe { env.borrow_intent(NonNull::new(intent).unwrap()) }.unwrap();
+    match intent.incoming_image_clip() {
+        Ok(NotImageShare) => 0,
+        Ok(ExplicitStreamPresent) => 1,
+        Ok(MissingClip) => 2,
+        Ok(MalformedClip) => 3,
+        Ok(OverBudget) => 4,
+        Ok(Images(batch)) if batch.mime_type == "image/*" && batch.content_uris == [
+            "content://fixture.shared/one", "content://fixture.shared/two", "content://fixture.shared/one",
+        ] => 5,
+        _ => -1,
+    }
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_incomingImageShares(
     ptr: *mut c_void,
     _: *mut c_void,

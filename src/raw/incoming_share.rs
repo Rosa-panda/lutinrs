@@ -46,6 +46,21 @@ pub enum IncomingImageSharesResult {
     Images(IncomingImageShares),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IncomingImageClipResult {
+    NotImageShare,
+    /// Do not fall back when EXTRA_STREAM is present, even if invalid.
+    ExplicitStreamPresent,
+    MissingClip,
+    MalformedClip,
+    OverBudget,
+    Images(IncomingImageShares),
+}
+
+const MAX_ITEMS: i32 = 8;
+const MAX_URI_UNITS: usize = 4096;
+const MAX_BATCH_UNITS: usize = 16_384;
+
 fn image_mime(value: &str) -> bool {
     value.split_once('/').is_some_and(|(kind, subtype)| {
         kind.eq_ignore_ascii_case("image")
@@ -171,9 +186,6 @@ pub(super) fn inspect_image_shares(
     has_stream: impl FnOnce() -> Result<bool, Error>,
 ) -> Result<IncomingImageSharesResult, Error> {
     use IncomingImageSharesResult::*;
-    const MAX_ITEMS: i32 = 8;
-    const MAX_URI_UNITS: usize = 4096;
-    const MAX_BATCH_UNITS: usize = 16_384;
     let class = env.find_class(c"android/content/Intent")?;
     let action = match metadata(env, intent, &class, c"getAction", 128) {
         Ok(value) => value,
@@ -234,6 +246,93 @@ pub(super) fn inspect_image_shares(
                 content_uris.push(text);
             }
             Ok(None) => return Ok(MalformedStream),
+            Err(Error::StringTooLong) => return Ok(OverBudget),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(Images(IncomingImageShares { mime_type, content_uris }))
+}
+
+pub(super) fn inspect_image_clip(
+    env: &Env<'_>, intent: NonNull<c_void>,
+    has_stream: impl FnOnce() -> Result<bool, Error>,
+) -> Result<IncomingImageClipResult, Error> {
+    use IncomingImageClipResult::*;
+    let class = env.find_class(c"android/content/Intent")?;
+    let action = match metadata(env, intent, &class, c"getAction", 128) {
+        Ok(value) => value,
+        Err(Error::StringTooLong) => return Ok(OverBudget),
+        Err(error) => return Err(error),
+    };
+    let is_single = match action.as_deref() {
+        Some("android.intent.action.SEND") => true,
+        Some("android.intent.action.SEND_MULTIPLE") => false,
+        _ => return Ok(NotImageShare),
+    };
+    let mime_type = match metadata(env, intent, &class, c"getType", 128) {
+        Ok(Some(value)) if image_mime(&value) => value,
+        Ok(_) => return Ok(NotImageShare),
+        Err(Error::StringTooLong) => return Ok(OverBudget),
+        Err(error) => return Err(error),
+    };
+    if has_stream()? { return Ok(ExplicitStreamPresent); }
+    // SAFETY: known nullable ClipData getter on the delivered Intent.
+    let clip = match unsafe {
+        object_no_args(env, intent, &class, c"getClipData", c"()Landroid/content/ClipData;", "incoming ClipData")
+    } {
+        Ok(value) => value,
+        Err(Error::NullResult(_)) => return Ok(MissingClip),
+        Err(error) => return Err(error),
+    };
+    let class = env.find_class(c"android/content/ClipData")?;
+    let count_id = method_id(env, &class, c"getItemCount", c"()I", "incoming ClipData item count")?;
+    let item_id = method_id(env, &class, c"getItemAt", c"(I)Landroid/content/ClipData$Item;", "incoming ClipData item")?;
+    let table = env.ready_table()?;
+    // SAFETY: exact int/object/deletion slots.
+    let (count, get, delete) = unsafe {
+        (
+            addr_of!((*table).call_int_method_a).read(),
+            addr_of!((*table).call_object_method_a).read(),
+            addr_of!((*table).delete_local_ref).read(),
+        )
+    };
+    let count = count.ok_or(Error::MissingFunction("CallIntMethodA"))?;
+    let get = get.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
+    let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+    // SAFETY: live ClipData and exact getItemCount() method.
+    let items = unsafe { count(env.ptr.as_ptr(), clip.ptr.as_ptr(), count_id.as_ptr(), core::ptr::null()) };
+    if env.exception_pending()? { return Err(Error::PendingException); }
+    if items > MAX_ITEMS { return Ok(OverBudget); }
+    if items <= 0 || (is_single && items != 1) { return Ok(MalformedClip); }
+    let item_class = env.find_class(c"android/content/ClipData$Item")?;
+    let uri_class = env.find_class(c"android/net/Uri")?;
+    let object_class = env.find_class(c"java/lang/Object")?;
+    let mut content_uris = Vec::new();
+    content_uris.try_reserve_exact(items as usize).map_err(|_| Error::ArrayAllocationFailed)?;
+    let mut remaining = MAX_BATCH_UNITS;
+    for index in 0..items {
+        let args = [JValue { int: index }];
+        // SAFETY: bounded index and the platform Item return descriptor.
+        let raw = unsafe { get(env.ptr.as_ptr(), clip.ptr.as_ptr(), item_id.as_ptr(), args.as_ptr()) };
+        let item = match env.owned_ref(raw, delete, "incoming ClipData item") {
+            Ok(item) => item,
+            Err(Error::NullResult(_)) => return Ok(MalformedClip),
+            Err(error) => return Err(error),
+        };
+        // SAFETY: only the nullable URI accessor; never coerces text or opens URI.
+        let uri = match unsafe {
+            object_no_args(env, item.ptr, &item_class, c"getUri", c"()Landroid/net/Uri;", "incoming ClipData item Uri")
+        } {
+            Ok(uri) => uri,
+            Err(Error::NullResult(_)) => return Ok(MalformedClip),
+            Err(error) => return Err(error),
+        };
+        match shared_uri_text(env, &uri, &uri_class, &object_class, remaining.min(MAX_URI_UNITS)) {
+            Ok(Some((text, units))) => {
+                remaining -= units;
+                content_uris.push(text);
+            }
+            Ok(None) => return Ok(MalformedClip),
             Err(Error::StringTooLong) => return Ok(OverBudget),
             Err(error) => return Err(error),
         }

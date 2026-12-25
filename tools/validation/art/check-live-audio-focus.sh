@@ -23,6 +23,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_jni_boolean_region=verified b
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_jni_local_int_array=verified one validated local int array supports repeated bounded reads and writes on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_incoming_image_share=verified bounded typed single image SEND metadata without dispatch or provider access' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_incoming_image_shares=verified bounded typed image SEND_MULTIPLE preserves sender order and rejects invalid lists' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_incoming_image_clip=verified opt-in incoming ClipData URI order and strict explicit stream precedence' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_incoming_image_parcel=verified typed single and ordered multi image metadata from Android-parceled Intents' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_intent_bounded_caption=verified explicit String extras respect exact UTF-16 budget without coercing other types' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_clipboard_image_offer=verified foreground synthetic clip MIME and copy time through metadata only on API 35' <<< "$result")" = 1

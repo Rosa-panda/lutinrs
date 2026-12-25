@@ -58,6 +58,8 @@ public final class Intent {
     public Object fixtureExtra(String name) { return extras.get(name); }
     public Intent addFlags(int flags) { syntheticFlags |= flags; return this; }
     public void setClipData(ClipData value) { clipData = value; }
+    public int fixtureClipReads;
+    public ClipData getClipData() { fixtureClipReads++; return clipData; }
     public Intent putExtra(String name, int value) { extras.put(name, value); return this; }
     public Intent putExtra(String name, long value) { extras.put(name, value); return this; }
     public Intent putExtra(String name, boolean value) { extras.put(name, value); return this; }
