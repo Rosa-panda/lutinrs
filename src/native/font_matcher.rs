@@ -1,9 +1,10 @@
-//! Public Android system-font matching, without shaping, drawing or file reads.
+//! Public Android system-font matching and enumeration without shaping or file reads.
 use super::{FontText, FontTextError};
 use core::{
     ffi::{c_char, c_void, CStr},
     iter::FusedIterator,
     marker::PhantomData,
+    num::NonZeroUsize,
     ops::Range,
     ptr::NonNull,
 };
@@ -18,6 +19,17 @@ struct Font {
     _opaque: [u8; 0],
 }
 
+#[repr(C)]
+struct CatalogCursor { _opaque: [u8; 0] }
+
+macro_rules! symbol {
+    ($name:literal, $signature:ty) => {{
+        let ptr = super::image_reader::lookup_optional(c"libandroid.so", $name)?;
+        // SAFETY: fixed public symbol and exact NDK signature.
+        unsafe { core::mem::transmute::<*mut c_void, $signature>(ptr.as_ptr()) }
+    }};
+}
+
 struct Api {
     create: unsafe extern "C" fn() -> *mut Matcher,
     destroy: unsafe extern "C" fn(*mut Matcher),
@@ -26,24 +38,42 @@ struct Api {
     variant: unsafe extern "C" fn(*mut Matcher, u32),
     match_text:
         unsafe extern "C" fn(*const Matcher, *const c_char, *const u16, u32, *mut u32) -> *mut Font,
+}
+
+struct FaceApi {
     close: unsafe extern "C" fn(*mut Font),
     path: unsafe extern "C" fn(*const Font) -> *const c_char,
     index: unsafe extern "C" fn(*const Font) -> usize,
     axis_count: unsafe extern "C" fn(*const Font) -> usize,
     axis_tag: unsafe extern "C" fn(*const Font, u32) -> u32,
     axis_value: unsafe extern "C" fn(*const Font, u32) -> f32,
+    style: Option<FaceStyleApi>,
+}
+
+#[derive(Clone, Copy)]
+struct FaceStyleApi {
+    weight: unsafe extern "C" fn(*const Font) -> u16,
+    italic: unsafe extern "C" fn(*const Font) -> bool,
+}
+
+struct CatalogApi {
+    open: unsafe extern "C" fn() -> *mut CatalogCursor,
+    next: unsafe extern "C" fn(*mut CatalogCursor) -> *mut Font,
+    close: unsafe extern "C" fn(*mut CatalogCursor),
+}
+
+fn catalog_api() -> Result<&'static CatalogApi, FontMatchError> {
+    static API: OnceLock<Option<CatalogApi>> = OnceLock::new();
+    API.get_or_init(|| Some(CatalogApi {
+        open: symbol!(c"ASystemFontIterator_open", unsafe extern "C" fn() -> *mut CatalogCursor),
+        next: symbol!(c"ASystemFontIterator_next", unsafe extern "C" fn(*mut CatalogCursor) -> *mut Font),
+        close: symbol!(c"ASystemFontIterator_close", unsafe extern "C" fn(*mut CatalogCursor)),
+    })).as_ref().ok_or(FontMatchError::Unsupported)
 }
 
 fn api() -> Result<&'static Api, FontMatchError> {
     static API: OnceLock<Option<Api>> = OnceLock::new();
     API.get_or_init(|| {
-        macro_rules! symbol {
-            ($name:literal, $signature:ty) => {{
-                let ptr = super::image_reader::lookup_optional(c"libandroid.so", $name)?;
-                // SAFETY: fixed public symbol and exact NDK signature.
-                unsafe { core::mem::transmute::<*mut c_void, $signature>(ptr.as_ptr()) }
-            }};
-        }
         Some(Api {
             create: symbol!(
                 c"AFontMatcher_create",
@@ -72,6 +102,14 @@ fn api() -> Result<&'static Api, FontMatchError> {
                     *mut u32,
                 ) -> *mut Font
             ),
+        })
+    }).as_ref().ok_or(FontMatchError::Unsupported)
+}
+
+fn face_api() -> Result<&'static FaceApi, FontMatchError> {
+    static API: OnceLock<Option<FaceApi>> = OnceLock::new();
+    API.get_or_init(|| {
+        Some(FaceApi {
             close: symbol!(c"AFont_close", unsafe extern "C" fn(*mut Font)),
             path: symbol!(
                 c"AFont_getFontFilePath",
@@ -93,6 +131,10 @@ fn api() -> Result<&'static Api, FontMatchError> {
                 c"AFont_getAxisValue",
                 unsafe extern "C" fn(*const Font, u32) -> f32
             ),
+            style: (|| Some(FaceStyleApi {
+                weight: symbol!(c"AFont_getWeight", unsafe extern "C" fn(*const Font) -> u16),
+                italic: symbol!(c"AFont_isItalic", unsafe extern "C" fn(*const Font) -> bool),
+            }))(),
         })
     })
     .as_ref()
@@ -143,6 +185,7 @@ impl std::error::Error for FontMatchError {}
 /// styling, and Android returns one candidate face for the first run.
 pub struct SystemFontMatcher {
     api: &'static Api,
+    faces: &'static FaceApi,
     raw: NonNull<Matcher>,
     _thread: PhantomData<Rc<()>>,
 }
@@ -169,6 +212,7 @@ impl SystemFontMatcher {
             return Err(FontMatchError::InvalidLocales);
         }
         let api = api()?;
+        let faces = face_api()?;
         let raw =
             NonNull::new(unsafe { (api.create)() }).ok_or(FontMatchError::NullNativeObject)?;
         // SAFETY: exclusive owner, bounded platform arguments. Android
@@ -182,6 +226,7 @@ impl SystemFontMatcher {
         }
         Ok(Self {
             api,
+            faces,
             raw,
             _thread: PhantomData,
         })
@@ -243,7 +288,7 @@ impl SystemFontMatcher {
             )
         };
         let face = SystemFontFace {
-            api: self.api,
+            api: self.faces,
             raw: NonNull::new(font).ok_or(FontMatchError::NullNativeObject)?,
             _thread: PhantomData,
         };
@@ -266,9 +311,76 @@ impl Drop for SystemFontMatcher {
 /// Owned Android font metadata for one run. Independent of the matcher and
 /// caller text, with borrowed strings tied to the face lifetime.
 pub struct SystemFontFace {
-    api: &'static Api,
+    api: &'static FaceApi,
     raw: NonNull<Font>,
     _thread: PhantomData<Rc<()>>,
+}
+
+/// A bounded cursor over Android's installed system font faces (API 29+).
+/// The OS controls ordering; neither filenames nor TTC faces are deduped.
+/// The bridge never opens a font file or eagerly collects the catalog.
+pub struct SystemFontCatalog {
+    api: &'static CatalogApi,
+    faces: &'static FaceApi,
+    raw: Option<NonNull<CatalogCursor>>,
+    remaining: usize,
+    _thread: PhantomData<Rc<()>>,
+}
+
+impl SystemFontCatalog {
+    /// Limit the number of returned entries. Reaching the limit does not
+    /// imply the OS catalog ended. Android may allocate its own iterator state.
+    pub fn open(max_faces: NonZeroUsize) -> Result<Self, FontMatchError> {
+        let api = catalog_api()?;
+        let faces = face_api()?;
+        // SAFETY: platform constructor; a successful result is owned once.
+        let raw = NonNull::new(unsafe { (api.open)() }).ok_or(FontMatchError::NullNativeObject)?;
+        Ok(Self { api, faces, raw: Some(raw), remaining: max_faces.get(), _thread: PhantomData })
+    }
+
+    pub fn remaining_budget(&self) -> usize { self.remaining }
+
+    fn close(&mut self) {
+        if let Some(raw) = self.raw.take() {
+            // SAFETY: this cursor is owned once on its creation thread.
+            unsafe { (self.api.close)(raw.as_ptr()) };
+        }
+    }
+}
+
+impl Iterator for SystemFontCatalog {
+    type Item = SystemFontFace;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let raw = self.raw?;
+        // SAFETY: exclusive live cursor. The returned face, if any, is
+        // independently owned under the public ASystemFontIterator contract.
+        let face = NonNull::new(unsafe { (self.api.next)(raw.as_ptr()) });
+        match face {
+            Some(raw) => {
+                self.remaining -= 1;
+                if self.remaining == 0 { self.close(); }
+                Some(SystemFontFace { api: self.faces, raw, _thread: PhantomData })
+            }
+            None => { self.close(); None }
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (0, Some(if self.raw.is_some() { self.remaining } else { 0 }))
+    }
+}
+
+impl FusedIterator for SystemFontCatalog {}
+
+impl Drop for SystemFontCatalog {
+    fn drop(&mut self) { self.close(); }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SystemFontFaceStyle {
+    pub weight: u16,
+    pub italic: bool,
 }
 
 pub struct FontPrefixMatch<'text> {
@@ -418,6 +530,16 @@ impl SystemFontFace {
             return Err(FontMatchError::InvalidFontPath);
         }
         Ok(path)
+    }
+
+    /// Style reported for this exact face, not an inferred CSS match.
+    pub fn reported_style(&self) -> Option<SystemFontFaceStyle> {
+        let api = self.api.style?;
+        // SAFETY: both metadata getters use the same live owned face.
+        Some(unsafe { SystemFontFaceStyle {
+            weight: (api.weight)(self.raw.as_ptr()),
+            italic: (api.italic)(self.raw.as_ptr()),
+        } })
     }
 
     pub fn collection_index(&self) -> usize {

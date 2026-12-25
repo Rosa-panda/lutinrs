@@ -2682,9 +2682,35 @@ fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> 
 }
 
 fn verify_native_system_fonts() -> Result<(), Box<dyn std::error::Error>> {
+    use core::num::NonZeroUsize;
     use lutin_android_bridge::native::{
-        FontFamilyVariant, FontText, GenericFontFamily, SystemFontMatcher,
+        FontFamilyVariant, FontText, GenericFontFamily, SystemFontCatalog, SystemFontMatcher,
     };
+    let mut catalog = SystemFontCatalog::open(NonZeroUsize::MIN)?;
+    if catalog.size_hint() != (0, Some(1)) || catalog.remaining_budget() != 1 {
+        return Err("unexpected native font catalog budget".into());
+    }
+    let first_catalog_face = catalog.next().ok_or("native system font catalog was empty")?;
+    if catalog.next().is_some() || catalog.next().is_some()
+        || catalog.size_hint() != (0, Some(0)) || catalog.remaining_budget() != 0
+    {
+        return Err("bounded system font catalog was not fused".into());
+    }
+    drop(catalog);
+    let limit = NonZeroUsize::new(2).ok_or("invalid fixture font budget")?;
+    let mut early_close = SystemFontCatalog::open(limit)?;
+    let early_face = early_close.next().ok_or("reopened catalog was empty")?;
+    if early_close.remaining_budget() != 1 {
+        return Err("unexpected remaining native font catalog budget".into());
+    }
+    drop(early_close);
+    for face in [&first_catalog_face, &early_face] {
+        if !face.file_path()?.to_bytes().starts_with(b"/")
+            || !face.reported_style().is_some_and(|style| style.weight <= 1000)
+        {
+            return Err("catalog face metadata unavailable after cursor close".into());
+        }
+    }
     let source = "A中文日本語😀B";
     let units: Vec<u16> = source.encode_utf16().collect();
     let mut advanced = 0;
@@ -2756,7 +2782,7 @@ fn verify_native_system_fonts() -> Result<(), Box<dyn std::error::Error>> {
     if !face.file_path()?.to_bytes().starts_with(b"/") {
         return Err("owned font metadata did not survive matcher destruction".into());
     }
-    log::info!("LutinRS verified direct native system font matching and UTF-16 run ownership");
+    log::info!("LutinRS verified bounded native system font catalog, matching and UTF-16 run ownership");
     log::info!("LutinRS verified native font fallback iterator partitions mixed UTF-16 without splitting emoji");
     Ok(())
 }

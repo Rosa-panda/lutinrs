@@ -157,7 +157,7 @@ mod font_matcher;
 pub use font_matcher::{
     FontFamilyVariant, FontMatchError, FontPrefixMatch, FontVariationAxis, GenericFontFamily,
     SystemFontRun, SystemFontRuns, SystemUtf8FontRun, SystemUtf8FontRuns,
-    SystemFontFace, SystemFontMatcher,
+    SystemFontCatalog, SystemFontFace, SystemFontFaceStyle, SystemFontMatcher,
 };
 #[cfg(any(target_os = "android", test))]
 mod codec_render_state;

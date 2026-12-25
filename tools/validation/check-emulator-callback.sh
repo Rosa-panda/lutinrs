@@ -203,7 +203,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified direct NDK private local Binder descriptors and bounded byte replies") { binder++ }
             $3 == pid && index($0, "LutinRS verified direct private Binder reply into caller-owned storage") { binder_reply_into++ }
             $3 == pid && index($0, "LutinRS verified independent sealed anonymous memory through two-way private Binder") { binder_sealed_reply++ }
-            $3 == pid && index($0, "LutinRS verified direct native system font matching and UTF-16 run ownership") { font_match++ }
+            $3 == pid && index($0, "LutinRS verified bounded native system font catalog, matching and UTF-16 run ownership") { font_match++ }
             $3 == pid && index($0, "LutinRS verified direct NDK synthetic AAC roundtrip") { codec++ }
             $3 == pid && index($0, "LutinRS verified direct native AAC PCM ring feed and backpressure") { pcm_feed++ }
             $3 == pid && index($0, "LutinRS verified user-mediated dialer Intent without launching") { dialer++ }
@@ -421,7 +421,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified direct NDK private local Binder descriptors and bounded byte replies") { binder++ }
             $3 == pid && index($0, "LutinRS verified direct private Binder reply into caller-owned storage") { binder_reply_into++ }
             $3 == pid && index($0, "LutinRS verified independent sealed anonymous memory through two-way private Binder") { binder_sealed_reply++ }
-            $3 == pid && index($0, "LutinRS verified direct native system font matching and UTF-16 run ownership") { font_match++ }
+            $3 == pid && index($0, "LutinRS verified bounded native system font catalog, matching and UTF-16 run ownership") { font_match++ }
             $3 == pid && index($0, "LutinRS verified direct NDK synthetic AAC roundtrip") { codec++ }
             $3 == pid && index($0, "LutinRS verified direct native AAC PCM ring feed and backpressure") { pcm_feed++ }
             $3 == pid && index($0, "LutinRS verified user-mediated dialer Intent without launching") { dialer++ }
@@ -689,7 +689,7 @@ check_activity_replacement_log() {
             $3 == pid && index($0, "LutinRS verified direct NDK private local Binder descriptors and bounded byte replies") { binder++ }
             $3 == pid && index($0, "LutinRS verified direct private Binder reply into caller-owned storage") { binder_reply_into++ }
             $3 == pid && index($0, "LutinRS verified independent sealed anonymous memory through two-way private Binder") { binder_sealed_reply++ }
-            $3 == pid && index($0, "LutinRS verified direct native system font matching and UTF-16 run ownership") { font_match++ }
+            $3 == pid && index($0, "LutinRS verified bounded native system font catalog, matching and UTF-16 run ownership") { font_match++ }
             $3 == pid && index($0, "LutinRS verified direct NDK synthetic AAC roundtrip") { codec++ }
             $3 == pid && index($0, "LutinRS verified direct native AAC PCM ring feed and backpressure") { pcm_feed++ }
             $3 == pid && index($0, "LutinRS verified user-mediated dialer Intent without launching") { dialer++ }
@@ -1001,7 +1001,7 @@ check_plain_cloud_launch() {
             $3 == pid && index($0, "LutinRS verified direct NDK private local Binder descriptors and bounded byte replies") { binder++ }
             $3 == pid && index($0, "LutinRS verified direct private Binder reply into caller-owned storage") { binder_reply_into++ }
             $3 == pid && index($0, "LutinRS verified independent sealed anonymous memory through two-way private Binder") { binder_sealed_reply++ }
-            $3 == pid && index($0, "LutinRS verified direct native system font matching and UTF-16 run ownership") { font_match++ }
+            $3 == pid && index($0, "LutinRS verified bounded native system font catalog, matching and UTF-16 run ownership") { font_match++ }
             $3 == pid && index($0, "LutinRS verified direct NDK synthetic AAC roundtrip") { codec++ }
             $3 == pid && index($0, "LutinRS verified direct native AAC PCM ring feed and backpressure") { pcm_feed++ }
             $3 == pid && index($0, "LutinRS verified user-mediated dialer Intent without launching") { dialer++ }
