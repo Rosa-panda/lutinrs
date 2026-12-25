@@ -3837,7 +3837,8 @@ fn verify_native_srgb_decode() -> Result<(), Box<dyn std::error::Error>> {
 
 fn verify_native_png_file(cache: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
-        encode_native_png, AtomicAppFile, ImageDecodeError, NativeImageDecoder, SampledImageDecode,
+        encode_native_png, probe_native_image_source_header_from_file, AtomicAppFile,
+        ImageDecodeError, NativeImageDecoder, SampledImageDecode,
     };
     use std::{
         ffi::OsStr,
@@ -3852,6 +3853,7 @@ fn verify_native_png_file(cache: &std::path::Path) -> Result<(), Box<dyn std::er
     impl Drop for Cleanup {
         fn drop(&mut self) {
             let _ = fs::remove_file(self.0.join("frame.png"));
+            let _ = fs::remove_file(self.0.join("truncated.png"));
             let _ = fs::remove_dir(&self.0);
         }
     }
@@ -3876,6 +3878,30 @@ fn verify_native_png_file(cache: &std::path::Path) -> Result<(), Box<dyn std::er
     stage.commit()?;
 
     let mut file = fs::File::open(&file_path)?;
+    let encoded_bytes = file.metadata()?.len();
+    file.seek(SeekFrom::Start(4))?;
+    if !matches!(probe_native_image_source_header_from_file(&mut file, encoded_bytes - 1, 4),
+        Err(ImageDecodeError::ExceedsEncodedByteBudget))
+        || file.stream_position()? != 4
+    {
+        return Err("native PNG file header ignored encoded admission or sought before rejecting".into());
+    }
+    let metadata = probe_native_image_source_header_from_file(&mut file, encoded_bytes, 4)?;
+    if (metadata.width, metadata.height, metadata.mime.as_ref()) != (2, 2, "image/png")
+        || !matches!(probe_native_image_source_header_from_file(&mut file, encoded_bytes, 3),
+            Err(ImageDecodeError::ExceedsSourcePixelBudget))
+    {
+        return Err("native PNG file header dimensions, MIME or source rejection".into());
+    }
+    let truncated_path = folder.join("truncated.png");
+    fs::write(&truncated_path, b"\x89PNG\r\n\x1a")?;
+    let mut truncated = fs::File::open(truncated_path)?;
+    if !matches!(probe_native_image_source_header_from_file(&mut truncated, 16, 4),
+        Err(ImageDecodeError::Native { operation: "AImageDecoder_createFromFd", .. }))
+    {
+        return Err("native PNG header accepted a truncated signature".into());
+    }
+    log::info!("LutinRS verified direct file PNG header dimensions and budgets without decoding pixels");
     file.seek(SeekFrom::Start(4))?;
     {
         let mut decoder = NativeImageDecoder::from_file(&mut file, 16)?;

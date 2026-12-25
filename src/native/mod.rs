@@ -276,7 +276,7 @@ mod image_decode;
 #[cfg(any(target_os = "android", test))]
 pub use image_decode::{AnimatedImageRepeat, DecodedAlphaMode, DecodedColorSpace, DecodedHardwareRgba, ImageCrop, ImageDecodeError, ImageDecodeTargetSpace, ImageHeaderAlpha, NativeImageSourceHeader, PackedRgba10, RgbaDecodeLayout, SampledImageDecode};
 #[cfg(target_os = "android")]
-pub use image_decode::{DecodedPackedRgba, DecodedRgba, DecodedRgbaF16, NativeAnimatedImageFrame, NativeF16ImageDecoder, NativeImageAnimation, NativeImageDecoder, NativeImageSource, NativePackedImageDecoder, probe_native_image_source_header};
+pub use image_decode::{DecodedPackedRgba, DecodedRgba, DecodedRgbaF16, NativeAnimatedImageFrame, NativeF16ImageDecoder, NativeImageAnimation, NativeImageDecoder, NativeImageSource, NativePackedImageDecoder, probe_native_image_source_header, probe_native_image_source_header_from_file};
 #[cfg(any(target_os = "android", test))]
 mod image_rows;
 #[cfg(any(target_os = "android", test))]

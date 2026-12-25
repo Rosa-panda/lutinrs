@@ -71,6 +71,15 @@ a **private quarantine location**; it does not overwrite an existing name.
 Inspect a commit error before retrying: a directory sync error can be
 reported after the file was published.
 
+On API 30+, `probe_native_image_source_header_from_file` can inspect a
+completed private encoded file without decoding pixels. Use an independently
+opened, exclusive file description: the NDK may share its seek offset with
+duplicates. The API admits the encoded length by file metadata and bounds
+returned dimensions separately. These are not guarantees about codec
+work, full image validity, or EXIF parity with a different decoder. See
+[Android NDK ImageDecoder](https://developer.android.com/ndk/reference/group/image-decoder)
+and [Android 15's fd implementation](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/native/graphics/jni/imagedecoder.cpp#L143-L171).
+
 Open and validate the quarantined file in the App's own decoder before
 showing it or moving it to accepted storage. Enforce decoded size limits as
 well as the import byte limit. The bridge does not validate image headers,

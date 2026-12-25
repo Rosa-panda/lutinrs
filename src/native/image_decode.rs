@@ -19,6 +19,7 @@ pub enum ImageDecodeError {
     InvalidStride,
     ExceedsOutputBudget,
     ExceedsSourcePixelBudget,
+    ExceedsEncodedByteBudget,
     DestinationTooSmall {
         required: usize,
     },
@@ -522,6 +523,89 @@ mod android {
         NativeImageSource::open(encoded, max_source_pixels).map(|source| source.header)
     }
 
+    impl DecoderHandle {
+        fn source_header(&self, max_source_pixels: u64) -> Result<NativeImageSourceHeader, ImageDecodeError> {
+            let api = self.api;
+            let (mime, alpha, bitmap_format, data_space) = (
+                api.header_mime.ok_or(ImageDecodeError::Unavailable)?,
+                api.header_alpha.ok_or(ImageDecodeError::Unavailable)?,
+                api.header_bitmap_format.ok_or(ImageDecodeError::Unavailable)?,
+                api.header_data_space.ok_or(ImageDecodeError::Unavailable)?,
+            );
+            // SAFETY: the native header is borrowed from this live decoder.
+            let header = unsafe { (api.header)(self.raw.as_ptr()) };
+            if header.is_null() {
+                return Err(ImageDecodeError::InvalidGeometry);
+            }
+            let (width, height) = header_size_within_limit(
+                unsafe { (api.width)(header) },
+                unsafe { (api.height)(header) },
+                max_source_pixels,
+            )?;
+            let mime = unsafe { mime(header) };
+            if mime.is_null() {
+                return Err(ImageDecodeError::InvalidSourceMime);
+            }
+            // SAFETY: the NDK returns a NUL-terminated MIME literal. Keep only
+            // an owned text copy here, not a decoder- or library-bound pointer.
+            let mime = unsafe { CStr::from_ptr(mime) }
+                .to_str()
+                .ok()
+                .filter(|mime| !mime.is_empty() && mime.len() <= 127 && mime.is_ascii())
+                .ok_or(ImageDecodeError::InvalidSourceMime)?;
+            Ok(NativeImageSourceHeader {
+                width,
+                height,
+                mime: mime.into(),
+                first_frame_alpha: ImageHeaderAlpha::from_native_flags(unsafe { alpha(header) }),
+                default_bitmap_format: unsafe { bitmap_format(header) },
+                default_data_space: crate::native::AndroidDataSpace::from_raw(unsafe {
+                    data_space(header)
+                }),
+            })
+        }
+    }
+
+    fn open_regular_file(
+        file: &mut File, max_encoded_bytes: Option<u64>,
+    ) -> Result<DecoderHandle, ImageDecodeError> {
+        let metadata = file.metadata()
+            .map_err(|error| ImageDecodeError::FileMetadataFailed(error.kind()))?;
+        if !metadata.is_file() || metadata.len() == 0 {
+            return Err(ImageDecodeError::InvalidInput);
+        }
+        if max_encoded_bytes.is_some_and(|limit| metadata.len() > limit) {
+            return Err(ImageDecodeError::ExceedsEncodedByteBudget);
+        }
+        let api = api()?;
+        let open = api.open_fd.ok_or(ImageDecodeError::Unavailable)?;
+        file.seek(SeekFrom::Start(0))
+            .map_err(|error| ImageDecodeError::FileSeekFailed(error.kind()))?;
+        let mut raw = core::ptr::null_mut();
+        // SAFETY: every caller keeps this live regular file borrowed until
+        // the native decoder is dropped. Android borrows/duplicates the fd.
+        check("AImageDecoder_createFromFd", unsafe { open(file.as_raw_fd(), &mut raw) })?;
+        Ok(DecoderHandle { api, raw: NonNull::new(raw).ok_or(ImageDecodeError::InvalidInput)? })
+    }
+
+    /// Read codec dimensions and output defaults from one completed
+    /// app-private standalone image on API 30+. No pixels are decoded.
+    /// The file is rewound before opening; the returned offset is unspecified.
+    /// Use a private exclusive file description, not a clone of an active
+    /// reader; Android may duplicate and share the seek position.
+    /// The caller keeps the file immutable for the duration of the call.
+    /// The encoded size and pixel count are admission limits, not limits on
+    /// work the Android codec may do while reading a header.
+    pub fn probe_native_image_source_header_from_file(
+        file: &mut File, max_encoded_bytes: u64, max_source_pixels: u64,
+    ) -> Result<NativeImageSourceHeader, ImageDecodeError> {
+        if max_encoded_bytes == 0 || max_source_pixels == 0 {
+            return Err(ImageDecodeError::InvalidInput);
+        }
+        let decoder = open_regular_file(file, Some(max_encoded_bytes))?;
+        decoder.source_header(max_source_pixels)
+    }
+
     /// An Android decoder not yet configured for output, whose bytes stay
     /// borrowed. Inspect its source header, then consume the same handle
     /// to configure output without creating a second native decoder.
@@ -542,12 +626,6 @@ mod android {
                 return Err(ImageDecodeError::InvalidInput);
             }
             let api = api()?;
-            let (mime, alpha, bitmap_format, data_space) = (
-                api.header_mime.ok_or(ImageDecodeError::Unavailable)?,
-                api.header_alpha.ok_or(ImageDecodeError::Unavailable)?,
-                api.header_bitmap_format.ok_or(ImageDecodeError::Unavailable)?,
-                api.header_data_space.ok_or(ImageDecodeError::Unavailable)?,
-            );
             let mut raw = core::ptr::null_mut();
             // SAFETY: the immutable source and out parameter live for this call,
             // and the owner keeps its borrow until the handle is dropped.
@@ -558,37 +636,7 @@ mod android {
                 api,
                 raw: NonNull::new(raw).ok_or(ImageDecodeError::InvalidInput)?,
             };
-            // SAFETY: the native header is borrowed from this live decoder.
-            let header = unsafe { (api.header)(decoder.raw.as_ptr()) };
-            if header.is_null() {
-                return Err(ImageDecodeError::InvalidGeometry);
-            }
-            let (width, height) = header_size_within_limit(
-                unsafe { (api.width)(header) },
-                unsafe { (api.height)(header) },
-                max_source_pixels,
-            )?;
-            let mime = unsafe { mime(header) };
-            if mime.is_null() {
-                return Err(ImageDecodeError::InvalidSourceMime);
-            }
-            // SAFETY: the NDK returns a NUL-terminated MIME literal. Keep only
-            // an owned text copy here, not a decoder- or library-bound pointer.
-            let mime = unsafe { CStr::from_ptr(mime) }
-                .to_str()
-                .ok()
-                .filter(|mime| !mime.is_empty() && mime.len() <= 127 && mime.is_ascii())
-                .ok_or(ImageDecodeError::InvalidSourceMime)?;
-            let header = NativeImageSourceHeader {
-                width,
-                height,
-                mime: mime.into(),
-                first_frame_alpha: ImageHeaderAlpha::from_native_flags(unsafe { alpha(header) }),
-                default_bitmap_format: unsafe { bitmap_format(header) },
-                default_data_space: crate::native::AndroidDataSpace::from_raw(unsafe {
-                    data_space(header)
-                }),
-            };
+            let header = decoder.source_header(max_source_pixels)?;
             Ok(Self {
                 decoder,
                 header,
@@ -797,23 +845,8 @@ mod android {
             if max_output_bytes == 0 {
                 return Err(ImageDecodeError::InvalidInput);
             }
-            let metadata = file
-                .metadata()
-                .map_err(|error| ImageDecodeError::FileMetadataFailed(error.kind()))?;
-            if !metadata.is_file() || metadata.len() == 0 {
-                return Err(ImageDecodeError::InvalidInput);
-            }
-            let api = api()?;
-            let open = api.open_fd.ok_or(ImageDecodeError::Unavailable)?;
-            file.seek(SeekFrom::Start(0))
-                .map_err(|error| ImageDecodeError::FileSeekFailed(error.kind()))?;
-            let mut raw = core::ptr::null_mut();
-            // SAFETY: this regular file is borrowed while the decoder is live.
-            // No foreign descriptor or ownership transfer is used.
-            check("AImageDecoder_createFromFd", unsafe {
-                open(file.as_raw_fd(), &mut raw)
-            })?;
-            Self::finish_open(api, raw, max_output_bytes, sampled)
+            let handle = open_regular_file(file, None)?;
+            Self::configure(handle, max_output_bytes, sampled)
         }
 
         fn finish_open(
@@ -1534,7 +1567,7 @@ mod android {
 pub use android::{
     DecodedPackedRgba, DecodedRgba, DecodedRgbaF16, NativeAnimatedImageFrame,
     NativeF16ImageDecoder, NativeImageAnimation, NativeImageDecoder, NativeImageSource, NativePackedImageDecoder,
-    probe_native_image_source_header,
+    probe_native_image_source_header, probe_native_image_source_header_from_file,
 };
 
 #[cfg(test)]
