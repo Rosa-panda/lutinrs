@@ -26,4 +26,5 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_permission_reentrant_empty=ve
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_notification_warm_rust=verified a synthetic own token reached the same warm Activity and updated its Intent from Rust' <<< "$granted")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_intent_retain_caller=verified retained own callback caller and unchanged Activity state on out-of-callback refusal' <<< "$granted")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_permission_correlate=verified the Rust correlator distinguished the two actual permission request codes and their different outcomes' <<< "$granted")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_permission_submit_pending=verified validated permission specs submitted exact live Android request codes' <<< "$granted")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$granted")" = 1

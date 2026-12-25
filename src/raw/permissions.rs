@@ -385,10 +385,48 @@ impl MainThread<'_, '_> {
         if count == 0 || request_code < 0 || permissions.iter().any(|name| !permission_name(name)) {
             return Err(Error::InvalidPermissionRequest);
         }
-        let mut seen = HashSet::with_capacity(permissions.len());
-        if permissions.iter().any(|name| !seen.insert(*name)) {
-            return Err(Error::InvalidPermissionRequest);
+        {
+            let mut seen = HashSet::with_capacity(permissions.len());
+            if permissions.iter().any(|name| !seen.insert(*name)) {
+                return Err(Error::InvalidPermissionRequest);
+            }
         }
+        // SAFETY: the caller guarantees activity and the request was validated here.
+        unsafe { self.request_validated_permissions(activity, permissions, request_code, count) }
+    }
+
+    /// Initiate the normal Android request using the same validated spec that
+    /// will classify the completion. This does not allocate a Rust set to
+    /// revalidate the names; JNI still constructs the platform String[].
+    /// Install the expected request in app state first and release any lock
+    /// the callback needs before calling. A synchronous empty result is possible.
+    /// # Safety
+    /// Same requirements as [Self::request_permissions]: a live visible
+    /// app-owned Activity and manifest-declared permissions for this action.
+    pub unsafe fn request_pending_permissions(
+        &self,
+        activity: NonNull<c_void>,
+        pending: &PendingPermissionRequest<'_>,
+    ) -> Result<(), Error> {
+        let permissions = pending.permissions();
+        // SAFETY: the request constructor validated all names and bounded the list to 64.
+        unsafe {
+            self.request_validated_permissions(
+                activity,
+                permissions,
+                pending.code(),
+                permissions.len() as i32,
+            )
+        }
+    }
+
+    unsafe fn request_validated_permissions(
+        &self,
+        activity: NonNull<c_void>,
+        permissions: &[&str],
+        request_code: i32,
+        count: i32,
+    ) -> Result<(), Error> {
         let env = self.env();
         let string = env.find_class(c"java/lang/String")?;
         let activity_class = env.find_class(c"android/app/Activity")?;

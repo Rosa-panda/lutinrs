@@ -1306,6 +1306,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                         "verified a synchronous empty overlapping permission result and later completion of the original request");
                 result.putString("lutinrs_permission_correlate",
                         "verified the Rust correlator distinguished the two actual permission request codes and their different outcomes");
+                result.putString("lutinrs_permission_submit_pending",
+                        "verified validated permission specs submitted exact live Android request codes");
             } else {
                 throw new IllegalStateException("unknown notification fixture phase");
             }

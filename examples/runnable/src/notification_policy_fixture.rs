@@ -164,18 +164,28 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_beginG
     {
         return 4;
     }
-    if unsafe { main.request_permissions(activity, &[TEST_PERMISSION], GENERATED_PERMISSION_REQUEST) }
-        .is_err()
+    let requested = [TEST_PERMISSION];
+    let Ok(first) = lutin_android_bridge::raw::android::PendingPermissionRequest::new(
+        GENERATED_PERMISSION_REQUEST,
+        &requested,
+    ) else {
+        return 5;
+    };
+    let Ok(second) = lutin_android_bridge::raw::android::PendingPermissionRequest::new(
+        OVERLAPPING_PERMISSION_REQUEST,
+        &requested,
+    ) else {
+        return 5;
+    };
+    if unsafe { main.request_pending_permissions(activity, &first) }.is_err()
     {
         GENERATED_PERMISSION_STATE.fetch_or(PERMISSION_INVALID, Ordering::Release);
         return 5;
     }
     // Same main-thread stack: the first asynchronous result cannot dispatch yet.
     // Android should re-enter the Rust callback with empty arrays for the second request.
-    let second = unsafe {
-        main.request_permissions(activity, &[TEST_PERMISSION], OVERLAPPING_PERMISSION_REQUEST)
-    };
-    if second.is_err()
+    let overlapping = unsafe { main.request_pending_permissions(activity, &second) };
+    if overlapping.is_err()
         || GENERATED_PERMISSION_STATE.load(Ordering::Acquire)
             != (PERMISSION_STARTED | PERMISSION_NO_DECISION)
     {

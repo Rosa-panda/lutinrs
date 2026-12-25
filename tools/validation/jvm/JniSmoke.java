@@ -104,6 +104,7 @@ public final class JniSmoke {
     }
     private static native int permissionResults(String[] names, int[] results, int mode);
     private static native int activityThread(android.app.Activity activity);
+    private static native int pendingPermissionRequest(android.app.Activity activity);
     private static native int clipboard(android.app.Activity activity, boolean nonText);
     private static native long clipboardImageOffer(android.app.Activity activity);
     private static native int privateShareProvider(android.app.Activity activity);
@@ -354,6 +355,13 @@ public final class JniSmoke {
                 || !java.util.Arrays.equals(fixtureActivity.requested,
                     new String[]{"dev.fixture.ONE", "dev.fixture.TWO"}))
             throw new AssertionError("UI interaction ABI mismatch");
+
+        android.app.Activity pendingActivity = new android.app.Activity();
+        if (pendingPermissionRequest(pendingActivity) != 0
+                || pendingActivity.requestedCode != Integer.MAX_VALUE
+                || !java.util.Arrays.equals(pendingActivity.requested,
+                    new String[]{"dev.fixture.TWO", "dev.fixture.ONE"}))
+            throw new AssertionError("validated permission request lost order or the full code");
 
         fixtureActivity.getWindow().controllerAvailable = false;
         fixtureActivity.getWindow().getDecorView().attached = false;

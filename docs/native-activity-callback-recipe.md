@@ -73,7 +73,9 @@ expected code and names before calling `request_permissions`: Android can
 call back synchronously with empty arrays when another request is pending.
 Never hold a lock the callback needs across the call.
 `PendingPermissionRequest::new(code, names)` validates up to 64 distinct
-expected names; `pending.classify(&result)` distinguishes an unrelated
+expected names. Submit the same validated spec via
+`main.request_pending_permissions(activity, &pending)`, then use
+`pending.classify(&result)` to distinguish an unrelated
 code, an empty completion, an exact set, and a conflicting set without
 allocating or changing the callback order. An exact set means the request
 matches, not that any permission was granted. Recheck live permission

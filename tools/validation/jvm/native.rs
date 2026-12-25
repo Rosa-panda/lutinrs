@@ -1506,6 +1506,21 @@ extern "system" fn Java_JniSmoke_permissionResults(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_pendingPermissionRequest(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    activity: *mut c_void,
+) -> i32 {
+    // SAFETY: actual JVM frame and its verification-only Activity instance.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let main = env.android_main_thread().unwrap().unwrap();
+    let names = ["dev.fixture.TWO", "dev.fixture.ONE"];
+    let pending = raw::android::PendingPermissionRequest::new(i32::MAX, &names).unwrap();
+    unsafe { main.request_pending_permissions(NonNull::new(activity).unwrap(), &pending) }.unwrap();
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_activityThread(
     ptr: *mut c_void,
     _: *mut c_void,
