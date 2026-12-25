@@ -37,13 +37,14 @@ unsafe extern "system" fn changed(raw: *mut c_void, receiver: *mut c_void, sourc
         let mut scratch = [0x1234; 24];
         let key = NonNull::new(key);
         // SAFETY: exact arguments of the live Rust-generated listener.
-        match unsafe { state.subscription.read_change(&main, receiver, source, key, &mut scratch) } {
-            Ok(AppPreferenceChange::Key(units)) if "worker-active".encode_utf16().eq(units.iter().copied()) => {
-                state.admitted.set(state.admitted.get() + 1);
-            }
-            Ok(AppPreferenceChange::Unrelated) if scratch == [0x1234; 24] => {
-                state.rejected.set(state.rejected.get() + 1);
-            }
+        let disposition = match unsafe { state.subscription.read_change(&main, receiver, source, key, &mut scratch) } {
+            Ok(AppPreferenceChange::Key(units)) if "worker-active".encode_utf16().eq(units.iter().copied()) => 1,
+            Ok(AppPreferenceChange::Unrelated) => 2,
+            _ => 0,
+        };
+        match disposition {
+            1 => state.admitted.set(state.admitted.get() + 1),
+            2 if scratch == [0x1234; 24] => state.rejected.set(state.rejected.get() + 1),
             _ => state.malformed.set(true),
         }
         true
