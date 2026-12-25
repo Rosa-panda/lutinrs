@@ -1245,6 +1245,15 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 int status = DocumentGrantClientFixture.awaitFinished();
                 if (status != 0) throw new IllegalStateException("reliable image worker pipe: " + status);
                 result.putString("lutinrs_incoming_image_worker_pipe", "verified reliable temporary shared image pipe under worker readiness and byte budgets");
+            } else if ("imageIdlePipe".equals(documentGrantPhase)) {
+                DocumentGrantClientFixture.requireNoIdleImagePipeGrant(context);
+                DocumentGrantClientFixture.reset();
+                startActivitySync(new android.content.Intent(context, DocumentGrantClientFixture.class)
+                        .putExtra("imageIdlePipeFixture", true)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+                int status = DocumentGrantClientFixture.awaitFinished();
+                if (status != 0) throw new IllegalStateException("idle image worker pipe: " + status);
+                result.putString("lutinrs_incoming_image_worker_pipe_timeout", "verified zero-budget idle image pipe returns without publishing or retaining a private stage");
             } else if ("take".equals(documentGrantPhase)) {
                 requireNoDocumentAccess(context);
                 DocumentGrantClientFixture.reset();

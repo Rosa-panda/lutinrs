@@ -875,6 +875,12 @@ the byte budget without publication, verifies the reliable wrapper,
 and publishes only on the app's explicit no-replace commit. This test
 does not claim live provider cancellation or image decoding.
 
+A second reliable-pipe fixture holds the writer open without sending
+data. A zero readiness budget yields the typed timeout on the worker
+and verifies that neither the target nor a private staging entry remains.
+This is a post-open idle-read check, not a bound on resolver opening
+or arbitrary writes and not a live cancellation test.
+
 ### Explicit single attachment through Android's chooser
 
 `MainThread::show_private_attachment_sharesheet` accepts a concrete MIME

@@ -586,7 +586,7 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_stageDel
     context: *mut c_void,
     intent: *mut c_void,
     main_probe: u8,
-    pipe_mode: u8,
+    pipe_mode: i32,
 ) -> i32 {
     use lutin_android_bridge::raw::android::{
         DocumentImportError, DocumentOpenCancellation, DocumentPipeImportLimits, DocumentPipeImportSession,
@@ -598,7 +598,9 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_stageDel
     let (Some(context), Some(intent)) = (NonNull::new(context), NonNull::new(intent)) else { return 2 };
     let Ok(intent) = (unsafe { env.borrow_intent(intent) }) else { return 3 };
     let Ok(IncomingImageShareResult::Image(image)) = intent.incoming_image_share() else { return 4 };
-    let expected_uri = if pipe_mode != 0 {
+    let expected_uri = if pipe_mode == 2 {
+        "content://dev.lutinrs.document.fixture.provider/synthetic-idle-image-pipe"
+    } else if pipe_mode == 1 {
         "content://dev.lutinrs.document.fixture.provider/synthetic-image-pipe"
     } else {
         "content://dev.lutinrs.document.fixture.provider/synthetic-image-file"
@@ -630,6 +632,18 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_stageDel
     let scratch = Scratch(dir);
     let Ok(dir) = fs::File::open(&scratch.0) else { return 12 };
     let published = scratch.0.join(target);
+    if pipe_mode == 2 {
+        let Ok(session) = DocumentPipeImportSession::new(&env, &vm) else { return 29 };
+        let limits = DocumentPipeImportLimits { byte_limit: 6, readiness_budget: std::time::Duration::ZERO };
+        // SAFETY: synthetic reliable provider holds the writer open and
+        // emits no bytes, while the worker checks immediate readiness.
+        if !matches!(unsafe {
+            env.stage_received_image_pipe_with_session(context, &image, &dir, target, limits, &session)
+        }, Err(SharedImageStageError::Import(DocumentImportError::PipeReadTimedOut))) || published.exists() {
+            return 30;
+        }
+        return if fs::read_dir(&scratch.0).is_ok_and(|mut entries| entries.next().is_none()) { 0 } else { 31 };
+    }
     if pipe_mode != 0 {
         let limits = |byte_limit| DocumentPipeImportLimits {
             byte_limit, readiness_budget: std::time::Duration::from_secs(1),

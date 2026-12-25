@@ -42,6 +42,11 @@ printf '%s\n' "$image_pipe"
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$image_pipe")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_incoming_image_worker_pipe=verified reliable temporary shared image pipe under worker readiness and byte budgets' <<< "$image_pipe")" = 1
 
+image_idle_pipe=$(run_phase imageIdlePipe)
+printf '%s\n' "$image_idle_pipe"
+test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$image_idle_pipe")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_incoming_image_worker_pipe_timeout=verified zero-budget idle image pipe returns without publishing or retaining a private stage' <<< "$image_idle_pipe")" = 1
+
 take=$(run_phase take)
 printf '%s\n' "$take"
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$take")" = 1

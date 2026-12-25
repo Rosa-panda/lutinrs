@@ -17,7 +17,8 @@ public final class SyntheticDocumentProvider extends ContentProvider {
 
     @Override public boolean onCreate() { return true; }
     @Override public String getType(Uri uri) {
-        if (OfferActivity.IMAGE_FILE.equals(uri) || OfferActivity.IMAGE_PIPE.equals(uri)) return "image/png";
+        if (OfferActivity.IMAGE_FILE.equals(uri) || OfferActivity.IMAGE_PIPE.equals(uri)
+                || OfferActivity.IMAGE_IDLE_PIPE.equals(uri)) return "image/png";
         return OfferActivity.DOCUMENT.equals(uri) ? "application/octet-stream" : null;
     }
     private ParcelFileDescriptor openSyntheticImageFile() throws FileNotFoundException {
@@ -39,6 +40,32 @@ public final class SyntheticDocumentProvider extends ContentProvider {
 
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         if (OfferActivity.IMAGE_FILE.equals(uri) && "r".equals(mode)) return openSyntheticImageFile();
+        if (OfferActivity.IMAGE_IDLE_PIPE.equals(uri) && "r".equals(mode)) {
+            ParcelFileDescriptor[] pipe = null;
+            try {
+                pipe = ParcelFileDescriptor.createReliablePipe();
+                final ParcelFileDescriptor writer = pipe[1];
+                // Keep the endpoint alive without producing any bytes. The
+                // bounded delayed cleanup is only in the synthetic test app.
+                boolean posted = new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                        new Runnable() {
+                            @Override public void run() {
+                                try { writer.close(); } catch (IOException ignored) { }
+                            }
+                        }, 6000);
+                if (!posted) throw new IOException("fixture cleanup could not be posted");
+                return pipe[0];
+            } catch (IOException failure) {
+                if (pipe != null) {
+                    for (ParcelFileDescriptor fd : pipe) {
+                        try { fd.close(); } catch (IOException ignored) { }
+                    }
+                }
+                FileNotFoundException error = new FileNotFoundException("could not create idle fixture pipe");
+                error.initCause(failure);
+                throw error;
+            }
+        }
         if (OfferActivity.IMAGE_PIPE.equals(uri) && "r".equals(mode)) {
             ParcelFileDescriptor readSide = null;
             try {
