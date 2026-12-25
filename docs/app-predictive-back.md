@@ -29,3 +29,10 @@ its four method IDs, not a Java environment, window or input event.
 Each use checks its current frame and exact event type. This avoids
 repeating class and method lookup without changing how applications
 admit callbacks or promising a measured frame-rate improvement.
+
+A separate disposable API 35 fixture enables the standard gestural
+navigation overlay for the test if needed, then restores its prior state.
+It injects edge touch sequences only while the fixture Activity owns the
+window, and checks Android-dispatched progress plus distinct cancel and
+commit outcomes against the exact registration. This is emulated input,
+not physical touch hardware, OEM behavior or animation timing evidence.

@@ -192,11 +192,36 @@ unsafe fn read_fixture_back_event(
 const PREDICTIVE_NAME: &str = "Ldev/lutinrs/runnable/OwnPredictiveBackListener;";
 static PREDICTIVE_CLASS: OnceLock<VmGlobalClass<'static, 'static>> = OnceLock::new();
 static PREDICTIVE_PHASES: AtomicI32 = AtomicI32::new(0);
+static GESTURE_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static GESTURE_START: AtomicI32 = AtomicI32::new(0);
+static GESTURE_PROGRESS: AtomicI32 = AtomicI32::new(0);
+static GESTURE_CANCEL: AtomicI32 = AtomicI32::new(0);
 
-unsafe extern "system" fn back_started(raw: *mut c_void, _: *mut c_void, event: *mut c_void) {
+fn gesture_receiver(
+    main: &lutin_android_bridge::raw::android::MainThread<'_, '_>, receiver: *mut c_void,
+) -> bool {
+    let Some(receiver) = NonNull::new(receiver) else { return false; };
+    REGISTRATION.with(|slot| {
+        slot.try_borrow().ok().is_some_and(|slot| slot.as_ref().is_some_and(|guard| {
+            // SAFETY: this is the live JNI callback receiver.
+            unsafe { guard.accepts(main, receiver) }.unwrap_or(false)
+        }))
+    })
+}
+
+unsafe extern "system" fn back_started(raw: *mut c_void, receiver: *mut c_void, event: *mut c_void) {
     use lutin_android_bridge::raw::android::{AppBackEventSnapshot, BackSwipeEdge};
     let (Ok(env), Some(event)) = (unsafe { Env::from_raw(raw) }, NonNull::new(event)) else { return; };
     let Ok(Some(main)) = env.android_main_thread() else { return; };
+    if GESTURE_ACTIVE.load(Ordering::Relaxed) {
+        if gesture_receiver(&main, receiver)
+            && matches!(unsafe { read_fixture_back_event(&main, event) },
+                Ok(AppBackEventSnapshot { touch: Some(_), edge: BackSwipeEdge::Left, .. }))
+        {
+            GESTURE_START.fetch_add(1, Ordering::Relaxed);
+        }
+        return;
+    }
     let expected = AppBackEventSnapshot {
         touch: Some([-3.5, 87.0]), progress: 0.0, edge: BackSwipeEdge::Left,
     };
@@ -207,10 +232,19 @@ unsafe extern "system" fn back_started(raw: *mut c_void, _: *mut c_void, event: 
     }
 }
 
-unsafe extern "system" fn back_progressed(raw: *mut c_void, _: *mut c_void, event: *mut c_void) {
+unsafe extern "system" fn back_progressed(raw: *mut c_void, receiver: *mut c_void, event: *mut c_void) {
     use lutin_android_bridge::raw::android::{AppBackEventError, AppBackEventSnapshot, BackSwipeEdge};
     let (Ok(env), Some(event)) = (unsafe { Env::from_raw(raw) }, NonNull::new(event)) else { return; };
     let Ok(Some(main)) = env.android_main_thread() else { return; };
+    if GESTURE_ACTIVE.load(Ordering::Relaxed) {
+        if gesture_receiver(&main, receiver)
+            && matches!(unsafe { read_fixture_back_event(&main, event) },
+                Ok(AppBackEventSnapshot { touch: Some(_), edge: BackSwipeEdge::Left, progress }) if progress > 0.01)
+        {
+            GESTURE_PROGRESS.fetch_add(1, Ordering::Relaxed);
+        }
+        return;
+    }
     let bit = match unsafe { read_fixture_back_event(&main, event) } {
         Ok(AppBackEventSnapshot {
             touch: Some([44.25, 10.0]), progress: 0.625, edge: BackSwipeEdge::Right,
@@ -222,7 +256,13 @@ unsafe extern "system" fn back_progressed(raw: *mut c_void, _: *mut c_void, even
     PREDICTIVE_PHASES.fetch_or(bit, Ordering::Relaxed);
 }
 
-unsafe extern "system" fn back_cancelled(_: *mut c_void, _: *mut c_void) {
+unsafe extern "system" fn back_cancelled(raw: *mut c_void, receiver: *mut c_void) {
+    if GESTURE_ACTIVE.load(Ordering::Relaxed) {
+        let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return; };
+        let Ok(Some(main)) = env.android_main_thread() else { return; };
+        if gesture_receiver(&main, receiver) { GESTURE_CANCEL.fetch_add(1, Ordering::Relaxed); }
+        return;
+    }
     PREDICTIVE_PHASES.fetch_or(16, Ordering::Relaxed);
 }
 
@@ -295,4 +335,28 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_instal
         *slot = Some(sub);
         0
     })
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_setPredictiveGestureFixture(
+    _: *mut c_void, _: *mut c_void, active: u8,
+) {
+    if active != 0 {
+        GESTURE_START.store(0, Ordering::Relaxed);
+        GESTURE_PROGRESS.store(0, Ordering::Relaxed);
+        GESTURE_CANCEL.store(0, Ordering::Relaxed);
+    }
+    GESTURE_ACTIVE.store(active != 0, Ordering::Relaxed);
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_predictiveGestureObservation(
+    _: *mut c_void, _: *mut c_void, phase: i32,
+) -> i32 {
+    match phase {
+        1 => GESTURE_START.load(Ordering::Relaxed),
+        2 => GESTURE_PROGRESS.load(Ordering::Relaxed),
+        3 => GESTURE_CANCEL.load(Ordering::Relaxed),
+        _ => -1,
+    }
 }

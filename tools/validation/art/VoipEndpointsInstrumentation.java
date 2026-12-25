@@ -1159,8 +1159,11 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private boolean ambientTemperatureFixture;
     private boolean liveAudioFocusFixture;
     private boolean backFixture;
+    private boolean predictiveGestureFixture;
     private static native Object makeSyntheticPredictiveBack(ClassLoader loader);
     private static native int predictiveBackPhases();
+    private static native void setPredictiveGestureFixture(boolean active);
+    private static native int predictiveGestureObservation(int phase);
     private static native int installPredictiveBack(Activity activity, ClassLoader loader);
     private static native int installOwnBack(Activity activity, ClassLoader loader);
     private static native int prepareDormantBack(Activity activity, ClassLoader loader);
@@ -1707,6 +1710,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         disposableClipboardFixture = arguments != null
                 && "true".equals(arguments.getString("disposableClipboardFixture"));
         backFixture = arguments != null && "true".equals(arguments.getString("backFixture"));
+        predictiveGestureFixture = arguments != null && "true".equals(arguments.getString("predictiveGestureFixture"));
         proximityFixture = arguments != null && "true".equals(arguments.getString("proximityFixture"));
         ambientLightFixture = arguments != null && "true".equals(arguments.getString("ambientLightFixture"));
         pressureFixture = arguments != null && "true".equals(arguments.getString("pressureFixture"));
@@ -2336,7 +2340,108 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         finish(code, result);
     }
 
+    private static void injectBackTouch(android.app.UiAutomation automation, long start, int action, float x, float y) {
+        android.view.MotionEvent event = android.view.MotionEvent.obtain(
+                start, android.os.SystemClock.uptimeMillis(), action, x, y, 0);
+        try {
+            event.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+            if (!automation.injectInputEvent(event, true)) throw new IllegalStateException("fixture gesture injection rejected");
+        } finally {
+            event.recycle();
+        }
+    }
+
+    private static void awaitPredictiveGesture(int phase, int atLeast) {
+        long deadline = android.os.SystemClock.uptimeMillis() + 3000;
+        while (android.os.SystemClock.uptimeMillis() < deadline) {
+            if (predictiveGestureObservation(phase) >= atLeast) return;
+            android.os.SystemClock.sleep(20);
+        }
+        throw new IllegalStateException("system Back gesture stage " + phase + ", counts "
+                + predictiveGestureObservation(1) + "/" + predictiveGestureObservation(2)
+                + "/" + predictiveGestureObservation(3));
+    }
+
+    private void runPredictiveGestureFixture() {
+        Bundle result = new Bundle();
+        int code = Activity.RESULT_CANCELED;
+        AudioFocusFixtureActivity visible = null;
+        try {
+            System.loadLibrary("lutinrs_runnable_demo");
+            visible = (AudioFocusFixtureActivity) startActivitySync(
+                    new android.content.Intent(getTargetContext(), AudioFocusFixtureActivity.class)
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+            if (!visible.awaitWindowFocus()) throw new IllegalStateException("predictive gesture fixture not focused");
+            final AudioFocusFixtureActivity window = visible;
+            final int[] status = {-1};
+            final android.graphics.Rect[] bounds = {null};
+            runOnMainSync(new Runnable() {
+                @Override public void run() {
+                    ClassLoader loader = window.getClassLoader();
+                    if (makeSyntheticPredictiveBack(loader) == null) return; // prepare reader only; no callbacks called
+                    status[0] = installPredictiveBack(window, loader);
+                    bounds[0] = window.getWindowManager().getCurrentWindowMetrics().getBounds();
+                }
+            });
+            if (status[0] != 0 || bounds[0] == null) throw new IllegalStateException("predictive gesture fixture not installed");
+            setPredictiveGestureFixture(true);
+            android.app.UiAutomation automation = getUiAutomation();
+            if (automation == null) throw new IllegalStateException("predictive gesture fixture lacks UiAutomation");
+            float x = bounds[0].left + 2f, y = bounds[0].exactCenterY();
+            float step = bounds[0].width() * .044f;
+            int committed = ownBackDeliveries();
+            long start = android.os.SystemClock.uptimeMillis();
+            injectBackTouch(automation, start, android.view.MotionEvent.ACTION_DOWN, x, y);
+            for (int i = 1; i <= 6; ++i) {
+                android.os.SystemClock.sleep(18);
+                injectBackTouch(automation, start, android.view.MotionEvent.ACTION_MOVE, x + step * i, y);
+            }
+            try {
+                awaitPredictiveGesture(1, 1);
+                awaitPredictiveGesture(2, 1);
+            } finally {
+                injectBackTouch(automation, start, android.view.MotionEvent.ACTION_CANCEL, x + step * 6, y);
+            }
+            awaitPredictiveGesture(3, 1);
+            if (ownBackDeliveries() != committed)
+                throw new IllegalStateException("canceled edge motion committed Back");
+
+            int progress = predictiveGestureObservation(2);
+            start = android.os.SystemClock.uptimeMillis();
+            injectBackTouch(automation, start, android.view.MotionEvent.ACTION_DOWN, x, y);
+            for (int i = 1; i <= 12; ++i) {
+                android.os.SystemClock.sleep(18);
+                injectBackTouch(automation, start, android.view.MotionEvent.ACTION_MOVE, x + step * i, y);
+            }
+            injectBackTouch(automation, start, android.view.MotionEvent.ACTION_UP, x + step * 12, y);
+            awaitPredictiveGesture(1, 2);
+            awaitPredictiveGesture(2, progress + 1);
+            waitForCommittedBack(committed + 1);
+            if (predictiveGestureObservation(3) != 1)
+                throw new IllegalStateException("successful edge motion delivered cancellation");
+            result.putString("lutinrs_predictive_system_gesture",
+                    "verified system-dispatched edge gesture progress cancellation and commit in the disposable app");
+            code = Activity.RESULT_OK;
+        } catch (Throwable failure) {
+            result.putString("error", failure.toString());
+        } finally {
+            setPredictiveGestureFixture(false);
+            final AudioFocusFixtureActivity cleanup = visible;
+            runOnMainSync(new Runnable() {
+                @Override public void run() {
+                    uninstallOwnBack();
+                    if (cleanup != null) cleanup.finish();
+                }
+            });
+        }
+        finish(code, result);
+    }
+
     @Override public void onStart() {
+        if (predictiveGestureFixture) {
+            runPredictiveGestureFixture();
+            return;
+        }
         if (gallerySharesheetFixture) {
             Bundle result = new Bundle();
             int code = Activity.RESULT_CANCELED;
