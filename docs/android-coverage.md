@@ -840,6 +840,14 @@ one URI for SEND, at most eight for SEND_MULTIPLE, the same per-URI and
 total UTF-16 limits, and returns no partial results. It does not coerce
 ClipData text, follow item Intents, open providers, add grants, or dispatch.
 
+An isolated two-UID fixture also delivers an actual activity result
+with ACTION_SEND and one temporary READ URI grant. The receiving
+Activity checks its own access before and during delivery, parses only
+metadata, then a freshly started process verifies that access is gone
+after the receiver stops. There is no provider open, persistent grant,
+or routing via onNewIntent. This is activity-result delivery only,
+not chooser selection or a warm-task share receiver test.
+
 ### Explicit single attachment through Android's chooser
 
 `MainThread::show_private_attachment_sharesheet` accepts a concrete MIME

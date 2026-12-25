@@ -1214,7 +1214,19 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         try {
             System.loadLibrary("lutinrs_runnable_demo");
             Context context = getTargetContext();
-            if ("take".equals(documentGrantPhase)) {
+            if ("imageMetadata".equals(documentGrantPhase)) {
+                DocumentGrantClientFixture.requireNoImageGrant(context);
+                DocumentGrantClientFixture.reset();
+                startActivitySync(new android.content.Intent(context, DocumentGrantClientFixture.class)
+                        .putExtra("imageMetadataFixture", true)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+                int status = DocumentGrantClientFixture.awaitFinished();
+                if (status != 0) throw new IllegalStateException("image metadata grant result: " + status);
+                result.putString("lutinrs_incoming_image_result", "verified a real cross-UID image SEND result with read-only grant and no payload access");
+            } else if ("imageReleased".equals(documentGrantPhase)) {
+                DocumentGrantClientFixture.requireNoImageGrant(context);
+                result.putString("lutinrs_incoming_image_result_released", "verified temporary image URI access is absent after stopping the disposable receiver");
+            } else if ("take".equals(documentGrantPhase)) {
                 requireNoDocumentAccess(context);
                 DocumentGrantClientFixture.reset();
                 startActivitySync(new android.content.Intent(context, DocumentGrantClientFixture.class)

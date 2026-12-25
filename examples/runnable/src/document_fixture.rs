@@ -580,6 +580,27 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
 const PERSISTENCE_FIXTURE_URI: &str = "content://dev.lutinrs.document.fixture.provider/synthetic";
 
 #[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_inspectDeliveredImageMetadata(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    intent: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::android::IncomingImageShareResult;
+    // SAFETY: live cross-app result delivered to the known disposable receiver frame.
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return -1 };
+    let Some(intent) = NonNull::new(intent) else { return -2 };
+    let Ok(intent) = (unsafe { env.borrow_intent(intent) }) else { return -3 };
+    // Only READ, with no WRITE/PERSISTABLE/PREFIX bit. This does not take a grant.
+    if !matches!(intent.flags(), Ok(flags) if flags & 0xc3 == 1) { return -4; }
+    match intent.incoming_image_share() {
+        Ok(IncomingImageShareResult::Image(image))
+            if image.mime_type == "image/png"
+                && image.content_uri == "content://dev.lutinrs.document.fixture.provider/synthetic" => 0,
+        _ => -5,
+    }
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_takeDocumentRead(
     ptr: *mut c_void, _: *mut c_void, context: *mut c_void, intent: *mut c_void, result_code: i32,
 ) -> i32 {

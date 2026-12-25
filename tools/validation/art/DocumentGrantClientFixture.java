@@ -28,12 +28,30 @@ public final class DocumentGrantClientFixture extends Activity {
     static native int takeDocumentRead(android.content.Context context, Intent data, int resultCode);
     static native int readAndReleaseDocument(android.content.Context context);
 
+    static native int inspectDeliveredImageMetadata(Intent data);
+
+    static void requireNoImageGrant(android.content.Context context) {
+        checkImageGrant(context, false);
+    }
+
+    private static void checkImageGrant(android.content.Context context, boolean expectedRead) {
+        int pid = android.os.Process.myPid(), uid = android.os.Process.myUid();
+        boolean read = context.checkUriPermission(DOCUMENT, pid, uid, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        boolean write = context.checkUriPermission(DOCUMENT, pid, uid, Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        if (read != expectedRead || write) throw new IllegalStateException("incorrect temporary URI grant scope");
+    }
+
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        Intent request = new Intent("dev.lutinrs.document.fixture.OFFER_SYNTHETIC_DOCUMENT")
+        boolean image = getIntent().getBooleanExtra("imageMetadataFixture", false);
+        Intent request = new Intent(image ? "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_IMAGE_METADATA"
+                : "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_DOCUMENT")
                 .setComponent(new ComponentName("dev.lutinrs.document.fixture",
                         "dev.lutinrs.document.fixture.OfferActivity"));
-        startActivityForResult(request, 31);
+        if (image) requireNoImageGrant(this);
+        startActivityForResult(request, image ? 32 : 31);
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
@@ -41,6 +59,19 @@ public final class DocumentGrantClientFixture extends Activity {
         if (requestCode == 31) {
             status = takeDocumentRead(this, data, resultCode);
             finish();
+        } else if (requestCode == 32) {
+            try {
+                if (resultCode != RESULT_OK || data == null) {
+                    status = -110;
+                } else {
+                    checkImageGrant(this, true);
+                    status = inspectDeliveredImageMetadata(data);
+                }
+            } catch (RuntimeException failure) {
+                status = -111;
+            } finally {
+                finish();
+            }
         }
     }
 

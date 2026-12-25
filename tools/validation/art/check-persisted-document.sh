@@ -21,6 +21,17 @@ client_uid=$(get_uid "$client")
 printf 'Disposable provider and client use distinct Android UIDs.\n'
 
 run_phase() { adb_ci shell am instrument -w -r -e documentGrantPhase "$1" "$component" | tr -d '\r'; }
+image=$(run_phase imageMetadata)
+printf '%s\n' "$image"
+test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$image")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_incoming_image_result=verified a real cross-UID image SEND result with read-only grant and no payload access' <<< "$image")" = 1
+adb_ci shell am force-stop "$client"
+test -z "$(adb_ci shell pidof -s "$client" | tr -d '\r' || true)"
+image_released=$(run_phase imageReleased)
+printf '%s\n' "$image_released"
+test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$image_released")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_incoming_image_result_released=verified temporary image URI access is absent after stopping the disposable receiver' <<< "$image_released")" = 1
+
 take=$(run_phase take)
 printf '%s\n' "$take"
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$take")" = 1
