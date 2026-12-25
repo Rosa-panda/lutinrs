@@ -1792,6 +1792,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                         "verified delivered read-only cross-UID tree grant permits exact children but not a sibling root");
                 result.putString("lutinrs_document_tree_file_slice",
                         "verified a listed file keeps tree identity and returns only the bounded positioned byte window");
+                result.putString("lutinrs_document_tree_file_open_cancel",
+                        "verified a real granted file opens once or preserves Android pre-open cancellation without reading");
             } else if ("treeReleased".equals(documentGrantPhase)) {
                 DocumentGrantClientFixture.requireNoTreeGrant(context);
                 result.putString("lutinrs_document_tree_released",

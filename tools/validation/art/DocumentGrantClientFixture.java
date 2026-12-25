@@ -76,6 +76,7 @@ public final class DocumentGrantClientFixture extends Activity {
     }
 
     static native int listGrantedTree(android.content.Context context, Intent data, int resultCode);
+    static native int preCancelGrantedTreeFile(android.content.Context context, Intent data, int resultCode);
 
     private static void requireDeniedTreeQuery(android.content.Context context, Uri uri) {
         checkImageGrant(context, uri, false);
@@ -138,6 +139,14 @@ public final class DocumentGrantClientFixture extends Activity {
                         checkImageGrant(DocumentGrantClientFixture.this, TREE_CHILDREN, true);
                         requireDeniedTreeQuery(DocumentGrantClientFixture.this, SIBLING_CHILDREN);
                         status = listGrantedTree(DocumentGrantClientFixture.this, data, resultCode);
+                        if (status == 0) {
+                            try {
+                                int preCancel = preCancelGrantedTreeFile(DocumentGrantClientFixture.this, data, resultCode);
+                                throw new IllegalStateException("pre-cancel did not preserve Android exception: " + preCancel);
+                            } catch (android.os.OperationCanceledException expected) {
+                                // Android's exact exception survived the worker JNI frame.
+                            }
+                        }
                     } catch (RuntimeException failure) {
                         android.util.Log.e("LutinRSTreeGrant", "protected tree receipt", failure);
                         status = -120;

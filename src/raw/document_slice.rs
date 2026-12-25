@@ -294,6 +294,28 @@ impl Env<'_> {
             |open| Ok(open(ptr::null_mut())), read)
     }
 
+    /// Use a fresh one-shot CancellationSignal for opening a listed file.
+    /// Use a worker for the resolver call and a separate control thread to
+    /// request cancellation. Provider exceptions, including cancellation,
+    /// stay pending. The signal cannot interrupt reads after the open.
+    ///
+    /// # Safety
+    /// Same live app Context and explicit picker provenance as the
+    /// non-cancellable read of a listed file.
+    #[cfg(target_os = "android")]
+    pub unsafe fn read_listed_document_tree_file_slice_cancellable<T>(
+        &self, context: NonNull<c_void>, file: &ListedDocumentTreeFile<'_>, max_bytes: u64,
+        cancellation: &DocumentOpenCancellation<'_, '_>,
+        read: impl for<'fd> FnOnce(SelectedDocumentSlice<'fd>) -> io::Result<T>,
+    ) -> Result<Option<T>, DocumentSliceError> {
+        let resolver = unsafe { document_resolver(self, context)? };
+        let uri = file.resolver_uri(self)?;
+        self.read_document_uri_slice((resolver, uri), max_bytes, true, |open| {
+            cancellation.with_open_signal(self, DocumentSliceError::OpenSignalAlreadyUsed,
+                |signal| Ok(open(signal.as_raw())))
+        }, read)
+    }
+
     unsafe fn read_selected_document_slice_impl<T>(
         &self,
         context: NonNull<c_void>,

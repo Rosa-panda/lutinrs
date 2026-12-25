@@ -26,6 +26,7 @@ printf '%s\n' "$tree"
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$tree")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_tree_real_grant=verified delivered read-only cross-UID tree grant permits exact children but not a sibling root' <<< "$tree")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_tree_file_slice=verified a listed file keeps tree identity and returns only the bounded positioned byte window' <<< "$tree")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_tree_file_open_cancel=verified a real granted file opens once or preserves Android pre-open cancellation without reading' <<< "$tree")" = 1
 adb_ci shell am force-stop "$client"
 test -z "$(adb_ci shell pidof -s "$client" | tr -d '\r' || true)"
 tree_released=$(run_phase treeReleased)

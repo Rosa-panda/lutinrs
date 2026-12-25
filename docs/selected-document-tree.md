@@ -74,3 +74,11 @@ without formatting then reparsing the child URI. The existing descriptor
 window checks length before exposing the borrowed reader and closes the
 provider asset once. Android rechecks the live grant on open; the token
 does not persist it, expose an unbounded pipe, or open directories.
+
+For cancellation while waiting on the resolver, pass a fresh
+`DocumentOpenCancellation` to `read_listed_document_tree_file_slice_cancellable`.
+It uses [ContentResolver's signal-aware read overload](https://developer.android.com/reference/android/content/ContentResolver).
+The [Android 15 implementation](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/content/ContentResolver.java)
+forwards that signal to the typed asset open in read mode. A control thread
+can request cancellation; Android or the provider may complete first. The
+signal is not reused and does not interrupt positioned reads after open.

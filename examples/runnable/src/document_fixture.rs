@@ -1078,7 +1078,24 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_listTre
 extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_listGrantedTree(
     raw: *mut c_void, _: *mut c_void, context: *mut c_void, intent: *mut c_void, result_code: i32,
 ) -> i32 {
-    use lutin_android_bridge::raw::android::{DocumentTreeChildrenLimits, DocumentTreeSelection};
+    verify_granted_tree_file(raw, context, intent, result_code, false)
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_preCancelGrantedTreeFile(
+    raw: *mut c_void, _: *mut c_void, context: *mut c_void, intent: *mut c_void, result_code: i32,
+) -> i32 {
+    verify_granted_tree_file(raw, context, intent, result_code, true)
+}
+
+fn verify_granted_tree_file(
+    raw: *mut c_void, context: *mut c_void, intent: *mut c_void, result_code: i32, pre_cancel: bool,
+) -> i32 {
+    use lutin_android_bridge::raw::{
+        android::{DocumentOpenCancellation, DocumentOpenCancelRequest, DocumentSliceError,
+            DocumentTreeChildrenLimits, DocumentTreeSelection},
+        Error,
+    };
     let (Ok(env), Some(context)) = (unsafe { Env::from_raw(raw) }, NonNull::new(context))
         else { return 1; };
     // The worker has its own JNI frame and an actual Android-delivered result.
@@ -1106,8 +1123,25 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_listGran
     if file.metadata().document_id != "image" || !core::ptr::eq(file.tree(), &tree) {
         return 10;
     }
-    use lutin_android_bridge::raw::android::DocumentSliceError;
+    let Ok(vm) = env.java_vm() else { return 13; };
+    let Ok(signal) = DocumentOpenCancellation::new(&env, &vm) else { return 14; };
     let mut called = false;
+    if pre_cancel {
+        if signal.request_cancel() != Ok(DocumentOpenCancelRequest::Requested) { return 15; }
+        let result = unsafe {
+            env.read_listed_document_tree_file_slice_cancellable(context, &file, 5, &signal, |_| {
+                called = true;
+                Ok(())
+            })
+        };
+        if !called && matches!(result, Err(DocumentSliceError::Bridge(Error::PendingException)))
+            && signal.request_cancel() == Ok(DocumentOpenCancelRequest::OpenFinished)
+            && env.exception_pending().unwrap_or(false) {
+            return 0;
+        }
+        let _ = env.discard_pending_exception();
+        return 16;
+    }
     let too_small = unsafe {
         env.read_listed_document_tree_file_slice(context, &file, 4, |_| {
             called = true;
@@ -1118,12 +1152,21 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_listGran
         return 11;
     }
     let read = unsafe {
-        env.read_listed_document_tree_file_slice(context, &file, 5, |window| {
+        env.read_listed_document_tree_file_slice_cancellable(context, &file, 5, &signal, |window| {
             let mut data = [0xa5; 5];
             let count = window.subslice(1, 3)?.read_at(0, &mut data)?;
             Ok(window.len() == 5 && count == 3 && data == [85, 83, 84, 0xa5, 0xa5]
                 && window.read_at(5, &mut data)? == 0 && window.read_at(6, &mut data).is_err())
         })
     };
-    if matches!(read, Ok(Some(true))) { 0 } else { 12 }
+    if !matches!(read, Ok(Some(true))) { return 12; }
+    if signal.request_cancel() != Ok(DocumentOpenCancelRequest::OpenFinished) {
+        return 17;
+    }
+    if !matches!(unsafe {
+        env.read_listed_document_tree_file_slice_cancellable(context, &file, 5, &signal, |_| Ok(()))
+    }, Err(DocumentSliceError::OpenSignalAlreadyUsed)) {
+        return 18;
+    }
+    0
 }
