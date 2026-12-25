@@ -101,6 +101,82 @@ pub struct PlatformPermissionResult {
     pub decisions: Vec<PermissionDecision>,
 }
 
+/// How a callback matches one application's pending request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionRequestMatch {
+    /// The request code belongs to a different request.
+    Unrelated,
+    /// Matching request code, but Android delivered no decisions.
+    NoDecision,
+    /// Every requested name appeared exactly once, regardless of order.
+    Exact,
+    /// Matching code with missing, duplicate, or unexpected names.
+    Mismatch,
+}
+
+/// An app's own expected code and permission names (up to 64).
+/// This correlates callback data only; it does not establish live permission.
+#[derive(Debug, Clone, Copy)]
+pub struct PendingPermissionRequest<'a> {
+    code: i32,
+    permissions: &'a [&'a str],
+}
+
+impl<'a> PendingPermissionRequest<'a> {
+    /// Validate a nonnegative platform code and a distinct, nonempty list.
+    /// The 64-name bound is local to this helper, not an Android limit.
+    pub fn new(code: i32, permissions: &'a [&'a str]) -> Result<Self, Error> {
+        if code < 0 || permissions.is_empty() || permissions.len() > 64 {
+            return Err(Error::InvalidPermissionRequest);
+        }
+        for (i, name) in permissions.iter().enumerate() {
+            if !permission_name(name) || permissions[..i].contains(name) {
+                return Err(Error::InvalidPermissionRequest);
+            }
+        }
+        Ok(Self { code, permissions })
+    }
+
+    pub const fn code(&self) -> i32 {
+        self.code
+    }
+
+    pub const fn permissions(&self) -> &'a [&'a str] {
+        self.permissions
+    }
+
+    /// Correlate without allocation or changing result ordering. Exact does
+    /// not mean granted; denied and unknown decisions remain in the result.
+    /// Check live permission before accessing a protected feature.
+    pub fn classify(&self, result: &PlatformPermissionResult) -> PermissionRequestMatch {
+        if result.request_code != self.code {
+            return PermissionRequestMatch::Unrelated;
+        }
+        if result.decisions.is_empty() {
+            return PermissionRequestMatch::NoDecision;
+        }
+        if result.decisions.len() != self.permissions.len() {
+            return PermissionRequestMatch::Mismatch;
+        }
+        let mut seen = 0u64;
+        for decision in &result.decisions {
+            let Some(index) = self
+                .permissions
+                .iter()
+                .position(|name| *name == decision.permission.as_str())
+            else {
+                return PermissionRequestMatch::Mismatch;
+            };
+            let bit = 1u64 << index;
+            if seen & bit != 0 {
+                return PermissionRequestMatch::Mismatch;
+            }
+            seen |= bit;
+        }
+        PermissionRequestMatch::Exact
+    }
+}
+
 impl Env<'_> {
     /// Decode Android's onRequestPermissionsResult arrays without granting,
     /// requesting, or inspecting any third-party package. Names and results
@@ -387,7 +463,49 @@ impl MainThread<'_, '_> {
 
 #[cfg(test)]
 mod tests {
-    use super::permission_name;
+    use super::{
+        permission_name, PendingPermissionRequest, PermissionDecision, PermissionRequestMatch,
+        PermissionState, PlatformPermissionResult,
+    };
+
+    #[test]
+    fn matches_only_the_own_code_and_exact_name_set() {
+        use PermissionRequestMatch::{Exact, Mismatch, NoDecision, Unrelated};
+        let a = "dev.app.FIRST";
+        let b = "dev.app.SECOND";
+        let expected = [a, b];
+        let pending = PendingPermissionRequest::new(i32::MAX, &expected).unwrap();
+        let make = |request_code, names: &[&str]| PlatformPermissionResult {
+            request_code,
+            decisions: names
+                .iter()
+                .map(|name| PermissionDecision {
+                    permission: (*name).to_owned(),
+                    state: PermissionState::Other(13),
+                })
+                .collect(),
+        };
+        assert_eq!(pending.classify(&make(7, &[])), Unrelated);
+        assert_eq!(pending.classify(&make(i32::MAX, &[])), NoDecision);
+        assert_eq!(pending.classify(&make(i32::MAX, &[b, a])), Exact);
+        assert_eq!(pending.classify(&make(i32::MAX, &[a])), Mismatch);
+        assert_eq!(pending.classify(&make(i32::MAX, &[a, a])), Mismatch);
+        assert_eq!(pending.classify(&make(i32::MAX, &[a, "dev.app.OTHER"])), Mismatch);
+        assert!(PendingPermissionRequest::new(-1, &[a]).is_err());
+        assert!(PendingPermissionRequest::new(0, &[]).is_err());
+        assert!(PendingPermissionRequest::new(0, &[a, a]).is_err());
+        let expected_single = [a];
+        let single = PendingPermissionRequest::new(7, &expected_single).unwrap();
+        assert_eq!(single.classify(&make(7, &[b])), Mismatch);
+        assert_eq!(single.classify(&make(7, &[a])), Exact);
+
+        let names: Vec<_> = (0..65).map(|index| format!("dev.app.NAME_{index}")).collect();
+        let refs: Vec<_> = names.iter().map(String::as_str).collect();
+        assert!(PendingPermissionRequest::new(7, &refs).is_err());
+        let largest = PendingPermissionRequest::new(7, &refs[..64]).unwrap();
+        assert_eq!(largest.classify(&make(7, &refs[..64])), Exact);
+    }
+
     #[test]
     fn permission_names_are_explicit_identifiers() {
         for good in ["android.permission.INTERNET", "dev.example.OWN"] {

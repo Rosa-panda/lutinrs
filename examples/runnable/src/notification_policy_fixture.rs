@@ -194,19 +194,27 @@ extern "system" fn Java_dev_lutinrs_runnable_CloudPermissionActivity_onRequestPe
     states: *mut c_void,
 ) {
     use lutin_android_bridge::raw::android::PermissionState;
+    use lutin_android_bridge::raw::android::{PendingPermissionRequest, PermissionRequestMatch};
     let outcome = (|| {
         let env = unsafe { Env::from_raw(raw) }.ok()?;
         let names = NonNull::new(names)?;
         let states = NonNull::new(states)?;
         let result = unsafe { env.borrow_platform_permission_results(code, names, states, 1) }.ok()?;
-        match (result.request_code, result.decisions.as_slice()) {
-            (GENERATED_PERMISSION_REQUEST, [entry])
-                if entry.permission == TEST_PERMISSION
-                    && entry.state == PermissionState::Granted =>
+        let requested = [TEST_PERMISSION];
+        let first = PendingPermissionRequest::new(GENERATED_PERMISSION_REQUEST, &requested).ok()?;
+        let second = PendingPermissionRequest::new(OVERLAPPING_PERMISSION_REQUEST, &requested).ok()?;
+        match (
+            first.classify(&result),
+            second.classify(&result),
+            result.decisions.as_slice(),
+        ) {
+            (PermissionRequestMatch::Exact, PermissionRequestMatch::Unrelated, [entry])
+                if entry.state == PermissionState::Granted =>
             {
                 Some(PERMISSION_GRANTED)
             }
-            (OVERLAPPING_PERMISSION_REQUEST, []) => Some(PERMISSION_NO_DECISION),
+            (PermissionRequestMatch::Unrelated, PermissionRequestMatch::NoDecision, []) =>
+                Some(PERMISSION_NO_DECISION),
             _ => None,
         }
     })()

@@ -71,9 +71,13 @@ through `activity_intent`. See the
 Use a fixed small budget appropriate for what you requested. Register the
 expected code and names before calling `request_permissions`: Android can
 call back synchronously with empty arrays when another request is pending.
-Never hold a lock the callback needs across the call. Match the result to
-the request, treat empty as no decision, and recheck live permission before
-using the feature. Use this through normal Android consent and manifest rules.
+Never hold a lock the callback needs across the call.
+`PendingPermissionRequest::new(code, names)` validates up to 64 distinct
+expected names; `pending.classify(&result)` distinguishes an unrelated
+code, an empty completion, an exact set, and a conflicting set without
+allocating or changing the callback order. An exact set means the request
+matches, not that any permission was granted. Recheck live permission
+before using the feature. Use normal Android consent and manifest rules.
 
 ## What was tested
 

@@ -48,7 +48,8 @@ pub use incoming_share::{IncomingImageClipResult, IncomingImageShare, IncomingIm
 #[path = "permissions.rs"]
 mod permissions;
 pub use permissions::{
-    PermissionDecision, PermissionResult, PermissionState, PlatformPermissionResult,
+    PendingPermissionRequest, PermissionDecision, PermissionRequestMatch, PermissionResult,
+    PermissionState, PlatformPermissionResult,
 };
 #[path = "preferences.rs"]
 mod preferences;

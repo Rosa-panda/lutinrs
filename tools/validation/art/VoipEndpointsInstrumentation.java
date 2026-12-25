@@ -1304,6 +1304,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                         "verified framework permission callback dispatched directly to Rust through a generated Activity");
                 result.putString("lutinrs_permission_reentrant_empty",
                         "verified a synchronous empty overlapping permission result and later completion of the original request");
+                result.putString("lutinrs_permission_correlate",
+                        "verified the Rust correlator distinguished the two actual permission request codes and their different outcomes");
             } else {
                 throw new IllegalStateException("unknown notification fixture phase");
             }
