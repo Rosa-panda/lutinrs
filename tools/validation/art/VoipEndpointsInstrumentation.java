@@ -1153,6 +1153,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private boolean proximityFixture;
     private boolean ambientLightFixture;
     private boolean pressureFixture;
+    private boolean gallerySharesheetFixture;
     private boolean magneticFieldFixture;
     private boolean humidityFixture;
     private boolean ambientTemperatureFixture;
@@ -1706,6 +1707,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         proximityFixture = arguments != null && "true".equals(arguments.getString("proximityFixture"));
         ambientLightFixture = arguments != null && "true".equals(arguments.getString("ambientLightFixture"));
         pressureFixture = arguments != null && "true".equals(arguments.getString("pressureFixture"));
+        gallerySharesheetFixture = arguments != null && "true".equals(arguments.getString("gallerySharesheetFixture"));
         magneticFieldFixture = arguments != null && "true".equals(arguments.getString("magneticFieldFixture"));
         humidityFixture = arguments != null && "true".equals(arguments.getString("humidityFixture"));
         ambientTemperatureFixture = arguments != null && "true".equals(arguments.getString("ambientTemperatureFixture"));
@@ -2290,6 +2292,23 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     }
 
     @Override public void onStart() {
+        if (gallerySharesheetFixture) {
+            Bundle result = new Bundle();
+            int code = Activity.RESULT_CANCELED;
+            try {
+                if (android.os.Build.VERSION.SDK_INT != 35)
+                    throw new IllegalStateException("disposable chooser fixture requires API 35");
+                System.loadLibrary("lutinrs_runnable_demo");
+                GallerySharesheetFixture.run(this);
+                result.putString("lutinrs_gallery_sharesheet_real",
+                        "verified cancel preserves one saved GIF and a second UID reads exact bytes after chooser selection");
+                code = Activity.RESULT_OK;
+            } catch (Throwable failure) {
+                result.putString("error", failure.toString());
+            }
+            finish(code, result);
+            return;
+        }
         if (fileAllocationFixture) {
             Bundle result = new Bundle();
             int code = Activity.RESULT_CANCELED;

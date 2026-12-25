@@ -138,7 +138,8 @@ def add_voip_fixture(root, sdk, platform):
     run("javac", "-source", "8", "-target", "8", "-bootclasspath", platform,
         "-d", compiled, source, provider, source.with_name("DocumentGrantClientFixture.java"),
         source.with_name("ClipboardUriFixtureProvider.java"),
-        source.with_name("AudioFocusFixtureActivity.java"))
+        source.with_name("AudioFocusFixtureActivity.java"),
+        source.with_name("GallerySharesheetFixture.java"))
     classes = sorted(compiled.rglob("*.class"))
     run(sdk / "d8", "--min-api", "26", "--lib", platform, "--output", compiled, *classes)
     dex = compiled / "classes.dex"

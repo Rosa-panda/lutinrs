@@ -3,6 +3,14 @@
   <uses-sdk android:minSdkVersion="35" android:targetSdkVersion="35" />
   <application android:label="Disposable document grant fixture">
     <activity android:name=".OfferActivity" android:exported="true" />
+    <activity android:name=".GifReceiverActivity" android:exported="true"
+        android:label="LutinRS Disposable GIF Recipient">
+      <intent-filter>
+        <action android:name="android.intent.action.SEND" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data android:mimeType="image/gif" />
+      </intent-filter>
+    </activity>
     <provider android:name=".SyntheticDocumentProvider"
         android:authorities="dev.lutinrs.document.fixture.provider"
         android:exported="false" android:grantUriPermissions="true" />

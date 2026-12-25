@@ -69,3 +69,14 @@ The provider still applies its own storage and naming rules. This support
 uses Android's documented [RELATIVE_PATH](https://developer.android.com/reference/android/provider/MediaStore.MediaColumns#RELATIVE_PATH)
 hint, not direct filesystem access or an arbitrary output path. API 35
 checks both the unchanged default and a Unicode child name on synthetic rows.
+
+### Disposable API 35 system Sharesheet acceptance
+
+The separate CI emulator probe launches the real Sharesheet for a synthetic
+animated GIF. It checks a permissionless second UID is denied before any
+offer; canceling leaves the same single image and exact bytes. It then
+offers the same receipt again and selects only a uniquely labeled fixture
+inside Android's resolver window. The fixture validates a temporary read
+grant without a write/prefix/persistable grant, exact URI, MIME and GIF
+bytes, and stops. No actual recipient, real media, OEM Sharesheet, Android
+version other than the CI guest, or physical device is tested.

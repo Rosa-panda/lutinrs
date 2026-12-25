@@ -110,3 +110,49 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_publis
     if unsafe { env.byte_array_region_from(output, 0, uri) }.is_err() { return -6; }
     uri.len() as i32
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_GallerySharesheetFixture_publishGif(
+    raw: *mut c_void, _: *mut c_void, context: *mut c_void, input: *mut c_void,
+    length: i32, output: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::android::GalleryImageTarget;
+    if !super::is_virtual_smoke_device() { return -1; }
+    let (Ok(env), Some(context), Some(input), Some(output), Ok(length)) = (
+        unsafe { Env::from_raw(raw) }, NonNull::new(context), NonNull::new(input),
+        NonNull::new(output), usize::try_from(length),
+    ) else { return -2; };
+    let mut storage = [0; 512];
+    let Some(bytes) = storage.get_mut(..length) else { return -3; };
+    if unsafe { env.byte_array_region_into(input, 0, bytes) }.is_err() { return -4; }
+    if !bytes.starts_with(b"GIF89a") { return -5; }
+    let Ok(target) = GalleryImageTarget::pictures_album("lutinrs-chooser-fixture.gif", "LutinRS Chooser CI")
+        else { return -6; };
+    let image = match unsafe { env.publish_gallery_image_to(context, target, GalleryImageFormat::Gif, bytes, length) } {
+        Ok(image) => image,
+        Err(error) => {
+            log::error!("GIF sharesheet fixture publication: {error}");
+            return -7;
+        }
+    };
+    let uri = image.as_uri().as_bytes();
+    if unsafe { env.byte_array_region_from(output, 0, uri) }.is_err() { return -8; }
+    let length = uri.len() as i32;
+    let Ok(mut slot) = GALLERY_RECEIPT.lock() else { return -9; };
+    *slot = Some(image);
+    length
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_GallerySharesheetFixture_offerGif(
+    raw: *mut c_void, class: *mut c_void, activity: *mut c_void, last: u8,
+) -> i32 {
+    Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_offerGalleryReceiptProbe(raw, class, activity, last)
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_GallerySharesheetFixture_clearGifReceipt(
+    _: *mut c_void, _: *mut c_void,
+) {
+    if let Ok(mut slot) = GALLERY_RECEIPT.lock() { let _ = slot.take(); }
+}

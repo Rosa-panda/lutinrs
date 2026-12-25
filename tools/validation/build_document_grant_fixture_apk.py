@@ -25,7 +25,7 @@ def main():
         root = Path(directory)
         compiled = root / "classes"
         compiled.mkdir()
-        sources = [src / "OfferActivity.java", src / "SyntheticDocumentProvider.java"]
+        sources = [src / "OfferActivity.java", src / "SyntheticDocumentProvider.java", src / "GifReceiverActivity.java"]
         run("javac", "-source", "8", "-target", "8", "-bootclasspath", platform,
             "-d", compiled, *sources)
         run(sdk / "d8", "--min-api", "35", "--lib", platform, "--output", root,
