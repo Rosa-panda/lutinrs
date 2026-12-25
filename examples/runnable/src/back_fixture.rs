@@ -175,3 +175,104 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         _ => 5,
     }
 }
+
+const PREDICTIVE_NAME: &str = "Ldev/lutinrs/runnable/OwnPredictiveBackListener;";
+static PREDICTIVE_CLASS: OnceLock<VmGlobalClass<'static, 'static>> = OnceLock::new();
+static PREDICTIVE_PHASES: AtomicI32 = AtomicI32::new(0);
+
+unsafe extern "system" fn back_started(raw: *mut c_void, _: *mut c_void, event: *mut c_void) {
+    use lutin_android_bridge::raw::android::{AppBackEventSnapshot, BackSwipeEdge};
+    let (Ok(env), Some(event)) = (unsafe { Env::from_raw(raw) }, NonNull::new(event)) else { return; };
+    let Ok(Some(main)) = env.android_main_thread() else { return; };
+    if unsafe { main.back_event_snapshot(event) } == Ok(Some(AppBackEventSnapshot {
+        touch: Some([-3.5, 87.0]), progress: 0.0, edge: BackSwipeEdge::Left,
+    })) {
+        PREDICTIVE_PHASES.fetch_or(1, Ordering::Relaxed);
+    }
+}
+
+unsafe extern "system" fn back_progressed(raw: *mut c_void, _: *mut c_void, event: *mut c_void) {
+    use lutin_android_bridge::raw::android::{AppBackEventError, AppBackEventSnapshot, BackSwipeEdge};
+    let (Ok(env), Some(event)) = (unsafe { Env::from_raw(raw) }, NonNull::new(event)) else { return; };
+    let Ok(Some(main)) = env.android_main_thread() else { return; };
+    let bit = match unsafe { main.back_event_snapshot(event) } {
+        Ok(Some(AppBackEventSnapshot {
+            touch: Some([44.25, 10.0]), progress: 0.625, edge: BackSwipeEdge::Right,
+        })) => 2,
+        Ok(Some(AppBackEventSnapshot { touch: None, progress: 1.0, edge: BackSwipeEdge::Left })) => 4,
+        Err(AppBackEventError::InvalidProgress) => 8,
+        _ => 0,
+    };
+    PREDICTIVE_PHASES.fetch_or(bit, Ordering::Relaxed);
+}
+
+unsafe extern "system" fn back_cancelled(_: *mut c_void, _: *mut c_void) {
+    PREDICTIVE_PHASES.fetch_or(16, Ordering::Relaxed);
+}
+
+unsafe extern "system" fn predictive_invoked(raw: *mut c_void, receiver: *mut c_void) {
+    PREDICTIVE_PHASES.fetch_or(32, Ordering::Relaxed);
+    // SAFETY: forwards the exact JNI callback frame to the already checked
+    // registration gate. The unregistered synthetic instance is ignored.
+    unsafe { on_back(raw, receiver) };
+}
+
+fn predictive_class<'env, 'thread>(
+    env: &'env Env<'thread>, loader: NonNull<c_void>,
+) -> Option<lutin_android_bridge::raw::LocalClass<'env, 'thread>> {
+    use lutin_android_bridge::AppBackAnimationCallbacks;
+    let current = env.java_vm().ok()?;
+    // SAFETY: the Android test process has one live ART VM for its lifetime.
+    let stable = unsafe { Vm::from_raw(current.as_raw()) }.ok()?;
+    let vm = VM.get_or_init(|| stable);
+    if vm.as_raw() != current.as_raw() { return None; }
+    if PREDICTIVE_CLASS.get().is_none() {
+        let local = unsafe { env.bind_app_back_animation_class(
+            Some(loader), PREDICTIVE_NAME,
+            include_bytes!(concat!(env!("OUT_DIR"), "/app-back-animation.dex")),
+            AppBackAnimationCallbacks { started: back_started, progressed: back_progressed,
+                cancelled: back_cancelled, invoked: predictive_invoked },
+        ) }.ok()??;
+        PREDICTIVE_CLASS.set(vm.keep_class(&local).ok()?).ok()?;
+    }
+    PREDICTIVE_CLASS.get()?.local(env).ok()
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_makeSyntheticPredictiveBack(
+    raw: *mut c_void, _: *mut c_void, loader: *mut c_void,
+) -> *mut c_void {
+    let (Ok(env), Some(loader)) = (unsafe { Env::from_raw(raw) }, NonNull::new(loader))
+        else { return core::ptr::null_mut(); };
+    if !matches!(env.android_main_thread(), Ok(Some(_))) { return core::ptr::null_mut(); }
+    PREDICTIVE_PHASES.store(0, Ordering::Relaxed);
+    predictive_class(&env, loader).and_then(|class| unsafe { class.alloc_instance() }.ok())
+        .map_or(core::ptr::null_mut(), lutin_android_bridge::raw::LocalInstance::into_raw)
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_predictiveBackPhases(
+    _: *mut c_void, _: *mut c_void,
+) -> i32 {
+    PREDICTIVE_PHASES.load(Ordering::Relaxed)
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_installPredictiveBack(
+    raw: *mut c_void, _: *mut c_void, activity: *mut c_void, loader: *mut c_void,
+) -> i32 {
+    let (Ok(env), Some(activity), Some(loader)) = (
+        unsafe { Env::from_raw(raw) }, NonNull::new(activity), NonNull::new(loader),
+    ) else { return 1; };
+    let Ok(Some(main)) = env.android_main_thread() else { return 2; };
+    let Some(class) = predictive_class(&env, loader) else { return 3; };
+    let Some(vm) = VM.get() else { return 4; };
+    REGISTRATION.with(|slot| {
+        let Ok(mut slot) = slot.try_borrow_mut() else { return 5; };
+        if slot.is_some() { return 6; }
+        let Ok(Some(mut sub)) = (unsafe { main.prepare_app_back(vm, activity, &class) }) else { return 7; };
+        if sub.activate(&main).is_err() { return 8; }
+        *slot = Some(sub);
+        0
+    })
+}

@@ -1159,6 +1159,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private boolean ambientTemperatureFixture;
     private boolean liveAudioFocusFixture;
     private boolean backFixture;
+    private static native Object makeSyntheticPredictiveBack(ClassLoader loader);
+    private static native int predictiveBackPhases();
+    private static native int installPredictiveBack(Activity activity, ClassLoader loader);
     private static native int installOwnBack(Activity activity, ClassLoader loader);
     private static native int prepareDormantBack(Activity activity, ClassLoader loader);
     private static native int activateRetiredBack();
@@ -2270,6 +2273,48 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             }
             if (ownBackClassBindings() != 1)
                 throw new IllegalStateException("Back DEX binding count " + ownBackClassBindings());
+            current = (AudioFocusFixtureActivity) startActivitySync(
+                    new android.content.Intent(getTargetContext(), AudioFocusFixtureActivity.class)
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+            if (!current.awaitWindowFocus()) throw new IllegalStateException("predictive Back window not focused");
+            final AudioFocusFixtureActivity predictiveWindow = current;
+            final int[] predictiveStatus = {-1};
+            runOnMainSync(new Runnable() {
+                @Override public void run() {
+                    Object generated = makeSyntheticPredictiveBack(appLoader);
+                    if (!(generated instanceof android.window.OnBackAnimationCallback)) {
+                        predictiveStatus[0] = -2;
+                        return;
+                    }
+                    android.window.OnBackAnimationCallback callback = (android.window.OnBackAnimationCallback) generated;
+                    callback.onBackStarted(new android.window.BackEvent(-3.5f, 87f, 0f, 0));
+                    callback.onBackProgressed(new android.window.BackEvent(44.25f, 10f, .625f, 1));
+                    callback.onBackProgressed(new android.window.BackEvent(Float.NaN, Float.NaN, 1f, 0));
+                    callback.onBackProgressed(new android.window.BackEvent(8f, 8f, 1.5f, 1));
+                    callback.onBackCancelled();
+                    callback.onBackInvoked(); // unregistered synthetic receiver must not enter the real gate
+                    if (predictiveBackPhases() != 63) {
+                        predictiveStatus[0] = -100 - predictiveBackPhases();
+                        return;
+                    }
+                    predictiveStatus[0] = installPredictiveBack(predictiveWindow, appLoader);
+                }
+            });
+            if (predictiveStatus[0] != 0 || ownBackDeliveries() != count)
+                throw new IllegalStateException("predictive Back synthetic payload or install " + predictiveStatus[0]);
+            sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+            waitForCommittedBack(++count);
+            runOnMainSync(new Runnable() {
+                @Override public void run() {
+                    predictiveStatus[0] = uninstallOwnBack();
+                    predictiveWindow.finish();
+                }
+            });
+            if (predictiveStatus[0] != 0 || !predictiveWindow.awaitDestroyed())
+                throw new IllegalStateException("predictive Back did not retire cleanly");
+            current = null;
+            result.putString("lutinrs_predictive_app_back",
+                    "verified generated predictive Back phases with synthetic payloads and actual registered Back commit");
             result.putString("lutinrs_back_cached_class", "verified one Back DEX binding across two Activities and a dormant registration");
             result.putString("lutinrs_committed_app_back",
                     "verified default Back after explicit unregister and Drop preserving the original Java throwable");

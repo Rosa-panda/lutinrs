@@ -81,8 +81,8 @@ impl MainThread<'_, '_> {
     ///
     /// # Safety
     /// `activity` must be a live Activity belonging to this app and JNI
-    /// frame. `listener_class` is the exact stateless class from the Rust
-    /// Back DEX binding; the application keeps its native code loaded.
+    /// frame. `listener_class` is the exact stateless class from either
+    /// Rust Back DEX binding; the application keeps its native code loaded.
     pub unsafe fn prepare_app_back<'owner, 'vm>(
         &self,
         vm: &'owner Vm<'vm>,

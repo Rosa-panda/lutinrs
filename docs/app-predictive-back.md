@@ -1,0 +1,24 @@
+# Predictive Back for one Android app window (API 34+)
+
+Generate `app_back_animation_spec`, bind the four exact native methods
+and prepare it using the same app-owned `prepare_app_back` registration
+as committed Back. Binding is unavailable below API 34; the existing
+API 33 committed callback path is unchanged. Prepare and activate only
+for the intended live Activity using the Android main-thread proof.
+Use its existing receiver admission and explicit close, including for
+progress that may already have been posted.
+
+After admission, `MainThread::back_event_snapshot` copies absolute
+coordinates, normalized progress, and edge. Both NaN coordinates mean
+no touch location; mixed nonfinite or infinite coordinates and progress
+outside 0–1 are rejected, not clamped. Later or unknown edge codes remain
+distinguishable. This does not collect global gestures, synthesize input,
+or change another window.
+
+[Android OnBackAnimationCallback](https://developer.android.com/reference/android/window/OnBackAnimationCallback),
+[BackEvent](https://developer.android.com/reference/android/window/BackEvent),
+and [AOSP Android 15 implementation](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-15.0.0_r14/core/java/android/window/OnBackAnimationCallback.java)
+define the exact public contract. API 35 uses synthetic BackEvent payloads
+for progress, then exercises one real dispatcher-routed committed Back
+on the registered app window. The fixture does not claim physical edge
+animation, launcher transition behavior, or OEM gesture timing.

@@ -159,6 +159,8 @@ mod communication_audio;
 #[path = "app_back.rs"]
 mod app_back;
 pub use app_back::{AppBackError, AppBackRegistration};
+mod app_back_event;
+pub use app_back_event::{AppBackEventError, AppBackEventSnapshot, BackSwipeEdge};
 
 #[path = "app_audio_focus.rs"]
 mod app_audio_focus;

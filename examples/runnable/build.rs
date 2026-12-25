@@ -75,6 +75,12 @@ fn main() {
     std::fs::write(out.join("audio-focus-listener.dex"), focus_listener)
         .expect("write audio focus listener fixture");
 
+    let predictive = lutin_android_bridge::app_back_animation_spec(
+        "Ldev/lutinrs/runnable/OwnPredictiveBackListener;",
+    ).expect("declare app predictive Back listener").emit_dex().expect("emit app predictive Back listener");
+    std::fs::write(out.join("app-back-animation.dex"), predictive)
+        .expect("write app predictive Back fixture");
+
     let app_back = lutin_android_bridge::app_back_listener_spec(
         "Ldev/lutinrs/runnable/OwnBackListener;",
     ).expect("declare app window Back listener").emit_dex().expect("emit app Back listener");
