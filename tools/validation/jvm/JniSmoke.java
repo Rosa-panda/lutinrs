@@ -35,6 +35,7 @@ public final class JniSmoke {
     private static native int attachmentSharesheet(android.app.Activity activity, boolean launch);
     private static native int dialer(android.app.Activity activity, boolean prefill);
     private static native int notifications(android.app.Activity activity, boolean available);
+    private static native int notificationTap(android.app.Activity activity, int code, int note, boolean enabled);
     private static native int appAudioFocusFixture(android.content.Context context, int scenario);
     private static native int communicationAudioFixture(android.content.Context context, int mode,
             android.media.AudioDeviceInfo exact, android.media.AudioDeviceInfo stale);
@@ -371,6 +372,28 @@ public final class JniSmoke {
                 || !notice.notifications.last.text.equals("内容🦀")
                 || notice.notifications.last.icon != 123 || notice.notifications.last.visibility != 0)
             throw new AssertionError("notification API mismatch");
+        android.app.Activity tapContext = new android.app.Activity();
+        if (notificationTap(tapContext, 41, 10, false) != 0
+                || tapContext.notifications.posts != 0 || android.app.PendingIntent.calls != 0)
+            throw new AssertionError("denied notification made a launch token");
+        tapContext.allowNotifications = true;
+        tapContext.notifications.enabled = true;
+        if (notificationTap(tapContext, 41, 11, true) != 0)
+            throw new AssertionError("first Activity tap not attached");
+        android.app.PendingIntent firstTap = tapContext.notifications.last.contentIntent;
+        if (firstTap == null || firstTap.code != 41
+                || !Integer.valueOf(11).equals(firstTap.intent.fixtureExtra("session")))
+            throw new AssertionError("wrong first tap identity");
+        if (notificationTap(tapContext, 42, 12, true) != 0)
+            throw new AssertionError("second Activity tap not attached");
+        android.app.PendingIntent otherTap = tapContext.notifications.last.contentIntent;
+        if (otherTap == null || otherTap == firstTap || otherTap.code != 42)
+            throw new AssertionError("different session shared a token");
+        if (notificationTap(tapContext, 41, 13, true) != 0
+                || tapContext.notifications.last.contentIntent != firstTap
+                || !Integer.valueOf(13).equals(firstTap.intent.fixtureExtra("session"))
+                || !Integer.valueOf(12).equals(otherTap.intent.fixtureExtra("session")))
+            throw new AssertionError("same-ID replacement corrupted tap identity or extras");
         if (permissionResults(new String[]{"dev.fixture.ONE", "dev.fixture.TWO"}, new int[]{0,-1}, 0) != 0
                 || permissionResults(new String[]{}, new int[]{}, 1) != 0
                 || permissionResults(new String[]{"dev.fixture.ONE"}, new int[]{}, 2) != 0

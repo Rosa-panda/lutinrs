@@ -984,6 +984,30 @@ extern "system" fn Java_JniSmoke_sharesheet(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_notificationTap(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    activity: *mut c_void,
+    code: i32,
+    note: i32,
+    enabled: u8,
+) -> i32 {
+    use raw::android::TextNotification;
+    // SAFETY: current JVM fixture, in-memory Activity and notification manager.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let activity = NonNull::new(activity).unwrap();
+    let main = env.android_main_thread().unwrap().unwrap();
+    let mut intent = unsafe { env.app_intent(activity, "dev.lutinrs.fixture.SessionActivity") }.unwrap();
+    intent.put_int("session", note).unwrap();
+    let spec = TextNotification {
+        id: code, channel_id: "fixture", small_icon: 123, title: "Tap fixture", text: "Only synthetic",
+    };
+    if unsafe { main.post_text_notification_with_activity_tap(
+        activity, spec, core::num::NonZeroI32::new(code).unwrap(), &intent,
+    ) } == Ok(enabled != 0) { 0 } else { 1 }
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_notifications(
     ptr: *mut c_void,
     _: *mut c_void,

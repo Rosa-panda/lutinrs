@@ -70,6 +70,7 @@ set -- "$root/tools/validation/jvm/android/content/SharedPreferences.java" \
     "$root/tools/validation/jvm/android/app/NotificationManager.java" \
     "$root/tools/validation/jvm/android/app/NotificationChannel.java" \
     "$root/tools/validation/jvm/android/app/Notification.java" \
+    "$root/tools/validation/jvm/android/app/PendingIntent.java" \
     "$root/tools/validation/jvm/android/view/Window.java" \
     "$root/tools/validation/jvm/android/view/WindowInsets.java" \
     "$root/tools/validation/jvm/android/view/WindowInsetsController.java" \

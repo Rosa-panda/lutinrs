@@ -160,6 +160,16 @@ impl<'env, 'thread> AppIntent<'env, 'thread> {
         self.value.ptr
     }
 
+    pub(super) fn check_owner(&self, env: &Env<'_>, package: &str) -> Result<(), Error> {
+        if self.value.env.ptr != env.ptr {
+            return Err(Error::WrongVm);
+        }
+        if self.package != package {
+            return Err(Error::InvalidComponentName);
+        }
+        Ok(())
+    }
+
     pub fn put_string(&mut self, key: &str, text: &str) -> Result<(), Error> {
         let env = self.value.env;
         let text = new_key(env, text)?;

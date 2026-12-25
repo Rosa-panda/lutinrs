@@ -17,6 +17,18 @@ public final class Intent {
     private final Map<String,Object> extras = new HashMap<>();
     public Intent() {}
     public Intent(String action) { this.action=action; }
+    public Intent(Intent other) {
+        targetPackage = other.targetPackage;
+        targetClass = other.targetClass;
+        action = other.action;
+        mime = other.mime;
+        data = other.data;
+        category = other.category;
+        syntheticData = other.syntheticData;
+        syntheticFlags = other.syntheticFlags;
+        clipData = other.clipData;
+        extras.putAll(other.extras);
+    }
     public Intent(String action, android.net.Uri data) {
         this.action=action;
         this.data=data;

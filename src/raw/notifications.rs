@@ -1,10 +1,61 @@
 //! Ordinary app-owned local notifications through Android's normal OS policy.
 use super::super::{Env, Error, JValue, LocalClass, OwnedRef};
-use super::{calls::method_id, intent::new_key, MainThread, PermissionState};
+use super::{calls::method_id, intent::new_key, AppIntent, MainThread, PermissionState};
 use core::{
     ffi::{c_void, CStr},
+    num::NonZeroI32,
     ptr::{addr_of, NonNull},
 };
+
+const ACTIVITY_NEW_TASK: i32 = 0x1000_0000;
+const TAP_FLAGS: i32 = 0x4000_0000 | 0x0800_0000 | 0x0400_0000; // ONE_SHOT | UPDATE_CURRENT | IMMUTABLE
+
+unsafe fn activity_tap<'env, 'thread>(
+    env: &'env Env<'thread>,
+    context: NonNull<c_void>,
+    request_code: NonZeroI32,
+    intent: &AppIntent<'_, '_>,
+) -> Result<OwnedRef<'env, 'thread>, Error> {
+    // SAFETY: the caller supplies a live app Context. Reject other JNI frames
+    // and packages before dereferencing the Intent or creating the token.
+    intent.check_owner(env, &unsafe { env.app_package_name(context) }?)?;
+    let class = env.find_class(c"android/content/Intent")?;
+    let args = [JValue { object: intent.intent_ptr().as_ptr() }];
+    // SAFETY: same-environment explicit AppIntent, exact copy constructor.
+    let copy = unsafe { construct(env, &class, c"(Landroid/content/Intent;)V", &args) }?;
+    let add = method_id(env, &class, c"addFlags", c"(I)Landroid/content/Intent;", "tap NEW_TASK")?;
+    let args = [JValue { int: ACTIVITY_NEW_TASK }];
+    // SAFETY: set required launch flag only on the private copy.
+    let copy = unsafe { object_call(env, copy.ptr, add, &args, "tap NEW_TASK") }?;
+    let class = env.find_class(c"android/app/PendingIntent")?;
+    let table = env.ready_table()?;
+    // SAFETY: exact static object call and local deletion parts of JNI.
+    let (lookup, call, delete) = unsafe {
+        (
+            addr_of!((*table).get_static_method_id).read(),
+            addr_of!((*table).call_static_object_method_a).read(),
+            addr_of!((*table).delete_local_ref).read(),
+        )
+    };
+    let lookup = lookup.ok_or(Error::MissingFunction("GetStaticMethodID"))?;
+    let call = call.ok_or(Error::MissingFunction("CallStaticObjectMethodA"))?;
+    let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+    // SAFETY: public PendingIntent.getActivity static signature.
+    let get = unsafe {
+        lookup(env.ptr.as_ptr(), class.0.ptr.as_ptr(), c"getActivity".as_ptr(),
+            c"(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;".as_ptr())
+    };
+    let get = env.checked_pointer(get, "PendingIntent.getActivity")?;
+    let args = [
+        JValue { object: context.as_ptr() },
+        JValue { int: request_code.get() },
+        JValue { object: copy.ptr.as_ptr() },
+        JValue { int: TAP_FLAGS },
+    ];
+    // SAFETY: known own Activity Intent, exact fixed flags, and live Context.
+    let token = unsafe { call(env.ptr.as_ptr(), class.0.ptr.as_ptr(), get.as_ptr(), args.as_ptr()) };
+    env.owned_ref(token, delete, "PendingIntent.getActivity")
+}
 
 /// Initial channel importance. Android and the user retain the final say.
 #[repr(i32)]
@@ -438,6 +489,40 @@ impl MainThread<'_, '_> {
         context: NonNull<c_void>,
         notification: TextNotification<'_>,
     ) -> Result<bool, Error> {
+        // SAFETY: the caller supplies this app's live Context.
+        unsafe { self.post_notification(context, notification, None) }
+    }
+
+    /// Like `post_text_notification`, with an explicit same-app Activity
+    /// target for the user's notification tap. The launch token is immutable
+    /// and one-shot. Assign different stable request codes to independent
+    /// notifications; changing only Intent extras does not split identities.
+    /// Reusing a code for the same component updates that token's extras,
+    /// including tokens already held by the system. Do not put secrets in it.
+    ///
+    /// Android decides whether and how to deliver a later tap. This does not
+    /// start an Activity, request permissions, or implement warm intent routing.
+    ///
+    /// # Safety
+    /// `context` is a live own app Context in the current JNI frame. The
+    /// explicit Intent must address an Activity owned by this application.
+    pub unsafe fn post_text_notification_with_activity_tap(
+        &self,
+        context: NonNull<c_void>,
+        notification: TextNotification<'_>,
+        request_code: NonZeroI32,
+        intent: &AppIntent<'_, '_>,
+    ) -> Result<bool, Error> {
+        // SAFETY: caller supplies same-frame own Context and own Activity target.
+        unsafe { self.post_notification(context, notification, Some((request_code, intent))) }
+    }
+
+    unsafe fn post_notification(
+        &self,
+        context: NonNull<c_void>,
+        notification: TextNotification<'_>,
+        tap: Option<(NonZeroI32, &AppIntent<'_, '_>)>,
+    ) -> Result<bool, Error> {
         if !valid_channel(notification.channel_id) || notification.small_icon == 0 {
             return Err(Error::InvalidNotification);
         }
@@ -501,6 +586,18 @@ impl MainThread<'_, '_> {
             builder = unsafe {
                 object_call(env, builder.ptr, id, &[arg], "Notification.Builder setter")
             }?;
+        }
+        if let Some((request_code, intent)) = tap {
+            // SAFETY: the current app Context is valid and the helper checks package/thread ownership.
+            let token = unsafe { activity_tap(env, context, request_code, intent) }?;
+            let setter = method_id(
+                env, &class, c"setContentIntent",
+                c"(Landroid/app/PendingIntent;)Landroid/app/Notification$Builder;",
+                "Notification.Builder.setContentIntent",
+            )?;
+            let args = [JValue { object: token.ptr.as_ptr() }];
+            // SAFETY: this is an exact live PendingIntent argument for the configured builder.
+            builder = unsafe { object_call(env, builder.ptr, setter, &args, "Notification.Builder.setContentIntent") }?;
         }
         let build = method_id(
             env,

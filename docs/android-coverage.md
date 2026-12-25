@@ -1067,6 +1067,24 @@ a runtime guarantee. The EGL rows use the toolkit's minimum package API;
 a driver probe is still necessary for each extension. Codec, layer and
 Telecom permissions and support remain explicit at the point of use.
 
+### Explicit Activity target for an app notification tap
+
+`post_text_notification_with_activity_tap` attaches a same-app
+Activity Intent as an immutable, one-shot platform launch token.
+It copies the Intent before adding Android's required NEW_TASK launch
+flag. The caller gives each independent target a nonzero stable request
+code: extras alone do not identify distinct
+[PendingIntents](https://developer.android.com/reference/android/app/PendingIntent).
+Reusing a code on the same component deliberately replaces the extras
+of that token. This uses Android's creator-update semantics and is not
+a mechanism for changing anyone else's token. Never put secrets in the
+extra data. A denied notification never prepares a token.
+
+The host fixture verifies unique request-code behavior, update semantics
+and fixed flags. It never sends the token. The API introduces no cold
+or warm routing guarantee; the app is responsible for handling later
+Activity intents.
+
 ### Disposable API 35 notification ledger
 
 The opt-in x86_64 CI APK declares only the notification permission for
