@@ -876,6 +876,44 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int inspectIncomingImageShare(android.content.Intent intent);
     private static native int inspectIncomingImageShares(android.content.Intent intent);
 
+    private static android.content.Intent roundTripSyntheticIntent(android.content.Intent value) {
+        android.os.Parcel parcel = android.os.Parcel.obtain();
+        try {
+            value.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            return android.content.Intent.CREATOR.createFromParcel(parcel);
+        } finally {
+            parcel.recycle();
+        }
+    }
+
+    private static boolean verifyParceledImageShareMetadata() {
+        final String stream = android.content.Intent.EXTRA_STREAM;
+        android.content.Intent single = new android.content.Intent(android.content.Intent.ACTION_SEND)
+                .setType("image/png");
+        single.putExtra(stream, android.net.Uri.parse("content://fixture.shared/%F0%9F%A6%80"));
+        if (inspectIncomingImageShare(roundTripSyntheticIntent(single)) != 5) return false;
+
+        android.content.Intent multiple = new android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE)
+                .setType("image/*");
+        java.util.ArrayList<android.os.Parcelable> values = new java.util.ArrayList<>();
+        values.add(android.net.Uri.parse("content://fixture.shared/one"));
+        values.add(android.net.Uri.parse("content://fixture.shared/two"));
+        values.add(android.net.Uri.parse("content://fixture.shared/one"));
+        multiple.putParcelableArrayListExtra(stream, values);
+        if (inspectIncomingImageShares(roundTripSyntheticIntent(multiple)) != 5) return false;
+
+        values.set(1, new android.content.Intent("verification-only wrong Parcelable"));
+        multiple.putParcelableArrayListExtra(stream, values);
+        try {
+            return inspectIncomingImageShares(roundTripSyntheticIntent(multiple)) == 3;
+        } catch (android.os.BadParcelableException rejectedByTypedPlatform) {
+            // The bridge leaves the platform's original typed decode
+            // exception pending. Refusal must never yield a partial list.
+            return true;
+        }
+    }
+
     private static boolean verifyIncomingImageSharesContract() {
         final android.content.Intent batch = new android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE)
                 .setType("image/*");
@@ -1330,6 +1368,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             result.putString("lutinrs_incoming_image_share", "verified bounded typed single image SEND metadata without dispatch or provider access");
             if (!verifyIncomingImageSharesContract()) throw new IllegalStateException("incoming image share list failed");
             result.putString("lutinrs_incoming_image_shares", "verified bounded typed image SEND_MULTIPLE preserves sender order and rejects invalid lists");
+            if (!verifyParceledImageShareMetadata()) throw new IllegalStateException("parceled image share failed");
+            result.putString("lutinrs_incoming_image_parcel", "verified typed single and ordered multi image metadata from Android-parceled Intents");
             result.putString("lutinrs_own_stable_window_layout", "verified stable system-bar and cutout insets from the current bounds snapshot against Android SDK");
             result.putString("lutinrs_own_window_bounds", "verified current and maximum app window bounds independently against the Android SDK");
             result.putString("lutinrs_own_display_modes",

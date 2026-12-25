@@ -819,6 +819,12 @@ duplicates), and enforces 4096 UTF-16 units per URI and 16,384 total.
 It does not inspect any ClipData fallback, confirm grants, dispatch,
 resolve a provider or open a file.
 
+The API 35 fixtures also serialize synthetic single and ordered batch
+Intents through Android Parcel, then exercise the typed getters on the
+reconstructed objects. A wrong-type element produces no partial result;
+the original Java decode exception, if thrown, is preserved. These
+fixtures still do not deliver an Intent across applications.
+
 ### Explicit single attachment through Android's chooser
 
 `MainThread::show_private_attachment_sharesheet` accepts a concrete MIME
