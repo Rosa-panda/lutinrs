@@ -736,6 +736,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     }
 
     private static native int publishGalleryProbe(Context context, byte[] input, int length, byte[] uri);
+    private static native int publishGalleryRangeProbe(Context context, int fd, int length, byte[] uri);
 
     private static void checkGalleryPublication(Context context) throws IOException {
         java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
@@ -751,6 +752,34 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         byte[] expected = buffer.toByteArray();
         byte[] uriBuffer = new byte[16384];
         int count = publishGalleryProbe(context, expected, expected.length, uriBuffer);
+        checkPublishedGalleryRow(context, expected, uriBuffer, count);
+
+        java.io.File staged = java.io.File.createTempFile("gallery-source-", ".bin", context.getCacheDir());
+        try {
+            try (java.io.FileOutputStream stream = new java.io.FileOutputStream(staged)) {
+                stream.write(new byte[] {11, 12, 13});
+                stream.write(expected);
+                stream.write(new byte[] {14, 15});
+            }
+            try (android.os.ParcelFileDescriptor source = android.os.ParcelFileDescriptor.open(
+                    staged, android.os.ParcelFileDescriptor.MODE_READ_ONLY)) {
+                try {
+                    android.system.Os.lseek(source.getFileDescriptor(), 1, OsConstants.SEEK_SET);
+                    int written = publishGalleryRangeProbe(context, source.getFd(), expected.length, uriBuffer);
+                    checkPublishedGalleryRow(context, expected, uriBuffer, written);
+                    if (android.system.Os.lseek(source.getFileDescriptor(), 0, OsConstants.SEEK_CUR) != 1)
+                        throw new IllegalStateException("source cursor changed");
+                } catch (ErrnoException failure) {
+                    throw new IOException(failure);
+                }
+            }
+        } finally {
+            if (!staged.delete()) throw new IllegalStateException("gallery fixture source remained");
+        }
+    }
+
+    private static void checkPublishedGalleryRow(Context context, byte[] expected, byte[] uriBuffer, int count)
+            throws IOException {
         if (count <= 0) throw new IllegalStateException("gallery publication failed: " + count);
         android.net.Uri uri = android.net.Uri.parse(new String(
                 uriBuffer, 0, count, java.nio.charset.StandardCharsets.UTF_8));
@@ -1769,6 +1798,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             }
             if (rustFocus[0] != 0) throw new IllegalStateException("Rust focus-only request " + rustFocus[0]);
             checkGalleryPublication(foreground.getApplicationContext());
+            result.putString("lutinrs_gallery_file_range",
+                    "verified bounded app file range publication without changing source cursor");
             checkGalleryRollback(foreground.getApplicationContext());
             result.putString("lutinrs_gallery_rollback",
                     "verified one-row rollback and original errors for open write and commit failures");

@@ -31,3 +31,12 @@ The separate failure fixture wraps an in-process, unregistered provider via
 It checks open refusal with an independent rollback throwable, a native write
 refusal with a read-only descriptor, and a zero-row update after writing.
 Only its synthetic URI and its own private fixture files are involved.
+
+For an image already stored in an app-owned regular file, use
+`Env::publish_gallery_image_file_range`. Supply an explicit file offset and
+length, a byte budget, and reusable scratch. Positioned reads preserve the
+source cursor; the caller must keep the source stable until return. Short
+source reads are handled incrementally, and premature EOF rolls back. The
+[Unix FileExt::read_at contract](https://doc.rust-lang.org/std/os/unix/fs/trait.FileExt.html#tymethod.read_at)
+does not use or move the shared cursor. No image-sized buffer or implicit
+re-encoding is needed.

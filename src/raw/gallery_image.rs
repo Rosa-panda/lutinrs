@@ -2,7 +2,7 @@
 use super::super::{Env, Error, JValue};
 use super::{calls::{copy_string_bounded, method_id, object_no_args}, intent::new_key};
 use core::{ffi::c_void, ptr::{self, addr_of, NonNull}};
-use std::{io::{self, Write}, os::fd::BorrowedFd};
+use std::{fs::File, io::{self, Write}, os::{fd::BorrowedFd, unix::fs::FileExt}};
 
 /// Encoding of already-encoded caller-owned bytes. No decoding or transcoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +32,14 @@ impl GalleryImageFormat {
     }
 }
 
+/// Exact byte range of a stable, app-owned regular source file.
+#[derive(Debug, Clone, Copy)]
+pub struct GalleryImageFileRange<'file> {
+    pub file: &'file File,
+    pub offset: u64,
+    pub length: u64,
+}
+
 /// Exact URI of the new row, not a filesystem path or a grant to other apps.
 #[derive(Debug)]
 pub struct PublishedGalleryImage(String);
@@ -46,6 +54,9 @@ pub enum GalleryImageError {
     InvalidDisplayName,
     EmptyImage,
     ByteLimitExceeded,
+    InvalidSourceRange,
+    EmptyScratch,
+    Source(io::Error),
     Bridge(Error),
     Write(io::Error),
     UnexpectedUpdateCount(i32),
@@ -62,6 +73,9 @@ impl core::fmt::Display for GalleryImageError {
             Self::InvalidDisplayName => f.write_str("expected a bounded image filename with its encoding's extension"),
             Self::EmptyImage => f.write_str("image bytes are empty"),
             Self::ByteLimitExceeded => f.write_str("image exceeds caller's publication limit"),
+            Self::InvalidSourceRange => f.write_str("source must be a regular file and contain the complete signed-offset range"),
+            Self::EmptyScratch => f.write_str("image publication requires nonempty scratch storage"),
+            Self::Source(error) => write!(f, "reading app gallery image source: {error}"),
             Self::Bridge(error) => write!(f, "Android MediaStore: {error}"),
             Self::Write(error) => write!(f, "writing pending MediaStore image: {error}"),
             Self::UnexpectedUpdateCount(count) => write!(f, "publishing one MediaStore image updated {count} rows"),
@@ -95,6 +109,40 @@ impl Env<'_> {
         if !format.valid_name(name) { return Err(GalleryImageError::InvalidDisplayName); }
         if bytes.is_empty() { return Err(GalleryImageError::EmptyImage); }
         if bytes.len() > byte_limit { return Err(GalleryImageError::ByteLimitExceeded); }
+        // SAFETY: caller supplies this app's live Context and authorized bytes.
+        unsafe { self.publish_gallery_image_with(context, name, format,
+            |mut file| file.write_all(bytes).map_err(GalleryImageError::Write)) }
+    }
+
+    /// Publish just one range of a regular file via caller-provided scratch.
+    /// The source cursor is unchanged. Work is synchronous and the library
+    /// never allocates an image-sized buffer. Keep source bytes stable until
+    /// return; a concurrent shrink detected as early EOF rolls back.
+    ///
+    /// # Safety
+    /// Supply this app's live Context in this JNI frame and an app-owned file
+    /// range the user explicitly intended to publish to shared storage.
+    pub unsafe fn publish_gallery_image_file_range(
+        &self, context: NonNull<c_void>, name: &str, format: GalleryImageFormat,
+        source: GalleryImageFileRange<'_>, byte_limit: u64, scratch: &mut [u8],
+    ) -> Result<PublishedGalleryImage, GalleryImageError> {
+        if !format.valid_name(name) { return Err(GalleryImageError::InvalidDisplayName); }
+        if source.length == 0 { return Err(GalleryImageError::EmptyImage); }
+        if source.length > byte_limit { return Err(GalleryImageError::ByteLimitExceeded); }
+        if scratch.is_empty() { return Err(GalleryImageError::EmptyScratch); }
+        let end = source.offset.checked_add(source.length)
+            .filter(|&end| end <= i64::MAX as u64).ok_or(GalleryImageError::InvalidSourceRange)?;
+        let metadata = source.file.metadata().map_err(GalleryImageError::Source)?;
+        if !metadata.is_file() || end > metadata.len() { return Err(GalleryImageError::InvalidSourceRange); }
+        // SAFETY: the same publication contract as the byte-slice entry point.
+        unsafe { self.publish_gallery_image_with(context, name, format,
+            |mut file| copy_image_range(source, scratch, &mut file)) }
+    }
+
+    unsafe fn publish_gallery_image_with(
+        &self, context: NonNull<c_void>, name: &str, format: GalleryImageFormat,
+        write: impl FnOnce(File) -> Result<(), GalleryImageError>,
+    ) -> Result<PublishedGalleryImage, GalleryImageError> {
         let api = self.android_api_level()?;
         if api < 29 { return Err(GalleryImageError::UnsupportedApi(api)); }
 
@@ -190,7 +238,7 @@ impl Env<'_> {
                 call_ok()?;
                 if raw < 0 { return Err(Error::NullResult("MediaStore open fd").into()); }
                 let fd = unsafe { BorrowedFd::borrow_raw(raw) }.try_clone_to_owned().map_err(GalleryImageError::Write)?;
-                std::fs::File::from(fd).write_all(bytes).map_err(GalleryImageError::Write)
+                write(File::from(fd))
             })();
             // SAFETY: exact PFD close, once, after the Rust duplicate dropped.
             let closed = unsafe { self.finish_void_preserving_exception(descriptor.ptr, close) };
@@ -224,9 +272,53 @@ impl Env<'_> {
     }
 }
 
+fn copy_image_range(
+    source: GalleryImageFileRange<'_>, scratch: &mut [u8], destination: &mut impl Write,
+) -> Result<(), GalleryImageError> {
+    let mut offset = source.offset;
+    let mut remaining = source.length;
+    while remaining != 0 {
+        let chunk = remaining.min(scratch.len().min(256 * 1024) as u64) as usize;
+        let read = match source.file.read_at(&mut scratch[..chunk], offset) {
+            Ok(0) => return Err(GalleryImageError::Source(io::ErrorKind::UnexpectedEof.into())),
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(GalleryImageError::Source(error)),
+        };
+        destination.write_all(&scratch[..read]).map_err(GalleryImageError::Write)?;
+        offset += read as u64;
+        remaining -= read as u64;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn positioned_gallery_copy_checks_short_source_and_keeps_cursor() {
+        use std::io::{Seek, SeekFrom};
+        let path = std::env::temp_dir().join(format!("lutinrs-gallery-range-{}", std::process::id()));
+        let mut file = std::fs::OpenOptions::new().read(true).write(true).create_new(true)
+            .open(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        file.write_all(b"pre\x01\x02\x03\x04tail").unwrap();
+        file.seek(SeekFrom::Start(1)).unwrap();
+        let source = GalleryImageFileRange { file: &file, offset: 3, length: 4 };
+        let mut result = Vec::new();
+        copy_image_range(source, &mut [0; 3], &mut result).unwrap();
+        assert_eq!(result, [1, 2, 3, 4]);
+        assert_eq!(file.stream_position().unwrap(), 1);
+        file.set_len(6).unwrap();
+        result.clear();
+        assert!(matches!(
+            copy_image_range(source, &mut [0; 2], &mut result),
+            Err(GalleryImageError::Source(error)) if error.kind() == io::ErrorKind::UnexpectedEof
+        ));
+        assert_eq!(result, [1, 2, 3]);
+        assert_eq!(file.stream_position().unwrap(), 1);
+    }
 
     #[test]
     fn names_are_bounded_and_encoding_specific() {

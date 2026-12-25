@@ -49,3 +49,38 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_publis
         _ => -2,
     }
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_publishGalleryRangeProbe(
+    raw: *mut c_void, _: *mut c_void, context: *mut c_void,
+    fd: i32, length: i32, output: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::android::GalleryImageFileRange;
+    use std::os::fd::BorrowedFd;
+    let (Ok(env), Some(context), Some(output), Ok(length)) = (
+        unsafe { Env::from_raw(raw) }, NonNull::new(context), NonNull::new(output), u64::try_from(length),
+    ) else { return -1; };
+    if fd < 0 { return -2; }
+    // SAFETY: the test caller keeps its private source descriptor open.
+    let Ok(owned) = (unsafe { BorrowedFd::borrow_raw(fd) }).try_clone_to_owned() else { return -3; };
+    let file = std::fs::File::from(owned);
+    let source = GalleryImageFileRange { file: &file, offset: 3, length };
+    let mut scratch = [0; 7];
+    if !matches!(unsafe {
+        env.publish_gallery_image_file_range(context, "lutinrs-range.png", GalleryImageFormat::Png,
+            GalleryImageFileRange { offset: u64::MAX, ..source }, length, &mut scratch)
+    }, Err(GalleryImageError::InvalidSourceRange)) { return -4; }
+    let image = match unsafe {
+        env.publish_gallery_image_file_range(context, "lutinrs-range.png", GalleryImageFormat::Png,
+            source, length, &mut scratch)
+    } {
+        Ok(image) => image,
+        Err(error) => {
+            log::error!("MediaStore range publication fixture: {error}");
+            return -5;
+        }
+    };
+    let uri = image.as_uri().as_bytes();
+    if unsafe { env.byte_array_region_from(output, 0, uri) }.is_err() { return -6; }
+    uri.len() as i32
+}
