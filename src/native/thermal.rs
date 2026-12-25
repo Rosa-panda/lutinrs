@@ -259,6 +259,14 @@ impl ThermalObserver {
         self.0.snapshot()
     }
 }
+/// Result of a bounded wait on one app-owned thermal subscription.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ThermalNotificationWait {
+    Updated(NativeThermalSnapshot),
+    Cancelled,
+    TimedOut,
+}
+
 /// Single read-side readiness owner for a thermal monitor. Readiness
 /// coalesces changes: consume the latest snapshot, not an event per level.
 pub struct ThermalNotifications {
@@ -284,6 +292,31 @@ impl ThermalNotifications {
             return Err(error);
         }
         Ok(pending.then(|| self.state.snapshot()))
+    }
+
+    /// Block only the calling app worker until the budget expires. If both
+    /// signals are ready in the same native observation, cancellation wins
+    /// and neither signal is consumed. Drain cancellation explicitly before
+    /// waiting again. A concurrent status update can produce another hint
+    /// for the latest snapshot; this is not a history of status events.
+    pub fn wait_latest_cancellable(
+        &mut self,
+        timeout: Duration,
+        cancellation: &super::NativeEventCounter,
+    ) -> std::io::Result<ThermalNotificationWait> {
+        use super::NativeCounterWait;
+        if let Some(error) = self.state.notification_error() {
+            return Err(error);
+        }
+        let outcome = self.counter.wait_take_cancellable(timeout, cancellation)?;
+        if let Some(error) = self.state.notification_error() {
+            return Err(error);
+        }
+        Ok(match outcome {
+            NativeCounterWait::Count(_) => ThermalNotificationWait::Updated(self.state.snapshot()),
+            NativeCounterWait::Cancelled => ThermalNotificationWait::Cancelled,
+            NativeCounterWait::TimedOut => ThermalNotificationWait::TimedOut,
+        })
     }
 }
 

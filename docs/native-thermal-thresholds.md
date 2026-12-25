@@ -43,3 +43,9 @@ the ordinary read-only snapshot remains available. The Linux test covers
 coalescing and duplicate suppression with synthetic updates. The Android
 fixture checks real Looper wake-up and drain on monitor close, not a
 hardware-induced thermal transition or a battery/performance improvement.
+
+A dedicated worker without a Looper may instead use
+`wait_latest_cancellable` with a finite budget and its separate app-owned
+cancellation counter. If both counters are ready, cancellation leaves
+both untouched. After draining cancellation explicitly, a worker can
+consume the pending snapshot, including a terminal closed snapshot.

@@ -2546,13 +2546,25 @@ fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> 
                                 _ => break,
                             }
                         }
-                        if !ready
-                            || !notifications.try_take_latest()?.is_some_and(|sample| sample.closed)
-                            || notifications.try_take_latest()?.is_some()
-                        {
-                            return Err("thermal close notification did not wake and drain exactly once".into());
+                        if !ready {
+                            return Err("thermal close notification did not wake the looper".into());
                         }
-                        log::info!("LutinRS verified native thermal listener lifecycle with looper-readable close notification");
+                        use lutin_android_bridge::native::{NativeEventCounter, ThermalNotificationWait};
+                        let mut cancel = NativeEventCounter::new()?;
+                        let permit = core::num::NonZeroU64::MIN;
+                        let _ = cancel.sender()?.notify(permit)?;
+                        let wait = std::time::Duration::from_millis(250);
+                        if notifications.wait_latest_cancellable(wait, &cancel)? != ThermalNotificationWait::Cancelled
+                            || cancel.try_take()? != Some(permit)
+                            || !matches!(notifications.wait_latest_cancellable(wait, &cancel)?,
+                                ThermalNotificationWait::Updated(snapshot) if snapshot.closed)
+                            || notifications.try_take_latest()?.is_some()
+                            || notifications.wait_latest_cancellable(std::time::Duration::ZERO, &cancel)?
+                                != ThermalNotificationWait::TimedOut
+                        {
+                            return Err("thermal close notification not preserved across cancellation".into());
+                        }
+                        log::info!("LutinRS verified native thermal listener lifecycle with looper-readable close notification and cancellation-preserved drain");
                     }
                     Err(
                         NativeThermalError::Unavailable
