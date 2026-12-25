@@ -116,6 +116,7 @@ mod metrics;
 pub use metrics::ResourceMetrics;
 #[path = "clipboard.rs"]
 mod clipboard;
+pub use clipboard::ClipboardImageOffer;
 #[path = "voip_handshake.rs"]
 mod voip_handshake;
 pub use voip_handshake::{VoipDisconnectCause, VoipHandshake, VoipHandshakeError};

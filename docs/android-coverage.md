@@ -555,6 +555,30 @@ clipboard ABI stub, including empty and non-text items and Unicode; the
 test never touches an OS clipboard. Real Android user-initiated UI
 acceptance remains separate.
 
+### Image paste offer without reading clipboard content
+
+On API 26+, `MainThread::clipboard_image_offer` is a foreground UI
+query, not a paste. It requests only
+[`getPrimaryClipDescription`](https://developer.android.com/reference/android/content/ClipboardManager#getPrimaryClipDescription()),
+asks the platform to match `image/*`, and returns the
+[description's wall-clock copy time](https://developer.android.com/reference/android/content/ClipDescription#getTimestamp())
+when positive. Android may return no description when the app lacks focus.
+That case, no clip, and a MIME mismatch are not reported as distinct
+clipboard states. Implementation behavior was cross-checked against
+[Android 15 AOSP ClipDescription](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/content/ClipDescription.java).
+
+The offer neither reads a clip item nor proves that one can be pasted.
+Do not treat the timestamp as identity or authorization to read content.
+No polling, listeners, payload reads, or provider access are performed.
+The host fixture's payload getter fails if called during the metadata
+query. The fixture covers null, MIME mismatch, zero, a timestamp above
+32 bits, and propagation of the original Java exception. It does not
+touch an OS clipboard. The opt-in Android API 35 test runs only on the
+disposable CI emulator with its fixture Activity focused. It refuses an
+existing clipboard description, writes only synthetic test data, and tests
+the image description, non-image refusal and cleanup without reading a
+payload, opening a provider or using a personal device.
+
 ### Explicit app-owned Intent construction
 
 Typed string, integer, long and boolean extras and a custom action can

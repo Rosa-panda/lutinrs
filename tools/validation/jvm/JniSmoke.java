@@ -103,6 +103,7 @@ public final class JniSmoke {
     private static native int permissionResults(String[] names, int[] results, int mode);
     private static native int activityThread(android.app.Activity activity);
     private static native int clipboard(android.app.Activity activity, boolean nonText);
+    private static native long clipboardImageOffer(android.app.Activity activity);
     private static native int cameraConcurrentStreams(android.content.Context context, int scenario);
     private static native int cameraPair(android.content.Context context, int scenario);
     private static native int incomingDialFixture(android.content.Intent intent, int scenario);
@@ -382,6 +383,28 @@ public final class JniSmoke {
             .setPrimaryClip(android.content.ClipData.nonTextFixture());
         if (clipboard(clipboardActivity, true) != 0)
             throw new AssertionError("non-text clipboard not ignored");
+        android.content.ClipboardManager metadataClipboard =
+            (android.content.ClipboardManager) clipboardActivity.getSystemService("clipboard");
+        metadataClipboard.descriptionFixture(null, false);
+        if (clipboardImageOffer(clipboardActivity) != -1)
+            throw new AssertionError("absent clipboard description");
+        metadataClipboard.descriptionFixture(new android.content.ClipDescription("text/plain", 123), false);
+        if (clipboardImageOffer(clipboardActivity) != -1)
+            throw new AssertionError("clipboard MIME mismatch");
+        metadataClipboard.descriptionFixture(new android.content.ClipDescription("image/png", 0), false);
+        if (clipboardImageOffer(clipboardActivity) != 0)
+            throw new AssertionError("clipboard zero timestamp");
+        metadataClipboard.descriptionFixture(new android.content.ClipDescription("image/webp", 1760000000123L), false);
+        if (clipboardImageOffer(clipboardActivity) != 1760000000123L)
+            throw new AssertionError("clipboard timestamp narrowed");
+        metadataClipboard.descriptionFixture(null, true);
+        try {
+            clipboardImageOffer(clipboardActivity);
+            throw new AssertionError("clipboard exception swallowed");
+        } catch (IllegalStateException expected) {
+            if (!"description fixture error".equals(expected.getMessage())) throw expected;
+        }
+
 
         if (appIntents(fixtureActivity) != 0
                 || !fixtureActivity.lastBroadcast.targetPackage.equals("dev.lutinrs.fixture")

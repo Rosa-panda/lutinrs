@@ -801,6 +801,24 @@ extern "system" fn Java_JniSmoke_appIntents(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_clipboardImageOffer(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    activity: *mut c_void,
+) -> i64 {
+    // SAFETY: actual JVM frame, using the in-memory clipboard ABI fixture.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let main = env.android_main_thread().unwrap().unwrap();
+    let activity = NonNull::new(activity).unwrap();
+    match unsafe { main.clipboard_image_offer(activity) } {
+        Ok(Some(offer)) => offer.copied_at_unix_millis.unwrap_or(0),
+        Ok(None) => -1,
+        Err(raw::Error::PendingException) => -2,
+        Err(error) => panic!("clipboard image metadata ABI: {error}"),
+    }
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_clipboard(
     ptr: *mut c_void,
     _: *mut c_void,

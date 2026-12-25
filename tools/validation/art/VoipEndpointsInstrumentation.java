@@ -869,6 +869,33 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int ownBackDeliveries();
     private static native int ownBackClassBindings();
     private static native AudioManager.OnAudioFocusChangeListener newLiveAudioFocusFixture(ClassLoader loader);
+    private static native long readClipboardImageOffer(Activity activity);
+    private boolean disposableClipboardFixture;
+
+    private static boolean verifyOwnSyntheticClipboardOffer(Activity activity) {
+        if (!activity.hasWindowFocus()) return false;
+        android.content.ClipboardManager manager =
+            activity.getSystemService(android.content.ClipboardManager.class);
+        // Refuse to overwrite an existing clip, even in the disposable AVD.
+        // This does not read or save the contents of that clip.
+        if (manager == null || manager.getPrimaryClipDescription() != null) return false;
+        final String label = "lutinrs disposable clipboard metadata";
+        try {
+            manager.setPrimaryClip(new android.content.ClipData(
+                    label, new String[] {"image/png"}, new android.content.ClipData.Item("synthetic fixture")));
+            android.content.ClipDescription expected = manager.getPrimaryClipDescription();
+            if (expected == null || expected.getTimestamp() <= 0
+                    || readClipboardImageOffer(activity) != expected.getTimestamp()) return false;
+            manager.setPrimaryClip(android.content.ClipData.newPlainText(label, "synthetic fixture"));
+            if (readClipboardImageOffer(activity) != -1) return false;
+        } finally {
+            android.content.ClipDescription current = manager.getPrimaryClipDescription();
+            if (current != null && android.text.TextUtils.equals(current.getLabel(), label)) {
+                manager.clearPrimaryClip();
+            }
+        }
+        return manager.getPrimaryClipDescription() == null && readClipboardImageOffer(activity) == -1;
+    }
     private static native void armLiveAudioFocusFixture(int handlerTid);
     private static native int liveAudioFocusPhase();
     private static native int verifyRustFocusOnlyRequest(Context context, ClassLoader loader);
@@ -885,6 +912,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         super.onCreate(arguments);
         documentGrantPhase = arguments == null ? null : arguments.getString("documentGrantPhase");
         liveAudioFocusFixture = arguments != null && "true".equals(arguments.getString("liveAudioFocusFixture"));
+        disposableClipboardFixture = arguments != null
+                && "true".equals(arguments.getString("disposableClipboardFixture"));
         backFixture = arguments != null && "true".equals(arguments.getString("backFixture"));
         proximityFixture = arguments != null && "true".equals(arguments.getString("proximityFixture"));
         ambientLightFixture = arguments != null && "true".equals(arguments.getString("ambientLightFixture"));
@@ -976,6 +1005,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             final boolean[] windowMetrics = {false};
             final boolean[] stableLayout = {false};
             final boolean[] screenFlag = {false};
+            final boolean[] clipboardMetadata = {false};
             final int[] rustFocus = {-1};
             runOnMainSync(new Runnable() {
                 @Override public void run() {
@@ -983,9 +1013,16 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                     windowMetrics[0] = compareWindowMetrics(foreground);
                     stableLayout[0] = compareStableWindowLayout(foreground);
                     screenFlag[0] = verifyKeepScreenOn(foreground);
+                    if (disposableClipboardFixture) {
+                        clipboardMetadata[0] = verifyOwnSyntheticClipboardOffer(foreground);
+                    }
                     rustFocus[0] = verifyRustFocusOnlyRequest(foreground, foreground.getClassLoader());
                 }
             });
+            if (disposableClipboardFixture) {
+                if (!clipboardMetadata[0]) throw new IllegalStateException("clipboard description fixture failed");
+                result.putString("lutinrs_clipboard_image_offer", "verified foreground synthetic clip MIME and copy time through metadata only on API 35");
+            }
             if (rustFocus[0] != 0) throw new IllegalStateException("Rust focus-only request " + rustFocus[0]);
             if (!displayModes[0]) throw new IllegalStateException("Rust display mode catalog differs from SDK");
             if (!windowMetrics[0]) throw new IllegalStateException("Rust window bounds differ from SDK");

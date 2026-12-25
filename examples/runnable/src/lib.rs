@@ -9251,6 +9251,23 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_readClipboardImageOffer(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    activity: *mut c_void,
+) -> i64 {
+    // SAFETY: the dedicated disposable emulator passes its own live foreground Activity.
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return -2 };
+    let Ok(Some(main)) = env.android_main_thread() else { return -3 };
+    let Some(activity) = NonNull::new(activity) else { return -4 };
+    match unsafe { main.clipboard_image_offer(activity) } {
+        Ok(Some(offer)) => offer.copied_at_unix_millis.unwrap_or(0),
+        Ok(None) => -1,
+        Err(_) => -5,
+    }
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyLocalIntArray(
     ptr: *mut c_void, _: *mut c_void, values: *mut c_void, wrong: *mut c_void,
 ) -> i32 {

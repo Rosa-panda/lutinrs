@@ -5,7 +5,7 @@ readonly component=dev.lutinrs.runnable/dev.lutinrs.runnable.VoipEndpointsInstru
 adb_ci() { timeout 35 adb -s emulator-5554 "$@"; }
 [[ $(adb_ci shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
 [[ $(adb_ci shell getprop ro.build.version.sdk | tr -d '\r') == 35 ]]
-result=$(adb_ci shell am instrument -w -r -e liveAudioFocusFixture true "$component" | tr -d '\r')
+result=$(adb_ci shell am instrument -w -r -e liveAudioFocusFixture true -e disposableClipboardFixture true "$component" | tr -d '\r')
 printf '%s\n' "$result"
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_live_audio_focus=verified Android loss and regain on the intended native listener Handler without playback' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_focus_only_request=verified Rust app focus-only prepare request and abandon on the foreground emulator Activity' <<< "$result")" = 1
@@ -21,6 +21,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_jni_float_double_regions=veri
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_jni_char_region=verified bounded Java char array regions preserve surrogate and zero code units on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_jni_boolean_region=verified bounded Java boolean array regions reject noncanonical JNI bytes before writing on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_jni_local_int_array=verified one validated local int array supports repeated bounded reads and writes on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_clipboard_image_offer=verified foreground synthetic clip MIME and copy time through metadata only on API 35' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_focus_pcm_gate=verified focus-owned AAudio gate stays pending before start and is retired on abandon' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_live_audio_focus_permanent=verified native permanent loss and no regain in a bounded check after replacement release' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_output_performance=verified native none preference and negotiated none for an unstarted output' <<< "$result")" = 1

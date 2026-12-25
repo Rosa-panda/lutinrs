@@ -1,4 +1,4 @@
-//! Plain-text clipboard copy/paste for an explicit app UI action only.
+//! Foreground clipboard operations for explicit app UI actions.
 //! No listener, background polling, coercion, provider or URI resolution.
 use super::super::{Env, Error, JValue, OwnedRef};
 use super::{
@@ -50,7 +50,94 @@ unsafe fn manager<'env, 'thread>(
     env.owned_ref(value, delete, "Context clipboard service")
 }
 
+/// Image MIME metadata exposed by the platform for the current primary clip.
+///
+/// This does not prove that the clip contains a usable image or identify a
+/// future clipboard read. A clip can be replaced before the user pastes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClipboardImageOffer {
+    /// Platform wall-clock copy time in milliseconds since the Unix epoch.
+    /// `None` means the description carried no positive copy time.
+    pub copied_at_unix_millis: Option<i64>,
+}
+
 impl MainThread<'_, '_> {
+    /// Query Android's current primary clip description for `image/*`.
+    ///
+    /// Returns `None` when no compatible description is observable; this
+    /// cannot distinguish missing clipboard data from lack of focus. Does
+    /// not read the clip payload, open URIs, or subscribe to changes.
+    /// Available on API 26+ (for the copy timestamp).
+    ///
+    /// # Safety
+    /// `context` must be a live foreground app Context in this JNI frame.
+    /// Call only in response to an app UI action that can offer an image
+    /// paste; do not poll or log the returned metadata.
+    pub unsafe fn clipboard_image_offer(
+        &self,
+        context: NonNull<c_void>,
+    ) -> Result<Option<ClipboardImageOffer>, Error> {
+        let env = self.env();
+        // SAFETY: caller guarantees a live app Context.
+        let clipboard = unsafe { manager(env, context) }?;
+        let clipboard_class = env.find_class(c"android/content/ClipboardManager")?;
+        // SAFETY: exact public, nullable description getter. It does not
+        // request ClipData or the URI grants associated with payload reads.
+        let description = match unsafe {
+            object_no_args(
+                env,
+                clipboard.ptr,
+                &clipboard_class,
+                c"getPrimaryClipDescription",
+                c"()Landroid/content/ClipDescription;",
+                "ClipboardManager.getPrimaryClipDescription",
+            )
+        } {
+            Ok(value) => value,
+            Err(Error::NullResult(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let class = env.find_class(c"android/content/ClipDescription")?;
+        let image_pattern = new_key(env, "image/*")?;
+        let table = env.ready_table()?;
+        // SAFETY: these are the exact typed JNI Boolean and Long slots.
+        let (call_boolean, call_long) = unsafe {
+            (
+                addr_of!((*table).call_boolean_method_a).read(),
+                addr_of!((*table).call_long_method_a).read(),
+            )
+        };
+        let call_boolean = call_boolean.ok_or(Error::MissingFunction("CallBooleanMethodA"))?;
+        let has_mime_type = method_id(
+            env, &class, c"hasMimeType", c"(Ljava/lang/String;)Z", "ClipDescription.hasMimeType",
+        )?;
+        let args = [JValue { object: image_pattern.ptr.as_ptr() }];
+        // SAFETY: live ClipDescription, exact method, and one live String argument.
+        let matches = unsafe {
+            call_boolean(env.ptr.as_ptr(), description.ptr.as_ptr(), has_mime_type.as_ptr(), args.as_ptr())
+        };
+        if env.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        if matches == 0 {
+            return Ok(None);
+        }
+        let call_long = call_long.ok_or(Error::MissingFunction("CallLongMethodA"))?;
+        let get_timestamp = method_id(
+            env, &class, c"getTimestamp", c"()J", "ClipDescription.getTimestamp",
+        )?;
+        // SAFETY: exact no-argument Long getter on this same description.
+        let timestamp = unsafe {
+            call_long(env.ptr.as_ptr(), description.ptr.as_ptr(), get_timestamp.as_ptr(), core::ptr::null())
+        };
+        if env.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        Ok(Some(ClipboardImageOffer {
+            copied_at_unix_millis: (timestamp > 0).then_some(timestamp),
+        }))
+    }
+
     /// Copy plain text when the person explicitly invokes an app copy action.
     /// Android owns the clipboard and its access/visibility policy. Do not
     /// use this to copy secrets automatically or log the provided text.
