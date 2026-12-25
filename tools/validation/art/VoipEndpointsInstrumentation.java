@@ -882,8 +882,11 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
 
     private void notificationFixtureAction(Context context, int stage) {
         final int[] status = {-99};
-        runOnMainSync(() -> status[0] = notificationLedgerAction(
-                context, stage, android.R.drawable.ic_dialog_info));
+        runOnMainSync(new Runnable() {
+            @Override public void run() {
+                status[0] = notificationLedgerAction(context, stage, android.R.drawable.ic_dialog_info);
+            }
+        });
         if (status[0] != 0)
             throw new IllegalStateException("Rust notification fixture stage " + stage + ": " + status[0]);
     }
