@@ -629,7 +629,9 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
             throw new IllegalStateException("unexpected cancellable tree child query");
         }
         java.util.concurrent.CountDownLatch canceled = new java.util.concurrent.CountDownLatch(1);
-        signal.setOnCancelListener(canceled::countDown);
+        signal.setOnCancelListener(new android.os.CancellationSignal.OnCancelListener() {
+            @Override public void onCancel() { canceled.countDown(); }
+        });
         try {
             announceTreeQuery();
             if (!canceled.await(5, TimeUnit.SECONDS)) {
