@@ -17,7 +17,7 @@ public final class SyntheticDocumentProvider extends ContentProvider {
 
     @Override public boolean onCreate() { return true; }
     @Override public String getType(Uri uri) {
-        if (OfferActivity.IMAGE_FILE.equals(uri)) return "image/png";
+        if (OfferActivity.IMAGE_FILE.equals(uri) || OfferActivity.IMAGE_PIPE.equals(uri)) return "image/png";
         return OfferActivity.DOCUMENT.equals(uri) ? "application/octet-stream" : null;
     }
     private ParcelFileDescriptor openSyntheticImageFile() throws FileNotFoundException {
@@ -39,6 +39,24 @@ public final class SyntheticDocumentProvider extends ContentProvider {
 
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         if (OfferActivity.IMAGE_FILE.equals(uri) && "r".equals(mode)) return openSyntheticImageFile();
+        if (OfferActivity.IMAGE_PIPE.equals(uri) && "r".equals(mode)) {
+            ParcelFileDescriptor readSide = null;
+            try {
+                ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createReliablePipe();
+                readSide = pipe[0];
+                try (ParcelFileDescriptor.AutoCloseOutputStream writer = new ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])) {
+                    writer.write(IMAGE_FILE_PAYLOAD);
+                }
+                return readSide;
+            } catch (IOException failure) {
+                if (readSide != null) {
+                    try { readSide.close(); } catch (IOException ignored) { }
+                }
+                FileNotFoundException error = new FileNotFoundException("could not create reliable fixture pipe");
+                error.initCause(failure);
+                throw error;
+            }
+        }
         if (!OfferActivity.DOCUMENT.equals(uri) || !"r".equals(mode))
             throw new FileNotFoundException("fixture serves only the fixed document in read mode");
         ParcelFileDescriptor read = null;

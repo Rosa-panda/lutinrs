@@ -998,6 +998,52 @@ impl super::super::Env<'_> {
         byte_limit: u64,
         cancellation: &DocumentOpenCancellation<'_, '_>,
     ) -> Result<Option<StagedDocumentImport<'directory>>, SharedImageStageError> {
+        self.admit_received_image_worker(selected)?;
+        // SAFETY: caller supplies current temporary access and authorizes
+        // bounded staging into its private directory. Android decides access.
+        unsafe {
+            self.stage_document_uri_import_impl(context, &selected.content_uri, directory, target,
+                DocumentReadPlan::Blocking(byte_limit), Some(cancellation))
+        }.map_err(SharedImageStageError::Import)
+    }
+
+    /// Stage an explicitly selected incoming image from a reliable FIFO
+    /// on an app worker. The one session covers resolver open cancellation
+    /// and bounded pipe readiness after open; it does not interrupt a
+    /// filesystem write already in progress. Cancellation, exhaustion,
+    /// non-FIFO input or provider-reported errors return no stage.
+    ///
+    /// # Safety
+    /// Supply the current app Context owned by this worker JNI frame,
+    /// an explicit selection, a private destination directory and exclusive
+    /// read access to this stream. Keep the temporary grant alive while
+    /// the worker runs. The app still decides if it wants to publish.
+    pub unsafe fn stage_received_image_pipe_with_session<'directory>(
+        &self,
+        context: NonNull<c_void>,
+        selected: &super::incoming_share::IncomingImageShare,
+        directory: &'directory std::fs::File,
+        target: &std::ffi::OsStr,
+        limits: DocumentPipeImportLimits,
+        session: &DocumentPipeImportSession<'_, '_>,
+    ) -> Result<Option<StagedDocumentImport<'directory>>, SharedImageStageError> {
+        self.admit_received_image_worker(selected)?;
+        let plan = DocumentReadPlan::CancellablePipe(DocumentPipeReadControl {
+            byte_limit: limits.byte_limit,
+            readiness_budget: limits.readiness_budget,
+            cancellation: &session.counter,
+        });
+        // SAFETY: selected URI has valid syntax, the caller owns the worker
+        // and target scope, and the Android resolver checks actual access.
+        unsafe {
+            self.stage_document_uri_import_impl(context, &selected.content_uri, directory, target,
+                plan, Some(&session.open))
+        }.map_err(SharedImageStageError::Import)
+    }
+
+    fn admit_received_image_worker(
+        &self, selected: &super::incoming_share::IncomingImageShare,
+    ) -> Result<(), SharedImageStageError> {
         if !super::incoming_share::valid_import_metadata(selected) {
             return Err(SharedImageStageError::InvalidMetadata);
         }
@@ -1006,12 +1052,7 @@ impl super::super::Env<'_> {
         })?.is_some() {
             return Err(SharedImageStageError::WorkerRequired);
         }
-        // SAFETY: caller supplies current temporary access and authorizes
-        // bounded staging into its private directory. Android decides access.
-        unsafe {
-            self.stage_document_uri_import_impl(context, &selected.content_uri, directory, target,
-                DocumentReadPlan::Blocking(byte_limit), Some(cancellation))
-        }.map_err(SharedImageStageError::Import)
+        Ok(())
     }
 
     unsafe fn stage_document_uri_import_impl<'directory>(

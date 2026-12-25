@@ -586,9 +586,11 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_stageDel
     context: *mut c_void,
     intent: *mut c_void,
     main_probe: u8,
+    pipe_mode: u8,
 ) -> i32 {
     use lutin_android_bridge::raw::android::{
-        DocumentImportError, DocumentOpenCancellation, IncomingImageShareResult, SharedImageStageError,
+        DocumentImportError, DocumentOpenCancellation, DocumentPipeImportLimits, DocumentPipeImportSession,
+        IncomingImageShareResult, SharedImageStageError,
     };
     use std::{ffi::OsStr, fs, path::PathBuf, sync::atomic::AtomicUsize};
     // SAFETY: actual isolated result and its held own receiving Activity Context.
@@ -596,16 +598,26 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_stageDel
     let (Some(context), Some(intent)) = (NonNull::new(context), NonNull::new(intent)) else { return 2 };
     let Ok(intent) = (unsafe { env.borrow_intent(intent) }) else { return 3 };
     let Ok(IncomingImageShareResult::Image(image)) = intent.incoming_image_share() else { return 4 };
-    if image.content_uri != "content://dev.lutinrs.document.fixture.provider/synthetic-image-file" { return 5; }
+    let expected_uri = if pipe_mode != 0 {
+        "content://dev.lutinrs.document.fixture.provider/synthetic-image-pipe"
+    } else {
+        "content://dev.lutinrs.document.fixture.provider/synthetic-image-file"
+    };
+    if image.content_uri != expected_uri { return 5; }
     let Ok(cache) = (unsafe { env.app_cache_dir(context) }) else { return 6 };
     let Ok(vm) = env.java_vm() else { return 7 };
     let Ok(signal) = DocumentOpenCancellation::new(&env, &vm) else { return 8 };
     let target = OsStr::new("received-fixture");
     if main_probe != 0 {
         let Ok(dir) = fs::File::open(cache) else { return 9 };
-        return if matches!(unsafe {
-            env.stage_received_image_import_with_open_cancel(context, &image, &dir, target, 6, &signal)
-        }, Err(SharedImageStageError::WorkerRequired)) { 0 } else { 10 };
+        let result = if pipe_mode != 0 {
+            let Ok(session) = DocumentPipeImportSession::new(&env, &vm) else { return 20 };
+            let limits = DocumentPipeImportLimits { byte_limit: 6, readiness_budget: std::time::Duration::from_secs(1) };
+            unsafe { env.stage_received_image_pipe_with_session(context, &image, &dir, target, limits, &session) }
+        } else {
+            unsafe { env.stage_received_image_import_with_open_cancel(context, &image, &dir, target, 6, &signal) }
+        };
+        return if matches!(result, Err(SharedImageStageError::WorkerRequired)) { 0 } else { 10 };
     }
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     struct Scratch(PathBuf);
@@ -618,6 +630,31 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_stageDel
     let scratch = Scratch(dir);
     let Ok(dir) = fs::File::open(&scratch.0) else { return 12 };
     let published = scratch.0.join(target);
+    if pipe_mode != 0 {
+        let limits = |byte_limit| DocumentPipeImportLimits {
+            byte_limit, readiness_budget: std::time::Duration::from_secs(1),
+        };
+        let Ok(session) = DocumentPipeImportSession::new(&env, &vm) else { return 21 };
+        // SAFETY: held own receiving Activity, worker thread, and a newly
+        // opened exclusive provider FIFO whose bytes stay in the fixture.
+        if !matches!(unsafe {
+            env.stage_received_image_pipe_with_session(context, &image, &dir, target, limits(2), &session)
+        }, Err(SharedImageStageError::Import(DocumentImportError::ByteLimitExceeded))) || published.exists() {
+            return 22;
+        }
+        if !matches!(unsafe {
+            env.stage_received_image_pipe_with_session(context, &image, &dir, target, limits(6), &session)
+        }, Err(SharedImageStageError::Import(DocumentImportError::OpenSignalAlreadyUsed))) {
+            return 23;
+        }
+        let Ok(session) = DocumentPipeImportSession::new(&env, &vm) else { return 24 };
+        let Ok(Some(staged)) = (unsafe {
+            env.stage_received_image_pipe_with_session(context, &image, &dir, target, limits(6), &session)
+        }) else { return 25 };
+        if staged.bytes() != 6 || !staged.reliable_provider_status() || published.exists() { return 26; }
+        if staged.commit_if_absent().is_err() { return 27; }
+        return if fs::read(published).is_ok_and(|bytes| bytes.as_slice() == b"RUST32") { 0 } else { 28 };
+    }
     // SAFETY: the fixture Activity remains alive, this JNI thread is a worker,
     // and the synthetic provider's grant only covers the selected read.
     if !matches!(unsafe {

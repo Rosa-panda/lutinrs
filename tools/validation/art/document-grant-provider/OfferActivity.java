@@ -12,6 +12,8 @@ public final class OfferActivity extends Activity {
     static final String IMAGE_ACTION = "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_IMAGE_METADATA";
     static final Uri IMAGE_FILE = Uri.parse("content://dev.lutinrs.document.fixture.provider/synthetic-image-file");
     static final String IMAGE_IMPORT_ACTION = "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_IMAGE_IMPORT";
+    static final Uri IMAGE_PIPE = Uri.parse("content://dev.lutinrs.document.fixture.provider/synthetic-image-pipe");
+    static final String IMAGE_PIPE_ACTION = "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_IMAGE_PIPE";
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -22,8 +24,10 @@ public final class OfferActivity extends Activity {
             setResult(RESULT_OK, offer);
         } else if ("dev.lutinrs.runnable".equals(getCallingPackage())
                 && (IMAGE_ACTION.equals(getIntent().getAction())
-                    || IMAGE_IMPORT_ACTION.equals(getIntent().getAction()))) {
-            Uri image = IMAGE_IMPORT_ACTION.equals(getIntent().getAction()) ? IMAGE_FILE : DOCUMENT;
+                    || IMAGE_IMPORT_ACTION.equals(getIntent().getAction())
+                    || IMAGE_PIPE_ACTION.equals(getIntent().getAction()))) {
+            Uri image = IMAGE_PIPE_ACTION.equals(getIntent().getAction()) ? IMAGE_PIPE
+                    : IMAGE_IMPORT_ACTION.equals(getIntent().getAction()) ? IMAGE_FILE : DOCUMENT;
             Intent offer = new Intent(Intent.ACTION_SEND).setType("image/png")
                     .putExtra(Intent.EXTRA_STREAM, image)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);

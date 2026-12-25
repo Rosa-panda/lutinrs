@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit;
 public final class DocumentGrantClientFixture extends Activity {
     static final Uri DOCUMENT = Uri.parse("content://dev.lutinrs.document.fixture.provider/synthetic");
     static final Uri IMAGE_FILE = Uri.parse("content://dev.lutinrs.document.fixture.provider/synthetic-image-file");
+    static final Uri IMAGE_PIPE = Uri.parse("content://dev.lutinrs.document.fixture.provider/synthetic-image-pipe");
     private static CountDownLatch destroyed;
     private static volatile int status;
 
@@ -30,7 +31,7 @@ public final class DocumentGrantClientFixture extends Activity {
     static native int readAndReleaseDocument(android.content.Context context);
 
     static native int inspectDeliveredImageMetadata(Intent data);
-    static native int stageDeliveredImage(android.content.Context context, Intent data, boolean mainProbe);
+    static native int stageDeliveredImage(android.content.Context context, Intent data, boolean mainProbe, boolean pipe);
 
     static void requireNoImageGrant(android.content.Context context) {
         checkImageGrant(context, DOCUMENT, false);
@@ -38,6 +39,10 @@ public final class DocumentGrantClientFixture extends Activity {
 
     static void requireNoImageFileGrant(android.content.Context context) {
         checkImageGrant(context, IMAGE_FILE, false);
+    }
+
+    static void requireNoImagePipeGrant(android.content.Context context) {
+        checkImageGrant(context, IMAGE_PIPE, false);
     }
 
     private static void checkImageGrant(android.content.Context context, Uri uri, boolean expectedRead) {
@@ -53,14 +58,17 @@ public final class DocumentGrantClientFixture extends Activity {
         super.onCreate(saved);
         boolean image = getIntent().getBooleanExtra("imageMetadataFixture", false);
         boolean transfer = getIntent().getBooleanExtra("imageImportFixture", false);
-        Intent request = new Intent(transfer ? "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_IMAGE_IMPORT"
+        boolean pipe = getIntent().getBooleanExtra("imagePipeFixture", false);
+        Intent request = new Intent(pipe ? "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_IMAGE_PIPE"
+                : transfer ? "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_IMAGE_IMPORT"
                 : image ? "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_IMAGE_METADATA"
                 : "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_DOCUMENT")
                 .setComponent(new ComponentName("dev.lutinrs.document.fixture",
                         "dev.lutinrs.document.fixture.OfferActivity"));
-        if (transfer) requireNoImageFileGrant(this);
+        if (pipe) requireNoImagePipeGrant(this);
+        else if (transfer) requireNoImageFileGrant(this);
         else if (image) requireNoImageGrant(this);
-        startActivityForResult(request, transfer ? 33 : image ? 32 : 31);
+        startActivityForResult(request, pipe ? 34 : transfer ? 33 : image ? 32 : 31);
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
@@ -81,17 +89,18 @@ public final class DocumentGrantClientFixture extends Activity {
             } finally {
                 finish();
             }
-        } else if (requestCode == 33) {
+        } else if (requestCode == 33 || requestCode == 34) {
+            final boolean pipe = requestCode == 34;
             try {
                 if (resultCode != RESULT_OK || data == null) throw new IllegalStateException("missing image import result");
-                checkImageGrant(this, IMAGE_FILE, true);
-                if (stageDeliveredImage(this, data, true) != 0) throw new IllegalStateException("provider import admitted UI");
+                checkImageGrant(this, pipe ? IMAGE_PIPE : IMAGE_FILE, true);
+                if (stageDeliveredImage(this, data, true, pipe) != 0) throw new IllegalStateException("provider import admitted UI");
                 final Intent delivered = data;
                 new Thread(new Runnable() {
                     @Override public void run() {
                         int result;
                         try {
-                            result = stageDeliveredImage(DocumentGrantClientFixture.this, delivered, false);
+                            result = stageDeliveredImage(DocumentGrantClientFixture.this, delivered, false, pipe);
                         } catch (RuntimeException failure) {
                             result = -121;
                         }

@@ -866,6 +866,15 @@ verifies exact bytes only after explicit no-replace publication in the
 worker's test directory. It does not claim the synthetic bytes form a
 valid image or that real devices/production providers behave the same.
 
+For a reliable FIFO, `stage_received_image_pipe_with_session` uses the
+same private staging model with the app's one-shot provider-open and
+pipe-read cancellation session. It bounds the wait for pipe readiness
+after open; an admitted filesystem write can still block. The disposable
+cross-UID fixture reads six synthetic bytes in this path, refuses data beyond
+the byte budget without publication, verifies the reliable wrapper,
+and publishes only on the app's explicit no-replace commit. This test
+does not claim live provider cancellation or image decoding.
+
 ### Explicit single attachment through Android's chooser
 
 `MainThread::show_private_attachment_sharesheet` accepts a concrete MIME
