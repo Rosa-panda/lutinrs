@@ -1109,15 +1109,15 @@ impl<'directory> AtomicAppFile<'directory> {
         Ok(!cancelled()?)
     }
 
-    /// In-crate native writers hold this private staging inode, never the
-    /// published destination. They must finish before the stage is committed.
-    #[cfg(target_os = "android")]
     #[cfg(any(target_os = "android", test))]
     pub(crate) fn read_exact_staged_prefix(&self, output: &mut [u8]) -> io::Result<()> {
         use std::os::unix::fs::FileExt;
         self.file.read_exact_at(output, 0)
     }
 
+    /// In-crate native writers hold this private staging inode, never the
+    /// published destination. They must finish before the stage is committed.
+    #[cfg(target_os = "android")]
     pub(super) fn try_clone_staging_file(&self) -> io::Result<File> {
         self.file.try_clone()
     }
