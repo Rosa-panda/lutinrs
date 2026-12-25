@@ -845,6 +845,61 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         }
     }
 
+    private static native int workerPreferenceListenerPhase(Activity activity, int stage);
+    private static native int commitWorkerPreference(Activity activity, int stage);
+
+    private void checkWorkerPreferenceListener(final Activity activity) {
+        final int[] result = {-1};
+        try {
+            runOnMainSync(new Runnable() {
+                @Override public void run() { result[0] = workerPreferenceListenerPhase(activity, 0); }
+            });
+            if (result[0] != 0 || commitWorkerPreference(activity, 1) != 0)
+                throw new IllegalStateException("worker preference install or ordinary commit failed");
+            waitForIdleSync();
+            runOnMainSync(new Runnable() {
+                @Override public void run() { result[0] = workerPreferenceListenerPhase(activity, 1); }
+            });
+            if (result[0] != 0) throw new IllegalStateException("worker commit did not reach main listener");
+
+            runOnMainSync(new Runnable() {
+                @Override public void run() {
+                    final int[] queuedCommit = {-1};
+                    Thread worker = new Thread(new Runnable() {
+                        @Override public void run() { queuedCommit[0] = commitWorkerPreference(activity, 2); }
+                    }, "disposable-pref-commit");
+                    worker.start();
+                    try {
+                        worker.join(2500);
+                    } catch (InterruptedException failure) {
+                        Thread.currentThread().interrupt();
+                        result[0] = -2;
+                        return;
+                    }
+                    if (worker.isAlive() || queuedCommit[0] != 0) {
+                        result[0] = -3;
+                        return;
+                    }
+                    // The main Looper cannot dispatch the pending change
+                    // until this Runnable returns. Retire the listener first.
+                    result[0] = workerPreferenceListenerPhase(activity, 2);
+                }
+            });
+            if (result[0] != 0 || commitWorkerPreference(activity, 3) != 0)
+                throw new IllegalStateException("worker preference pre-delivery close failed " + result[0]);
+            waitForIdleSync();
+            runOnMainSync(new Runnable() {
+                @Override public void run() { result[0] = workerPreferenceListenerPhase(activity, 3); }
+            });
+            if (result[0] != 0) throw new IllegalStateException("late worker preference event escaped admission fence");
+        } finally {
+            runOnMainSync(new Runnable() {
+                @Override public void run() { result[0] = workerPreferenceListenerPhase(activity, 4); }
+            });
+            if (result[0] != 0) throw new IllegalStateException("worker preference fixture cleanup failed");
+        }
+    }
+
     private static native int verifyPrivatePreferenceListener(Activity activity);
     private static native int verifyViewHaptics(android.view.View recording, android.view.View detached, Object wrong);
     private static final class RecordingHapticView extends android.view.View {
@@ -1844,6 +1899,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             }
             if (preferenceListener[0] != 0)
                 throw new IllegalStateException("private SharedPreferences fixture " + preferenceListener[0]);
+            checkWorkerPreferenceListener(foreground);
+            result.putString("lutinrs_worker_preference_listener",
+                    "verified worker commit main delivery and rejection of a callback queued before close");
             result.putString("lutinrs_private_preference_listener",
                     "verified exact private file UTF-16 keys clear signal and explicit unregister");
             if (rustFocus[0] != 0) throw new IllegalStateException("Rust focus-only request " + rustFocus[0]);

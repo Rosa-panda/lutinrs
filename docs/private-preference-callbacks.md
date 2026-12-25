@@ -26,3 +26,11 @@ and [Android 15 SharedPreferencesImpl](https://android.googlesource.com/platform
 describe weak registration, main-thread dispatch and clear behavior.
 The API 35 disposable fixture uses two synthetic private file names and
 checks a Unicode key, an empty key, an oversized key, clear, and close.
+
+A second API 35 fixture commits a disposable preference on a non-main
+thread. It verifies that Android delivers the notification on the main
+Looper, then queues another worker commit while main cannot dispatch,
+closes the listener, and observes the already queued callback being
+rejected by the local fence. A later fresh commit produces no callback.
+This tests Android 35's listener snapshot behavior, not a guarantee about
+queued callbacks on every version.
