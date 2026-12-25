@@ -911,6 +911,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int notificationLedgerAction(Context context, int stage, int smallIcon);
 
     private static final int NOTIFICATION_FIXTURE_ID = 0x4c520135;
+    private static final int NOTIFICATION_FIXTURE_OTHER_ID = 0x4c520136;
     private static final String NOTIFICATION_FIXTURE_CHANNEL = "lutinrs.ci.ledger";
 
     private void notificationFixtureAction(Context context, int stage) {
@@ -924,28 +925,33 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             throw new IllegalStateException("Rust notification fixture stage " + stage + ": " + status[0]);
     }
 
-    private static void awaitOwnNotification(android.app.NotificationManager manager, String expected)
-            throws InterruptedException {
+    private static android.app.Notification awaitOwnNotification(
+            android.app.NotificationManager manager, int id, String expected) throws InterruptedException {
         final long limit = android.os.SystemClock.elapsedRealtime() + 3500;
         do {
             android.service.notification.StatusBarNotification found = null;
             for (android.service.notification.StatusBarNotification item : manager.getActiveNotifications()) {
-                if (item.getId() == NOTIFICATION_FIXTURE_ID && item.getTag() == null) {
+                if (item.getId() == id && item.getTag() == null) {
                     if (found != null) throw new IllegalStateException("duplicate fixture ledger entry");
                     found = item;
                 }
             }
             if (expected == null) {
-                if (found == null) return;
+                if (found == null) return null;
             } else if (found != null) {
                 android.app.Notification item = found.getNotification();
                 if (NOTIFICATION_FIXTURE_CHANNEL.equals(item.getChannelId())
                         && android.text.TextUtils.equals(expected,
-                            item.extras.getCharSequence(android.app.Notification.EXTRA_TEXT))) return;
+                            item.extras.getCharSequence(android.app.Notification.EXTRA_TEXT))) return item;
             }
             Thread.sleep(25);
         } while (android.os.SystemClock.elapsedRealtime() < limit);
         throw new IllegalStateException("notification ledger did not converge");
+    }
+
+    private static boolean isOwnActivityTap(Context context, android.app.PendingIntent token) {
+        return token != null && token.isActivity() && token.isImmutable()
+                && context.getPackageName().equals(token.getCreatorPackage());
     }
 
     private void runNotificationLedgerFixture() {
@@ -960,7 +966,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             if ("denied".equals(notificationLedgerFixture)) {
                 if (manager.areNotificationsEnabled()) throw new IllegalStateException("fixture permission not denied");
                 notificationFixtureAction(context, 0);
-                awaitOwnNotification(manager, null);
+                awaitOwnNotification(manager, NOTIFICATION_FIXTURE_ID, null);
                 result.putString("lutinrs_notification_denied", "verified rejected synthetic post without an own ledger entry");
             } else if ("granted".equals(notificationLedgerFixture)) {
                 if (!manager.areNotificationsEnabled()) throw new IllegalStateException("fixture permission not granted");
@@ -969,11 +975,33 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                     android.app.NotificationChannel channel = manager.getNotificationChannel(NOTIFICATION_FIXTURE_CHANNEL);
                     if (channel == null || channel.getImportance() != android.app.NotificationManager.IMPORTANCE_MIN)
                         throw new IllegalStateException("fixture channel is not quiet");
-                    awaitOwnNotification(manager, "synthetic first");
+                    awaitOwnNotification(manager, NOTIFICATION_FIXTURE_ID, "synthetic first");
                     notificationFixtureAction(context, 2);
-                    awaitOwnNotification(manager, "synthetic replacement");
+                    awaitOwnNotification(manager, NOTIFICATION_FIXTURE_ID, "synthetic replacement");
                     notificationFixtureAction(context, 3);
-                    awaitOwnNotification(manager, null);
+                    awaitOwnNotification(manager, NOTIFICATION_FIXTURE_ID, null);
+
+                    android.app.PendingIntent first = null, other = null, replacement = null;
+                    try {
+                        notificationFixtureAction(context, 4);
+                        first = awaitOwnNotification(manager, NOTIFICATION_FIXTURE_ID, "synthetic tap first").contentIntent;
+                        notificationFixtureAction(context, 5);
+                        other = awaitOwnNotification(manager, NOTIFICATION_FIXTURE_OTHER_ID, "synthetic tap other").contentIntent;
+                        notificationFixtureAction(context, 6);
+                        replacement = awaitOwnNotification(manager, NOTIFICATION_FIXTURE_ID, "synthetic tap replacement").contentIntent;
+                        if (!isOwnActivityTap(context, first) || !isOwnActivityTap(context, other)
+                                || !isOwnActivityTap(context, replacement) || first.equals(other)
+                                || !first.equals(replacement)
+                                || !other.equals(awaitOwnNotification(
+                                    manager, NOTIFICATION_FIXTURE_OTHER_ID, "synthetic tap other").contentIntent))
+                            throw new IllegalStateException("wrong own Activity tap token identity");
+                    } finally {
+                        if (first != null) first.cancel();
+                        if (other != null) other.cancel();
+                        if (replacement != null && !replacement.equals(first)) replacement.cancel();
+                        manager.cancel(NOTIFICATION_FIXTURE_OTHER_ID);
+                    }
+                    result.putString("lutinrs_notification_activity_tap", "verified own immutable Activity tap tokens distinguish request codes and retain replacement identity without dispatch");
                 } finally {
                     manager.cancel(NOTIFICATION_FIXTURE_ID);
                     manager.deleteNotificationChannel(NOTIFICATION_FIXTURE_CHANNEL);

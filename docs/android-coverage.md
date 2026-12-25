@@ -1081,9 +1081,11 @@ a mechanism for changing anyone else's token. Never put secrets in the
 extra data. A denied notification never prepares a token.
 
 The host fixture verifies unique request-code behavior, update semantics
-and fixed flags. It never sends the token. The API introduces no cold
-or warm routing guarantee; the app is responsible for handling later
-Activity intents.
+and fixed flags. On API 35, the disposable app's own notification ledger
+also checks immutable Activity tokens, separate lookup identities for
+different request codes, and the same identity after replacement. Neither
+fixture sends a token. This is not proof of cold or warm routing; the
+app is responsible for handling later Activity intents.
 
 ### Disposable API 35 notification ledger
 

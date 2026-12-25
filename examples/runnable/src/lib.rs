@@ -9275,6 +9275,25 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_notifi
     if stage == 1 && unsafe {
         main.ensure_notification_channel(context, CHANNEL, "Disposable test", NotificationImportance::Min)
     }.is_err() { return 4; }
+    if (4..=6).contains(&stage) {
+        let id = if stage == 5 { ID + 1 } else { ID };
+        let text = match stage {
+            4 => "synthetic tap first",
+            5 => "synthetic tap other",
+            _ => "synthetic tap replacement",
+        };
+        let Ok(mut target) = (unsafe { env.app_intent(context, "dev.lutinrs.runnable.AudioFocusFixtureActivity") }) else {
+            return -5;
+        };
+        if target.put_int("lutinrs.ci.synthetic", stage).is_err() { return -6; }
+        let spec = TextNotification { id, channel_id: CHANNEL, small_icon, title: "LutinRS CI tap", text };
+        let request = core::num::NonZeroI32::new(id).expect("fixed nonzero fixture IDs");
+        return if unsafe { main.post_text_notification_with_activity_tap(context, spec, request, &target) } == Ok(true) {
+            0
+        } else {
+            6
+        };
+    }
     let text = match stage {
         0 => "synthetic denied",
         1 => "synthetic first",
