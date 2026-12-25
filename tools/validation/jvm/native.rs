@@ -970,6 +970,25 @@ extern "system" fn Java_JniSmoke_clipboardImageOffer(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_copySensitiveClipboard(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    activity: *mut c_void,
+    expect_failure: u8,
+) -> i32 {
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let main = env.android_main_thread().unwrap().unwrap();
+    let activity = NonNull::new(activity).unwrap();
+    let result = unsafe { main.copy_plain_text_with_sensitive_hint(activity, "fixture", "synthetic") };
+    if expect_failure != 0 {
+        assert_eq!(result, Err(raw::Error::PendingException));
+    } else {
+        assert_eq!(result, Ok(()));
+    }
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_clipboardBudget(
     ptr: *mut c_void,
     _: *mut c_void,

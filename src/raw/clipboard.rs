@@ -319,6 +319,33 @@ impl MainThread<'_, '_> {
         label: &str,
         text: &str,
     ) -> Result<(), Error> {
+        // SAFETY: same foreground Context and explicit action contract.
+        unsafe { self.copy_plain_text_inner(context, label, text, false) }
+    }
+
+    /// Copy plain text with Android's optional sensitive-preview hint.
+    /// This neither encrypts nor protects access to the clipboard. The OS
+    /// and receiving apps decide whether to honor the display hint. Use a
+    /// non-sensitive label and do not use this to copy text automatically.
+    /// # Safety
+    /// Same foreground Context and explicit action as [Self::copy_plain_text].
+    pub unsafe fn copy_plain_text_with_sensitive_hint(
+        &self,
+        context: NonNull<c_void>,
+        label: &str,
+        text: &str,
+    ) -> Result<(), Error> {
+        // SAFETY: same foreground Context and explicit action contract.
+        unsafe { self.copy_plain_text_inner(context, label, text, true) }
+    }
+
+    unsafe fn copy_plain_text_inner(
+        &self,
+        context: NonNull<c_void>,
+        label: &str,
+        text: &str,
+        sensitive: bool,
+    ) -> Result<(), Error> {
         let env = self.env();
         // SAFETY: caller guarantees a live app Context.
         let clipboard = unsafe { manager(env, context) }?;
@@ -369,6 +396,10 @@ impl MainThread<'_, '_> {
             )
         };
         let clip = env.owned_ref(clip, delete, "ClipData.newPlainText")?;
+        if sensitive {
+            // SAFETY: this is a fresh private plain-text ClipData, not the current clipboard.
+            unsafe { mark_sensitive_plain_clip(env, &clip) }?;
+        }
         let id = method_id(
             env,
             &clipboard_class,
@@ -499,5 +530,66 @@ impl MainThread<'_, '_> {
             )
         }?;
         copy_string_bounded(text, max_utf16_units).map(|(text, _)| Some(text))
+    }
+}
+
+/// Caller supplies a newly created ClipData before publishing it.
+unsafe fn mark_sensitive_plain_clip(
+    env: &Env<'_>,
+    clip: &OwnedRef<'_, '_>,
+) -> Result<(), Error> {
+    let class = env.find_class(c"android/content/ClipData")?;
+    // SAFETY: the newly created ClipData exposes its own live description.
+    let description = unsafe {
+        object_no_args(
+            env,
+            clip.ptr,
+            &class,
+            c"getDescription",
+            c"()Landroid/content/ClipDescription;",
+            "ClipData.getDescription",
+        )
+    }?;
+    let bundle = env.find_class(c"android/os/PersistableBundle")?;
+    // SAFETY: this public no-argument constructor creates an empty bundle.
+    let extras = unsafe { bundle.construct_no_args() }?;
+    let put = method_id(
+        env,
+        &bundle,
+        c"putBoolean",
+        c"(Ljava/lang/String;Z)V",
+        "PersistableBundle.putBoolean",
+    )?;
+    // Public API 33 constant's documented literal; the bundle and setExtras
+    // are already available on this library's minimum API 26.
+    let key = new_key(env, "android.content.extra.IS_SENSITIVE")?;
+    let table = env.ready_table()?;
+    // SAFETY: exact JNI CallVoidMethodA function-pointer slot.
+    let call = unsafe { addr_of!((*table).call_void_method_a).read() }
+        .ok_or(Error::MissingFunction("CallVoidMethodA"))?;
+    let args = [
+        JValue { object: key.ptr.as_ptr() },
+        JValue { boolean: 1 },
+    ];
+    // SAFETY: live PersistableBundle and exact String/boolean arguments.
+    unsafe { call(env.ptr.as_ptr(), extras.as_raw(), put.as_ptr(), args.as_ptr()) };
+    if env.exception_pending()? {
+        return Err(Error::PendingException);
+    }
+    let class = env.find_class(c"android/content/ClipDescription")?;
+    let set = method_id(
+        env,
+        &class,
+        c"setExtras",
+        c"(Landroid/os/PersistableBundle;)V",
+        "ClipDescription.setExtras",
+    )?;
+    let args = [JValue { object: extras.as_raw() }];
+    // SAFETY: receiver and bundle are live locals in this frame.
+    unsafe { call(env.ptr.as_ptr(), description.ptr.as_ptr(), set.as_ptr(), args.as_ptr()) };
+    if env.exception_pending()? {
+        Err(Error::PendingException)
+    } else {
+        Ok(())
     }
 }

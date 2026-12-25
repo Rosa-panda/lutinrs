@@ -1366,3 +1366,9 @@ an oversized CharSequence is not converted, and a misreported short length
 does not bypass the final budget. The disposable API 35 fixture covers
 plain and styled text with a surrogate pair, the exact limit and one
 unit less, empty text and an own URI-only clip with no provider opens.
+
+For an explicit copy action, `copy_plain_text_with_sensitive_hint` marks
+the new clip before publishing it using Android's
+[sensitive-preview hint](https://developer.android.com/privacy-and-security/risks/secure-clipboard-handling).
+An ordinary copy does not set it. This is a UI hint only, not clipboard
+access control or proof of redacted rendering. Use a neutral label.

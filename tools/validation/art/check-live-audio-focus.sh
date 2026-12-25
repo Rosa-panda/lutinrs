@@ -55,3 +55,5 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_back_weak_window=verified dor
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_activity_window_reader=verified frame-local Activity window reader reuses bindings before and after destruction' <<< "$back")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_activity_window_snapshot=verified exact Activity window state before and after destruction without mode changes' <<< "$back")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$back")" = 1
+
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_clipboard_sensitive_hint=verified opt-in sensitive clipboard metadata without changing the text or ordinary copy defaults' <<< "$result")" = 1

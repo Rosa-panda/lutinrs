@@ -9627,6 +9627,25 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspec
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_copySensitiveClipboardFixture(
+    raw: *mut c_void,
+    _: *mut c_void,
+    context: *mut c_void,
+    sensitive: u8,
+) -> i32 {
+    let (Ok(env), Some(context)) = (unsafe { Env::from_raw(raw) }, NonNull::new(context)) else {
+        return 1;
+    };
+    let Ok(Some(main)) = env.android_main_thread() else { return 2 };
+    let result = if sensitive != 0 {
+        unsafe { main.copy_plain_text_with_sensitive_hint(context, "lutinrs disposable clipboard metadata", "A界🦀") }
+    } else {
+        unsafe { main.copy_plain_text(context, "lutinrs disposable clipboard metadata", "A界🦀") }
+    };
+    if result.is_ok() { 0 } else { 3 }
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_checkBoundedPlainPaste(
     raw: *mut c_void,
     _: *mut c_void,

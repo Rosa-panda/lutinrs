@@ -107,6 +107,7 @@ public final class JniSmoke {
     private static native int pendingPermissionRequest(android.app.Activity activity);
     private static native int clipboard(android.app.Activity activity, boolean nonText);
     private static native int clipboardBudget(android.app.Activity activity, int budget, boolean fits);
+    private static native int copySensitiveClipboard(android.app.Activity activity, boolean expectFailure);
 
     private static final class CountedClipText implements CharSequence {
         final String data = "A界🦀";
@@ -448,6 +449,24 @@ public final class JniSmoke {
         metadataClipboard.setPrimaryClip(android.content.ClipData.newPlainText("fixture", inaccurate));
         if (clipboardBudget(clipboardActivity, 3, false) != 0 || inaccurate.conversions != 1)
             throw new AssertionError("converted clipboard text did not undergo exact final length check");
+        if (copySensitiveClipboard(clipboardActivity, false) != 0)
+            throw new AssertionError("sensitive clipboard copy failed");
+        android.content.ClipData previousClip = metadataClipboard.getPrimaryClip();
+        if (previousClip.getDescription().fixtureExtras() == null
+                || !previousClip.getDescription().fixtureExtras().getBoolean("android.content.extra.IS_SENSITIVE")
+                || !"synthetic".contentEquals(previousClip.getItemAt(0).getText()))
+            throw new AssertionError("clipboard hint or text mismatch");
+        android.content.ClipDescription.FAIL_SET_EXTRAS = true;
+        try {
+            copySensitiveClipboard(clipboardActivity, true);
+            throw new AssertionError("clipboard metadata exception did not escape");
+        } catch (IllegalStateException expected) {
+            if (!"synthetic clipboard metadata failure".equals(expected.getMessage())) throw expected;
+        } finally {
+            android.content.ClipDescription.FAIL_SET_EXTRAS = false;
+        }
+        if (metadataClipboard.getPrimaryClip() != previousClip)
+            throw new AssertionError("metadata failure published a different clipboard");
         metadataClipboard.descriptionFixture(null, false);
         if (clipboardImageOffer(clipboardActivity) != -1)
             throw new AssertionError("absent clipboard description");

@@ -877,6 +877,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native long readClipboardImageOffer(Activity activity);
     private static native int checkImagePasteUri(Activity activity, long previousTime);
     private static native int checkBoundedPlainPaste(Activity activity, int scenario);
+    private static native int copySensitiveClipboardFixture(Activity activity, boolean sensitive);
     private static native int checkPrivateShareProvider(Activity activity);
     private static native int checkPrivateSharePath(Activity activity);
     private static native int inspectIncomingImageShare(android.content.Intent intent);
@@ -1363,6 +1364,18 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                     || checkBoundedPlainPaste(activity, 0) != 0) return 17;
             manager.setPrimaryClip(android.content.ClipData.newPlainText(label, ""));
             if (checkBoundedPlainPaste(activity, 2) != 0) return 16;
+            if (copySensitiveClipboardFixture(activity, true) != 0) return 18;
+            android.content.ClipDescription sensitive = manager.getPrimaryClipDescription();
+            if (sensitive == null || !android.text.TextUtils.equals(label, sensitive.getLabel())
+                    || sensitive.getExtras() == null
+                    || !sensitive.getExtras().getBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE)
+                    || checkBoundedPlainPaste(activity, 0) != 0) return 19;
+            if (copySensitiveClipboardFixture(activity, false) != 0) return 20;
+            android.content.ClipDescription ordinary = manager.getPrimaryClipDescription();
+            if (ordinary == null || !android.text.TextUtils.equals(label, ordinary.getLabel())
+                    || (ordinary.getExtras() != null
+                        && ordinary.getExtras().containsKey(android.content.ClipDescription.EXTRA_IS_SENSITIVE))
+                    || checkBoundedPlainPaste(activity, 0) != 0) return 21;
         } finally {
             android.content.ClipDescription current = manager.getPrimaryClipDescription();
             if (current != null && android.text.TextUtils.equals(current.getLabel(), label)) {
@@ -1593,6 +1606,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                         "verified exact UTF-16 paste budget and empty or URI-only behavior without a provider open");
                 result.putString("lutinrs_clipboard_styled_budget",
                         "verified plain clipboard budget on Android's styled CharSequence as well as String");
+                result.putString("lutinrs_clipboard_sensitive_hint",
+                        "verified opt-in sensitive clipboard metadata without changing the text or ordinary copy defaults");
                 int providerStatus = checkPrivateShareProvider(foreground);
                 if (providerStatus != 0)
                     throw new IllegalStateException("private share provider fixture failed: " + providerStatus);
