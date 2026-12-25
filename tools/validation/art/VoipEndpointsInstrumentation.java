@@ -1081,15 +1081,27 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             if (!fixture.awaitWindowFocus())
                 throw new IllegalStateException("permission Activity did not gain focus");
             int[] start = {-1};
-            runOnMainSync(() -> start[0] = fixture.startNotificationPermissionFixture());
+            runOnMainSync(new Runnable() {
+                @Override public void run() {
+                    start[0] = fixture.startNotificationPermissionFixture();
+                }
+            });
             if (start[0] != 0 || !fixture.awaitNotificationPermission())
                 throw new IllegalStateException("previously granted permission callback did not arrive: " + start[0]);
             boolean[] matches = {false};
-            runOnMainSync(() -> matches[0] = fixture.notificationPermissionMatches());
+            runOnMainSync(new Runnable() {
+                @Override public void run() {
+                    matches[0] = fixture.notificationPermissionMatches();
+                }
+            });
             if (!matches[0])
                 throw new IllegalStateException("permission callback code or contents did not match");
         } finally {
-            runOnMainSync(fixture::finish);
+            runOnMainSync(new Runnable() {
+                @Override public void run() {
+                    fixture.finish();
+                }
+            });
             if (!fixture.awaitDestroyed())
                 throw new IllegalStateException("permission fixture Activity did not close");
         }
