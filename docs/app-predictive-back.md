@@ -30,9 +30,14 @@ Each use checks its current frame and exact event type. This avoids
 repeating class and method lookup without changing how applications
 admit callbacks or promising a measured frame-rate improvement.
 
-A separate disposable API 35 fixture enables the standard gestural
+An experimental disposable API 35 fixture enables the standard gestural
 navigation overlay for the test if needed, then restores its prior state.
 It injects edge touch sequences only while the fixture Activity owns the
 window, and checks Android-dispatched progress plus distinct cancel and
 commit outcomes against the exact registration. This is emulated input,
 not physical touch hardware, OEM behavior or animation timing evidence.
+Run separately with workflow input `test_predictive_swipe`. A normal CI
+attempt on the hosted API 35 AVD injected input but observed no system
+start/progress callback; it is not the predictive Back acceptance gate.
+The required checks continue to exercise synthetic progress payloads and
+an actual platform-dispatched committed Back, not real gesture progress.
