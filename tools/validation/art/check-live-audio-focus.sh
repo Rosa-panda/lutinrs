@@ -10,6 +10,7 @@ printf '%s\n' "$result"
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_live_audio_focus=verified Android loss and regain on the intended native listener Handler without playback' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_focus_only_request=verified Rust app focus-only prepare request and abandon on the foreground emulator Activity' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_own_display_modes=verified app display mode order, geometry and refresh against Android SDK' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_gallery_receipt_share=verified the same published URI and read-only MIME payload on two intercepted chooser offers' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_gallery_file_range=verified bounded app file range publication without changing source cursor' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_gallery_rollback=verified one-row rollback and original errors for open write and commit failures' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_gallery_publication=verified new owned MediaStore image byte identity and cleared pending status' <<< "$result")" = 1

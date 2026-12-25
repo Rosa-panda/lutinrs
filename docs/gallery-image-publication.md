@@ -40,3 +40,20 @@ source reads are handled incrementally, and premature EOF rolls back. The
 [Unix FileExt::read_at contract](https://doc.rust-lang.org/std/os/unix/fs/trait.FileExt.html#tymethod.read_at)
 does not use or move the shared cursor. No image-sized buffer or implicit
 re-encoding is needed.
+
+### Offer an already-published image
+
+Keep the `PublishedGalleryImage` receipt in memory for a later explicit
+Share action. On the app's foreground main thread,
+`MainThread::show_published_gallery_image_sharesheet(activity, &receipt)`
+uses the publishing package, item URI and original format. It never
+re-inserts or reads the file. Only the precise primary-volume image-item
+URI is accepted, with no public constructor for caller-supplied URLs.
+The Android chooser gets a single read-only SEND attachment. No direct
+recipient is chosen, and a saved receipt does not prove continued existence,
+accessibility, chooser UI display, or recipient delivery. The separate
+private-provider chooser retains its original manifest and path preflight.
+
+The API 35 fixture intercepts two chooser offers of one newly published
+synthetic image and checks exact URI, MIME, ClipData and grant flags, without
+dispatch. See [Intent.createChooser](https://developer.android.com/reference/android/content/Intent#createChooser(android.content.Intent,java.lang.CharSequence)).

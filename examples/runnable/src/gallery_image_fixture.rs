@@ -1,6 +1,8 @@
 //! Disposable instrumentation-only MediaStore image, never existing media.
 use core::{ffi::c_void, ptr::NonNull};
-use lutin_android_bridge::raw::{Env, android::{GalleryImageError, GalleryImageFormat}};
+use lutin_android_bridge::raw::{Env, android::{GalleryImageError, GalleryImageFormat, PublishedGalleryImage}};
+
+static GALLERY_RECEIPT: std::sync::Mutex<Option<PublishedGalleryImage>> = std::sync::Mutex::new(None);
 
 #[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_publishGalleryProbe(
@@ -29,7 +31,29 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_publis
     };
     let uri = image.as_uri().as_bytes();
     if unsafe { env.byte_array_region_from(output, 0, uri) }.is_err() { return -6; }
-    uri.len() as i32
+    let length = uri.len() as i32;
+    let Ok(mut slot) = GALLERY_RECEIPT.lock() else { return -7; };
+    *slot = Some(image);
+    length
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_offerGalleryReceiptProbe(
+    raw: *mut c_void, _: *mut c_void, activity: *mut c_void, last: u8,
+) -> i32 {
+    let (Ok(env), Some(activity)) = (unsafe { Env::from_raw(raw) }, NonNull::new(activity))
+        else { return 1; };
+    let Ok(Some(main)) = env.android_main_thread() else { return 2; };
+    let Ok(mut slot) = GALLERY_RECEIPT.lock() else { return 3; };
+    let Some(image) = slot.take() else { return 4; };
+    drop(slot);
+    // Never hold the fixture lock across the JNI call, which can reenter Java.
+    let result = unsafe { main.show_published_gallery_image_sharesheet(activity, &image) };
+    if last == 0 {
+        let Ok(mut slot) = GALLERY_RECEIPT.lock() else { return 5; };
+        *slot = Some(image);
+    }
+    if result == Ok(true) { 0 } else { 6 }
 }
 
 #[no_mangle]

@@ -9,7 +9,7 @@ use std::{fs::File, io::{self, Write}, os::{fd::BorrowedFd, unix::fs::FileExt}};
 pub enum GalleryImageFormat { Jpeg, Png, Gif, Webp }
 
 impl GalleryImageFormat {
-    fn mime(self) -> &'static str {
+    pub fn mime_type(self) -> &'static str {
         match self {
             Self::Jpeg => "image/jpeg", Self::Png => "image/png",
             Self::Gif => "image/gif", Self::Webp => "image/webp",
@@ -42,10 +42,23 @@ pub struct GalleryImageFileRange<'file> {
 
 /// Exact URI of the new row, not a filesystem path or a grant to other apps.
 #[derive(Debug)]
-pub struct PublishedGalleryImage(String);
+pub struct PublishedGalleryImage {
+    uri: String,
+    publishing_package: String,
+    format: GalleryImageFormat,
+}
 
 impl PublishedGalleryImage {
-    pub fn as_uri(&self) -> &str { &self.0 }
+    pub fn as_uri(&self) -> &str { &self.uri }
+
+    pub fn format(&self) -> GalleryImageFormat { self.format }
+
+    pub(super) fn owned_media_uri_for(&self, package: &str) -> Option<&str> {
+        if package != self.publishing_package { return None; }
+        let id = self.uri.strip_prefix("content://media/external_primary/images/media/")?;
+        (!id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())
+            && id.parse::<i64>().is_ok_and(|value| value > 0)).then_some(self.uri.as_str())
+    }
 }
 
 #[derive(Debug)]
@@ -146,6 +159,8 @@ impl Env<'_> {
         let api = self.android_api_level()?;
         if api < 29 { return Err(GalleryImageError::UnsupportedApi(api)); }
 
+        // SAFETY: the publication Context belongs to this app, by the caller contract.
+        let publishing_package = unsafe { self.app_package_name(context) }?;
         let context_class = self.find_class(c"android/content/Context")?;
         // SAFETY: caller's live Context and the exact public SDK getter.
         let resolver = unsafe { object_no_args(self, context, &context_class,
@@ -212,7 +227,7 @@ impl Env<'_> {
                     [obj(key.ptr.as_ptr()), obj(boxed.ptr.as_ptr())].as_ptr());
                 call_ok()?;
             }
-            for (key, value) in [("_display_name", name), ("mime_type", format.mime()), ("relative_path", "Pictures/")] {
+            for (key, value) in [("_display_name", name), ("mime_type", format.mime_type()), ("relative_path", "Pictures/")] {
                 let key = new_key(self, key)?;
                 let value = new_key(self, value)?;
                 void(env, pending.as_raw(), put_text.as_ptr(),
@@ -260,7 +275,7 @@ impl Env<'_> {
                 [obj(item.as_ptr()), obj(published.as_raw()), obj(null), obj(null)].as_ptr()) };
             call_ok()?;
             if count != 1 { return Err(GalleryImageError::UnexpectedUpdateCount(count)); }
-            Ok(PublishedGalleryImage(text))
+            Ok(PublishedGalleryImage { uri: text, publishing_package, format })
         })();
         if result.is_err() {
             let _ = self.with_preserved_drop_exception(|| {
@@ -319,6 +334,25 @@ mod tests {
         ));
         assert_eq!(result, [1, 2, 3]);
         assert_eq!(cursor.stream_position().unwrap(), 1);
+    }
+
+    #[test]
+    fn chooser_accepts_only_the_publishing_app_and_exact_primary_image_item() {
+        let mut receipt = PublishedGalleryImage {
+            uri: "content://media/external_primary/images/media/42".into(),
+            publishing_package: "app.owner".into(), format: GalleryImageFormat::Gif,
+        };
+        assert_eq!(receipt.owned_media_uri_for("app.owner"), Some(receipt.as_uri()));
+        assert_eq!(receipt.owned_media_uri_for("app.other"), None);
+        assert_eq!(receipt.format().mime_type(), "image/gif");
+        for uri in ["content://another/external_primary/images/media/42",
+            "content://media/external/images/media/42", "content://media/external_primary/images/media",
+            "content://media/external_primary/images/media/0",
+            "content://media/external_primary/images/media/42?grant=true"]
+        {
+            receipt.uri = uri.into();
+            assert_eq!(receipt.owned_media_uri_for("app.owner"), None);
+        }
     }
 
     #[test]

@@ -736,9 +736,11 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     }
 
     private static native int publishGalleryProbe(Context context, byte[] input, int length, byte[] uri);
+    private static native int offerGalleryReceiptProbe(Activity activity, boolean last);
     private static native int publishGalleryRangeProbe(Context context, int fd, int length, byte[] uri);
 
-    private static void checkGalleryPublication(Context context) throws IOException {
+    private void checkGalleryPublication(final AudioFocusFixtureActivity foreground) throws IOException {
+        Context context = foreground.getApplicationContext();
         java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
         android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(
                 2, 2, android.graphics.Bitmap.Config.ARGB_8888);
@@ -752,7 +754,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         byte[] expected = buffer.toByteArray();
         byte[] uriBuffer = new byte[16384];
         int count = publishGalleryProbe(context, expected, expected.length, uriBuffer);
-        checkPublishedGalleryRow(context, expected, uriBuffer, count);
+        checkPublishedGalleryRow(context, expected, uriBuffer, count, foreground);
 
         java.io.File staged = java.io.File.createTempFile("gallery-source-", ".bin", context.getCacheDir());
         try {
@@ -766,7 +768,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 try {
                     android.system.Os.lseek(source.getFileDescriptor(), 1, OsConstants.SEEK_SET);
                     int written = publishGalleryRangeProbe(context, source.getFd(), expected.length, uriBuffer);
-                    checkPublishedGalleryRow(context, expected, uriBuffer, written);
+                    checkPublishedGalleryRow(context, expected, uriBuffer, written, null);
                     if (android.system.Os.lseek(source.getFileDescriptor(), 0, OsConstants.SEEK_CUR) != 1)
                         throw new IllegalStateException("source cursor changed");
                 } catch (ErrnoException failure) {
@@ -778,8 +780,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         }
     }
 
-    private static void checkPublishedGalleryRow(Context context, byte[] expected, byte[] uriBuffer, int count)
-            throws IOException {
+    private void checkPublishedGalleryRow(Context context, byte[] expected, byte[] uriBuffer, int count,
+            final AudioFocusFixtureActivity foreground) throws IOException {
         if (count <= 0) throw new IllegalStateException("gallery publication failed: " + count);
         android.net.Uri uri = android.net.Uri.parse(new String(
                 uriBuffer, 0, count, java.nio.charset.StandardCharsets.UTF_8));
@@ -790,6 +792,11 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 if (row == null || !row.moveToFirst() || row.getInt(0) != 0
                         || !"image/png".equals(row.getString(1)) || row.moveToNext())
                     throw new IllegalStateException("wrong publication state");
+            }
+            if (foreground != null) {
+                runOnMainSync(new Runnable() {
+                    @Override public void run() { checkGalleryOfferTwice(foreground, uri); }
+                });
             }
             try (java.io.InputStream source = resolver.openInputStream(uri)) {
                 if (source == null) throw new IllegalStateException("gallery row has no input stream");
@@ -802,6 +809,38 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         } finally {
             if (resolver.delete(uri, null, null) != 1)
                 throw new IllegalStateException("failed to remove fixture row");
+        }
+    }
+
+    private static void checkGalleryOfferTwice(AudioFocusFixtureActivity activity, android.net.Uri expected) {
+        if (!activity.hasWindowFocus()) throw new IllegalStateException("gallery chooser is not foreground");
+        final int read = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION;
+        activity.captureOwnAttachmentChooser = true;
+        try {
+            for (int i = 0; i < 2; ++i) {
+                activity.capturedOwnAttachmentChooser = null;
+                if (offerGalleryReceiptProbe(activity, i == 1) != 0)
+                    throw new IllegalStateException("gallery receipt not offered");
+                android.content.Intent chooser = activity.capturedOwnAttachmentChooser;
+                if (chooser == null || !android.content.Intent.ACTION_CHOOSER.equals(chooser.getAction())
+                        || chooser.getComponent() != null || chooser.getPackage() != null || chooser.getFlags() != read)
+                    throw new IllegalStateException("wrong gallery chooser envelope");
+                android.content.Intent send = chooser.getParcelableExtra(
+                        android.content.Intent.EXTRA_INTENT, android.content.Intent.class);
+                if (send == null || !android.content.Intent.ACTION_SEND.equals(send.getAction())
+                        || send.getComponent() != null || send.getPackage() != null
+                        || !"image/png".equals(send.getType()) || send.getFlags() != read
+                        || !expected.equals(send.getParcelableExtra(android.content.Intent.EXTRA_STREAM, android.net.Uri.class)))
+                    throw new IllegalStateException("wrong gallery chooser binary payload");
+                for (android.content.ClipData clip : new android.content.ClipData[] {
+                        chooser.getClipData(), send.getClipData()}) {
+                    if (clip == null || clip.getItemCount() != 1 || !expected.equals(clip.getItemAt(0).getUri()))
+                        throw new IllegalStateException("wrong gallery chooser clip");
+                }
+            }
+        } finally {
+            activity.captureOwnAttachmentChooser = false;
+            activity.capturedOwnAttachmentChooser = null;
         }
     }
 
@@ -1800,7 +1839,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 result.putString("lutinrs_private_attachment_chooser", "verified same URI and only read flags on Android chooser and payload without dispatch");
             }
             if (rustFocus[0] != 0) throw new IllegalStateException("Rust focus-only request " + rustFocus[0]);
-            checkGalleryPublication(foreground.getApplicationContext());
+            checkGalleryPublication(foreground);
+            result.putString("lutinrs_gallery_receipt_share",
+                    "verified the same published URI and read-only MIME payload on two intercepted chooser offers");
             result.putString("lutinrs_gallery_file_range",
                     "verified bounded app file range publication without changing source cursor");
             checkGalleryRollback(foreground.getApplicationContext());
