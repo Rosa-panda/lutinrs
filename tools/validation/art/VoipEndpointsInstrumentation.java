@@ -654,6 +654,30 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 && compareWindowBounds(active, false, current.left, current.top, current.right, current.bottom)
                 && compareWindowBounds(active, true, maximum.left, maximum.top, maximum.right, maximum.bottom);
     }
+    private static native int verifyViewHaptics(android.view.View recording, android.view.View detached, Object wrong);
+    private static final class RecordingHapticView extends android.view.View {
+        final int[] requests = {-1, -1};
+        int calls;
+        RecordingHapticView(Context context) { super(context); }
+        @Override public boolean performHapticFeedback(int feedback) {
+            if (calls >= requests.length) throw new IllegalStateException("duplicate fixture haptic");
+            requests[calls++] = feedback;
+            // Do not call the platform backend or perform any real haptic.
+            return calls == 1;
+        }
+    }
+
+    private static void checkViewHaptics(Activity foreground) {
+        RecordingHapticView recording = new RecordingHapticView(foreground);
+        android.view.View detached = new android.view.View(foreground);
+        detached.setHapticFeedbackEnabled(false);
+        if (verifyViewHaptics(recording, detached, new Object()) != 0
+                || recording.calls != 2
+                || recording.requests[0] != android.view.HapticFeedbackConstants.SEGMENT_TICK
+                || recording.requests[1] != android.view.HapticFeedbackConstants.REJECT)
+            throw new IllegalStateException("Rust semantic View haptic contract disagrees with Android");
+    }
+
     private static native int verifyFloatArrayRegion(float[] values, float[] empty);
     private static native int verifyLongArrayRegion(long[] values, Object wrong);
     private static native int verifyIntArrayRegion(int[] values, Object wrong);
@@ -1581,6 +1605,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             final int[] rustFocus = {-1};
             runOnMainSync(new Runnable() {
                 @Override public void run() {
+                    checkViewHaptics(foreground);
                     displayModes[0] = compareOwnDisplayModes(foreground);
                     windowMetrics[0] = compareWindowMetrics(foreground);
                     stableLayout[0] = compareStableWindowLayout(foreground);
@@ -1713,6 +1738,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             result.putString("lutinrs_intent_bounded_caption", "verified explicit String extras respect exact UTF-16 budget without coercing other types");
             result.putString("lutinrs_own_stable_window_layout", "verified stable system-bar and cutout insets from the current bounds snapshot against Android SDK");
             result.putString("lutinrs_own_window_bounds", "verified current and maximum app window bounds independently against the Android SDK");
+            result.putString("lutinrs_view_haptic_feedback",
+                    "verified semantic haptic arguments and Android detached-View refusal without vibrating");
             result.putString("lutinrs_own_display_modes",
                     "verified app display mode order, geometry and refresh against Android SDK");
             result.putString("lutinrs_native_output_generation",

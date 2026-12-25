@@ -1,6 +1,6 @@
 //! Bounded read-only native haptic-effect support query.
 use super::super::{Env, Error, JValue};
-use super::calls::method_id;
+use super::{calls::method_id, MainThread};
 use core::{ffi::{c_void, CStr}, num::NonZeroU32, ptr::{addr_of, NonNull}};
 
 const EFFECT_LIMIT: usize = 8;
@@ -250,4 +250,82 @@ fn primitive_duration_conversion_rejects_negatives_before_writing() {
     use PredefinedHapticPrimitive::*;
     assert_eq!([Click, Thud, Spin, QuickRise, SlowRise, QuickFall, Tick, LowTick]
         .map(PredefinedHapticPrimitive::raw), [1, 2, 3, 4, 5, 6, 7, 8]);
+}
+
+/// Semantic UI feedback requested from an app's own View.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewHapticFeedback {
+    LongPress,
+    ContextClick,
+    Confirm,
+    Reject,
+    SegmentTick,
+    SegmentFrequentTick,
+}
+
+impl ViewHapticFeedback {
+    const fn platform(self) -> (i32, i32) {
+        match self {
+            Self::LongPress => (0, 3),
+            Self::ContextClick => (6, 23),
+            Self::Confirm => (16, 30),
+            Self::Reject => (17, 30),
+            Self::SegmentTick => (26, 34),
+            Self::SegmentFrequentTick => (27, 34),
+        }
+    }
+}
+
+/// Android's report, not an observation of a physical actuator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewHapticOutcome {
+    Accepted,
+    NotPerformed,
+    UnsupportedApi,
+}
+
+impl MainThread<'_, '_> {
+    /// Request semantic feedback for an explicit app UI interaction. Android
+    /// decides how to render it. No flag overrides user or View settings.
+    /// Returns UnsupportedApi without substituting a different effect.
+    /// # Safety
+    /// Object is a live JNI reference in this main-thread frame; a View
+    /// must belong to the app and be usable for the user interaction.
+    pub unsafe fn perform_view_haptic_feedback(
+        &self,
+        view: NonNull<c_void>,
+        effect: ViewHapticFeedback,
+    ) -> Result<ViewHapticOutcome, Error> {
+        let env = self.env();
+        let (value, since) = effect.platform();
+        if since > 26 && env.android_api_level()? < since {
+            return Ok(ViewHapticOutcome::UnsupportedApi);
+        }
+        let class = env.find_class(c"android/view/View")?;
+        // SAFETY: caller provides a live same-frame object; type is checked.
+        if !unsafe { class.is_instance(view) }? {
+            return Err(Error::UnexpectedJavaType("View"));
+        }
+        let id = method_id(
+            env,
+            &class,
+            c"performHapticFeedback",
+            c"(I)Z",
+            "View.performHapticFeedback",
+        )?;
+        let table = env.ready_table()?;
+        // SAFETY: exact boolean JNI slot.
+        let call = unsafe { addr_of!((*table).call_boolean_method_a).read() }
+            .ok_or(Error::MissingFunction("CallBooleanMethodA"))?;
+        let args = [JValue { int: value }];
+        // SAFETY: checked View and the exact one-argument public API.
+        let accepted = unsafe { call(env.ptr.as_ptr(), view.as_ptr(), id.as_ptr(), args.as_ptr()) };
+        if env.exception_pending()? {
+            Err(Error::PendingException)
+        } else if accepted != 0 {
+            Ok(ViewHapticOutcome::Accepted)
+        } else {
+            Ok(ViewHapticOutcome::NotPerformed)
+        }
+    }
 }

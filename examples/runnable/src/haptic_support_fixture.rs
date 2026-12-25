@@ -51,3 +51,34 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkHapticDura
         != [a as u32, b as u32, c as u32, d as u32, u32::MAX] { return 5; }
     0
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyViewHaptics(
+    raw: *mut c_void,
+    _: *mut c_void,
+    recording: *mut c_void,
+    detached: *mut c_void,
+    wrong: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::android::{ViewHapticFeedback, ViewHapticOutcome};
+    let (Ok(env), Some(recording), Some(detached), Some(wrong)) = (
+        unsafe { Env::from_raw(raw) },
+        NonNull::new(recording),
+        NonNull::new(detached),
+        NonNull::new(wrong),
+    ) else { return 1 };
+    let Ok(Some(main)) = env.android_main_thread() else { return 2 };
+    if unsafe { main.perform_view_haptic_feedback(wrong, ViewHapticFeedback::LongPress) }
+        != Err(Error::UnexpectedJavaType("View"))
+    { return 3; }
+    if unsafe { main.perform_view_haptic_feedback(recording, ViewHapticFeedback::SegmentTick) }
+        != Ok(ViewHapticOutcome::Accepted)
+    { return 4; }
+    if unsafe { main.perform_view_haptic_feedback(recording, ViewHapticFeedback::Reject) }
+        != Ok(ViewHapticOutcome::NotPerformed)
+    { return 5; }
+    if unsafe { main.perform_view_haptic_feedback(detached, ViewHapticFeedback::LongPress) }
+        != Ok(ViewHapticOutcome::NotPerformed)
+    { return 6; }
+    0
+}
