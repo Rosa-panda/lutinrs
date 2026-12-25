@@ -31,6 +31,7 @@ mod document_fixture;
 mod audio_profile_fixture;
 mod communication_route_fixture;
 mod proximity_fixture;
+mod thermal_fixture;
 mod network_fixture;
 mod network_delivery_fixture;
 mod window_insets_fixture;

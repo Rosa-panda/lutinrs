@@ -49,3 +49,10 @@ A dedicated worker without a Looper may instead use
 cancellation counter. If both counters are ready, cancellation leaves
 both untouched. After draining cancellation explicitly, a worker can
 consume the pending snapshot, including a terminal closed snapshot.
+
+An isolated API 35 fixture follows the [CTS thermal override/reset](https://android.googlesource.com/platform/cts/+/master/common/device-side/util-axt/src/com/android/compatibility/common/util/ThermalUtils.java)
+pattern and [Android 15 listener dispatch](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/services/core/java/com/android/server/power/ThermalManagerService.java#L207-L252).
+The CI script sends two synchronized synthetic framework statuses, then
+resets the override on exit. The app is read-only; it requires both statuses
+to reach the same native Looper in order and at distinct generations. This
+checks service/Binder delivery only, not physical heating or efficiency.

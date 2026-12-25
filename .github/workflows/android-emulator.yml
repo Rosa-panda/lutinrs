@@ -379,6 +379,9 @@ jobs:
             fi
           fi
           if (( ANDROID_TEST_API >= 35 )); then
+            if ! bash tools/validation/art/check-thermal-callback.sh; then
+              failed=1
+            fi
             if ! bash tools/validation/art/check-proximity.sh; then
               failed=1
             fi

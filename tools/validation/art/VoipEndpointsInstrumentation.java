@@ -60,6 +60,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         disconnectAcks += Boolean.TRUE.equals(value) ? 1 : 100;
     }
 
+    private static native int verifyThermalCallbackFixture(int session);
+    private int thermalCallbackFixture;
+
     private static native int verifyChoices(List<?> available, List<?> replacement, CallEndpoint first,
             CallEndpoint second, CallEndpoint third, CallEndpoint reported, CallEndpoint unmatched,
             List<?> duplicateIds);
@@ -1188,6 +1191,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         super.onCreate(arguments);
         notificationLedgerFixture = arguments == null ? null : arguments.getString("notificationLedgerFixture");
         documentGrantPhase = arguments == null ? null : arguments.getString("documentGrantPhase");
+        String thermalSession = arguments == null ? null : arguments.getString("thermalCallbackFixture");
+        if (thermalSession != null && thermalSession.matches("[1-9][0-9]{0,8}"))
+            thermalCallbackFixture = Integer.parseInt(thermalSession);
         liveAudioFocusFixture = arguments != null && "true".equals(arguments.getString("liveAudioFocusFixture"));
         disposableClipboardFixture = arguments != null
                 && "true".equals(arguments.getString("disposableClipboardFixture"));
@@ -1736,6 +1742,22 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     }
 
     @Override public void onStart() {
+        if (thermalCallbackFixture != 0) {
+            Bundle result = new Bundle();
+            int code = Activity.RESULT_CANCELED;
+            try {
+                if (android.os.Build.VERSION.SDK_INT != 35) throw new IllegalStateException("fixture requires API 35");
+                System.loadLibrary("lutinrs_runnable_demo");
+                int status = verifyThermalCallbackFixture(thermalCallbackFixture);
+                if (status != 0) throw new IllegalStateException("native thermal callback fixture " + status);
+                result.putString("lutinrs_thermal_callback", "verified ordered synthetic Android thermal status callbacks wake the app native Looper");
+                code = Activity.RESULT_OK;
+            } catch (Throwable failure) {
+                result.putString("error", failure.toString());
+            }
+            finish(code, result);
+            return;
+        }
         if (notificationLedgerFixture != null) {
             runNotificationLedgerFixture();
             return;
