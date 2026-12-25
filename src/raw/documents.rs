@@ -855,6 +855,13 @@ impl<'owner, 'vm> DocumentPipeImportSession<'owner, 'vm> {
         Ok(Self { open, counter, sender })
     }
 
+    /// Whether the one attempted resolver open returned. This is a
+    /// monotonic status for progress/cancellation orchestration, not
+    /// evidence that opening succeeded or that the FIFO is ready.
+    pub fn resolver_open_finished(&self) -> bool {
+        self.open.phase.finished()
+    }
+
     /// Latch the native read cancellation first, then ask Android to stop
     /// the resolver open. If opening completes between requests, the
     /// already-latched counter is still observed by the reader.

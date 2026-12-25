@@ -881,6 +881,14 @@ and verifies that neither the target nor a private staging entry remains.
 This is a post-open idle-read check, not a bound on resolver opening
 or arbitrary writes and not a live cancellation test.
 
+The app control thread may observe `resolver_open_finished()` before
+cancelling pipe readiness. It only establishes that the resolver call
+ended, not that it was successful or that reading is ready. A disposable
+two-UID idle-pipe test waits for that transition, signals the existing
+session, and verifies a typed read-cancellation result with no private
+stage or published output. It does not claim to interrupt arbitrary
+provider opens, regular-file reads, or a filesystem write in progress.
+
 ### Explicit single attachment through Android's chooser
 
 `MainThread::show_private_attachment_sharesheet` accepts a concrete MIME

@@ -598,7 +598,7 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_stageDel
     let (Some(context), Some(intent)) = (NonNull::new(context), NonNull::new(intent)) else { return 2 };
     let Ok(intent) = (unsafe { env.borrow_intent(intent) }) else { return 3 };
     let Ok(IncomingImageShareResult::Image(image)) = intent.incoming_image_share() else { return 4 };
-    let expected_uri = if pipe_mode == 2 {
+    let expected_uri = if pipe_mode >= 2 {
         "content://dev.lutinrs.document.fixture.provider/synthetic-idle-image-pipe"
     } else if pipe_mode == 1 {
         "content://dev.lutinrs.document.fixture.provider/synthetic-image-pipe"
@@ -632,6 +632,34 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_stageDel
     let scratch = Scratch(dir);
     let Ok(dir) = fs::File::open(&scratch.0) else { return 12 };
     let published = scratch.0.join(target);
+    if pipe_mode == 3 {
+        use lutin_android_bridge::raw::android::DocumentOpenCancelRequest;
+        let Ok(session) = DocumentPipeImportSession::new(&env, &vm) else { return 32 };
+        let limits = DocumentPipeImportLimits { byte_limit: 6, readiness_budget: std::time::Duration::from_secs(4) };
+        let (result, requested) = std::thread::scope(|scope| {
+            let ctrl = scope.spawn(|| {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                while !session.resolver_open_finished() {
+                    if std::time::Instant::now() >= deadline { return false; }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                // This signal can now only interrupt the FIFO stage.
+                let receipt = session.request_cancel();
+                receipt.pipe.is_ok() && matches!(receipt.open, Ok(DocumentOpenCancelRequest::OpenFinished))
+            });
+            // SAFETY: live held disposable receiver; worker exclusively
+            // owns this provider FIFO and test destination.
+            let value = unsafe {
+                env.stage_received_image_pipe_with_session(context, &image, &dir, target, limits, &session)
+            };
+            (value, ctrl.join().unwrap_or(false))
+        });
+        if !requested || !matches!(result, Err(SharedImageStageError::Import(DocumentImportError::PipeReadCancelled)))
+                || published.exists() {
+            return 33;
+        }
+        return if fs::read_dir(&scratch.0).is_ok_and(|mut entries| entries.next().is_none()) { 0 } else { 34 };
+    }
     if pipe_mode == 2 {
         let Ok(session) = DocumentPipeImportSession::new(&env, &vm) else { return 29 };
         let limits = DocumentPipeImportLimits { byte_limit: 6, readiness_budget: std::time::Duration::ZERO };

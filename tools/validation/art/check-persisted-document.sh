@@ -47,6 +47,11 @@ printf '%s\n' "$image_idle_pipe"
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$image_idle_pipe")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_incoming_image_worker_pipe_timeout=verified zero-budget idle image pipe returns without publishing or retaining a private stage' <<< "$image_idle_pipe")" = 1
 
+image_cancel_pipe=$(run_phase imageCancelPipe)
+printf '%s\n' "$image_cancel_pipe"
+test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$image_cancel_pipe")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_incoming_image_worker_pipe_cancelled=verified image FIFO cancellation after resolver open leaves no stage or published file' <<< "$image_cancel_pipe")" = 1
+
 take=$(run_phase take)
 printf '%s\n' "$take"
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$take")" = 1
