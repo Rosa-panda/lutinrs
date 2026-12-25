@@ -967,7 +967,6 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_classi
 ) -> i32 {
     use lutin_android_bridge::raw::android::DocumentTreeSelection;
     let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return -1; };
-    let Ok(code) = u16::try_from(code) else { return -2; };
     // SAFETY: this is the fixture's live synthetic picker result.
     let Ok(result) = (unsafe { env.borrow_activity_result(code, result_code, NonNull::new(intent)) })
         else { return -3; };
