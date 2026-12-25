@@ -1147,6 +1147,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
 
     private static final String ROUTE_EXTRA = "lutinrs.ci.warm_route";
     private static native int warmNotificationRouteStatus();
+    private static native int attemptCallerRetentionOutsideCallback(Activity held, android.content.Intent alternate);
 
     private void checkWarmNotificationRoute(Context context, android.app.NotificationManager manager)
             throws Exception {
@@ -1171,6 +1172,21 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             } while (android.os.SystemClock.elapsedRealtime() < limit);
             if (!ready[0] || warmNotificationRouteStatus() != 0)
                 throw new IllegalStateException("warm route fixture was not initially ready");
+            runOnMainSync(new Runnable() {
+                @Override public void run() {
+                    android.content.Intent original = held.getIntent();
+                    android.app.ComponentCaller caller = held.getCaller();
+                    boolean refused = false;
+                    try {
+                        attemptCallerRetentionOutsideCallback(held,
+                                new android.content.Intent(original).putExtra(ROUTE_EXTRA, 0x5678));
+                    } catch (IllegalStateException expected) {
+                        refused = true;
+                    }
+                    if (!refused || held.getIntent() != original || held.getCaller() != caller)
+                        throw new IllegalStateException("out-of-callback caller guard changed state or did not refuse");
+                }
+            });
             notificationFixtureAction(context, 8);
             token = awaitOwnNotification(manager, id, "synthetic warm route").contentIntent;
             if (!isOwnActivityTap(context, token))
@@ -1188,7 +1204,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 @Override public void run() {
                     // This is the retained original Activity instance, not a later lookup.
                     updated[0] = !held.isFinishing() && !held.isDestroyed()
-                            && held.getIntent().getIntExtra(ROUTE_EXTRA, -1) == 0x1234;
+                            && held.getIntent().getIntExtra(ROUTE_EXTRA, -1) == 0x1234
+                            && held.getCaller() != null
+                            && context.getPackageName().equals(held.getCaller().getPackage());
                 }
             });
             if (status != 1 || warmNotificationRouteStatus() != 1 || !updated[0])
@@ -1267,6 +1285,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                         manager.cancel(NOTIFICATION_FIXTURE_OTHER_ID);
                     }
                     checkWarmNotificationRoute(context, manager);
+                    result.putString("lutinrs_intent_retain_caller",
+                            "verified retained own callback caller and unchanged Activity state on out-of-callback refusal");
                     result.putString("lutinrs_notification_warm_rust", "verified a synthetic own token reached the same warm Activity and updated its Intent from Rust");
                     result.putString("lutinrs_notification_expanded_text", "verified exact expanded and collapsed text on own updates with unchanged plain defaults");
                     result.putString("lutinrs_notification_update_alert", "verified opted notification replacement flag and unchanged default on the own ledger");

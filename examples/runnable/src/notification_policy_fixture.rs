@@ -245,7 +245,11 @@ extern "system" fn Java_dev_lutinrs_runnable_CloudPermissionActivity_onNewIntent
         {
             return None;
         }
-        unsafe { main.replace_activity_intent(activity, &intent) }.ok()
+        unsafe { main.replace_activity_intent(activity, &intent) }.ok()?;
+        match unsafe { main.replace_activity_intent_with_current_caller(activity, &intent) } {
+            Ok(true) => Some(()),
+            _ => None,
+        }
     })()
     .is_some();
     if WARM_NOTIFICATION_ROUTE
@@ -262,4 +266,33 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_warmNo
     _: *mut c_void,
 ) -> i32 {
     WARM_NOTIFICATION_ROUTE.load(Ordering::Acquire)
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_attemptCallerRetentionOutsideCallback(
+    raw: *mut c_void,
+    _: *mut c_void,
+    activity: *mut c_void,
+    alternate: *mut c_void,
+) -> i32 {
+    let (Ok(env), Some(activity), Some(alternate)) = (
+        unsafe { Env::from_raw(raw) },
+        NonNull::new(activity),
+        NonNull::new(alternate),
+    ) else {
+        return 1;
+    };
+    let Ok(Some(main)) = env.android_main_thread() else {
+        return 2;
+    };
+    let Ok(intent) = (unsafe { env.borrow_intent(alternate) }) else {
+        return 3;
+    };
+    if unsafe { main.replace_activity_intent_with_current_caller(activity, &intent) }
+        != Err(Error::PendingException)
+    {
+        return 4;
+    }
+    // Leave the original IllegalStateException pending for the Java verifier.
+    0
 }

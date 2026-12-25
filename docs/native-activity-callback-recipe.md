@@ -57,8 +57,12 @@ environment and use `env.borrow_intent` on its actual Intent argument.
 callback's action and extras before routing; extras are not proof of
 identity or authority. If you want future `getIntent` reads to see the
 accepted object, use `main.replace_activity_intent(activity, &intent)`;
-this neither launches it nor preserves `ComponentCaller`. Move only the
-app data you need to long-lived state. Handle the initial launch separately
+this neither launches it nor preserves `ComponentCaller`. On API 35+,
+`replace_activity_intent_with_current_caller` retains both in the current
+callback when needed; it leaves Android's exception pending outside the
+callback and returns false without changing state before API 35. This
+does not share identity, authenticate extras, or grant access.
+Move only the app data you need to long-lived state. Handle the initial launch separately
 through `activity_intent`. See the
 [Activity Intent contract](https://developer.android.com/reference/android/app/Activity#getIntent()).
 

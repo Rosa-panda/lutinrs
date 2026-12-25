@@ -598,23 +598,72 @@ impl MainThread<'_, '_> {
         activity: NonNull<c_void>,
         intent: &ActivityIntent<'_, '_>,
     ) -> Result<(), Error> {
+        // SAFETY: the Activity and Intent are live in the caller's main-thread frame.
+        unsafe { self.set_activity_intent(activity, intent, None) }
+    }
+
+    /// Retain the callback's Intent and its framework-provided ComponentCaller (API 35+).
+    /// Returns false before API 35 without changing either. This does not share
+    /// identity, compare callers, inspect their data, or grant URI access.
+    /// Android's IllegalStateException outside the callback is left pending.
+    /// # Safety
+    /// Use the same app-owned Activity and live same-VM Intent from the
+    /// current onNewIntent callback, in its main-thread JNI frame.
+    pub unsafe fn replace_activity_intent_with_current_caller(
+        &self,
+        activity: NonNull<c_void>,
+        intent: &ActivityIntent<'_, '_>,
+    ) -> Result<bool, Error> {
+        let env = self.env();
+        if env.android_api_level()? < 35 {
+            return Ok(false);
+        }
+        let class = env.find_class(c"android/app/Activity")?;
+        // SAFETY: exact Android 15 method on the live Activity; Java decides
+        // whether a current callback attribution exists.
+        let caller = unsafe {
+            object_no_args(
+                env,
+                activity,
+                &class,
+                c"getCurrentCaller",
+                c"()Landroid/app/ComponentCaller;",
+                "Activity.getCurrentCaller",
+            )
+        }?;
+        // SAFETY: all three references belong to the same live main-thread frame.
+        unsafe { self.set_activity_intent(activity, intent, Some(caller.ptr)) }?;
+        Ok(true)
+    }
+
+    unsafe fn set_activity_intent(
+        &self,
+        activity: NonNull<c_void>,
+        intent: &ActivityIntent<'_, '_>,
+        caller: Option<NonNull<c_void>>,
+    ) -> Result<(), Error> {
         let env = self.env();
         let class = env.find_class(c"android/app/Activity")?;
-        let method = method_id(
-            env,
-            &class,
-            c"setIntent",
-            c"(Landroid/content/Intent;)V",
-            "Activity.setIntent",
-        )?;
+        let descriptor = if caller.is_some() {
+            c"(Landroid/content/Intent;Landroid/app/ComponentCaller;)V"
+        } else {
+            c"(Landroid/content/Intent;)V"
+        };
+        let method = method_id(env, &class, c"setIntent", descriptor, "Activity.setIntent")?;
         let table = env.ready_table()?;
-        // SAFETY: exact CallVoidMethodA JNI slot.
+        // SAFETY: exact CallVoidMethodA JNI slot and matching argument prefix.
         let call = unsafe { addr_of!((*table).call_void_method_a).read() }
             .ok_or(Error::MissingFunction("CallVoidMethodA"))?;
-        let args = [JValue {
-            object: intent.intent.ptr.as_ptr(),
-        }];
-        // SAFETY: caller guarantees the live Activity and same-VM Intent.
+        let args = [
+            JValue {
+                object: intent.intent.ptr.as_ptr(),
+            },
+            JValue {
+                object: caller.map_or(core::ptr::null_mut(), NonNull::as_ptr),
+            },
+        ];
+        // SAFETY: the descriptor selects the exact one- or two-object signature,
+        // and the caller supplies live references for the selected overload.
         unsafe {
             call(
                 env.ptr.as_ptr(),
