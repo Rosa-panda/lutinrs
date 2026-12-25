@@ -306,10 +306,11 @@ mod tests {
         file.write_all(b"pre\x01\x02\x03\x04tail").unwrap();
         file.seek(SeekFrom::Start(1)).unwrap();
         let source = GalleryImageFileRange { file: &file, offset: 3, length: 4 };
+        let mut cursor = &file;
         let mut result = Vec::new();
         copy_image_range(source, &mut [0; 3], &mut result).unwrap();
         assert_eq!(result, [1, 2, 3, 4]);
-        assert_eq!(file.stream_position().unwrap(), 1);
+        assert_eq!(cursor.stream_position().unwrap(), 1);
         file.set_len(6).unwrap();
         result.clear();
         assert!(matches!(
@@ -317,7 +318,7 @@ mod tests {
             Err(GalleryImageError::Source(error)) if error.kind() == io::ErrorKind::UnexpectedEof
         ));
         assert_eq!(result, [1, 2, 3]);
-        assert_eq!(file.stream_position().unwrap(), 1);
+        assert_eq!(cursor.stream_position().unwrap(), 1);
     }
 
     #[test]
