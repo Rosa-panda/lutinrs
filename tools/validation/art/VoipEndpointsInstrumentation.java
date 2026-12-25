@@ -889,8 +889,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                     || readClipboardImageOffer(activity) != expected.getTimestamp()) return false;
             if (checkImagePasteUri(activity, expected.getTimestamp()) != 0) return false;
 
-            int opens = DocumentSaveFixtureProvider.clipboardOpens();
-            android.net.Uri ownUri = DocumentSaveFixtureProvider.CLIPBOARD_URI;
+            int opens = ClipboardUriFixtureProvider.OPENS.get();
+            android.net.Uri ownUri = ClipboardUriFixtureProvider.URI;
             android.content.ClipData uriClip = new android.content.ClipData(
                     label, new String[] {"image/png"}, new android.content.ClipData.Item(ownUri));
             android.os.PersistableBundle descriptionFlags = new android.os.PersistableBundle();
@@ -901,7 +901,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             if (current == null || current.getTimestamp() <= 1
                     || checkImagePasteUri(activity, current.getTimestamp() - 1) != 1
                     || checkImagePasteUri(activity, current.getTimestamp()) != 2
-                    || DocumentSaveFixtureProvider.clipboardOpens() != opens) return false;
+                    || ClipboardUriFixtureProvider.OPENS.get() != opens) return false;
             manager.setPrimaryClip(android.content.ClipData.newPlainText(label, "synthetic fixture"));
             if (checkImagePasteUri(activity, 0) != 0) return false;
             if (readClipboardImageOffer(activity) != -1) return false;
@@ -1023,6 +1023,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             final boolean[] stableLayout = {false};
             final boolean[] screenFlag = {false};
             final boolean[] clipboardMetadata = {false};
+            final RuntimeException[] clipboardFailure = {null};
             final int[] rustFocus = {-1};
             runOnMainSync(new Runnable() {
                 @Override public void run() {
@@ -1031,12 +1032,17 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                     stableLayout[0] = compareStableWindowLayout(foreground);
                     screenFlag[0] = verifyKeepScreenOn(foreground);
                     if (disposableClipboardFixture) {
-                        clipboardMetadata[0] = verifyOwnSyntheticClipboardOffer(foreground);
+                        try {
+                            clipboardMetadata[0] = verifyOwnSyntheticClipboardOffer(foreground);
+                        } catch (RuntimeException error) {
+                            clipboardFailure[0] = error;
+                        }
                     }
                     rustFocus[0] = verifyRustFocusOnlyRequest(foreground, foreground.getClassLoader());
                 }
             });
             if (disposableClipboardFixture) {
+                if (clipboardFailure[0] != null) throw clipboardFailure[0];
                 if (!clipboardMetadata[0]) throw new IllegalStateException("clipboard description fixture failed");
                 result.putString("lutinrs_clipboard_image_offer", "verified foreground synthetic clip MIME and copy time through metadata only on API 35");
                 result.putString("lutinrs_clipboard_image_paste", "verified explicit image paste returns the same-clip synthetic URI without provider opens");

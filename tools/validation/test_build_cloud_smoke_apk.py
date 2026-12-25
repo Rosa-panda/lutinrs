@@ -55,6 +55,34 @@ class DocumentProviderManifestTests(unittest.TestCase):
                 check_document_provider(entry, expected)
 
 
+    def test_clipboard_provider_grants_one_path_and_is_not_exported(self):
+        document = (
+            '    E: provider (line=1)\n'
+            '      A: android:name(0x01010003)="dev.lutinrs.runnable.DocumentSaveFixtureProvider"\n'
+            '      A: android:authorities(0x01010018)="dev.lutinrs.runnable.fixture.save"\n'
+            '      A: android:exported(0x01010010)=(type 0x12)0x0\n'
+            '      A: android:grantUriPermissions(0x0101001b)=(type 0x12)0x0\n'
+        )
+        clipboard = (
+            '    E: provider (line=2)\n'
+            '      A: android:name(0x01010003)="dev.lutinrs.runnable.ClipboardUriFixtureProvider"\n'
+            '      A: android:authorities(0x01010018)="dev.lutinrs.runnable.fixture.clipboard"\n'
+            '      A: android:exported(0x01010010)=(type 0x12)0x0\n'
+            '      A: android:grantUriPermissions(0x0101001b)=(type 0x12)0x0\n'
+            '      E: grant-uri-permission (line=3)\n'
+            '        A: android:path(0x0101002a)="/one-synthetic-uri"\n'
+        )
+        check_document_provider(document + clipboard, True, clipboard=True)
+        for invalid in [
+            clipboard.replace("android:path(", "android:pathPrefix("),
+            clipboard.replace("/one-synthetic-uri", "/"),
+            clipboard.replace("0x12)0x0", "0x12)0xffffffff"),
+            clipboard + '      E: grant-uri-permission (line=4)\n',
+        ]:
+            with self.assertRaises(ValueError):
+                check_document_provider(document + invalid, True, clipboard=True)
+
+
 class VoipInstrumentationManifestTests(unittest.TestCase):
     def test_optional_same_package_only(self):
         entry = (

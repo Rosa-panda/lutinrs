@@ -29,6 +29,9 @@ DOCUMENT_PROVIDER = f"{PACKAGE}.DocumentSaveFixtureProvider"
 DOCUMENT_GRANT_CLIENT = f"{PACKAGE}.DocumentGrantClientFixture"
 AUDIO_FOCUS_CLIENT = f"{PACKAGE}.AudioFocusFixtureActivity"
 DOCUMENT_AUTHORITY = f"{PACKAGE}.fixture.save"
+CLIPBOARD_PROVIDER = f"{PACKAGE}.ClipboardUriFixtureProvider"
+CLIPBOARD_AUTHORITY = f"{PACKAGE}.fixture.clipboard"
+CLIPBOARD_PATH = "/one-synthetic-uri"
 MANIFEST = f'''<manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="{PACKAGE}" android:versionCode="1" android:versionName="1">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
@@ -68,20 +71,45 @@ def check_receiver_manifest(tree, badging):
         raise ValueError("unexpected permission in disposable smoke APK")
 
 
-def check_document_provider(tree, expected):
-    matches = re.findall(r"(?m)^ *E: provider[^\n]*\n((?: +A:[^\n]*\n)*)", tree)
-    if not expected and not matches:
+def check_document_provider(tree, expected, clipboard=False):
+    elements = list(re.finditer(r"(?m)^( *)E: ([^\s(]+)[^\n]*$", tree))
+    providers = []
+    for i, element in enumerate(elements):
+        if element[2] != "provider":
+            continue
+        # Include descendants but stop at the next sibling or parent-level element.
+        end = next((item.start() for item in elements[i + 1:]
+                    if len(item[1]) <= len(element[1])), len(tree))
+        providers.append(tree[element.end():end])
+    if not expected and not providers:
         return
-    if not expected or len(matches) != 1:
+    if not expected or len(providers) != 1 + int(clipboard):
         raise ValueError("unexpected document fixture provider")
-    element = matches[0]
-    for key, value in (("name", DOCUMENT_PROVIDER), ("authorities", DOCUMENT_AUTHORITY)):
-        pattern = rf'android:{key}[^=]*="{re.escape(value)}"(?:\s|$)'
-        if not re.search(pattern, element):
-            raise ValueError(f"incorrect test provider {key}")
-    for flag in ("exported", "grantUriPermissions"):
-        if not re.search(rf"android:{flag}[^=]*=\(type 0x12\)0x0(?:\s|$)", element):
-            raise ValueError(f"test provider must disable {flag}")
+
+    def check(scope, name, authority, path=None):
+        attributes = scope.split("E:", 1)[0]
+        for key, value in (("name", name), ("authorities", authority)):
+            pattern = rf'android:{key}[^=]*="{re.escape(value)}"(?:\s|$)'
+            if not re.search(pattern, attributes):
+                raise ValueError(f"incorrect test provider {key}")
+        for flag in ("exported", "grantUriPermissions"):
+            if not re.search(rf"android:{flag}[^=]*=\(type 0x12\)0x0(?:\s|$)", attributes):
+                raise ValueError(f"test provider must disable {flag}")
+        children = re.findall(r"(?m)^ *E: ([^\s(]+)[^\n]*\n((?: +A:[^\n]*\n?)*)", scope)
+        if path is None:
+            if children:
+                raise ValueError("unexpected document provider child")
+            return
+        if len(children) != 1 or children[0][0] != "grant-uri-permission":
+            raise ValueError("expected one clipboard provider path grant")
+        values = children[0][1].splitlines()
+        if len(values) != 1 or not re.search(
+                rf'android:path(?:\([^)]*\))?="{re.escape(path)}"(?:\s|$)', values[0]):
+            raise ValueError("clipboard provider grant must be exact-path only")
+
+    check(providers[0], DOCUMENT_PROVIDER, DOCUMENT_AUTHORITY)
+    if clipboard:
+        check(providers[1], CLIPBOARD_PROVIDER, CLIPBOARD_AUTHORITY, CLIPBOARD_PATH)
 
 
 def check_voip_instrumentation(tree, expected):
@@ -103,6 +131,7 @@ def add_voip_fixture(root, sdk, platform):
     provider = source.with_name("DocumentSaveFixtureProvider.java")
     run("javac", "-source", "8", "-target", "8", "-bootclasspath", platform,
         "-d", compiled, source, provider, source.with_name("DocumentGrantClientFixture.java"),
+        source.with_name("ClipboardUriFixtureProvider.java"),
         source.with_name("AudioFocusFixtureActivity.java"))
     classes = sorted(compiled.rglob("*.class"))
     run(sdk / "d8", "--min-api", "26", "--lib", platform, "--output", compiled, *classes)
@@ -238,6 +267,9 @@ def build(source, callback, cli, sdk, platform, abi, output, voip_art=False):
         provider = (
             f'<provider android:name="{DOCUMENT_PROVIDER}" android:authorities="{DOCUMENT_AUTHORITY}" '
             'android:exported="false" android:grantUriPermissions="false" />'
+            f'<provider android:name="{CLIPBOARD_PROVIDER}" android:authorities="{CLIPBOARD_AUTHORITY}" '
+            'android:exported="false" android:grantUriPermissions="false">'
+            f'<grant-uri-permission android:path="{CLIPBOARD_PATH}" /></provider>'
             if voip_art else ""
         )
         client = (
@@ -305,7 +337,7 @@ def build(source, callback, cli, sdk, platform, abi, output, voip_art=False):
                 not re.search(r"android:exported[^=]*=\(type 0x12\)0x0(?:\s|$)", x) for x in matches
             ):
                 raise ValueError(f"unexpected disposable client Activity: {client_name}")
-        check_document_provider(tree, voip_art)
+        check_document_provider(tree, voip_art, clipboard=voip_art)
         check_voip_instrumentation(tree, voip_art)
         if re.search(r"(?m)^ *E: service(?:\s|$)", tree):
             raise ValueError("disposable inert Telecom fixture must never declare a service")

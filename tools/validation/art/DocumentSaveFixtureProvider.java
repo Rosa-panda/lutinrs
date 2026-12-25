@@ -21,10 +21,6 @@ import java.util.concurrent.atomic.AtomicReference;
 
 public final class DocumentSaveFixtureProvider extends ContentProvider {
     private static final Uri URI = Uri.parse("content://dev.lutinrs.runnable.fixture.save/synthetic");
-    static final Uri CLIPBOARD_URI = Uri.parse("content://dev.lutinrs.runnable.fixture.save/clipboard-uri-contract");
-    private static final java.util.concurrent.atomic.AtomicInteger CLIPBOARD_OPENS =
-            new java.util.concurrent.atomic.AtomicInteger();
-    static int clipboardOpens() { return CLIPBOARD_OPENS.get(); }
     private static final Uri SLICE_URI = Uri.parse("content://dev.lutinrs.runnable.fixture.save/slice");
     private static final AtomicReference<SliceProbe> SLICE = new AtomicReference<>();
     private static final Uri META_URI = Uri.parse("content://dev.lutinrs.runnable.fixture.save/metadata");
@@ -368,10 +364,6 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
     @Override public boolean onCreate() { return true; }
 
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
-        if (CLIPBOARD_URI.equals(uri)) {
-            CLIPBOARD_OPENS.incrementAndGet();
-            throw new FileNotFoundException("clipboard fixture does not supply image bytes");
-        }
         MetadataProbe meta = META.get();
         if (META_URI.equals(uri) && meta != null) meta.contentOpens++;
         MimeProbe mime = MIME.get();

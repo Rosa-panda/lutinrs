@@ -9269,7 +9269,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_checkI
         Ok(ClipboardImagePaste::Unavailable) => 0,
         Ok(ClipboardImagePaste::ChangedSinceOffer) => 1,
         Ok(ClipboardImagePaste::ContentUri(value)) => {
-            if value == "content://dev.lutinrs.runnable.fixture.save/clipboard-uri-contract" { 2 } else { -5 }
+            if value == "content://dev.lutinrs.runnable.fixture.clipboard/one-synthetic-uri" { 2 } else { -5 }
         }
         Err(_) => -6,
     }
