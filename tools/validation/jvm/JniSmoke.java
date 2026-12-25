@@ -402,7 +402,11 @@ public final class JniSmoke {
                 || permissionResults(new String[]{}, new int[]{}, 1) != 0
                 || permissionResults(new String[]{"dev.fixture.ONE"}, new int[]{}, 2) != 0
                 || permissionResults(new String[]{"dev.fixture.ONE", "dev.fixture.TWO"}, new int[]{0,-1}, 3) != 0
-                || permissionResults(new String[]{null}, new int[]{0}, 2) != 0)
+                || permissionResults(new String[]{null}, new int[]{0}, 2) != 0
+                || permissionResults(new String[]{"dev.fixture.ONE"}, new int[]{-1}, 4) != 0
+                || permissionResults(new String[]{}, new int[]{}, 5) != 0
+                || permissionResults(new String[]{}, new int[]{}, 6) != 0
+                || permissionResults(new String[]{"dev.fixture.ONE"}, new int[]{}, 7) != 0)
             throw new AssertionError("permission callback result ABI mismatch");
         if (externalPaths(prefsContext) != 0) throw new AssertionError("external app paths mismatch");
 

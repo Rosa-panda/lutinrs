@@ -47,7 +47,9 @@ mod incoming_share;
 pub use incoming_share::{IncomingImageClipResult, IncomingImageShare, IncomingImageShareResult, IncomingImageShares, IncomingImageSharesResult};
 #[path = "permissions.rs"]
 mod permissions;
-pub use permissions::{PermissionDecision, PermissionResult, PermissionState};
+pub use permissions::{
+    PermissionDecision, PermissionResult, PermissionState, PlatformPermissionResult,
+};
 #[path = "preferences.rs"]
 mod preferences;
 pub use preferences::{AppPreferenceEditor, AppPreferences};

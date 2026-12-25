@@ -1436,6 +1436,36 @@ extern "system" fn Java_JniSmoke_permissionResults(
 ) -> i32 {
     // SAFETY: actual Java String[] and int[] fixture arguments.
     let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    if mode >= 4 {
+        use raw::android::{PermissionState, PlatformPermissionResult};
+        let names = NonNull::new(names).unwrap();
+        let results = NonNull::new(results).unwrap();
+        let code = if mode == 6 { -1 } else { i32::MAX };
+        let wide = unsafe { env.borrow_platform_permission_results(code, names, results, 8) };
+        match mode {
+            4 => {
+                let decoded = wide.unwrap();
+                assert_eq!(decoded.request_code, i32::MAX);
+                assert_eq!(decoded.decisions.len(), 1);
+                assert_eq!(decoded.decisions[0].permission, "dev.fixture.ONE");
+                assert_eq!(decoded.decisions[0].state, PermissionState::Denied);
+                assert_eq!(
+                    unsafe { env.borrow_permission_results(code, names, results, 8) },
+                    Err(Error::InvalidPermissionResult)
+                );
+            }
+            5 => assert_eq!(
+                wide,
+                Ok(PlatformPermissionResult {
+                    request_code: i32::MAX,
+                    decisions: vec![]
+                })
+            ),
+            6 | 7 => assert_eq!(wide, Err(Error::InvalidPermissionResult)),
+            _ => unreachable!(),
+        }
+        return 0;
+    }
     let result = unsafe {
         env.borrow_permission_results(
             17,

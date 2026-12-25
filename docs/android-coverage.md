@@ -1074,8 +1074,15 @@ any protected operation. This does not request, grant or bypass any
 permission. The [runtime permissions guide](https://developer.android.com/training/permissions/requesting)
 and [Activity result callback contract](https://developer.android.com/reference/android/app/Activity)
 document the normal OS flow. Host CheckJNI verifies actual Java array ABI,
-paired values, missing results, nulls and caller size bounds. No physical
-permission prompt is automated.
+paired values, missing results, nulls and caller size bounds.
+`borrow_platform_permission_results` preserves the full nonnegative Java
+`int` request code, including for an empty completion. The original 16-bit
+decoder retains its contract. The
+[Android 15 Activity implementation](https://android.googlesource.com/platform/frameworks/base/+/android-15.0.0_r1/core/java/android/app/Activity.java)
+checks for a negative code and forwards the supplied code; it does not
+narrow it to 16 bits. CheckJNI exercises the largest Java code, negative
+rejection, an empty completion, and mismatched arrays. This is an array
+decoder test, not a permission dialog or physical-device test.
 
 ### Android clock domains
 

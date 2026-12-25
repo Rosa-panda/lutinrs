@@ -92,10 +92,21 @@ pub struct PermissionResult {
     /// Empty means Android interrupted or returned no decisions, never grant.
     pub decisions: Vec<PermissionDecision>,
 }
+
+/// Android platform permission callback with the complete nonnegative Java int request code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlatformPermissionResult {
+    pub request_code: i32,
+    /// Empty means Android interrupted or returned no decisions, never grant.
+    pub decisions: Vec<PermissionDecision>,
+}
+
 impl Env<'_> {
     /// Decode Android's onRequestPermissionsResult arrays without granting,
     /// requesting, or inspecting any third-party package. Names and results
     /// are paired by index; size and mismatches are checked before copying.
+    /// This compatibility entry point is limited to 16-bit request codes.
+    /// Use [Self::borrow_platform_permission_results] for the complete range.
     /// The caller must correlate the code with its own pending OS consent
     /// request and still check the current permission before using it.
     /// # Safety
@@ -110,6 +121,36 @@ impl Env<'_> {
     ) -> Result<PermissionResult, Error> {
         let request_code =
             u16::try_from(request_code).map_err(|_| Error::InvalidPermissionResult)?;
+        // SAFETY: this wrapper has the same array contract as the platform decoder.
+        let decoded = unsafe {
+            self.borrow_platform_permission_results(
+                i32::from(request_code),
+                names,
+                results,
+                max_permissions,
+            )
+        }?;
+        Ok(PermissionResult {
+            request_code,
+            decisions: decoded.decisions,
+        })
+    }
+
+    /// Decode the platform Activity callback without truncating its nonnegative request code.
+    /// The caller still correlates the code and re-checks the live permission.
+    /// # Safety
+    /// Both arrays must be live JNI String[] and int[] in this thread and VM,
+    /// supplied by the app's normal permission result callback.
+    pub unsafe fn borrow_platform_permission_results(
+        &self,
+        request_code: i32,
+        names: NonNull<c_void>,
+        results: NonNull<c_void>,
+        max_permissions: usize,
+    ) -> Result<PlatformPermissionResult, Error> {
+        if request_code < 0 {
+            return Err(Error::InvalidPermissionResult);
+        }
         let table = self.ready_table()?;
         // SAFETY: exact JNI length and int-region slots.
         let (length, region, new, delete) = unsafe {
@@ -187,7 +228,7 @@ impl Env<'_> {
                 },
             });
         }
-        Ok(PermissionResult {
+        Ok(PlatformPermissionResult {
             request_code,
             decisions,
         })
@@ -243,7 +284,8 @@ impl MainThread<'_, '_> {
     /// Call only in response to an appropriate app action and explain why
     /// first. Android's manifest, permission policy and user's decision
     /// apply; returning does NOT mean permission was granted. Handle the
-    /// Activity result or recheck self_permission before protected use.
+    /// Activity result (see [Env::borrow_platform_permission_results]) or
+    /// recheck self_permission before protected use.
     ///
     /// # Safety
     /// activity is a live, visible, app-owned Activity in this current
