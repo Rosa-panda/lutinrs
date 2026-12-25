@@ -32,6 +32,36 @@ pub(super) fn copy_string(value: OwnedRef<'_, '_>) -> Result<String, Error> {
     copy_string_bounded(value, usize::MAX).map(|(text, _)| text)
 }
 
+pub(super) enum BoundedUtf16Region<'out> {
+    Copied(&'out [u16]),
+    TooLong(usize),
+}
+
+/// Copies exactly a complete String or leaves insufficient scratch unchanged.
+/// SAFETY: the reference must be a live java.lang.String in this JNI frame.
+pub(super) unsafe fn string_utf16_region_into<'out>(
+    env: &Env<'_>, value: NonNull<c_void>, scratch: &'out mut [u16],
+) -> Result<BoundedUtf16Region<'out>, Error> {
+    let table = env.ready_table()?;
+    // SAFETY: GetStringLength and GetStringRegion are exact stable JNI slots.
+    let (len, copy) = unsafe {
+        (addr_of!((*table).get_string_length).read(), addr_of!((*table).get_string_region).read())
+    };
+    let len = len.ok_or(Error::MissingFunction("GetStringLength"))?;
+    let copy = copy.ok_or(Error::MissingFunction("GetStringRegion"))?;
+    // SAFETY: the caller guarantees a live immutable Java String.
+    let units = unsafe { len(env.ptr.as_ptr(), value.as_ptr()) };
+    if env.exception_pending()? { return Err(Error::PendingException); }
+    let size = usize::try_from(units).map_err(|_| Error::StringTooLong)?;
+    let Some(output) = scratch.get_mut(..size) else { return Ok(BoundedUtf16Region::TooLong(size)); };
+    if size != 0 {
+        // SAFETY: exact code-unit count and a sufficiently large caller buffer.
+        unsafe { copy(env.ptr.as_ptr(), value.as_ptr(), 0, units, output.as_mut_ptr()) };
+        if env.exception_pending()? { return Err(Error::PendingException); }
+    }
+    Ok(BoundedUtf16Region::Copied(output))
+}
+
 /// Return decoded text and the exact Java UTF-16 length.
 pub(super) fn copy_string_bounded(
     value: OwnedRef<'_, '_>,

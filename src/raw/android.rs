@@ -55,7 +55,7 @@ pub use permissions::{
 mod preferences;
 mod preference_callbacks;
 pub use preference_callbacks::{AppPreferenceChange, AppPreferenceListenerError, AppPreferenceSubscription};
-pub use preferences::{AppPreferenceEditor, AppPreferences};
+pub use preferences::{AppPreferenceEditor, AppPreferences, PreferenceStringRead};
 #[path = "app_theme.rs"]
 mod app_theme;
 pub use app_theme::AppNightPreference;

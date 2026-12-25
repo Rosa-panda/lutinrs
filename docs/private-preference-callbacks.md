@@ -34,3 +34,14 @@ closes the listener, and observes the already queued callback being
 rejected by the local fence. A later fresh commit produces no callback.
 This tests Android 35's listener snapshot behavior, not a guarantee about
 queued callbacks on every version.
+
+### Read a preference String without an output allocation
+
+Use `AppPreferences::string_utf16_into` with reusable caller storage when
+the application needs raw Java code units or a hard copy bound. Missing and
+oversized values leave all storage unchanged, empty remains a present value,
+and an exact fit performs one JNI region copy. A key still has to be passed
+to Android's public `getString` getter, which retains its original
+`ClassCastException` behavior. This bounds the native copy, not Android's
+internal storage or read work. The preference listener reuses the same
+bounded JNI primitive for changed keys.

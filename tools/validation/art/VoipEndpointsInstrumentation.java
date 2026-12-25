@@ -845,6 +845,27 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         }
     }
 
+    private static native int verifyBoundedPreferenceString(Activity activity, boolean wrongType);
+
+    private static void checkBoundedPreferenceString(Activity activity) {
+        android.content.SharedPreferences prefs = activity.getSharedPreferences(
+                "lutinrs-ci-preference-string", Context.MODE_PRIVATE);
+        try {
+            prefs.edit().clear().putString("value", new String(new char[] {0x754c, 0xd83e, 0xdd80}))
+                    .putString("empty", "").putInt("integer", 1).apply();
+            if (verifyBoundedPreferenceString(activity, false) != 0)
+                throw new IllegalStateException("bounded native preference value read failed");
+            try {
+                verifyBoundedPreferenceString(activity, true);
+                throw new IllegalStateException("wrong preference type did not throw");
+            } catch (ClassCastException expected) {
+                // Android's original exception crossed the Rust JNI boundary.
+            }
+        } finally {
+            prefs.edit().clear().apply();
+        }
+    }
+
     private static native int workerPreferenceListenerPhase(Activity activity, int stage);
     private static native int commitWorkerPreference(Activity activity, int stage);
 
@@ -1899,6 +1920,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             }
             if (preferenceListener[0] != 0)
                 throw new IllegalStateException("private SharedPreferences fixture " + preferenceListener[0]);
+            checkBoundedPreferenceString(foreground);
+            result.putString("lutinrs_preference_utf16_buffer",
+                    "verified exact bounded UTF-16 preference reads and original wrong-type exception");
             checkWorkerPreferenceListener(foreground);
             result.putString("lutinrs_worker_preference_listener",
                     "verified worker commit main delivery and rejection of a callback queued before close");

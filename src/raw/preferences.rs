@@ -1,7 +1,7 @@
 //! App-private SharedPreferences with frame-scoped reads and explicit edits.
 use super::super::{Env, Error, JValue, LocalClass, OwnedRef};
 use super::{
-    calls::{copy_string, copy_string_array, method_id, object_no_args},
+    calls::{BoundedUtf16Region, copy_string, copy_string_array, method_id, object_no_args, string_utf16_region_into},
     intent::new_key,
 };
 use core::{
@@ -56,6 +56,14 @@ struct EditIds {
     clear: MethodCache,
     apply: MethodCache,
     commit: MethodCache,
+}
+
+/// An exact Java preference string read into caller-provided UTF-16 storage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreferenceStringRead<'out> {
+    Missing,
+    Value(&'out [u16]),
+    TooLong { required_utf16_units: usize },
 }
 
 /// Private preference object and its method IDs, scoped to this JNI frame.
@@ -158,6 +166,28 @@ impl<'env, 'thread> AppPreferences<'env, 'thread> {
     /// Get a string or the supplied nullable default. Wrong Java types raise
     /// ClassCastException, preserved as pending rather than silently coerced.
     pub fn string(&self, key: &str, default: Option<&str>) -> Result<Option<String>, Error> {
+        self.string_value(key, default)?.map(copy_string).transpose()
+    }
+
+    /// Copy the full Java value without allocating an output String.
+    /// A missing key, empty value and over-budget value remain distinct.
+    /// Exact UTF-16 units, including unpaired surrogates, are preserved.
+    /// Missing or oversized values do not write any caller storage; Android's
+    /// wrong-type exception remains pending just as for `string`.
+    pub fn string_utf16_into<'out>(
+        &self, key: &str, scratch: &'out mut [u16],
+    ) -> Result<PreferenceStringRead<'out>, Error> {
+        let Some(value) = self.string_value(key, None)? else { return Ok(PreferenceStringRead::Missing); };
+        // SAFETY: getString returned a live local Java String.
+        match unsafe { string_utf16_region_into(self.value.env, value.ptr, scratch) }? {
+            BoundedUtf16Region::Copied(units) => Ok(PreferenceStringRead::Value(units)),
+            BoundedUtf16Region::TooLong(required_utf16_units) => {
+                Ok(PreferenceStringRead::TooLong { required_utf16_units })
+            }
+        }
+    }
+
+    fn string_value(&self, key: &str, default: Option<&str>) -> Result<Option<OwnedRef<'env, 'thread>>, Error> {
         let env = self.value.env;
         let id = self.methods.string.get(
             env,
@@ -187,7 +217,7 @@ impl<'env, 'thread> AppPreferences<'env, 'thread> {
                 "SharedPreferences.getString",
             )
         } {
-            Ok(value) => copy_string(value).map(Some),
+            Ok(value) => Ok(Some(value)),
             Err(Error::NullResult(_)) => Ok(None),
             Err(error) => Err(error),
         }

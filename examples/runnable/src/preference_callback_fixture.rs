@@ -241,3 +241,38 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_commit
     if editor.put_int(key, stage).is_err() { return 6; }
     if matches!(editor.commit(), Ok(true)) { 0 } else { 7 }
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyBoundedPreferenceString(
+    raw: *mut c_void, _: *mut c_void, activity: *mut c_void, wrong_type: u8,
+) -> i32 {
+    use lutin_android_bridge::raw::{Error, android::PreferenceStringRead};
+    let (Ok(env), Some(activity)) = (unsafe { Env::from_raw(raw) }, NonNull::new(activity))
+        else { return 1; };
+    let Ok(prefs) = (unsafe { env.app_preferences(activity, "lutinrs-ci-preference-string") }) else { return 2; };
+    let mut scratch = [0x9876; 6];
+    if wrong_type != 0 {
+        if !matches!(prefs.string_utf16_into("integer", &mut scratch), Err(Error::PendingException))
+            || scratch != [0x9876; 6]
+        {
+            return 3;
+        }
+        // Leave the original Java ClassCastException pending across JNI.
+        return 0;
+    }
+    if prefs.string_utf16_into("missing", &mut scratch) != Ok(PreferenceStringRead::Missing)
+        || prefs.string_utf16_into("value", &mut scratch[..2])
+            != Ok(PreferenceStringRead::TooLong { required_utf16_units: 3 })
+        || prefs.string_utf16_into("empty", &mut scratch[..0]) != Ok(PreferenceStringRead::Value(&[]))
+        || scratch != [0x9876; 6]
+    {
+        return 4;
+    }
+    if prefs.string_utf16_into("value", &mut scratch)
+            != Ok(PreferenceStringRead::Value(&[0x754c, 0xd83e, 0xdd80]))
+        || scratch[3..] != [0x9876; 3]
+    {
+        return 5;
+    }
+    0
+}

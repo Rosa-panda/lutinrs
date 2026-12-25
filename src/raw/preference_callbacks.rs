@@ -1,6 +1,6 @@
 //! App-private SharedPreferences callback lifetime and bounded raw keys.
 use super::super::{Env, Error, JValue, LocalClass, Vm, VmGlobalInstance};
-use super::{calls::method_id, MainThread};
+use super::{calls::{BoundedUtf16Region, method_id, string_utf16_region_into}, MainThread};
 use core::{ffi::c_void, marker::PhantomData, ptr::{addr_of, NonNull}};
 use std::rc::Rc;
 
@@ -153,24 +153,12 @@ impl AppPreferenceSubscription<'_, '_> {
             return Ok(AppPreferenceChange::Unrelated);
         }
         let Some(key) = key else { return Ok(AppPreferenceChange::Cleared); };
-        let table = env.ready_table()?;
-        let (len, copy) = unsafe {
-            (addr_of!((*table).get_string_length).read(), addr_of!((*table).get_string_region).read())
-        };
-        let len = len.ok_or(Error::MissingFunction("GetStringLength"))?;
-        let copy = copy.ok_or(Error::MissingFunction("GetStringRegion"))?;
-        // SAFETY: the Java callback provided the live immutable String here.
-        let units = unsafe { len(env.ptr.as_ptr(), key.as_ptr()) };
-        if env.exception_pending()? { return Err(Error::PendingException.into()); }
-        let size = usize::try_from(units).map_err(|_| Error::StringTooLong)?;
-        let Some(output) = scratch.get_mut(..size) else {
-            return Ok(AppPreferenceChange::KeyTooLong { required_utf16_units: size });
-        };
-        if size != 0 {
-            // SAFETY: the exact checked region fits the caller's initialized slice.
-            unsafe { copy(env.ptr.as_ptr(), key.as_ptr(), 0, units, output.as_mut_ptr()) };
-            if env.exception_pending()? { return Err(Error::PendingException.into()); }
+        // SAFETY: the original callback key, when present, is a live String.
+        match unsafe { string_utf16_region_into(env, key, scratch) }? {
+            BoundedUtf16Region::Copied(units) => Ok(AppPreferenceChange::Key(units)),
+            BoundedUtf16Region::TooLong(required_utf16_units) => {
+                Ok(AppPreferenceChange::KeyTooLong { required_utf16_units })
+            }
         }
-        Ok(AppPreferenceChange::Key(output))
     }
 }
