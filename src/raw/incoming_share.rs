@@ -70,6 +70,15 @@ fn image_mime(value: &str) -> bool {
     })
 }
 
+#[cfg(target_os = "android")]
+pub(super) fn valid_import_metadata(share: &IncomingImageShare) -> bool {
+    share.mime_type.len() <= 128
+        && image_mime(&share.mime_type)
+        && share.content_uri.len() <= 3 * MAX_URI_UNITS
+        && share.content_uri.encode_utf16().take(MAX_URI_UNITS + 1).count() <= MAX_URI_UNITS
+        && content_uri_shape(&share.content_uri)
+}
+
 fn metadata(
     env: &Env<'_>, intent: NonNull<c_void>, class: &LocalClass<'_, '_>, getter: &CStr, bound: usize,
 ) -> Result<Option<String>, Error> {

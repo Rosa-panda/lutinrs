@@ -1131,21 +1131,22 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         finish(code, result);
     }
 
-    private static boolean verifyOwnSyntheticClipboardOffer(Activity activity) {
-        if (!activity.hasWindowFocus()) return false;
+    private static int verifyOwnSyntheticClipboardOffer(Activity activity) {
+        if (!activity.hasWindowFocus()) return 1;
         android.content.ClipboardManager manager =
             activity.getSystemService(android.content.ClipboardManager.class);
         // Refuse to overwrite an existing clip, even in the disposable AVD.
         // This does not read or save the contents of that clip.
-        if (manager == null || manager.getPrimaryClipDescription() != null) return false;
+        if (manager == null) return 2;
+        if (manager.getPrimaryClipDescription() != null) return 3;
         final String label = "lutinrs disposable clipboard metadata";
         try {
             manager.setPrimaryClip(new android.content.ClipData(
                     label, new String[] {"image/png"}, new android.content.ClipData.Item("synthetic fixture")));
             android.content.ClipDescription expected = manager.getPrimaryClipDescription();
-            if (expected == null || expected.getTimestamp() <= 0
-                    || readClipboardImageOffer(activity) != expected.getTimestamp()) return false;
-            if (checkImagePasteUri(activity, expected.getTimestamp()) != 0) return false;
+            if (expected == null || expected.getTimestamp() <= 0) return 4;
+            if (readClipboardImageOffer(activity) != expected.getTimestamp()) return 5;
+            if (checkImagePasteUri(activity, expected.getTimestamp()) != 0) return 6;
 
             int opens = ClipboardUriFixtureProvider.OPENS.get();
             android.net.Uri ownUri = ClipboardUriFixtureProvider.URI;
@@ -1156,20 +1157,20 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             uriClip.getDescription().setExtras(descriptionFlags);
             manager.setPrimaryClip(uriClip);
             android.content.ClipDescription current = manager.getPrimaryClipDescription();
-            if (current == null || current.getTimestamp() <= 1
-                    || checkImagePasteUri(activity, current.getTimestamp() - 1) != 1
-                    || checkImagePasteUri(activity, current.getTimestamp()) != 2
-                    || ClipboardUriFixtureProvider.OPENS.get() != opens) return false;
+            if (current == null || current.getTimestamp() <= 1) return 7;
+            if (checkImagePasteUri(activity, current.getTimestamp() - 1) != 1) return 8;
+            if (checkImagePasteUri(activity, current.getTimestamp()) != 2) return 9;
+            if (ClipboardUriFixtureProvider.OPENS.get() != opens) return 10;
             manager.setPrimaryClip(android.content.ClipData.newPlainText(label, "synthetic fixture"));
-            if (checkImagePasteUri(activity, 0) != 0) return false;
-            if (readClipboardImageOffer(activity) != -1) return false;
+            if (checkImagePasteUri(activity, 0) != 0) return 11;
+            if (readClipboardImageOffer(activity) != -1) return 12;
         } finally {
             android.content.ClipDescription current = manager.getPrimaryClipDescription();
             if (current != null && android.text.TextUtils.equals(current.getLabel(), label)) {
                 manager.clearPrimaryClip();
             }
         }
-        return manager.getPrimaryClipDescription() == null && readClipboardImageOffer(activity) == -1;
+        return manager.getPrimaryClipDescription() == null && readClipboardImageOffer(activity) == -1 ? 0 : 13;
     }
     private static native void armLiveAudioFocusFixture(int handlerTid);
     private static native int liveAudioFocusPhase();
@@ -1293,7 +1294,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             final boolean[] windowMetrics = {false};
             final boolean[] stableLayout = {false};
             final boolean[] screenFlag = {false};
-            final boolean[] clipboardMetadata = {false};
+            final int[] clipboardMetadata = {-1};
             final boolean[] attachmentChooser = {false};
             final RuntimeException[] clipboardFailure = {null};
             final int[] rustFocus = {-1};
@@ -1316,7 +1317,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             });
             if (disposableClipboardFixture) {
                 if (clipboardFailure[0] != null) throw clipboardFailure[0];
-                if (!clipboardMetadata[0]) throw new IllegalStateException("clipboard description fixture failed");
+                if (clipboardMetadata[0] != 0)
+                    throw new IllegalStateException("clipboard description fixture step " + clipboardMetadata[0]);
                 result.putString("lutinrs_clipboard_image_offer", "verified foreground synthetic clip MIME and copy time through metadata only on API 35");
                 result.putString("lutinrs_clipboard_image_paste", "verified explicit image paste returns the same-clip synthetic URI without provider opens");
                 int providerStatus = checkPrivateShareProvider(foreground);

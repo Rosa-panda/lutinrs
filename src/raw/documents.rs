@@ -756,6 +756,34 @@ impl core::fmt::Display for DocumentImportError {
 #[cfg(target_os = "android")]
 impl std::error::Error for DocumentImportError {}
 
+/// Separate admission from underlying document staging errors.
+#[cfg(target_os = "android")]
+#[derive(Debug)]
+pub enum SharedImageStageError {
+    InvalidMetadata,
+    WorkerRequired,
+    Import(DocumentImportError),
+}
+#[cfg(target_os = "android")]
+impl core::fmt::Display for SharedImageStageError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InvalidMetadata => f.write_str("expected bounded incoming image content URI metadata"),
+            Self::WorkerRequired => f.write_str("stage the received image on an app-owned worker"),
+            Self::Import(error) => core::fmt::Display::fmt(error, f),
+        }
+    }
+}
+#[cfg(target_os = "android")]
+impl std::error::Error for SharedImageStageError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Import(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
 /// Unpublished app-local bytes from a completed, checked read. Dropping it
 /// discards the staging inode. Publication never replaces an existing entry.
 #[cfg(target_os = "android")]
@@ -872,7 +900,7 @@ impl super::super::Env<'_> {
         byte_limit: u64,
     ) -> Result<Option<StagedDocumentImport<'directory>>, DocumentImportError> {
         // SAFETY: forwards the same app-owned context, selected document and directory.
-        unsafe { self.stage_selected_document_import_impl(context, document, directory, target, DocumentReadPlan::Blocking(byte_limit), None) }
+        unsafe { self.stage_document_uri_import_impl(context, document.as_uri(), directory, target, DocumentReadPlan::Blocking(byte_limit), None) }
     }
 
     /// As above, but route one resolver open through a caller-owned
@@ -892,7 +920,7 @@ impl super::super::Env<'_> {
         cancellation: &DocumentOpenCancellation<'_, '_>,
     ) -> Result<Option<StagedDocumentImport<'directory>>, DocumentImportError> {
         // SAFETY: identical app ownership, plus the one app-owned signal.
-        unsafe { self.stage_selected_document_import_impl(context, document, directory, target, DocumentReadPlan::Blocking(byte_limit), Some(cancellation)) }
+        unsafe { self.stage_document_uri_import_impl(context, document.as_uri(), directory, target, DocumentReadPlan::Blocking(byte_limit), Some(cancellation)) }
     }
 
     /// Stage one reliable FIFO using bounded native pipe transfers.
@@ -916,7 +944,7 @@ impl super::super::Env<'_> {
     ) -> Result<Option<StagedDocumentImport<'directory>>, DocumentImportError> {
         // SAFETY: forwards all app ownership constraints. Only the typed
         // private pipe path observes the caller-owned cancellation counter.
-        unsafe { self.stage_selected_document_import_impl(context, document, directory, target, DocumentReadPlan::CancellablePipe(control), None) }
+        unsafe { self.stage_document_uri_import_impl(context, document.as_uri(), directory, target, DocumentReadPlan::CancellablePipe(control), None) }
     }
 
     /// Stage the selected reliable FIFO using a single-use app session
@@ -942,13 +970,54 @@ impl super::super::Env<'_> {
         });
         // SAFETY: same private directory and explicit picker ownership; the
         // signal then remains associated with this single resolver call.
-        unsafe { self.stage_selected_document_import_impl(context, document, directory, target, plan, Some(&session.open)) }
+        unsafe { self.stage_document_uri_import_impl(context, document.as_uri(), directory, target, plan, Some(&session.open)) }
     }
 
-    unsafe fn stage_selected_document_import_impl<'directory>(
+    /// Stage one explicitly selected incoming image's bytes into a private
+    /// file via Android's temporary URI access. This rejects the Android
+    /// main thread. It honors a bounded byte limit and an app-owned
+    /// single-use resolver-open cancellation signal.
+    ///
+    /// No data is published automatically and no permission is taken or
+    /// persisted. Cancellation covers the provider open only; a provider
+    /// read or local write can still block on the worker. Data remains
+    /// untrusted: this API does not decode or verify an image.
+    ///
+    /// # Safety
+    /// Supply this app's live Context in an attached worker JNI frame,
+    /// metadata for the attachment the person selected, and the app's own
+    /// private destination directory. Keep the receiving Activity/grant
+    /// valid for the duration. Do not share the provider stream with
+    /// another reader.
+    pub unsafe fn stage_received_image_import_with_open_cancel<'directory>(
         &self,
         context: NonNull<c_void>,
-        document: &SelectedDocument,
+        selected: &super::incoming_share::IncomingImageShare,
+        directory: &'directory std::fs::File,
+        target: &std::ffi::OsStr,
+        byte_limit: u64,
+        cancellation: &DocumentOpenCancellation<'_, '_>,
+    ) -> Result<Option<StagedDocumentImport<'directory>>, SharedImageStageError> {
+        if !super::incoming_share::valid_import_metadata(selected) {
+            return Err(SharedImageStageError::InvalidMetadata);
+        }
+        if self.android_main_thread().map_err(|error| {
+            SharedImageStageError::Import(DocumentImportError::Bridge(error))
+        })?.is_some() {
+            return Err(SharedImageStageError::WorkerRequired);
+        }
+        // SAFETY: caller supplies current temporary access and authorizes
+        // bounded staging into its private directory. Android decides access.
+        unsafe {
+            self.stage_document_uri_import_impl(context, &selected.content_uri, directory, target,
+                DocumentReadPlan::Blocking(byte_limit), Some(cancellation))
+        }.map_err(SharedImageStageError::Import)
+    }
+
+    unsafe fn stage_document_uri_import_impl<'directory>(
+        &self,
+        context: NonNull<c_void>,
+        uri_text: &str,
         directory: &'directory std::fs::File,
         target: &std::ffi::OsStr,
         plan: DocumentReadPlan<'_>,
@@ -975,9 +1044,9 @@ impl super::super::Env<'_> {
         // the current permission; no persistent grant is requested.
         let opened = match cancellation {
             Some(value) => value.with_open_signal(self, DocumentImportError::OpenSignalAlreadyUsed, |signal| {
-                Ok(unsafe { self.open_picker_descriptor(context, document.as_uri(), "r", Some(signal)) }?)
+                Ok(unsafe { self.open_picker_descriptor(context, uri_text, "r", Some(signal)) }?)
             }),
-            None => Ok(unsafe { self.open_picker_descriptor(context, document.as_uri(), "r", None) }?),
+            None => Ok(unsafe { self.open_picker_descriptor(context, uri_text, "r", None) }?),
         };
         let Some(pfd) = opened? else {
             return Ok(None);

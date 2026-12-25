@@ -848,6 +848,17 @@ after the receiver stops. There is no provider open, persistent grant,
 or routing via onNewIntent. This is activity-result delivery only,
 not chooser selection or a warm-task share receiver test.
 
+After an explicit app user selection, the optional
+`stage_received_image_import_with_open_cancel` operation uses the
+same bounded private staging pipeline as a picked document, but does
+not treat incoming metadata as a persisted selection. It rejects the
+Android main thread before opening anything, uses read-only resolver
+access under the current grant and an open cancellation signal, and
+returns an unpublished private stage. The app retains the receiving
+Activity/grant while its worker runs. A provider read, local write,
+or image validation is not covered by open cancellation; the caller
+must decide if and when to publish the untrusted bytes.
+
 ### Explicit single attachment through Android's chooser
 
 `MainThread::show_private_attachment_sharesheet` accepts a concrete MIME

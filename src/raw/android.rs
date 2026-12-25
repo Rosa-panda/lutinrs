@@ -202,7 +202,7 @@ pub use documents::{DocumentSliceError, SelectedDocumentSlice};
 #[cfg(target_os = "android")]
 pub use documents::{DocumentImportError, DocumentOpenCancellation, DocumentOpenCancelRequest,
     DocumentPipeCancelReceipt, DocumentPipeImportLimits, DocumentPipeImportSession, DocumentPipeReadControl,
-    StagedDocumentImport};
+    SharedImageStageError, StagedDocumentImport};
 pub use documents::{
     CreatedDocument, DocumentCreation, DocumentSelection, PersistableDocumentRead,
     PersistableDocumentSelection, PersistedDocumentRead, SelectedDocument, SelectedDocumentMetadata,
