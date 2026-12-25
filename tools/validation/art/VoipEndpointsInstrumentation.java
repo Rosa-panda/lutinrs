@@ -975,6 +975,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         return ownDisplayModeReceipt(active) == (expected & Long.MAX_VALUE);
     }
 
+    private static native int hintOwnWindowPreallocation(Surface surface);
     private static native int postOwnWindowRedraw(Surface surface, boolean update);
     private static native int postOwnWindowUniform(Surface surface);
 
@@ -982,6 +983,10 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         try (android.media.ImageReader reader = android.media.ImageReader.newInstance(
                 8, 6, android.graphics.PixelFormat.RGBA_8888, 2)) {
             Surface surface = reader.getSurface();
+            if (hintOwnWindowPreallocation(surface) != 0) return 62;
+            try (Image unexpected = reader.acquireNextImage()) {
+                if (unexpected != null) return 63;
+            }
             for (int frame = 0; frame < 3; frame++) {
                 int left = 0, top = 0, right = 0, bottom = 0;
                 if (frame < 2) {
@@ -2833,6 +2838,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             else result.putInt("lutinrs_window_redraw_error", redraw);
             if (redraw == 0) {
                 result.putString("lutinrs_window_uniform_redraw", "verified uniform RGBA8888 fills the actual redraw rectangle without touching neighboring pixels");
+                result.putString("lutinrs_window_preallocation",
+                        "verified bounded own-window preallocation hint without changed geometry or an extra frame");
                 result.putString("lutinrs_window_region", "verified RGBA8888 subregion fill respects the active redraw and preserves other pixels");
             }
             int texture = verifySurfaceTextureProducer();

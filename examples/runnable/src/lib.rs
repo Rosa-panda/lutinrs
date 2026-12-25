@@ -1501,6 +1501,24 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_ownDis
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_hintOwnWindowPreallocation(
+    raw: *mut c_void, _: *mut c_void, surface: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::native::NativeWindowPreallocation;
+    let (Ok(env), Some(surface)) = (unsafe { Env::from_raw(raw) }, NonNull::new(surface))
+        else { return 1; };
+    let Ok(mut window) = (unsafe { env.native_window_from_surface(surface) }) else { return 2; };
+    let Ok(before @ (8, 6, _)) = window.dimensions() else { return 3; };
+    if window.hint_preallocate_buffers(47) != Ok(NativeWindowPreallocation::OverPixelBudget { pixels: 48 })
+        || window.hint_preallocate_buffers(48) != Ok(NativeWindowPreallocation::HintIssued { width: 8, height: 6 })
+        || window.dimensions() != Ok(before)
+    {
+        return 4;
+    }
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_postOwnWindowRedraw(
     raw: *mut c_void,
     _: *mut c_void,

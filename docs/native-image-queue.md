@@ -488,3 +488,19 @@ must accumulate the skipped regions or refresh its complete image.
 Any conversion to output coordinates must account for scaling, filtering,
 crop and orientation. The library does not skip Android's native decoding
 or promise exact pixel damage or performance gains.
+
+### Optional native producer preallocation hint
+
+After choosing buffer geometry and before the first draw,
+`NativeWindow::hint_preallocate_buffers` can request Android's API 30+
+producer preallocation for the app's exclusively owned Surface. The
+admission cap is visible pixels per buffer, not native memory or queue
+depth. This is a possibly blocking void platform hint, not a guarantee
+that buffers exist, a frame has been generated, or rendering is faster.
+No request is sent when the cap is too small or the public symbol missing.
+
+[Android NDK producer preallocation contract](https://developer.android.com/ndk/reference/group/a-native-window#anativewindow_tryallocatebuffers)
+and the [AOSP public ABI](https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-security-15.0.0_r13/libs/nativewindow/libnativewindow.map.txt)
+place the call at API 30. API 35 uses a tiny app-owned ImageReader,
+checks refusal and acceptance without changed geometry or an extra
+frame, then independently verifies pixels from the ordinary producer.

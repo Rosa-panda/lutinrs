@@ -63,6 +63,16 @@ unsafe extern "C" {
     fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
     fn dlclose(handle: *mut c_void) -> i32;
 }
+type PreallocationHint = unsafe extern "C" fn(*mut Window);
+fn preallocation_hint_api() -> Option<PreallocationHint> {
+    static API: OnceLock<Option<PreallocationHint>> = OnceLock::new();
+    *API.get_or_init(|| {
+        let symbol = super::image_reader::lookup_optional(c"libnativewindow.so", c"ANativeWindow_tryAllocateBuffers")?;
+        // SAFETY: fixed public API 30 symbol with the exact NDK void signature.
+        Some(unsafe { core::mem::transmute::<*mut c_void, PreallocationHint>(symbol.as_ptr()) })
+    })
+}
+
 type SetRate = unsafe extern "C" fn(*mut Window, f32, i8) -> i32;
 type SetRateWithStrategy = unsafe extern "C" fn(*mut Window, f32, i8, i8) -> i32;
 struct RateApi {
@@ -139,6 +149,15 @@ fn status(op: &'static str, code: i32) -> Result<(), WindowError> {
         })
     }
 }
+/// Result of an optional native producer preallocation request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeWindowPreallocation {
+    Unavailable,
+    OverPixelBudget { pixels: u64 },
+    /// Android received the hint. No allocation count or outcome is returned.
+    HintIssued { width: u32, height: u32 },
+}
+
 /// Owned reference to the **producer** endpoint of the app's own Surface.
 /// Keep at most one CPU/rendering producer, serialize GPU/CPU access, and
 /// discard on app Surface destruction. This does not capture a display.
@@ -209,6 +228,24 @@ impl NativeWindow {
         }
         Ok((w, h, format.into()))
     }
+    /// Ahead of first render and after choosing geometry, optionally send
+    /// Android's API 30+ preallocation hint for this exclusive producer.
+    /// The caller bounds visible pixels per buffer, not stride, queue
+    /// length or total native memory. The platform may do nothing. This
+    /// call may block; it neither dequeues nor posts a user frame.
+    pub fn hint_preallocate_buffers(
+        &mut self, max_pixels: u64,
+    ) -> Result<NativeWindowPreallocation, WindowError> {
+        if self.poisoned { return Err(WindowError::Poisoned); }
+        let Some(hint) = preallocation_hint_api() else { return Ok(NativeWindowPreallocation::Unavailable); };
+        let (width, height, _) = self.dimensions()?;
+        let pixels = width as u64 * height as u64;
+        if pixels > max_pixels { return Ok(NativeWindowPreallocation::OverPixelBudget { pixels }); }
+        // SAFETY: owned live producer, observed geometry and no buffer guard.
+        unsafe { hint(self.ptr.as_ptr()) };
+        Ok(NativeWindowPreallocation::HintIssued { width: width as u32, height: height as u32 })
+    }
+
     /// Set buffer geometry for own window only, serialized against locked
     /// buffers. Zero size restores default native geometry; supplied concrete
     /// format is independently checked rather than an arbitrary integer.

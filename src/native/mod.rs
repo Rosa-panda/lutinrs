@@ -110,7 +110,7 @@ pub use surface_layout::{BufferLayout, BufferRotation, LayerColorSpace, LayerOpa
 mod window;
 pub use event::{FdInterest, FdToken, LoopError, PollEvent, PollOutcome, ReadyFlags};
 #[cfg(target_os = "android")]
-pub use window::{NativeWindow, WindowBuffer, WindowError};
+pub use window::{NativeWindow, NativeWindowPreallocation, WindowBuffer, WindowError};
 #[cfg(target_os = "android")]
 mod looper;
 #[cfg(target_os = "android")]

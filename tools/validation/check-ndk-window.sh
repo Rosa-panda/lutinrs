@@ -52,6 +52,9 @@ _Static_assert(ANATIVEWINDOW_TRANSFORM_IDENTITY==0 && ANATIVEWINDOW_TRANSFORM_RO
 _Static_assert(sizeof(ARect)==16&&offsetof(ARect,left)==0&&offsetof(ARect,top)==4&&offsetof(ARect,right)==8&&offsetof(ARect,bottom)==12,"window damage layout");
 TYPE(ANativeWindow_lock,int32_t(*)(ANativeWindow*,ANativeWindow_Buffer*,ARect*));
 TYPE(ANativeWindow_unlockAndPost,int32_t(*)(ANativeWindow*));
+#if __ANDROID_API__ >= 30
+TYPE(ANativeWindow_tryAllocateBuffers,void(*)(ANativeWindow*));
+#endif
 #if __ANDROID_API__ >= 31
 _Static_assert(ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT==0&&ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE==1,"frame rate compatibility");
 _Static_assert(ANATIVEWINDOW_CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS==0&&ANATIVEWINDOW_CHANGE_FRAME_RATE_ALWAYS==1,"frame rate strategy");
