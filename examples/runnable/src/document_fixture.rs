@@ -909,3 +909,44 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_readAndR
     }
     0
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_writeFileRangeFixture(
+    raw: *mut c_void, _: *mut c_void, context: *mut c_void, intent: *mut c_void,
+    source_fd: i32, scenario: i32,
+) -> i32 {
+    use lutin_android_bridge::raw::android::{CreatedDocumentRangeError, DocumentFileExportRange};
+    use std::{fs::File, io::{self, Seek}, os::fd::BorrowedFd};
+    let (Ok(env), Some(context)) = (unsafe { Env::from_raw(raw) }, NonNull::new(context))
+        else { return 1; };
+    if source_fd < 0 { return 2; }
+    // SAFETY: the fixture owns and retains its private regular source fd.
+    let Ok(owned) = (unsafe { BorrowedFd::borrow_raw(source_fd) }).try_clone_to_owned() else { return 3; };
+    let source = File::from(owned);
+    let mut cursor = &source;
+    if !matches!(cursor.stream_position(), Ok(1)) { return 4; }
+    let Ok(result) = (unsafe { env.borrow_activity_result(32, -1, NonNull::new(intent)) })
+        else { return 5; };
+    let Ok(DocumentCreation::Created(document)) = (unsafe { result.document_creation(32) })
+        else { return 6; };
+    let (offset, length, limit) = match scenario {
+        0 | 1 => (4, 10, 10),
+        2 => (4, 10, 9),
+        3 => (4, 0, 0),
+        4 => (u64::MAX, 10, 10),
+        _ => return 7,
+    };
+    let mut scratch = [0; 3];
+    let buffer = if scenario == 3 { &mut scratch[..0] } else { &mut scratch[..] };
+    let result = unsafe { env.write_created_document_file_range(context, document,
+        DocumentFileExportRange { file: &source, offset, length }, limit, buffer) };
+    if !matches!(cursor.stream_position(), Ok(1)) { return 8; }
+    match (scenario, result) {
+        (0, Ok(Some(10))) | (3, Ok(Some(0)))
+        | (2, Err(CreatedDocumentRangeError::ByteLimitExceeded))
+        | (4, Err(CreatedDocumentRangeError::InvalidSourceRange)) => 0,
+        (1, Err(CreatedDocumentRangeError::Provider(CreatedDocumentWriteError::Write(error))))
+            if error.kind() == io::ErrorKind::UnexpectedEof => 0,
+        _ => 9,
+    }
+}

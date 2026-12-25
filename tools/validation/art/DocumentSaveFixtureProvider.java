@@ -120,6 +120,7 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
         final java.util.concurrent.CountDownLatch releaseWriter = new java.util.concurrent.CountDownLatch(1);
         final java.util.concurrent.CountDownLatch payloadReady = new java.util.concurrent.CountDownLatch(1);
         volatile ParcelFileDescriptor workerSide;
+        java.io.File shrinkWriteSource;
         volatile FutureTask<Receipt> reader;
         volatile FutureTask<Boolean> importWriter;
         Probe(String mode, int importScenario) {
@@ -135,6 +136,7 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
     }
 
     private static native int writeFixture(Context context, Intent result, boolean fail);
+    private static native int writeFileRangeFixture(Context context, Intent result, int fd, int scenario);
     private static native int readFixture(Context context, Intent result, int scenario);
     private static native void announcePendingOpen();
     private static native int readSliceFixture(Context context, Intent result, int scenario);
@@ -234,6 +236,58 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
             if (readSide != null && (reader == null || !reader.isDone())) {
                 try { readSide.close(); } catch (IOException ignored) { }
             }
+        }
+    }
+
+    static void verifySavedFileRanges(Context context) throws IOException {
+        java.io.File backing = java.io.File.createTempFile("lutinrs-doc-export-", ".bin", context.getCacheDir());
+        try {
+            for (int scenario = 0; scenario < 5; ++scenario) {
+                try (java.io.FileOutputStream file = new java.io.FileOutputStream(backing)) {
+                    file.write("pre!ABCDEFGHIJ!post".getBytes(StandardCharsets.UTF_8));
+                }
+                final Probe probe = new Probe("wt", -1);
+                if (scenario == 1) probe.shrinkWriteSource = backing;
+                if (!ACTIVE.compareAndSet(null, probe)) throw new IllegalStateException("fixture already active");
+                try (ParcelFileDescriptor source = ParcelFileDescriptor.open(backing, ParcelFileDescriptor.MODE_READ_ONLY)) {
+                    android.system.Os.lseek(source.getFileDescriptor(), 1, android.system.OsConstants.SEEK_SET);
+                    int status = writeFileRangeFixture(context, new Intent().setData(URI), source.getFd(), scenario);
+                    if (status != 0 || android.system.Os.lseek(
+                            source.getFileDescriptor(), 0, android.system.OsConstants.SEEK_CUR) != 1)
+                        throw new IllegalStateException("native file range fixture case " + scenario + " status " + status);
+                    if (scenario == 2 || scenario == 4) {
+                        if (probe.opened.get() || probe.reader != null)
+                            throw new IllegalStateException("invalid source opened document provider");
+                        continue;
+                    }
+                    if (!probe.opened.get() || probe.reader == null)
+                        throw new IllegalStateException("valid file range did not reach provider");
+                    Receipt receipt = probe.reader.get(5, TimeUnit.SECONDS);
+                    byte[] expected = (scenario == 0 ? "ABCDEFGHIJ" : scenario == 1 ? "ABCDEF" : "")
+                            .getBytes(StandardCharsets.UTF_8);
+                    if (!Arrays.equals(receipt.bytes, expected))
+                        throw new IllegalStateException("unexpected part sent to provider");
+                    if (scenario == 1) {
+                        if (receipt.error == null || !String.valueOf(receipt.error.getMessage()).contains(EXPECTED_ERROR))
+                            throw new IllegalStateException("short source did not notify reliable provider");
+                    } else if (receipt.error != null) {
+                        throw new IllegalStateException("valid range reported a write error", receipt.error);
+                    }
+                } catch (InterruptedException failure) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("range provider wait interrupted", failure);
+                } catch (android.system.ErrnoException | java.util.concurrent.ExecutionException
+                        | java.util.concurrent.TimeoutException failure) {
+                    throw new IOException("range provider did not finish", failure);
+                } finally {
+                    ACTIVE.compareAndSet(probe, null);
+                    if (probe.workerSide != null && (probe.reader == null || !probe.reader.isDone())) {
+                        try { probe.workerSide.close(); } catch (IOException ignored) { }
+                    }
+                }
+            }
+        } finally {
+            if (!backing.delete()) throw new IOException("could not remove synthetic range source");
         }
     }
 
@@ -374,6 +428,12 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
             throw new FileNotFoundException("not an active test save");
         }
         try {
+            if (probe.shrinkWriteSource != null) {
+                try (java.io.RandomAccessFile source = new java.io.RandomAccessFile(probe.shrinkWriteSource, "rw")) {
+                    // Force a short source after preflight but before the first provider write.
+                    source.setLength(10);
+                }
+            }
             ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createReliablePipe();
             if ("r".equals(probe.mode)) {
                 probe.workerSide = pipe[1];

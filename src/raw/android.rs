@@ -188,6 +188,8 @@ pub use camera_concurrency::{CameraPairAdvertisement, CameraPairQueryError};
 pub use telecom_features::{DeviceTelecomFeatures, TelecomFeatureState};
 #[path = "documents.rs"]
 mod documents;
+#[cfg(unix)]
+mod file_range_export;
 pub use communication_audio::{
     AudioSessionState, CommunicationAudioSession, CommunicationRoute, CommunicationRouteConfirmation,
     CommunicationRouteKind, CommunicationRouteObservation, CommunicationRouteStatus,
@@ -203,7 +205,7 @@ mod notifications;
 #[path = "resources.rs"]
 pub(crate) mod resources;
 #[cfg(unix)]
-pub use documents::CreatedDocumentWriteError;
+pub use documents::{CreatedDocumentWriteError, CreatedDocumentRangeError, DocumentFileExportRange};
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
 pub use documents::{DocumentSliceError, SelectedDocumentSlice};
 #[cfg(target_os = "android")]

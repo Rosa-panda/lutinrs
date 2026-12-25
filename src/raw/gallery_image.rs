@@ -2,7 +2,8 @@
 use super::super::{Env, Error, JValue};
 use super::{calls::{copy_string_bounded, method_id, object_no_args}, intent::new_key};
 use core::{ffi::c_void, ptr::{self, addr_of, NonNull}};
-use std::{fs::File, io::{self, Write}, os::{fd::BorrowedFd, unix::fs::FileExt}};
+use std::{fs::File, io::{self, Write}, os::fd::BorrowedFd};
+use super::file_range_export::{check_regular_file_range, copy_regular_file_range, FileRangeCopyError, FileRangePreflight};
 
 /// Encoding of already-encoded caller-owned bytes. No decoding or transcoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -198,10 +199,10 @@ impl Env<'_> {
         if source.length == 0 { return Err(GalleryImageError::EmptyImage); }
         if source.length > byte_limit { return Err(GalleryImageError::ByteLimitExceeded); }
         if scratch.is_empty() { return Err(GalleryImageError::EmptyScratch); }
-        let end = source.offset.checked_add(source.length)
-            .filter(|&end| end <= i64::MAX as u64).ok_or(GalleryImageError::InvalidSourceRange)?;
-        let metadata = source.file.metadata().map_err(GalleryImageError::Source)?;
-        if !metadata.is_file() || end > metadata.len() { return Err(GalleryImageError::InvalidSourceRange); }
+        check_regular_file_range(source.file, source.offset, source.length).map_err(|error| match error {
+            FileRangePreflight::InvalidRange => GalleryImageError::InvalidSourceRange,
+            FileRangePreflight::Source(error) => GalleryImageError::Source(error),
+        })?;
         // SAFETY: the same publication contract as the byte-slice entry point.
         unsafe { self.publish_gallery_image_with(context, target, format,
             |mut file| copy_image_range(source, scratch, &mut file)) }
@@ -348,21 +349,11 @@ impl Env<'_> {
 fn copy_image_range(
     source: GalleryImageFileRange<'_>, scratch: &mut [u8], destination: &mut impl Write,
 ) -> Result<(), GalleryImageError> {
-    let mut offset = source.offset;
-    let mut remaining = source.length;
-    while remaining != 0 {
-        let chunk = remaining.min(scratch.len().min(256 * 1024) as u64) as usize;
-        let read = match source.file.read_at(&mut scratch[..chunk], offset) {
-            Ok(0) => return Err(GalleryImageError::Source(io::ErrorKind::UnexpectedEof.into())),
-            Ok(read) => read,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(GalleryImageError::Source(error)),
-        };
-        destination.write_all(&scratch[..read]).map_err(GalleryImageError::Write)?;
-        offset += read as u64;
-        remaining -= read as u64;
-    }
-    Ok(())
+    copy_regular_file_range(source.file, source.offset, source.length, scratch, destination)
+        .map_err(|error| match error {
+            FileRangeCopyError::Source(error) => GalleryImageError::Source(error),
+            FileRangeCopyError::Target(error) => GalleryImageError::Write(error),
+        })
 }
 
 #[cfg(test)]

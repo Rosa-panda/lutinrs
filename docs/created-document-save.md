@@ -35,6 +35,29 @@ References: [Android's Storage Access Framework](https://developer.android.com/t
 [ContentResolver](https://developer.android.com/reference/android/content/ContentResolver#openFileDescriptor(android.net.Uri,java.lang.String)),
 and [Android 15 ParcelFileDescriptor](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/os/ParcelFileDescriptor.java).
 
+## Export a bounded range from a private file
+
+`Env::write_created_document_file_range` streams an app-owned regular
+file range to the same exact one-shot Create Document token. Validation
+of the source extent and byte budget happens before opening the provider.
+It uses positioned reads through caller scratch, without moving the
+original file cursor or staging the whole file. An empty range carries
+no bytes and still closes a newly chosen document normally.
+
+The source must remain stable for a consistent snapshot. A premature end
+of file or failed output calls the same reliable provider error-close
+path as an ordinary write. A destination can still contain the partial
+prefix; the library cannot promise provider rollback, full durability or
+atomic publication. Rejecting the source before open still consumes this
+Rust token. No path or arbitrary URI is accepted in place of the picker.
+
+The API 35 fixture uses only a non-exported test provider and a tiny
+source file: it verifies exact embedded bytes, original source cursor,
+a clean empty save, provider untouched after rejected budget or offset,
+and the prefix plus the reliable error after a simulated source shrink.
+See [positioned reads](https://doc.rust-lang.org/std/os/unix/fs/trait.FileExt.html#tymethod.read_at)
+and [reliable descriptor close](https://developer.android.com/reference/android/os/ParcelFileDescriptor#closeWithError(java.lang.String)).
+
 ## Stage an import without detaching the provider
 
 `stage_selected_document_import` is an Android-only worker operation for

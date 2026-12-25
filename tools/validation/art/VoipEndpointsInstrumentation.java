@@ -2767,6 +2767,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             DocumentSaveFixtureProvider.verify(getTargetContext(), false);
             DocumentSaveFixtureProvider.verify(getTargetContext(), true);
             result.putString("lutinrs_reliable_document_save", "verified exact synthetic write and provider error on ART");
+            DocumentSaveFixtureProvider.verifySavedFileRanges(getTargetContext());
+            result.putString("lutinrs_document_file_range_save",
+                    "verified positioned file-range save and reliable provider error on a shortened source");
             DocumentSaveFixtureProvider.verifyImports(getTargetContext());
             DocumentSaveFixtureProvider.verifyMime(getTargetContext());
             result.putString("lutinrs_document_mime", "verified exact provider MIME, null and invalid replies without query or content open on ART");
