@@ -51,3 +51,11 @@ passes the signal to a cooperating provider. [Android 15's resolver](https://git
 detaches the remote signal before returning the cursor. This API does not
 interrupt cursor traversal or imply a time limit. Both the resolver call and
 requesting cancellation belong off the UI thread.
+
+The cross-UID acceptance case uses a separate disposable
+[`DocumentsProvider`](https://developer.android.com/reference/android/provider/DocumentsProvider)
+with only fixed metadata. A fixture Activity (not DocumentsUI) returns a
+temporary read-prefix grant through the actual Android activity result.
+The client must be denied before selection, can list only the authorized
+immediate children, remains denied on a sibling root, and is denied again
+after force-stop. Neither APK receives the system provider permission.

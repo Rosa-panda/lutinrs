@@ -25,7 +25,8 @@ def main():
         root = Path(directory)
         compiled = root / "classes"
         compiled.mkdir()
-        sources = [src / "OfferActivity.java", src / "SyntheticDocumentProvider.java", src / "GifReceiverActivity.java"]
+        sources = [src / "OfferActivity.java", src / "SyntheticDocumentProvider.java", src / "GifReceiverActivity.java",
+                   src / "SyntheticDocumentTreeProvider.java"]
         run("javac", "-source", "8", "-target", "8", "-bootclasspath", platform,
             "-d", compiled, *sources)
         run(sdk / "d8", "--min-api", "35", "--lib", platform, "--output", root,
@@ -51,12 +52,29 @@ def main():
         if "package: name='dev.lutinrs.document.fixture'" not in badging or re.search(r"(?m)^uses-permission", badging):
             raise ValueError("fixture APK package or permission mismatch")
         providers = re.findall(r"(?m)^ *E: provider[^\n]*\n((?: +A:[^\n]*\n)*)", tree)
-        if len(providers) != 1 or not all(re.search(pattern, providers[0]) for pattern in (
-            r'android:exported[^=]*=\(type 0x12\)0x0(?:\s|$)',
-            r'android:grantUriPermissions[^=]*=\(type 0x12\)0xffffffff(?:\s|$)',
-            r'android:authorities[^=]*="dev\.lutinrs\.document\.fixture\.provider"',
-        )):
-            raise ValueError("test provider must be private and declare URI grants")
+        authorities = re.compile(r'android:authorities[^=]*="([^"]+)"')
+        by_authority = {}
+        for record in providers:
+            match = authorities.search(record)
+            if match is None or match[1] in by_authority:
+                raise ValueError("unrecognized or duplicate fixture provider")
+            by_authority[match[1]] = record
+        expected = {
+            "dev.lutinrs.document.fixture.provider": (
+                r'android:exported[^=]*=\(type 0x12\)0x0(?:\s|$)',
+            ),
+            "dev.lutinrs.document.fixture.tree": (
+                r'android:exported[^=]*=\(type 0x12\)0xffffffff(?:\s|$)',
+                r'android:permission[^=]*="android\.permission\.MANAGE_DOCUMENTS"',
+            ),
+        }
+        if by_authority.keys() != expected.keys() or not all(
+            all(re.search(pattern, by_authority[authority]) for pattern in patterns)
+            and re.search(r'android:grantUriPermissions[^=]*=\(type 0x12\)0xffffffff(?:\s|$)',
+                          by_authority[authority])
+            for authority, patterns in expected.items()
+        ):
+            raise ValueError("fixture provider authorities, export gates, or URI grants mismatch")
         with signed.open("rb") as source, args.output.open("xb") as output:
             shutil.copyfileobj(source, output)
 

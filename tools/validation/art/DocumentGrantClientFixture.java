@@ -16,6 +16,12 @@ public final class DocumentGrantClientFixture extends Activity {
     static final Uri IMAGE_PIPE = Uri.parse("content://dev.lutinrs.document.fixture.provider/synthetic-image-pipe");
     static final Uri IMAGE_IDLE_PIPE = Uri.parse("content://dev.lutinrs.document.fixture.provider/synthetic-idle-image-pipe");
     static final Uri IMAGE_ERROR_PIPE = Uri.parse("content://dev.lutinrs.document.fixture.provider/synthetic-error-image-pipe");
+    private static final String TREE_AUTH = "dev.lutinrs.document.fixture.tree";
+    private static final Uri TREE_ROOT = android.provider.DocumentsContract.buildTreeDocumentUri(TREE_AUTH, "root");
+    private static final Uri TREE_SIBLING = android.provider.DocumentsContract.buildTreeDocumentUri(TREE_AUTH, "sibling");
+    private static final Uri TREE_CHILDREN = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(TREE_ROOT, "root");
+    private static final Uri SIBLING_CHILDREN = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(TREE_SIBLING, "sibling");
+    private static final String[] TREE_COLUMNS = {"document_id", "_display_name", "mime_type"};
     private static CountDownLatch destroyed;
     private static volatile int status;
 
@@ -69,8 +75,30 @@ public final class DocumentGrantClientFixture extends Activity {
         if (read != expectedRead || write) throw new IllegalStateException("incorrect temporary URI grant scope");
     }
 
+    static native int listGrantedTree(android.content.Context context, Intent data, int resultCode);
+
+    private static void requireDeniedTreeQuery(android.content.Context context, Uri uri) {
+        checkImageGrant(context, uri, false);
+        try (android.database.Cursor ignored = context.getContentResolver().query(uri, TREE_COLUMNS, null, null, null)) {
+            throw new IllegalStateException("protected fixture query did not throw SecurityException");
+        } catch (SecurityException expected) {
+            // Android denied the query before synthetic metadata could be returned.
+        }
+    }
+
+    static void requireNoTreeGrant(android.content.Context context) {
+        requireDeniedTreeQuery(context, TREE_CHILDREN);
+        requireDeniedTreeQuery(context, SIBLING_CHILDREN);
+    }
+
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        if (getIntent().getBooleanExtra("treeGrantFixture", false)) {
+            startActivityForResult(new Intent("dev.lutinrs.document.fixture.OFFER_SYNTHETIC_TREE")
+                    .setComponent(new ComponentName("dev.lutinrs.document.fixture",
+                            "dev.lutinrs.document.fixture.OfferActivity")), 44);
+            return;
+        }
         boolean image = getIntent().getBooleanExtra("imageMetadataFixture", false);
         boolean transfer = getIntent().getBooleanExtra("imageImportFixture", false);
         boolean pipe = getIntent().getBooleanExtra("imagePipeFixture", false);
@@ -100,7 +128,27 @@ public final class DocumentGrantClientFixture extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == 31) {
+        if (requestCode == 44) {
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        if (resultCode != RESULT_OK || data == null || !TREE_ROOT.equals(data.getData())) {
+                            throw new IllegalStateException("unexpected temporary tree result");
+                        }
+                        checkImageGrant(DocumentGrantClientFixture.this, TREE_CHILDREN, true);
+                        requireDeniedTreeQuery(DocumentGrantClientFixture.this, SIBLING_CHILDREN);
+                        status = listGrantedTree(DocumentGrantClientFixture.this, data, resultCode);
+                    } catch (RuntimeException failure) {
+                        android.util.Log.e("LutinRSTreeGrant", "protected tree receipt", failure);
+                        status = -120;
+                    } finally {
+                        runOnUiThread(new Runnable() {
+                            @Override public void run() { finish(); }
+                        });
+                    }
+                }
+            }, "lutinrs-disposable-tree-probe").start();
+        } else if (requestCode == 31) {
             status = takeDocumentRead(this, data, resultCode);
             finish();
         } else if (requestCode == 32) {

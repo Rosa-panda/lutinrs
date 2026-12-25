@@ -14,5 +14,13 @@
     <provider android:name=".SyntheticDocumentProvider"
         android:authorities="dev.lutinrs.document.fixture.provider"
         android:exported="false" android:grantUriPermissions="true" />
+    <provider android:name=".SyntheticDocumentTreeProvider"
+        android:authorities="dev.lutinrs.document.fixture.tree"
+        android:exported="true" android:grantUriPermissions="true"
+        android:permission="android.permission.MANAGE_DOCUMENTS">
+      <intent-filter>
+        <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+      </intent-filter>
+    </provider>
   </application>
 </manifest>

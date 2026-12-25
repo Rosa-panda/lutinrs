@@ -21,6 +21,17 @@ client_uid=$(get_uid "$client")
 printf 'Disposable provider and client use distinct Android UIDs.\n'
 
 run_phase() { adb_ci shell am instrument -w -r -e documentGrantPhase "$1" "$component" | tr -d '\r'; }
+tree=$(run_phase treeList)
+printf '%s\n' "$tree"
+test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$tree")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_tree_real_grant=verified delivered read-only cross-UID tree grant permits exact children but not a sibling root' <<< "$tree")" = 1
+adb_ci shell am force-stop "$client"
+test -z "$(adb_ci shell pidof -s "$client" | tr -d '\r' || true)"
+tree_released=$(run_phase treeReleased)
+printf '%s\n' "$tree_released"
+test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$tree_released")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_tree_released=verified no tree grant remains after stopping the disposable receiver' <<< "$tree_released")" = 1
+
 image=$(run_phase imageMetadata)
 printf '%s\n' "$image"
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$image")" = 1

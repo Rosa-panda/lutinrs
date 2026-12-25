@@ -1781,7 +1781,20 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         try {
             System.loadLibrary("lutinrs_runnable_demo");
             Context context = getTargetContext();
-            if ("imageMetadata".equals(documentGrantPhase)) {
+            if ("treeList".equals(documentGrantPhase)) {
+                DocumentGrantClientFixture.requireNoTreeGrant(context);
+                DocumentGrantClientFixture.reset();
+                startActivitySync(new android.content.Intent(context, DocumentGrantClientFixture.class)
+                        .putExtra("treeGrantFixture", true).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+                int status = DocumentGrantClientFixture.awaitFinished();
+                if (status != 0) throw new IllegalStateException("tree result did not list exact synthetic metadata: " + status);
+                result.putString("lutinrs_document_tree_real_grant",
+                        "verified delivered read-only cross-UID tree grant permits exact children but not a sibling root");
+            } else if ("treeReleased".equals(documentGrantPhase)) {
+                DocumentGrantClientFixture.requireNoTreeGrant(context);
+                result.putString("lutinrs_document_tree_released",
+                        "verified no tree grant remains after stopping the disposable receiver");
+            } else if ("imageMetadata".equals(documentGrantPhase)) {
                 DocumentGrantClientFixture.requireNoImageGrant(context);
                 DocumentGrantClientFixture.reset();
                 startActivitySync(new android.content.Intent(context, DocumentGrantClientFixture.class)

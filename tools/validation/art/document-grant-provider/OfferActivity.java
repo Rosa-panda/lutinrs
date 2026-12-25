@@ -24,6 +24,11 @@ public final class OfferActivity extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         if ("dev.lutinrs.runnable".equals(getCallingPackage())
+                && "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_TREE".equals(getIntent().getAction())) {
+            Uri root = android.provider.DocumentsContract.buildTreeDocumentUri("dev.lutinrs.document.fixture.tree", "root");
+            setResult(RESULT_OK, new Intent().setData(root).addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION));
+        } else if ("dev.lutinrs.runnable".equals(getCallingPackage())
                 && ACTION.equals(getIntent().getAction())) {
             Intent offer = new Intent().setData(DOCUMENT).addFlags(
                     Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);

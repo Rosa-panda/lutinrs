@@ -1073,3 +1073,31 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_listTre
         _ => 6,
     }
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_listGrantedTree(
+    raw: *mut c_void, _: *mut c_void, context: *mut c_void, intent: *mut c_void, result_code: i32,
+) -> i32 {
+    use lutin_android_bridge::raw::android::{DocumentTreeChildrenLimits, DocumentTreeSelection};
+    let (Ok(env), Some(context)) = (unsafe { Env::from_raw(raw) }, NonNull::new(context))
+        else { return 1; };
+    // The worker has its own JNI frame and an actual Android-delivered result.
+    let Ok(result) = (unsafe { env.borrow_activity_result(44, result_code, NonNull::new(intent)) })
+        else { return 2; };
+    let Ok(DocumentTreeSelection::Selected(tree)) = (unsafe { result.document_tree_selection(44) })
+        else { return 3; };
+    if tree.as_uri() != "content://dev.lutinrs.document.fixture.tree/tree/root"
+        || !tree.prefix_grant_offered() || tree.write_grant_offered() || tree.persistable_grant_offered() {
+        return 4;
+    }
+    let limits = DocumentTreeChildrenLimits { max_entries: 2, max_total_utf16_units: 128 };
+    let Ok(rows) = (unsafe { env.list_selected_document_tree_children(context, &tree, limits) })
+        else { return 5; };
+    let [directory, image] = rows.entries.as_slice() else { return 6; };
+    if rows.has_more || !directory.is_directory() || directory.document_id != "folder"
+        || directory.display_name != "示例" || image.is_directory() || image.document_id != "image"
+        || image.display_name != "示例.png" || image.mime_type != "image/png" {
+        return 7;
+    }
+    0
+}
