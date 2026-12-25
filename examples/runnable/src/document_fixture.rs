@@ -598,7 +598,9 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_stageDel
     let (Some(context), Some(intent)) = (NonNull::new(context), NonNull::new(intent)) else { return 2 };
     let Ok(intent) = (unsafe { env.borrow_intent(intent) }) else { return 3 };
     let Ok(IncomingImageShareResult::Image(image)) = intent.incoming_image_share() else { return 4 };
-    let expected_uri = if pipe_mode == 5 {
+    let expected_uri = if pipe_mode == 6 {
+        "content://dev.lutinrs.document.fixture.provider/synthetic-header-image"
+    } else if pipe_mode == 5 {
         "content://dev.lutinrs.document.fixture.provider/synthetic-image-file"
     } else if pipe_mode == 4 {
         "content://dev.lutinrs.document.fixture.provider/synthetic-error-image-pipe"
@@ -636,6 +638,24 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_stageDel
     let scratch = Scratch(dir);
     let Ok(dir) = fs::File::open(&scratch.0) else { return 12 };
     let published = scratch.0.join(target);
+    if pipe_mode == 6 {
+        use lutin_android_bridge::native::ImageDecodeError;
+        // SAFETY: the live disposable receiver owns this one temporary
+        // read grant. From here probing only accesses the completed stage.
+        let Ok(Some(mut staged)) = (unsafe {
+            env.stage_received_image_import_with_open_cancel(context, &image, &dir, target, 128, &signal)
+        }) else { return 49; };
+        if staged.bytes() != 77
+            || !matches!(staged.probe_image_header(1), Err(ImageDecodeError::ExceedsSourcePixelBudget))
+            || published.exists()
+        { return 50; }
+        let Ok(header) = staged.probe_image_header(2) else { return 51; };
+        if (header.width, header.height, header.mime.as_ref()) != (2, 1, "image/png") || published.exists() {
+            return 52;
+        }
+        drop(staged);
+        return if fs::read_dir(&scratch.0).is_ok_and(|mut entries| entries.next().is_none()) { 0 } else { 53 };
+    }
     if pipe_mode == 5 {
         // SAFETY: the disposable receiver supplies the exact metadata URI
         // without a grant. Android remains authoritative for the open.

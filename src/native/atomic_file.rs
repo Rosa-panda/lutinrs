@@ -1115,6 +1115,15 @@ impl<'directory> AtomicAppFile<'directory> {
         self.file.read_exact_at(output, offset)
     }
 
+    #[cfg(target_os = "android")]
+    pub(crate) fn probe_staged_image_header(
+        &mut self, max_encoded_bytes: u64, max_source_pixels: u64,
+    ) -> Result<super::NativeImageSourceHeader, super::ImageDecodeError> {
+        super::probe_native_image_source_header_from_file(
+            &mut self.file, max_encoded_bytes, max_source_pixels,
+        )
+    }
+
     /// In-crate native writers hold this private staging inode, never the
     /// published destination. They must finish before the stage is committed.
     #[cfg(target_os = "android")]

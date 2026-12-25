@@ -823,6 +823,16 @@ impl StagedDocumentImport<'_> {
         self.file.read_exact_stage_at(offset, output)
     }
 
+    /// Probe the codec header of this completed private stage (API 30+).
+    /// Run on the app worker. No provider, path lookup, pixel decode or
+    /// publication occurs. The stage retains its exact byte budget and
+    /// remains owned by the caller even if probing fails.
+    pub fn probe_image_header(
+        &mut self, max_source_pixels: u64,
+    ) -> Result<crate::native::NativeImageSourceHeader, crate::native::ImageDecodeError> {
+        self.file.probe_staged_image_header(self.bytes, max_source_pixels)
+    }
+
     /// Whether the Android wrapper reported a reliable peer-status channel.
     pub fn reliable_provider_status(&self) -> bool { self.reliable_status }
 

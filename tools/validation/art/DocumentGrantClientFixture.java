@@ -11,6 +11,7 @@ import java.util.concurrent.TimeUnit;
 /** Non-exported CI-only Activity. Receives an actual cross-package result. */
 public final class DocumentGrantClientFixture extends Activity {
     static final Uri DOCUMENT = Uri.parse("content://dev.lutinrs.document.fixture.provider/synthetic");
+    static final Uri IMAGE_HEADER = Uri.parse("content://dev.lutinrs.document.fixture.provider/synthetic-header-image");
     static final Uri IMAGE_FILE = Uri.parse("content://dev.lutinrs.document.fixture.provider/synthetic-image-file");
     static final Uri IMAGE_PIPE = Uri.parse("content://dev.lutinrs.document.fixture.provider/synthetic-image-pipe");
     static final Uri IMAGE_IDLE_PIPE = Uri.parse("content://dev.lutinrs.document.fixture.provider/synthetic-idle-image-pipe");
@@ -37,6 +38,10 @@ public final class DocumentGrantClientFixture extends Activity {
 
     static void requireNoImageGrant(android.content.Context context) {
         checkImageGrant(context, DOCUMENT, false);
+    }
+
+    static void requireNoImageHeaderGrant(android.content.Context context) {
+        checkImageGrant(context, IMAGE_HEADER, false);
     }
 
     static void requireNoImageFileGrant(android.content.Context context) {
@@ -73,7 +78,9 @@ public final class DocumentGrantClientFixture extends Activity {
         boolean cancel = getIntent().getBooleanExtra("imageCancelPipeFixture", false);
         boolean providerError = getIntent().getBooleanExtra("imageErrorPipeFixture", false);
         boolean withoutGrant = getIntent().getBooleanExtra("imageWithoutGrantFixture", false);
-        Intent request = new Intent(withoutGrant ? "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_IMAGE_WITHOUT_GRANT"
+        boolean imageHeader = getIntent().getBooleanExtra("imageHeaderFixture", false);
+        Intent request = new Intent(imageHeader ? "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_HEADER_IMAGE"
+                : withoutGrant ? "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_IMAGE_WITHOUT_GRANT"
                 : providerError ? "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_ERROR_IMAGE_PIPE"
                 : (idle || cancel) ? "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_IDLE_IMAGE_PIPE"
                 : pipe ? "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_IMAGE_PIPE"
@@ -82,12 +89,13 @@ public final class DocumentGrantClientFixture extends Activity {
                 : "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_DOCUMENT")
                 .setComponent(new ComponentName("dev.lutinrs.document.fixture",
                         "dev.lutinrs.document.fixture.OfferActivity"));
-        if (providerError) requireNoImageErrorPipeGrant(this);
+        if (imageHeader) requireNoImageHeaderGrant(this);
+        else if (providerError) requireNoImageErrorPipeGrant(this);
         else if (idle || cancel) requireNoIdleImagePipeGrant(this);
         else if (pipe) requireNoImagePipeGrant(this);
         else if (transfer || withoutGrant) requireNoImageFileGrant(this);
         else if (image) requireNoImageGrant(this);
-        startActivityForResult(request, withoutGrant ? 38 : providerError ? 37 : cancel ? 36 : idle ? 35 : pipe ? 34 : transfer ? 33 : image ? 32 : 31);
+        startActivityForResult(request, imageHeader ? 39 : withoutGrant ? 38 : providerError ? 37 : cancel ? 36 : idle ? 35 : pipe ? 34 : transfer ? 33 : image ? 32 : 31);
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
@@ -108,11 +116,13 @@ public final class DocumentGrantClientFixture extends Activity {
             } finally {
                 finish();
             }
-        } else if (requestCode >= 33 && requestCode <= 38) {
+        } else if (requestCode >= 33 && requestCode <= 39) {
             final int pipeMode = requestCode - 33;
             try {
                 if (resultCode != RESULT_OK || data == null) throw new IllegalStateException("missing image import result");
-                if (pipeMode == 5) {
+                if (pipeMode == 6) {
+                    checkImageGrant(this, IMAGE_HEADER, true);
+                } else if (pipeMode == 5) {
                     checkImageGrant(this, IMAGE_FILE, false);
                 } else {
                     checkImageGrant(this, pipeMode == 4 ? IMAGE_ERROR_PIPE

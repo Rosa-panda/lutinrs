@@ -1245,6 +1245,15 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 int status = DocumentGrantClientFixture.awaitFinished();
                 if (status != 0) throw new IllegalStateException("image denial after metadata delivery: " + status);
                 result.putString("lutinrs_incoming_image_worker_grant_denied", "verified delivered image metadata grants no read access and denied open leaves no staged file");
+            } else if ("imageHeader".equals(documentGrantPhase)) {
+                DocumentGrantClientFixture.requireNoImageHeaderGrant(context);
+                DocumentGrantClientFixture.reset();
+                startActivitySync(new android.content.Intent(context, DocumentGrantClientFixture.class)
+                        .putExtra("imageHeaderFixture", true)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+                int status = DocumentGrantClientFixture.awaitFinished();
+                if (status != 0) throw new IllegalStateException("staged image codec header: " + status);
+                result.putString("lutinrs_incoming_image_worker_header", "verified native PNG dimensions and pixel bound on an unpublished cross-UID image stage");
             } else if ("imageImport".equals(documentGrantPhase)) {
                 DocumentGrantClientFixture.requireNoImageFileGrant(context);
                 DocumentGrantClientFixture.reset();

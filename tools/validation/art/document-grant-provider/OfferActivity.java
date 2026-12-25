@@ -17,6 +17,8 @@ public final class OfferActivity extends Activity {
     static final Uri IMAGE_IDLE_PIPE = Uri.parse("content://dev.lutinrs.document.fixture.provider/synthetic-idle-image-pipe");
     static final String IMAGE_IDLE_PIPE_ACTION = "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_IDLE_IMAGE_PIPE";
     static final Uri IMAGE_ERROR_PIPE = Uri.parse("content://dev.lutinrs.document.fixture.provider/synthetic-error-image-pipe");
+    static final Uri IMAGE_HEADER = Uri.parse("content://dev.lutinrs.document.fixture.provider/synthetic-header-image");
+    static final String IMAGE_HEADER_ACTION = "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_HEADER_IMAGE";
     static final String IMAGE_ERROR_PIPE_ACTION = "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_ERROR_IMAGE_PIPE";
 
     @Override protected void onCreate(Bundle state) {
@@ -32,9 +34,11 @@ public final class OfferActivity extends Activity {
                     || IMAGE_PIPE_ACTION.equals(getIntent().getAction())
                     || IMAGE_IDLE_PIPE_ACTION.equals(getIntent().getAction())
                     || IMAGE_ERROR_PIPE_ACTION.equals(getIntent().getAction())
+                    || IMAGE_HEADER_ACTION.equals(getIntent().getAction())
                     || "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_IMAGE_WITHOUT_GRANT".equals(getIntent().getAction()))) {
             final boolean withoutGrant = "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_IMAGE_WITHOUT_GRANT".equals(getIntent().getAction());
-            Uri image = IMAGE_ERROR_PIPE_ACTION.equals(getIntent().getAction()) ? IMAGE_ERROR_PIPE
+            Uri image = IMAGE_HEADER_ACTION.equals(getIntent().getAction()) ? IMAGE_HEADER
+                    : IMAGE_ERROR_PIPE_ACTION.equals(getIntent().getAction()) ? IMAGE_ERROR_PIPE
                     : IMAGE_IDLE_PIPE_ACTION.equals(getIntent().getAction()) ? IMAGE_IDLE_PIPE
                     : IMAGE_PIPE_ACTION.equals(getIntent().getAction()) ? IMAGE_PIPE
                     : (withoutGrant || IMAGE_IMPORT_ACTION.equals(getIntent().getAction())) ? IMAGE_FILE : DOCUMENT;

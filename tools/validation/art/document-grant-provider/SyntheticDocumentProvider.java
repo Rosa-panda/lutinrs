@@ -14,19 +14,21 @@ import java.io.IOException;
 public final class SyntheticDocumentProvider extends ContentProvider {
     private static final byte[] PAYLOAD = {76, 85, 84, 73, 78};
     private static final byte[] IMAGE_FILE_PAYLOAD = {82, 85, 83, 84, 51, 50};
+    // A fixed synthetic 2-by-1 RGBA PNG, not user data.
+    private static final byte[] IMAGE_HEADER_PAYLOAD = android.util.Base64.decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAFElEQVR4AQEJAPb/AA8cS/8PHEv/CicC64UW7XMAAAAASUVORK5CYII=", android.util.Base64.DEFAULT);
 
     @Override public boolean onCreate() { return true; }
     @Override public String getType(Uri uri) {
-        if (OfferActivity.IMAGE_FILE.equals(uri) || OfferActivity.IMAGE_PIPE.equals(uri)
+        if (OfferActivity.IMAGE_HEADER.equals(uri) || OfferActivity.IMAGE_FILE.equals(uri) || OfferActivity.IMAGE_PIPE.equals(uri)
                 || OfferActivity.IMAGE_IDLE_PIPE.equals(uri) || OfferActivity.IMAGE_ERROR_PIPE.equals(uri)) return "image/png";
         return OfferActivity.DOCUMENT.equals(uri) ? "application/octet-stream" : null;
     }
-    private ParcelFileDescriptor openSyntheticImageFile() throws FileNotFoundException {
+    private ParcelFileDescriptor openSyntheticImageFile(byte[] payload) throws FileNotFoundException {
         java.io.File file = null;
         try {
             file = java.io.File.createTempFile("synthetic-image", ".fixture", getContext().getCacheDir());
             try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) {
-                out.write(IMAGE_FILE_PAYLOAD);
+                out.write(payload);
             }
             return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
         } catch (IOException failure) {
@@ -39,7 +41,8 @@ public final class SyntheticDocumentProvider extends ContentProvider {
     }
 
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
-        if (OfferActivity.IMAGE_FILE.equals(uri) && "r".equals(mode)) return openSyntheticImageFile();
+        if (OfferActivity.IMAGE_FILE.equals(uri) && "r".equals(mode)) return openSyntheticImageFile(IMAGE_FILE_PAYLOAD);
+        if (OfferActivity.IMAGE_HEADER.equals(uri) && "r".equals(mode)) return openSyntheticImageFile(IMAGE_HEADER_PAYLOAD);
         if (OfferActivity.IMAGE_ERROR_PIPE.equals(uri) && "r".equals(mode)) {
             ParcelFileDescriptor[] pipe = null;
             try {

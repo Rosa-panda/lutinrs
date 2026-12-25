@@ -71,6 +71,12 @@ a **private quarantine location**; it does not overwrite an existing name.
 Inspect a commit error before retrying: a directory sync error can be
 reported after the file was published.
 
+On API 30+, `StagedDocumentImport::probe_image_header` checks codec MIME
+and dimensions against a pixel limit on the already-completed private
+stage. It does not reopen the provider, expose a file descriptor, or
+publish the name. A failed probe leaves the stage available to drop;
+no pixels are decoded.
+
 On API 30+, `probe_native_image_source_header_from_file` can inspect a
 completed private encoded file without decoding pixels. Use an independently
 opened, exclusive file description: the NDK may share its seek offset with
