@@ -1,6 +1,6 @@
 //! Scoped Intent metadata and UTF-16 decoding for the typed Android API.
 use super::super::{Env, Error, JValue, LocalClass, OwnedRef};
-use super::calls::{copy_string, copy_string_array, copy_string_bounded, method_id, object_no_args};
+use super::calls::{BoundedJavaString, copy_string, copy_string_array, copy_string_bounded, copy_string_under_budget, method_id, object_no_args};
 use super::MainThread;
 use core::{
     ffi::{c_void, CStr},
@@ -436,6 +436,18 @@ impl ActivityIntent<'_, '_> {
     /// resolving providers, or interpreting it as a trusted input.
     pub fn data_string(&self) -> Result<Option<String>, Error> {
         self.text_metadata(c"getDataString")
+    }
+
+    pub(super) fn data_string_under_budget(&self, utf16_units: usize) -> Result<Option<BoundedJavaString>, Error> {
+        let env = self.reader.env;
+        let class = env.find_class(c"android/content/Intent")?;
+        // SAFETY: this guard owns a live Intent and the getter returns a nullable String.
+        match unsafe { object_no_args(env, self.intent.ptr, &class, c"getDataString",
+            c"()Ljava/lang/String;", "Intent.getDataString") } {
+            Ok(value) => copy_string_under_budget(value, utf16_units).map(Some),
+            Err(Error::NullResult(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// Read one already-delivered image ACTION_SEND with an explicit

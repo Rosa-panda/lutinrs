@@ -921,6 +921,46 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         }
     }
 
+    private static native int openDocumentTreeFixture(Activity activity);
+    private static native int classifyDocumentTreeFixture(android.content.Intent intent, int code, int resultCode);
+
+    private static boolean checkDocumentTreeFixture(AudioFocusFixtureActivity activity) {
+        activity.captureDirectoryPicker = true;
+        try {
+            if (openDocumentTreeFixture(activity) != 0) return false;
+            android.content.Intent picker = activity.capturedDirectoryPicker;
+            if (picker == null || !android.content.Intent.ACTION_OPEN_DOCUMENT_TREE.equals(picker.getAction())
+                    || picker.getType() != null || picker.getData() != null || picker.getCategories() != null
+                    || picker.getExtras() != null || picker.getComponent() != null || picker.getPackage() != null
+                    || picker.getFlags() != 0 || activity.capturedDirectoryRequestCode != 0xfffe)
+                return false;
+        } finally {
+            activity.captureDirectoryPicker = false;
+            activity.capturedDirectoryPicker = null;
+        }
+        android.content.Intent selected = new android.content.Intent().setData(android.net.Uri.parse(
+                "content://fixture.storage/tree/primary%3APictures%2FApp"));
+        int read = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION;
+        int write = android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+        int prefix = android.content.Intent.FLAG_GRANT_PREFIX_URI_PERMISSION;
+        int persist = android.content.Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION;
+        if (classifyDocumentTreeFixture(selected, 0xfffd, Activity.RESULT_OK) != 1
+                || classifyDocumentTreeFixture(selected, 0xfffe, Activity.RESULT_CANCELED) != 2
+                || classifyDocumentTreeFixture(null, 0xfffe, Activity.RESULT_OK) != 3
+                || classifyDocumentTreeFixture(selected, 0xfffe, Activity.RESULT_OK) != 4
+                || classifyDocumentTreeFixture(selected.setFlags(read), 0xfffe, Activity.RESULT_OK) != 8
+                || classifyDocumentTreeFixture(selected.setFlags(read | write | prefix | persist),
+                        0xfffe, Activity.RESULT_OK) != 15)
+            return false;
+        for (String uri : new String[] {"file:///tree/x", "content://fixture.storage/tree/root/document/child",
+                "content://fixture.storage/tree/%z", "content://fixture.storage/tree/"
+                    + new String(new char[4097]).replace('\0', 'x')}) {
+            if (classifyDocumentTreeFixture(selected.setData(android.net.Uri.parse(uri)),
+                    0xfffe, Activity.RESULT_OK) != 3) return false;
+        }
+        return true;
+    }
+
     private static native int verifyPrivatePreferenceListener(Activity activity);
     private static native int verifyViewHaptics(android.view.View recording, android.view.View detached, Object wrong);
     private static final class RecordingHapticView extends android.view.View {
@@ -1889,10 +1929,12 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             final RuntimeException[] clipboardFailure = {null};
             final int[] rustFocus = {-1};
             final int[] preferenceListener = {-1};
+            final boolean[] directoryPicker = {false};
             runOnMainSync(new Runnable() {
                 @Override public void run() {
                     checkViewHaptics(foreground);
                     preferenceListener[0] = verifyPrivatePreferenceListener(foreground);
+                    directoryPicker[0] = checkDocumentTreeFixture(foreground);
                     displayModes[0] = compareOwnDisplayModes(foreground);
                     windowMetrics[0] = compareWindowMetrics(foreground);
                     stableLayout[0] = compareStableWindowLayout(foreground);
@@ -1932,6 +1974,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 if (!attachmentChooser[0]) throw new IllegalStateException("own attachment chooser fixture failed");
                 result.putString("lutinrs_private_attachment_chooser", "verified same URI and only read flags on Android chooser and payload without dispatch");
             }
+            if (!directoryPicker[0]) throw new IllegalStateException("native directory picker or tree token fixture failed");
+            result.putString("lutinrs_document_tree_selection",
+                    "verified fixed system tree-picker request and bounded synthetic root/grant classification");
             if (preferenceListener[0] != 0)
                 throw new IllegalStateException("private SharedPreferences fixture " + preferenceListener[0]);
             checkBoundedPreferenceString(foreground);

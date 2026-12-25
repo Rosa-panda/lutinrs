@@ -79,4 +79,17 @@ public final class AudioFocusFixtureActivity extends Activity {
     boolean awaitWindowFocus() throws InterruptedException {
         return focused.await(6, TimeUnit.SECONDS);
     }
+
+    boolean captureDirectoryPicker;
+    android.content.Intent capturedDirectoryPicker;
+    int capturedDirectoryRequestCode;
+
+    @Override public void startActivityForResult(android.content.Intent intent, int requestCode) {
+        if (captureDirectoryPicker) {
+            capturedDirectoryPicker = intent;
+            capturedDirectoryRequestCode = requestCode;
+        } else {
+            super.startActivityForResult(intent, requestCode);
+        }
+    }
 }

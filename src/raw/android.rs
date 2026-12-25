@@ -188,6 +188,8 @@ pub use camera_concurrency::{CameraPairAdvertisement, CameraPairQueryError};
 pub use telecom_features::{DeviceTelecomFeatures, TelecomFeatureState};
 #[path = "documents.rs"]
 mod documents;
+mod document_tree;
+pub use document_tree::{DocumentTreeSelection, SelectedDocumentTree};
 #[cfg(unix)]
 mod file_range_export;
 pub use communication_audio::{

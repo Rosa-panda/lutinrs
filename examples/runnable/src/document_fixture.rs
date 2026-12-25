@@ -950,3 +950,38 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_writeFi
         _ => 9,
     }
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_openDocumentTreeFixture(
+    raw: *mut c_void, _: *mut c_void, activity: *mut c_void,
+) -> i32 {
+    let (Ok(env), Some(activity)) = (unsafe { Env::from_raw(raw) }, NonNull::new(activity))
+        else { return 1; };
+    let Ok(Some(main)) = env.android_main_thread() else { return 2; };
+    if matches!(unsafe { main.request_open_document_tree(activity, 0xfffe) }, Ok(true)) { 0 } else { 3 }
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_classifyDocumentTreeFixture(
+    raw: *mut c_void, _: *mut c_void, intent: *mut c_void, code: i32, result_code: i32,
+) -> i32 {
+    use lutin_android_bridge::raw::android::DocumentTreeSelection;
+    let Ok(env) = (unsafe { Env::from_raw(raw) }) else { return -1; };
+    let Ok(code) = u16::try_from(code) else { return -2; };
+    // SAFETY: this is the fixture's live synthetic picker result.
+    let Ok(result) = (unsafe { env.borrow_activity_result(code, result_code, NonNull::new(intent)) })
+        else { return -3; };
+    match unsafe { result.document_tree_selection(0xfffe) } {
+        Ok(DocumentTreeSelection::Unrelated) => 1,
+        Ok(DocumentTreeSelection::Canceled) => 2,
+        Ok(DocumentTreeSelection::MissingOrUnsupportedUri) => 3,
+        Ok(DocumentTreeSelection::NoReadGrant) => 4,
+        Ok(DocumentTreeSelection::Selected(tree))
+            if tree.as_uri() == "content://fixture.storage/tree/primary%3APictures%2FApp" => {
+                8 + i32::from(tree.write_grant_offered())
+                    + 2 * i32::from(tree.persistable_grant_offered())
+                    + 4 * i32::from(tree.prefix_grant_offered())
+            }
+        _ => -4,
+    }
+}

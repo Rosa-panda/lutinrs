@@ -17,6 +17,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_gallery_rollback=verified one
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_gallery_publication=verified new owned MediaStore image byte identity and cleared pending status' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_preference_utf16_buffer=verified exact bounded UTF-16 preference reads and original wrong-type exception' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_worker_preference_listener=verified worker commit main delivery and rejection of a callback queued before close' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_tree_selection=verified fixed system tree-picker request and bounded synthetic root/grant classification' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_private_preference_listener=verified exact private file UTF-16 keys clear signal and explicit unregister' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_view_haptic_feedback=verified semantic haptic arguments and Android detached-View refusal without vibrating' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_own_window_bounds=verified current and maximum app window bounds independently against the Android SDK' <<< "$result")" = 1
