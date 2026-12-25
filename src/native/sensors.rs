@@ -2,7 +2,7 @@
 //! lifecycle and bounded native batch reads. No ambient tracking.
 #[path = "proximity_sensor.rs"]
 mod proximity;
-pub use proximity::{AmbientLightSensorQueue, AmbientTemperatureSensorQueue, HumiditySensorQueue, PressureSensorQueue, ProximitySensorQueue};
+pub use proximity::{AmbientLightSensorQueue, AmbientTemperatureSensorQueue, HumiditySensorQueue, MagneticFieldSensorQueue, PressureSensorQueue, ProximitySensorQueue};
 
 use super::sensor_types::{motion_metadata_source, SensorEpoch};
 use super::{

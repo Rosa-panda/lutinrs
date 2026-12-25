@@ -26,6 +26,7 @@ cleanup() {
     set_sensor proximity 1 || true
     set_sensor light 30 || true
     set_sensor pressure 1013.25 || true
+    set_sensor magnetic-field 0:5.9:-48.4 || true
     set_sensor humidity 31 || true
     set_sensor temperature 21 || true
 }
@@ -117,4 +118,19 @@ instrument=
 result=$(tr -d '\r' < "$out")
 printf '%s\n' "$result"
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_ambient_temperature=verified ordered virtual ambient Celsius including a negative value through an app NDK Looper' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1
+
+set_sensor magnetic-field 0:5.9:-48.4
+adb_ci shell am force-stop "$package"
+adb_ci shell am instrument -w -r -e magneticFieldFixture true "$component" >"$out" &
+instrument=$!
+wait_for_marker 'LutinRS magnetic CI queue ready'
+set_sensor magnetic-field -11.5:22.25:38.0
+wait_for_marker 'LutinRS magnetic CI received first vector'
+set_sensor magnetic-field 18.0:-27.5:43.25
+wait "$instrument"
+instrument=
+result=$(tr -d '\r' < "$out")
+printf '%s\n' "$result"
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_magnetic_field=verified ordered injected magnetic microtesla vectors on an app NDK queue with explicit disable' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1

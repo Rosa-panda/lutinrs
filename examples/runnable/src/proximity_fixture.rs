@@ -1,4 +1,4 @@
-//! Emulator-only scalar sensor fixtures; never sample a physical device.
+//! Emulator-only native sensor fixtures; never sample a physical device.
 use core::{ffi::c_void, ptr::NonNull};
 use lutin_android_bridge::native::{
     MotionReportingMode, NativeLooper, PollEvent, ProximitySample, ProximityWakePolicy, SensorError,
@@ -339,5 +339,79 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
         Ok(Ok(())) => 0,
         Ok(Err(code)) => code,
         Err(_) => 23,
+    }
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyMagneticFieldFixture(
+    ptr: *mut c_void, _: *mut c_void, context: *mut c_void,
+    resolution: f32, mode: i32, wake_up: u8, minimum_us: i32,
+) -> i32 {
+    use lutin_android_bridge::native::{MagneticFieldSample, MotionAccuracy, SensorSampling};
+    if !super::is_virtual_smoke_device() { return 1; }
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return 2 };
+    let Some(context) = NonNull::new(context) else { return 3 };
+    let Ok(sensors) = (unsafe { env.app_motion_sensors(context) }) else { return 4 };
+    android_logger::init_once(android_logger::Config::default()
+        .with_tag("lutinrs-demo").with_max_level(log::LevelFilter::Info));
+    match std::thread::spawn(move || -> Result<(), i32> {
+        let properties = sensors.magnetic_field_properties().map_err(|_| 5)?.ok_or(6)?;
+        if properties.resolution_microtesla != (resolution.is_finite() && resolution > 0.0).then_some(resolution)
+            || properties.minimum_period != (minimum_us > 0).then(|| Duration::from_micros(minimum_us as u64))
+            || properties.reporting_mode != MotionReportingMode::from(mode)
+            || properties.wake_up_sensor != (wake_up != 0)
+        {
+            return Err(7);
+        }
+        let mut owner = NativeLooper::prepare().map_err(|_| 8)?;
+        let mut queue = sensors.open_magnetic_field(&mut owner).map_err(|_| 9)?;
+        let sentinel = MagneticFieldSample { timestamp_nanos: -1, xyz_microtesla: [-4000.0; 3],
+            accuracy: MotionAccuracy::Unknown(-99) };
+        let mut samples = [sentinel; 8];
+        if !matches!(queue.read(&mut samples), Err(SensorError::InactiveSensor)) { return Err(10); }
+        let invalid = SensorSampling { period: Duration::from_millis(1), max_report_latency: Duration::ZERO };
+        if !matches!(queue.enable_with_timing(invalid), Err(SensorError::InvalidPeriod)) { return Err(11); }
+        let request = SensorSampling { period: Duration::from_millis(20), max_report_latency: Duration::ZERO };
+        let receipt = queue.enable_with_timing(request).map_err(|_| 12)?;
+        if receipt.period != request.period.max(properties.minimum_period.unwrap_or_default())
+            || receipt.max_report_latency != Duration::ZERO
+            || !matches!(queue.enable_with_timing(request), Err(SensorError::AlreadyEnabled))
+        {
+            return Err(13);
+        }
+        log::info!("LutinRS magnetic CI queue ready");
+        let near = |got: [f32; 3], target: [f32; 3]| {
+            got.into_iter().zip(target).all(|(a, b)| (a - b).abs() < 0.02)
+        };
+        let mut first = None;
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while Instant::now() < deadline {
+            let poll = queue.poll_once(Duration::from_millis(100)).map_err(|_| 14)?;
+            if !matches!(poll.event, PollEvent::SensorQueue { token } if token == queue.token()) { continue; }
+            samples.fill(sentinel);
+            let count = queue.read(&mut samples).map_err(|_| 15)?.samples;
+            if samples[count..].iter().any(|sample| *sample != sentinel) { return Err(16); }
+            for sample in &samples[..count] {
+                if first.is_none() && near(sample.xyz_microtesla, [-11.5, 22.25, 38.0]) {
+                    first = Some(sample.timestamp_nanos);
+                    log::info!("LutinRS magnetic CI received first vector");
+                } else if first.is_some_and(|stamp| sample.timestamp_nanos >= stamp)
+                    && near(sample.xyz_microtesla, [18.0, -27.5, 43.25])
+                {
+                    if !queue.disable().map_err(|_| 17)? || queue.disable().map_err(|_| 18)?
+                        || !matches!(queue.read(&mut samples), Err(SensorError::InactiveSensor))
+                    {
+                        return Err(19);
+                    }
+                    queue.close().map_err(|_| 20)?;
+                    return Ok(());
+                }
+            }
+        }
+        Err(21)
+    }).join() {
+        Ok(Ok(())) => 0,
+        Ok(Err(code)) => code,
+        Err(_) => 22,
     }
 }

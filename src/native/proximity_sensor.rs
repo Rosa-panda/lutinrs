@@ -1,4 +1,4 @@
-//! App-owned scalar sensors, each on a separate NDK Looper queue.
+//! App-owned single-sensor NDK Looper queues.
 use super::{
     addr_of, get_handle_api, status, AppMotionSensors, ASensorEventQueue_disableSensor,
     ASensorEventQueue_enableSensor, ASensorEventQueue_getEvents, ASensorEventQueue_registerSensor, ASensorEventQueue_setEventRate,
@@ -8,9 +8,10 @@ use super::{
     ASensor_isWakeUpSensor, Duration, FdToken, LoopError, Manager, MaybeUninit, NativeLooper,
     NonNull, PollOutcome, Queue, RawEvent, Sensor, SensorBatch, SensorEpoch, SensorError, TimerClock,
 };
-use crate::native::sensor_types::{accept_ambient_light_sample, accept_ambient_temperature_sample, accept_humidity_sample, accept_pressure_sample, accept_proximity_sample};
-use crate::native::{AmbientLightProperties, AmbientLightSample, AmbientTemperatureProperties, AmbientTemperatureSample, HumidityProperties, HumiditySample, MotionReportingMode, PressureProperties, PressureSample, ProximityProperties, ProximitySample, ProximityWakePolicy, SensorSampling};
+use crate::native::sensor_types::{accept_ambient_light_sample, accept_ambient_temperature_sample, accept_humidity_sample, accept_magnetic_field, accept_pressure_sample, accept_proximity_sample};
+use crate::native::{AmbientLightProperties, AmbientLightSample, AmbientTemperatureProperties, AmbientTemperatureSample, HumidityProperties, HumiditySample, MagneticFieldProperties, MagneticFieldSample, MotionReportingMode, PressureProperties, PressureSample, ProximityProperties, ProximitySample, ProximityWakePolicy, SensorSampling};
 
+const MAGNETIC_FIELD: i32 = 2;
 const LIGHT: i32 = 5;
 const PRESSURE: i32 = 6;
 const HUMIDITY: i32 = 12;
@@ -32,6 +33,30 @@ fn select_sensor(manager: NonNull<Manager>, kind: i32, policy: ProximityWakePoli
 }
 
 impl AppMotionSensors {
+    /// Inspect the app's default calibrated magnetic sensor without enabling it.
+    pub fn magnetic_field_properties(&self) -> Result<Option<MagneticFieldProperties>, SensorError> {
+        let Some(sensor) = select_sensor(self.app_manager()?, MAGNETIC_FIELD, ProximityWakePolicy::PlatformDefault)
+            else { return Ok(None) };
+        // SAFETY: this is a live system-owned sensor from the app's manager.
+        let (resolution, minimum, mode, wake) = unsafe {
+            (ASensor_getResolution(sensor.as_ptr()), ASensor_getMinDelay(sensor.as_ptr()),
+             ASensor_getReportingMode(sensor.as_ptr()), ASensor_isWakeUpSensor(sensor.as_ptr()))
+        };
+        Ok(Some(MagneticFieldProperties {
+            resolution_microtesla: (resolution.is_finite() && resolution > 0.0).then_some(resolution),
+            minimum_period: (minimum > 0).then(|| Duration::from_micros(minimum as u64)),
+            reporting_mode: MotionReportingMode::from(mode),
+            wake_up_sensor: wake,
+        }))
+    }
+
+    /// Open an empty queue on the caller's Looper; start sampling explicitly.
+    pub fn open_magnetic_field<'owner>(
+        &self, owner: &'owner mut NativeLooper,
+    ) -> Result<MagneticFieldSensorQueue<'owner>, SensorError> {
+        Ok(MagneticFieldSensorQueue(SingleSensorQueue::new(self, owner, MAGNETIC_FIELD)?))
+    }
+
     /// Inspect the app's default proximity sensor without enabling or reading it.
     pub fn proximity_properties(&self) -> Result<Option<ProximityProperties>, SensorError> {
         self.proximity_properties_for(ProximityWakePolicy::PlatformDefault)
@@ -63,7 +88,7 @@ impl AppMotionSensors {
         &self,
         owner: &'owner mut NativeLooper,
     ) -> Result<ProximitySensorQueue<'owner>, SensorError> {
-        Ok(ProximitySensorQueue(ScalarSensorQueue::new(self, owner, PROXIMITY)?))
+        Ok(ProximitySensorQueue(SingleSensorQueue::new(self, owner, PROXIMITY)?))
     }
 
     /// Inspect the platform's default ambient-light sensor without sampling it.
@@ -88,7 +113,7 @@ impl AppMotionSensors {
     pub fn open_ambient_light<'owner>(
         &self, owner: &'owner mut NativeLooper,
     ) -> Result<AmbientLightSensorQueue<'owner>, SensorError> {
-        Ok(AmbientLightSensorQueue(ScalarSensorQueue::new(self, owner, LIGHT)?))
+        Ok(AmbientLightSensorQueue(SingleSensorQueue::new(self, owner, LIGHT)?))
     }
 
     /// Inspect the default pressure sensor without enabling or sampling it.
@@ -115,7 +140,7 @@ impl AppMotionSensors {
     pub fn open_pressure<'owner>(
         &self, owner: &'owner mut NativeLooper,
     ) -> Result<PressureSensorQueue<'owner>, SensorError> {
-        Ok(PressureSensorQueue(ScalarSensorQueue::new(self, owner, PRESSURE)?, None))
+        Ok(PressureSensorQueue(SingleSensorQueue::new(self, owner, PRESSURE)?, None))
     }
 
     /// Inspect the default relative humidity sensor without enabling it.
@@ -139,7 +164,7 @@ impl AppMotionSensors {
     pub fn open_humidity<'owner>(
         &self, owner: &'owner mut NativeLooper,
     ) -> Result<HumiditySensorQueue<'owner>, SensorError> {
-        Ok(HumiditySensorQueue(ScalarSensorQueue::new(self, owner, HUMIDITY)?))
+        Ok(HumiditySensorQueue(SingleSensorQueue::new(self, owner, HUMIDITY)?))
     }
 
     /// Inspect an ambient sensor; do not fall back to a legacy, battery
@@ -164,13 +189,13 @@ impl AppMotionSensors {
     pub fn open_ambient_temperature<'owner>(
         &self, owner: &'owner mut NativeLooper,
     ) -> Result<AmbientTemperatureSensorQueue<'owner>, SensorError> {
-        Ok(AmbientTemperatureSensorQueue(ScalarSensorQueue::new(self, owner, AMBIENT_TEMPERATURE)?))
+        Ok(AmbientTemperatureSensorQueue(SingleSensorQueue::new(self, owner, AMBIENT_TEMPERATURE)?))
     }
 }
 
 /// App-owned proximity queue tied to its native worker's Looper. Users
 /// decide how to interpret distance; the bridge makes no audio or UI change.
-pub struct ProximitySensorQueue<'owner>(ScalarSensorQueue<'owner>);
+pub struct ProximitySensorQueue<'owner>(SingleSensorQueue<'owner>);
 
 impl ProximitySensorQueue<'_> {
     pub fn token(&self) -> FdToken { self.0.token() }
@@ -192,7 +217,7 @@ impl ProximitySensorQueue<'_> {
 }
 
 /// App-owned default ambient-light queue, confined to the Looper worker.
-pub struct AmbientLightSensorQueue<'owner>(ScalarSensorQueue<'owner>);
+pub struct AmbientLightSensorQueue<'owner>(SingleSensorQueue<'owner>);
 
 impl AmbientLightSensorQueue<'_> {
     pub fn token(&self) -> FdToken { self.0.token() }
@@ -213,7 +238,7 @@ impl AmbientLightSensorQueue<'_> {
 }
 
 /// Default barometric pressure sensor on a separate app-local native queue.
-pub struct PressureSensorQueue<'owner>(ScalarSensorQueue<'owner>, Option<SensorSampling>);
+pub struct PressureSensorQueue<'owner>(SingleSensorQueue<'owner>, Option<SensorSampling>);
 
 impl PressureSensorQueue<'_> {
     pub fn token(&self) -> FdToken { self.0.token() }
@@ -230,25 +255,7 @@ impl PressureSensorQueue<'_> {
     /// return is the rounded/clamped native request Android accepted,
     /// not a measurement of delivery cadence or hardware batching.
     pub fn enable_with_timing(&mut self, requested: SensorSampling) -> Result<SensorSampling, SensorError> {
-        let (period, latency) = requested.native()?;
-        let submitted = self.0.register(ProximityWakePolicy::PlatformDefault, |queue, sensor| {
-            // SAFETY: same selected live sensor; no new queue is bound.
-            let (mode, minimum) = unsafe {
-                (ASensor_getReportingMode(sensor.as_ptr()), ASensor_getMinDelay(sensor.as_ptr()))
-            };
-            if MotionReportingMode::from(mode) != MotionReportingMode::Continuous {
-                return Err(SensorError::StreamingOnly);
-            }
-            let period = period.max(minimum);
-            // SAFETY: exact NDK endpoints and checked signed timing widths.
-            status("ASensorEventQueue_registerSensor", unsafe {
-                ASensorEventQueue_registerSensor(queue.as_ptr(), sensor.as_ptr(), period, latency)
-            })?;
-            Ok(SensorSampling {
-                period: Duration::from_micros(period as u64),
-                max_report_latency: Duration::from_micros(latency as u64),
-            })
-        })?;
+        let submitted = self.0.enable_continuous(requested)?;
         self.1 = Some(submitted);
         Ok(submitted)
     }
@@ -295,8 +302,42 @@ impl PressureSensorQueue<'_> {
     pub fn close(&mut self) -> Result<(), SensorError> { self.0.close() }
 }
 
+/// Calibrated three-axis magnetic field from this app's own native queue.
+pub struct MagneticFieldSensorQueue<'owner>(SingleSensorQueue<'owner>);
+
+impl MagneticFieldSensorQueue<'_> {
+    pub fn token(&self) -> FdToken { self.0.token() }
+
+    pub fn poll_once(&mut self, timeout: Duration) -> Result<PollOutcome, LoopError> {
+        self.0.poll_once(timeout)
+    }
+
+    /// Request an explicit reporting period and optional batching. The
+    /// receipt is the submitted timing, not measured cadence.
+    pub fn enable_with_timing(&mut self, requested: SensorSampling) -> Result<SensorSampling, SensorError> {
+        self.0.enable_continuous(requested)
+    }
+
+    pub fn disable(&mut self) -> Result<bool, SensorError> { self.0.disable() }
+
+    /// Consume up to 32 events without allocating or reading union padding.
+    /// Only initialized valid samples overwrite the start of output.
+    pub fn read(&mut self, output: &mut [MagneticFieldSample]) -> Result<SensorBatch, SensorError> {
+        self.0.read_decoded(output, |epoch, handle, timestamp, event| {
+            // SAFETY: bounded initialized record of the exact magnetic kind
+            // has the NDK ASensorVector layout. Read only XYZ and signed status.
+            let (xyz, quality) = unsafe {
+                (addr_of!((*event).data.motion.xyz).read(), addr_of!((*event).data.motion.quality).read())
+            };
+            accept_magnetic_field(epoch, handle, timestamp, xyz, quality)
+        })
+    }
+
+    pub fn close(&mut self) -> Result<(), SensorError> { self.0.close() }
+}
+
 /// Default relative humidity sensor on a separate app-local native queue.
-pub struct HumiditySensorQueue<'owner>(ScalarSensorQueue<'owner>);
+pub struct HumiditySensorQueue<'owner>(SingleSensorQueue<'owner>);
 
 impl HumiditySensorQueue<'_> {
     pub fn token(&self) -> FdToken { self.0.token() }
@@ -315,7 +356,7 @@ impl HumiditySensorQueue<'_> {
 }
 
 /// Ambient air temperature on the calling worker's app-local queue.
-pub struct AmbientTemperatureSensorQueue<'owner>(ScalarSensorQueue<'owner>);
+pub struct AmbientTemperatureSensorQueue<'owner>(SingleSensorQueue<'owner>);
 
 impl AmbientTemperatureSensorQueue<'_> {
     pub fn token(&self) -> FdToken { self.0.token() }
@@ -333,7 +374,7 @@ impl AmbientTemperatureSensorQueue<'_> {
     pub fn close(&mut self) -> Result<(), SensorError> { self.0.close() }
 }
 
-struct ScalarSensorQueue<'owner> {
+struct SingleSensorQueue<'owner> {
     kind: i32,
     manager: NonNull<Manager>,
     queue: Option<NonNull<Queue>>,
@@ -342,7 +383,7 @@ struct ScalarSensorQueue<'owner> {
     enabled: Option<(NonNull<Sensor>, SensorEpoch)>,
 }
 
-impl<'owner> ScalarSensorQueue<'owner> {
+impl<'owner> SingleSensorQueue<'owner> {
     fn new(sensors: &AppMotionSensors, owner: &'owner mut NativeLooper, kind: i32) -> Result<Self, SensorError> {
         let (manager, queue, token) = sensors.open_raw_queue(owner)?;
         Ok(Self { kind, manager, queue: Some(queue), owner, token, enabled: None })
@@ -363,6 +404,28 @@ impl<'owner> ScalarSensorQueue<'owner> {
             // SAFETY: exact NDK queue and borrowed sensor on the owning worker.
             status("ASensorEventQueue_enableSensor", unsafe {
                 ASensorEventQueue_enableSensor(queue.as_ptr(), sensor.as_ptr())
+            })
+        })
+    }
+
+    fn enable_continuous(&mut self, requested: SensorSampling) -> Result<SensorSampling, SensorError> {
+        let (period, latency) = requested.native()?;
+        self.register(ProximityWakePolicy::PlatformDefault, |queue, sensor| {
+            // SAFETY: same selected live sensor; no new queue is bound.
+            let (mode, minimum) = unsafe {
+                (ASensor_getReportingMode(sensor.as_ptr()), ASensor_getMinDelay(sensor.as_ptr()))
+            };
+            if MotionReportingMode::from(mode) != MotionReportingMode::Continuous {
+                return Err(SensorError::StreamingOnly);
+            }
+            let period = period.max(minimum);
+            // SAFETY: exact NDK endpoints and checked signed timing widths.
+            status("ASensorEventQueue_registerSensor", unsafe {
+                ASensorEventQueue_registerSensor(queue.as_ptr(), sensor.as_ptr(), period, latency)
+            })?;
+            Ok(SensorSampling {
+                period: Duration::from_micros(period as u64),
+                max_report_latency: Duration::from_micros(latency as u64),
             })
         })
     }
@@ -394,6 +457,17 @@ impl<'owner> ScalarSensorQueue<'owner> {
     }
 
     fn read<T>(&mut self, output: &mut [T], decode: impl Fn(&mut SensorEpoch, i32, i64, f32) -> Option<T>) -> Result<SensorBatch, SensorError> {
+        self.read_decoded(output, |epoch, handle, timestamp, event| {
+            // SAFETY: only the initialized documented scalar member is read.
+            let value = unsafe { addr_of!((*event).data.scalar).read() };
+            decode(epoch, handle, timestamp, value)
+        })
+    }
+
+    fn read_decoded<T>(
+        &mut self, output: &mut [T],
+        decode: impl Fn(&mut SensorEpoch, i32, i64, *const RawEvent) -> Option<T>,
+    ) -> Result<SensorBatch, SensorError> {
         let queue = self.pointer()?;
         let (_, epoch) = self.enabled.as_mut().ok_or(SensorError::InactiveSensor)?;
         let capacity = output.len().min(MAX_READ);
@@ -410,13 +484,11 @@ impl<'owner> ScalarSensorQueue<'owner> {
             let p = event.as_ptr();
             let (kind, version) = unsafe { (addr_of!((*p).kind).read(), addr_of!((*p).version).read()) };
             if kind != self.kind || version != core::mem::size_of::<RawEvent>() as i32 { continue; }
-            // SAFETY: initialized header and first float of the documented
-            // environmental scalar/distance union. Never read vector fields or padding.
-            let (handle, timestamp, value) = unsafe {
-                (addr_of!((*p).sensor).read(), addr_of!((*p).timestamp).read(),
-                 addr_of!((*p).data.scalar).read())
+            // SAFETY: initialized header of a record returned by Android.
+            let (handle, timestamp) = unsafe {
+                (addr_of!((*p).sensor).read(), addr_of!((*p).timestamp).read())
             };
-            if let Some(sample) = decode(epoch, handle, timestamp, value) {
+            if let Some(sample) = decode(epoch, handle, timestamp, p) {
                 output[filled] = sample;
                 filled += 1;
             }
@@ -439,7 +511,7 @@ impl<'owner> ScalarSensorQueue<'owner> {
     }
 }
 
-impl Drop for ScalarSensorQueue<'_> {
+impl Drop for SingleSensorQueue<'_> {
     fn drop(&mut self) {
         let _ = self.close();
         // No callback or app context was given to the NDK. Retire the token

@@ -24,6 +24,10 @@ TYPE(ASensorManager_destroyEventQueue,int(*)(ASensorManager*,ASensorEventQueue*)
 #if __ANDROID_API__ >= 29
 TYPE(ASensor_getHandle,int(*)(ASensor const*));
 #endif
+_Static_assert(ASENSOR_TYPE_MAGNETIC_FIELD == 2 && offsetof(ASensorEvent,magnetic) == 24,
+ "calibrated magnetic vector ABI");
+_Static_assert(__builtin_types_compatible_p(__typeof__(((ASensorEvent*)0)->magnetic),ASensorVector),
+ "calibrated magnetic data is ASensorVector");
 _Static_assert(sizeof(ASensorVector)==16 && offsetof(ASensorVector,status)==12,"motion vector accuracy offset");
 _Static_assert(__builtin_types_compatible_p(__typeof__(((ASensorVector*)0)->status),int8_t),"signed motion precision status");
 _Static_assert(ASENSOR_STATUS_NO_CONTACT==-1 && ASENSOR_STATUS_UNRELIABLE==0 &&

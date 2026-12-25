@@ -79,3 +79,20 @@ a no-op. The call neither caches older readings nor implies the two
 sensor values are simultaneous. Use the full batch for integration
 and other work that relies on every sample. See
 [the Android sensor queue ABI](https://developer.android.com/ndk/reference/group/sensor#asensoreventqueue_getevents).
+
+### Calibrated magnetic field without mixing motion events
+
+`AppMotionSensors::open_magnetic_field` creates a separate app-owned Looper
+queue. Query default properties without registering, then explicitly submit
+a continuous timing request and disable it when the foreground feature
+ends. Up to 32 events can be read per call into caller storage. Results
+contain signed device-axis components in microtesla and the platform
+accuracy status; they are not a compass heading or raw uncalibrated values.
+Events from another registration, decreasing timestamps and nonfinite
+values are rejected. Sample requests are not physical cadence guarantees.
+
+The public [Android 15 NDK sensor header](https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-security-15.0.0_r10/include/android/sensor.h)
+defines the magnetic `ASensorVector`; ABI checks use the installed NDK for
+all four Android targets. The [emulator console](https://developer.android.com/studio/run/emulator-console#sensor)
+supplies ordered synthetic vectors. This does not test phone hardware,
+calibration, accuracy in the field or physical sampling timing.

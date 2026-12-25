@@ -115,6 +115,47 @@ impl LatestMotionBatch {
     }
 }
 
+/// Default calibrated magnetic field sensor metadata, without registration.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MagneticFieldProperties {
+    pub resolution_microtesla: Option<f32>,
+    pub minimum_period: Option<Duration>,
+    pub reporting_mode: MotionReportingMode,
+    pub wake_up_sensor: bool,
+}
+
+/// Android's calibrated magnetic vector in device axes, not a heading.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MagneticFieldSample {
+    pub timestamp_nanos: i64,
+    pub xyz_microtesla: [f32; 3],
+    pub accuracy: MotionAccuracy,
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn accept_magnetic_field(
+    epoch: &mut SensorEpoch, handle: i32, timestamp_nanos: i64, xyz_microtesla: [f32; 3], quality: i8,
+) -> Option<MagneticFieldSample> {
+    epoch.accept(handle, timestamp_nanos, xyz_microtesla).then_some(MagneticFieldSample {
+        timestamp_nanos, xyz_microtesla, accuracy: MotionAccuracy::from_native(quality),
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn calibrated_magnetic_values_are_signed_and_keep_android_accuracy() {
+    let mut epoch = SensorEpoch::new(Some(7), 100);
+    assert_eq!(accept_magnetic_field(&mut epoch, 7, 200, [0.0, f32::NAN, 0.0], 3), None);
+    assert_eq!(accept_magnetic_field(&mut epoch, 8, 180, [0.0; 3], 3), None);
+    assert_eq!(accept_magnetic_field(&mut epoch, 7, 99, [0.0; 3], 3), None);
+    assert_eq!(accept_magnetic_field(&mut epoch, 7, 105, [-12.5, 0.0, 39.25], -1),
+        Some(MagneticFieldSample { timestamp_nanos: 105, xyz_microtesla: [-12.5, 0.0, 39.25],
+            accuracy: MotionAccuracy::NoContact }));
+    assert_eq!(accept_magnetic_field(&mut epoch, 7, 104, [0.0; 3], 3), None);
+    assert_eq!(accept_magnetic_field(&mut epoch, 7, 106, [0.0; 3], -64).unwrap().accuracy,
+        MotionAccuracy::Unknown(-64));
+}
+
 /// Sampling and the maximum reporting delay requested of Android.
 /// A zero reporting delay means streaming. Registering a batching request
 /// does not guarantee hardware FIFO delivery.

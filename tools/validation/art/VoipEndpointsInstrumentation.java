@@ -1036,6 +1036,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private boolean proximityFixture;
     private boolean ambientLightFixture;
     private boolean pressureFixture;
+    private boolean magneticFieldFixture;
     private boolean humidityFixture;
     private boolean ambientTemperatureFixture;
     private boolean liveAudioFocusFixture;
@@ -1568,6 +1569,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int verifyNativeWorkerSleep();
     private static native int verifyNativeCadence();
     private static native int verifyAmbientLightFixture(Context context);
+    private static native int verifyMagneticFieldFixture(Context context, float resolution, int mode, boolean wake, int minimum);
     private static native int verifyPressureFixture(Context context);
     private static native int verifyHumidityFixture(Context context);
     private static native int verifyAmbientTemperatureFixture(Context context);
@@ -1587,6 +1589,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         proximityFixture = arguments != null && "true".equals(arguments.getString("proximityFixture"));
         ambientLightFixture = arguments != null && "true".equals(arguments.getString("ambientLightFixture"));
         pressureFixture = arguments != null && "true".equals(arguments.getString("pressureFixture"));
+        magneticFieldFixture = arguments != null && "true".equals(arguments.getString("magneticFieldFixture"));
         humidityFixture = arguments != null && "true".equals(arguments.getString("humidityFixture"));
         ambientTemperatureFixture = arguments != null && "true".equals(arguments.getString("ambientTemperatureFixture"));
         start();
@@ -2235,6 +2238,28 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 int status = verifyHumidityFixture(getTargetContext());
                 if (status != 0) throw new IllegalStateException("native humidity fixture " + status);
                 result.putString("lutinrs_native_humidity", "verified ordered virtual relative humidity percent through an app NDK Looper");
+                code = Activity.RESULT_OK;
+            } catch (Throwable failure) {
+                result.putString("error", failure.toString());
+            }
+            finish(code, result);
+            return;
+        }
+        if (magneticFieldFixture) {
+            Bundle result = new Bundle();
+            int code = Activity.RESULT_CANCELED;
+            try {
+                System.loadLibrary("lutinrs_runnable_demo");
+                Context context = getTargetContext();
+                android.hardware.SensorManager manager = (android.hardware.SensorManager)
+                        context.getSystemService(Context.SENSOR_SERVICE);
+                android.hardware.Sensor reference = manager.getDefaultSensor(android.hardware.Sensor.TYPE_MAGNETIC_FIELD);
+                if (reference == null) throw new IllegalStateException("virtual magnetometer absent");
+                int status = verifyMagneticFieldFixture(context, reference.getResolution(),
+                        reference.getReportingMode(), reference.isWakeUpSensor(), reference.getMinDelay());
+                if (status != 0) throw new IllegalStateException("native magnetic fixture " + status);
+                result.putString("lutinrs_native_magnetic_field",
+                        "verified ordered injected magnetic microtesla vectors on an app NDK queue with explicit disable");
                 code = Activity.RESULT_OK;
             } catch (Throwable failure) {
                 result.putString("error", failure.toString());

@@ -62,7 +62,7 @@ mod shared_memory;
 pub use sensor_types::{
     LatestMotionBatch, MotionAccuracy, MotionDirectRate, MotionReportingMode, MotionSample, MotionSampleWithAccuracy,
     MotionSampling, MotionSensor, MotionSensorCapabilities, MotionSensorProperties, SensorBatch,
-    AmbientLightProperties, AmbientLightSample, AmbientTemperatureProperties, AmbientTemperatureSample, HumidityProperties, HumiditySample, PressureProperties, PressureSample, ProximityProperties, ProximitySample, ProximityWakePolicy, SensorError, SensorSampling,
+    AmbientLightProperties, AmbientLightSample, AmbientTemperatureProperties, AmbientTemperatureSample, HumidityProperties, HumiditySample, MagneticFieldProperties, MagneticFieldSample, PressureProperties, PressureSample, ProximityProperties, ProximitySample, ProximityWakePolicy, SensorError, SensorSampling,
 };
 #[cfg(target_os = "android")]
 pub use shared_memory::{
@@ -80,7 +80,7 @@ pub use activity::{
 #[cfg(target_os = "android")]
 pub use sensors::{
     AppMotionSensors, DirectMotionChannel, DirectMotionChannelError, MotionProbeSelection,
-    AmbientLightSensorQueue, AmbientTemperatureSensorQueue, HumiditySensorQueue, MotionSensorPreflight, MotionSensorQueue, MotionSensorSelection, PressureSensorQueue, ProximitySensorQueue,
+    AmbientLightSensorQueue, AmbientTemperatureSensorQueue, HumiditySensorQueue, MagneticFieldSensorQueue, MotionSensorPreflight, MotionSensorQueue, MotionSensorSelection, PressureSensorQueue, ProximitySensorQueue,
 };
 mod input_types;
 pub use input_types::{AppKeySnapshot, NativeMotionMetadata, InputError, KeyDetails, MotionAction, MotionAxesSample, MotionAxis, MotionBatchPointer, MotionButtonEdge, MotionButtonRead, MotionClassification, MotionContactChange, MotionCoordinateSpaces, MotionSampleTime, PointerSample, PointerTool};
