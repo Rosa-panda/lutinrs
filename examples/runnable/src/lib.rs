@@ -9381,6 +9381,30 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_checkO
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspectIncomingImageShares(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    intent: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::android::IncomingImageSharesResult::*;
+    // SAFETY: fixture sends its own synthetic Intent handle in this JNI frame.
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return -1 };
+    let Some(intent) = NonNull::new(intent) else { return -2 };
+    let Ok(intent) = (unsafe { env.borrow_intent(intent) }) else { return -3 };
+    match intent.incoming_image_shares() {
+        Ok(NotImageSendMultiple) => 0,
+        Ok(UnsupportedPlatform) => 1,
+        Ok(MissingStream) => 2,
+        Ok(MalformedStream) => 3,
+        Ok(OverBudget) => 4,
+        Ok(Images(batch)) if batch.mime_type == "image/*" && batch.content_uris == [
+            "content://fixture.shared/one", "content://fixture.shared/two", "content://fixture.shared/one",
+        ] => 5,
+        _ => -4,
+    }
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspectIncomingImageShare(
     ptr: *mut c_void,
     _: *mut c_void,

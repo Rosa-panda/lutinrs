@@ -811,6 +811,14 @@ transition is added. An advertised URI is not verified image data and
 does not prove access. The isolated JVM and API 35 fixtures construct
 synthetic Intents without dispatch or provider resolution.
 
+`ActivityIntent::incoming_image_shares` separately handles explicit
+ACTION_SEND_MULTIPLE typed ArrayLists on API 34+. It rejects an empty,
+oversized or partially invalid batch, checks every item type,
+returns at most eight URI strings in their original order (including
+duplicates), and enforces 4096 UTF-16 units per URI and 16,384 total.
+It does not inspect any ClipData fallback, confirm grants, dispatch,
+resolve a provider or open a file.
+
 ### Explicit single attachment through Android's chooser
 
 `MainThread::show_private_attachment_sharesheet` accepts a concrete MIME

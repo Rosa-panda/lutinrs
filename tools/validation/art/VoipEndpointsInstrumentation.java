@@ -874,6 +874,28 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int checkPrivateShareProvider(Activity activity);
     private static native int checkPrivateSharePath(Activity activity);
     private static native int inspectIncomingImageShare(android.content.Intent intent);
+    private static native int inspectIncomingImageShares(android.content.Intent intent);
+
+    private static boolean verifyIncomingImageSharesContract() {
+        final android.content.Intent batch = new android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE)
+                .setType("image/*");
+        if (inspectIncomingImageShares(batch) != 2) return false;
+        java.util.ArrayList<android.os.Parcelable> items = new java.util.ArrayList<>();
+        android.net.Uri first = android.net.Uri.parse("content://fixture.shared/one");
+        android.net.Uri second = android.net.Uri.parse("content://fixture.shared/two");
+        items.add(first);
+        items.add(second);
+        items.add(first);
+        batch.putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, items);
+        if (inspectIncomingImageShares(batch) != 5) return false;
+        items.set(1, new android.content.Intent("fixture.not-a-uri"));
+        batch.putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, items);
+        if (inspectIncomingImageShares(batch) != 3) return false;
+        items.clear();
+        for (int i = 0; i < 9; i++) items.add(first);
+        batch.putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, items);
+        return inspectIncomingImageShares(batch) == 4;
+    }
 
     private static boolean verifyIncomingImageShareContract() {
         String key = android.content.Intent.EXTRA_STREAM;
@@ -1306,6 +1328,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             result.putString("lutinrs_jni_local_int_array", "verified one validated local int array supports repeated bounded reads and writes on ART");
             if (!verifyIncomingImageShareContract()) throw new IllegalStateException("incoming image share contract failed");
             result.putString("lutinrs_incoming_image_share", "verified bounded typed single image SEND metadata without dispatch or provider access");
+            if (!verifyIncomingImageSharesContract()) throw new IllegalStateException("incoming image share list failed");
+            result.putString("lutinrs_incoming_image_shares", "verified bounded typed image SEND_MULTIPLE preserves sender order and rejects invalid lists");
             result.putString("lutinrs_own_stable_window_layout", "verified stable system-bar and cutout insets from the current bounds snapshot against Android SDK");
             result.putString("lutinrs_own_window_bounds", "verified current and maximum app window bounds independently against the Android SDK");
             result.putString("lutinrs_own_display_modes",

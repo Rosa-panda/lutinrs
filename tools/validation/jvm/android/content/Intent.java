@@ -78,6 +78,19 @@ public final class Intent {
     public Intent putExtra(String name, long[] value) { extras.put(name, value); return this; }
     public long[] getLongArrayExtra(String name) { Object value = extras.get(name); return value instanceof long[] x ? x : null; }
     public boolean hasExtra(String name) { return extras.containsKey(name); }
+    public int fixtureTypedListReads;
+    public Intent putParcelableArrayListExtra(String key, java.util.ArrayList<? extends android.os.Parcelable> values) {
+        extras.put(key, values);
+        return this;
+    }
+    @SuppressWarnings("unchecked")
+    public <T> java.util.ArrayList<T> getParcelableArrayListExtra(String key, Class<? extends T> expected) {
+        fixtureTypedListReads++;
+        if (!key.equals("android.intent.extra.STREAM") || expected != android.net.Uri.class)
+            throw new AssertionError("wrong typed stream list");
+        Object value = extras.get(key);
+        return value instanceof java.util.ArrayList ? (java.util.ArrayList<T>) value : null;
+    }
     public int fixtureTypedReads;
     public boolean fixtureThrowTyped, fixtureWrongTypedObject;
     @SuppressWarnings("unchecked")

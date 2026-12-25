@@ -109,6 +109,7 @@ public final class JniSmoke {
     private static native int privateShareProvider(android.app.Activity activity);
     private static native int clipboardImagePaste(android.app.Activity activity, long expectedTime);
     private static native int incomingImageShare(android.content.Intent intent);
+    private static native int incomingImageShares(android.content.Intent intent);
     private static native int cameraConcurrentStreams(android.content.Context context, int scenario);
     private static native int cameraPair(android.content.Context context, int scenario);
     private static native int incomingDialFixture(android.content.Intent intent, int scenario);
@@ -523,6 +524,39 @@ public final class JniSmoke {
         } catch (IllegalStateException expected) {
             if (!"fixture typed object failure".equals(expected.getMessage())) throw expected;
         }
+
+        android.content.Intent batch = new android.content.Intent("android.intent.action.SEND_MULTIPLE")
+                .setType("image/*");
+        if (incomingImageShares(batch) != 2 || batch.fixtureTypedListReads != 0)
+            throw new AssertionError("missing multi-stream list");
+        java.util.ArrayList<android.os.Parcelable> items = new java.util.ArrayList<>();
+        android.net.Uri firstShared = android.net.Uri.parse("content://fixture.shared/one");
+        android.net.Uri otherShared = android.net.Uri.parse("content://fixture.shared/two");
+        items.add(firstShared);
+        items.add(otherShared);
+        items.add(firstShared);
+        batch.putParcelableArrayListExtra(streamKey, items);
+        if (incomingImageShares(batch) != 5)
+            throw new AssertionError("multi-stream duplicates or original order lost");
+        items.set(1, null);
+        if (incomingImageShares(batch) != 3)
+            throw new AssertionError("null multi-stream item accepted");
+        items.clear();
+        if (incomingImageShares(batch) != 3)
+            throw new AssertionError("empty multi-stream list accepted");
+        for (int k = 0; k < 9; k++) items.add(firstShared);
+        if (incomingImageShares(batch) != 4)
+            throw new AssertionError("over-count multi-stream list accepted");
+        items.clear();
+        for (int k = 0; k < 5; k++)
+            items.add(android.net.Uri.parse("content://fixture.shared/" + "a".repeat(4000)));
+        if (incomingImageShares(batch) != 4)
+            throw new AssertionError("total UTF-16 budget ignored");
+        items.clear();
+        items.add(firstShared);
+        items.add(new android.os.Parcelable() {});
+        if (incomingImageShares(batch) != 3)
+            throw new AssertionError("foreign Parcelable in typed list accepted");
 
         if (appIntents(fixtureActivity) != 0
                 || !fixtureActivity.lastBroadcast.targetPackage.equals("dev.lutinrs.fixture")

@@ -28,6 +28,24 @@ pub enum IncomingImageShareResult {
     Image(IncomingImageShare),
 }
 
+/// Untrusted metadata for a single bounded SEND_MULTIPLE stream list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncomingImageShares {
+    pub mime_type: String,
+    /// Original sender order (duplicates are not interpreted or removed).
+    pub content_uris: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IncomingImageSharesResult {
+    NotImageSendMultiple,
+    UnsupportedPlatform,
+    MissingStream,
+    MalformedStream,
+    OverBudget,
+    Images(IncomingImageShares),
+}
+
 fn image_mime(value: &str) -> bool {
     value.split_once('/').is_some_and(|(kind, subtype)| {
         kind.eq_ignore_ascii_case("image")
@@ -56,13 +74,15 @@ fn typed_stream<'env, 'thread>(
     intent: NonNull<c_void>,
     intent_class: &LocalClass<'_, '_>,
     uri_class: &LocalClass<'_, '_>,
+    multiple: bool,
 ) -> Result<Option<OwnedRef<'env, 'thread>>, Error> {
     let key = new_key(env, "android.intent.extra.STREAM")?;
-    let method = method_id(
-        env, intent_class, c"getParcelableExtra",
-        c"(Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/Object;",
-        "Intent typed EXTRA_STREAM",
-    )?;
+    let (getter, signature) = if multiple {
+        (c"getParcelableArrayListExtra", c"(Ljava/lang/String;Ljava/lang/Class;)Ljava/util/ArrayList;")
+    } else {
+        (c"getParcelableExtra", c"(Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/Object;")
+    };
+    let method = method_id(env, intent_class, getter, signature, "Intent typed EXTRA_STREAM")?;
     let table = env.ready_table()?;
     // SAFETY: exact object call and local deletion slots.
     let (call, delete) = unsafe {
@@ -82,6 +102,28 @@ fn typed_stream<'env, 'thread>(
     match env.owned_ref(value, delete, "Intent typed EXTRA_STREAM") {
         Ok(value) => Ok(Some(value)),
         Err(Error::NullResult(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+// A non-null Uri reference can be a sender-driven value. Validate the
+// actual runtime class before the bounded representation is read.
+fn shared_uri_text(
+    env: &Env<'_>,
+    value: &OwnedRef<'_, '_>,
+    uri_class: &LocalClass<'_, '_>,
+    object: &LocalClass<'_, '_>,
+    max_utf16_units: usize,
+) -> Result<Option<(String, usize)>, Error> {
+    // SAFETY: requested runtime class is checked on a live local reference.
+    if !unsafe { uri_class.is_instance(value.ptr) }? { return Ok(None); }
+    // SAFETY: actual Android Uri object; no scheme resolution/provider operations.
+    let text = unsafe {
+        object_no_args(env, value.ptr, object, c"toString", c"()Ljava/lang/String;", "shared Uri text")
+    }?;
+    match copy_string_bounded(text, max_utf16_units) {
+        Ok((text, units)) if content_uri_shape(&text) => Ok(Some((text, units))),
+        Ok(_) | Err(Error::InvalidUtf16) => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -111,24 +153,92 @@ pub(super) fn inspect_image_share(
     if env.android_api_level()? < 34 { return Ok(UnsupportedPlatform); }
     if !has_stream()? { return Ok(MissingStream); }
     let uri_class = env.find_class(c"android/net/Uri")?;
-    let Some(uri) = typed_stream(env, intent, &class, &uri_class)? else {
+    let Some(uri) = typed_stream(env, intent, &class, &uri_class, false)? else {
         return Ok(MalformedStream);
     };
-    // SAFETY: typed result is checked independently before any Uri calls.
-    if !unsafe { uri_class.is_instance(uri.ptr) }? { return Ok(MalformedStream); }
     let object = env.find_class(c"java/lang/Object")?;
-    // SAFETY: live Android Uri object; only its representation is read.
-    let text = unsafe {
-        object_no_args(env, uri.ptr, &object, c"toString", c"()Ljava/lang/String;", "shared Uri text")
-    }?;
-    let content_uri = match copy_string_bounded(text, 4096) {
-        Ok((value, _)) => value,
+    let content_uri = match shared_uri_text(env, &uri, &uri_class, &object, 4096) {
+        Ok(Some((value, _))) => value,
+        Ok(None) => return Ok(MalformedStream),
         Err(Error::StringTooLong) => return Ok(OverBudget),
-        Err(Error::InvalidUtf16) => return Ok(MalformedStream),
         Err(error) => return Err(error),
     };
-    if !content_uri_shape(&content_uri) { return Ok(MalformedStream); }
     Ok(Image(IncomingImageShare { mime_type: mime, content_uri }))
+}
+
+pub(super) fn inspect_image_shares(
+    env: &Env<'_>, intent: NonNull<c_void>,
+    has_stream: impl FnOnce() -> Result<bool, Error>,
+) -> Result<IncomingImageSharesResult, Error> {
+    use IncomingImageSharesResult::*;
+    const MAX_ITEMS: i32 = 8;
+    const MAX_URI_UNITS: usize = 4096;
+    const MAX_BATCH_UNITS: usize = 16_384;
+    let class = env.find_class(c"android/content/Intent")?;
+    let action = match metadata(env, intent, &class, c"getAction", 128) {
+        Ok(value) => value,
+        Err(Error::StringTooLong) => return Ok(OverBudget),
+        Err(error) => return Err(error),
+    };
+    if action.as_deref() != Some("android.intent.action.SEND_MULTIPLE") { return Ok(NotImageSendMultiple); }
+    let mime_type = match metadata(env, intent, &class, c"getType", 128) {
+        Ok(Some(value)) if image_mime(&value) => value,
+        Ok(_) => return Ok(NotImageSendMultiple),
+        Err(Error::StringTooLong) => return Ok(OverBudget),
+        Err(error) => return Err(error),
+    };
+    if env.android_api_level()? < 34 { return Ok(UnsupportedPlatform); }
+    if !has_stream()? { return Ok(MissingStream); }
+    let uri_class = env.find_class(c"android/net/Uri")?;
+    let Some(list) = typed_stream(env, intent, &class, &uri_class, true)? else {
+        return Ok(MalformedStream);
+    };
+    let list_class = env.find_class(c"java/util/ArrayList")?;
+    // SAFETY: require actual list class before calling anything on it.
+    if !unsafe { list_class.is_instance(list.ptr) }? { return Ok(MalformedStream); }
+    let size = method_id(env, &list_class, c"size", c"()I", "shared stream list size")?;
+    let get = method_id(env, &list_class, c"get", c"(I)Ljava/lang/Object;", "shared stream list item")?;
+    let table = env.ready_table()?;
+    // SAFETY: exact int/object/local deletion JNI slots.
+    let (count, element, delete) = unsafe {
+        (
+            addr_of!((*table).call_int_method_a).read(),
+            addr_of!((*table).call_object_method_a).read(),
+            addr_of!((*table).delete_local_ref).read(),
+        )
+    };
+    let count = count.ok_or(Error::MissingFunction("CallIntMethodA"))?;
+    let element = element.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
+    let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+    // SAFETY: size() on the live verified list.
+    let items = unsafe { count(env.ptr.as_ptr(), list.ptr.as_ptr(), size.as_ptr(), core::ptr::null()) };
+    if env.exception_pending()? { return Err(Error::PendingException); }
+    if items <= 0 { return Ok(MalformedStream); }
+    if items > MAX_ITEMS { return Ok(OverBudget); }
+    let object = env.find_class(c"java/lang/Object")?;
+    let mut content_uris = Vec::new();
+    content_uris.try_reserve_exact(items as usize).map_err(|_| Error::ArrayAllocationFailed)?;
+    let mut remaining = MAX_BATCH_UNITS;
+    for index in 0..items {
+        let args = [JValue { int: index }];
+        // SAFETY: exact ArrayList.get signature; a Java-side exception is preserved.
+        let raw = unsafe { element(env.ptr.as_ptr(), list.ptr.as_ptr(), get.as_ptr(), args.as_ptr()) };
+        let item = match env.owned_ref(raw, delete, "shared stream list item") {
+            Ok(item) => item,
+            Err(Error::NullResult(_)) => return Ok(MalformedStream),
+            Err(error) => return Err(error),
+        };
+        match shared_uri_text(env, &item, &uri_class, &object, remaining.min(MAX_URI_UNITS)) {
+            Ok(Some((text, units))) => {
+                remaining -= units;
+                content_uris.push(text);
+            }
+            Ok(None) => return Ok(MalformedStream),
+            Err(Error::StringTooLong) => return Ok(OverBudget),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(Images(IncomingImageShares { mime_type, content_uris }))
 }
 
 #[cfg(test)]

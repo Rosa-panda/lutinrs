@@ -439,6 +439,18 @@ impl ActivityIntent<'_, '_> {
         })
     }
 
+    /// Read an already-delivered image SEND_MULTIPLE typed stream list on
+    /// API 34+. At most eight content URIs, 4096 UTF-16 units each and
+    /// 16,384 total. Rejects all of a malformed list; no partial result,
+    /// fallback, provider open, grant or dispatch.
+    pub fn incoming_image_shares(
+        &self,
+    ) -> Result<super::incoming_share::IncomingImageSharesResult, Error> {
+        super::incoming_share::inspect_image_shares(self.reader.env, self.intent.ptr, || {
+            self.has_extra("android.intent.extra.STREAM")
+        })
+    }
+
     /// Inspect an incoming ACTION_DIAL as a plain, untrusted dial-screen
     /// prefill. Does not launch the dialer, resolve contacts, or place calls.
     pub fn incoming_plain_dial(&self) -> Result<super::dialer::IncomingDialIntent, Error> {
