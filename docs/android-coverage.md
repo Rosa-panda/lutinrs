@@ -1082,7 +1082,10 @@ decoder retains its contract. The
 checks for a negative code and forwards the supplied code; it does not
 narrow it to 16 bits. CheckJNI exercises the largest Java code, negative
 rejection, an empty completion, and mismatched arrays. This is an array
-decoder test, not a permission dialog or physical-device test.
+decoder test. The [API 35 instrumentation](../tools/validation/art/check-notification-ledger.sh)
+reuses the disposable APK's pre-existing notification grant, requests the
+already-granted permission from Rust and checks the full code in Android's
+actual callback. It does not automate a prompt or verify physical devices.
 
 ### Android clock domains
 

@@ -1073,6 +1073,28 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 && context.getPackageName().equals(token.getCreatorPackage());
     }
 
+    private void checkAlreadyGrantedNotificationCallback(Context context) throws InterruptedException {
+        AudioFocusFixtureActivity fixture = (AudioFocusFixtureActivity) startActivitySync(
+                new android.content.Intent(context, AudioFocusFixtureActivity.class)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+        try {
+            if (!fixture.awaitWindowFocus())
+                throw new IllegalStateException("permission Activity did not gain focus");
+            int[] start = {-1};
+            runOnMainSync(() -> start[0] = fixture.startNotificationPermissionFixture());
+            if (start[0] != 0 || !fixture.awaitNotificationPermission())
+                throw new IllegalStateException("previously granted permission callback did not arrive: " + start[0]);
+            boolean[] matches = {false};
+            runOnMainSync(() -> matches[0] = fixture.notificationPermissionMatches());
+            if (!matches[0])
+                throw new IllegalStateException("permission callback code or contents did not match");
+        } finally {
+            runOnMainSync(fixture::finish);
+            if (!fixture.awaitDestroyed())
+                throw new IllegalStateException("permission fixture Activity did not close");
+        }
+    }
+
     private void runNotificationLedgerFixture() {
         Bundle result = new Bundle();
         int code = Activity.RESULT_CANCELED;
@@ -1142,6 +1164,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                     manager.deleteNotificationChannel(NOTIFICATION_FIXTURE_CHANNEL);
                 }
                 result.putString("lutinrs_notification_ledger", "verified one own synthetic notification posted replaced and cancelled");
+                checkAlreadyGrantedNotificationCallback(context);
+                result.putString("lutinrs_permission_full_code",
+                        "verified Android delivered the full permission request code for an already granted app permission");
             } else {
                 throw new IllegalStateException("unknown notification fixture phase");
             }

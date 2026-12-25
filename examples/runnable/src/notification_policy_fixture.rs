@@ -74,3 +74,58 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkNativeNoti
     }
     0
 }
+
+const TEST_PERMISSION: &str = "android.permission.POST_NOTIFICATIONS";
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_AudioFocusFixtureActivity_requestAlreadyGrantedNotification(
+    raw: *mut c_void,
+    activity: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::android::PermissionState;
+    let (Ok(env), Some(activity)) = (unsafe { Env::from_raw(raw) }, NonNull::new(activity)) else {
+        return 1;
+    };
+    let Ok(Some(main)) = env.android_main_thread() else {
+        return 2;
+    };
+    // Only re-request an existing grant in the disposable emulator; never interact with a prompt.
+    if unsafe { env.self_permission(activity, TEST_PERMISSION) } != Ok(PermissionState::Granted) {
+        return 3;
+    }
+    if unsafe { main.request_permissions(activity, &[TEST_PERMISSION], i32::MAX) }.is_err() {
+        return 4;
+    }
+    0
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_AudioFocusFixtureActivity_decodeNotificationPermission(
+    raw: *mut c_void,
+    _: *mut c_void,
+    code: i32,
+    names: *mut c_void,
+    states: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::android::PermissionState;
+    let (Ok(env), Some(names), Some(states)) = (
+        unsafe { Env::from_raw(raw) },
+        NonNull::new(names),
+        NonNull::new(states),
+    ) else {
+        return 1;
+    };
+    let Ok(result) = (unsafe { env.borrow_platform_permission_results(code, names, states, 1) })
+    else {
+        return 2;
+    };
+    if result.request_code != i32::MAX
+        || !matches!(
+            result.decisions.as_slice(),
+            [entry] if entry.permission == TEST_PERMISSION && entry.state == PermissionState::Granted
+        )
+    {
+        return 3;
+    }
+    0
+}

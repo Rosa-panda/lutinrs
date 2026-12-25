@@ -44,6 +44,34 @@ public final class AudioFocusFixtureActivity extends Activity {
         destroyed.countDown();
     }
 
+    private final CountDownLatch permissionCompletion = new CountDownLatch(1);
+    private int permissionCompletions;
+    private int permissionDecodeStatus = -1;
+
+    private native int requestAlreadyGrantedNotification();
+    private static native int decodeNotificationPermission(int code, String[] names, int[] states);
+
+    int startNotificationPermissionFixture() {
+        return requestAlreadyGrantedNotification();
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] names, int[] states) {
+        super.onRequestPermissionsResult(code, names, states);
+        ++permissionCompletions;
+        permissionDecodeStatus = decodeNotificationPermission(code, names, states);
+        permissionCompletion.countDown();
+    }
+
+    boolean awaitNotificationPermission() throws InterruptedException {
+        return permissionCompletion.await(6, TimeUnit.SECONDS);
+    }
+
+    boolean notificationPermissionMatches() {
+        return permissionCompletions == 1 && permissionDecodeStatus == 0
+                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                        == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
     boolean awaitDestroyed() throws InterruptedException {
         return destroyed.await(5, TimeUnit.SECONDS);
     }
