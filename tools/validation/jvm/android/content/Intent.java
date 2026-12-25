@@ -61,7 +61,10 @@ public final class Intent {
     public Intent putExtra(String name, int value) { extras.put(name, value); return this; }
     public Intent putExtra(String name, long value) { extras.put(name, value); return this; }
     public Intent putExtra(String name, boolean value) { extras.put(name, value); return this; }
-    public String getStringExtra(String name) { return (String) extras.get(name); }
+    public String getStringExtra(String name) {
+        Object value = extras.get(name);
+        return value instanceof String ? (String) value : null;
+    }
     public int getIntExtra(String name, int fallback) { return (Integer) extras.getOrDefault(name, fallback); }
     public long getLongExtra(String name, long fallback) { return (Long) extras.getOrDefault(name, fallback); }
     public boolean getBooleanExtra(String name, boolean fallback) { return (Boolean) extras.getOrDefault(name, fallback); }
