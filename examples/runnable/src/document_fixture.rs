@@ -1057,7 +1057,7 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_listTre
     };
     match (scenario, listing) {
         (0 | 5, Ok(listing)) => {
-            let [dir, image] = listing.entries.as_slice() else { return 4; };
+            let [dir, image] = listing.entries() else { return 4; };
             if !listing.has_more || !dir.is_directory() || dir.document_id != "dir-id" || dir.display_name != "相册"
                 || image.is_directory() || image.document_id != "image-id" || image.display_name != "界.png"
                 || image.mime_type != "image/png"
@@ -1093,11 +1093,37 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_listGran
     let limits = DocumentTreeChildrenLimits { max_entries: 2, max_total_utf16_units: 128 };
     let Ok(rows) = (unsafe { env.list_selected_document_tree_children(context, &tree, limits) })
         else { return 5; };
-    let [directory, image] = rows.entries.as_slice() else { return 6; };
+    let [directory, image] = rows.entries() else { return 6; };
     if rows.has_more || !directory.is_directory() || directory.document_id != "folder"
         || directory.display_name != "示例" || image.is_directory() || image.document_id != "image"
         || image.display_name != "示例.png" || image.mime_type != "image/png" {
         return 7;
     }
-    0
+    if rows.file(0).is_some() || rows.file(2).is_some() {
+        return 8;
+    }
+    let Some(file) = rows.file(1) else { return 9; };
+    if file.metadata().document_id != "image" || !core::ptr::eq(file.tree(), &tree) {
+        return 10;
+    }
+    use lutin_android_bridge::raw::android::DocumentSliceError;
+    let mut called = false;
+    let too_small = unsafe {
+        env.read_listed_document_tree_file_slice(context, &file, 4, |_| {
+            called = true;
+            Ok(())
+        })
+    };
+    if called || !matches!(too_small, Err(DocumentSliceError::ByteLimit)) {
+        return 11;
+    }
+    let read = unsafe {
+        env.read_listed_document_tree_file_slice(context, &file, 5, |window| {
+            let mut data = [0xa5; 5];
+            let count = window.subslice(1, 3)?.read_at(0, &mut data)?;
+            Ok(window.len() == 5 && count == 3 && data == [85, 83, 84, 0xa5, 0xa5]
+                && window.read_at(5, &mut data)? == 0 && window.read_at(6, &mut data).is_err())
+        })
+    };
+    if matches!(read, Ok(Some(true))) { 0 } else { 12 }
 }

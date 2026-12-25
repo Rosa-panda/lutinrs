@@ -1,9 +1,10 @@
 //! Read only a provider-declared window or bounded whole regular file selected by the app.
-use super::{document_grants::document_resolver_uri, SelectedDocument};
+use super::{document_grants::{document_resolver, document_resolver_uri}, SelectedDocument};
+use super::super::ListedDocumentTreeFile;
 #[cfg(target_os = "android")]
 use super::DocumentOpenCancellation;
 use super::super::{calls::method_id, intent::new_key};
-use super::super::super::{Env, Error, JValue};
+use super::super::super::{Env, Error, JValue, OwnedRef};
 use core::{ffi::c_void, ptr::{self, addr_of, NonNull}};
 use std::{
     io,
@@ -275,6 +276,24 @@ impl Env<'_> {
         }
     }
 
+    /// Read a bounded finite window of a file chosen from the original
+    /// directory listing. No persistence, directory recursion, writes or
+    /// path lookups occur. Android checks access at each resolver open.
+    /// Must run on an attached worker, since provider I/O may block.
+    ///
+    /// # Safety
+    /// Context is the app's live Context in this JNI frame. The app must
+    /// choose the file from its own explicit tree-picker result.
+    pub unsafe fn read_listed_document_tree_file_slice<T>(
+        &self, context: NonNull<c_void>, file: &ListedDocumentTreeFile<'_>, max_bytes: u64,
+        read: impl for<'fd> FnOnce(SelectedDocumentSlice<'fd>) -> io::Result<T>,
+    ) -> Result<Option<T>, DocumentSliceError> {
+        let resolver = unsafe { document_resolver(self, context)? };
+        let uri = file.resolver_uri(self)?;
+        self.read_document_uri_slice((resolver, uri), max_bytes, false,
+            |open| Ok(open(ptr::null_mut())), read)
+    }
+
     unsafe fn read_selected_document_slice_impl<T>(
         &self,
         context: NonNull<c_void>,
@@ -284,7 +303,16 @@ impl Env<'_> {
         launch: impl FnOnce(&mut dyn FnMut(*mut c_void) -> *mut c_void) -> Result<*mut c_void, DocumentSliceError>,
         read: impl for<'fd> FnOnce(SelectedDocumentSlice<'fd>) -> io::Result<T>,
     ) -> Result<Option<T>, DocumentSliceError> {
-        let (resolver, uri) = unsafe { document_resolver_uri(self, context, document.as_uri())? };
+        let refs = unsafe { document_resolver_uri(self, context, document.as_uri())? };
+        self.read_document_uri_slice(refs, max_bytes, cancellable, launch, read)
+    }
+
+    fn read_document_uri_slice<T>(
+        &self, (resolver, uri): (OwnedRef<'_, '_>, OwnedRef<'_, '_>), max_bytes: u64,
+        cancellable: bool,
+        launch: impl FnOnce(&mut dyn FnMut(*mut c_void) -> *mut c_void) -> Result<*mut c_void, DocumentSliceError>,
+        read: impl for<'fd> FnOnce(SelectedDocumentSlice<'fd>) -> io::Result<T>,
+    ) -> Result<Option<T>, DocumentSliceError> {
         let class = self.find_class(c"android/content/ContentResolver")?;
         let signature = if cancellable {
             c"(Landroid/net/Uri;Ljava/lang/String;Landroid/os/CancellationSignal;)Landroid/content/res/AssetFileDescriptor;"

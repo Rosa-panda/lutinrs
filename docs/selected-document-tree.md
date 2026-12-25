@@ -54,8 +54,23 @@ requesting cancellation belong off the UI thread.
 
 The cross-UID acceptance case uses a separate disposable
 [`DocumentsProvider`](https://developer.android.com/reference/android/provider/DocumentsProvider)
-with only fixed metadata. A fixture Activity (not DocumentsUI) returns a
+with fixed metadata and a five-byte read-only test payload. A fixture Activity (not DocumentsUI) returns a
 temporary read-prefix grant through the actual Android activity result.
 The client must be denied before selection, can list only the authorized
 immediate children, remains denied on a sibling root, and is denied again
 after force-stop. Neither APK receives the system provider permission.
+
+### Read one file from the listing
+
+Display the metadata in `entries()`. After the app chooses one row, use
+`file(index)`; out-of-range indices and directories return no file token.
+The token borrows its original tree and row. There is no raw ID/URI input,
+no per-row tree copy, and no cached Android permission.
+
+On an attached worker, call `read_listed_document_tree_file_slice` with
+a byte limit. Android's [buildDocumentUriUsingTree](https://developer.android.com/reference/android/provider/DocumentsContract)
+builds the child URI; Rust passes that local object directly to the resolver,
+without formatting then reparsing the child URI. The existing descriptor
+window checks length before exposing the borrowed reader and closes the
+provider asset once. Android rechecks the live grant on open; the token
+does not persist it, expose an unbounded pipe, or open directories.

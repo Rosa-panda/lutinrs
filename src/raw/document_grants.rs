@@ -201,16 +201,23 @@ impl Env<'_> {
 }
 
 // Build local references only, before invoking the documented OS grant API.
+pub(super) unsafe fn document_resolver<'a, 'thread>(
+    env: &'a Env<'thread>,
+    context: NonNull<c_void>,
+) -> Result<OwnedRef<'a, 'thread>, Error> {
+    let context_class = env.find_class(c"android/content/Context")?;
+    unsafe {
+        object_no_args(env, context, &context_class, c"getContentResolver",
+            c"()Landroid/content/ContentResolver;", "Context.getContentResolver")
+    }
+}
+
 pub(super) unsafe fn document_resolver_uri<'a, 'thread>(
     env: &'a Env<'thread>,
     context: NonNull<c_void>,
     uri_text: &str,
 ) -> Result<(OwnedRef<'a, 'thread>, OwnedRef<'a, 'thread>), Error> {
-    let context_class = env.find_class(c"android/content/Context")?;
-    let resolver = unsafe {
-        object_no_args(env, context, &context_class, c"getContentResolver",
-            c"()Landroid/content/ContentResolver;", "Context.getContentResolver")?
-    };
+    let resolver = unsafe { document_resolver(env, context)? };
     let uri_class = env.find_class(c"android/net/Uri")?;
     let text = new_key(env, uri_text)?;
     let table = env.ready_table()?;

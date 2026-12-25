@@ -23,10 +23,65 @@ impl DocumentTreeChild {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct DocumentTreeChildren {
-    pub entries: Vec<DocumentTreeChild>,
+pub struct DocumentTreeChildren<'tree> {
+    tree: &'tree SelectedDocumentTree,
+    entries: Vec<DocumentTreeChild>,
     /// One extra cursor row existed. No metadata was read from that row.
     pub has_more: bool,
+}
+
+impl DocumentTreeChildren<'_> {
+    pub fn entries(&self) -> &[DocumentTreeChild] { &self.entries }
+
+    /// Borrow a verified row from this listing, not a caller-supplied ID.
+    /// A directory is never returned as a readable file.
+    pub fn file(&self, index: usize) -> Option<ListedDocumentTreeFile<'_>> {
+        let row = self.entries.get(index)?;
+        if row.is_directory() { return None; }
+        Some(ListedDocumentTreeFile { tree: self.tree, row })
+    }
+}
+
+/// A file row tied to the exact tree and metadata snapshot that listed it.
+/// This token does not retain a provider, descriptor, or permission.
+pub struct ListedDocumentTreeFile<'listing> {
+    tree: &'listing SelectedDocumentTree,
+    row: &'listing DocumentTreeChild,
+}
+
+impl ListedDocumentTreeFile<'_> {
+    pub fn metadata(&self) -> &DocumentTreeChild { self.row }
+
+    pub fn tree(&self) -> &SelectedDocumentTree { self.tree }
+
+    #[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+    pub(super) fn resolver_uri<'env, 'thread>(
+        &self, env: &'env Env<'thread>,
+    ) -> Result<super::super::OwnedRef<'env, 'thread>, Error> {
+        let root = parse_share_uri(env, self.tree.as_uri())?;
+        let id = new_key(env, &self.row.document_id)?;
+        let contract = env.find_class(c"android/provider/DocumentsContract")?;
+        let table = env.ready_table()?;
+        // SAFETY: JNI slots and SDK static method signature match.
+        let (lookup, call, delete) = unsafe {
+            (addr_of!((*table).get_static_method_id).read(),
+                addr_of!((*table).call_static_object_method_a).read(),
+                addr_of!((*table).delete_local_ref).read())
+        };
+        let lookup = lookup.ok_or(Error::MissingFunction("GetStaticMethodID"))?;
+        let call = call.ok_or(Error::MissingFunction("CallStaticObjectMethodA"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        let class = contract.0.ptr.as_ptr();
+        let thread = env.ptr.as_ptr();
+        // SAFETY: literal class method/signature, two live local references.
+        let method = env.checked_pointer(unsafe {
+            lookup(thread, class, c"buildDocumentUriUsingTree".as_ptr(),
+                c"(Landroid/net/Uri;Ljava/lang/String;)Landroid/net/Uri;".as_ptr())
+        }, "buildDocumentUriUsingTree")?;
+        let args = [JValue { object: root.ptr.as_ptr() }, JValue { object: id.ptr.as_ptr() }];
+        let value = unsafe { call(thread, class, method.as_ptr(), args.as_ptr()) };
+        env.owned_ref(value, delete, "listed tree child URI")
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,9 +149,9 @@ impl Env<'_> {
     /// # Safety
     /// Context must be the app's live Context in this attached JNI frame.
     /// The tree comes from this app's own explicit user picker.
-    pub unsafe fn list_selected_document_tree_children(
-        &self, context: NonNull<c_void>, tree: &SelectedDocumentTree, limits: DocumentTreeChildrenLimits,
-    ) -> Result<DocumentTreeChildren, DocumentTreeChildrenError> {
+    pub unsafe fn list_selected_document_tree_children<'tree>(
+        &self, context: NonNull<c_void>, tree: &'tree SelectedDocumentTree, limits: DocumentTreeChildrenLimits,
+    ) -> Result<DocumentTreeChildren<'tree>, DocumentTreeChildrenError> {
         // SAFETY: forwarded Context and tree contract.
         unsafe {
             self.list_tree_children_impl(context, tree, limits, |query| Ok(query(ptr::null_mut())))
@@ -111,10 +166,10 @@ impl Env<'_> {
     /// # Safety
     /// Same live app Context and explicit picker selection as the ordinary query.
     #[cfg(target_os = "android")]
-    pub unsafe fn list_selected_document_tree_children_cancellable(
-        &self, context: NonNull<c_void>, tree: &SelectedDocumentTree, limits: DocumentTreeChildrenLimits,
+    pub unsafe fn list_selected_document_tree_children_cancellable<'tree>(
+        &self, context: NonNull<c_void>, tree: &'tree SelectedDocumentTree, limits: DocumentTreeChildrenLimits,
         cancellation: &DocumentTreeQueryCancellation<'_, '_>,
-    ) -> Result<DocumentTreeChildren, DocumentTreeChildrenError> {
+    ) -> Result<DocumentTreeChildren<'tree>, DocumentTreeChildrenError> {
         // SAFETY: forwarded Context/tree contract; signal is local to this VM.
         unsafe {
             self.list_tree_children_impl(context, tree, limits, |query| {
@@ -124,10 +179,10 @@ impl Env<'_> {
         }
     }
 
-    unsafe fn list_tree_children_impl(
-        &self, context: NonNull<c_void>, tree: &SelectedDocumentTree, limits: DocumentTreeChildrenLimits,
+    unsafe fn list_tree_children_impl<'tree>(
+        &self, context: NonNull<c_void>, tree: &'tree SelectedDocumentTree, limits: DocumentTreeChildrenLimits,
         launch: impl FnOnce(&mut dyn FnMut(*mut c_void) -> *mut c_void) -> Result<*mut c_void, DocumentTreeChildrenError>,
-    ) -> Result<DocumentTreeChildren, DocumentTreeChildrenError> {
+    ) -> Result<DocumentTreeChildren<'tree>, DocumentTreeChildrenError> {
         if !valid_limits(limits) { return Err(DocumentTreeChildrenError::InvalidLimits); }
         if self.android_api_level()? < 21 { return Err(DocumentTreeChildrenError::UnsupportedApi); }
         let context_class = self.find_class(c"android/content/Context")?;
@@ -214,9 +269,9 @@ impl Env<'_> {
             loop {
                 let has_next = unsafe { boolean(env, rows.ptr.as_ptr(), next.as_ptr(), ptr::null()) } != 0;
                 pending()?;
-                if !has_next { return Ok(DocumentTreeChildren { entries, has_more: false }); }
+                if !has_next { return Ok(DocumentTreeChildren { tree, entries, has_more: false }); }
                 if entries.len() == limits.max_entries {
-                    return Ok(DocumentTreeChildren { entries, has_more: true });
+                    return Ok(DocumentTreeChildren { tree, entries, has_more: true });
                 }
                 let mut read = |column: i32| -> Result<String, DocumentTreeChildrenError> {
                     let args = [JValue { int: column }];

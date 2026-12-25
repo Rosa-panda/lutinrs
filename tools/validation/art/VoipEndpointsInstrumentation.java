@@ -1790,6 +1790,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 if (status != 0) throw new IllegalStateException("tree result did not list exact synthetic metadata: " + status);
                 result.putString("lutinrs_document_tree_real_grant",
                         "verified delivered read-only cross-UID tree grant permits exact children but not a sibling root");
+                result.putString("lutinrs_document_tree_file_slice",
+                        "verified a listed file keeps tree identity and returns only the bounded positioned byte window");
             } else if ("treeReleased".equals(documentGrantPhase)) {
                 DocumentGrantClientFixture.requireNoTreeGrant(context);
                 result.putString("lutinrs_document_tree_released",
