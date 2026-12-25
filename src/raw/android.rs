@@ -53,6 +53,8 @@ pub use permissions::{
 };
 #[path = "preferences.rs"]
 mod preferences;
+mod preference_callbacks;
+pub use preference_callbacks::{AppPreferenceChange, AppPreferenceListenerError, AppPreferenceSubscription};
 pub use preferences::{AppPreferenceEditor, AppPreferences};
 #[path = "app_theme.rs"]
 mod app_theme;

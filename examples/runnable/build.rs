@@ -81,6 +81,12 @@ fn main() {
     std::fs::write(out.join("app-back-listener.dex"), app_back)
         .expect("write app Back fixture");
 
+    let preferences = lutin_android_bridge::preferences_listener_spec(
+        "Ldev/lutinrs/runnable/OwnPreferencesListener;",
+    ).expect("declare app-private preferences listener").emit_dex().expect("emit app-private preferences listener");
+    std::fs::write(out.join("preferences-listener.dex"), preferences)
+        .expect("write preferences listener fixture");
+
     let audio_inventory = lutin_android_bridge::audio_output_callback_class(
         "Ldev/lutinrs/runnable/AudioOutputInventory;",
     ).expect("emit app audio output inventory callback");

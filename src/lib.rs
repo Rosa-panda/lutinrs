@@ -20,6 +20,8 @@ pub mod runtime;
 pub use dex::Method;
 mod spec;
 pub use spec::InterfaceSpec;
+mod preferences_listener_dex;
+pub use preferences_listener_dex::{preferences_listener_spec, PreferencesChangedCallback};
 mod app_back_dex;
 pub use app_back_dex::{app_back_listener_spec, AppBackInvokedCallback};
 

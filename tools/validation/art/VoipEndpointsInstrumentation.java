@@ -845,6 +845,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         }
     }
 
+    private static native int verifyPrivatePreferenceListener(Activity activity);
     private static native int verifyViewHaptics(android.view.View recording, android.view.View detached, Object wrong);
     private static final class RecordingHapticView extends android.view.View {
         final int[] requests = {-1, -1};
@@ -1797,9 +1798,11 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             final boolean[] attachmentChooser = {false};
             final RuntimeException[] clipboardFailure = {null};
             final int[] rustFocus = {-1};
+            final int[] preferenceListener = {-1};
             runOnMainSync(new Runnable() {
                 @Override public void run() {
                     checkViewHaptics(foreground);
+                    preferenceListener[0] = verifyPrivatePreferenceListener(foreground);
                     displayModes[0] = compareOwnDisplayModes(foreground);
                     windowMetrics[0] = compareWindowMetrics(foreground);
                     stableLayout[0] = compareStableWindowLayout(foreground);
@@ -1839,6 +1842,10 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 if (!attachmentChooser[0]) throw new IllegalStateException("own attachment chooser fixture failed");
                 result.putString("lutinrs_private_attachment_chooser", "verified same URI and only read flags on Android chooser and payload without dispatch");
             }
+            if (preferenceListener[0] != 0)
+                throw new IllegalStateException("private SharedPreferences fixture " + preferenceListener[0]);
+            result.putString("lutinrs_private_preference_listener",
+                    "verified exact private file UTF-16 keys clear signal and explicit unregister");
             if (rustFocus[0] != 0) throw new IllegalStateException("Rust focus-only request " + rustFocus[0]);
             checkGalleryPublication(foreground);
             result.putString("lutinrs_gallery_album",

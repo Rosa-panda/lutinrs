@@ -151,6 +151,10 @@ unsafe fn call_object<'env, 'thread>(
 }
 
 impl<'env, 'thread> AppPreferences<'env, 'thread> {
+    pub(super) fn into_instance(self) -> super::super::LocalInstance<'env, 'thread> {
+        super::super::LocalInstance(self.value)
+    }
+
     /// Get a string or the supplied nullable default. Wrong Java types raise
     /// ClassCastException, preserved as pending rather than silently coerced.
     pub fn string(&self, key: &str, default: Option<&str>) -> Result<Option<String>, Error> {

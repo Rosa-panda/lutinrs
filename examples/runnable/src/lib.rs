@@ -42,6 +42,7 @@ mod direct_boot_fixture;
 mod job_reason_fixture;
 mod haptic_support_fixture;
 mod gallery_image_fixture;
+mod preference_callback_fixture;
 mod motion_preflight_fixture;
 mod application_identity_fixture;
 mod thread_scheduling_fixture;
