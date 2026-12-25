@@ -1125,12 +1125,12 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 throw new IllegalStateException("generated permission request did not start: " + start[0]);
             long deadline = android.os.SystemClock.elapsedRealtime() + 6000;
             int status;
-            while ((status = generatedPermissionFixtureStatus()) == 1
+            while ((status = generatedPermissionFixtureStatus()) == 5
                     && android.os.SystemClock.elapsedRealtime() < deadline) {
                 android.os.SystemClock.sleep(20);
             }
             waitForIdleSync();
-            if (status != 2 || generatedPermissionFixtureStatus() != 2
+            if (status != 7 || generatedPermissionFixtureStatus() != 7
                     || context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                             != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 throw new IllegalStateException("generated permission callback did not match: " + status);
@@ -1220,6 +1220,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 checkGeneratedNotificationCallback(context);
                 result.putString("lutinrs_permission_generated_activity",
                         "verified framework permission callback dispatched directly to Rust through a generated Activity");
+                result.putString("lutinrs_permission_reentrant_empty",
+                        "verified a synchronous empty overlapping permission result and later completion of the original request");
             } else {
                 throw new IllegalStateException("unknown notification fixture phase");
             }

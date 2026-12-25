@@ -152,19 +152,9 @@ impl Env<'_> {
             return Err(Error::InvalidPermissionResult);
         }
         let table = self.ready_table()?;
-        // SAFETY: exact JNI length and int-region slots.
-        let (length, region, new, delete) = unsafe {
-            (
-                addr_of!((*table).get_array_length).read(),
-                addr_of!((*table).get_int_array_region).read(),
-                addr_of!((*table).new_local_ref).read(),
-                addr_of!((*table).delete_local_ref).read(),
-            )
-        };
-        let length = length.ok_or(Error::MissingFunction("GetArrayLength"))?;
-        let region = region.ok_or(Error::MissingFunction("GetIntArrayRegion"))?;
-        let new = new.ok_or(Error::MissingFunction("NewLocalRef"))?;
-        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        // SAFETY: exact JNI array length slot.
+        let length = unsafe { addr_of!((*table).get_array_length).read() }
+            .ok_or(Error::MissingFunction("GetArrayLength"))?;
         // SAFETY: caller supplied the live matching arrays.
         let n = unsafe { length(self.ptr.as_ptr(), names.as_ptr()) };
         if self.exception_pending()? {
@@ -183,6 +173,23 @@ impl Env<'_> {
         if count > max_permissions {
             return Err(Error::ArrayTooLarge);
         }
+        if count == 0 {
+            return Ok(PlatformPermissionResult {
+                request_code,
+                decisions: Vec::new(),
+            });
+        }
+        // SAFETY: exact JNI int-region and local reference slots.
+        let (region, new, delete) = unsafe {
+            (
+                addr_of!((*table).get_int_array_region).read(),
+                addr_of!((*table).new_local_ref).read(),
+                addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let region = region.ok_or(Error::MissingFunction("GetIntArrayRegion"))?;
+        let new = new.ok_or(Error::MissingFunction("NewLocalRef"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
         // SAFETY: duplicate supplied String[], preserving caller ownership.
         let names = self.owned_ref(
             unsafe { new(self.ptr.as_ptr(), names.as_ptr()) },
@@ -195,20 +202,18 @@ impl Env<'_> {
             .try_reserve_exact(count)
             .map_err(|_| Error::ArrayAllocationFailed)?;
         states.resize(count, 0i32);
-        if n > 0 {
-            // SAFETY: exact int[] length and writable destination of n integers.
-            unsafe {
-                region(
-                    self.ptr.as_ptr(),
-                    results.as_ptr(),
-                    0,
-                    n,
-                    states.as_mut_ptr(),
-                )
-            };
-            if self.exception_pending()? {
-                return Err(Error::PendingException);
-            }
+        // SAFETY: exact positive int[] length and writable destination of n integers.
+        unsafe {
+            region(
+                self.ptr.as_ptr(),
+                results.as_ptr(),
+                0,
+                n,
+                states.as_mut_ptr(),
+            )
+        };
+        if self.exception_pending()? {
+            return Err(Error::PendingException);
         }
         let mut decisions = Vec::new();
         decisions
@@ -285,7 +290,10 @@ impl MainThread<'_, '_> {
     /// first. Android's manifest, permission policy and user's decision
     /// apply; returning does NOT mean permission was granted. Handle the
     /// Activity result (see [Env::borrow_platform_permission_results]) or
-    /// recheck self_permission before protected use.
+    /// recheck self_permission before protected use. Register the request
+    /// code before calling: Android can invoke an empty result synchronously
+    /// if this Activity already has a permission request in flight. Do not
+    /// hold a lock the callback needs across this call.
     ///
     /// # Safety
     /// activity is a live, visible, app-owned Activity in this current

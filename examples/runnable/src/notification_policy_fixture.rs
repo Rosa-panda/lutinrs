@@ -135,7 +135,11 @@ extern "system" fn Java_dev_lutinrs_runnable_AudioFocusFixtureActivity_decodeNot
 }
 
 const GENERATED_PERMISSION_REQUEST: i32 = 0x3fed_0102;
-// 0: untouched, 1: awaiting callback, 2: checked success, 3: wrong result, 4: duplicate.
+const OVERLAPPING_PERMISSION_REQUEST: i32 = GENERATED_PERMISSION_REQUEST + 1;
+const PERMISSION_STARTED: i32 = 1;
+const PERMISSION_GRANTED: i32 = 2;
+const PERMISSION_NO_DECISION: i32 = 4;
+const PERMISSION_INVALID: i32 = 8;
 static GENERATED_PERMISSION_STATE: AtomicI32 = AtomicI32::new(0);
 
 #[no_mangle]
@@ -155,7 +159,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_beginG
         return 3;
     }
     if GENERATED_PERMISSION_STATE
-        .compare_exchange(0, 1, Ordering::Release, Ordering::Relaxed)
+        .compare_exchange(0, PERMISSION_STARTED, Ordering::Release, Ordering::Relaxed)
         .is_err()
     {
         return 4;
@@ -163,8 +167,20 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_beginG
     if unsafe { main.request_permissions(activity, &[TEST_PERMISSION], GENERATED_PERMISSION_REQUEST) }
         .is_err()
     {
-        GENERATED_PERMISSION_STATE.store(3, Ordering::Release);
+        GENERATED_PERMISSION_STATE.fetch_or(PERMISSION_INVALID, Ordering::Release);
         return 5;
+    }
+    // Same main-thread stack: the first asynchronous result cannot dispatch yet.
+    // Android should re-enter the Rust callback with empty arrays for the second request.
+    let second = unsafe {
+        main.request_permissions(activity, &[TEST_PERMISSION], OVERLAPPING_PERMISSION_REQUEST)
+    };
+    if second.is_err()
+        || GENERATED_PERMISSION_STATE.load(Ordering::Acquire)
+            != (PERMISSION_STARTED | PERMISSION_NO_DECISION)
+    {
+        GENERATED_PERMISSION_STATE.fetch_or(PERMISSION_INVALID, Ordering::Release);
+        return 6;
     }
     0
 }
@@ -178,25 +194,26 @@ extern "system" fn Java_dev_lutinrs_runnable_CloudPermissionActivity_onRequestPe
     states: *mut c_void,
 ) {
     use lutin_android_bridge::raw::android::PermissionState;
-    let matches = (|| {
+    let outcome = (|| {
         let env = unsafe { Env::from_raw(raw) }.ok()?;
         let names = NonNull::new(names)?;
         let states = NonNull::new(states)?;
         let result = unsafe { env.borrow_platform_permission_results(code, names, states, 1) }.ok()?;
-        Some(
-            result.request_code == GENERATED_PERMISSION_REQUEST
-                && matches!(
-                    result.decisions.as_slice(),
-                    [entry] if entry.permission == TEST_PERMISSION
-                        && entry.state == PermissionState::Granted
-                ),
-        )
-    })() == Some(true);
-    if GENERATED_PERMISSION_STATE
-        .compare_exchange(1, if matches { 2 } else { 3 }, Ordering::Release, Ordering::Relaxed)
-        .is_err()
-    {
-        GENERATED_PERMISSION_STATE.store(4, Ordering::Release);
+        match (result.request_code, result.decisions.as_slice()) {
+            (GENERATED_PERMISSION_REQUEST, [entry])
+                if entry.permission == TEST_PERMISSION
+                    && entry.state == PermissionState::Granted =>
+            {
+                Some(PERMISSION_GRANTED)
+            }
+            (OVERLAPPING_PERMISSION_REQUEST, []) => Some(PERMISSION_NO_DECISION),
+            _ => None,
+        }
+    })()
+    .unwrap_or(PERMISSION_INVALID);
+    let previous = GENERATED_PERMISSION_STATE.fetch_or(outcome, Ordering::AcqRel);
+    if previous & PERMISSION_STARTED == 0 || previous & outcome != 0 {
+        GENERATED_PERMISSION_STATE.fetch_or(PERMISSION_INVALID, Ordering::Release);
     }
 }
 

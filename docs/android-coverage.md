@@ -1091,6 +1091,11 @@ Android dispatches the public override directly to the Rust JNI export.
 Only the instrumentation observer is Java. This does not retrofit the
 framework's unmodified NativeActivity or implement a consent UI. See the
 [AOSP DEX format](https://source.android.com/docs/core/runtime/dex-format).
+The generated fixture also calls twice in one main-thread frame: Android
+re-enters Rust with empty arrays for the second code before the call returns,
+then completes the original code. Empty arrays require no JNI array copying
+and never establish a grant. Register pending state first and do not hold
+callback-needed locks across the request.
 Neither fixture automates a prompt or verifies physical devices.
 
 ### Android clock domains
