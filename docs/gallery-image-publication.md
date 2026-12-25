@@ -25,3 +25,9 @@ The API 35 instrumentation fixture generates its own tiny PNG, tests the
 size limit before insertion, reads the published row and verifies byte
 identity and cleared pending state, then removes that exact row. This is
 not an OEM gallery or physical device test.
+
+The separate failure fixture wraps an in-process, unregistered provider via
+[ContentResolver.wrap](https://developer.android.com/reference/android/content/ContentResolver#wrap(android.content.ContentProvider)).
+It checks open refusal with an independent rollback throwable, a native write
+refusal with a read-only descriptor, and a zero-row update after writing.
+Only its synthetic URI and its own private fixture files are involved.

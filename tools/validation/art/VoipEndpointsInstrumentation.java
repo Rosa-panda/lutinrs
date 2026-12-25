@@ -654,6 +654,87 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 && compareWindowBounds(active, false, current.left, current.top, current.right, current.bottom)
                 && compareWindowBounds(active, true, maximum.left, maximum.top, maximum.right, maximum.bottom);
     }
+    private static native int publishGalleryFailureProbe(Context context, int mode);
+
+    private static final class GalleryFailureProvider extends android.content.ContentProvider {
+        private static final android.net.Uri ROW =
+                android.net.Uri.parse("content://dev.lutinrs.test-only-gallery/row/42");
+        final IllegalStateException primary = new IllegalStateException("fixture open rejected");
+        final IllegalArgumentException secondary = new IllegalArgumentException("fixture cleanup rejected");
+        final int mode;
+        final java.io.File path;
+        int inserted;
+        int opened;
+        int updated;
+        int deleted;
+        android.os.ParcelFileDescriptor fd;
+
+        GalleryFailureProvider(int mode, java.io.File path) { this.mode = mode; this.path = path; }
+        @Override public boolean onCreate() { return true; }
+        @Override public String getType(android.net.Uri uri) { throw new AssertionError("unexpected type"); }
+        @Override public android.database.Cursor query(android.net.Uri uri, String[] p, String s, String[] a, String o) {
+            throw new AssertionError("unexpected query");
+        }
+        @Override public android.net.Uri insert(android.net.Uri uri, android.content.ContentValues values) {
+            if (!android.provider.MediaStore.Images.Media.getContentUri("external_primary").equals(uri)
+                    || values == null || !Integer.valueOf(1).equals(values.getAsInteger("is_pending"))
+                    || inserted++ != 0)
+                throw new AssertionError("wrong pending insertion");
+            return ROW;
+        }
+        @Override public android.os.ParcelFileDescriptor openFile(android.net.Uri uri, String access)
+                throws java.io.FileNotFoundException {
+            if (!ROW.equals(uri) || !"wt".equals(access) || opened++ != 0 || inserted != 1)
+                throw new AssertionError("wrong row open");
+            if (mode == 0) throw primary;
+            fd = android.os.ParcelFileDescriptor.open(path, mode == 1
+                    ? android.os.ParcelFileDescriptor.MODE_READ_ONLY
+                    : android.os.ParcelFileDescriptor.MODE_READ_WRITE);
+            return fd;
+        }
+        @Override public int update(android.net.Uri uri, android.content.ContentValues values, String s, String[] a) {
+            if (mode != 2 || !ROW.equals(uri) || s != null || a != null || fd.getFileDescriptor().valid()
+                    || values == null || !Integer.valueOf(0).equals(values.getAsInteger("is_pending"))
+                    || updated++ != 0 || opened != 1)
+                throw new AssertionError("wrong or premature publication");
+            return 0;
+        }
+        @Override public int delete(android.net.Uri uri, String s, String[] a) {
+            if (!ROW.equals(uri) || s != null || a != null || opened != 1
+                    || (fd != null && fd.getFileDescriptor().valid()) || deleted++ != 0)
+                throw new AssertionError("wrong or premature deletion");
+            if (mode != 2) throw secondary;
+            return 1;
+        }
+    }
+
+    private static void checkGalleryRollback(Context context) throws IOException {
+        for (int mode = 0; mode < 3; ++mode) {
+            java.io.File path = java.io.File.createTempFile("gallery-rollback-", ".bin", context.getCacheDir());
+            GalleryFailureProvider provider = new GalleryFailureProvider(mode, path);
+            final android.content.ContentResolver wrapped = android.content.ContentResolver.wrap(provider);
+            Context isolated = new android.content.ContextWrapper(context) {
+                @Override public android.content.ContentResolver getContentResolver() { return wrapped; }
+            };
+            try {
+                int status = publishGalleryFailureProbe(isolated, mode);
+                if (mode == 0 || status != 0)
+                    throw new IllegalStateException("wrong rollback result " + mode + "/" + status);
+            } catch (IllegalStateException error) {
+                if (mode != 0 || error != provider.primary) throw error;
+            } finally {
+                try {
+                    if (provider.fd != null && provider.fd.getFileDescriptor().valid()) provider.fd.close();
+                } finally {
+                    if (!path.delete()) throw new IllegalStateException("fixture private file remained");
+                }
+            }
+            if (provider.inserted != 1 || provider.opened != 1 || provider.deleted != 1
+                    || provider.updated != (mode == 2 ? 1 : 0))
+                throw new IllegalStateException("incorrect rollback sequence " + mode);
+        }
+    }
+
     private static native int publishGalleryProbe(Context context, byte[] input, int length, byte[] uri);
 
     private static void checkGalleryPublication(Context context) throws IOException {
@@ -1688,6 +1769,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             }
             if (rustFocus[0] != 0) throw new IllegalStateException("Rust focus-only request " + rustFocus[0]);
             checkGalleryPublication(foreground.getApplicationContext());
+            checkGalleryRollback(foreground.getApplicationContext());
+            result.putString("lutinrs_gallery_rollback",
+                    "verified one-row rollback and original errors for open write and commit failures");
             result.putString("lutinrs_gallery_publication",
                     "verified new owned MediaStore image byte identity and cleared pending status");
             if (!displayModes[0]) throw new IllegalStateException("Rust display mode catalog differs from SDK");

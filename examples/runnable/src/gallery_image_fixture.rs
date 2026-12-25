@@ -31,3 +31,21 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_publis
     if unsafe { env.byte_array_region_from(output, 0, uri) }.is_err() { return -6; }
     uri.len() as i32
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_publishGalleryFailureProbe(
+    raw: *mut c_void, _: *mut c_void, context: *mut c_void, mode: i32,
+) -> i32 {
+    use lutin_android_bridge::raw::Error;
+    let (Ok(env), Some(context)) = (unsafe { Env::from_raw(raw) }, NonNull::new(context))
+        else { return -1; };
+    let result = unsafe {
+        env.publish_gallery_image(context, "lutinrs-rollback.png", GalleryImageFormat::Png, b"fixture", 7)
+    };
+    match (mode, result) {
+        (0, Err(GalleryImageError::Bridge(Error::PendingException))) => 0,
+        (1, Err(GalleryImageError::Write(error))) if error.raw_os_error() == Some(9) => 0,
+        (2, Err(GalleryImageError::UnexpectedUpdateCount(0))) => 0,
+        _ => -2,
+    }
+}
