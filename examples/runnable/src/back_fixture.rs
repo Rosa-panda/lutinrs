@@ -246,7 +246,8 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_makeSy
         else { return core::ptr::null_mut(); };
     if !matches!(env.android_main_thread(), Ok(Some(_))) { return core::ptr::null_mut(); }
     PREDICTIVE_PHASES.store(0, Ordering::Relaxed);
-    predictive_class(&env, loader).and_then(|class| unsafe { class.alloc_instance() }.ok())
+    let Some(class) = predictive_class(&env, loader) else { return core::ptr::null_mut(); };
+    unsafe { class.alloc_instance() }.ok()
         .map_or(core::ptr::null_mut(), lutin_android_bridge::raw::LocalInstance::into_raw)
 }
 
