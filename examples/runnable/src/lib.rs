@@ -9251,6 +9251,31 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_checkImagePasteUri(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    activity: *mut c_void,
+    previous_time: i64,
+) -> i32 {
+    use lutin_android_bridge::raw::android::{ClipboardImageOffer, ClipboardImagePaste};
+    // SAFETY: the dedicated disposable emulator passes its own foreground Activity.
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return -1 };
+    let Ok(Some(main)) = env.android_main_thread() else { return -2 };
+    let Some(activity) = NonNull::new(activity) else { return -3 };
+    let offer = (previous_time > 0).then_some(ClipboardImageOffer {
+        copied_at_unix_millis: Some(previous_time),
+    });
+    match unsafe { main.paste_image_content_uri(activity, offer) } {
+        Ok(ClipboardImagePaste::Unavailable) => 0,
+        Ok(ClipboardImagePaste::ChangedSinceOffer) => 1,
+        Ok(ClipboardImagePaste::ContentUri(value)) => {
+            if value == "content://dev.lutinrs.runnable.fixture.save/clipboard-uri-contract" { 2 } else { -5 }
+        }
+        Err(_) => -6,
+    }
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_readClipboardImageOffer(
     ptr: *mut c_void,
     _: *mut c_void,
