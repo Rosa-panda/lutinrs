@@ -48,6 +48,7 @@ import java.util.concurrent.TimeUnit;
 public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkProtectedBinding(Context context);
     private static native int checkDirectBoot(Object context);
+    private static native int verifyBootPreferenceNamespaces(Context context);
     private static native Context makeDeviceProtectedContext(Object context);
     private static native int checkThreadScheduling(int sdkNice);
     private static native int checkNativeThreadLabel();
@@ -749,6 +750,9 @@ public final class TelecomBindingProbe extends Instrumentation {
             && reportStep(output, "lutinrs_device_protected_context",
                           "verified exact app device-protected Context and unchanged source without data migration",
                           compareDeviceProtectedContext(context))
+            && reportStep(output, "lutinrs_boot_preference_namespaces",
+                          "verified separate same-name app preference values before fixture cleanup on an unlocked emulator",
+                          verifyBootPreferenceNamespaces(context))
             && reportStep(output, "lutinrs_direct_boot_state",
                           "verified app Direct Boot storage scope, absent service and exception identity",
                           compareDirectBoot(context))

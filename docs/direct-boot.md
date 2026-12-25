@@ -33,3 +33,12 @@ and [Direct Boot guidance](https://developer.android.com/privacy-and-security/di
 describe the boundary. The API 35 fixture checks the app package and data
 directory against Java's own Context, verifies the original scope stays
 unchanged and checks exception identity. No locked-boot or physical claim.
+
+Use `DeviceProtectedAppContext::preferences` to open a named MODE_PRIVATE
+file without converting the Context to a raw JNI reference. A file with
+the same name under the ordinary Context is a separate namespace; nothing
+moves or looks there as a fallback. The synthetic API 35 fixture writes
+different temporary values to the two same-name files, reads both
+independently and removes the respective marker keys. The guest was
+already unlocked, so this verifies storage isolation, not boot-time
+availability or access to credential-protected values while locked.

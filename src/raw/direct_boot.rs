@@ -1,6 +1,6 @@
 //! Direct Boot context selection and read-only state for the owning app.
 use super::super::{Env, Error, JValue, LocalInstance};
-use super::{calls::{method_id, object_no_args}, intent::new_key};
+use super::{calls::{method_id, object_no_args}, intent::new_key, AppPreferences};
 use core::{ffi::c_void, ptr::{self, addr_of, NonNull}};
 
 /// The Context's storage scope and the framework's current user-unlock state.
@@ -19,6 +19,15 @@ pub struct DeviceProtectedAppContext<'env, 'thread>(LocalInstance<'env, 'thread>
 
 impl<'env, 'thread> DeviceProtectedAppContext<'env, 'thread> {
     pub fn as_raw(&self) -> NonNull<c_void> { self.0.0.ptr }
+
+    /// Open MODE_PRIVATE preferences in this exact device-protected
+    /// Context. An equal name in the ordinary credential-protected
+    /// Context is a different file. No lookup or fallback is attempted in it.
+    pub fn preferences(&self, name: &str) -> Result<AppPreferences<'env, 'thread>, Error> {
+        // SAFETY: this type only contains a live local app-owned Context
+        // returned by the checked device-protected factory on this thread.
+        unsafe { self.0.0.env.app_preferences(self.as_raw(), name) }
+    }
 
     pub fn into_instance(self) -> LocalInstance<'env, 'thread> { self.0 }
 }
