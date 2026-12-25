@@ -1098,6 +1098,15 @@ and never establish a grant. Register pending state first and do not hold
 callback-needed locks across the request.
 Neither fixture automates a prompt or verifies physical devices.
 
+The same opt-in generated Activity also has a `singleTop` warm-intent path.
+The test sends its own bridge-posted synthetic notification token, verifies
+the callback's new extra against the Activity's still-original Intent,
+then explicitly changes the Intent using the public Android
+[Activity.setIntent](https://developer.android.com/reference/android/app/Activity#setIntent(android.content.Intent))
+contract. The original retained Activity instance observes the update.
+No notification-shade click, cold launch, caller attribution, or background
+start behavior is claimed.
+
 ### Android clock domains
 
 The bridge exposes a sequential snapshot of elapsedRealtimeNanos,

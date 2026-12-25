@@ -8,3 +8,8 @@ library = "lutinrs_runnable_demo"
 name = "onRequestPermissionsResult"
 params = ["I", "[Ljava/lang/String;", "[I"]
 ret = "V"
+
+[[methods]]
+name = "onNewIntent"
+params = ["Landroid/content/Intent;"]
+ret = "V"

@@ -1,6 +1,7 @@
 //! Scoped Intent metadata and UTF-16 decoding for the typed Android API.
 use super::super::{Env, Error, JValue, LocalClass, OwnedRef};
 use super::calls::{copy_string, copy_string_array, copy_string_bounded, method_id, object_no_args};
+use super::MainThread;
 use core::{
     ffi::{c_void, CStr},
     ptr::{addr_of, NonNull},
@@ -582,6 +583,51 @@ impl<'thread> Env<'thread> {
         // SAFETY: owned local Intent outlives reader use and matches class.
         let reader = unsafe { NamedExtras::new(self, intent.ptr, &class) }?;
         Ok(Some(ActivityIntent { reader, intent }))
+    }
+}
+
+impl MainThread<'_, '_> {
+    /// Change the Intent returned by Activity.getIntent, without dispatching it.
+    /// Android retains the same Java object; no extras or URI grants are copied.
+    /// This uses the one-argument setIntent; it does not retain caller identity.
+    /// # Safety
+    /// The Activity and Intent must belong to the same VM and be usable in
+    /// this main-thread frame. The Activity must belong to the calling app.
+    pub unsafe fn replace_activity_intent(
+        &self,
+        activity: NonNull<c_void>,
+        intent: &ActivityIntent<'_, '_>,
+    ) -> Result<(), Error> {
+        let env = self.env();
+        let class = env.find_class(c"android/app/Activity")?;
+        let method = method_id(
+            env,
+            &class,
+            c"setIntent",
+            c"(Landroid/content/Intent;)V",
+            "Activity.setIntent",
+        )?;
+        let table = env.ready_table()?;
+        // SAFETY: exact CallVoidMethodA JNI slot.
+        let call = unsafe { addr_of!((*table).call_void_method_a).read() }
+            .ok_or(Error::MissingFunction("CallVoidMethodA"))?;
+        let args = [JValue {
+            object: intent.intent.ptr.as_ptr(),
+        }];
+        // SAFETY: caller guarantees the live Activity and same-VM Intent.
+        unsafe {
+            call(
+                env.ptr.as_ptr(),
+                activity.as_ptr(),
+                method.as_ptr(),
+                args.as_ptr(),
+            )
+        };
+        if env.exception_pending()? {
+            Err(Error::PendingException)
+        } else {
+            Ok(())
+        }
     }
 }
 

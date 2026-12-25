@@ -290,7 +290,8 @@ def build(source, callback, cli, sdk, platform, abi, output, voip_art=False, not
             if voip_art else ""
         )
         if notification_art:
-            client += f'<activity android:name="{PERMISSION_CLIENT}" android:exported="false" />'
+            client += (f'<activity android:name="{PERMISSION_CLIENT}" android:exported="false" '
+                       'android:launchMode="singleTop" />')
         manifest.write_text(MANIFEST.replace("<!--instrumentation-fixtures-->", instruments)
                             .replace("<!--private-provider-fixture-->", provider)
                             .replace("<!--private-document-grant-client-->", client)

@@ -1145,6 +1145,66 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         }
     }
 
+    private static final String ROUTE_EXTRA = "lutinrs.ci.warm_route";
+    private static native int warmNotificationRouteStatus();
+
+    private void checkWarmNotificationRoute(Context context, android.app.NotificationManager manager)
+            throws Exception {
+        final String target = "dev.lutinrs.runnable.CloudPermissionActivity";
+        final int id = NOTIFICATION_FIXTURE_ID + 2;
+        final Activity held = startActivitySync(new android.content.Intent()
+                .setClassName(context, target).putExtra(ROUTE_EXTRA, 7)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+        android.app.PendingIntent token = null;
+        try {
+            boolean[] ready = {false};
+            long limit = android.os.SystemClock.elapsedRealtime() + 4000;
+            do {
+                runOnMainSync(new Runnable() {
+                    @Override public void run() {
+                        ready[0] = held.hasWindowFocus()
+                                && held.getIntent().getIntExtra(ROUTE_EXTRA, -1) == 7;
+                    }
+                });
+                if (ready[0]) break;
+                android.os.SystemClock.sleep(20);
+            } while (android.os.SystemClock.elapsedRealtime() < limit);
+            if (!ready[0] || warmNotificationRouteStatus() != 0)
+                throw new IllegalStateException("warm route fixture was not initially ready");
+            notificationFixtureAction(context, 8);
+            token = awaitOwnNotification(manager, id, "synthetic warm route").contentIntent;
+            if (!isOwnActivityTap(context, token))
+                throw new IllegalStateException("unexpected warm route token ownership");
+            token.send();
+            limit = android.os.SystemClock.elapsedRealtime() + 5000;
+            int status;
+            while ((status = warmNotificationRouteStatus()) == 0
+                    && android.os.SystemClock.elapsedRealtime() < limit) {
+                android.os.SystemClock.sleep(20);
+            }
+            waitForIdleSync();
+            final boolean[] updated = {false};
+            runOnMainSync(new Runnable() {
+                @Override public void run() {
+                    // This is the retained original Activity instance, not a later lookup.
+                    updated[0] = !held.isFinishing() && !held.isDestroyed()
+                            && held.getIntent().getIntExtra(ROUTE_EXTRA, -1) == 0x1234;
+                }
+            });
+            if (status != 1 || warmNotificationRouteStatus() != 1 || !updated[0])
+                throw new IllegalStateException("warm route did not reach the original instance: " + status);
+        } finally {
+            if (token != null) token.cancel();
+            manager.cancel(id);
+            runOnMainSync(new Runnable() {
+                @Override public void run() {
+                    held.finish();
+                }
+            });
+            waitForIdleSync();
+        }
+    }
+
     private void runNotificationLedgerFixture() {
         Bundle result = new Bundle();
         int code = Activity.RESULT_CANCELED;
@@ -1206,6 +1266,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                         if (replacement != null && !replacement.equals(first)) replacement.cancel();
                         manager.cancel(NOTIFICATION_FIXTURE_OTHER_ID);
                     }
+                    checkWarmNotificationRoute(context, manager);
+                    result.putString("lutinrs_notification_warm_rust", "verified a synthetic own token reached the same warm Activity and updated its Intent from Rust");
                     result.putString("lutinrs_notification_expanded_text", "verified exact expanded and collapsed text on own updates with unchanged plain defaults");
                     result.putString("lutinrs_notification_update_alert", "verified opted notification replacement flag and unchanged default on the own ledger");
                     result.putString("lutinrs_notification_activity_tap", "verified own immutable Activity tap tokens distinguish request codes and retain replacement identity without dispatch");

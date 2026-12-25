@@ -23,4 +23,5 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_notification_activity_tap=ver
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_permission_full_code=verified Android delivered the full permission request code for an already granted app permission' <<< "$granted")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_permission_generated_activity=verified framework permission callback dispatched directly to Rust through a generated Activity' <<< "$granted")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_permission_reentrant_empty=verified a synchronous empty overlapping permission result and later completion of the original request' <<< "$granted")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_notification_warm_rust=verified a synthetic own token reached the same warm Activity and updated its Intent from Rust' <<< "$granted")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$granted")" = 1

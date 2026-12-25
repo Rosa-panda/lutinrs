@@ -224,3 +224,42 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_genera
 ) -> i32 {
     GENERATED_PERMISSION_STATE.load(Ordering::Acquire)
 }
+
+static WARM_NOTIFICATION_ROUTE: AtomicI32 = AtomicI32::new(0);
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_CloudPermissionActivity_onNewIntent(
+    raw: *mut c_void,
+    activity: *mut c_void,
+    intent: *mut c_void,
+) {
+    let received = (|| {
+        let env = unsafe { Env::from_raw(raw) }.ok()?;
+        let main = env.android_main_thread().ok()??;
+        let activity = NonNull::new(activity)?;
+        let intent = unsafe { env.borrow_intent(NonNull::new(intent)?) }.ok()?;
+        let old = unsafe { env.activity_intent(activity) }.ok()??;
+        const ROUTE_EXTRA: &str = "lutinrs.ci.warm_route";
+        if intent.int_extra(ROUTE_EXTRA, -1).ok()? != 0x1234
+            || old.int_extra(ROUTE_EXTRA, -1).ok()? != 7
+        {
+            return None;
+        }
+        unsafe { main.replace_activity_intent(activity, &intent) }.ok()
+    })()
+    .is_some();
+    if WARM_NOTIFICATION_ROUTE
+        .compare_exchange(0, if received { 1 } else { -1 }, Ordering::Release, Ordering::Relaxed)
+        .is_err()
+    {
+        WARM_NOTIFICATION_ROUTE.store(-2, Ordering::Release);
+    }
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_warmNotificationRouteStatus(
+    _: *mut c_void,
+    _: *mut c_void,
+) -> i32 {
+    WARM_NOTIFICATION_ROUTE.load(Ordering::Acquire)
+}

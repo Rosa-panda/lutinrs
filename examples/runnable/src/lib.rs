@@ -9394,6 +9394,25 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_notifi
     if stage == 1 && unsafe {
         main.ensure_notification_channel(context, CHANNEL, "Disposable test", NotificationImportance::Min)
     }.is_err() { return 4; }
+    if stage == 8 {
+        let id = ID + 2;
+        let Ok(mut target) = (unsafe {
+            env.app_intent(context, "dev.lutinrs.runnable.CloudPermissionActivity")
+        }) else {
+            return -9;
+        };
+        if target.put_int("lutinrs.ci.warm_route", 0x1234).is_err() {
+            return -10;
+        }
+        let spec = TextNotification {
+            id, channel_id: CHANNEL, small_icon, title: "LutinRS CI tap",
+            text: "synthetic warm route",
+        };
+        let request = core::num::NonZeroI32::new(id).expect("fixed nonzero fixture ID");
+        return if unsafe {
+            main.post_text_notification_with_activity_tap(context, spec, request, &target)
+        } == Ok(true) { 0 } else { 8 };
+    }
     if (4..=6).contains(&stage) {
         let id = if stage == 5 { ID + 1 } else { ID };
         let text = match stage {
