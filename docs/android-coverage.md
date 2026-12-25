@@ -1193,6 +1193,18 @@ different request codes, and the same identity after replacement. Neither
 fixture sends a token. This is not proof of cold or warm routing; the
 app is responsible for handling later Activity intents.
 
+### App-owned notification replacement alert policy
+
+`NotificationUpdateAlert::OnlyAlertOnce` opts one submission into
+[Android's only-alert-once flag](https://developer.android.com/reference/android/app/Notification.Builder#setOnlyAlertOnce(boolean)).
+To update a still-visible notification without asking Android to alert
+again, reuse its ID and pass the option with or without the same-app
+Activity tap. This does not silence a new notification, alter its channel,
+change token identity, trigger an Activity or bypass the permission check.
+Old text notifications retain the platform default. The API 35 fixture
+checks the Android flag, exact text and single ledger entry across opted
+and unopted replacements. No sound, vibration, or OEM behavior was measured.
+
 ### Disposable API 35 notification ledger
 
 The opt-in x86_64 CI APK declares only the notification permission for

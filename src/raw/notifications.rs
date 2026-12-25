@@ -129,6 +129,17 @@ pub struct AppNotificationChannelPolicy {
     pub channel_group: NotificationChannelGroupState,
 }
 
+/// Per-submission alert behavior for an already-visible own notification.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum NotificationUpdateAlert {
+    /// Leave the platform builder's behavior unchanged.
+    #[default]
+    PlatformDefault,
+    /// Ask Android not to alert again when replacing a visible notification
+    /// with the same identity. This does not silence a new notification.
+    OnlyAlertOnce,
+}
+
 /// User-visible text for an app-owned local notification. Resource icon
 /// belongs to the caller's app; no full-screen intents or external actions.
 pub struct TextNotification<'a> {
@@ -490,7 +501,19 @@ impl MainThread<'_, '_> {
         notification: TextNotification<'_>,
     ) -> Result<bool, Error> {
         // SAFETY: the caller supplies this app's live Context.
-        unsafe { self.post_notification(context, notification, None) }
+        unsafe { self.post_notification(context, notification, None, NotificationUpdateAlert::PlatformDefault) }
+    }
+
+    /// Submit ordinary text with an explicit per-update alert policy.
+    /// Permission, channel and presentation still belong to Android.
+    ///
+    /// # Safety
+    /// The Context is live and owned by the app, and the icon is its resource.
+    pub unsafe fn post_text_notification_with_alert_policy(
+        &self, context: NonNull<c_void>, notification: TextNotification<'_>, alert: NotificationUpdateAlert,
+    ) -> Result<bool, Error> {
+        // SAFETY: the caller supplies this app's live Context.
+        unsafe { self.post_notification(context, notification, None, alert) }
     }
 
     /// Like `post_text_notification`, with an explicit same-app Activity
@@ -514,7 +537,27 @@ impl MainThread<'_, '_> {
         intent: &AppIntent<'_, '_>,
     ) -> Result<bool, Error> {
         // SAFETY: caller supplies same-frame own Context and own Activity target.
-        unsafe { self.post_notification(context, notification, Some((request_code, intent))) }
+        unsafe { self.post_notification(
+            context, notification, Some((request_code, intent)), NotificationUpdateAlert::PlatformDefault,
+        ) }
+    }
+
+    /// Combine the same-app Activity tap with a per-update alert policy.
+    /// This does not change token identity or automatically dispatch it.
+    ///
+    /// # Safety
+    /// The Context is live and owned by this app; the explicit Intent must
+    /// target its Activity in the same JNI frame.
+    pub unsafe fn post_text_notification_with_activity_tap_and_alert_policy(
+        &self,
+        context: NonNull<c_void>,
+        notification: TextNotification<'_>,
+        request_code: NonZeroI32,
+        intent: &AppIntent<'_, '_>,
+        alert: NotificationUpdateAlert,
+    ) -> Result<bool, Error> {
+        // SAFETY: the caller supplies the live own Context and Activity target.
+        unsafe { self.post_notification(context, notification, Some((request_code, intent)), alert) }
     }
 
     unsafe fn post_notification(
@@ -522,6 +565,7 @@ impl MainThread<'_, '_> {
         context: NonNull<c_void>,
         notification: TextNotification<'_>,
         tap: Option<(NonZeroI32, &AppIntent<'_, '_>)>,
+        alert: NotificationUpdateAlert,
     ) -> Result<bool, Error> {
         if !valid_channel(notification.channel_id) || notification.small_icon == 0 {
             return Err(Error::InvalidNotification);
@@ -586,6 +630,16 @@ impl MainThread<'_, '_> {
             builder = unsafe {
                 object_call(env, builder.ptr, id, &[arg], "Notification.Builder setter")
             }?;
+        }
+        if alert == NotificationUpdateAlert::OnlyAlertOnce {
+            let setter = method_id(
+                env, &class, c"setOnlyAlertOnce", c"(Z)Landroid/app/Notification$Builder;",
+                "Notification.Builder.setOnlyAlertOnce",
+            )?;
+            // SAFETY: exact Boolean setter on the fresh live builder.
+            builder = unsafe { object_call(
+                env, builder.ptr, setter, &[JValue { boolean: 1 }], "Notification.Builder.setOnlyAlertOnce",
+            ) }?;
         }
         if let Some((request_code, intent)) = tap {
             // SAFETY: the current app Context is valid and the helper checks package/thread ownership.

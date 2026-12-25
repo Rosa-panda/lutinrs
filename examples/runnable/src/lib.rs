@@ -9378,7 +9378,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_notifi
     stage: i32,
     small_icon: i32,
 ) -> i32 {
-    use lutin_android_bridge::raw::android::{NotificationImportance, TextNotification};
+    use lutin_android_bridge::raw::android::{NotificationImportance, NotificationUpdateAlert, TextNotification};
     const ID: i32 = 0x4c52_0135;
     const CHANNEL: &str = "lutinrs.ci.ledger";
     // SAFETY: JNI verification runs on main with its own disposable app Context.
@@ -9404,7 +9404,14 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_notifi
         if target.put_int("lutinrs.ci.synthetic", stage).is_err() { return -6; }
         let spec = TextNotification { id, channel_id: CHANNEL, small_icon, title: "LutinRS CI tap", text };
         let request = core::num::NonZeroI32::new(id).expect("fixed nonzero fixture IDs");
-        return if unsafe { main.post_text_notification_with_activity_tap(context, spec, request, &target) } == Ok(true) {
+        let posted = if stage == 6 {
+            unsafe { main.post_text_notification_with_activity_tap_and_alert_policy(
+                context, spec, request, &target, NotificationUpdateAlert::OnlyAlertOnce,
+            ) }
+        } else {
+            unsafe { main.post_text_notification_with_activity_tap(context, spec, request, &target) }
+        };
+        return if posted == Ok(true) {
             0
         } else {
             6
@@ -9414,10 +9421,16 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_notifi
         0 => "synthetic denied",
         1 => "synthetic first",
         2 => "synthetic replacement",
+        7 => "synthetic default refresh",
         _ => return -4,
     };
     let spec = TextNotification { id: ID, channel_id: CHANNEL, small_icon, title: "LutinRS CI", text };
-    if unsafe { main.post_text_notification(context, spec) } == Ok(stage != 0) { 0 } else { 5 }
+    let posted = if stage == 0 || stage == 2 {
+        unsafe { main.post_text_notification_with_alert_policy(context, spec, NotificationUpdateAlert::OnlyAlertOnce) }
+    } else {
+        unsafe { main.post_text_notification(context, spec) }
+    };
+    if posted == Ok(stage != 0) { 0 } else { 5 }
 }
 
 #[no_mangle]

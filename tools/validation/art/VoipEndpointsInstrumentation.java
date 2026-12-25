@@ -1094,9 +1094,15 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                     android.app.NotificationChannel channel = manager.getNotificationChannel(NOTIFICATION_FIXTURE_CHANNEL);
                     if (channel == null || channel.getImportance() != android.app.NotificationManager.IMPORTANCE_MIN)
                         throw new IllegalStateException("fixture channel is not quiet");
-                    awaitOwnNotification(manager, NOTIFICATION_FIXTURE_ID, "synthetic first");
+                    final int flag = android.app.Notification.FLAG_ONLY_ALERT_ONCE;
+                    if ((awaitOwnNotification(manager, NOTIFICATION_FIXTURE_ID, "synthetic first").flags & flag) != 0)
+                        throw new IllegalStateException("default ordinary notification changed its alert policy");
                     notificationFixtureAction(context, 2);
-                    awaitOwnNotification(manager, NOTIFICATION_FIXTURE_ID, "synthetic replacement");
+                    if ((awaitOwnNotification(manager, NOTIFICATION_FIXTURE_ID, "synthetic replacement").flags & flag) == 0)
+                        throw new IllegalStateException("replacement lacked its own only-alert-once flag");
+                    notificationFixtureAction(context, 7);
+                    if ((awaitOwnNotification(manager, NOTIFICATION_FIXTURE_ID, "synthetic default refresh").flags & flag) != 0)
+                        throw new IllegalStateException("prior opt-in leaked into a default update");
                     notificationFixtureAction(context, 3);
                     awaitOwnNotification(manager, NOTIFICATION_FIXTURE_ID, null);
 
@@ -1107,8 +1113,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                         notificationFixtureAction(context, 5);
                         other = awaitOwnNotification(manager, NOTIFICATION_FIXTURE_OTHER_ID, "synthetic tap other").contentIntent;
                         notificationFixtureAction(context, 6);
-                        replacement = awaitOwnNotification(manager, NOTIFICATION_FIXTURE_ID, "synthetic tap replacement").contentIntent;
-                        if (!isOwnActivityTap(context, first) || !isOwnActivityTap(context, other)
+                        android.app.Notification tapUpdate = awaitOwnNotification(manager, NOTIFICATION_FIXTURE_ID, "synthetic tap replacement");
+                        replacement = tapUpdate.contentIntent;
+                        if ((tapUpdate.flags & flag) == 0 || !isOwnActivityTap(context, first) || !isOwnActivityTap(context, other)
                                 || !isOwnActivityTap(context, replacement) || first.equals(other)
                                 || !first.equals(replacement)
                                 || !other.equals(awaitOwnNotification(
@@ -1120,6 +1127,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                         if (replacement != null && !replacement.equals(first)) replacement.cancel();
                         manager.cancel(NOTIFICATION_FIXTURE_OTHER_ID);
                     }
+                    result.putString("lutinrs_notification_update_alert", "verified opted notification replacement flag and unchanged default on the own ledger");
                     result.putString("lutinrs_notification_activity_tap", "verified own immutable Activity tap tokens distinguish request codes and retain replacement identity without dispatch");
                 } finally {
                     manager.cancel(NOTIFICATION_FIXTURE_ID);

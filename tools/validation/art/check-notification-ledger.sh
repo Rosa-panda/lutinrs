@@ -17,5 +17,6 @@ adb_ci shell pm grant "$package" "$permission"
 granted=$(adb_ci shell am instrument -w -r -e notificationLedgerFixture granted "$component" | tr -d '\r')
 printf '%s\n' "$granted"
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_notification_ledger=verified one own synthetic notification posted replaced and cancelled' <<< "$granted")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_notification_update_alert=verified opted notification replacement flag and unchanged default on the own ledger' <<< "$granted")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_notification_activity_tap=verified own immutable Activity tap tokens distinguish request codes and retain replacement identity without dispatch' <<< "$granted")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$granted")" = 1

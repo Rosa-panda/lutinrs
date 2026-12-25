@@ -213,7 +213,7 @@ mod sharing;
 #[path = "share_provider.rs"]
 mod share_provider;
 pub use share_provider::{PrivateSharePath, PrivateShareProvider};
-pub use notifications::{AppNotificationChannelPolicy, NotificationChannelGroupState, NotificationImportance, ReportedChannelImportance, TextNotification};
+pub use notifications::{AppNotificationChannelPolicy, NotificationChannelGroupState, NotificationImportance, NotificationUpdateAlert, ReportedChannelImportance, TextNotification};
 #[path = "window_insets.rs"]
 mod window_insets;
 #[path = "window_screen_policy.rs"]
