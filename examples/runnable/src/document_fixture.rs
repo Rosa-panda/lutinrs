@@ -985,6 +985,15 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_classi
     }
 }
 
+static TREE_QUERY_ENTERED: AtomicBool = AtomicBool::new(false);
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_announceTreeQuery(
+    _: *mut c_void, _: *mut c_void,
+) {
+    TREE_QUERY_ENTERED.store(true, Ordering::Release);
+}
+
 #[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_listTreeChildrenFixture(
     raw: *mut c_void, _: *mut c_void, context: *mut c_void, intent: *mut c_void, scenario: i32,
@@ -999,9 +1008,55 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentSaveFixtureProvider_listTre
         max_entries: if scenario == 3 { 65 } else { 2 },
         max_total_utf16_units: if scenario == 1 { 8 } else { 512 },
     };
-    let listing = unsafe { env.list_selected_document_tree_children(context, &tree, limits) };
+    let listing = if scenario >= 5 {
+        use lutin_android_bridge::raw::{android::{DocumentTreeQueryCancellation, DocumentTreeQueryCancelRequest}, Error};
+        let Ok(vm) = env.java_vm() else { return 7; };
+        let Ok(signal) = DocumentTreeQueryCancellation::new(&env, &vm) else { return 8; };
+        if scenario == 6 && signal.request_cancel() != Ok(DocumentTreeQueryCancelRequest::Requested) {
+            return 9;
+        }
+        let list = || unsafe { env.list_selected_document_tree_children_cancellable(context, &tree, limits, &signal) };
+        let result = if scenario == 7 {
+            TREE_QUERY_ENTERED.store(false, Ordering::Release);
+            let (result, requested) = std::thread::scope(|threads| {
+                let control = threads.spawn(|| {
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                    while !TREE_QUERY_ENTERED.load(Ordering::Acquire) {
+                        if std::time::Instant::now() >= deadline { return false; }
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    signal.request_cancel() == Ok(DocumentTreeQueryCancelRequest::Requested)
+                });
+                (list(), control.join())
+            });
+            if !matches!(requested, Ok(true)) {
+                let _ = env.discard_pending_exception();
+                return 10;
+            }
+            result
+        } else { list() };
+        if signal.request_cancel() != Ok(DocumentTreeQueryCancelRequest::QueryFinished) {
+            let _ = env.discard_pending_exception();
+            return 11;
+        }
+        if scenario >= 6 {
+            if matches!(result, Err(DocumentTreeChildrenError::Bridge(Error::PendingException)))
+                && env.exception_pending().unwrap_or(false) {
+                return 0; // Preserve Android's exact throwable for the Java fixture.
+            }
+            let _ = env.discard_pending_exception();
+            return 12;
+        }
+        if result.is_err() || !matches!(list(), Err(DocumentTreeChildrenError::QuerySignalAlreadyUsed)) {
+            let _ = env.discard_pending_exception();
+            return 13;
+        }
+        result
+    } else {
+        unsafe { env.list_selected_document_tree_children(context, &tree, limits) }
+    };
     match (scenario, listing) {
-        (0, Ok(listing)) => {
+        (0 | 5, Ok(listing)) => {
             let [dir, image] = listing.entries.as_slice() else { return 4; };
             if !listing.has_more || !dir.is_directory() || dir.document_id != "dir-id" || dir.display_name != "相册"
                 || image.is_directory() || image.document_id != "image-id" || image.display_name != "界.png"

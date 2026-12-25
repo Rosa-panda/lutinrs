@@ -108,7 +108,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_window_preallocation=verified
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_window_region=verified RGBA8888 subregion fill respects the active redraw and preserves other pixels' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_yuv_producer_fence=received a real producer sync-file before accessing the app YUV frame' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_yuv_cancel_wait=verified cancelled YUV wait retains the same producer fence and exact frame bytes' <<< "$result")" = 1
-test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_tree_children=verified bounded immediate tree child metadata, reordered columns and exact cursor cleanup' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_tree_children=verified bounded tree metadata, exact cursor cleanup and real resolver query cancellation' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_file_range_save=verified positioned file-range save and reliable provider error on a shortened source' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_reliable_document_save=verified exact synthetic write and provider error on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_reliable_document_import=verified exact bounded staged import, failed pipe and no replacement on ART' <<< "$result")" = 1

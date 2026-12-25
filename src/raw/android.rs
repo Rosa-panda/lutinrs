@@ -190,6 +190,8 @@ pub use telecom_features::{DeviceTelecomFeatures, TelecomFeatureState};
 mod documents;
 mod document_tree;
 mod document_tree_children;
+#[cfg(target_os = "android")]
+pub use document_tree_children::{DocumentTreeQueryCancellation, DocumentTreeQueryCancelRequest};
 pub use document_tree_children::{DocumentTreeChild, DocumentTreeChildren, DocumentTreeChildrenError, DocumentTreeChildrenLimits};
 pub use document_tree::{DocumentTreeSelection, SelectedDocumentTree};
 #[cfg(unix)]

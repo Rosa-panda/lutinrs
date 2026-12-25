@@ -36,3 +36,18 @@ not a promise about how much work the provider does.
 The API 35 non-exported test provider reorders columns and verifies exact
 names and types, cursor closure and no file open. That fixture uses a
 synthetic tree selection, not a real DocumentsUI grant.
+
+### Canceling one provider query
+
+Initialize a fresh `DocumentTreeQueryCancellation` on an attached Rust thread
+and pass it to `list_selected_document_tree_children_cancellable`. An app
+control thread may request cancellation, even before the call; a request is
+not confirmation that cancellation won. The signal is single-use. A Java
+exception remains pending in the calling JNI frame. Invalid output bounds
+are rejected before the query and do not consume the signal.
+
+The [ContentResolver query overload](https://developer.android.com/reference/android/content/ContentResolver)
+passes the signal to a cooperating provider. [Android 15's resolver](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/content/ContentResolver.java)
+detaches the remote signal before returning the cursor. This API does not
+interrupt cursor traversal or imply a time limit. Both the resolver call and
+requesting cancellation belong off the UI thread.

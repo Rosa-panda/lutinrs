@@ -37,19 +37,29 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
         TreeChildrenProbe(int scenario) { this.scenario = scenario; }
     }
 
+    private static native void announceTreeQuery();
     private static native int listTreeChildrenFixture(Context context, Intent result, int scenario);
 
     static void verifyTreeChildren(Context context) {
-        for (int scenario = 0; scenario < 5; ++scenario) {
+        for (int scenario = 0; scenario < 8; ++scenario) {
             TreeChildrenProbe probe = new TreeChildrenProbe(scenario);
             if (!TREE_LISTING.compareAndSet(null, probe)) throw new IllegalStateException("tree fixture already active");
             try {
                 Intent result = new Intent().setData(TREE_ROOT).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                int status = listTreeChildrenFixture(context, result, scenario);
-                int queryCount = scenario == 3 ? 0 : 1;
-                int closeCount = scenario >= 3 ? 0 : 1;
+                boolean expectsCancellation = scenario >= 6;
+                int status;
+                try {
+                    status = listTreeChildrenFixture(context, result, scenario);
+                    if (expectsCancellation) throw new IllegalStateException("query did not preserve cancellation: " + status);
+                } catch (android.os.OperationCanceledException expected) {
+                    if (!expectsCancellation) throw expected;
+                    status = 0;
+                }
+                int queryCount = (scenario == 3 || scenario == 6) ? 0 : 1;
+                int closeCount = (scenario <= 2 || scenario == 5) ? 1 : 0;
                 if (status != 0 || probe.queries != queryCount || probe.closes != closeCount || probe.opens != 0
-                        || (scenario == 0 && probe.reads != 6))
+                        || ((scenario == 0 || scenario == 5) && probe.reads != 6)
+                        || (expectsCancellation && probe.reads != 0))
                     throw new IllegalStateException("tree children fixture case " + scenario + " status "
                             + status + " query=" + probe.queries + " close=" + probe.closes
                             + " reads=" + probe.reads + " opens=" + probe.opens);
@@ -608,6 +618,33 @@ public final class DocumentSaveFixtureProvider extends ContentProvider {
             default: throw new IllegalStateException("unknown MIME scenario");
         }
     }
+    @Override public Cursor query(Uri uri, String[] projection, android.os.Bundle args,
+            android.os.CancellationSignal signal) {
+        TreeChildrenProbe tree = TREE_LISTING.get();
+        if (!TREE_CHILDREN.equals(uri) || tree == null || tree.scenario != 7) {
+            return super.query(uri, projection, args, signal);
+        }
+        if (signal == null || !Arrays.equals(projection, new String[] {"document_id", "_display_name", "mime_type"})
+                || (args != null && !args.isEmpty()) || ++tree.queries != 1) {
+            throw new IllegalStateException("unexpected cancellable tree child query");
+        }
+        java.util.concurrent.CountDownLatch canceled = new java.util.concurrent.CountDownLatch(1);
+        signal.setOnCancelListener(canceled::countDown);
+        try {
+            announceTreeQuery();
+            if (!canceled.await(5, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("tree provider did not receive cancellation");
+            }
+            signal.throwIfCanceled();
+            throw new IllegalStateException("tree signal callback without canceled signal");
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("tree provider interrupted", error);
+        } finally {
+            signal.setOnCancelListener(null);
+        }
+    }
+
     @Override public Cursor query(Uri uri, String[] projection, String selection, String[] args, String sortOrder) {
         TreeChildrenProbe tree = TREE_LISTING.get();
         if (TREE_CHILDREN.equals(uri) && tree != null) return fixtureTreeChildren(tree, projection, selection, args, sortOrder);

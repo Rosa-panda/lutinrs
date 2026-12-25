@@ -35,6 +35,7 @@ pub enum DocumentTreeChildrenError {
     InvalidLimits,
     UnsupportedApi,
     NoCursor,
+    QuerySignalAlreadyUsed,
     InvalidProviderRow,
     MetadataBudgetExceeded,
 }
@@ -46,6 +47,35 @@ impl core::fmt::Display for DocumentTreeChildrenError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { write!(f, "{self:?}") }
 }
 impl std::error::Error for DocumentTreeChildrenError {}
+
+/// Result of requesting cancellation of the resolver query, not of cursor reads.
+#[cfg(target_os = "android")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocumentTreeQueryCancelRequest { Requested, QueryFinished }
+
+/// One app-owned signal for a single resolver query. A control thread may
+/// request cancellation; Android providers decide whether to cooperate.
+#[cfg(target_os = "android")]
+pub struct DocumentTreeQueryCancellation<'owner, 'vm>(
+    super::DocumentOpenCancellation<'owner, 'vm>,
+);
+
+#[cfg(target_os = "android")]
+impl<'owner, 'vm> DocumentTreeQueryCancellation<'owner, 'vm> {
+    pub fn new(env: &Env<'_>, vm: &'owner super::super::Vm<'vm>) -> Result<Self, Error> {
+        Ok(Self(super::DocumentOpenCancellation::new(env, vm)?))
+    }
+
+    /// May make a blocking Binder call. Do not call on the UI thread.
+    /// A requested cancellation can lose the race to query completion.
+    pub fn request_cancel(&self) -> Result<DocumentTreeQueryCancelRequest, Error> {
+        use super::DocumentOpenCancelRequest;
+        Ok(match self.0.request_cancel()? {
+            DocumentOpenCancelRequest::Requested => DocumentTreeQueryCancelRequest::Requested,
+            DocumentOpenCancelRequest::OpenFinished => DocumentTreeQueryCancelRequest::QueryFinished,
+        })
+    }
+}
 
 const COLUMNS: [&str; 3] = ["document_id", "_display_name", "mime_type"];
 
@@ -67,6 +97,37 @@ impl Env<'_> {
     pub unsafe fn list_selected_document_tree_children(
         &self, context: NonNull<c_void>, tree: &SelectedDocumentTree, limits: DocumentTreeChildrenLimits,
     ) -> Result<DocumentTreeChildren, DocumentTreeChildrenError> {
+        // SAFETY: forwarded Context and tree contract.
+        unsafe {
+            self.list_tree_children_impl(context, tree, limits, |query| Ok(query(ptr::null_mut())))
+        }
+    }
+
+    /// Like list_selected_document_tree_children, with a fresh single-use
+    /// cancellation signal for ContentResolver.query. Android's Java
+    /// exception remains pending. This does not cancel reads of a cursor
+    /// after the resolver returns it.
+    ///
+    /// # Safety
+    /// Same live app Context and explicit picker selection as the ordinary query.
+    #[cfg(target_os = "android")]
+    pub unsafe fn list_selected_document_tree_children_cancellable(
+        &self, context: NonNull<c_void>, tree: &SelectedDocumentTree, limits: DocumentTreeChildrenLimits,
+        cancellation: &DocumentTreeQueryCancellation<'_, '_>,
+    ) -> Result<DocumentTreeChildren, DocumentTreeChildrenError> {
+        // SAFETY: forwarded Context/tree contract; signal is local to this VM.
+        unsafe {
+            self.list_tree_children_impl(context, tree, limits, |query| {
+                cancellation.0.with_open_signal(self, DocumentTreeChildrenError::QuerySignalAlreadyUsed,
+                    |signal| Ok(query(signal.as_raw())))
+            })
+        }
+    }
+
+    unsafe fn list_tree_children_impl(
+        &self, context: NonNull<c_void>, tree: &SelectedDocumentTree, limits: DocumentTreeChildrenLimits,
+        launch: impl FnOnce(&mut dyn FnMut(*mut c_void) -> *mut c_void) -> Result<*mut c_void, DocumentTreeChildrenError>,
+    ) -> Result<DocumentTreeChildren, DocumentTreeChildrenError> {
         if !valid_limits(limits) { return Err(DocumentTreeChildrenError::InvalidLimits); }
         if self.android_api_level()? < 21 { return Err(DocumentTreeChildrenError::UnsupportedApi); }
         let context_class = self.find_class(c"android/content/Context")?;
@@ -82,7 +143,7 @@ impl Env<'_> {
         let cursor = self.find_class(c"android/database/Cursor")?;
         let uri = parse_share_uri(self, tree.as_uri())?;
         let query = method_id(self, &resolver_class, c"query",
-            c"(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;",
+            c"(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;Landroid/os/CancellationSignal;)Landroid/database/Cursor;",
             "ContentResolver.query tree children")?;
         let close = method_id(self, &cursor, c"close", c"()V", "Cursor.close tree children")?;
         let next = method_id(self, &cursor, c"moveToNext", c"()Z", "Cursor.moveToNext tree children")?;
@@ -131,11 +192,13 @@ impl Env<'_> {
             pending()?;
         }
         let null = || obj(ptr::null_mut());
-        let args = [obj(children.ptr.as_ptr()), obj(projection.ptr.as_ptr()), null(), null(), null()];
-        // SAFETY: the resolver arguments are the exact SDK-generated
-        // immediate-child URI, projection, and no selection/sort clause.
-        let rows = self.owned_ref(unsafe { call(env, resolver.ptr.as_ptr(), query.as_ptr(), args.as_ptr()) },
-            delete, "selected document tree cursor").map_err(|error| match error {
+        let raw_rows = launch(&mut |signal| {
+            let args = [obj(children.ptr.as_ptr()), obj(projection.ptr.as_ptr()), null(), null(), null(), obj(signal)];
+            // SAFETY: the SDK-generated immediate-child URI, projection,
+            // null selection/sort, and nullable app-owned signal match the overload.
+            unsafe { call(env, resolver.ptr.as_ptr(), query.as_ptr(), args.as_ptr()) }
+        })?;
+        let rows = self.owned_ref(raw_rows, delete, "selected document tree cursor").map_err(|error| match error {
                 Error::NullResult(_) => DocumentTreeChildrenError::NoCursor,
                 error => error.into(),
             })?;
