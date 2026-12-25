@@ -32,6 +32,30 @@ impl GalleryImageFormat {
     }
 }
 
+/// Destination for one new gallery image. The collection and primary
+/// volume are fixed; an optional validated child album is a single name.
+#[derive(Debug, Clone, Copy)]
+pub struct GalleryImageTarget<'name> {
+    display_name: &'name str,
+    album: Option<&'name str>,
+}
+
+impl<'name> GalleryImageTarget<'name> {
+    pub const fn pictures(display_name: &'name str) -> Self {
+        Self { display_name, album: None }
+    }
+
+    pub fn pictures_album(display_name: &'name str, album: &'name str) -> Result<Self, GalleryImageError> {
+        if album.is_empty() || album.len() > 80 || album.starts_with('.') || album.ends_with('.')
+            || album.trim() != album
+            || album.chars().any(|ch| ch.is_control() || "/\\:*?\"<>|".contains(ch))
+        {
+            return Err(GalleryImageError::InvalidAlbumName);
+        }
+        Ok(Self { display_name, album: Some(album) })
+    }
+}
+
 /// Exact byte range of a stable, app-owned regular source file.
 #[derive(Debug, Clone, Copy)]
 pub struct GalleryImageFileRange<'file> {
@@ -65,6 +89,7 @@ impl PublishedGalleryImage {
 pub enum GalleryImageError {
     UnsupportedApi(i32),
     InvalidDisplayName,
+    InvalidAlbumName,
     EmptyImage,
     ByteLimitExceeded,
     InvalidSourceRange,
@@ -84,6 +109,7 @@ impl core::fmt::Display for GalleryImageError {
         match self {
             Self::UnsupportedApi(api) => write!(f, "MediaStore pending publication requires API 29; device API is {api}"),
             Self::InvalidDisplayName => f.write_str("expected a bounded image filename with its encoding's extension"),
+            Self::InvalidAlbumName => f.write_str("expected one non-hidden Pictures album name, not a path"),
             Self::EmptyImage => f.write_str("image bytes are empty"),
             Self::ByteLimitExceeded => f.write_str("image exceeds caller's publication limit"),
             Self::InvalidSourceRange => f.write_str("source must be a regular file and contain the complete signed-offset range"),
@@ -119,11 +145,25 @@ impl Env<'_> {
         bytes: &[u8],
         byte_limit: usize,
     ) -> Result<PublishedGalleryImage, GalleryImageError> {
-        if !format.valid_name(name) { return Err(GalleryImageError::InvalidDisplayName); }
+        // SAFETY: same explicitly approved bytes and live Context.
+        unsafe { self.publish_gallery_image_to(context, GalleryImageTarget::pictures(name), format, bytes, byte_limit) }
+    }
+
+    /// Publish to an explicit Pictures destination. See `publish_gallery_image`
+    /// for transaction semantics and the requirement to use a worker.
+    ///
+    /// # Safety
+    /// Supply the live app Context and only bytes explicitly selected for
+    /// shared gallery publication.
+    pub unsafe fn publish_gallery_image_to(
+        &self, context: NonNull<c_void>, target: GalleryImageTarget<'_>, format: GalleryImageFormat,
+        bytes: &[u8], byte_limit: usize,
+    ) -> Result<PublishedGalleryImage, GalleryImageError> {
+        if !format.valid_name(target.display_name) { return Err(GalleryImageError::InvalidDisplayName); }
         if bytes.is_empty() { return Err(GalleryImageError::EmptyImage); }
         if bytes.len() > byte_limit { return Err(GalleryImageError::ByteLimitExceeded); }
         // SAFETY: caller supplies this app's live Context and authorized bytes.
-        unsafe { self.publish_gallery_image_with(context, name, format,
+        unsafe { self.publish_gallery_image_with(context, target, format,
             |mut file| file.write_all(bytes).map_err(GalleryImageError::Write)) }
     }
 
@@ -139,7 +179,22 @@ impl Env<'_> {
         &self, context: NonNull<c_void>, name: &str, format: GalleryImageFormat,
         source: GalleryImageFileRange<'_>, byte_limit: u64, scratch: &mut [u8],
     ) -> Result<PublishedGalleryImage, GalleryImageError> {
-        if !format.valid_name(name) { return Err(GalleryImageError::InvalidDisplayName); }
+        // SAFETY: same app-owned stable source and live Context.
+        unsafe { self.publish_gallery_image_file_range_to(
+            context, GalleryImageTarget::pictures(name), format, source, byte_limit, scratch) }
+    }
+
+    /// Publish a bounded app file range to an explicit Pictures destination,
+    /// with the same positioned-read semantics as the default destination.
+    ///
+    /// # Safety
+    /// Supply the live app Context and a stable source range the user chose
+    /// to publish to shared gallery storage.
+    pub unsafe fn publish_gallery_image_file_range_to(
+        &self, context: NonNull<c_void>, target: GalleryImageTarget<'_>, format: GalleryImageFormat,
+        source: GalleryImageFileRange<'_>, byte_limit: u64, scratch: &mut [u8],
+    ) -> Result<PublishedGalleryImage, GalleryImageError> {
+        if !format.valid_name(target.display_name) { return Err(GalleryImageError::InvalidDisplayName); }
         if source.length == 0 { return Err(GalleryImageError::EmptyImage); }
         if source.length > byte_limit { return Err(GalleryImageError::ByteLimitExceeded); }
         if scratch.is_empty() { return Err(GalleryImageError::EmptyScratch); }
@@ -148,12 +203,12 @@ impl Env<'_> {
         let metadata = source.file.metadata().map_err(GalleryImageError::Source)?;
         if !metadata.is_file() || end > metadata.len() { return Err(GalleryImageError::InvalidSourceRange); }
         // SAFETY: the same publication contract as the byte-slice entry point.
-        unsafe { self.publish_gallery_image_with(context, name, format,
+        unsafe { self.publish_gallery_image_with(context, target, format,
             |mut file| copy_image_range(source, scratch, &mut file)) }
     }
 
     unsafe fn publish_gallery_image_with(
-        &self, context: NonNull<c_void>, name: &str, format: GalleryImageFormat,
+        &self, context: NonNull<c_void>, target: GalleryImageTarget<'_>, format: GalleryImageFormat,
         write: impl FnOnce(File) -> Result<(), GalleryImageError>,
     ) -> Result<PublishedGalleryImage, GalleryImageError> {
         let api = self.android_api_level()?;
@@ -227,7 +282,10 @@ impl Env<'_> {
                     [obj(key.ptr.as_ptr()), obj(boxed.ptr.as_ptr())].as_ptr());
                 call_ok()?;
             }
-            for (key, value) in [("_display_name", name), ("mime_type", format.mime_type()), ("relative_path", "Pictures/")] {
+            let album = target.album.map(|name| format!("Pictures/{name}/"));
+            let relative_path = album.as_deref().unwrap_or("Pictures/");
+            for (key, value) in [("_display_name", target.display_name), ("mime_type", format.mime_type()),
+                ("relative_path", relative_path)] {
                 let key = new_key(self, key)?;
                 let value = new_key(self, value)?;
                 void(env, pending.as_raw(), put_text.as_ptr(),
@@ -352,6 +410,21 @@ mod tests {
         {
             receipt.uri = uri.into();
             assert_eq!(receipt.owned_media_uri_for("app.owner"), None);
+        }
+    }
+
+    #[test]
+    fn pictures_child_album_is_one_visible_bounded_segment() {
+        let valid = GalleryImageTarget::pictures_album("photo.png", "Lutin 写真").unwrap();
+        assert_eq!(valid.album, Some("Lutin 写真"));
+        assert_eq!(GalleryImageTarget::pictures("photo.png").album, None);
+        assert!(GalleryImageTarget::pictures_album("photo.png", &"a".repeat(80)).is_ok());
+        assert!(GalleryImageTarget::pictures_album("photo.png", &"a".repeat(81)).is_err());
+        for invalid in ["", ".", "..", ".hidden", "abc.", "/etc", "one/two", "one\\two",
+            " padded", "padded ", "control\nline", "drive:foo"]
+        {
+            assert!(matches!(GalleryImageTarget::pictures_album("photo.png", invalid),
+                Err(GalleryImageError::InvalidAlbumName)), "{invalid:?}");
         }
     }
 

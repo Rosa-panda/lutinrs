@@ -57,3 +57,15 @@ private-provider chooser retains its original manifest and path preflight.
 The API 35 fixture intercepts two chooser offers of one newly published
 synthetic image and checks exact URI, MIME, ClipData and grant flags, without
 dispatch. See [Intent.createChooser](https://developer.android.com/reference/android/content/Intent#createChooser(android.content.Intent,java.lang.CharSequence)).
+
+### Choose one Pictures album explicitly
+
+The default helpers still target `Pictures/`. For a visible child album,
+construct `GalleryImageTarget::pictures_album("photo.png", "Trip Photos")`
+and pass it to `publish_gallery_image_to` or
+`publish_gallery_image_file_range_to`. A name is a single visible segment;
+hidden names, path separators, controls and overly long names are rejected.
+The provider still applies its own storage and naming rules. This support
+uses Android's documented [RELATIVE_PATH](https://developer.android.com/reference/android/provider/MediaStore.MediaColumns#RELATIVE_PATH)
+hint, not direct filesystem access or an arbitrary output path. API 35
+checks both the unchanged default and a Unicode child name on synthetic rows.

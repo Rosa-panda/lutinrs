@@ -754,7 +754,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         byte[] expected = buffer.toByteArray();
         byte[] uriBuffer = new byte[16384];
         int count = publishGalleryProbe(context, expected, expected.length, uriBuffer);
-        checkPublishedGalleryRow(context, expected, uriBuffer, count, foreground);
+        checkPublishedGalleryRow(context, expected, uriBuffer, count, foreground, "Pictures/");
 
         java.io.File staged = java.io.File.createTempFile("gallery-source-", ".bin", context.getCacheDir());
         try {
@@ -768,7 +768,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 try {
                     android.system.Os.lseek(source.getFileDescriptor(), 1, OsConstants.SEEK_SET);
                     int written = publishGalleryRangeProbe(context, source.getFd(), expected.length, uriBuffer);
-                    checkPublishedGalleryRow(context, expected, uriBuffer, written, null);
+                    checkPublishedGalleryRow(context, expected, uriBuffer, written, null, "Pictures/LutinRS Test 写真/");
                     if (android.system.Os.lseek(source.getFileDescriptor(), 0, OsConstants.SEEK_CUR) != 1)
                         throw new IllegalStateException("source cursor changed");
                 } catch (ErrnoException failure) {
@@ -781,16 +781,17 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     }
 
     private void checkPublishedGalleryRow(Context context, byte[] expected, byte[] uriBuffer, int count,
-            final AudioFocusFixtureActivity foreground) throws IOException {
+            final AudioFocusFixtureActivity foreground, String relativePath) throws IOException {
         if (count <= 0) throw new IllegalStateException("gallery publication failed: " + count);
         android.net.Uri uri = android.net.Uri.parse(new String(
                 uriBuffer, 0, count, java.nio.charset.StandardCharsets.UTF_8));
         android.content.ContentResolver resolver = context.getContentResolver();
         try {
             try (android.database.Cursor row = resolver.query(uri,
-                    new String[] {"is_pending", "mime_type"}, null, null, null)) {
+                    new String[] {"is_pending", "mime_type", "relative_path"}, null, null, null)) {
                 if (row == null || !row.moveToFirst() || row.getInt(0) != 0
-                        || !"image/png".equals(row.getString(1)) || row.moveToNext())
+                        || !"image/png".equals(row.getString(1))
+                        || !relativePath.equals(row.getString(2)) || row.moveToNext())
                     throw new IllegalStateException("wrong publication state");
             }
             if (foreground != null) {
@@ -1840,6 +1841,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             }
             if (rustFocus[0] != 0) throw new IllegalStateException("Rust focus-only request " + rustFocus[0]);
             checkGalleryPublication(foreground);
+            result.putString("lutinrs_gallery_album",
+                    "verified default Pictures and a single Unicode child album through MediaStore");
             result.putString("lutinrs_gallery_receipt_share",
                     "verified the same published URI and read-only MIME payload on two intercepted chooser offers");
             result.putString("lutinrs_gallery_file_range",

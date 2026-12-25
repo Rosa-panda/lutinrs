@@ -79,7 +79,7 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_publis
     raw: *mut c_void, _: *mut c_void, context: *mut c_void,
     fd: i32, length: i32, output: *mut c_void,
 ) -> i32 {
-    use lutin_android_bridge::raw::android::GalleryImageFileRange;
+    use lutin_android_bridge::raw::android::{GalleryImageFileRange, GalleryImageTarget};
     use std::os::fd::BorrowedFd;
     let (Ok(env), Some(context), Some(output), Ok(length)) = (
         unsafe { Env::from_raw(raw) }, NonNull::new(context), NonNull::new(output), u64::try_from(length),
@@ -94,8 +94,10 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_publis
         env.publish_gallery_image_file_range(context, "lutinrs-range.png", GalleryImageFormat::Png,
             GalleryImageFileRange { offset: u64::MAX, ..source }, length, &mut scratch)
     }, Err(GalleryImageError::InvalidSourceRange)) { return -4; }
+    let Ok(target) = GalleryImageTarget::pictures_album("lutinrs-range.png", "LutinRS Test 写真")
+        else { return -7; };
     let image = match unsafe {
-        env.publish_gallery_image_file_range(context, "lutinrs-range.png", GalleryImageFormat::Png,
+        env.publish_gallery_image_file_range_to(context, target, GalleryImageFormat::Png,
             source, length, &mut scratch)
     } {
         Ok(image) => image,

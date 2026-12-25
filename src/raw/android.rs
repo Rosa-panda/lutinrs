@@ -216,7 +216,7 @@ mod sharing;
 #[cfg(any(target_os = "android", all(test, unix)))]
 mod gallery_image;
 #[cfg(any(target_os = "android", all(test, unix)))]
-pub use gallery_image::{GalleryImageError, GalleryImageFileRange, GalleryImageFormat, PublishedGalleryImage};
+pub use gallery_image::{GalleryImageError, GalleryImageFileRange, GalleryImageFormat, GalleryImageTarget, PublishedGalleryImage};
 #[path = "share_provider.rs"]
 mod share_provider;
 pub use share_provider::{PrivateSharePath, PrivateShareProvider};
