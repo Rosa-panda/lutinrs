@@ -140,6 +140,21 @@ pub enum NotificationUpdateAlert {
     OnlyAlertOnce,
 }
 
+/// Optional presentation for one app-owned notification. Android chooses
+/// whether and how to render its expanded form.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct TextNotificationPresentation<'a> {
+    pub update_alert: NotificationUpdateAlert,
+    /// Optional longer text, separate from the ordinary collapsed body.
+    pub expanded_text: Option<&'a str>,
+}
+impl<'a> TextNotificationPresentation<'a> {
+    pub const fn new(update_alert: NotificationUpdateAlert, expanded_text: Option<&'a str>) -> Self {
+        Self { update_alert, expanded_text }
+    }
+}
+
 /// User-visible text for an app-owned local notification. Resource icon
 /// belongs to the caller's app; no full-screen intents or external actions.
 pub struct TextNotification<'a> {
@@ -501,7 +516,7 @@ impl MainThread<'_, '_> {
         notification: TextNotification<'_>,
     ) -> Result<bool, Error> {
         // SAFETY: the caller supplies this app's live Context.
-        unsafe { self.post_notification(context, notification, None, NotificationUpdateAlert::PlatformDefault) }
+        unsafe { self.post_notification(context, notification, None, TextNotificationPresentation::default()) }
     }
 
     /// Submit ordinary text with an explicit per-update alert policy.
@@ -513,7 +528,21 @@ impl MainThread<'_, '_> {
         &self, context: NonNull<c_void>, notification: TextNotification<'_>, alert: NotificationUpdateAlert,
     ) -> Result<bool, Error> {
         // SAFETY: the caller supplies this app's live Context.
-        unsafe { self.post_notification(context, notification, None, alert) }
+        unsafe { self.post_notification(context, notification, None, TextNotificationPresentation::new(alert, None)) }
+    }
+
+    /// Use optional expanded text and update-alert settings on one own notification.
+    ///
+    /// # Safety
+    /// The Context is live and app-owned and the caller supplies its icon.
+    pub unsafe fn post_text_notification_with_presentation(
+        &self,
+        context: NonNull<c_void>,
+        notification: TextNotification<'_>,
+        presentation: TextNotificationPresentation<'_>,
+    ) -> Result<bool, Error> {
+        // SAFETY: the caller supplies this app's Context and own resource.
+        unsafe { self.post_notification(context, notification, None, presentation) }
     }
 
     /// Like `post_text_notification`, with an explicit same-app Activity
@@ -538,7 +567,7 @@ impl MainThread<'_, '_> {
     ) -> Result<bool, Error> {
         // SAFETY: caller supplies same-frame own Context and own Activity target.
         unsafe { self.post_notification(
-            context, notification, Some((request_code, intent)), NotificationUpdateAlert::PlatformDefault,
+            context, notification, Some((request_code, intent)), TextNotificationPresentation::default(),
         ) }
     }
 
@@ -557,7 +586,27 @@ impl MainThread<'_, '_> {
         alert: NotificationUpdateAlert,
     ) -> Result<bool, Error> {
         // SAFETY: the caller supplies the live own Context and Activity target.
-        unsafe { self.post_notification(context, notification, Some((request_code, intent)), alert) }
+        unsafe { self.post_notification(
+            context, notification, Some((request_code, intent)), TextNotificationPresentation::new(alert, None),
+        ) }
+    }
+
+    /// Combine optional expanded text and alert policy with the same-app
+    /// immutable one-shot tap. The tap is not sent by this method.
+    ///
+    /// # Safety
+    /// The Context and explicit Activity Intent belong to this app and
+    /// are valid in the current JNI frame.
+    pub unsafe fn post_text_notification_with_activity_tap_and_presentation(
+        &self,
+        context: NonNull<c_void>,
+        notification: TextNotification<'_>,
+        request_code: NonZeroI32,
+        intent: &AppIntent<'_, '_>,
+        presentation: TextNotificationPresentation<'_>,
+    ) -> Result<bool, Error> {
+        // SAFETY: caller supplies the live own Context and Activity target.
+        unsafe { self.post_notification(context, notification, Some((request_code, intent)), presentation) }
     }
 
     unsafe fn post_notification(
@@ -565,7 +614,7 @@ impl MainThread<'_, '_> {
         context: NonNull<c_void>,
         notification: TextNotification<'_>,
         tap: Option<(NonZeroI32, &AppIntent<'_, '_>)>,
-        alert: NotificationUpdateAlert,
+        presentation: TextNotificationPresentation<'_>,
     ) -> Result<bool, Error> {
         if !valid_channel(notification.channel_id) || notification.small_icon == 0 {
             return Err(Error::InvalidNotification);
@@ -631,7 +680,32 @@ impl MainThread<'_, '_> {
                 object_call(env, builder.ptr, id, &[arg], "Notification.Builder setter")
             }?;
         }
-        if alert == NotificationUpdateAlert::OnlyAlertOnce {
+        if let Some(expanded_text) = presentation.expanded_text {
+            let style_class = env.find_class(c"android/app/Notification$BigTextStyle")?;
+            let expanded_text = new_key(env, expanded_text)?;
+            // SAFETY: exact public no-argument BigTextStyle constructor.
+            let style = unsafe { construct(env, &style_class, c"()V", &[]) }?;
+            let set_big_text = method_id(
+                env, &style_class, c"bigText",
+                c"(Ljava/lang/CharSequence;)Landroid/app/Notification$BigTextStyle;",
+                "Notification.BigTextStyle.bigText",
+            )?;
+            // SAFETY: the argument is a Java String (CharSequence).
+            let style = unsafe { object_call(
+                env, style.ptr, set_big_text, &[JValue { object: expanded_text.ptr.as_ptr() }],
+                "Notification.BigTextStyle.bigText",
+            ) }?;
+            let set_style = method_id(
+                env, &class, c"setStyle", c"(Landroid/app/Notification$Style;)Landroid/app/Notification$Builder;",
+                "Notification.Builder.setStyle",
+            )?;
+            // SAFETY: BigTextStyle is a live subclass of Notification.Style.
+            builder = unsafe { object_call(
+                env, builder.ptr, set_style, &[JValue { object: style.ptr.as_ptr() }],
+                "Notification.Builder.setStyle",
+            ) }?;
+        }
+        if presentation.update_alert == NotificationUpdateAlert::OnlyAlertOnce {
             let setter = method_id(
                 env, &class, c"setOnlyAlertOnce", c"(Z)Landroid/app/Notification$Builder;",
                 "Notification.Builder.setOnlyAlertOnce",

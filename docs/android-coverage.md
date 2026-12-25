@@ -1205,6 +1205,14 @@ Old text notifications retain the platform default. The API 35 fixture
 checks the Android flag, exact text and single ledger entry across opted
 and unopted replacements. No sound, vibration, or OEM behavior was measured.
 
+`TextNotificationPresentation::new` additionally accepts optional expanded
+text for [Android BigTextStyle](https://developer.android.com/reference/android/app/Notification.BigTextStyle),
+separate from the collapsed body. The existing text and alert-only API
+remains plain. The disposable app checks exact multiline/Unicode expanded
+text, collapsed text and the absence of expanded content on a later
+plain update. The OS still decides actual rendering. No Activity launch,
+notification drawer interaction or sound is tested.
+
 ### Disposable API 35 notification ledger
 
 The opt-in x86_64 CI APK declares only the notification permission for

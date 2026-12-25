@@ -1095,13 +1095,18 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                     if (channel == null || channel.getImportance() != android.app.NotificationManager.IMPORTANCE_MIN)
                         throw new IllegalStateException("fixture channel is not quiet");
                     final int flag = android.app.Notification.FLAG_ONLY_ALERT_ONCE;
-                    if ((awaitOwnNotification(manager, NOTIFICATION_FIXTURE_ID, "synthetic first").flags & flag) != 0)
-                        throw new IllegalStateException("default ordinary notification changed its alert policy");
+                    final String expanded = "Synthetic expanded notification\n第二行 ✓";
+                    android.app.Notification ordinary = awaitOwnNotification(manager, NOTIFICATION_FIXTURE_ID, "synthetic first");
+                    if ((ordinary.flags & flag) != 0 || ordinary.extras.containsKey(android.app.Notification.EXTRA_BIG_TEXT))
+                        throw new IllegalStateException("default ordinary notification changed its presentation");
                     notificationFixtureAction(context, 2);
-                    if ((awaitOwnNotification(manager, NOTIFICATION_FIXTURE_ID, "synthetic replacement").flags & flag) == 0)
-                        throw new IllegalStateException("replacement lacked its own only-alert-once flag");
+                    android.app.Notification update = awaitOwnNotification(manager, NOTIFICATION_FIXTURE_ID, "synthetic replacement");
+                    if ((update.flags & flag) == 0 || !android.text.TextUtils.equals(expanded,
+                            update.extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT)))
+                        throw new IllegalStateException("replacement lost its alert flag or expanded text");
                     notificationFixtureAction(context, 7);
-                    if ((awaitOwnNotification(manager, NOTIFICATION_FIXTURE_ID, "synthetic default refresh").flags & flag) != 0)
+                    android.app.Notification plainRefresh = awaitOwnNotification(manager, NOTIFICATION_FIXTURE_ID, "synthetic default refresh");
+                    if ((plainRefresh.flags & flag) != 0 || plainRefresh.extras.containsKey(android.app.Notification.EXTRA_BIG_TEXT))
                         throw new IllegalStateException("prior opt-in leaked into a default update");
                     notificationFixtureAction(context, 3);
                     awaitOwnNotification(manager, NOTIFICATION_FIXTURE_ID, null);
@@ -1115,7 +1120,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                         notificationFixtureAction(context, 6);
                         android.app.Notification tapUpdate = awaitOwnNotification(manager, NOTIFICATION_FIXTURE_ID, "synthetic tap replacement");
                         replacement = tapUpdate.contentIntent;
-                        if ((tapUpdate.flags & flag) == 0 || !isOwnActivityTap(context, first) || !isOwnActivityTap(context, other)
+                        if ((tapUpdate.flags & flag) == 0 || !android.text.TextUtils.equals(expanded,
+                                    tapUpdate.extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT))
+                                || !isOwnActivityTap(context, first) || !isOwnActivityTap(context, other)
                                 || !isOwnActivityTap(context, replacement) || first.equals(other)
                                 || !first.equals(replacement)
                                 || !other.equals(awaitOwnNotification(
@@ -1127,6 +1134,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                         if (replacement != null && !replacement.equals(first)) replacement.cancel();
                         manager.cancel(NOTIFICATION_FIXTURE_OTHER_ID);
                     }
+                    result.putString("lutinrs_notification_expanded_text", "verified exact expanded and collapsed text on own updates with unchanged plain defaults");
                     result.putString("lutinrs_notification_update_alert", "verified opted notification replacement flag and unchanged default on the own ledger");
                     result.putString("lutinrs_notification_activity_tap", "verified own immutable Activity tap tokens distinguish request codes and retain replacement identity without dispatch");
                 } finally {
