@@ -24,8 +24,7 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_makeDeviceProte
 ) -> *mut c_void {
     let (Ok(env), Some(context)) = (unsafe { Env::from_raw(raw) }, NonNull::new(context))
         else { return core::ptr::null_mut(); };
-    match unsafe { env.app_device_protected_context(context) } {
-        Ok(Some(protected)) => protected.into_instance().into_raw(),
-        _ => core::ptr::null_mut(),
-    }
+    let Ok(Some(protected)) = (unsafe { env.app_device_protected_context(context) })
+        else { return core::ptr::null_mut(); };
+    protected.into_instance().into_raw()
 }
