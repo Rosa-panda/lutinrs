@@ -801,6 +801,31 @@ extern "system" fn Java_JniSmoke_appIntents(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_clipboardImagePaste(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    activity: *mut c_void,
+    expected_time: i64,
+) -> i32 {
+    use raw::android::{ClipboardImageOffer, ClipboardImagePaste};
+    // SAFETY: actual JVM frame and a local in-memory clipboard fixture.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let main = env.android_main_thread().unwrap().unwrap();
+    let activity = NonNull::new(activity).unwrap();
+    let offer = (expected_time > 0).then_some(ClipboardImageOffer {
+        copied_at_unix_millis: Some(expected_time),
+    });
+    match unsafe { main.paste_image_content_uri(activity, offer) } {
+        Ok(ClipboardImagePaste::Unavailable) => 0,
+        Ok(ClipboardImagePaste::ChangedSinceOffer) => 1,
+        Ok(ClipboardImagePaste::ContentUri(value))
+            if value == "content://dev.lutinrs.fixture/synthetic%20image" => 2,
+        Err(raw::Error::StringTooLong) => 3,
+        _ => -1,
+    }
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_clipboardImageOffer(
     ptr: *mut c_void,
     _: *mut c_void,

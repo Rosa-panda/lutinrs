@@ -579,6 +579,21 @@ existing clipboard description, writes only synthetic test data, and tests
 the image description, non-image refusal and cleanup without reading a
 payload, opening a provider or using a personal device.
 
+A later, explicit paste may call `MainThread::paste_image_content_uri`.
+It gets one current clip and then checks `image/*` on that clip's own
+[description](https://developer.android.com/reference/android/content/ClipData#getDescription()).
+A different or missing copy time for a previously known time returns
+`ChangedSinceOffer` before reading any item. Time equality still proves
+nothing about identity. The API reads only the first
+[item URI](https://developer.android.com/reference/android/content/ClipData.Item#getUri()),
+accepts only bounded `content://` text with a nonempty authority, and does
+not open it, verify image bytes, or persist permissions. Android, not
+LutinRS, controls any access to that URI. This is separate from the
+metadata-only offer; consent to show an offer is not consent to paste.
+Host CheckJNI tests the same-clip metadata check and the item-access trap,
+including MIME mismatch, stale or missing timestamps, missing or invalid
+URI, and oversize refusal. No actual provider is opened.
+
 ### Explicit app-owned Intent construction
 
 Typed string, integer, long and boolean extras and a custom action can

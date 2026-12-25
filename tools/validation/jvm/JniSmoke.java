@@ -104,6 +104,7 @@ public final class JniSmoke {
     private static native int activityThread(android.app.Activity activity);
     private static native int clipboard(android.app.Activity activity, boolean nonText);
     private static native long clipboardImageOffer(android.app.Activity activity);
+    private static native int clipboardImagePaste(android.app.Activity activity, long expectedTime);
     private static native int cameraConcurrentStreams(android.content.Context context, int scenario);
     private static native int cameraPair(android.content.Context context, int scenario);
     private static native int incomingDialFixture(android.content.Intent intent, int scenario);
@@ -405,6 +406,37 @@ public final class JniSmoke {
             if (!"description fixture error".equals(expected.getMessage())) throw expected;
         }
 
+
+        android.app.Activity pasteActivity = new android.app.Activity();
+        android.content.ClipboardManager pasteClipboard =
+            (android.content.ClipboardManager) pasteActivity.getSystemService("clipboard");
+        if (clipboardImagePaste(pasteActivity, 0) != 0)
+            throw new AssertionError("missing primary clip");
+        pasteClipboard.setPrimaryClip(android.content.ClipData.uriFixture(
+            "image/webp", 81, "content://dev.lutinrs.fixture/synthetic%20image", false));
+        if (clipboardImagePaste(pasteActivity, 81) != 2)
+            throw new AssertionError("exact synthetic URI not returned");
+        pasteClipboard.setPrimaryClip(android.content.ClipData.uriFixture(
+            "image/webp", 82, "content://dev.lutinrs.fixture/replaced", true));
+        if (clipboardImagePaste(pasteActivity, 81) != 1)
+            throw new AssertionError("stale offered copy time not rejected before item access");
+        pasteClipboard.setPrimaryClip(android.content.ClipData.uriFixture(
+            "image/webp", 0, "content://dev.lutinrs.fixture/unknown", true));
+        if (clipboardImagePaste(pasteActivity, 81) != 1)
+            throw new AssertionError("missing timestamp accepted in place of known copy time");
+        pasteClipboard.setPrimaryClip(android.content.ClipData.uriFixture(
+            "text/plain", 81, "content://dev.lutinrs.fixture/not-image", true));
+        if (clipboardImagePaste(pasteActivity, 81) != 0)
+            throw new AssertionError("wrong current MIME not rejected before item access");
+        for (String invalid : new String[] {null, "file:///private/fixture", "content:///missing-authority"}) {
+            pasteClipboard.setPrimaryClip(android.content.ClipData.uriFixture("image/png", 81, invalid, false));
+            if (clipboardImagePaste(pasteActivity, 0) != 0)
+                throw new AssertionError("invalid URI not rejected");
+        }
+        pasteClipboard.setPrimaryClip(android.content.ClipData.uriFixture(
+            "image/png", 81, "content://dev.lutinrs.fixture/" + "a".repeat(4096), false));
+        if (clipboardImagePaste(pasteActivity, 0) != 3)
+            throw new AssertionError("oversized URI not rejected");
 
         if (appIntents(fixtureActivity) != 0
                 || !fixtureActivity.lastBroadcast.targetPackage.equals("dev.lutinrs.fixture")

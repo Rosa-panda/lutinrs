@@ -2,7 +2,7 @@
 //! No listener, background polling, coercion, provider or URI resolution.
 use super::super::{Env, Error, JValue, OwnedRef};
 use super::{
-    calls::{copy_string, method_id, object_no_args},
+    calls::{copy_string, copy_string_bounded, method_id, object_no_args},
     intent::new_key,
     MainThread,
 };
@@ -61,7 +61,214 @@ pub struct ClipboardImageOffer {
     pub copied_at_unix_millis: Option<i64>,
 }
 
+/// One explicit image paste result from the then-current clipboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClipboardImagePaste {
+    Unavailable,
+    /// The earlier known copy time differed or was no longer observable.
+    ChangedSinceOffer,
+    /// Bounded content URI text; not a permission or validated image.
+    ContentUri(String),
+}
+
+fn image_description(
+    env: &Env<'_>,
+    description: &OwnedRef<'_, '_>,
+) -> Result<Option<ClipboardImageOffer>, Error> {
+    let class = env.find_class(c"android/content/ClipDescription")?;
+    let image_pattern = new_key(env, "image/*")?;
+    let table = env.ready_table()?;
+    // SAFETY: these are the exact typed JNI Boolean and Long slots.
+    let (call_boolean, call_long) = unsafe {
+        (
+            addr_of!((*table).call_boolean_method_a).read(),
+            addr_of!((*table).call_long_method_a).read(),
+        )
+    };
+    let call_boolean = call_boolean.ok_or(Error::MissingFunction("CallBooleanMethodA"))?;
+    let has_mime_type = method_id(
+        env, &class, c"hasMimeType", c"(Ljava/lang/String;)Z", "ClipDescription.hasMimeType",
+    )?;
+    let args = [JValue { object: image_pattern.ptr.as_ptr() }];
+    // SAFETY: live ClipDescription, exact method, and one live String argument.
+    let matches = unsafe {
+        call_boolean(env.ptr.as_ptr(), description.ptr.as_ptr(), has_mime_type.as_ptr(), args.as_ptr())
+    };
+    if env.exception_pending()? {
+        return Err(Error::PendingException);
+    }
+    if matches == 0 {
+        return Ok(None);
+    }
+    let call_long = call_long.ok_or(Error::MissingFunction("CallLongMethodA"))?;
+    let get_timestamp = method_id(
+        env, &class, c"getTimestamp", c"()J", "ClipDescription.getTimestamp",
+    )?;
+    // SAFETY: exact no-argument Long getter on this same description.
+    let timestamp = unsafe {
+        call_long(env.ptr.as_ptr(), description.ptr.as_ptr(), get_timestamp.as_ptr(), core::ptr::null())
+    };
+    if env.exception_pending()? {
+        return Err(Error::PendingException);
+    }
+    Ok(Some(ClipboardImageOffer {
+        copied_at_unix_millis: (timestamp > 0).then_some(timestamp),
+    }))
+}
+
+unsafe fn primary_clip<'env, 'thread>(
+    env: &'env Env<'thread>,
+    context: NonNull<c_void>,
+) -> Result<Option<OwnedRef<'env, 'thread>>, Error> {
+    // SAFETY: caller supplies the live foreground app Context.
+    let clipboard = unsafe { manager(env, context) }?;
+    let clipboard_class = env.find_class(c"android/content/ClipboardManager")?;
+    // SAFETY: known nullable ClipData getter.
+    match unsafe {
+        object_no_args(
+            env,
+            clipboard.ptr,
+            &clipboard_class,
+            c"getPrimaryClip",
+            c"()Landroid/content/ClipData;",
+            "ClipboardManager.getPrimaryClip",
+        )
+    } {
+        Ok(clip) => Ok(Some(clip)),
+        Err(Error::NullResult(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn first_item<'env, 'thread>(
+    env: &'env Env<'thread>,
+    clip: &OwnedRef<'env, 'thread>,
+) -> Result<Option<OwnedRef<'env, 'thread>>, Error> {
+    let class = env.find_class(c"android/content/ClipData")?;
+    let count_id = method_id(
+        env,
+        &class,
+        c"getItemCount",
+        c"()I",
+        "ClipData.getItemCount",
+    )?;
+    let table = env.ready_table()?;
+    // SAFETY: exact JNI typed call and local delete slots.
+    let (count, get_item, delete) = unsafe {
+        (
+            addr_of!((*table).call_int_method_a).read(),
+            addr_of!((*table).call_object_method_a).read(),
+            addr_of!((*table).delete_local_ref).read(),
+        )
+    };
+    let count = count.ok_or(Error::MissingFunction("CallIntMethodA"))?;
+    let get_item = get_item.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
+    let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+    // SAFETY: no-arg exact int method on live ClipData.
+    let len = unsafe {
+        count(
+            env.ptr.as_ptr(),
+            clip.ptr.as_ptr(),
+            count_id.as_ptr(),
+            core::ptr::null(),
+        )
+    };
+    if env.exception_pending()? {
+        return Err(Error::PendingException);
+    }
+    if len <= 0 {
+        return Ok(None);
+    }
+    let id = method_id(
+        env,
+        &class,
+        c"getItemAt",
+        c"(I)Landroid/content/ClipData$Item;",
+        "ClipData.getItemAt",
+    )?;
+    let args = [JValue { int: 0 }];
+    // SAFETY: first index checked above, exact Item return signature.
+    let item = unsafe {
+        get_item(
+            env.ptr.as_ptr(),
+            clip.ptr.as_ptr(),
+            id.as_ptr(),
+            args.as_ptr(),
+        )
+    };
+    env.owned_ref(item, delete, "ClipData.getItemAt").map(Some)
+}
+
+fn content_uri_shape(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix("content://") else { return false };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    !authority.is_empty()
+        && !authority.chars().any(char::is_whitespace)
+        && !text.chars().any(char::is_control)
+}
+
 impl MainThread<'_, '_> {
+    /// Read only the first content URI from the current clip when the
+    /// user explicitly pastes an image. Checks the MIME metadata from the
+    /// same returned ClipData before touching any item. A known copy time
+    /// from `offer` may reject stale data; equality is not identity.
+    ///
+    /// Available on API 26+. The result is only URI text (up to 4096
+    /// UTF-16 code units). No
+    /// content provider is opened, no MIME or image bytes are verified,
+    /// and no permission is taken or persisted by this bridge.
+    ///
+    /// # Safety
+    /// `context` must be a live foreground app Context in this JNI frame.
+    /// Call only for an explicit user paste of image content.
+    pub unsafe fn paste_image_content_uri(
+        &self,
+        context: NonNull<c_void>,
+        offer: Option<ClipboardImageOffer>,
+    ) -> Result<ClipboardImagePaste, Error> {
+        let env = self.env();
+        // SAFETY: caller supplies the live foreground app Context.
+        let Some(clip) = (unsafe { primary_clip(env, context) })? else {
+            return Ok(ClipboardImagePaste::Unavailable);
+        };
+        let class = env.find_class(c"android/content/ClipData")?;
+        // SAFETY: this metadata is from the same live ClipData as the item.
+        let description = unsafe {
+            object_no_args(env, clip.ptr, &class, c"getDescription",
+                c"()Landroid/content/ClipDescription;", "ClipData.getDescription")
+        }?;
+        let Some(description) = image_description(env, &description)? else {
+            return Ok(ClipboardImagePaste::Unavailable);
+        };
+        if offer.and_then(|value| value.copied_at_unix_millis)
+            .is_some_and(|previous| description.copied_at_unix_millis != Some(previous))
+        {
+            return Ok(ClipboardImagePaste::ChangedSinceOffer);
+        }
+        let Some(item) = first_item(env, &clip)? else {
+            return Ok(ClipboardImagePaste::Unavailable);
+        };
+        let class = env.find_class(c"android/content/ClipData$Item")?;
+        // SAFETY: exact nullable URI getter. No coercion or provider call.
+        let uri = match unsafe {
+            object_no_args(env, item.ptr, &class, c"getUri", c"()Landroid/net/Uri;", "ClipData.Item.getUri")
+        } {
+            Ok(uri) => uri,
+            Err(Error::NullResult(_)) => return Ok(ClipboardImagePaste::Unavailable),
+            Err(error) => return Err(error),
+        };
+        let object = env.find_class(c"java/lang/Object")?;
+        // SAFETY: this live Android Uri implements Object.toString.
+        let text = unsafe {
+            object_no_args(env, uri.ptr, &object, c"toString", c"()Ljava/lang/String;", "Uri.toString")
+        }?;
+        let (text, _) = copy_string_bounded(text, 4096)?;
+        if !content_uri_shape(&text) {
+            return Ok(ClipboardImagePaste::Unavailable);
+        }
+        Ok(ClipboardImagePaste::ContentUri(text))
+    }
+
     /// Query Android's current primary clip description for `image/*`.
     ///
     /// Returns `None` when no compatible description is observable; this
@@ -97,45 +304,7 @@ impl MainThread<'_, '_> {
             Err(Error::NullResult(_)) => return Ok(None),
             Err(error) => return Err(error),
         };
-        let class = env.find_class(c"android/content/ClipDescription")?;
-        let image_pattern = new_key(env, "image/*")?;
-        let table = env.ready_table()?;
-        // SAFETY: these are the exact typed JNI Boolean and Long slots.
-        let (call_boolean, call_long) = unsafe {
-            (
-                addr_of!((*table).call_boolean_method_a).read(),
-                addr_of!((*table).call_long_method_a).read(),
-            )
-        };
-        let call_boolean = call_boolean.ok_or(Error::MissingFunction("CallBooleanMethodA"))?;
-        let has_mime_type = method_id(
-            env, &class, c"hasMimeType", c"(Ljava/lang/String;)Z", "ClipDescription.hasMimeType",
-        )?;
-        let args = [JValue { object: image_pattern.ptr.as_ptr() }];
-        // SAFETY: live ClipDescription, exact method, and one live String argument.
-        let matches = unsafe {
-            call_boolean(env.ptr.as_ptr(), description.ptr.as_ptr(), has_mime_type.as_ptr(), args.as_ptr())
-        };
-        if env.exception_pending()? {
-            return Err(Error::PendingException);
-        }
-        if matches == 0 {
-            return Ok(None);
-        }
-        let call_long = call_long.ok_or(Error::MissingFunction("CallLongMethodA"))?;
-        let get_timestamp = method_id(
-            env, &class, c"getTimestamp", c"()J", "ClipDescription.getTimestamp",
-        )?;
-        // SAFETY: exact no-argument Long getter on this same description.
-        let timestamp = unsafe {
-            call_long(env.ptr.as_ptr(), description.ptr.as_ptr(), get_timestamp.as_ptr(), core::ptr::null())
-        };
-        if env.exception_pending()? {
-            return Err(Error::PendingException);
-        }
-        Ok(Some(ClipboardImageOffer {
-            copied_at_unix_millis: (timestamp > 0).then_some(timestamp),
-        }))
+        image_description(env, &description)
     }
 
     /// Copy plain text when the person explicitly invokes an app copy action.
@@ -240,76 +409,12 @@ impl MainThread<'_, '_> {
     ) -> Result<Option<String>, Error> {
         let env = self.env();
         // SAFETY: caller supplies the live foreground app Context.
-        let clipboard = unsafe { manager(env, context) }?;
-        let clipboard_class = env.find_class(c"android/content/ClipboardManager")?;
-        // SAFETY: known nullable ClipData getter.
-        let clip = match unsafe {
-            object_no_args(
-                env,
-                clipboard.ptr,
-                &clipboard_class,
-                c"getPrimaryClip",
-                c"()Landroid/content/ClipData;",
-                "ClipboardManager.getPrimaryClip",
-            )
-        } {
-            Ok(clip) => clip,
-            Err(Error::NullResult(_)) => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        let class = env.find_class(c"android/content/ClipData")?;
-        let count_id = method_id(
-            env,
-            &class,
-            c"getItemCount",
-            c"()I",
-            "ClipData.getItemCount",
-        )?;
-        let table = env.ready_table()?;
-        // SAFETY: exact JNI typed call and local delete slots.
-        let (count, get_item, delete) = unsafe {
-            (
-                addr_of!((*table).call_int_method_a).read(),
-                addr_of!((*table).call_object_method_a).read(),
-                addr_of!((*table).delete_local_ref).read(),
-            )
-        };
-        let count = count.ok_or(Error::MissingFunction("CallIntMethodA"))?;
-        let get_item = get_item.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
-        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
-        // SAFETY: no-arg exact int method on live ClipData.
-        let len = unsafe {
-            count(
-                env.ptr.as_ptr(),
-                clip.ptr.as_ptr(),
-                count_id.as_ptr(),
-                core::ptr::null(),
-            )
-        };
-        if env.exception_pending()? {
-            return Err(Error::PendingException);
-        }
-        if len <= 0 {
+        let Some(clip) = (unsafe { primary_clip(env, context) })? else {
             return Ok(None);
-        }
-        let id = method_id(
-            env,
-            &class,
-            c"getItemAt",
-            c"(I)Landroid/content/ClipData$Item;",
-            "ClipData.getItemAt",
-        )?;
-        let args = [JValue { int: 0 }];
-        // SAFETY: first index checked above, exact Item return signature.
-        let item = unsafe {
-            get_item(
-                env.ptr.as_ptr(),
-                clip.ptr.as_ptr(),
-                id.as_ptr(),
-                args.as_ptr(),
-            )
         };
-        let item = env.owned_ref(item, delete, "ClipData.getItemAt")?;
+        let Some(item) = first_item(env, &clip)? else {
+            return Ok(None);
+        };
         let item_class = env.find_class(c"android/content/ClipData$Item")?;
         // SAFETY: only getText, not coerceToText or any URI-related method.
         let text = match unsafe {
