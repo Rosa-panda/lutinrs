@@ -9405,6 +9405,27 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspec
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_checkBoundedIntentCaption(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    intent: *mut c_void,
+    units: i32,
+) -> i32 {
+    use lutin_android_bridge::raw::Error;
+    // SAFETY: actual JNI frame with the disposable test's live Intent.
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return -1 };
+    let Some(intent) = NonNull::new(intent) else { return -2 };
+    let Ok(intent) = (unsafe { env.borrow_intent(intent) }) else { return -3 };
+    match intent.string_extra_bounded("android.intent.extra.TEXT", units as usize) {
+        Ok(None) => 0,
+        Ok(Some(value)) if value.is_empty() => 1,
+        Err(Error::StringTooLong) => 2,
+        Ok(Some(value)) if value == "图🦀" => 3,
+        _ => -4,
+    }
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_inspectIncomingImageShare(
     ptr: *mut c_void,
     _: *mut c_void,

@@ -874,6 +874,20 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native int checkPrivateShareProvider(Activity activity);
     private static native int checkPrivateSharePath(Activity activity);
     private static native int inspectIncomingImageShare(android.content.Intent intent);
+    private static native int checkBoundedIntentCaption(android.content.Intent intent, int units);
+
+    private static boolean verifyBoundedIntentCaption() {
+        android.content.Intent caption = new android.content.Intent(android.content.Intent.ACTION_SEND);
+        String key = android.content.Intent.EXTRA_TEXT;
+        if (checkBoundedIntentCaption(caption, 0) != 0) return false;
+        caption.putExtra(key, "");
+        if (checkBoundedIntentCaption(caption, 0) != 1) return false;
+        caption.putExtra(key, "图🦀");
+        if (checkBoundedIntentCaption(caption, 2) != 2 || checkBoundedIntentCaption(caption, 3) != 3)
+            return false;
+        caption.putExtra(key, 101);
+        return checkBoundedIntentCaption(caption, 100) == 0;
+    }
     private static native int inspectIncomingImageShares(android.content.Intent intent);
 
     private static android.content.Intent roundTripSyntheticIntent(android.content.Intent value) {
@@ -1370,6 +1384,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             result.putString("lutinrs_incoming_image_shares", "verified bounded typed image SEND_MULTIPLE preserves sender order and rejects invalid lists");
             if (!verifyParceledImageShareMetadata()) throw new IllegalStateException("parceled image share failed");
             result.putString("lutinrs_incoming_image_parcel", "verified typed single and ordered multi image metadata from Android-parceled Intents");
+            if (!verifyBoundedIntentCaption()) throw new IllegalStateException("bounded Intent caption failed");
+            result.putString("lutinrs_intent_bounded_caption", "verified explicit String extras respect exact UTF-16 budget without coercing other types");
             result.putString("lutinrs_own_stable_window_layout", "verified stable system-bar and cutout insets from the current bounds snapshot against Android SDK");
             result.putString("lutinrs_own_window_bounds", "verified current and maximum app window bounds independently against the Android SDK");
             result.putString("lutinrs_own_display_modes",

@@ -1,6 +1,6 @@
 //! Scoped Intent metadata and UTF-16 decoding for the typed Android API.
 use super::super::{Env, Error, JValue, LocalClass, OwnedRef};
-use super::calls::{copy_string, copy_string_array, method_id, object_no_args};
+use super::calls::{copy_string, copy_string_array, copy_string_bounded, method_id, object_no_args};
 use core::{
     ffi::{c_void, CStr},
     ptr::{addr_of, NonNull},
@@ -25,6 +25,16 @@ impl ActivityIntent<'_, '_> {
     /// silently changing input. Java exceptions remain pending.
     pub fn string_extra(&self, name: &str) -> Result<Option<String>, Error> {
         self.reader.string_extra(name)
+    }
+
+    /// Read an explicit plain String extra, with a caller-selected UTF-16
+    /// unit budget checked before copying. Missing or non-string is None;
+    /// empty strings remain distinct. Over-budget is Error::StringTooLong.
+    /// Never coerces other types or follows content URIs.
+    pub fn string_extra_bounded(
+        &self, name: &str, max_utf16_units: usize,
+    ) -> Result<Option<String>, Error> {
+        self.reader.string_extra_bounded(name, max_utf16_units)
     }
 
     /// Android returns the default when no boolean extra of this name matches.
@@ -748,6 +758,12 @@ impl<'env, 'thread> NamedExtras<'env, 'thread> {
     }
 
     pub(crate) fn string_extra(&self, name: &str) -> Result<Option<String>, Error> {
+        self.string_extra_bounded(name, usize::MAX)
+    }
+
+    fn string_extra_bounded(
+        &self, name: &str, max_utf16_units: usize,
+    ) -> Result<Option<String>, Error> {
         let env = self.env;
         let key = new_key(env, name)?;
         let table = env.table()?;
@@ -774,7 +790,7 @@ impl<'env, 'thread> NamedExtras<'env, 'thread> {
             )
         };
         match env.owned_ref(value, delete, "getStringExtra") {
-            Ok(value) => copy_string(value).map(Some),
+            Ok(value) => copy_string_bounded(value, max_utf16_units).map(|(text, _)| Some(text)),
             Err(Error::NullResult(_)) => Ok(None),
             Err(error) => Err(error),
         }

@@ -109,6 +109,7 @@ public final class JniSmoke {
     private static native int privateShareProvider(android.app.Activity activity);
     private static native int clipboardImagePaste(android.app.Activity activity, long expectedTime);
     private static native int incomingImageShare(android.content.Intent intent);
+    private static native int boundedIntentCaption(android.content.Intent intent, int maxUnits);
     private static native int incomingImageShares(android.content.Intent intent);
     private static native int cameraConcurrentStreams(android.content.Context context, int scenario);
     private static native int cameraPair(android.content.Context context, int scenario);
@@ -557,6 +558,19 @@ public final class JniSmoke {
         items.add(new android.os.Parcelable() {});
         if (incomingImageShares(batch) != 3)
             throw new AssertionError("foreign Parcelable in typed list accepted");
+
+        android.content.Intent caption = new android.content.Intent("android.intent.action.SEND");
+        if (boundedIntentCaption(caption, 0) != 0)
+            throw new AssertionError("missing caption not distinguished");
+        caption.putExtra("android.intent.extra.TEXT", "");
+        if (boundedIntentCaption(caption, 0) != 1)
+            throw new AssertionError("empty caption rejected at zero budget");
+        caption.putExtra("android.intent.extra.TEXT", "图🦀");
+        if (boundedIntentCaption(caption, 2) != 2 || boundedIntentCaption(caption, 3) != 3)
+            throw new AssertionError("caption limit counted Unicode scalars rather than UTF-16 units");
+        caption.putExtra("android.intent.extra.TEXT", 101);
+        if (boundedIntentCaption(caption, 100) != 0)
+            throw new AssertionError("non-string caption was coerced");
 
         if (appIntents(fixtureActivity) != 0
                 || !fixtureActivity.lastBroadcast.targetPackage.equals("dev.lutinrs.fixture")

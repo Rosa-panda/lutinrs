@@ -825,6 +825,13 @@ reconstructed objects. A wrong-type element produces no partial result;
 the original Java decode exception, if thrown, is preserved. These
 fixtures still do not deliver an Intent across applications.
 
+A receiving app can separately opt in to a plain String caption with
+`ActivityIntent::string_extra_bounded("android.intent.extra.TEXT", limit)`.
+This generic helper checks Java UTF-16 length before copying, distinguishes
+empty from missing/wrong type, and never coerces other extras. The image
+stream decoders do not automatically read or log captions. Host and API
+35 fixtures cover an exact multi-unit emoji boundary and zero budget.
+
 ### Explicit single attachment through Android's chooser
 
 `MainThread::show_private_attachment_sharesheet` accepts a concrete MIME

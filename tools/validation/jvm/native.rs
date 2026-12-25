@@ -862,6 +862,25 @@ extern "system" fn Java_JniSmoke_incomingImageShares(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_boundedIntentCaption(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    intent: *mut c_void,
+    budget: i32,
+) -> i32 {
+    // SAFETY: current host fixture with a live synthetic Intent.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let intent = unsafe { env.borrow_intent(NonNull::new(intent).unwrap()) }.unwrap();
+    match intent.string_extra_bounded("android.intent.extra.TEXT", budget as usize) {
+        Ok(None) => 0,
+        Ok(Some(value)) if value.is_empty() => 1,
+        Err(raw::Error::StringTooLong) => 2,
+        Ok(Some(value)) if value == "图🦀" => 3,
+        _ => -1,
+    }
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_incomingImageShare(
     ptr: *mut c_void,
     _: *mut c_void,
