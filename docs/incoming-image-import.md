@@ -76,7 +76,11 @@ shows the exact Rust calls with live app-owned references and a private
 destination. The [API 35 validation script](../tools/validation/art/check-persisted-document.sh)
 checks Android-delivered read access, exact regular/FIFO bytes, follow-up
 staging failures, and disappearance of the temporary grant after force-stop.
-Its fixed bytes are intentionally not a decodable image. It uses Activity
+It also stages a second file and creates the final name before commit. The
+single [no-replace rename](https://man7.org/linux/man-pages/man2/rename.2.html)
+refuses the collision: the competing inode and bytes stay unchanged and
+the losing stage is cleaned up. The fixed bytes are intentionally not a
+decodable image. It uses Activity
 result delivery, not a chooser UI or an `onNewIntent` integration test.
 Review the draft PR for exact workflow results; this guide makes no physical
 device or arbitrary-provider claim.

@@ -36,6 +36,7 @@ image_import=$(run_phase imageImport)
 printf '%s\n' "$image_import"
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$image_import")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_incoming_image_worker_stage=verified worker-only temporary shared image staging with byte limit and explicit publication' <<< "$image_import")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_incoming_image_worker_conflict=verified destination created after image staging keeps its original inode and bytes' <<< "$image_import")" = 1
 
 image_pipe=$(run_phase imagePipe)
 printf '%s\n' "$image_pipe"

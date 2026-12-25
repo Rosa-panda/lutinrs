@@ -1236,6 +1236,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 int status = DocumentGrantClientFixture.awaitFinished();
                 if (status != 0) throw new IllegalStateException("bounded image worker import: " + status);
                 result.putString("lutinrs_incoming_image_worker_stage", "verified worker-only temporary shared image staging with byte limit and explicit publication");
+                result.putString("lutinrs_incoming_image_worker_conflict", "verified destination created after image staging keeps its original inode and bytes");
             } else if ("imagePipe".equals(documentGrantPhase)) {
                 DocumentGrantClientFixture.requireNoImagePipeGrant(context);
                 DocumentGrantClientFixture.reset();

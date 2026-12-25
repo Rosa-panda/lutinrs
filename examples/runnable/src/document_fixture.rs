@@ -748,7 +748,39 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_stageDel
         return 39;
     }
     if staged.commit_if_absent().is_err() { return 18; }
-    if !fs::read(published).is_ok_and(|bytes| bytes.as_slice() == b"RUST32") { return 19; }
+    if !fs::read(&published).is_ok_and(|bytes| bytes.as_slice() == b"RUST32") { return 19; }
+
+    // Simulate another app worker winning this private destination after staging.
+    let competing_target = OsStr::new("competing-fixture");
+    let competing = scratch.0.join(competing_target);
+    let Ok(signal) = DocumentOpenCancellation::new(&env, &vm) else { return 40 };
+    // SAFETY: the disposable Activity still owns the explicit read grant.
+    let Ok(Some(staged)) = (unsafe {
+        env.stage_received_image_import_with_open_cancel(context, &image, &dir, competing_target, 6, &signal)
+    }) else { return 41 };
+    if competing.exists() || fs::write(&competing, b"PRIVATE-EXISTING").is_err() {
+        return 42;
+    }
+    use std::os::unix::fs::MetadataExt;
+    let Ok(metadata) = fs::metadata(&competing) else { return 43 };
+    if !matches!(
+        staged.commit_if_absent(),
+        Err(lutin_android_bridge::native::AtomicFileCommitError::BeforePublish(error))
+            if error.kind() == std::io::ErrorKind::AlreadyExists
+    ) {
+        return 44;
+    }
+    if !fs::read(&competing).is_ok_and(|bytes| bytes.as_slice() == b"PRIVATE-EXISTING")
+        || !fs::metadata(&competing).is_ok_and(|after| {
+            after.dev() == metadata.dev() && after.ino() == metadata.ino()
+        })
+    {
+        return 45;
+    }
+    if !fs::read(&published).is_ok_and(|bytes| bytes.as_slice() == b"RUST32")
+        || !fs::read_dir(&scratch.0).is_ok_and(|entries| entries.count() == 2) {
+        return 46;
+    }
     0
 }
 
