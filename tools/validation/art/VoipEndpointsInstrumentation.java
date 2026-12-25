@@ -1263,6 +1263,15 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 int status = DocumentGrantClientFixture.awaitFinished();
                 if (status != 0) throw new IllegalStateException("cancelled image worker pipe: " + status);
                 result.putString("lutinrs_incoming_image_worker_pipe_cancelled", "verified image FIFO cancellation after resolver open leaves no stage or published file");
+            } else if ("imageErrorPipe".equals(documentGrantPhase)) {
+                DocumentGrantClientFixture.requireNoImageErrorPipeGrant(context);
+                DocumentGrantClientFixture.reset();
+                startActivitySync(new android.content.Intent(context, DocumentGrantClientFixture.class)
+                        .putExtra("imageErrorPipeFixture", true)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+                int status = DocumentGrantClientFixture.awaitFinished();
+                if (status != 0) throw new IllegalStateException("provider-rejected image pipe: " + status);
+                result.putString("lutinrs_incoming_image_worker_provider_error", "verified provider pipe error after partial bytes leaves no stage or publication");
             } else if ("take".equals(documentGrantPhase)) {
                 requireNoDocumentAccess(context);
                 DocumentGrantClientFixture.reset();

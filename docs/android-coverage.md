@@ -889,6 +889,12 @@ session, and verifies a typed read-cancellation result with no private
 stage or published output. It does not claim to interrupt arbitrary
 provider opens, regular-file reads, or a filesystem write in progress.
 
+A separate reliable provider fixture writes only three synthetic bytes
+and then closes its pipe with an error. The worker rejects the entire
+result even though it is within the byte budget; neither the private
+stage nor published target remains. This is an Android peer-status
+check, not image validation.
+
 ### Explicit single attachment through Android's chooser
 
 `MainThread::show_private_attachment_sharesheet` accepts a concrete MIME

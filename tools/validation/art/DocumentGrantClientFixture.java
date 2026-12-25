@@ -14,6 +14,7 @@ public final class DocumentGrantClientFixture extends Activity {
     static final Uri IMAGE_FILE = Uri.parse("content://dev.lutinrs.document.fixture.provider/synthetic-image-file");
     static final Uri IMAGE_PIPE = Uri.parse("content://dev.lutinrs.document.fixture.provider/synthetic-image-pipe");
     static final Uri IMAGE_IDLE_PIPE = Uri.parse("content://dev.lutinrs.document.fixture.provider/synthetic-idle-image-pipe");
+    static final Uri IMAGE_ERROR_PIPE = Uri.parse("content://dev.lutinrs.document.fixture.provider/synthetic-error-image-pipe");
     private static CountDownLatch destroyed;
     private static volatile int status;
 
@@ -50,6 +51,10 @@ public final class DocumentGrantClientFixture extends Activity {
         checkImageGrant(context, IMAGE_IDLE_PIPE, false);
     }
 
+    static void requireNoImageErrorPipeGrant(android.content.Context context) {
+        checkImageGrant(context, IMAGE_ERROR_PIPE, false);
+    }
+
     private static void checkImageGrant(android.content.Context context, Uri uri, boolean expectedRead) {
         int pid = android.os.Process.myPid(), uid = android.os.Process.myUid();
         boolean read = context.checkUriPermission(uri, pid, uid, Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -66,18 +71,21 @@ public final class DocumentGrantClientFixture extends Activity {
         boolean pipe = getIntent().getBooleanExtra("imagePipeFixture", false);
         boolean idle = getIntent().getBooleanExtra("imageIdlePipeFixture", false);
         boolean cancel = getIntent().getBooleanExtra("imageCancelPipeFixture", false);
-        Intent request = new Intent((idle || cancel) ? "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_IDLE_IMAGE_PIPE"
+        boolean providerError = getIntent().getBooleanExtra("imageErrorPipeFixture", false);
+        Intent request = new Intent(providerError ? "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_ERROR_IMAGE_PIPE"
+                : (idle || cancel) ? "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_IDLE_IMAGE_PIPE"
                 : pipe ? "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_IMAGE_PIPE"
                 : transfer ? "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_IMAGE_IMPORT"
                 : image ? "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_IMAGE_METADATA"
                 : "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_DOCUMENT")
                 .setComponent(new ComponentName("dev.lutinrs.document.fixture",
                         "dev.lutinrs.document.fixture.OfferActivity"));
-        if (idle || cancel) requireNoIdleImagePipeGrant(this);
+        if (providerError) requireNoImageErrorPipeGrant(this);
+        else if (idle || cancel) requireNoIdleImagePipeGrant(this);
         else if (pipe) requireNoImagePipeGrant(this);
         else if (transfer) requireNoImageFileGrant(this);
         else if (image) requireNoImageGrant(this);
-        startActivityForResult(request, cancel ? 36 : idle ? 35 : pipe ? 34 : transfer ? 33 : image ? 32 : 31);
+        startActivityForResult(request, providerError ? 37 : cancel ? 36 : idle ? 35 : pipe ? 34 : transfer ? 33 : image ? 32 : 31);
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
@@ -98,11 +106,12 @@ public final class DocumentGrantClientFixture extends Activity {
             } finally {
                 finish();
             }
-        } else if (requestCode >= 33 && requestCode <= 36) {
+        } else if (requestCode >= 33 && requestCode <= 37) {
             final int pipeMode = requestCode - 33;
             try {
                 if (resultCode != RESULT_OK || data == null) throw new IllegalStateException("missing image import result");
-                checkImageGrant(this, pipeMode >= 2 ? IMAGE_IDLE_PIPE : pipeMode == 1 ? IMAGE_PIPE : IMAGE_FILE, true);
+                checkImageGrant(this, pipeMode == 4 ? IMAGE_ERROR_PIPE
+                        : pipeMode >= 2 ? IMAGE_IDLE_PIPE : pipeMode == 1 ? IMAGE_PIPE : IMAGE_FILE, true);
                 if (stageDeliveredImage(this, data, true, pipeMode) != 0) throw new IllegalStateException("provider import admitted UI");
                 final Intent delivered = data;
                 new Thread(new Runnable() {

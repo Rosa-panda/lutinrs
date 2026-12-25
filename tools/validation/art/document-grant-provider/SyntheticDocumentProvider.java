@@ -18,7 +18,7 @@ public final class SyntheticDocumentProvider extends ContentProvider {
     @Override public boolean onCreate() { return true; }
     @Override public String getType(Uri uri) {
         if (OfferActivity.IMAGE_FILE.equals(uri) || OfferActivity.IMAGE_PIPE.equals(uri)
-                || OfferActivity.IMAGE_IDLE_PIPE.equals(uri)) return "image/png";
+                || OfferActivity.IMAGE_IDLE_PIPE.equals(uri) || OfferActivity.IMAGE_ERROR_PIPE.equals(uri)) return "image/png";
         return OfferActivity.DOCUMENT.equals(uri) ? "application/octet-stream" : null;
     }
     private ParcelFileDescriptor openSyntheticImageFile() throws FileNotFoundException {
@@ -40,6 +40,27 @@ public final class SyntheticDocumentProvider extends ContentProvider {
 
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         if (OfferActivity.IMAGE_FILE.equals(uri) && "r".equals(mode)) return openSyntheticImageFile();
+        if (OfferActivity.IMAGE_ERROR_PIPE.equals(uri) && "r".equals(mode)) {
+            ParcelFileDescriptor[] pipe = null;
+            try {
+                pipe = ParcelFileDescriptor.createReliablePipe();
+                // Os.write borrows the writer descriptor; closeWithError
+                // then sends the synthetic provider status to the receiver.
+                int count = android.system.Os.write(pipe[1].getFileDescriptor(), IMAGE_FILE_PAYLOAD, 0, 3);
+                if (count != 3) throw new IOException("short synthetic fixture write");
+                pipe[1].closeWithError("synthetic provider refused remaining bytes");
+                return pipe[0];
+            } catch (IOException | android.system.ErrnoException failure) {
+                if (pipe != null) {
+                    for (ParcelFileDescriptor fd : pipe) {
+                        try { fd.close(); } catch (IOException ignored) { }
+                    }
+                }
+                FileNotFoundException error = new FileNotFoundException("could not create error fixture pipe");
+                error.initCause(failure);
+                throw error;
+            }
+        }
         if (OfferActivity.IMAGE_IDLE_PIPE.equals(uri) && "r".equals(mode)) {
             ParcelFileDescriptor[] pipe = null;
             try {

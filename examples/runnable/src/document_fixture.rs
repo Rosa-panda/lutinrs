@@ -598,7 +598,9 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_stageDel
     let (Some(context), Some(intent)) = (NonNull::new(context), NonNull::new(intent)) else { return 2 };
     let Ok(intent) = (unsafe { env.borrow_intent(intent) }) else { return 3 };
     let Ok(IncomingImageShareResult::Image(image)) = intent.incoming_image_share() else { return 4 };
-    let expected_uri = if pipe_mode >= 2 {
+    let expected_uri = if pipe_mode == 4 {
+        "content://dev.lutinrs.document.fixture.provider/synthetic-error-image-pipe"
+    } else if pipe_mode >= 2 {
         "content://dev.lutinrs.document.fixture.provider/synthetic-idle-image-pipe"
     } else if pipe_mode == 1 {
         "content://dev.lutinrs.document.fixture.provider/synthetic-image-pipe"
@@ -632,6 +634,19 @@ extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_stageDel
     let scratch = Scratch(dir);
     let Ok(dir) = fs::File::open(&scratch.0) else { return 12 };
     let published = scratch.0.join(target);
+    if pipe_mode == 4 {
+        let Ok(session) = DocumentPipeImportSession::new(&env, &vm) else { return 35 };
+        let limits = DocumentPipeImportLimits { byte_limit: 6, readiness_budget: std::time::Duration::from_secs(2) };
+        // SAFETY: the separate synthetic provider grants this URI only to
+        // the held receiver. The worker owns the read and destination.
+        if !matches!(unsafe {
+            env.stage_received_image_pipe_with_session(context, &image, &dir, target, limits, &session)
+        }, Err(SharedImageStageError::Import(DocumentImportError::ProviderReportedReadError)))
+                || published.exists() || env.exception_pending() != Ok(false) {
+            return 36;
+        }
+        return if fs::read_dir(&scratch.0).is_ok_and(|mut entries| entries.next().is_none()) { 0 } else { 37 };
+    }
     if pipe_mode == 3 {
         use lutin_android_bridge::raw::android::DocumentOpenCancelRequest;
         let Ok(session) = DocumentPipeImportSession::new(&env, &vm) else { return 32 };
