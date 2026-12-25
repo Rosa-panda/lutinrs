@@ -794,6 +794,9 @@ checks encoded and literal paths, a rejected neighbor, and zero opens.
 
 ### Inspect one incoming image share without opening content
 
+For an App workflow from delivery through private quarantine, see the
+[incoming image import guide](incoming-image-import.md).
+
 `ActivityIntent::incoming_image_share` inspects only an already-delivered
 single ACTION_SEND with an image MIME hint and explicit EXTRA_STREAM.
 It follows AndroidX's API 34 typed-getter floor and independently checks

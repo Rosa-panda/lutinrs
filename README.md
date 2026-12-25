@@ -114,6 +114,7 @@ Git dependencies and the reproducible build and device-acceptance commands.
 
 | If your app needs… | Start here | Ownership contract |
 | --- | --- | --- |
+| Receive an image share into a private worker stage | [Incoming image import](docs/incoming-image-import.md) | Confirm selection, keep the temporary grant alive, bound the transfer, and validate before accepting the image |
 | A Rust endpoint behind an Android Service | [App-private Services and Binder](docs/native-app-service.md) | Exact non-exported component; no ServiceManager publication; retain independent parcels and descriptors explicitly |
 | Graphics data on another Rust worker | [Native hardware-buffer channel](docs/native-hardware-channel.md) | Owned handles on an unnamed same-app socket; pixel data is not copied by the handoff and CPU/GPU synchronization is separate |
 | Memory and configuration notifications | [Application callbacks and memory hints](docs/native-app-trim.md) | Exact Application, explicit unregister, and copied configuration values; callback and memory-hint acceptance are not RAM measurements |
