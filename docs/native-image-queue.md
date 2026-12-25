@@ -475,3 +475,16 @@ and [AOSP's SkCodec frame-info implementation](https://android.googlesource.com/
 define the struct and policy values. Four installed NDK ABIs are compiled
 against those getters. A synthetic API 35 GIF checks the full source canvas,
 two exact subrectangles and prior-frame disposal against known composite pixels.
+
+`NativeImageAnimation::next_frame_with_source_damage` also returns up to
+two conservative source-coordinate regions. It reports the previous frame
+rectangle if Android restores it to background or previous state, plus the
+new frame rectangle. Two distant regions stay separate, so the consumer
+isn't forced to repaint the area between them. The first read, rewind,
+a switch from regular decoding, or a policy the library doesn't recognize
+uses the complete encoded canvas. This is useful for a consumer reusing
+the immediately preceding image; if a consumer skips a presented frame it
+must accumulate the skipped regions or refresh its complete image.
+Any conversion to output coordinates must account for scaling, filtering,
+crop and orientation. The library does not skip Android's native decoding
+or promise exact pixel damage or performance gains.

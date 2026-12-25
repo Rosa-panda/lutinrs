@@ -173,7 +173,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified native PNG PNG16 JPEG WebP") { native_image_encode++ }
             $3 == pid && index($0, "LutinRS verified native sealed PNG codec handoff") { native_sealed_image_encode++ }
             $3 == pid && index($0, "LutinRS verified native sampled and cropped RGBA decode with separate budgets") { native_image_sample++ }
-            $3 == pid && index($0, "LutinRS verified native GIF encoded frame metadata, prior-frame restoration and rewind") { native_image_animation++ }
+            $3 == pid && index($0, "LutinRS verified native GIF encoded metadata, disjoint source damage, restoration and rewind") { native_image_animation++ }
             $3 == pid && index($0, "LutinRS verified native sRGB Display P3 and extended-linear F16 data spaces") { native_image_srgb++ }
             $3 == pid && index($0, "LutinRS verified direct PNG file decode after atomic publication") { native_image_file++ }
             $3 == pid && index($0, "LutinRS verified native thermal listener lifecycle") { thermal_native++ }
@@ -391,7 +391,7 @@ check_callback() {
             $3 == pid && index($0, "LutinRS verified native PNG PNG16 JPEG WebP") { native_image_encode++ }
             $3 == pid && index($0, "LutinRS verified native sealed PNG codec handoff") { native_sealed_image_encode++ }
             $3 == pid && index($0, "LutinRS verified native sampled and cropped RGBA decode with separate budgets") { native_image_sample++ }
-            $3 == pid && index($0, "LutinRS verified native GIF encoded frame metadata, prior-frame restoration and rewind") { native_image_animation++ }
+            $3 == pid && index($0, "LutinRS verified native GIF encoded metadata, disjoint source damage, restoration and rewind") { native_image_animation++ }
             $3 == pid && index($0, "LutinRS verified native sRGB Display P3 and extended-linear F16 data spaces") { native_image_srgb++ }
             $3 == pid && index($0, "LutinRS verified direct PNG file decode after atomic publication") { native_image_file++ }
             $3 == pid && index($0, "LutinRS verified native thermal listener lifecycle") { thermal_native++ }
@@ -659,7 +659,7 @@ check_activity_replacement_log() {
             $3 == pid && index($0, "LutinRS verified native PNG PNG16 JPEG WebP") { native_image_encode++ }
             $3 == pid && index($0, "LutinRS verified native sealed PNG codec handoff") { native_sealed_image_encode++ }
             $3 == pid && index($0, "LutinRS verified native sampled and cropped RGBA decode with separate budgets") { native_image_sample++ }
-            $3 == pid && index($0, "LutinRS verified native GIF encoded frame metadata, prior-frame restoration and rewind") { native_image_animation++ }
+            $3 == pid && index($0, "LutinRS verified native GIF encoded metadata, disjoint source damage, restoration and rewind") { native_image_animation++ }
             $3 == pid && index($0, "LutinRS verified native sRGB Display P3 and extended-linear F16 data spaces") { native_image_srgb++ }
             $3 == pid && index($0, "LutinRS verified direct PNG file decode after atomic publication") { native_image_file++ }
             $3 == pid && index($0, "LutinRS verified native thermal listener lifecycle") { thermal_native++ }
@@ -971,7 +971,7 @@ check_plain_cloud_launch() {
             $3 == pid && index($0, "LutinRS verified native PNG PNG16 JPEG WebP") { native_image_encode++ }
             $3 == pid && index($0, "LutinRS verified native sealed PNG codec handoff") { native_sealed_image_encode++ }
             $3 == pid && index($0, "LutinRS verified native sampled and cropped RGBA decode with separate budgets") { native_image_sample++ }
-            $3 == pid && index($0, "LutinRS verified native GIF encoded frame metadata, prior-frame restoration and rewind") { native_image_animation++ }
+            $3 == pid && index($0, "LutinRS verified native GIF encoded metadata, disjoint source damage, restoration and rewind") { native_image_animation++ }
             $3 == pid && index($0, "LutinRS verified native sRGB Display P3 and extended-linear F16 data spaces") { native_image_srgb++ }
             $3 == pid && index($0, "LutinRS verified direct PNG file decode after atomic publication") { native_image_file++ }
             $3 == pid && index($0, "LutinRS verified native thermal listener lifecycle") { thermal_native++ }

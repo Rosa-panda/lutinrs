@@ -338,6 +338,64 @@ pub struct AnimatedFrameMetadata {
     pub may_have_alpha_in_rect: bool,
 }
 
+/// Up to two conservative rectangles in the encoded canvas. Account for
+/// sampling, crop and filters before applying them to decoded output.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AnimatedSourceDamage {
+    regions: [EncodedAnimationFrameRect; 2],
+    count: usize,
+}
+
+impl AnimatedSourceDamage {
+    pub fn regions(&self) -> &[EncodedAnimationFrameRect] { &self.regions[..self.count] }
+
+    #[cfg(any(target_os = "android", test))]
+    fn after(current: AnimatedFrameMetadata, previous: Option<AnimatedFrameMetadata>) -> Self {
+        let empty = EncodedAnimationFrameRect { left: 0, top: 0, right: 0, bottom: 0 };
+        let mut damage = Self { regions: [empty; 2], count: 0 };
+        let Some(previous) = previous.filter(|previous| {
+            previous.source_width == current.source_width
+                && previous.source_height == current.source_height
+                && !matches!(previous.disposal, AnimatedFrameDisposal::Unrecognized(_))
+                && !matches!(current.blend, AnimatedFrameBlend::Unrecognized(_))
+        }) else {
+            damage.push(EncodedAnimationFrameRect { right: current.source_width, bottom: current.source_height, ..empty });
+            return damage;
+        };
+        // Android's disposal affects the previous rectangle before blending.
+        if previous.disposal != AnimatedFrameDisposal::Keep {
+            damage.push(previous.source_rect);
+        }
+        damage.push(current.source_rect);
+        damage
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    fn push(&mut self, region: EncodedAnimationFrameRect) {
+        if region.left < region.right && region.top < region.bottom && !self.regions().contains(&region) {
+            self.regions[self.count] = region;
+            self.count += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn animated_damage_keeps_disjoint_restore_and_update_regions() {
+    let left = EncodedAnimationFrameRect { left: 0, top: 0, right: 1, bottom: 2 };
+    let right = EncodedAnimationFrameRect { left: 7, top: 7, right: 8, bottom: 8 };
+    let older = validate_animation_metadata([8, 8], left, 3, 1, true).unwrap();
+    let next = validate_animation_metadata([8, 8], right, 1, 2, false).unwrap();
+    let full = EncodedAnimationFrameRect { left: 0, top: 0, right: 8, bottom: 8 };
+    assert_eq!(AnimatedSourceDamage::after(next, Some(older)).regions(), &[left, right]);
+    assert_eq!(AnimatedSourceDamage::after(next, None).regions(), &[full]);
+    assert_eq!(AnimatedSourceDamage::after(next,
+        Some(AnimatedFrameMetadata { disposal: AnimatedFrameDisposal::Unrecognized(99), ..older })).regions(), &[full]);
+    assert_eq!(AnimatedSourceDamage::after(next,
+        Some(AnimatedFrameMetadata { disposal: AnimatedFrameDisposal::Keep, ..older })).regions(), &[right]);
+    assert_eq!(AnimatedSourceDamage::after(older, Some(older)).regions(), &[left]);
+}
+
 #[cfg(any(target_os = "android", test))]
 fn validate_animation_metadata(
     [width, height]: [i32; 2], rect: EncodedAnimationFrameRect, disposal: i32, blend: i32, alpha: bool,
@@ -395,7 +453,7 @@ pub enum AnimatedImageRepeat {
 #[cfg(target_os = "android")]
 mod android {
     use super::{
-        AnimatedFrameMetadata, AnimatedImageRepeat, DecodedAlphaMode, DecodedColorSpace, DecodedHardwareRgba, ImageCrop,
+        AnimatedFrameMetadata, AnimatedSourceDamage, AnimatedImageRepeat, DecodedAlphaMode, DecodedColorSpace, DecodedHardwareRgba, ImageCrop,
         EncodedAnimationFrameRect, validate_animation_metadata,
         ImageDecodeError, ImageDecodeTargetSpace, PackedRgba10, RgbaDecodeLayout,
         SampledImageDecode, ImageHeaderAlpha, NativeImageSourceHeader, header_size_within_limit,
@@ -1219,6 +1277,7 @@ mod android {
                 repeat,
                 state: AnimationState::First,
                 source_dimensions: None,
+                previous_damage_frame: None,
             })
         }
 
@@ -1320,11 +1379,18 @@ mod android {
         repeat: AnimatedImageRepeat,
         state: AnimationState,
         source_dimensions: Option<[i32; 2]>,
+        previous_damage_frame: Option<AnimatedFrameMetadata>,
     }
 
     pub struct NativeAnimatedImageFrame<'frame> {
         pub duration: Duration,
         pub pixels: DecodedRgba<'frame>,
+    }
+
+    pub struct NativeAnimatedFrameUpdate<'frame> {
+        pub frame: NativeAnimatedImageFrame<'frame>,
+        pub metadata: AnimatedFrameMetadata,
+        pub source_damage: AnimatedSourceDamage,
     }
 
     impl NativeImageAnimation<'_, '_> {
@@ -1334,6 +1400,7 @@ mod android {
 
         /// Explicitly go back to the first frame, including after an error.
         pub fn rewind(&mut self) -> Result<(), ImageDecodeError> {
+            self.previous_damage_frame = None;
             self.state = AnimationState::Faulted;
             check("AImageDecoder_rewind", unsafe {
                 (self.api.rewind)(self.decoder.handle.raw.as_ptr())
@@ -1348,7 +1415,10 @@ mod android {
         pub fn next_frame(
             &mut self,
         ) -> Result<Option<NativeAnimatedImageFrame<'_>>, ImageDecodeError> {
-            Ok(self.next_with(|_| Ok(()))?.map(|(frame, ())| frame))
+            Ok(self.next_with(|animation| {
+                animation.previous_damage_frame = None;
+                Ok(())
+            })?.map(|(frame, ())| frame))
         }
 
         /// Decode the next composited frame and return its encoded-frame
@@ -1358,7 +1428,28 @@ mod android {
             &mut self,
         ) -> Result<Option<(NativeAnimatedImageFrame<'_>, AnimatedFrameMetadata)>, ImageDecodeError> {
             let metadata = self.api.metadata.ok_or(ImageDecodeError::Unavailable)?;
-            self.next_with(|animation| animation.frame_metadata(metadata))
+            self.next_with(|animation| {
+                animation.previous_damage_frame = None;
+                animation.frame_metadata(metadata)
+            })
+        }
+
+        /// Conservatively report source changes including the preceding
+        /// frame's disposal. Use consecutively with a consumer that kept
+        /// the prior composited frame. The first call, rewind, switching
+        /// read modes, or unknown policy uses the full encoded canvas.
+        pub fn next_frame_with_source_damage(
+            &mut self,
+        ) -> Result<Option<NativeAnimatedFrameUpdate<'_>>, ImageDecodeError> {
+            let metadata = self.api.metadata.ok_or(ImageDecodeError::Unavailable)?;
+            let update = self.next_with(|animation| {
+                let frame = animation.frame_metadata(metadata)?;
+                let damage = AnimatedSourceDamage::after(frame, animation.previous_damage_frame.replace(frame));
+                Ok((frame, damage))
+            })?;
+            Ok(update.map(|(frame, (metadata, source_damage))| NativeAnimatedFrameUpdate {
+                frame, metadata, source_damage,
+            }))
         }
 
         fn frame_metadata(&mut self, metadata: FrameMetadataApi) -> Result<AnimatedFrameMetadata, ImageDecodeError> {
@@ -1708,7 +1799,7 @@ mod android {
 
 #[cfg(target_os = "android")]
 pub use android::{
-    DecodedPackedRgba, DecodedRgba, DecodedRgbaF16, NativeAnimatedImageFrame,
+    DecodedPackedRgba, DecodedRgba, DecodedRgbaF16, NativeAnimatedFrameUpdate, NativeAnimatedImageFrame,
     NativeF16ImageDecoder, NativeImageAnimation, NativeImageDecoder, NativeImageSource, NativePackedImageDecoder,
     probe_native_image_source_header, probe_native_image_source_header_from_file,
 };

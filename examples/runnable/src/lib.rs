@@ -3719,9 +3719,18 @@ fn verify_native_animation_decode() -> Result<(), Box<dyn std::error::Error>> {
             EncodedAnimationFrameRect { left: 3, top: 2, right: 4, bottom: 3 },
         ];
         for (index, (millis, rect)) in [120, 220, 340].into_iter().zip(rectangles).enumerate() {
-            let (frame, metadata) = animation
-                .next_frame_with_metadata()?
+            let update = animation.next_frame_with_source_damage()?
                 .ok_or("missing native animation frame")?;
+            let frame = update.frame;
+            let metadata = update.metadata;
+            let expected_damage = match index {
+                0 => &rectangles[..1],
+                1 => &rectangles[1..2],
+                _ => &rectangles[1..3],
+            };
+            if update.source_damage.regions() != expected_damage {
+                return Err("native GIF damage omitted the previous frame's restore or joined disjoint rectangles".into());
+            }
             let disposal = if index == 1 { AnimatedFrameDisposal::RestorePrevious } else { AnimatedFrameDisposal::Keep };
             if metadata.source_rect != rect || [metadata.source_width, metadata.source_height] != [4, 3]
                 || metadata.disposal != disposal
@@ -3757,9 +3766,12 @@ fn verify_native_animation_decode() -> Result<(), Box<dyn std::error::Error>> {
             return Err("native animation did not remain ended".into());
         }
         animation.rewind()?;
-        let first = animation
-            .next_frame()?
+        let (first, first_metadata) = animation
+            .next_frame_with_metadata()?
             .ok_or("native animation rewind lost first frame")?;
+        if first_metadata.source_rect != rectangles[0] {
+            return Err("native animation rewind lost first frame metadata".into());
+        }
         if first.duration != Duration::from_millis(120)
             || !first.pixels.row(2).is_some_and(|row| {
                 row.as_chunks::<4>()
@@ -3772,11 +3784,21 @@ fn verify_native_animation_decode() -> Result<(), Box<dyn std::error::Error>> {
                 "native animation rewind leaked pixels from the previous play-through".into(),
             );
         }
+        let mixed = animation.next_frame_with_source_damage()?
+            .ok_or("native animation changed read mode and lost a frame")?;
+        if mixed.metadata.source_rect != rectangles[1] || mixed.source_damage.regions() != &rectangles[..1] {
+            return Err("native animation assumed repaint continuity across different read modes".into());
+        }
+        animation.rewind()?;
+        let reset = animation.next_frame_with_source_damage()?.ok_or("animation damage rewind lost first frame")?;
+        if reset.source_damage.regions() != &rectangles[..1] {
+            return Err("native animation rewind did not reset source damage".into());
+        }
     }
     if output[56..] != [0x7f; 4] {
         return Err("native animation wrote past the authorized output span".into());
     }
-    log::info!("LutinRS verified native GIF encoded frame metadata, prior-frame restoration and rewind");
+    log::info!("LutinRS verified native GIF encoded metadata, disjoint source damage, restoration and rewind");
     Ok(())
 }
 
