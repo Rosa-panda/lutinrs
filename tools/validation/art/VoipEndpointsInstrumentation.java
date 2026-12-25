@@ -872,6 +872,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     private static native long readClipboardImageOffer(Activity activity);
     private static native int checkImagePasteUri(Activity activity, long previousTime);
     private static native int checkPrivateShareProvider(Activity activity);
+    private static native int checkPrivateSharePath(Activity activity);
     private boolean disposableClipboardFixture;
 
     private static boolean verifyOwnSyntheticClipboardOffer(Activity activity) {
@@ -1051,6 +1052,11 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 if (providerStatus != 0)
                     throw new IllegalStateException("private share provider fixture failed: " + providerStatus);
                 result.putString("lutinrs_private_share_provider", "verified own path-only and no-grant manifest metadata without opening a provider");
+                int opens = ClipboardUriFixtureProvider.OPENS.get();
+                int pathStatus = checkPrivateSharePath(foreground);
+                if (pathStatus != 0 || ClipboardUriFixtureProvider.OPENS.get() != opens)
+                    throw new IllegalStateException("private share path fixture failed: " + pathStatus);
+                result.putString("lutinrs_private_share_path", "verified one exact decoded Android grant path and rejected its neighbor without provider opens");
             }
             if (rustFocus[0] != 0) throw new IllegalStateException("Rust focus-only request " + rustFocus[0]);
             if (!displayModes[0]) throw new IllegalStateException("Rust display mode catalog differs from SDK");

@@ -806,7 +806,7 @@ extern "system" fn Java_JniSmoke_privateShareProvider(
     _: *mut c_void,
     activity: *mut c_void,
 ) -> i32 {
-    use raw::android::PrivateShareProvider;
+    use raw::android::{PrivateSharePath, PrivateShareProvider};
     // SAFETY: exact verified JVM fixture uses an in-memory PackageManager.
     let env = unsafe { Env::from_raw(ptr) }.unwrap();
     let activity = NonNull::new(activity).unwrap();
@@ -823,6 +823,17 @@ extern "system" fn Java_JniSmoke_privateShareProvider(
         ("0@dev.lutinrs.fixture.files", PrivateShareProvider::Unavailable),
     ] {
         if unsafe { env.private_share_provider(activity, authority) } != Ok(expected) { return 1; }
+    }
+    for (uri, expected) in [
+        ("content://dev.lutinrs.fixture.pathOnly/one", PrivateSharePath::ManifestAllowsPath),
+        ("content://dev.lutinrs.fixture.pathOnly/%6fne", PrivateSharePath::ManifestAllowsPath),
+        ("content://dev.lutinrs.fixture.pathOnly/one-extra", PrivateSharePath::NotInDeclaredGrantPaths),
+        ("content://dev.lutinrs.fixture.pathOnly/one?variant", PrivateSharePath::Unavailable),
+        ("content://dev.lutinrs.fixture.nogrant/one", PrivateSharePath::Unavailable),
+        ("content://dev.other.files/one", PrivateSharePath::Unavailable),
+        ("content://dev.lutinrs.fixture.files/anything", PrivateSharePath::ManifestAllowsPath),
+    ] {
+        if unsafe { env.private_share_path(activity, uri) } != Ok(expected) { return 2; }
     }
     0
 }

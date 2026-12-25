@@ -782,6 +782,16 @@ unrestricted provider. Host CheckJNI exercises metadata-only fixtures;
 the API 35 fixture compares its two own providers, one with an exact path
 grant and one with none, without opening either.
 
+`Env::private_share_path` extends this preflight to a single bounded
+attachment URI. It rejects query/fragment variants and foreign providers,
+uses Android `Uri.getPath()` decoding, and tests only the provider's
+returned `PatternMatcher` instances (up to 64). This follows the
+[Android 15 URI grant path check](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/services/core/java/com/android/server/uri/UriGrantsManagerService.java#L1216-L1227)
+without granting any permissions. A path match does not open the
+provider, guarantee that a file exists, approve a recipient, or check
+any of Android's later runtime policies. The disposable ART fixture
+checks encoded and literal paths, a rejected neighbor, and zero opens.
+
 ### Explicit text sharing through Android's chooser
 
 The main-thread helper can open the Android Sharesheet for an explicit

@@ -13,6 +13,9 @@ public final class Uri {
     }
     @Override public int hashCode() { return text.hashCode(); }
     @Override public String toString() { return text; }
+    public String getPath() {
+        return java.net.URI.create(text).getPath();
+    }
     public String getScheme() {
         int colon = text.indexOf(':');
         return colon < 0 ? null : text.substring(0, colon);

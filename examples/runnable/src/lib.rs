@@ -9282,6 +9282,28 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_checkP
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_checkPrivateSharePath(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    activity: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::android::PrivateSharePath;
+    // SAFETY: actual JNI frame for own disposable emulator fixture.
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return -1 };
+    let Some(activity) = NonNull::new(activity) else { return -2 };
+    for (index, (uri, expected)) in [
+        ("content://dev.lutinrs.runnable.fixture.clipboard/one-synthetic-uri", PrivateSharePath::ManifestAllowsPath),
+        ("content://dev.lutinrs.runnable.fixture.clipboard/%6fne-synthetic-uri", PrivateSharePath::ManifestAllowsPath),
+        ("content://dev.lutinrs.runnable.fixture.clipboard/one-synthetic-uri-neighbor", PrivateSharePath::NotInDeclaredGrantPaths),
+        ("content://dev.lutinrs.runnable.fixture.save/synthetic", PrivateSharePath::Unavailable),
+        ("content://dev.lutinrs.runnable.fixture.clipboard/one-synthetic-uri?variant", PrivateSharePath::Unavailable),
+    ].into_iter().enumerate() {
+        if unsafe { env.private_share_path(activity, uri) } != Ok(expected) { return index as i32 + 1; }
+    }
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_checkImagePasteUri(
     ptr: *mut c_void,
     _: *mut c_void,
