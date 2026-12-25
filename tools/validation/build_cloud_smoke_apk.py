@@ -28,6 +28,7 @@ VOIP_INERT_SERVICE = f"{PACKAGE}.InertTelecomBindingService"
 DOCUMENT_PROVIDER = f"{PACKAGE}.DocumentSaveFixtureProvider"
 DOCUMENT_GRANT_CLIENT = f"{PACKAGE}.DocumentGrantClientFixture"
 AUDIO_FOCUS_CLIENT = f"{PACKAGE}.AudioFocusFixtureActivity"
+PERMISSION_CLIENT = f"{PACKAGE}.CloudPermissionActivity"
 DOCUMENT_AUTHORITY = f"{PACKAGE}.fixture.save"
 CLIPBOARD_PROVIDER = f"{PACKAGE}.ClipboardUriFixtureProvider"
 CLIPBOARD_AUTHORITY = f"{PACKAGE}.fixture.clipboard"
@@ -254,6 +255,9 @@ def build(source, callback, cli, sdk, platform, abi, output, voip_art=False, not
         if voip_art:
             classes.append(("classes4.dex", "cloud-telecom-binding.toml", VOIP_INERT_SERVICE,
                             "Landroid/telecom/ConnectionService;"))
+        if notification_art:
+            classes.append(("classes5.dex", "cloud-permission-activity.toml", PERMISSION_CLIENT,
+                            "Landroid/app/Activity;"))
         for filename, spec, class_name, superclass in classes:
             dex = root / filename
             run(cli, "emit", spec_root / spec, "-o", dex)
@@ -285,6 +289,8 @@ def build(source, callback, cli, sdk, platform, abi, output, voip_art=False, not
             f'android:enableOnBackInvokedCallback="true" />'
             if voip_art else ""
         )
+        if notification_art:
+            client += f'<activity android:name="{PERMISSION_CLIENT}" android:exported="false" />'
         manifest.write_text(MANIFEST.replace("<!--instrumentation-fixtures-->", instruments)
                             .replace("<!--private-provider-fixture-->", provider)
                             .replace("<!--private-document-grant-client-->", client)
@@ -341,9 +347,11 @@ def build(source, callback, cli, sdk, platform, abi, output, voip_art=False, not
         tree = run(sdk / "aapt", "dump", "xmltree", signed, "AndroidManifest.xml", capture=True)
         check_receiver_manifest(tree, badging, notification_art=notification_art)
         activities = re.findall(r"(?m)^ *E: activity[^\n]*\n((?: +A:[^\n]*\n)*)", tree)
-        for client_name in (DOCUMENT_GRANT_CLIENT, AUDIO_FOCUS_CLIENT):
+        for client_name, enabled in ((DOCUMENT_GRANT_CLIENT, voip_art),
+                                     (AUDIO_FOCUS_CLIENT, voip_art),
+                                     (PERMISSION_CLIENT, notification_art)):
             matches = [x for x in activities if client_name in x]
-            if len(matches) != int(voip_art) or any(
+            if len(matches) != int(enabled) or any(
                 not re.search(r"android:exported[^=]*=\(type 0x12\)0x0(?:\s|$)", x) for x in matches
             ):
                 raise ValueError(f"unexpected disposable client Activity: {client_name}")

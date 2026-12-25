@@ -1107,6 +1107,44 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         }
     }
 
+    private static native int beginGeneratedPermissionFixture(Activity activity);
+    private static native int generatedPermissionFixtureStatus();
+
+    private void checkGeneratedNotificationCallback(Context context) {
+        final Activity fixture = startActivitySync(new android.content.Intent()
+                .setClassName(context, "dev.lutinrs.runnable.CloudPermissionActivity")
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+        try {
+            final int[] start = {-1};
+            runOnMainSync(new Runnable() {
+                @Override public void run() {
+                    start[0] = beginGeneratedPermissionFixture(fixture);
+                }
+            });
+            if (start[0] != 0)
+                throw new IllegalStateException("generated permission request did not start: " + start[0]);
+            long deadline = android.os.SystemClock.elapsedRealtime() + 6000;
+            int status;
+            while ((status = generatedPermissionFixtureStatus()) == 1
+                    && android.os.SystemClock.elapsedRealtime() < deadline) {
+                android.os.SystemClock.sleep(20);
+            }
+            waitForIdleSync();
+            if (status != 2 || generatedPermissionFixtureStatus() != 2
+                    || context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                            != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                throw new IllegalStateException("generated permission callback did not match: " + status);
+            }
+        } finally {
+            runOnMainSync(new Runnable() {
+                @Override public void run() {
+                    fixture.finish();
+                }
+            });
+            waitForIdleSync();
+        }
+    }
+
     private void runNotificationLedgerFixture() {
         Bundle result = new Bundle();
         int code = Activity.RESULT_CANCELED;
@@ -1179,6 +1217,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 checkAlreadyGrantedNotificationCallback(context);
                 result.putString("lutinrs_permission_full_code",
                         "verified Android delivered the full permission request code for an already granted app permission");
+                checkGeneratedNotificationCallback(context);
+                result.putString("lutinrs_permission_generated_activity",
+                        "verified framework permission callback dispatched directly to Rust through a generated Activity");
             } else {
                 throw new IllegalStateException("unknown notification fixture phase");
             }

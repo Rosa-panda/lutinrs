@@ -1,0 +1,10 @@
+# Disposable notification CI profile only. No app-written Java Activity.
+kind = "manifest-class"
+class = "Ldev/lutinrs/runnable/CloudPermissionActivity;"
+superclass = "Landroid/app/Activity;"
+library = "lutinrs_runnable_demo"
+
+[[methods]]
+name = "onRequestPermissionsResult"
+params = ["I", "[Ljava/lang/String;", "[I"]
+ret = "V"

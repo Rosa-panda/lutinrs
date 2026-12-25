@@ -21,4 +21,5 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_notification_expanded_text=ve
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_notification_update_alert=verified opted notification replacement flag and unchanged default on the own ledger' <<< "$granted")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_notification_activity_tap=verified own immutable Activity tap tokens distinguish request codes and retain replacement identity without dispatch' <<< "$granted")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_permission_full_code=verified Android delivered the full permission request code for an already granted app permission' <<< "$granted")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_permission_generated_activity=verified framework permission callback dispatched directly to Rust through a generated Activity' <<< "$granted")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$granted")" = 1

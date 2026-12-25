@@ -1,5 +1,9 @@
 use lutin_android_bridge::raw::{android::NotificationChannelGroupState, Env, Error};
-use std::{ffi::c_void, ptr::NonNull};
+use std::{
+    ffi::c_void,
+    ptr::NonNull,
+    sync::atomic::{AtomicI32, Ordering},
+};
 
 #[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkNativeNotificationChannel(
@@ -128,4 +132,78 @@ extern "system" fn Java_dev_lutinrs_runnable_AudioFocusFixtureActivity_decodeNot
         return 3;
     }
     0
+}
+
+const GENERATED_PERMISSION_REQUEST: i32 = 0x3fed_0102;
+// 0: untouched, 1: awaiting callback, 2: checked success, 3: wrong result, 4: duplicate.
+static GENERATED_PERMISSION_STATE: AtomicI32 = AtomicI32::new(0);
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_beginGeneratedPermissionFixture(
+    raw: *mut c_void,
+    _: *mut c_void,
+    activity: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::android::PermissionState;
+    let (Ok(env), Some(activity)) = (unsafe { Env::from_raw(raw) }, NonNull::new(activity)) else {
+        return 1;
+    };
+    let Ok(Some(main)) = env.android_main_thread() else {
+        return 2;
+    };
+    if unsafe { env.self_permission(activity, TEST_PERMISSION) } != Ok(PermissionState::Granted) {
+        return 3;
+    }
+    if GENERATED_PERMISSION_STATE
+        .compare_exchange(0, 1, Ordering::Release, Ordering::Relaxed)
+        .is_err()
+    {
+        return 4;
+    }
+    if unsafe { main.request_permissions(activity, &[TEST_PERMISSION], GENERATED_PERMISSION_REQUEST) }
+        .is_err()
+    {
+        GENERATED_PERMISSION_STATE.store(3, Ordering::Release);
+        return 5;
+    }
+    0
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_CloudPermissionActivity_onRequestPermissionsResult(
+    raw: *mut c_void,
+    _: *mut c_void,
+    code: i32,
+    names: *mut c_void,
+    states: *mut c_void,
+) {
+    use lutin_android_bridge::raw::android::PermissionState;
+    let matches = (|| {
+        let env = unsafe { Env::from_raw(raw) }.ok()?;
+        let names = NonNull::new(names)?;
+        let states = NonNull::new(states)?;
+        let result = unsafe { env.borrow_platform_permission_results(code, names, states, 1) }.ok()?;
+        Some(
+            result.request_code == GENERATED_PERMISSION_REQUEST
+                && matches!(
+                    result.decisions.as_slice(),
+                    [entry] if entry.permission == TEST_PERMISSION
+                        && entry.state == PermissionState::Granted
+                ),
+        )
+    })() == Some(true);
+    if GENERATED_PERMISSION_STATE
+        .compare_exchange(1, if matches { 2 } else { 3 }, Ordering::Release, Ordering::Relaxed)
+        .is_err()
+    {
+        GENERATED_PERMISSION_STATE.store(4, Ordering::Release);
+    }
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_generatedPermissionFixtureStatus(
+    _: *mut c_void,
+    _: *mut c_void,
+) -> i32 {
+    GENERATED_PERMISSION_STATE.load(Ordering::Acquire)
 }

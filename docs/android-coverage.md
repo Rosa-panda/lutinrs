@@ -1085,7 +1085,13 @@ rejection, an empty completion, and mismatched arrays. This is an array
 decoder test. The [API 35 instrumentation](../tools/validation/art/check-notification-ledger.sh)
 reuses the disposable APK's pre-existing notification grant, requests the
 already-granted permission from Rust and checks the full code in Android's
-actual callback. It does not automate a prompt or verify physical devices.
+actual callback. A second private Activity in that same opt-in APK is
+generated as DEX from [its manifest-class spec](../tools/lutinrs/specs/cloud-permission-activity.toml);
+Android dispatches the public override directly to the Rust JNI export.
+Only the instrumentation observer is Java. This does not retrofit the
+framework's unmodified NativeActivity or implement a consent UI. See the
+[AOSP DEX format](https://source.android.com/docs/core/runtime/dex-format).
+Neither fixture automates a prompt or verifies physical devices.
 
 ### Android clock domains
 
