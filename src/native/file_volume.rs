@@ -13,6 +13,20 @@ pub struct AppFileAllocation {
     pub preferred_io_bytes: u64,
 }
 
+/// The post-sync allocation snapshot exceeded the caller's publication cap.
+/// Downcast the cause of `AtomicFileCommitError::BeforePublish` to inspect it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AppFileAllocationLimitExceeded {
+    pub limit_bytes: u64,
+    pub observed_bytes: u64,
+}
+impl core::fmt::Display for AppFileAllocationLimitExceeded {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "reported file allocation {} exceeds publication cap {}", self.observed_bytes, self.limit_bytes)
+    }
+}
+impl std::error::Error for AppFileAllocationLimitExceeded {}
+
 impl AppFileAllocation {
     /// Sample one ordinary file by descriptor. No file contents, seeks,
     /// paths, volume scan, mount traversal, or synchronization.

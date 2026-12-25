@@ -80,3 +80,12 @@ The report does not read bytes, seek or synchronize. The API 35 fixture
 compares a synthetic sparse cache file with Android's
 [Os.fstat](https://developer.android.com/reference/android/system/Os#fstat(java.io.FileDescriptor))
 on the same descriptor. No hardware space or efficiency measurement.
+
+`AtomicAppFile::commit_if_absent_with_allocated_limit` applies a caller's
+allocated-byte cap at publication, after syncing the private inode and
+before the atomic no-replace rename. A rejected stage is dropped, and a
+potential existing target is untouched. This is not a quota or a bound
+on space used while staging. A post-rename directory-sync error still means
+the file may already be published. See Linux's separate
+[file and directory sync requirements](https://man7.org/linux/man-pages/man2/fsync.2.html)
+and the [no-replace rename](https://man7.org/linux/man-pages/man2/rename.2.html).

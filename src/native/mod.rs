@@ -25,7 +25,7 @@ pub use sparse_file::{AppFileDataRange, PublishedSparseFile};
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_arch = "x86_64", target_pointer_width = "64", target_env = "gnu")))]
 mod file_volume;
 #[cfg(any(target_os = "android", all(test, target_os = "linux", target_arch = "x86_64", target_pointer_width = "64", target_env = "gnu")))]
-pub use file_volume::{AppFileAllocation, AppFileVolume};
+pub use file_volume::{AppFileAllocation, AppFileAllocationLimitExceeded, AppFileVolume};
 #[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
 mod pipe_occupancy;
 #[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]

@@ -1147,6 +1147,35 @@ impl<'directory> AtomicAppFile<'directory> {
     /// a separate existence check and replacing rename are never used.
     #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
     pub fn commit_if_absent(self) -> Result<(), AtomicFileCommitError> {
+        self.commit_if_absent_using(|_| Ok(()))
+    }
+
+    /// Sync the private stage, separately check its reported allocated
+    /// bytes, then publish without replacing an existing name. A budget
+    /// rejection is `BeforePublish` with an
+    /// `AppFileAllocationLimitExceeded` cause; Drop clears the stage.
+    /// This does not bound earlier space use, reserve space, or report
+    /// unique/reclaimable blocks. A post-publication directory sync error
+    /// is still `PublishedButUnsynced`.
+    #[cfg(any(target_os = "android", all(test, target_os = "linux", target_arch = "x86_64", target_pointer_width = "64", target_env = "gnu")))]
+    pub fn commit_if_absent_with_allocated_limit(
+        self, max_allocated_bytes: u64,
+    ) -> Result<super::AppFileAllocation, AtomicFileCommitError> {
+        self.commit_if_absent_using(|file| {
+            let allocation = super::AppFileAllocation::for_file(file)?;
+            if allocation.allocated_bytes > max_allocated_bytes {
+                return Err(io::Error::other(super::AppFileAllocationLimitExceeded {
+                    limit_bytes: max_allocated_bytes, observed_bytes: allocation.allocated_bytes,
+                }));
+            }
+            Ok(allocation)
+        })
+    }
+
+    #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+    fn commit_if_absent_using<T>(
+        self, check: impl FnOnce(&File) -> io::Result<T>,
+    ) -> Result<T, AtomicFileCommitError> {
         #[cfg(target_os = "android")]
         let rename = rename_noreplace_api().ok_or_else(|| {
             AtomicFileCommitError::BeforePublish(io::Error::new(
@@ -1156,7 +1185,7 @@ impl<'directory> AtomicAppFile<'directory> {
         })?;
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         let rename = renameat2;
-        self.commit_using(|directory, from, to| {
+        self.commit_using_checked(check, |directory, from, to| {
             // SAFETY: same-directory validated entries and the fixed
             // public NDK flag. The target itself is not followed.
             unsafe { rename(directory, from, directory, to, RENAME_NOREPLACE) }
@@ -1164,12 +1193,21 @@ impl<'directory> AtomicAppFile<'directory> {
     }
 
     fn commit_using(
-        mut self,
+        self,
         rename: impl FnOnce(i32, *const c_char, *const c_char) -> i32,
     ) -> Result<(), AtomicFileCommitError> {
+        self.commit_using_checked(|_| Ok(()), rename)
+    }
+
+    fn commit_using_checked<T>(
+        mut self,
+        check: impl FnOnce(&File) -> io::Result<T>,
+        rename: impl FnOnce(i32, *const c_char, *const c_char) -> i32,
+    ) -> Result<T, AtomicFileCommitError> {
         self.file
             .sync_all()
             .map_err(AtomicFileCommitError::BeforePublish)?;
+        let checked = check(&self.file).map_err(AtomicFileCommitError::BeforePublish)?;
         let directory = self.directory.as_raw_fd();
         if rename(directory, self.stage.as_ptr(), self.target.as_ptr()) != 0 {
             return Err(AtomicFileCommitError::BeforePublish(
@@ -1179,7 +1217,8 @@ impl<'directory> AtomicAppFile<'directory> {
         self.unpublished = false;
         self.directory
             .sync_all()
-            .map_err(AtomicFileCommitError::PublishedButUnsynced)
+            .map_err(AtomicFileCommitError::PublishedButUnsynced)?;
+        Ok(checked)
     }
 }
 impl Write for AtomicAppFile<'_> {
@@ -1204,6 +1243,40 @@ impl Drop for AtomicAppFile<'_> {
 mod tests {
     use super::*;
     use std::{fs, io::Read, path::PathBuf};
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64", target_env = "gnu"))]
+    #[test]
+    fn post_sync_allocation_budget_refuses_before_rename() {
+        let path = std::env::temp_dir().join(format!("lutinrs-commit-allocation-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let directory = File::open(&path).unwrap();
+        let target = OsStr::new("target");
+        let mut stage = AtomicAppFile::begin(&directory, target).unwrap();
+        stage.write_all(&[42; 4096]).unwrap();
+        let Err(AtomicFileCommitError::BeforePublish(cause)) = stage.commit_if_absent_with_allocated_limit(0) else {
+            panic!("allocation cap must reject staged nonzero blocks");
+        };
+        let capped = cause.get_ref().and_then(|e| e.downcast_ref::<crate::native::AppFileAllocationLimitExceeded>()).unwrap();
+        assert_eq!(capped.limit_bytes, 0);
+        assert!(capped.observed_bytes > 0);
+        assert!(fs::read_dir(&path).unwrap().next().is_none());
+
+        let mut stage = AtomicAppFile::begin(&directory, target).unwrap();
+        stage.write_all(&[13; 4096]).unwrap();
+        let account = stage.commit_if_absent_with_allocated_limit(1 << 20).unwrap();
+        assert_eq!(account.logical_bytes, 4096);
+        assert_eq!(fs::read(path.join(target)).unwrap(), [13; 4096]);
+
+        let empty = OsStr::new("empty");
+        let account = AtomicAppFile::begin(&directory, empty).unwrap().commit_if_absent_with_allocated_limit(0).unwrap();
+        assert_eq!(account.allocated_bytes, 0);
+        assert!(path.join(empty).exists());
+    }
 
     #[test]
     fn exact_stage_prefix_leaves_cursor_and_target_untouched() {

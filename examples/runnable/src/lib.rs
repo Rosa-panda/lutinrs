@@ -3835,6 +3835,51 @@ fn verify_native_srgb_decode() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn verify_native_allocation_commit(cache: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    use lutin_android_bridge::native::{AppFileAllocationLimitExceeded, AtomicAppFile, AtomicFileCommitError};
+    use std::{ffi::OsStr, fs, io::Write};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let tag = NEXT.fetch_add(1, Ordering::Relaxed);
+    let path = cache.join(format!("lutinrs-allocation-cap-{}-{tag}", std::process::id()));
+    fs::create_dir(&path)?;
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+    let _cleanup = Cleanup(path.clone());
+    let dir = fs::File::open(&path)?;
+    let name = OsStr::new("result");
+    let mut stage = AtomicAppFile::begin(&dir, name)?;
+    stage.write_all(&[27; 4096])?;
+    let Err(AtomicFileCommitError::BeforePublish(error)) = stage.commit_if_absent_with_allocated_limit(0) else {
+        return Err("reported allocated cap did not reject the synced file".into());
+    };
+    let exceeded = error.get_ref().and_then(|e| e.downcast_ref::<AppFileAllocationLimitExceeded>())
+        .ok_or("missing allocation-cap reason")?;
+    if exceeded.limit_bytes != 0 || exceeded.observed_bytes == 0 || fs::read_dir(&path)?.next().is_some() {
+        return Err("allocation cap retained a private stage or target".into());
+    }
+    let mut stage = AtomicAppFile::begin(&dir, name)?;
+    stage.write_all(&[17; 4096])?;
+    let stats = stage.commit_if_absent_with_allocated_limit(1 << 20)?;
+    if stats.logical_bytes != 4096 || stats.allocated_bytes == 0 || stats.allocated_bytes > 1 << 20
+        || fs::read(path.join(name))? != [17; 4096]
+    {
+        return Err("in-budget publication differed from the staged file".into());
+    }
+    let mut collision = AtomicAppFile::begin(&dir, name)?;
+    collision.write_all(&[19; 4096])?;
+    if !matches!(collision.commit_if_absent_with_allocated_limit(1 << 20),
+        Err(AtomicFileCommitError::BeforePublish(error)) if error.kind() == std::io::ErrorKind::AlreadyExists)
+        || fs::read(path.join(name))? != [17; 4096]
+        || fs::read_dir(&path)?.count() != 1
+    {
+        return Err("allocation policy replaced an existing file or retained a stage".into());
+    }
+    log::info!("LutinRS verified synced private allocation cap refuses before atomic no-replace publication");
+    Ok(())
+}
+
 fn verify_native_png_file(cache: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     use lutin_android_bridge::native::{
         encode_native_png, probe_native_image_source_header_from_file, AtomicAppFile,
@@ -8921,6 +8966,9 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 }
                 if env.android_api_level()? >= 30 {
                     verify_native_png_file(&own_cache)?;
+                }
+                if env.android_api_level()? >= 35 {
+                    verify_native_allocation_commit(&own_cache)?;
                 }
                 verify_native_directory_watch(&own_cache)?;
                 let codec_cache = if env.android_api_level()? >= 28 {
