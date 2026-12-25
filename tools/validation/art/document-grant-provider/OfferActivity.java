@@ -31,14 +31,16 @@ public final class OfferActivity extends Activity {
                     || IMAGE_IMPORT_ACTION.equals(getIntent().getAction())
                     || IMAGE_PIPE_ACTION.equals(getIntent().getAction())
                     || IMAGE_IDLE_PIPE_ACTION.equals(getIntent().getAction())
-                    || IMAGE_ERROR_PIPE_ACTION.equals(getIntent().getAction()))) {
+                    || IMAGE_ERROR_PIPE_ACTION.equals(getIntent().getAction())
+                    || "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_IMAGE_WITHOUT_GRANT".equals(getIntent().getAction()))) {
+            final boolean withoutGrant = "dev.lutinrs.document.fixture.OFFER_SYNTHETIC_IMAGE_WITHOUT_GRANT".equals(getIntent().getAction());
             Uri image = IMAGE_ERROR_PIPE_ACTION.equals(getIntent().getAction()) ? IMAGE_ERROR_PIPE
                     : IMAGE_IDLE_PIPE_ACTION.equals(getIntent().getAction()) ? IMAGE_IDLE_PIPE
                     : IMAGE_PIPE_ACTION.equals(getIntent().getAction()) ? IMAGE_PIPE
-                    : IMAGE_IMPORT_ACTION.equals(getIntent().getAction()) ? IMAGE_FILE : DOCUMENT;
+                    : (withoutGrant || IMAGE_IMPORT_ACTION.equals(getIntent().getAction())) ? IMAGE_FILE : DOCUMENT;
             Intent offer = new Intent(Intent.ACTION_SEND).setType("image/png")
-                    .putExtra(Intent.EXTRA_STREAM, image)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    .putExtra(Intent.EXTRA_STREAM, image);
+            if (!withoutGrant) offer.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             offer.setClipData(android.content.ClipData.newRawUri("synthetic image metadata", image));
             setResult(RESULT_OK, offer);
         } else {

@@ -25,6 +25,10 @@ for its manifest and user-confirmation guidance.
   Do not silently retry as an untyped parse. See the
   [IntentCompat contract](https://developer.android.com/reference/androidx/core/content/IntentCompat).
 
+A delivered URI and its ClipData carrier are not a grant. A receiver can
+inspect valid image metadata with no authority to open the stream. Handle
+a platform denial as a failed import; do not retry with broader access.
+
 Retain only the bounded metadata your UI needs. Let the user select the
 item before the worker opens it. Do not pass local JNI references or a
 JNI environment between threads; give the worker its own environment and

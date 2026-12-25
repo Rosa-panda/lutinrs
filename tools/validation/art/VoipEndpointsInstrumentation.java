@@ -1227,6 +1227,15 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             } else if ("imageReleased".equals(documentGrantPhase)) {
                 DocumentGrantClientFixture.requireNoImageGrant(context);
                 result.putString("lutinrs_incoming_image_result_released", "verified temporary image URI access is absent after stopping the disposable receiver");
+            } else if ("imageWithoutGrant".equals(documentGrantPhase)) {
+                DocumentGrantClientFixture.requireNoImageFileGrant(context);
+                DocumentGrantClientFixture.reset();
+                startActivitySync(new android.content.Intent(context, DocumentGrantClientFixture.class)
+                        .putExtra("imageWithoutGrantFixture", true)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+                int status = DocumentGrantClientFixture.awaitFinished();
+                if (status != 0) throw new IllegalStateException("image denial after metadata delivery: " + status);
+                result.putString("lutinrs_incoming_image_worker_grant_denied", "verified delivered image metadata grants no read access and denied open leaves no staged file");
             } else if ("imageImport".equals(documentGrantPhase)) {
                 DocumentGrantClientFixture.requireNoImageFileGrant(context);
                 DocumentGrantClientFixture.reset();

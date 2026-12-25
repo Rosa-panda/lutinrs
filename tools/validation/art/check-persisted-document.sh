@@ -32,6 +32,11 @@ printf '%s\n' "$image_released"
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$image_released")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_incoming_image_result_released=verified temporary image URI access is absent after stopping the disposable receiver' <<< "$image_released")" = 1
 
+image_without_grant=$(run_phase imageWithoutGrant)
+printf '%s\n' "$image_without_grant"
+test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$image_without_grant")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_incoming_image_worker_grant_denied=verified delivered image metadata grants no read access and denied open leaves no staged file' <<< "$image_without_grant")" = 1
+
 image_import=$(run_phase imageImport)
 printf '%s\n' "$image_import"
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$image_import")" = 1
