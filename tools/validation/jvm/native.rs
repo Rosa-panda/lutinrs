@@ -801,6 +801,33 @@ extern "system" fn Java_JniSmoke_appIntents(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_privateShareProvider(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    activity: *mut c_void,
+) -> i32 {
+    use raw::android::PrivateShareProvider;
+    // SAFETY: exact verified JVM fixture uses an in-memory PackageManager.
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let activity = NonNull::new(activity).unwrap();
+    for (authority, expected) in [
+        ("dev.lutinrs.fixture.files", PrivateShareProvider::Ready),
+        ("dev.lutinrs.fixture.disabled", PrivateShareProvider::Disabled),
+        ("dev.lutinrs.fixture.exported", PrivateShareProvider::Exported),
+        ("dev.lutinrs.fixture.nogrant", PrivateShareProvider::GrantsNotDeclared),
+        ("dev.lutinrs.fixture.pathOnly", PrivateShareProvider::PathScopedGrants),
+        ("dev.lutinrs.fixture.missing", PrivateShareProvider::Unavailable),
+        ("dev.lutinrs.fixture.wrongAlias", PrivateShareProvider::Unavailable),
+        ("dev.lutinrs.fixture.foreign", PrivateShareProvider::Unavailable),
+        ("dev.other.files", PrivateShareProvider::Unavailable),
+        ("0@dev.lutinrs.fixture.files", PrivateShareProvider::Unavailable),
+    ] {
+        if unsafe { env.private_share_provider(activity, authority) } != Ok(expected) { return 1; }
+    }
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_clipboardImagePaste(
     ptr: *mut c_void,
     _: *mut c_void,

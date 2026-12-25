@@ -9251,6 +9251,27 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verify
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_checkPrivateShareProvider(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    activity: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::android::PrivateShareProvider;
+    // SAFETY: dedicated disposable emulator supplies its own live Activity.
+    let Ok(env) = (unsafe { Env::from_raw(ptr) }) else { return -1 };
+    let Some(activity) = NonNull::new(activity) else { return -2 };
+    for (authority, expected) in [
+        ("dev.lutinrs.runnable.fixture.clipboard", PrivateShareProvider::PathScopedGrants),
+        ("dev.lutinrs.runnable.fixture.save", PrivateShareProvider::GrantsNotDeclared),
+        ("dev.lutinrs.runnable.fixture.absent", PrivateShareProvider::Unavailable),
+        ("dev.external.unrelated", PrivateShareProvider::Unavailable),
+    ] {
+        if unsafe { env.private_share_provider(activity, authority) } != Ok(expected) { return 1; }
+    }
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_checkImagePasteUri(
     ptr: *mut c_void,
     _: *mut c_void,

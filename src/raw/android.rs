@@ -207,6 +207,9 @@ pub use documents::{
 };
 #[path = "sharing.rs"]
 mod sharing;
+#[path = "share_provider.rs"]
+mod share_provider;
+pub use share_provider::PrivateShareProvider;
 pub use notifications::{AppNotificationChannelPolicy, NotificationChannelGroupState, NotificationImportance, ReportedChannelImportance, TextNotification};
 #[path = "window_insets.rs"]
 mod window_insets;

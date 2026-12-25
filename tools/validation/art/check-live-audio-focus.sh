@@ -23,6 +23,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_jni_boolean_region=verified b
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_jni_local_int_array=verified one validated local int array supports repeated bounded reads and writes on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_clipboard_image_offer=verified foreground synthetic clip MIME and copy time through metadata only on API 35' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_clipboard_image_paste=verified explicit image paste returns the same-clip synthetic URI without provider opens' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_private_share_provider=verified own path-only and no-grant manifest metadata without opening a provider' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_focus_pcm_gate=verified focus-owned AAudio gate stays pending before start and is retired on abandon' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_live_audio_focus_permanent=verified native permanent loss and no regain in a bounded check after replacement release' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_output_performance=verified native none preference and negotiated none for an unstarted output' <<< "$result")" = 1

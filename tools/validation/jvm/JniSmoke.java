@@ -104,6 +104,7 @@ public final class JniSmoke {
     private static native int activityThread(android.app.Activity activity);
     private static native int clipboard(android.app.Activity activity, boolean nonText);
     private static native long clipboardImageOffer(android.app.Activity activity);
+    private static native int privateShareProvider(android.app.Activity activity);
     private static native int clipboardImagePaste(android.app.Activity activity, long expectedTime);
     private static native int cameraConcurrentStreams(android.content.Context context, int scenario);
     private static native int cameraPair(android.content.Context context, int scenario);
@@ -408,6 +409,8 @@ public final class JniSmoke {
 
 
         android.app.Activity pasteActivity = new android.app.Activity();
+        if (privateShareProvider(pasteActivity) != 0)
+            throw new AssertionError("private share provider preflight");
         android.content.ClipboardManager pasteClipboard =
             (android.content.ClipboardManager) pasteActivity.getSystemService("clipboard");
         if (clipboardImagePaste(pasteActivity, 0) != 0)

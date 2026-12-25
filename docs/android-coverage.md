@@ -763,6 +763,25 @@ builder, manager and denied/disabled condition with synthetic app-local
 stubs. No actual notifications are posted by automated Android smoke
 tests; interactive user-visible behavior is not claimed.
 
+### Check one app-private attachment provider
+
+`Env::private_share_provider` checks manifest metadata for one bounded
+authority in this app's package namespace. It uses the public
+[PackageManager](https://developer.android.com/reference/android/content/pm/PackageManager#resolveContentProvider(java.lang.String,%20int))
+query, requires the actual owner and exact authority alias, and distinguishes
+disabled, exported, and missing
+[URI grant declaration](https://developer.android.com/reference/android/content/pm/ProviderInfo#grantUriPermissions).
+The enabled, non-exported, grant-capable shape follows the public
+[AndroidX FileProvider manifest contract](https://developer.android.com/reference/androidx/core/content/FileProvider).
+Readiness does not prove a particular path is shareable: there is no URI
+access, grant, recipient, package scan, or chooser launch here. Providers
+with other namespaces are outside this conservative preflight.
+[`GET_URI_PERMISSION_PATTERNS`](https://developer.android.com/reference/android/content/pm/PackageManager#GET_URI_PERMISSION_PATTERNS)
+exposes path-restricted grants separately rather than treating them as an
+unrestricted provider. Host CheckJNI exercises metadata-only fixtures;
+the API 35 fixture compares its two own providers, one with an exact path
+grant and one with none, without opening either.
+
 ### Explicit text sharing through Android's chooser
 
 The main-thread helper can open the Android Sharesheet for an explicit
