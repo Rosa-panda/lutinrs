@@ -67,3 +67,16 @@ Host tests count the two seeks and simulate short reads. API 35 reads
 a real deflated APK entry into separated buffers without moving its
 final cursor. See the [NDK asset read/seek contract](https://developer.android.com/ndk/reference/group/asset)
 and [AOSP compressed asset type](https://android.googlesource.com/platform/frameworks/base/+/HEAD/libs/androidfw/include/androidfw/Asset.h).
+
+### Distinguish logical bytes from allocated bytes for private files
+
+`AppFileAllocation::for_file` samples a live regular-file descriptor once.
+For an Android/Linux [stat snapshot](https://man7.org/linux/man-pages/man3/stat.3type.html),
+allocated bytes use the kernel's fixed 512-byte accounting unit, not the
+preferred I/O block size or a volume fragment. Do not use this as unique
+physical storage, a quota, or expected bytes freed: sparse and shared
+extents, compression and concurrent writes can change the interpretation.
+The report does not read bytes, seek or synchronize. The API 35 fixture
+compares a synthetic sparse cache file with Android's
+[Os.fstat](https://developer.android.com/reference/android/system/Os#fstat(java.io.FileDescriptor))
+on the same descriptor. No hardware space or efficiency measurement.

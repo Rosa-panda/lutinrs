@@ -1,6 +1,41 @@
 //! Native filesystem budgeting from an app-owned descriptor, never a path.
 use core::ffi::c_ulong;
-use std::{fs::File, io, os::fd::AsRawFd};
+use std::{fs::File, io, os::{fd::AsRawFd, unix::fs::MetadataExt}};
+
+/// Kernel allocation accounting for one already-open app-private file.
+/// This is neither unique physical size (e.g. for shared extents) nor a
+/// prediction of the space recovered by unlinking it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct AppFileAllocation {
+    pub logical_bytes: u64,
+    pub allocated_bytes: u64,
+    pub preferred_io_bytes: u64,
+}
+
+impl AppFileAllocation {
+    /// Sample one ordinary file by descriptor. No file contents, seeks,
+    /// paths, volume scan, mount traversal, or synchronization.
+    pub fn for_file(file: &File) -> io::Result<Self> {
+        let info = file.metadata()?;
+        if !info.is_file() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "allocation requires an ordinary file"));
+        }
+        Ok(Self {
+            logical_bytes: info.len(),
+            allocated_bytes: bytes_from_stat_blocks(info.blocks())?,
+            preferred_io_bytes: info.blksize(),
+        })
+    }
+}
+
+fn bytes_from_stat_blocks(blocks: u64) -> io::Result<u64> {
+    // Linux/Bionic st_blocks is denominated in 512-byte units, not
+    // st_blksize or the statvfs allocation unit.
+    blocks.checked_mul(512).ok_or_else(|| io::Error::new(
+        io::ErrorKind::InvalidData, "native file allocation byte count overflow",
+    ))
+}
 
 #[repr(C)]
 #[derive(Default)]
@@ -142,6 +177,35 @@ mod tests {
             ..StatVfs::default()
         })
         .is_err());
+    }
+
+    #[test]
+    fn file_allocation_keeps_stat_units_and_open_file_identity() {
+        use std::io::{Seek, SeekFrom, Write};
+        let root = std::env::temp_dir().join(format!("lutinrs-file-allocation-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        struct Clean(PathBuf);
+        impl Drop for Clean {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let _cleanup = Clean(root.clone());
+        let path = root.join("before");
+        let mut file = File::create(&path).unwrap();
+        file.seek(SeekFrom::Start(1 << 20)).unwrap();
+        file.write_all(b"sample").unwrap();
+        file.sync_all().unwrap();
+        let source = file.metadata().unwrap();
+        let first = AppFileAllocation::for_file(&file).unwrap();
+        assert_eq!(first.logical_bytes, (1 << 20) + 6);
+        assert_eq!(first.allocated_bytes, source.blocks() * 512);
+        assert_eq!(first.preferred_io_bytes, source.blksize());
+        assert_eq!(file.stream_position().unwrap(), first.logical_bytes);
+        fs::rename(&path, root.join("after")).unwrap();
+        fs::write(&path, b"other file").unwrap();
+        assert_eq!(AppFileAllocation::for_file(&file).unwrap(), first);
+        assert!(AppFileAllocation::for_file(&File::open(&root).unwrap()).is_err());
+        assert_eq!(bytes_from_stat_blocks(17).unwrap(), 8704);
+        assert_eq!(bytes_from_stat_blocks(u64::MAX).unwrap_err().kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]

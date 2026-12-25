@@ -62,6 +62,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
 
     private static native int verifyThermalCallbackFixture(int session);
     private int thermalCallbackFixture;
+    private boolean fileAllocationFixture;
+    private static native int verifyAppFileAllocation(int fd, long size, long blocks, long ioSize);
 
     private static native int verifyChoices(List<?> available, List<?> replacement, CallEndpoint first,
             CallEndpoint second, CallEndpoint third, CallEndpoint reported, CallEndpoint unmatched,
@@ -1191,6 +1193,7 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         super.onCreate(arguments);
         notificationLedgerFixture = arguments == null ? null : arguments.getString("notificationLedgerFixture");
         documentGrantPhase = arguments == null ? null : arguments.getString("documentGrantPhase");
+        fileAllocationFixture = arguments != null && "true".equals(arguments.getString("fileAllocationFixture"));
         String thermalSession = arguments == null ? null : arguments.getString("thermalCallbackFixture");
         if (thermalSession != null && thermalSession.matches("[1-9][0-9]{0,8}"))
             thermalCallbackFixture = Integer.parseInt(thermalSession);
@@ -1742,6 +1745,36 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
     }
 
     @Override public void onStart() {
+        if (fileAllocationFixture) {
+            Bundle result = new Bundle();
+            int code = Activity.RESULT_CANCELED;
+            try {
+                System.loadLibrary("lutinrs_runnable_demo");
+                java.io.File fixture = java.io.File.createTempFile("lutinrs-accounting-", ".tmp", getTargetContext().getCacheDir());
+                try {
+                    try (java.io.RandomAccessFile data = new java.io.RandomAccessFile(fixture, "rw")) {
+                        data.seek(1024L * 1024L);
+                        data.write(new byte[] {1, 2, 3, 4});
+                        data.getFD().sync();
+                    }
+                    try (android.os.ParcelFileDescriptor pfd = android.os.ParcelFileDescriptor.open(
+                            fixture, android.os.ParcelFileDescriptor.MODE_READ_ONLY)) {
+                        android.system.StructStat stat = android.system.Os.fstat(pfd.getFileDescriptor());
+                        if (stat.st_size != 1024L * 1024L + 4) throw new IllegalStateException("fixture length");
+                        int status = verifyAppFileAllocation(pfd.getFd(), stat.st_size, stat.st_blocks, stat.st_blksize);
+                        if (status != 0) throw new IllegalStateException("native private file accounting " + status);
+                    }
+                } finally {
+                    if (!fixture.delete()) throw new IOException("could not remove private accounting fixture");
+                }
+                result.putString("lutinrs_app_file_allocation", "verified sparse private file logical and allocated bytes match Android descriptor accounting");
+                code = Activity.RESULT_OK;
+            } catch (Throwable failure) {
+                result.putString("error", failure.toString());
+            }
+            finish(code, result);
+            return;
+        }
         if (thermalCallbackFixture != 0) {
             Bundle result = new Bundle();
             int code = Activity.RESULT_CANCELED;

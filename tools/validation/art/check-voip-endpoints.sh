@@ -118,3 +118,11 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_generated_communication_liste
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_audio_output_profiles=verified connected output profile snapshot without capture or routing on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_document_persist_refusal=verified ART refuses unoffered document READ even when an Intent advertises flags' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1
+
+if [[ $(timeout 10 adb -s emulator-5554 shell getprop ro.build.version.sdk | tr -d '\r') == 35 ]]; then
+    [[ $(timeout 10 adb -s emulator-5554 shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
+    allocation=$(timeout 25 adb -s emulator-5554 shell am instrument -w -r -e fileAllocationFixture true "$component" | tr -d '\r')
+    printf '%s\n' "$allocation"
+    test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$allocation")" = 1
+    test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_app_file_allocation=verified sparse private file logical and allocated bytes match Android descriptor accounting' <<< "$allocation")" = 1
+fi
