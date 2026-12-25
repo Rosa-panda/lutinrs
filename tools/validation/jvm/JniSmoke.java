@@ -106,6 +106,18 @@ public final class JniSmoke {
     private static native int activityThread(android.app.Activity activity);
     private static native int pendingPermissionRequest(android.app.Activity activity);
     private static native int clipboard(android.app.Activity activity, boolean nonText);
+    private static native int clipboardBudget(android.app.Activity activity, int budget, boolean fits);
+
+    private static final class CountedClipText implements CharSequence {
+        final String data = "A界🦀";
+        final int advertisedLength;
+        int conversions;
+        CountedClipText(int advertisedLength) { this.advertisedLength = advertisedLength; }
+        @Override public int length() { return advertisedLength; }
+        @Override public char charAt(int i) { return data.charAt(i); }
+        @Override public CharSequence subSequence(int start, int end) { return data.subSequence(start, end); }
+        @Override public String toString() { conversions++; return data; }
+    }
     private static native long clipboardImageOffer(android.app.Activity activity);
     private static native int privateShareProvider(android.app.Activity activity);
     private static native int clipboardImagePaste(android.app.Activity activity, long expectedTime);
@@ -427,6 +439,15 @@ public final class JniSmoke {
             throw new AssertionError("non-text clipboard not ignored");
         android.content.ClipboardManager metadataClipboard =
             (android.content.ClipboardManager) clipboardActivity.getSystemService("clipboard");
+        CountedClipText measured = new CountedClipText(4);
+        metadataClipboard.setPrimaryClip(android.content.ClipData.newPlainText("fixture", measured));
+        if (clipboardBudget(clipboardActivity, 3, false) != 0 || measured.conversions != 0
+                || clipboardBudget(clipboardActivity, 4, true) != 0 || measured.conversions != 1)
+            throw new AssertionError("clipboard length was not checked before conversion");
+        CountedClipText inaccurate = new CountedClipText(3);
+        metadataClipboard.setPrimaryClip(android.content.ClipData.newPlainText("fixture", inaccurate));
+        if (clipboardBudget(clipboardActivity, 3, false) != 0 || inaccurate.conversions != 1)
+            throw new AssertionError("converted clipboard text did not undergo exact final length check");
         metadataClipboard.descriptionFixture(null, false);
         if (clipboardImageOffer(clipboardActivity) != -1)
             throw new AssertionError("absent clipboard description");

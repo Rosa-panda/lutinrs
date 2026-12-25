@@ -1354,6 +1354,13 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             if (checkImagePasteUri(activity, 0) != 0) return 11;
             if (readClipboardImageOffer(activity) != -1) return 12;
             if (checkBoundedPlainPaste(activity, 0) != 0) return 15;
+            android.text.SpannableString styled = new android.text.SpannableString("A界🦀");
+            styled.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
+                    0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            manager.setPrimaryClip(android.content.ClipData.newPlainText(label, styled));
+            android.content.ClipData styledClip = manager.getPrimaryClip();
+            if (styledClip == null || !(styledClip.getItemAt(0).getText() instanceof android.text.Spanned)
+                    || checkBoundedPlainPaste(activity, 0) != 0) return 17;
             manager.setPrimaryClip(android.content.ClipData.newPlainText(label, ""));
             if (checkBoundedPlainPaste(activity, 2) != 0) return 16;
         } finally {
@@ -1584,6 +1591,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 result.putString("lutinrs_clipboard_image_paste", "verified explicit image paste returns the same-clip synthetic URI without provider opens");
                 result.putString("lutinrs_clipboard_plain_budget",
                         "verified exact UTF-16 paste budget and empty or URI-only behavior without a provider open");
+                result.putString("lutinrs_clipboard_styled_budget",
+                        "verified plain clipboard budget on Android's styled CharSequence as well as String");
                 int providerStatus = checkPrivateShareProvider(foreground);
                 if (providerStatus != 0)
                     throw new IllegalStateException("private share provider fixture failed: " + providerStatus);

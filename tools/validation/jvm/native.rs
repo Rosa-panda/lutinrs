@@ -970,6 +970,26 @@ extern "system" fn Java_JniSmoke_clipboardImageOffer(
 }
 
 #[no_mangle]
+extern "system" fn Java_JniSmoke_clipboardBudget(
+    ptr: *mut c_void,
+    _: *mut c_void,
+    activity: *mut c_void,
+    budget: i32,
+    fits: u8,
+) -> i32 {
+    let env = unsafe { Env::from_raw(ptr) }.unwrap();
+    let main = env.android_main_thread().unwrap().unwrap();
+    let activity = NonNull::new(activity).unwrap();
+    let result = unsafe { main.paste_plain_text_bounded(activity, budget as usize) };
+    if fits != 0 {
+        assert_eq!(result, Ok(Some("A界🦀".into())));
+    } else {
+        assert_eq!(result, Err(raw::Error::StringTooLong));
+    }
+    0
+}
+
+#[no_mangle]
 extern "system" fn Java_JniSmoke_clipboard(
     ptr: *mut c_void,
     _: *mut c_void,

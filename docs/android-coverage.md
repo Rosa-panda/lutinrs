@@ -1358,7 +1358,11 @@ path and rejects text whose Java UTF-16 length exceeds the supplied budget
 before copying any units into Rust. No truncation or `coerceToText`: the
 [existing item text](https://developer.android.com/reference/android/content/ClipData.Item#getText())
 is the only source. A URI-only or missing clip returns None; an existing
-empty string is still present. The budget does not bound Android's clipboard
-transport or the Java CharSequence conversion. The disposable API 35
-fixture covers Chinese plus a surrogate pair, the exact limit and one
+empty string is still present. An existing String is copied directly; for
+other CharSequence types, [length](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/lang/CharSequence.html#length())
+is checked before conversion and the resulting String is checked again
+before copying. This does not bound Android transport. CheckJNI confirms
+an oversized CharSequence is not converted, and a misreported short length
+does not bypass the final budget. The disposable API 35 fixture covers
+plain and styled text with a surrogate pair, the exact limit and one
 unit less, empty text and an own URI-only clip with no provider opens.

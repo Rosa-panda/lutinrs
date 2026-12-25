@@ -415,7 +415,9 @@ impl MainThread<'_, '_> {
     /// Over-budget text returns StringTooLong before Rust copies it; it is
     /// never truncated. Empty text is Some("") even at budget zero. Missing
     /// clipboard, URI-only items, and similar non-text items return None.
-    /// The bound is on the Rust copy, not Android transport or CharSequence.toString.
+    /// For non-String items, check the CharSequence length before converting
+    /// it to String, then recheck the returned String before copying. The
+    /// budget does not constrain Android's clipboard transport.
     /// # Safety
     /// Same foreground Context and explicit-paste requirements as
     /// [Self::paste_plain_text]. Does not open a content provider or coerce text.
@@ -448,6 +450,42 @@ impl MainThread<'_, '_> {
             Err(Error::NullResult(_)) => return Ok(None),
             Err(error) => return Err(error),
         };
+        if max_utf16_units != usize::MAX {
+            let string = env.find_class(c"java/lang/String")?;
+            // SAFETY: getText returned a live object in the same JNI frame.
+            if unsafe { string.is_instance(text.ptr) }? {
+                // The object is already a String; no CharSequence conversion.
+                return copy_string_bounded(text, max_utf16_units).map(|(text, _)| Some(text));
+            }
+            let sequence = env.find_class(c"java/lang/CharSequence")?;
+            let length = method_id(
+                env,
+                &sequence,
+                c"length",
+                c"()I",
+                "CharSequence.length",
+            )?;
+            let table = env.ready_table()?;
+            // SAFETY: exact JNI CallIntMethodA function-pointer slot.
+            let call = unsafe { addr_of!((*table).call_int_method_a).read() }
+                .ok_or(Error::MissingFunction("CallIntMethodA"))?;
+            // SAFETY: getText returned a live CharSequence and length has no arguments.
+            let units = unsafe {
+                call(
+                    env.ptr.as_ptr(),
+                    text.ptr.as_ptr(),
+                    length.as_ptr(),
+                    core::ptr::null(),
+                )
+            };
+            if env.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+            let units = usize::try_from(units).map_err(|_| Error::StringTooLong)?;
+            if units > max_utf16_units {
+                return Err(Error::StringTooLong);
+            }
+        }
         let object = env.find_class(c"java/lang/Object")?;
         // SAFETY: live CharSequence object and exact String return.
         let text = unsafe {
