@@ -130,8 +130,8 @@ impl Env<'_> {
             unsafe { set(env, projection.ptr.as_ptr(), i as i32, key.ptr.as_ptr()) };
             pending()?;
         }
-        let null = obj(ptr::null_mut());
-        let args = [obj(children.ptr.as_ptr()), obj(projection.ptr.as_ptr()), null, null, null];
+        let null = || obj(ptr::null_mut());
+        let args = [obj(children.ptr.as_ptr()), obj(projection.ptr.as_ptr()), null(), null(), null()];
         // SAFETY: the resolver arguments are the exact SDK-generated
         // immediate-child URI, projection, and no selection/sort clause.
         let rows = self.owned_ref(unsafe { call(env, resolver.ptr.as_ptr(), query.as_ptr(), args.as_ptr()) },
