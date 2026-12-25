@@ -26,3 +26,20 @@ and the [device API level header](https://android.googlesource.com/platform/bion
 The host fixture checks the sparse model. On API 35 the disposable emulator
 checks either a real copied threshold report or explicit device refusal;
 a refusal is not proof of thermal sensor thresholds.
+
+## Optional readiness without a polling thread
+
+`NativeThermalMonitor::open_with_notifications()` pairs the usual read-only
+snapshot with an app-owned nonblocking [eventfd](https://man7.org/linux/man-pages/man2/eventfd.2.html).
+Register a cloned poll descriptor for read readiness on your worker, but
+drain only with `ThermalNotifications::try_take_latest()`. The channel
+coalesces hints: it is not an ordered log of every intermediate thermal
+level. A concurrent change can generate another hint with the same
+snapshot. The ordinary observer and threshold APIs are unchanged.
+
+The first close also wakes the worker; no Java dispatch, automatic workload
+controls, or periodic sampling are added. A signalling error is latched and
+the ordinary read-only snapshot remains available. The Linux test covers
+coalescing and duplicate suppression with synthetic updates. The Android
+fixture checks real Looper wake-up and drain on monitor close, not a
+hardware-induced thermal transition or a battery/performance improvement.

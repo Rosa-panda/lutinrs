@@ -2494,8 +2494,16 @@ fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> 
                         }
                         // A second local subscriber uses the same native
                         // process listener, but owns its own close state.
-                        let second = NativeThermalMonitor::open()?;
+                        let (second, mut notifications) = NativeThermalMonitor::open_with_notifications()?;
                         let second_observer = second.observer();
+                        use lutin_android_bridge::native::{FdInterest, NativeLooper, PollEvent};
+                        let mut looper = NativeLooper::prepare()?;
+                        let token = looper.register(notifications.try_clone_poll_fd()?, FdInterest::Read)?;
+                        if let Some(initial) = notifications.try_take_latest()? {
+                            if initial.closed || initial.status.is_none() {
+                                return Err("thermal notification missing seeded state".into());
+                            }
+                        }
                         monitor.stop()?;
                         if !observer.snapshot().closed
                             || second_observer.snapshot().closed
@@ -2524,7 +2532,27 @@ fn verify_native_adpf(api_level: i32) -> Result<(), Box<dyn std::error::Error>> 
                         if !second_observer.snapshot().closed {
                             return Err("thermal observer not closed on drop".into());
                         }
-                        log::info!("LutinRS verified native thermal listener lifecycle");
+                        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+                        let mut ready = false;
+                        for _ in 0..4 {
+                            let wait = deadline.saturating_duration_since(std::time::Instant::now());
+                            match looper.poll_once(wait)?.event {
+                                PollEvent::Ready { token: found, events }
+                                    if found == token && events.readable() && !events.error() => {
+                                    ready = true;
+                                    break;
+                                }
+                                PollEvent::Woken | PollEvent::Stale => {}
+                                _ => break,
+                            }
+                        }
+                        if !ready
+                            || !notifications.try_take_latest()?.is_some_and(|sample| sample.closed)
+                            || notifications.try_take_latest()?.is_some()
+                        {
+                            return Err("thermal close notification did not wake and drain exactly once".into());
+                        }
+                        log::info!("LutinRS verified native thermal listener lifecycle with looper-readable close notification");
                     }
                     Err(
                         NativeThermalError::Unavailable

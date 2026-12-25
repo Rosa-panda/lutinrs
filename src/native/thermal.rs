@@ -231,6 +231,7 @@ pub enum NativeThermalError {
     Closed,
     RegistryUnavailable,
     TokenExhausted,
+    NotificationIo { errno: Option<i32> },
     InvalidForecast,
     InvalidThresholdBuffer,
     InvalidThresholds(super::ThermalThresholdError),
@@ -258,6 +259,34 @@ impl ThermalObserver {
         self.0.snapshot()
     }
 }
+/// Single read-side readiness owner for a thermal monitor. Readiness
+/// coalesces changes: consume the latest snapshot, not an event per level.
+pub struct ThermalNotifications {
+    state: Arc<ThermalState>,
+    counter: super::NativeEventCounter,
+}
+impl ThermalNotifications {
+    /// Register the clone for read readiness. Drain only through this
+    /// object; repeated registration of clones is not another subscriber.
+    pub fn try_clone_poll_fd(&self) -> std::io::Result<std::os::fd::OwnedFd> {
+        self.counter.try_clone_poll_fd()
+    }
+
+    /// Drain readiness, then read the latest snapshot. A status arriving
+    /// concurrently can leave another hint for the same snapshot. If wake
+    /// signalling fails, the usual read-only observer remains usable.
+    pub fn try_take_latest(&mut self) -> std::io::Result<Option<NativeThermalSnapshot>> {
+        if let Some(error) = self.state.notification_error() {
+            return Err(error);
+        }
+        let pending = self.counter.try_take()?.is_some();
+        if let Some(error) = self.state.notification_error() {
+            return Err(error);
+        }
+        Ok(pending.then(|| self.state.snapshot()))
+    }
+}
+
 /// An app-owned subscription to one process-lifetime public NDK listener.
 /// Closing a monitor stops its Rust delivery, not the global service callback.
 pub struct NativeThermalMonitor {
@@ -269,11 +298,25 @@ pub struct NativeThermalMonitor {
 }
 impl NativeThermalMonitor {
     pub fn open() -> Result<Self, NativeThermalError> {
+        Self::open_state(Arc::new(ThermalState::new()))
+    }
+
+    /// Opt into an app-owned nonblocking readiness descriptor. The seeded
+    /// snapshot (if available), subsequent distinct states, and the first
+    /// close can make it readable; no polling thread is created.
+    pub fn open_with_notifications() -> Result<(Self, ThermalNotifications), NativeThermalError> {
+        let (state, counter) = ThermalState::new_notifying()
+            .map_err(|error| NativeThermalError::NotificationIo { errno: error.raw_os_error() })?;
+        let state = Arc::new(state);
+        let monitor = Self::open_state(state.clone())?;
+        Ok((monitor, ThermalNotifications { state, counter }))
+    }
+
+    fn open_state(state: Arc<ThermalState>) -> Result<Self, NativeThermalError> {
         let process = process()?;
         let token = NEXT_TOKEN
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| NativeThermalError::TokenExhausted)?;
-        let state = Arc::new(ThermalState::new());
         let initial = process.with_manager(|manager| unsafe { (process.api.current)(manager) })?;
         let mut registry = listeners()
             .lock()
@@ -389,9 +432,13 @@ impl NativeThermalMonitor {
     pub fn stop(&mut self) -> Result<(), NativeThermalError> {
         if self.running {
             self.running = false;
-            self.state.close();
+            // Serialize close delivery with the process listener so nothing
+            // can publish another notification after this closed hint.
             if let Ok(mut registry) = listeners().lock() {
+                self.state.close();
                 registry.observers.remove(&self.token);
+            } else {
+                self.state.close();
             }
         }
         Ok(())

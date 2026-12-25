@@ -36,14 +36,53 @@ pub struct NativeThermalSnapshot {
     pub status: Option<NativeThermalStatus>,
     pub closed: bool,
 }
-pub(crate) struct ThermalState(AtomicU64);
+pub(crate) struct ThermalState {
+    snapshot: AtomicU64,
+    #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+    notifier: Option<super::NativeEventSender>,
+    #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+    notify_errno: std::sync::atomic::AtomicI32,
+}
 impl ThermalState {
     pub fn new() -> Self {
-        Self(AtomicU64::new(0))
+        Self {
+            snapshot: AtomicU64::new(0),
+            #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+            notifier: None,
+            #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+            notify_errno: std::sync::atomic::AtomicI32::new(0),
+        }
+    }
+    #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+    pub fn new_notifying() -> std::io::Result<(Self, super::NativeEventCounter)> {
+        let counter = super::NativeEventCounter::new()?;
+        let mut state = Self::new();
+        state.notifier = Some(counter.sender()?);
+        Ok((state, counter))
+    }
+    #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+    pub fn notification_error(&self) -> Option<std::io::Error> {
+        let errno = self.notify_errno.load(Ordering::Acquire);
+        (errno != 0).then(|| std::io::Error::from_raw_os_error(errno))
+    }
+    fn notify(&self) {
+        #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+        if let Some(sender) = &self.notifier {
+            let mut result = sender.notify(core::num::NonZeroU64::MIN);
+            if result.as_ref().is_err_and(|error| error.kind() == std::io::ErrorKind::Interrupted) {
+                result = sender.notify(core::num::NonZeroU64::MIN);
+            }
+            if let Err(error) = result {
+                // Latch the first write failure; the read-only snapshot is still usable.
+                let _ = self.notify_errno.compare_exchange(
+                    0, error.raw_os_error().unwrap_or(5), Ordering::AcqRel, Ordering::Acquire,
+                );
+            }
+        }
     }
     pub fn update(&self, raw: i32) {
-        let _ = self
-            .0
+        let changed = self
+            .snapshot
             .try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
                 if old & CLOSED != 0 {
                     return None;
@@ -54,13 +93,19 @@ impl ThermalState {
                 }
                 let next = seq.saturating_add(1).min(SEQUENCE_MAX);
                 Some((u64::from(next) << 32) | u64::from(raw as u32))
-            });
+            })
+            .is_ok();
+        if changed {
+            self.notify();
+        }
     }
     pub fn close(&self) {
-        self.0.fetch_or(CLOSED, Ordering::AcqRel);
+        if self.snapshot.fetch_or(CLOSED, Ordering::AcqRel) & CLOSED == 0 {
+            self.notify();
+        }
     }
     pub fn snapshot(&self) -> NativeThermalSnapshot {
-        let value = self.0.load(Ordering::Acquire);
+        let value = self.snapshot.load(Ordering::Acquire);
         let sequence = ((value & !CLOSED) >> 32) as u32;
         NativeThermalSnapshot {
             sequence,
@@ -87,6 +132,26 @@ mod tests {
         assert_eq!(state.snapshot(), closed);
         assert!(closed.closed);
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn thermal_notifications_coalesce_only_updates_and_first_close() {
+        let (state, mut counter) = ThermalState::new_notifying().unwrap();
+        assert_eq!(counter.try_take().unwrap(), None);
+        state.update(0);
+        state.update(0);
+        state.update(3);
+        assert_eq!(counter.try_take().unwrap().unwrap().get(), 2);
+        assert_eq!(state.snapshot().status, Some(NativeThermalStatus::Severe));
+        assert_eq!(counter.try_take().unwrap(), None);
+        state.close();
+        state.close();
+        state.update(6);
+        assert_eq!(counter.try_take().unwrap().unwrap().get(), 1);
+        assert!(state.snapshot().closed);
+        assert_eq!(counter.try_take().unwrap(), None);
+        assert!(state.notification_error().is_none());
+    }
+
     #[test]
     fn concurrent_close_prevents_all_later_publication() {
         use std::sync::Arc;
