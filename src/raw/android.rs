@@ -213,6 +213,10 @@ pub use documents::{
 };
 #[path = "sharing.rs"]
 mod sharing;
+#[cfg(any(target_os = "android", all(test, unix)))]
+mod gallery_image;
+#[cfg(any(target_os = "android", all(test, unix)))]
+pub use gallery_image::{GalleryImageError, GalleryImageFormat, PublishedGalleryImage};
 #[path = "share_provider.rs"]
 mod share_provider;
 pub use share_provider::{PrivateSharePath, PrivateShareProvider};

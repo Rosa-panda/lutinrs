@@ -654,6 +654,47 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 && compareWindowBounds(active, false, current.left, current.top, current.right, current.bottom)
                 && compareWindowBounds(active, true, maximum.left, maximum.top, maximum.right, maximum.bottom);
     }
+    private static native int publishGalleryProbe(Context context, byte[] input, int length, byte[] uri);
+
+    private static void checkGalleryPublication(Context context) throws IOException {
+        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+        android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(
+                2, 2, android.graphics.Bitmap.Config.ARGB_8888);
+        try {
+            bitmap.eraseColor(0xff123456);
+            if (!bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, buffer))
+                throw new IllegalStateException("could not encode gallery fixture");
+        } finally {
+            bitmap.recycle();
+        }
+        byte[] expected = buffer.toByteArray();
+        byte[] uriBuffer = new byte[16384];
+        int count = publishGalleryProbe(context, expected, expected.length, uriBuffer);
+        if (count <= 0) throw new IllegalStateException("gallery publication failed: " + count);
+        android.net.Uri uri = android.net.Uri.parse(new String(
+                uriBuffer, 0, count, java.nio.charset.StandardCharsets.UTF_8));
+        android.content.ContentResolver resolver = context.getContentResolver();
+        try {
+            try (android.database.Cursor row = resolver.query(uri,
+                    new String[] {"is_pending", "mime_type"}, null, null, null)) {
+                if (row == null || !row.moveToFirst() || row.getInt(0) != 0
+                        || !"image/png".equals(row.getString(1)) || row.moveToNext())
+                    throw new IllegalStateException("wrong publication state");
+            }
+            try (java.io.InputStream source = resolver.openInputStream(uri)) {
+                if (source == null) throw new IllegalStateException("gallery row has no input stream");
+                for (byte wanted : expected) {
+                    if (source.read() != (wanted & 255))
+                        throw new IllegalStateException("published bytes changed");
+                }
+                if (source.read() != -1) throw new IllegalStateException("unexpected trailing bytes");
+            }
+        } finally {
+            if (resolver.delete(uri, null, null) != 1)
+                throw new IllegalStateException("failed to remove fixture row");
+        }
+    }
+
     private static native int verifyViewHaptics(android.view.View recording, android.view.View detached, Object wrong);
     private static final class RecordingHapticView extends android.view.View {
         final int[] requests = {-1, -1};
@@ -1646,6 +1687,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 result.putString("lutinrs_private_attachment_chooser", "verified same URI and only read flags on Android chooser and payload without dispatch");
             }
             if (rustFocus[0] != 0) throw new IllegalStateException("Rust focus-only request " + rustFocus[0]);
+            checkGalleryPublication(foreground.getApplicationContext());
+            result.putString("lutinrs_gallery_publication",
+                    "verified new owned MediaStore image byte identity and cleared pending status");
             if (!displayModes[0]) throw new IllegalStateException("Rust display mode catalog differs from SDK");
             if (!windowMetrics[0]) throw new IllegalStateException("Rust window bounds differ from SDK");
             if (!stableLayout[0]) throw new IllegalStateException("Rust stable window layout differs from SDK");
