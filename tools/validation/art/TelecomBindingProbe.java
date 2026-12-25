@@ -48,6 +48,7 @@ import java.util.concurrent.TimeUnit;
 public final class TelecomBindingProbe extends Instrumentation {
     private static native int checkProtectedBinding(Context context);
     private static native int checkDirectBoot(Object context);
+    private static native Context makeDeviceProtectedContext(Object context);
     private static native int checkThreadScheduling(int sdkNice);
     private static native int checkNativeThreadLabel();
     private static native int checkOwnRunQueue();
@@ -663,6 +664,36 @@ public final class TelecomBindingProbe extends Instrumentation {
         }
     }
 
+    private static int compareDeviceProtectedContext(final Context context) {
+        String originalDataDir = context.getDataDir().getAbsolutePath();
+        boolean originalScope = context.isDeviceProtectedStorage();
+        Context expected = context.createDeviceProtectedStorageContext();
+        Context created = makeDeviceProtectedContext(context);
+        if (created == null || !created.isDeviceProtectedStorage()
+                || !created.getPackageName().equals(context.getPackageName())
+                || !created.getDataDir().equals(expected.getDataDir())
+                || context.isDeviceProtectedStorage() != originalScope
+                || !context.getDataDir().getAbsolutePath().equals(originalDataDir)
+                || (!originalScope && created.getDataDir().equals(context.getDataDir())))
+            return 1;
+        Context invalidScope = new android.content.ContextWrapper(context) {
+            @Override public Context createDeviceProtectedStorageContext() { return context; }
+        };
+        if (makeDeviceProtectedContext(new Object()) != null
+                || (!originalScope && makeDeviceProtectedContext(invalidScope) != null))
+            return 2;
+        final RuntimeException sentinel = new IllegalStateException("fixture device context creation refusal");
+        Context throwing = new android.content.ContextWrapper(context) {
+            @Override public Context createDeviceProtectedStorageContext() { throw sentinel; }
+        };
+        try {
+            makeDeviceProtectedContext(throwing);
+            return 3;
+        } catch (RuntimeException failure) {
+            return failure == sentinel ? 0 : 4;
+        }
+    }
+
     private static int compareDirectBoot(Context context) {
         final Context device = context.createDeviceProtectedStorageContext();
         if (!device.isDeviceProtectedStorage()) return 1;
@@ -715,6 +746,9 @@ public final class TelecomBindingProbe extends Instrumentation {
             && reportStep(output, "lutinrs_app_background_policy",
                           "verified own background restrictions and standby bucket via public SDK without policy changes",
                           compareBackgroundPolicy(context))
+            && reportStep(output, "lutinrs_device_protected_context",
+                          "verified exact app device-protected Context and unchanged source without data migration",
+                          compareDeviceProtectedContext(context))
             && reportStep(output, "lutinrs_direct_boot_state",
                           "verified app Direct Boot storage scope, absent service and exception identity",
                           compareDirectBoot(context))

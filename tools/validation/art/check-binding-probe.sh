@@ -45,6 +45,7 @@ test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_app_trim=verified own Applica
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_app_config_payload=verified exact synthetic Application configuration payload on ART' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_battery_snapshot=verified read-only sticky battery snapshot against the Android SDK without a receiver' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_app_background_policy=verified own background restrictions and standby bucket via public SDK without policy changes' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_device_protected_context=verified exact app device-protected Context and unchanged source without data migration' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_direct_boot_state=verified app Direct Boot storage scope, absent service and exception identity' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_thread_label=verified only a disposable worker receives a scoped native label and its original label is restored' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_thread_scheduling=verified native calling-thread priority matches Android without changing scheduler policy' <<< "$result")" = 1

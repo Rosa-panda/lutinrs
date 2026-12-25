@@ -106,7 +106,7 @@ mod battery;
 pub use battery::{AppBatteryChargeStatus, AppBatteryLevel, AppBatterySnapshot};
 #[path = "direct_boot.rs"]
 mod direct_boot;
-pub use direct_boot::AppDirectBootState;
+pub use direct_boot::{AppDirectBootState, DeviceProtectedAppContext, DeviceProtectedContextError};
 #[path = "job_pending_reason.rs"]
 mod job_pending_reason;
 pub use job_pending_reason::AppJobPendingReason;

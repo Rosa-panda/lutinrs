@@ -17,3 +17,19 @@ device or prove a pre-first-unlock test.
 References: [Direct Boot SDK guide](https://developer.android.com/privacy-and-security/direct-boot),
 [AOSP UserManager](https://android.googlesource.com/platform/frameworks/base/+/HEAD/core/java/android/os/UserManager.java),
 and [AOSP ContextImpl](https://android.googlesource.com/platform/frameworks/base/+/HEAD/core/java/android/app/ContextImpl.java).
+
+## Explicit app-owned device-protected Context
+
+On API 24+, `Env::app_device_protected_context` calls the public Android
+factory and verifies the resulting Context advertises the correct storage
+scope. Its app and user remain the caller's. Prior to API 24 it reports
+unavailable before resolving the new method. Use the returned local
+Context only when the app deliberately stores data meant to be available
+before first unlock. This is not access to credential-protected storage,
+does not move any files or preferences, and never unlocks the user.
+
+[Android Context storage factory](https://developer.android.com/reference/android/content/Context#createDeviceProtectedStorageContext())
+and [Direct Boot guidance](https://developer.android.com/privacy-and-security/direct-boot)
+describe the boundary. The API 35 fixture checks the app package and data
+directory against Java's own Context, verifies the original scope stays
+unchanged and checks exception identity. No locked-boot or physical claim.

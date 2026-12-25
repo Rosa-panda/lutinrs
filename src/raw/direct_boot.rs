@@ -1,6 +1,6 @@
-//! Read-only Direct Boot state for an app-owned Context.
-use super::super::{Env, Error, JValue};
-use super::{calls::method_id, intent::new_key};
+//! Direct Boot context selection and read-only state for the owning app.
+use super::super::{Env, Error, JValue, LocalInstance};
+use super::{calls::{method_id, object_no_args}, intent::new_key};
 use core::{ffi::c_void, ptr::{self, addr_of, NonNull}};
 
 /// The Context's storage scope and the framework's current user-unlock state.
@@ -14,7 +14,59 @@ pub struct AppDirectBootState {
     pub user_unlocked: Option<bool>,
 }
 
-impl Env<'_> {
+/// A scoped, app-owned Android Context aimed at device-protected storage.
+pub struct DeviceProtectedAppContext<'env, 'thread>(LocalInstance<'env, 'thread>);
+
+impl<'env, 'thread> DeviceProtectedAppContext<'env, 'thread> {
+    pub fn as_raw(&self) -> NonNull<c_void> { self.0.0.ptr }
+
+    pub fn into_instance(self) -> LocalInstance<'env, 'thread> { self.0 }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceProtectedContextError { Bridge(Error), UnexpectedStorageScope }
+
+impl From<Error> for DeviceProtectedContextError {
+    fn from(error: Error) -> Self { Self::Bridge(error) }
+}
+impl core::fmt::Display for DeviceProtectedContextError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Bridge(error) => error.fmt(f),
+            Self::UnexpectedStorageScope => f.write_str("Android did not return a device-protected Context"),
+        }
+    }
+}
+impl std::error::Error for DeviceProtectedContextError {}
+
+impl<'thread> Env<'thread> {
+    /// Get a frame-local device-protected Context on API 24+. This does not
+    /// mutate the original Context, copy files or change user unlock state.
+    /// Only use it for this app's data meant to be available before unlock.
+    ///
+    /// # Safety
+    /// Supply this app's live Context for its own Android user in this JNI frame.
+    pub unsafe fn app_device_protected_context(
+        &self, context: NonNull<c_void>,
+    ) -> Result<Option<DeviceProtectedAppContext<'_, 'thread>>, DeviceProtectedContextError> {
+        if self.android_api_level()? < 24 { return Ok(None); }
+        let class = self.find_class(c"android/content/Context")?;
+        if !unsafe { class.is_instance(context) }? { return Err(Error::UnexpectedJavaType("Context").into()); }
+        // SAFETY: checked own Context and exact public SDK method.
+        let protected = unsafe { object_no_args(self, context, &class, c"createDeviceProtectedStorageContext",
+            c"()Landroid/content/Context;", "Context.createDeviceProtectedStorageContext") }?;
+        let scope = method_id(self, &class, c"isDeviceProtectedStorage", c"()Z",
+            "Context.isDeviceProtectedStorage")?;
+        let table = self.ready_table()?;
+        let boolean = unsafe { addr_of!((*table).call_boolean_method_a).read() }
+            .ok_or(Error::MissingFunction("CallBooleanMethodA"))?;
+        // SAFETY: framework method returned a live Context of the same app/user.
+        let actual = unsafe { boolean(self.ptr.as_ptr(), protected.ptr.as_ptr(), scope.as_ptr(), ptr::null()) };
+        if self.exception_pending()? { return Err(Error::PendingException.into()); }
+        if actual == 0 { return Err(DeviceProtectedContextError::UnexpectedStorageScope); }
+        Ok(Some(DeviceProtectedAppContext(LocalInstance(protected))))
+    }
+
     /// Read app storage scope and Direct Boot state without touching files.
     /// These are sequential reads, not an unlock notification or a guarantee
     /// that subsequent file I/O will succeed. No state is changed.

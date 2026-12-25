@@ -17,3 +17,15 @@ extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_checkDirectBoot
         Err(_) => -12,
     }
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_TelecomBindingProbe_makeDeviceProtectedContext(
+    raw: *mut c_void, _: *mut c_void, context: *mut c_void,
+) -> *mut c_void {
+    let (Ok(env), Some(context)) = (unsafe { Env::from_raw(raw) }, NonNull::new(context))
+        else { return core::ptr::null_mut(); };
+    match unsafe { env.app_device_protected_context(context) } {
+        Ok(Some(protected)) => protected.into_instance().into_raw(),
+        _ => core::ptr::null_mut(),
+    }
+}
