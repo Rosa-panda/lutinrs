@@ -199,6 +199,57 @@ extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_readVisualS
     }
 }
 
+// This test-only receipt distinguishes a Rust error from returning a value
+// with a pending exception (which would also throw at the Java boundary).
+static VISUAL_PERMISSION_EXCEPTION_RECEIPT: AtomicI32 = AtomicI32::new(0);
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_verifyVisualPermissionAbi(
+    raw: *mut c_void, _: *mut c_void, context: *mut c_void, mode: i32,
+) -> i32 {
+    use lutin_android_bridge::raw::{
+        android::{PermissionState, VisualMediaPermissions},
+        Error,
+    };
+    let (Ok(env), Some(context)) = (unsafe { Env::from_raw(raw) }, NonNull::new(context))
+        else { return 1; };
+    match mode {
+        0 => {
+            let expected = VisualMediaPermissions {
+                images: PermissionState::Granted,
+                video: PermissionState::Denied,
+                user_selected: Some(PermissionState::Other(7)),
+            };
+            if unsafe { env.self_visual_media_permissions(context) } == Ok(Some(expected)) { 0 } else { 2 }
+        }
+        1 => {
+            VISUAL_PERMISSION_EXCEPTION_RECEIPT.store(0, Ordering::Release);
+            if unsafe { env.self_visual_media_permissions(context) } == Err(Error::PendingException)
+                && env.exception_pending().unwrap_or(false)
+            {
+                VISUAL_PERMISSION_EXCEPTION_RECEIPT.store(1, Ordering::Release);
+                0
+            } else { 3 }
+        }
+        2 => {
+            if unsafe { env.self_permission(context, "invalid-name") } != Err(Error::InvalidPermissionRequest) {
+                return 4;
+            }
+            if unsafe { env.self_permission(context, IMAGE_PERMISSION) } == Ok(PermissionState::Granted) {
+                0
+            } else { 5 }
+        }
+        _ => 6,
+    }
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_visualPermissionAbiExceptionalReturn(
+    _: *mut c_void, _: *mut c_void,
+) -> i32 {
+    VISUAL_PERMISSION_EXCEPTION_RECEIPT.load(Ordering::Acquire)
+}
+
 fn complete_photo_request(raw: *mut c_void, code: i32, names: *mut c_void, states: *mut c_void) {
     use lutin_android_bridge::raw::android::{PendingPermissionRequest, PermissionRequestMatch};
     let waiting = if code == PHOTO_FIRST { 1 } else { 3 };

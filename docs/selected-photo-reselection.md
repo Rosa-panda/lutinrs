@@ -47,3 +47,11 @@ an apparent full grant can be scoped to only the selected items.
 The API neither requests access nor assumes the app opted into the
 new policy. The API 35 reselection fixture checks the returned Rust
 states before consent and after both real partial choices.
+
+The regular ART fixture separately supplies three distinct synthetic
+permission replies via a test ContextWrapper. It verifies field mapping
+and call order independently of the real photo flow, where image and
+video are both denied. A sentinel exception from the second call must
+reach Java unchanged, without a third call or a partially successful
+Rust snapshot. This is synthetic ABI coverage, not a real full-image
+or video grant.

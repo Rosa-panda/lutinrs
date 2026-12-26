@@ -1977,6 +1977,52 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         finish(code, result);
     }
 
+    private static final class VisualPermissionAbiContext extends android.content.ContextWrapper {
+        static final String[] NAMES = {"android.permission.READ_MEDIA_IMAGES",
+                "android.permission.READ_MEDIA_VIDEO", "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"};
+        static final int[] VALUES = {0, -1, 7};
+        final RuntimeException sentinel = new IllegalStateException("synthetic second permission check");
+        final int failAt;
+        int calls;
+
+        VisualPermissionAbiContext(Context base, int failAt) {
+            super(base);
+            this.failAt = failAt;
+        }
+
+        @Override public int checkSelfPermission(String name) {
+            int index = calls++;
+            if (index >= NAMES.length || !NAMES[index].equals(name)) {
+                throw new IllegalArgumentException("unexpected synthetic permission query " + index);
+            }
+            if (calls == failAt) throw sentinel;
+            return VALUES[index];
+        }
+    }
+
+    private static native int verifyVisualPermissionAbi(Context context, int mode);
+    private static native int visualPermissionAbiExceptionalReturn();
+
+    private static void checkVisualPermissionAbi(Context context) {
+        VisualPermissionAbiContext ordered = new VisualPermissionAbiContext(context, 0);
+        if (verifyVisualPermissionAbi(ordered, 0) != 0 || ordered.calls != 3) {
+            throw new IllegalStateException("Rust visual permissions did not preserve discriminating values");
+        }
+        VisualPermissionAbiContext failing = new VisualPermissionAbiContext(context, 2);
+        try {
+            verifyVisualPermissionAbi(failing, 1);
+            throw new IllegalStateException("Rust returned success instead of the pending Java exception");
+        } catch (RuntimeException failure) {
+            if (failure != failing.sentinel) throw failure;
+        }
+        if (failing.calls != 2 || visualPermissionAbiExceptionalReturn() != 1)
+            throw new IllegalStateException("Rust performed a third call or returned a partial ABI result");
+        // Invalid name must be rejected before Java; the valid single call uses the same helper.
+        VisualPermissionAbiContext single = new VisualPermissionAbiContext(context, 0);
+        if (verifyVisualPermissionAbi(single, 2) != 0 || single.calls != 1)
+            throw new IllegalStateException("single-permission delegation regressed");
+    }
+
     private static final class QuietFocusFixtureListener implements AudioManager.OnAudioFocusChangeListener {
         @Override public void onAudioFocusChange(int ignored) { }
     }
@@ -2100,6 +2146,9 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             if (!stableLayout[0]) throw new IllegalStateException("Rust stable window layout differs from SDK");
             if (!screenFlag[0]) throw new IllegalStateException("Rust own screen-retention flag changed unrelated flags");
             result.putString("lutinrs_keep_screen_window", "verified only the own window screen-retention bit changed and was restored");
+            checkVisualPermissionAbi(foreground);
+            result.putString("lutinrs_visual_media_permission_abi",
+                    "verified synthetic permission field order, raw values and exception identity at the second JNI call");
             int floatRegion = verifyFloatArrayRegion(new float[] {59.94f, -0.0f, 144.0f}, new float[0]);
             if (floatRegion != 0) throw new IllegalStateException("Rust float array copy " + floatRegion);
             result.putString("lutinrs_jni_float_array",
