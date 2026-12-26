@@ -168,3 +168,10 @@ watermark. After the second grant, the separate owner changes one
 metadata field on its own synthetic A. A new full query sees A and B,
 but the later fixed-generation query returns only A; B only became
 visible. A catalogue delta must not be the only refresh after consent.
+
+For a potentially slow provider, use
+`Env::read_listed_visual_media_slice_cancellable` with a fresh
+`DocumentOpenCancellation` from the same VM. This passes Android's
+signal to the read-only asset open. A Java cancellation exception stays
+pending. Cancellation can lose to open completion and does not interrupt
+positional reads after the callback starts. Request it from a worker.

@@ -340,6 +340,30 @@ impl Env<'_> {
             |open| Ok(open(ptr::null_mut())), read)
     }
 
+    /// As for read_listed_visual_media_slice, using a fresh one-shot Android
+    /// CancellationSignal for the resolver open. The platform may finish
+    /// before cancellation takes effect. Any Java exception stays pending;
+    /// the signal does not interrupt positional reads after open.
+    ///
+    /// # Safety
+    /// Same live app Context and row provenance as the ordinary read.
+    #[cfg(target_os = "android")]
+    pub unsafe fn read_listed_visual_media_slice_cancellable<T>(
+        &self,
+        context: NonNull<c_void>,
+        row: &ListedVisualMedia<'_>,
+        max_bytes: u64,
+        cancellation: &DocumentOpenCancellation<'_, '_>,
+        read: impl for<'fd> FnOnce(SelectedDocumentSlice<'fd>) -> io::Result<T>,
+    ) -> Result<Option<T>, DocumentSliceError> {
+        // SAFETY: caller supplies the app context and a row from its own listing.
+        let refs = unsafe { document_resolver_uri(self, context, &row.primary_item_uri())? };
+        self.read_document_uri_slice(refs, max_bytes, true, |open| {
+            cancellation.with_open_signal(self, DocumentSliceError::OpenSignalAlreadyUsed,
+                |signal| Ok(open(signal.as_raw())))
+        }, read)
+    }
+
     unsafe fn read_selected_document_slice_impl<T>(
         &self,
         context: NonNull<c_void>,

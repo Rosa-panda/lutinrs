@@ -1894,6 +1894,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                         "verified Rust indexed size and dimensions match SDK item metadata without opening the media");
                 result.putString("lutinrs_visual_media_visibility_not_modification",
                         "verified later delta reports modified A only while fresh visibility includes unchanged newly selected B");
+                result.putString("lutinrs_visual_media_open_cancellation",
+                        "verified media pre-open cancellation preserves Android exception and does not enter the byte callback");
             } else if ("photoOwnerBaseline".equals(documentGrantPhase)) {
                 checkPhotoOwnerWithoutGrant(context);
                 result.putString("lutinrs_photo_owner_baseline",

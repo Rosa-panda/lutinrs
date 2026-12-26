@@ -648,7 +648,7 @@ mod open_claim {
 pub enum DocumentOpenCancelRequest { Requested, OpenFinished }
 
 /// A new app-owned Java CancellationSignal, reusable by multiple threads
-/// only to request cancellation of one selected document open.
+/// only to request cancellation of one Android resolver open.
 #[cfg(target_os = "android")]
 pub struct DocumentOpenCancellation<'owner, 'vm> {
     vm: &'owner super::super::Vm<'vm>,

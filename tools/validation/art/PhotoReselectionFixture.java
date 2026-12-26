@@ -30,6 +30,19 @@ final class PhotoReselectionFixture {
     static native void clearMediaGenerations();
 
     private static native int readListedFixture(Context context, long id, byte[] reference, int length);
+    private static native int preCancelListedOpen(Context context, long id);
+    private static native boolean takeListedOpenCancellationReceipt();
+
+    private static void checkPreCancelledOpen(Context context, long id) {
+        try {
+            int status = preCancelListedOpen(context, id);
+            throw new IllegalStateException("pre-cancelled media open did not throw: " + status);
+        } catch (android.os.OperationCanceledException expected) {
+            if (!takeListedOpenCancellationReceipt())
+                throw new IllegalStateException("Rust did not observe original open cancellation before its byte callback");
+        }
+    }
+
     private static native int readListedIndexedSize(Context context, long id, long bytes, long width, long height);
 
     private static void checkIndexedSize(Context context, long id) {
@@ -384,6 +397,7 @@ final class PhotoReselectionFixture {
                     throw new IllegalStateException("Rust generation window did not match confirmed selection " + i + ": " + changes);
                 checkIndexedSize(context, ids[0]);
                 checkListedFixture(context, ids[0]);
+                checkPreCancelledOpen(context, ids[0]);
                 checkListedThumbnail(context, ids[0], RED);
                 checkPreCancelledThumbnail(context, ids[0]);
                 if (i == 2) {

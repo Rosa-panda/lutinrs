@@ -36,3 +36,4 @@ printf '%s\n' "$result"
 [[ $(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_visual_media_changes=verified Rust generation pages respect partial selection, equal-generation windows are empty, and mismatched continuations are rejected' <<< "$result") == 1 ]]
 [[ $(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_visual_media_indexed_size=verified Rust indexed size and dimensions match SDK item metadata without opening the media' <<< "$result") == 1 ]]
 [[ $(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_visual_media_visibility_not_modification=verified later delta reports modified A only while fresh visibility includes unchanged newly selected B' <<< "$result") == 1 ]]
+[[ $(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_visual_media_open_cancellation=verified media pre-open cancellation preserves Android exception and does not enter the byte callback' <<< "$result") == 1 ]]

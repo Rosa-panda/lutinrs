@@ -504,7 +504,9 @@ extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_readListedF
     raw: *mut c_void, _: *mut c_void, context: *mut c_void, target: i64,
     reference: *mut c_void, length: i32,
 ) -> i32 {
-    use lutin_android_bridge::raw::android::{DocumentSliceError, VisualMediaCollection};
+    use lutin_android_bridge::raw::android::{
+        DocumentOpenCancellation, DocumentOpenCancelRequest, DocumentSliceError, VisualMediaCollection,
+    };
     let (Ok(env), Some(context), Some(reference)) =
         (unsafe { Env::from_raw(raw) }, NonNull::new(context), NonNull::new(reference))
     else { return -1; };
@@ -529,8 +531,10 @@ extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_readListedF
                 })
             };
             if entered || !matches!(too_small, Err(DocumentSliceError::ByteLimit)) { return -5; }
+            let Ok(vm) = env.java_vm() else { return -9; };
+            let Ok(signal) = DocumentOpenCancellation::new(&env, &vm) else { return -10; };
             let result = unsafe {
-                env.read_listed_visual_media_slice(context, &entry, length as u64, |slice| {
+                env.read_listed_visual_media_slice_cancellable(context, &entry, length as u64, &signal, |slice| {
                     if slice.len() != length as u64 {
                         return Ok(false);
                     }
@@ -545,7 +549,11 @@ extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_readListedF
                     Ok(eof == 0 && output[length] == 0xA5 && output[..length] == expected[..length])
                 })
             };
-            return if matches!(result, Ok(Some(true))) { 0 } else { -6 };
+            if !matches!(result, Ok(Some(true))) { return -6; }
+            if signal.request_cancel() != Ok(DocumentOpenCancelRequest::OpenFinished) { return -11; }
+            return if matches!(unsafe {
+                env.read_listed_visual_media_slice_cancellable(context, &entry, length as u64, &signal, |_| Ok(()))
+            }, Err(DocumentSliceError::OpenSignalAlreadyUsed)) { 0 } else { -12 };
         }
         continuation = page.continuation();
         if continuation.is_none() { return -7; }
@@ -754,4 +762,47 @@ extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_readListedI
         Ok(Some(observed)) if observed == expected => 0,
         _ => -4,
     }
+}
+
+thread_local! {
+    static PRE_CANCELLED_MEDIA_OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_preCancelListedOpen(
+    raw: *mut c_void, _: *mut c_void, context: *mut c_void, id: i64,
+) -> i32 {
+    use lutin_android_bridge::raw::android::{
+        DocumentOpenCancelRequest, DocumentOpenCancellation, DocumentSliceError, VisualMediaCollection,
+    };
+    PRE_CANCELLED_MEDIA_OPEN.set(false);
+    let (Ok(env), Some(context)) = (unsafe { Env::from_raw(raw) }, NonNull::new(context))
+    else { return -1; };
+    let Ok(page) = (unsafe {
+        env.visible_visual_media_page(context, VisualMediaCollection::Images, None, 64)
+    }) else { return -2; };
+    let Some(entry) = page.ids().iter().position(|n| *n == id).and_then(|i| page.entry(i))
+    else { return -3; };
+    let Ok(vm) = env.java_vm() else { return -4; };
+    let Ok(signal) = DocumentOpenCancellation::new(&env, &vm) else { return -5; };
+    if signal.request_cancel() != Ok(DocumentOpenCancelRequest::Requested) { return -6; }
+    let mut entered = false;
+    let result = unsafe {
+        env.read_listed_visual_media_slice_cancellable(context, &entry, 4096, &signal, |_| {
+            entered = true;
+            Ok(())
+        })
+    };
+    let observed = !entered && matches!(result, Err(DocumentSliceError::Bridge(Error::PendingException)))
+        && signal.request_cancel() == Ok(DocumentOpenCancelRequest::OpenFinished)
+        && env.exception_pending() == Ok(true);
+    PRE_CANCELLED_MEDIA_OPEN.set(observed);
+    if observed { 0 } else { -7 }
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_takeListedOpenCancellationReceipt(
+    _: *mut c_void, _: *mut c_void,
+) -> u8 {
+    u8::from(PRE_CANCELLED_MEDIA_OPEN.replace(false))
 }
