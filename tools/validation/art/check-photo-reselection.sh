@@ -28,3 +28,4 @@ fi
 printf '%s\n' "$result"
 [[ $(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result") == 1 ]]
 [[ $(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_photo_reselection=verified two Rust callbacks and the ordinary partial readable set expands from A to A plus B' <<< "$result") == 1 ]]
+[[ $(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_visual_media_permissions=verified image and video stay denied while selected access changes from denied to granted' <<< "$result") == 1 ]]

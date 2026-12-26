@@ -23,6 +23,7 @@ final class PhotoReselectionFixture {
     private PhotoReselectionFixture() {}
     private static native int request(Activity activity, int number);
     private static native int stage();
+    private static native int readVisualSnapshot(Context context);
 
     private static boolean isPermissionController(String pkg) {
         return "com.android.permissioncontroller".equals(pkg) || "com.google.android.permissioncontroller".equals(pkg);
@@ -188,16 +189,18 @@ final class PhotoReselectionFixture {
 
     private static void requirePartial(Context context) {
         if (context.checkSelfPermission(IMAGE) != android.content.pm.PackageManager.PERMISSION_DENIED
-                || context.checkSelfPermission(PARTIAL) != android.content.pm.PackageManager.PERMISSION_GRANTED)
-            throw new IllegalStateException("live image scope is not partial");
+                || context.checkSelfPermission(PARTIAL) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                || readVisualSnapshot(context) != 1)
+            throw new IllegalStateException("live image scope is not partial in Android and Rust");
     }
 
     static void run(Instrumentation runner, Context context, long[] ids) throws InterruptedException {
         // The shell runner validates emulator identity before launching instrumentation.
         if (Build.VERSION.SDK_INT != 35) throw new IllegalStateException("requires the API 35 fixture");
         if (context.checkSelfPermission(IMAGE) != android.content.pm.PackageManager.PERMISSION_DENIED
-                || context.checkSelfPermission(PARTIAL) != android.content.pm.PackageManager.PERMISSION_DENIED)
-            throw new IllegalStateException("permission fixture did not start ungranted");
+                || context.checkSelfPermission(PARTIAL) != android.content.pm.PackageManager.PERMISSION_DENIED
+                || readVisualSnapshot(context) != 0)
+            throw new IllegalStateException("permission fixture did not start ungranted in Android and Rust");
         if (visibleIds(context, ids) != 0) throw new IllegalStateException("fixture rows visible before selection");
         final Activity activity = runner.startActivitySync(new android.content.Intent()
                 .setClassName(context, "dev.lutinrs.runnable.CloudPermissionActivity")

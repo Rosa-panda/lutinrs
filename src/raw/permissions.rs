@@ -30,6 +30,34 @@ fn permission_name(name: &str) -> bool {
         })
 }
 
+/// Raw, current Android permission observations for the calling app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VisualMediaPermissions {
+    pub images: PermissionState,
+    pub video: PermissionState,
+    /// None on API 33, which has no selected-photo permission.
+    pub user_selected: Option<PermissionState>,
+}
+
+const VISUAL_IMAGES: &str = "android.permission.READ_MEDIA_IMAGES";
+const VISUAL_VIDEO: &str = "android.permission.READ_MEDIA_VIDEO";
+const VISUAL_SELECTED: &str = "android.permission.READ_MEDIA_VISUAL_USER_SELECTED";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VisualPermissionLayout {
+    Unavailable,
+    MediaTypes,
+    MediaTypesAndSelection,
+}
+
+const fn visual_permission_layout(api: i32) -> VisualPermissionLayout {
+    match api {
+        ..=32 => VisualPermissionLayout::Unavailable,
+        33 => VisualPermissionLayout::MediaTypes,
+        _ => VisualPermissionLayout::MediaTypesAndSelection,
+    }
+}
+
 impl Env<'_> {
     /// Check only the supplied app Context's own current permission state.
     /// Does not request permission or inspect other apps/UIDs.
@@ -43,6 +71,51 @@ impl Env<'_> {
         if !permission_name(permission) {
             return Err(Error::InvalidPermissionRequest);
         }
+        let [state] = unsafe { self.check_self_permissions(context, [permission]) }?;
+        Ok(state)
+    }
+
+    /// Query the app's image and video permissions independently, plus
+    /// the shared selected-visual-media permission on Android 14+.
+    /// Returns None below API 33 without querying these permissions.
+    ///
+    /// These sequential observations are not atomic and do not enumerate
+    /// or guarantee access to any item. In Android's legacy compatibility
+    /// mode a Granted media type may be a temporary false grant. Apps
+    /// should opt in to selected-photo handling and query MediaStore
+    /// again after a permission callback or resume, even if these values
+    /// have not changed. Does not request permissions or cache a grant.
+    ///
+    /// # Safety
+    /// Context is a live app-owned Android Context usable in this frame.
+    pub unsafe fn self_visual_media_permissions(
+        &self,
+        context: NonNull<c_void>,
+    ) -> Result<Option<VisualMediaPermissions>, Error> {
+        match visual_permission_layout(self.android_api_level()?) {
+            VisualPermissionLayout::Unavailable => Ok(None),
+            VisualPermissionLayout::MediaTypes => {
+                let [images, video] = unsafe {
+                    self.check_self_permissions(context, [VISUAL_IMAGES, VISUAL_VIDEO])
+                }?;
+                Ok(Some(VisualMediaPermissions { images, video, user_selected: None }))
+            }
+            VisualPermissionLayout::MediaTypesAndSelection => {
+                let [images, video, user_selected] = unsafe {
+                    self.check_self_permissions(context, [VISUAL_IMAGES, VISUAL_VIDEO, VISUAL_SELECTED])
+                }?;
+                Ok(Some(VisualMediaPermissions { images, video, user_selected: Some(user_selected) }))
+            }
+        }
+    }
+
+    // The caller supplies a live Context and already validated names. All
+    // checks in this frame reuse the class and method lookup.
+    unsafe fn check_self_permissions<const N: usize>(
+        &self,
+        context: NonNull<c_void>,
+        permissions: [&str; N],
+    ) -> Result<[PermissionState; N], Error> {
         let class = self.find_class(c"android/content/Context")?;
         let id = method_id(
             self,
@@ -51,31 +124,38 @@ impl Env<'_> {
             c"(Ljava/lang/String;)I",
             "Context.checkSelfPermission",
         )?;
-        let name = new_key(self, permission)?;
         let table = self.ready_table()?;
         // SAFETY: exact CallIntMethodA slot.
         let call = unsafe { addr_of!((*table).call_int_method_a).read() }
             .ok_or(Error::MissingFunction("CallIntMethodA"))?;
-        let args = [JValue {
-            object: name.ptr.as_ptr(),
-        }];
-        // SAFETY: live Context and exact permission String signature.
-        let value = unsafe {
-            call(
-                self.ptr.as_ptr(),
-                context.as_ptr(),
-                id.as_ptr(),
-                args.as_ptr(),
-            )
-        };
-        if self.exception_pending()? {
-            return Err(Error::PendingException);
+        let mut result = [PermissionState::Denied; N];
+        for (slot, permission) in result.iter_mut().zip(permissions) {
+            let name = new_key(self, permission)?;
+            let args = [JValue { object: name.ptr.as_ptr() }];
+            // SAFETY: live Context and exact permission String signature.
+            let value = unsafe {
+                call(self.ptr.as_ptr(), context.as_ptr(), id.as_ptr(), args.as_ptr())
+            };
+            if self.exception_pending()? {
+                return Err(Error::PendingException);
+            }
+            *slot = match value {
+                0 => PermissionState::Granted,
+                -1 => PermissionState::Denied,
+                n => PermissionState::Other(n),
+            };
         }
-        Ok(match value {
-            0 => PermissionState::Granted,
-            -1 => PermissionState::Denied,
-            n => PermissionState::Other(n),
-        })
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn visual_permission_layout_covers_android_13_and_14_boundaries() {
+    use VisualPermissionLayout::{MediaTypes, MediaTypesAndSelection, Unavailable};
+    for (api, expected) in [(26, Unavailable), (32, Unavailable), (33, MediaTypes),
+            (34, MediaTypesAndSelection), (35, MediaTypesAndSelection)] {
+        assert_eq!(visual_permission_layout(api), expected);
     }
 }
 

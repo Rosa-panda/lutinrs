@@ -179,6 +179,26 @@ extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_stage(
     PHOTO_STAGE.load(Ordering::Acquire)
 }
 
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_readVisualSnapshot(
+    raw: *mut c_void, _: *mut c_void, context: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::android::{PermissionState, VisualMediaPermissions};
+    let (Ok(env), Some(context)) = (unsafe { Env::from_raw(raw) }, NonNull::new(context))
+        else { return -1; };
+    match unsafe { env.self_visual_media_permissions(context) } {
+        Ok(Some(VisualMediaPermissions { images, video, user_selected }))
+            if images == PermissionState::Denied && video == PermissionState::Denied => {
+                match user_selected {
+                    Some(PermissionState::Denied) => 0,
+                    Some(PermissionState::Granted) => 1,
+                    _ => -2,
+                }
+            }
+        _ => -3,
+    }
+}
+
 fn complete_photo_request(raw: *mut c_void, code: i32, names: *mut c_void, states: *mut c_void) {
     use lutin_android_bridge::raw::android::{PendingPermissionRequest, PermissionRequestMatch};
     let waiting = if code == PHOTO_FIRST { 1 } else { 3 };
