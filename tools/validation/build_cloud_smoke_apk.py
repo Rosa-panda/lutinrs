@@ -300,7 +300,8 @@ def build(source, callback, cli, sdk, platform, abi, output, voip_art=False, not
                                 f'<uses-permission android:name="{POST_NOTIFICATIONS_PERMISSION}" />'
                                 if notification_art else "")
                             .replace("<!--grant-fixture-queries-->",
-                                '<queries><package android:name="dev.lutinrs.document.fixture" /></queries>'
+                                '<queries><package android:name="dev.lutinrs.document.fixture" />'
+                                '<provider android:authorities="dev.lutinrs.document.picker.tree" /></queries>'
                                 if voip_art else ""), encoding="utf-8")
         unsigned = root / "unsigned.apk"
         run(sdk / "aapt", "package", "-f", "-M", manifest, "-I", platform,

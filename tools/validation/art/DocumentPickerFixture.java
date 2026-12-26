@@ -107,11 +107,20 @@ final class DocumentPickerFixture {
     }
 
     private static void requireDenied(Context context, String directory) {
+        android.content.pm.ProviderInfo provider = context.getPackageManager().resolveContentProvider(AUTH, 0);
+        if (provider == null || !"dev.lutinrs.document.picker".equals(provider.packageName)) {
+            throw new IllegalStateException("picker fixture provider is not visible: " + directory);
+        }
         Uri tree = DocumentsContract.buildTreeDocumentUri(AUTH, directory);
         Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, directory);
-        try (Cursor ignored = context.getContentResolver().query(children,
+        if (context.checkUriPermission(children, android.os.Process.myPid(), android.os.Process.myUid(),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION) != android.content.pm.PackageManager.PERMISSION_DENIED) {
+            throw new IllegalStateException("unexpected picker read grant: " + directory);
+        }
+        try (Cursor cursor = context.getContentResolver().query(children,
                 new String[] {"document_id"}, null, null, null)) {
-            throw new IllegalStateException("unexpected fixture directory access");
+            throw new IllegalStateException((cursor == null ? "no provider cursor or security denial: "
+                    : "unexpected picker directory cursor: ") + directory);
         } catch (SecurityException denied) {
             // Authorization is enforced by the Android resolver/provider, not by mock results.
         }
