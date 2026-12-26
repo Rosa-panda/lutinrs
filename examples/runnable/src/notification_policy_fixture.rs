@@ -134,6 +134,67 @@ extern "system" fn Java_dev_lutinrs_runnable_AudioFocusFixtureActivity_decodeNot
     0
 }
 
+// Opt-in photo permissions use separate codes/state from notification overlap.
+const PHOTO_FIRST: i32 = 0x3fed_0201;
+const PHOTO_SECOND: i32 = 0x3fed_0202;
+const IMAGE_PERMISSION: &str = "android.permission.READ_MEDIA_IMAGES";
+const PARTIAL_PERMISSION: &str = "android.permission.READ_MEDIA_VISUAL_USER_SELECTED";
+const PHOTO_PERMISSIONS: [&str; 2] = [IMAGE_PERMISSION, PARTIAL_PERMISSION];
+static PHOTO_STAGE: AtomicI32 = AtomicI32::new(0);
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_request(
+    raw: *mut c_void, _: *mut c_void, activity: *mut c_void, stage: i32,
+) -> i32 {
+    use lutin_android_bridge::raw::android::{PendingPermissionRequest, PermissionState};
+    let (Ok(env), Some(activity)) = (unsafe { Env::from_raw(raw) }, NonNull::new(activity))
+        else { return 1; };
+    let Ok(Some(main)) = env.android_main_thread() else { return 2; };
+    let (expect, waiting, code, partial) = match stage {
+        1 => (0, 1, PHOTO_FIRST, PermissionState::Denied),
+        2 => (2, 3, PHOTO_SECOND, PermissionState::Granted),
+        _ => return 3,
+    };
+    if unsafe { env.self_permission(activity, IMAGE_PERMISSION) } != Ok(PermissionState::Denied)
+        || unsafe { env.self_permission(activity, PARTIAL_PERMISSION) } != Ok(partial)
+    {
+        return 4;
+    }
+    let Ok(pending) = PendingPermissionRequest::new(code, &PHOTO_PERMISSIONS) else { return 5; };
+    // Android can re-enter the generated callback during the request.
+    if PHOTO_STAGE.compare_exchange(expect, waiting, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return 6;
+    }
+    if unsafe { main.request_pending_permissions(activity, &pending) }.is_err() {
+        PHOTO_STAGE.store(-1, Ordering::Release);
+        return 7;
+    }
+    0
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_stage(
+    _: *mut c_void, _: *mut c_void,
+) -> i32 {
+    PHOTO_STAGE.load(Ordering::Acquire)
+}
+
+fn complete_photo_request(raw: *mut c_void, code: i32, names: *mut c_void, states: *mut c_void) {
+    use lutin_android_bridge::raw::android::{PendingPermissionRequest, PermissionRequestMatch};
+    let waiting = if code == PHOTO_FIRST { 1 } else { 3 };
+    let exact = (|| {
+        let env = unsafe { Env::from_raw(raw) }.ok()?;
+        let result = unsafe {
+            env.borrow_platform_permission_results(code, NonNull::new(names)?, NonNull::new(states)?, 2)
+        }.ok()?;
+        let pending = PendingPermissionRequest::new(code, &PHOTO_PERMISSIONS).ok()?;
+        Some(pending.classify(&result) == PermissionRequestMatch::Exact)
+    })() == Some(true);
+    if !exact || PHOTO_STAGE.compare_exchange(waiting, waiting + 1, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        PHOTO_STAGE.store(-1, Ordering::Release);
+    }
+}
+
 const GENERATED_PERMISSION_REQUEST: i32 = 0x3fed_0102;
 const OVERLAPPING_PERMISSION_REQUEST: i32 = GENERATED_PERMISSION_REQUEST + 1;
 const PERMISSION_STARTED: i32 = 1;
@@ -203,6 +264,10 @@ extern "system" fn Java_dev_lutinrs_runnable_CloudPermissionActivity_onRequestPe
     names: *mut c_void,
     states: *mut c_void,
 ) {
+    if matches!(code, PHOTO_FIRST | PHOTO_SECOND) {
+        complete_photo_request(raw, code, names, states);
+        return;
+    }
     use lutin_android_bridge::raw::android::PermissionState;
     use lutin_android_bridge::raw::android::{PendingPermissionRequest, PermissionRequestMatch};
     let outcome = (|| {

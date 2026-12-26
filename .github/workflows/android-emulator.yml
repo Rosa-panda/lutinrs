@@ -70,6 +70,10 @@ on:
         description: Run the opt-in real DocumentsUI tree workflow on API 35
         type: boolean
         default: false
+      test_photo_reselection:
+        description: Run strict selected-photo permission reselection on API 35
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -83,6 +87,7 @@ jobs:
       ANDROID_TEST_API: ${{ inputs.api || '35' }}
       PICKER_EVENT: ${{ github.event_name }}
       PICKER_PR_NUMBER: ${{ github.event.number || 0 }}
+      TEST_PHOTO_RESELECTION: ${{ inputs.test_photo_reselection || false }}
       TEST_SYSTEM_DOCUMENT_PICKER: ${{ inputs.test_system_document_picker || false }}
       TEST_PREDICTIVE_SWIPE: ${{ inputs.test_predictive_swipe || false }}
       RUSTUP_TOOLCHAIN: 1.100.1
@@ -192,6 +197,19 @@ jobs:
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
             --abi x86_64 --voip-art --notification-art --output "$RUNNER_TEMP/cloud-smoke.apk"
+      - name: Package the isolated photo-permission receiver
+        if: >-
+          env.ANDROID_TEST_API == '35' &&
+          (inputs.test_photo_reselection || (github.event_name == 'pull_request' && github.event.number == 2))
+        run: |
+          mapfile -t dex_files < <(find examples/runnable/target/x86_64-linux-android/debug/build -type f -path '*/out/callback.dex')
+          test "${#dex_files[@]}" = 1
+          python3 tools/validation/build_cloud_smoke_apk.py \
+            --source-apk examples/runnable/target/debug/apk/lutinrs-runnable-demo.apk \
+            --callback-dex "${dex_files[0]}" --lutinrs target/debug/lutinrs \
+            --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
+            --abi x86_64 --voip-art --notification-art --photo-art --output "$RUNNER_TEMP/photo-reselection-receiver.apk"
       - name: Package the standalone document-grant provider fixture
         if: env.ANDROID_TEST_API == '35'
         run: |
@@ -512,6 +530,20 @@ jobs:
             "$RUNNER_TEMP/lutinrs-native-core-invalid-bootstrap.apk" invalid-bootstrap; then
             failed=1
           fi
+          if [[ "$ANDROID_TEST_API" == 35 &&
+                ( "$TEST_PHOTO_RESELECTION" == true || ( "$PICKER_EVENT" == pull_request && "$PICKER_PR_NUMBER" == 2 ) ) ]]; then
+            if bash tools/validation/art/check-photo-reselection.sh \
+                "$RUNNER_TEMP/photo-reselection-owner.apk" "$RUNNER_TEMP/photo-reselection-receiver.apk"; then
+              echo 'photo_reselection_outcome=passed' >> "$GITHUB_OUTPUT"
+            else
+              echo 'photo_reselection_outcome=failed' >> "$GITHUB_OUTPUT"
+              if [[ "$TEST_PHOTO_RESELECTION" == true ]]; then
+                failed=1
+              else
+                echo '::warning::Optional photo reselection did not pass; see its instrumentation receipt.'
+              fi
+            fi
+          fi
           if (( failed )); then
             tail -60 emulator.log
             exit 1
@@ -561,6 +593,19 @@ jobs:
           esac
           printf '### System directory picker\n\n- %s\n- API: %s\n- Source head: `%s`\n- Checkout SHA: `%s`\n' \
             "$verdict" "$ANDROID_TEST_API" "$PICKER_HEAD_SHA" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - name: Summarize optional photo reselection
+        if: ${{ always() }}
+        env:
+          PHOTO_OUTCOME: ${{ steps.runtime_checks.outputs.photo_reselection_outcome }}
+          PHOTO_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          case "$PHOTO_OUTCOME" in
+            passed) verdict='Passed: ordinary readable IDs expanded from A to A plus B with live partial access.' ;;
+            failed) verdict='Failed: see the dedicated photo reselection result, not the overall badge.' ;;
+            *) verdict='Not exercised: not requested, unsupported API, or earlier setup stopped.' ;;
+          esac
+          printf '### Selected-photo reselection\n\n- %s\n- API: %s\n- Source head: `%s`\n' \
+            "$verdict" "$ANDROID_TEST_API" "$PHOTO_HEAD" >> "$GITHUB_STEP_SUMMARY"
       - name: Run the independent consumer with 16 KiB guest pages
         if: >-
           env.ANDROID_TEST_API == '35' &&

@@ -1,6 +1,6 @@
 # Selected-photo reselection acceptance (API 35)
 
-This is a test-fixture plan, not a completed Android runtime check. On
+This describes an API 35 CI fixture, not a physical-device result. On
 Android 14 and later, the permission category can remain partial even
 if the user grants access to a different set of images. Request only
 `READ_MEDIA_IMAGES` and `READ_MEDIA_VISUAL_USER_SELECTED` for the
@@ -18,11 +18,19 @@ URI grant and freshly queries only those IDs. The smoke runner requires
 different owner and receiver UIDs, exact success receipts, and cleanup
 before calling the baseline verified. None of this is production code.
 
-The future runtime check must use an isolated API 35 emulator and a
-receiving package with a distinct UID. Start with no visibility of
-either row. Exercise two real, explicit system selections via the
-generated Rust Activity callback, check the expected distinct request
-codes, and run fresh ID-only queries off the main thread. Both outcomes
-must still be partial, with different expected visible ID sets. Do
-not use shell grants, synthetic callbacks, shared ownership or any
-personal images as substitutes for the permission flow.
+The strict `test_photo_reselection` workflow input installs a separate
+test receiver on the API 35 emulator at the end of the run. The
+ordinary smoke receiver never declares the two image permissions.
+The sender and receiving APKs must have different UIDs. No shell
+grants are issued. The driver selects two uniquely identified
+synthetic tiles within the system picker. Color checks use disposable
+in-memory screenshots and abort on ambiguity; the screenshots are
+neither saved nor authoritative for the outcome.
+
+Two distinct generated Rust callbacks must arrive, and the ordinary
+bounded MediaStore query must show `{A}` followed by `{A,B}` while
+full-image access remains denied and selected-photo access granted.
+This proves addition, not replacement. The latest-selection-only
+query is not a substitute for the currently readable set. The
+exploratory draft run has a separate result summary so a green
+overall job alone does not claim that reselection passed.

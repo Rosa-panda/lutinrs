@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Run last in a disposable CI API 35 emulator. No broad grants, no data migration.
+set -euo pipefail
+owner_apk=${1:?Pass the separate photo owner APK}
+receiver_apk=${2:?Pass the isolated media-permission smoke APK}
+readonly owner=dev.lutinrs.photo.fixture
+readonly receiver=dev.lutinrs.runnable
+adb_ci() { timeout 95 adb -s emulator-5554 "$@"; }
+[[ $(adb_ci shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
+[[ $(adb_ci shell getprop ro.build.version.sdk | tr -d '\r') == 35 ]]
+trap 'adb_ci uninstall "$receiver" >/dev/null || true; adb_ci uninstall "$owner" >/dev/null || true' EXIT
+# Drop the original signed test profile and any grants before installing the separate receiver.
+adb_ci uninstall "$receiver"
+adb_ci install "$receiver_apk"
+adb_ci install "$owner_apk"
+uid_of() {
+    adb_ci shell pm list packages -U "$1" | tr -d '\r' |
+        awk -v p="package:$1" '$1 == p && $2 ~ /^uid:[0-9]+$/ {sub(/^uid:/, "", $2); print $2}'
+}
+owner_uid=$(uid_of "$owner")
+receiver_uid=$(uid_of "$receiver")
+[[ $owner_uid =~ ^[1-9][0-9]*$ && $receiver_uid =~ ^[1-9][0-9]*$ && $owner_uid != "$receiver_uid" ]]
+if ! result=$(adb_ci shell am instrument -w -r -e documentGrantPhase photoReselection \
+    "$receiver/$receiver.VoipEndpointsInstrumentation" | tr -d '\r'); then
+    printf '%s\n' "$result"
+    exit 1
+fi
+printf '%s\n' "$result"
+[[ $(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result") == 1 ]]
+[[ $(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_photo_reselection=verified two Rust callbacks and the ordinary partial readable set expands from A to A plus B' <<< "$result") == 1 ]]

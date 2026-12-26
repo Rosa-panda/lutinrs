@@ -1,0 +1,240 @@
+package dev.lutinrs.runnable;
+
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.app.UiAutomation;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Rect;
+import android.os.Build;
+import android.os.SystemClock;
+import android.view.accessibility.AccessibilityNodeInfo;
+import java.util.ArrayList;
+import java.util.List;
+
+/** Drives only the pinned API 35 CI permission picker and its two synthetic color tiles. */
+final class PhotoReselectionFixture {
+    private static final int RED = 0xffb92332;
+    private static final int BLUE = 0xff2478cb;
+    private static final String IMAGE = "android.permission.READ_MEDIA_IMAGES";
+    private static final String PARTIAL = "android.permission.READ_MEDIA_VISUAL_USER_SELECTED";
+
+    private PhotoReselectionFixture() {}
+    private static native int request(Activity activity, int number);
+    private static native int stage();
+
+    private static boolean isPermissionController(String pkg) {
+        return "com.android.permissioncontroller".equals(pkg) || "com.google.android.permissioncontroller".equals(pkg);
+    }
+
+    private static boolean isPicker(String pkg) {
+        return "com.android.providers.media.module".equals(pkg) || "com.google.android.providers.media.module".equals(pkg)
+                || "com.android.providers.media".equals(pkg) || "com.google.android.providers.media".equals(pkg);
+    }
+
+    private static String packageOf(AccessibilityNodeInfo root) {
+        return root == null || root.getPackageName() == null ? "" : root.getPackageName().toString();
+    }
+
+    private static void flatten(AccessibilityNodeInfo n, int depth, int[] budget, List<AccessibilityNodeInfo> out) {
+        if (n == null || depth > 24 || budget[0] <= 0) return;
+        budget[0]--;
+        if (n.isVisibleToUser()) out.add(n);
+        for (int i = 0; i < n.getChildCount() && budget[0] > 0; i++) flatten(n.getChild(i), depth + 1, budget, out);
+    }
+
+    private static List<AccessibilityNodeInfo> nodes(AccessibilityNodeInfo root) {
+        List<AccessibilityNodeInfo> out = new ArrayList<>();
+        flatten(root, 0, new int[] {430}, out);
+        return out;
+    }
+
+    private static boolean label(AccessibilityNodeInfo node, String value) {
+        return node.getText() != null && value.equalsIgnoreCase(node.getText().toString());
+    }
+
+    private static boolean resource(AccessibilityNodeInfo node, String name) {
+        return node.getViewIdResourceName() != null && node.getViewIdResourceName().endsWith(":id/" + name);
+    }
+
+    private static boolean click(AccessibilityNodeInfo node) {
+        return node.isEnabled() && node.isClickable() && node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+    }
+
+    private static void awaitPicker(UiAutomation ui, boolean allowPermissionButton) throws InterruptedException {
+        long end = SystemClock.uptimeMillis() + 9000;
+        boolean selected = false;
+        do {
+            AccessibilityNodeInfo root = ui.getRootInActiveWindow();
+            String pkg = packageOf(root);
+            if (isPicker(pkg)) return;
+            if (allowPermissionButton && !selected && isPermissionController(pkg)) {
+                List<AccessibilityNodeInfo> candidates = new ArrayList<>();
+                for (AccessibilityNodeInfo n : nodes(root)) {
+                    if (n.isClickable() && n.isEnabled() && (resource(n, "permission_allow_selected_button")
+                            || label(n, "Select photos and videos") || label(n, "Select photos"))) candidates.add(n);
+                }
+                if (candidates.size() == 1) selected = click(candidates.get(0));
+            }
+            Thread.sleep(100);
+        } while (SystemClock.uptimeMillis() < end);
+        throw new IllegalStateException("selected-media system picker did not open; foreground="
+                + packageOf(ui.getRootInActiveWindow()));
+    }
+
+    private static boolean closeColor(int rgb, int expected) {
+        for (int shift : new int[] {0, 8, 16}) {
+            if (Math.abs(((rgb >> shift) & 255) - ((expected >> shift) & 255)) > 28) return false;
+        }
+        return true;
+    }
+
+    private static boolean matchesTile(Bitmap frame, Rect rect, int color) {
+        if (rect.width() < 40 || rect.height() < 40 || rect.width() > 800 || rect.height() > 800
+                || rect.left < 0 || rect.top < 0 || rect.right > frame.getWidth() || rect.bottom > frame.getHeight())
+            return false;
+        int good = 0;
+        for (int y = 3; y <= 7; y += 2) for (int x = 3; x <= 7; x += 2) {
+            int sample = frame.getPixel(rect.left + rect.width() * x / 10,
+                    rect.top + rect.height() * y / 10);
+            if (closeColor(sample, color)) good++;
+        }
+        return good >= 8;
+    }
+
+    private static void selectFixedTile(UiAutomation ui, int color) throws InterruptedException {
+        long end = SystemClock.uptimeMillis() + 9000;
+        do {
+            AccessibilityNodeInfo root = ui.getRootInActiveWindow();
+            String pkg = packageOf(root);
+            if (isPicker(pkg)) {
+                Bitmap shot = ui.takeScreenshot();
+                if (shot != null) {
+                    Bitmap frame = shot;
+                    try {
+                        if (shot.getConfig() == Bitmap.Config.HARDWARE) {
+                            frame = shot.copy(Bitmap.Config.ARGB_8888, false);
+                            if (frame == null) throw new IllegalStateException("picker screenshot could not be read");
+                        }
+                        AccessibilityNodeInfo target = null;
+                        boolean ambiguous = false;
+                        for (AccessibilityNodeInfo n : nodes(root)) {
+                            if (!pkg.equals(packageOf(n))) continue;
+                            CharSequence desc = n.getContentDescription();
+                            boolean tile = resource(n, "icon_thumbnail") || (n.isClickable() && desc != null
+                                    && desc.toString().startsWith("Photo"));
+                            if (!tile) continue;
+                            Rect bounds = new Rect();
+                            n.getBoundsInScreen(bounds);
+                            if (!matchesTile(frame, bounds, color)) continue;
+                            AccessibilityNodeInfo action = n;
+                            for (int level = 0; action != null && !action.isClickable() && level < 3; level++)
+                                action = action.getParent();
+                            if (action == null || !action.isClickable() || !pkg.equals(packageOf(action))) continue;
+                            if (target == null) target = action;
+                            else if (!target.equals(action)) ambiguous = true;
+                        }
+                        if (!ambiguous && target != null && pkg.equals(packageOf(ui.getRootInActiveWindow()))
+                                && click(target)) return;
+                    } finally {
+                        if (frame != null && frame != shot) frame.recycle();
+                        shot.recycle();
+                    }
+                }
+            }
+            Thread.sleep(100);
+        } while (SystemClock.uptimeMillis() < end);
+        throw new IllegalStateException("could not identify one synthetic picker tile");
+    }
+
+    private static void confirm(UiAutomation ui, int phase) throws InterruptedException {
+        long end = SystemClock.uptimeMillis() + 7000;
+        do {
+            AccessibilityNodeInfo root = ui.getRootInActiveWindow();
+            if (isPicker(packageOf(root))) {
+                List<AccessibilityNodeInfo> buttons = new ArrayList<>();
+                for (AccessibilityNodeInfo n : nodes(root)) {
+                    // Never select the generic permission-controller full-access button.
+                    boolean expectedCount = label(n, "Allow (1)") || label(n, "Add (1)")
+                            || (phase == 2 && (label(n, "Allow (2)") || label(n, "Add (2)")));
+                    if (n.isClickable() && n.isEnabled() && expectedCount) buttons.add(n);
+                }
+                if (buttons.size() == 1 && click(buttons.get(0))) return;
+            }
+            Thread.sleep(100);
+        } while (SystemClock.uptimeMillis() < end);
+        throw new IllegalStateException("picker confirmation with expected count not found");
+    }
+
+    static int visibleIds(Context context, long[] ids) {
+        String id = android.provider.MediaStore.Images.Media._ID;
+        android.net.Uri uri = android.provider.MediaStore.Images.Media.getContentUri(
+                android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY);
+        int bits = 0;
+        // This is the ordinary readable set, not MediaStore's latest-selection-only option.
+        try (android.database.Cursor cursor = context.getContentResolver().query(uri,
+                new String[] {id}, id + " IN (?, ?)", new String[] {Long.toString(ids[0]), Long.toString(ids[1])}, null)) {
+            if (cursor == null) throw new IllegalStateException("ordinary fixture query returned no cursor");
+            while (cursor.moveToNext()) {
+                long value = cursor.getLong(0);
+                int bit = value == ids[0] ? 1 : value == ids[1] ? 2 : 0;
+                if (bit == 0 || (bits & bit) != 0) throw new IllegalStateException("invalid fixture row");
+                bits |= bit;
+            }
+        }
+        return bits;
+    }
+
+    private static void requirePartial(Context context) {
+        if (context.checkSelfPermission(IMAGE) != android.content.pm.PackageManager.PERMISSION_DENIED
+                || context.checkSelfPermission(PARTIAL) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            throw new IllegalStateException("live image scope is not partial");
+    }
+
+    static void run(Instrumentation runner, Context context, long[] ids) throws InterruptedException {
+        // The shell runner validates emulator identity before launching instrumentation.
+        if (Build.VERSION.SDK_INT != 35) throw new IllegalStateException("requires the API 35 fixture");
+        if (context.checkSelfPermission(IMAGE) != android.content.pm.PackageManager.PERMISSION_DENIED
+                || context.checkSelfPermission(PARTIAL) != android.content.pm.PackageManager.PERMISSION_DENIED)
+            throw new IllegalStateException("permission fixture did not start ungranted");
+        if (visibleIds(context, ids) != 0) throw new IllegalStateException("fixture rows visible before selection");
+        final Activity activity = runner.startActivitySync(new android.content.Intent()
+                .setClassName(context, "dev.lutinrs.runnable.CloudPermissionActivity")
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+        UiAutomation ui = runner.getUiAutomation();
+        if (ui == null) throw new IllegalStateException("picker UI driver unavailable");
+        AccessibilityServiceInfo config = ui.getServiceInfo();
+        if (config == null) throw new IllegalStateException("picker accessibility configuration unavailable");
+        int original = config.flags;
+        config.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+        ui.setServiceInfo(config);
+        try {
+            for (int i = 1; i <= 2; i++) {
+                final int phase = i;
+                final int[] launch = {-1};
+                runner.runOnMainSync(new Runnable() {
+                    @Override public void run() { launch[0] = request(activity, phase); }
+                });
+                if (launch[0] != 0) throw new IllegalStateException("Rust request " + i + " failed: " + launch[0]);
+                awaitPicker(ui, true);
+                selectFixedTile(ui, i == 1 ? RED : BLUE);
+                confirm(ui, phase);
+                long end = SystemClock.uptimeMillis() + 8000;
+                int waiting = 2 * i - 1;
+                while (stage() == waiting && SystemClock.uptimeMillis() < end) Thread.sleep(40);
+                if (stage() != 2 * i) throw new IllegalStateException("unexpected Rust permission callback: " + stage());
+                requirePartial(context);
+                int expected = i == 1 ? 1 : 3;
+                if (visibleIds(context, ids) != expected)
+                    throw new IllegalStateException("ordinary media IDs did not match confirmed selection " + i);
+            }
+        } finally {
+            config.flags = original;
+            ui.setServiceInfo(config);
+            runner.runOnMainSync(new Runnable() {
+                @Override public void run() { activity.finish(); }
+            });
+        }
+    }
+}

@@ -1826,7 +1826,26 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         try {
             System.loadLibrary("lutinrs_runnable_demo");
             Context context = getTargetContext();
-            if ("photoOwnerBaseline".equals(documentGrantPhase)) {
+            if ("photoReselection".equals(documentGrantPhase)) {
+                Exception primary = null;
+                try {
+                    long[] ids = requestPhotoOwner(context, "seed");
+                    if (ids == null) throw new IllegalStateException("fixture IDs missing");
+                    PhotoReselectionFixture.run(this, context, ids);
+                } catch (InterruptedException | RuntimeException failure) {
+                    primary = failure;
+                    throw failure;
+                } finally {
+                    try {
+                        requestPhotoOwner(context, "clean");
+                    } catch (InterruptedException | RuntimeException cleanup) {
+                        if (primary == null) throw cleanup;
+                        primary.addSuppressed(cleanup);
+                    }
+                }
+                result.putString("lutinrs_photo_reselection",
+                        "verified two Rust callbacks and the ordinary partial readable set expands from A to A plus B");
+            } else if ("photoOwnerBaseline".equals(documentGrantPhase)) {
                 checkPhotoOwnerWithoutGrant(context);
                 result.putString("lutinrs_photo_owner_baseline",
                         "verified two published synthetic rows are hidden from the ungranted receiver and cleaned by the owner");

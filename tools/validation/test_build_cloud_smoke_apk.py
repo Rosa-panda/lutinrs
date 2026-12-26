@@ -33,6 +33,24 @@ class ReceiverManifestTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_receiver_manifest(VALID, badging, notification_art=opted_in)
 
+    def test_photo_permissions_are_limited_to_the_opt_in_profile(self):
+        def entry(name):
+            return f"uses-permission: name='android.permission.{name}'\n"
+
+        notification = entry("POST_NOTIFICATIONS")
+        images = entry("READ_MEDIA_IMAGES")
+        partial = entry("READ_MEDIA_VISUAL_USER_SELECTED")
+        check_receiver_manifest(VALID, partial + images + notification,
+                                notification_art=True, photo_art=True)
+        for badging, enabled in (
+            (notification + images + partial, False),
+            (notification + images, True),
+            (notification + images + partial + partial, True),
+            (notification + images + partial + entry("READ_MEDIA_VIDEO"), True),
+        ):
+            with self.subTest(badging=badging, enabled=enabled), self.assertRaises(ValueError):
+                check_receiver_manifest(VALID, badging, notification_art=True, photo_art=enabled)
+
     def test_rejects_other_or_exported_receiver(self):
         for value in (
             VALID + VALID,

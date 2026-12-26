@@ -34,6 +34,10 @@ CLIPBOARD_PROVIDER = f"{PACKAGE}.ClipboardUriFixtureProvider"
 CLIPBOARD_AUTHORITY = f"{PACKAGE}.fixture.clipboard"
 CLIPBOARD_PATH = "/one-synthetic-uri"
 POST_NOTIFICATIONS_PERMISSION = "android.permission.POST_NOTIFICATIONS"
+PHOTO_PERMISSIONS = (
+    "android.permission.READ_MEDIA_IMAGES",
+    "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+)
 MANIFEST = f'''<manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="{PACKAGE}" android:versionCode="1" android:versionName="1">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
@@ -63,7 +67,7 @@ def run(*args, capture=False):
                           stdout=subprocess.PIPE if capture else None).stdout
 
 
-def check_receiver_manifest(tree, badging, notification_art=False):
+def check_receiver_manifest(tree, badging, notification_art=False, photo_art=False):
     receivers = re.findall(r"(?m)^ *E: receiver[^\n]*\n((?: +A:[^\n]*\n)*)", tree)
     expected_name = re.compile(r'android:name[^=]*="' + re.escape(RECEIVER) + r'"(?:\s|$)')
     if (len(receivers) != 1
@@ -73,7 +77,9 @@ def check_receiver_manifest(tree, badging, notification_art=False):
     permission_rows = [line for line in badging.splitlines() if line.startswith("uses-permission")]
     names = [re.match(r"^uses-permission: name='([^']+)'(?:\s|$)", row) for row in permission_rows]
     allowed = [POST_NOTIFICATIONS_PERMISSION] if notification_art else []
-    if any(match is None for match in names) or [match[1] for match in names] != allowed:
+    if photo_art:
+        allowed.extend(PHOTO_PERMISSIONS)
+    if any(match is None for match in names) or sorted(match[1] for match in names) != sorted(allowed):
         raise ValueError("unexpected permission scope in disposable smoke APK")
 
 
@@ -139,7 +145,8 @@ def add_voip_fixture(root, sdk, platform):
         "-d", compiled, source, provider, source.with_name("DocumentGrantClientFixture.java"),
         source.with_name("ClipboardUriFixtureProvider.java"),
         source.with_name("AudioFocusFixtureActivity.java"),
-        source.with_name("GallerySharesheetFixture.java"), source.with_name("DocumentPickerFixture.java"))
+        source.with_name("GallerySharesheetFixture.java"), source.with_name("DocumentPickerFixture.java"),
+        source.with_name("PhotoReselectionFixture.java"))
     classes = sorted(compiled.rglob("*.class"))
     run(sdk / "d8", "--min-api", "26", "--lib", platform, "--output", compiled, *classes)
     dex = compiled / "classes.dex"
@@ -232,7 +239,10 @@ def check_bundled_pair(apk, fixture, stored, deflated):
             raise ValueError(f"incorrect APK extent for {name}")
 
 
-def build(source, callback, cli, sdk, platform, abi, output, voip_art=False, notification_art=False):
+def build(source, callback, cli, sdk, platform, abi, output,
+          voip_art=False, notification_art=False, photo_art=False):
+    if photo_art and not notification_art:
+        raise ValueError("photo reselection needs the separate generated permission fixture APK")
     if notification_art and (not voip_art or abi != "x86_64"):
         raise ValueError("notification fixture requires the x86_64 disposable instrumentation APK")
     if output.exists():
@@ -293,12 +303,15 @@ def build(source, callback, cli, sdk, platform, abi, output, voip_art=False, not
         if notification_art:
             client += (f'<activity android:name="{PERMISSION_CLIENT}" android:exported="false" '
                        'android:launchMode="singleTop" />')
+        permissions = [POST_NOTIFICATIONS_PERMISSION] if notification_art else []
+        if photo_art:
+            permissions.extend(PHOTO_PERMISSIONS)
+        uses_permissions = "".join(f'<uses-permission android:name="{name}" />' for name in permissions)
         manifest.write_text(MANIFEST.replace("<!--instrumentation-fixtures-->", instruments)
                             .replace("<!--private-provider-fixture-->", provider)
                             .replace("<!--private-document-grant-client-->", client)
                             .replace("<!--notification-fixture-permission-->",
-                                f'<uses-permission android:name="{POST_NOTIFICATIONS_PERMISSION}" />'
-                                if notification_art else "")
+                                uses_permissions)
                             .replace("<!--grant-fixture-queries-->",
                                 '<queries><package android:name="dev.lutinrs.document.fixture" />'
                                 '<package android:name="dev.lutinrs.document.picker" /></queries>'
@@ -348,7 +361,7 @@ def build(source, callback, cli, sdk, platform, abi, output, voip_art=False, not
         if f"launchable-activity: name='{CLASS}'" not in badging:
             raise ValueError("signed APK lacks the generated launcher")
         tree = run(sdk / "aapt", "dump", "xmltree", signed, "AndroidManifest.xml", capture=True)
-        check_receiver_manifest(tree, badging, notification_art=notification_art)
+        check_receiver_manifest(tree, badging, notification_art=notification_art, photo_art=photo_art)
         activities = re.findall(r"(?m)^ *E: activity[^\n]*\n((?: +A:[^\n]*\n)*)", tree)
         for client_name, enabled in ((DOCUMENT_GRANT_CLIENT, voip_art),
                                      (AUDIO_FOCUS_CLIENT, voip_art),
@@ -399,12 +412,13 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--voip-art", action="store_true", help="embed disposable API 34+ instrumentation")
     parser.add_argument("--notification-art", action="store_true", help="allow API 35 synthetic notification ledger instrumentation")
+    parser.add_argument("--photo-art", action="store_true", help="allow only the isolated image/partial-media fixture")
     args = parser.parse_args()
     try:
         build(args.source_apk.resolve(), args.callback_dex.resolve(),
               args.lutinrs.resolve(), args.build_tools.resolve(),
               args.android_jar.resolve(), args.abi, args.output.absolute(), args.voip_art,
-              args.notification_art)
+              args.notification_art, args.photo_art)
     except (OSError, ValueError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
         print(f"Cloud smoke packaging failed: {error}", file=sys.stderr)
         return 1
