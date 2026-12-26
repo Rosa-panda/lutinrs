@@ -95,7 +95,8 @@ mod network_socket;
 pub use network_socket::AppSocketNetwork;
 pub use connectivity_events::{DefaultNetworkAccess, DefaultNetworkSnapshot, DefaultNetworkTracker};
 pub use connectivity::{
-    ConnectivityState, DefaultNetworkClose, DefaultNetworkRegistration, DefaultNetworkSubscription,
+    AppDefaultNetworkLinkMtu, AppLinkMtu, AppLinkMtuError, ConnectivityState, DefaultNetworkClose,
+    DefaultNetworkRegistration, DefaultNetworkSubscription,
     NetworkAvailability,
 };
 #[path = "background_policy.rs"]

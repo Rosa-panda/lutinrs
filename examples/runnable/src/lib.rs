@@ -8913,6 +8913,14 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 {
                     return Err("unexpected network-state permission in smoke APK".into());
                 }
+                if env.android_api_level()? >= 30
+                    && unsafe { env.app_default_network_link_mtu(activity) }?
+                        != lutin_android_bridge::raw::android::AppDefaultNetworkLinkMtu::PermissionUnavailable(
+                            lutin_android_bridge::raw::android::PermissionState::Denied,
+                        )
+                {
+                    return Err("unexpected link MTU for a receiver without network-state permission".into());
+                }
                 log::info!("LutinRS verified unavailable network-state permission");
                 // SAFETY: live Context, own application's locale override only.
                 if env.android_api_level()? >= 33

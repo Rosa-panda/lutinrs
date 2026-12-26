@@ -5,6 +5,7 @@ import android.app.Instrumentation;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
+import android.net.LinkProperties;
 import android.net.Network;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -28,6 +29,41 @@ public final class NetworkDeliveryProbe extends Instrumentation {
     private static native int verifyPrivateUdpTrafficClass();
     private static native int verifyPrivateUdpPathMtu();
     private static native int verifyMappedUdpPathMtu();
+    private static native int currentLinkMtu(Context context);
+    private static native int linkMtuFromProperties(Object properties);
+
+    private static int linkMtuFor(ConnectivityManager manager, Network network) {
+        if (network == null) return -1;
+        LinkProperties link = manager.getLinkProperties(network);
+        return link == null ? -2 : link.getMtu();
+    }
+
+    private static void requireLinkMtu(Context context) {
+        ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
+        LinkProperties empty = new LinkProperties();
+        if (empty.getMtu() != 0 || linkMtuFromProperties(empty) != 0
+                || linkMtuFromProperties(new Object()) != -4)
+            throw new IllegalStateException("invalid LinkProperties ABI");
+        // This changes a disposable value object, never an actual network.
+        LinkProperties explicit = new LinkProperties();
+        explicit.setMtu(1420);
+        if (explicit.getMtu() != 1420 || linkMtuFromProperties(explicit) != 1420)
+            throw new IllegalStateException("invalid positive LinkProperties MTU ABI");
+        for (int attempt = 0; attempt < 3; attempt++) {
+            Network before = manager.getActiveNetwork();
+            int low = linkMtuFor(manager, before);
+            int rust = currentLinkMtu(context);
+            Network after = manager.getActiveNetwork();
+            int high = linkMtuFor(manager, after);
+            if (before != null && before.equals(after) && low >= 0 && low == high) {
+                if (rust != high)
+                    throw new IllegalStateException("Rust and SDK link MTU differed");
+                return;
+            }
+        }
+        throw new IllegalStateException("no stable live LinkProperties snapshot");
+    }
+
 
     @Override public void onCreate(Bundle extras) {
         super.onCreate(extras);
@@ -44,6 +80,9 @@ public final class NetworkDeliveryProbe extends Instrumentation {
             if (status == 0) {
                 output.putString("lutinrs_network_delivery", "received Android default-network capabilities and unregistered on ART");
                 output.putString("lutinrs_network_policy", "received Android app default-network policy on ART");
+                requireLinkMtu(context);
+                output.putString("lutinrs_network_link_mtu",
+                        "verified default, explicit and live SDK link MTU without probing the network");
                 if (context.checkSelfPermission(android.Manifest.permission.INTERNET)
                         == PackageManager.PERMISSION_GRANTED) {
                     ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);

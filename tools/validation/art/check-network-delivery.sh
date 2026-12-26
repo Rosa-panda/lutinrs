@@ -15,6 +15,7 @@ result=$(timeout 35 adb -s emulator-5554 shell am instrument -w -r "$component" 
 printf '%s\n' "$result"
 test "$(grep -Fxc "$marker" <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_network_policy=received Android app default-network policy on ART' <<< "$result")" = 1
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_network_link_mtu=verified default, explicit and live SDK link MTU without probing the network' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result")" = 1
 
 binding='INSTRUMENTATION_RESULT: lutinrs_network_socket=bound and cleared one idle app socket through the NDK'

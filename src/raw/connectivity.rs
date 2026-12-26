@@ -26,7 +26,127 @@ pub enum ConnectivityState {
     CapabilityUnavailable,
     Available(NetworkAvailability),
 }
+/// A link-local setting reported by Android, not an IP path MTU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppLinkMtu {
+    SystemDefault,
+    Explicit(core::num::NonZeroU32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppDefaultNetworkLinkMtu {
+    PermissionUnavailable(PermissionState),
+    NoDefaultNetwork,
+    LinkPropertiesUnavailable,
+    Observed(AppLinkMtu),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppLinkMtuError {
+    Bridge(Error),
+    UnsupportedApi(i32),
+    InvalidMtu(i32),
+}
+
+impl From<Error> for AppLinkMtuError {
+    fn from(error: Error) -> Self {
+        Self::Bridge(error)
+    }
+}
+
+impl core::fmt::Display for AppLinkMtuError {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(formatter, "{self:?}")
+    }
+}
+
+impl std::error::Error for AppLinkMtuError {}
+
+fn decode_link_mtu(raw: i32) -> Result<AppLinkMtu, AppLinkMtuError> {
+    let mtu = u32::try_from(raw).map_err(|_| AppLinkMtuError::InvalidMtu(raw))?;
+    Ok(match core::num::NonZeroU32::new(mtu) {
+        Some(mtu) => AppLinkMtu::Explicit(mtu),
+        None => AppLinkMtu::SystemDefault,
+    })
+}
+
 impl Env<'_> {
+    /// Observe the Android 11+ setting for the app's active link. Zero from
+    /// LinkProperties means no override, not an inferred numeric MTU.
+    /// Does not request permission, send packets, enumerate routes, expose
+    /// identifiers or bind sockets. The network can change across lookups.
+    ///
+    /// # Safety
+    /// Context must be the calling app's live Context in this JNI frame.
+    pub unsafe fn app_default_network_link_mtu(
+        &self,
+        context: NonNull<c_void>,
+    ) -> Result<AppDefaultNetworkLinkMtu, AppLinkMtuError> {
+        use AppDefaultNetworkLinkMtu as State;
+        let api = self.android_api_level()?;
+        if api < 30 {
+            return Err(AppLinkMtuError::UnsupportedApi(api));
+        }
+        // SAFETY: caller supplies a live Context for the calling app.
+        let permission = unsafe { self.self_permission(context, "android.permission.ACCESS_NETWORK_STATE") }?;
+        if permission != PermissionState::Granted {
+            return Ok(State::PermissionUnavailable(permission));
+        }
+        // SAFETY: same live app Context.
+        let manager = unsafe { connectivity_manager(self, context)? };
+        let class = self.find_class(c"android/net/ConnectivityManager")?;
+        // SAFETY: typed ConnectivityManager and exact Network getter.
+        let network = match unsafe { object_no_args(
+            self, manager.0.ptr, &class, c"getActiveNetwork",
+            c"()Landroid/net/Network;", "ConnectivityManager.getActiveNetwork",
+        ) } {
+            Ok(network) => network,
+            Err(Error::NullResult(_)) => return Ok(State::NoDefaultNetwork),
+            Err(error) => return Err(error.into()),
+        };
+        let method = method_id(
+            self, &class, c"getLinkProperties",
+            c"(Landroid/net/Network;)Landroid/net/LinkProperties;", "ConnectivityManager.getLinkProperties",
+        )?;
+        let table = self.ready_table()?;
+        // SAFETY: exact JNI object call and local deletion slots.
+        let (call, delete) = unsafe {
+            (addr_of!((*table).call_object_method_a).read(), addr_of!((*table).delete_local_ref).read())
+        };
+        let call = call.ok_or(Error::MissingFunction("CallObjectMethodA"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        let args = [JValue { object: network.ptr.as_ptr() }];
+        // SAFETY: accept only the live Network object from this exact getter.
+        let raw = unsafe { call(self.ptr.as_ptr(), manager.0.ptr.as_ptr(), method.as_ptr(), args.as_ptr()) };
+        let link = match self.owned_ref(raw, delete, "default LinkProperties") {
+            Ok(link) => link,
+            Err(Error::NullResult(_)) => return Ok(State::LinkPropertiesUnavailable),
+            Err(error) => return Err(error.into()),
+        };
+        // SAFETY: exact SDK result; API level was checked above.
+        let value = unsafe { read_link_mtu(self, link.ptr)? };
+        Ok(State::Observed(value))
+    }
+
+    /// Read the MTU setting from a live Android 11+ LinkProperties object,
+    /// for example an app-scoped network callback payload. No service call
+    /// or permission check is made by this getter on the object.
+    ///
+    /// # Safety
+    /// Properties must be a live reference in this JNI frame and not be
+    /// concurrently mutated by the caller.
+    pub unsafe fn network_link_mtu_from_properties(
+        &self,
+        properties: NonNull<c_void>,
+    ) -> Result<AppLinkMtu, AppLinkMtuError> {
+        let api = self.android_api_level()?;
+        if api < 30 {
+            return Err(AppLinkMtuError::UnsupportedApi(api));
+        }
+        // SAFETY: caller guarantees reference validity; helper checks its Java type.
+        unsafe { read_link_mtu(self, properties) }
+    }
+
     /// Observe the app's active network capability flags once. Only the
     /// standard ACCESS_NETWORK_STATE permission is checked, never requested.
     /// A disappearing network between getters is reported as unavailable.
@@ -357,4 +477,35 @@ unsafe fn connectivity_manager<'env, 'thread>(
         return Err(Error::UnexpectedJavaType("ConnectivityManager"));
     }
     Ok(LocalInstance(manager))
+}
+
+unsafe fn read_link_mtu(env: &Env<'_>, properties: NonNull<c_void>) -> Result<AppLinkMtu, AppLinkMtuError> {
+    let class = env.find_class(c"android/net/LinkProperties")?;
+    // SAFETY: valid object from the caller; this confirms its runtime type.
+    if !unsafe { class.is_instance(properties) }? {
+        return Err(Error::UnexpectedJavaType("LinkProperties").into());
+    }
+    let method = method_id(env, &class, c"getMtu", c"()I", "LinkProperties.getMtu")?;
+    let table = env.ready_table()?;
+    // SAFETY: exact JNI int-call slot.
+    let call = unsafe { addr_of!((*table).call_int_method_a).read() }
+        .ok_or(Error::MissingFunction("CallIntMethodA"))?;
+    // SAFETY: checked LinkProperties and its argument-free getter.
+    let value = unsafe { call(env.ptr.as_ptr(), properties.as_ptr(), method.as_ptr(), core::ptr::null()) };
+    if env.exception_pending()? {
+        return Err(Error::PendingException.into());
+    }
+    decode_link_mtu(value)
+}
+
+#[cfg(test)]
+mod link_mtu_tests {
+    use super::*;
+
+    #[test]
+    fn distinguishes_default_explicit_and_invalid_signed_values() {
+        assert_eq!(decode_link_mtu(0), Ok(AppLinkMtu::SystemDefault));
+        assert_eq!(decode_link_mtu(1420), Ok(AppLinkMtu::Explicit(core::num::NonZeroU32::new(1420).unwrap())));
+        assert_eq!(decode_link_mtu(-1), Err(AppLinkMtuError::InvalidMtu(-1)));
+    }
 }

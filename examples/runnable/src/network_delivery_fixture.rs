@@ -1243,3 +1243,35 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateU
     };
     check(false, 0).and_then(|()| check(true, 20)).err().unwrap_or(0)
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_currentLinkMtu(
+    raw: *mut c_void, _: *mut c_void, context: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::android::{AppDefaultNetworkLinkMtu, AppLinkMtu};
+    let (Ok(env), Some(context)) = (unsafe { Env::from_raw(raw) }, NonNull::new(context))
+    else { return -90; };
+    match unsafe { env.app_default_network_link_mtu(context) } {
+        Ok(AppDefaultNetworkLinkMtu::NoDefaultNetwork) => -1,
+        Ok(AppDefaultNetworkLinkMtu::LinkPropertiesUnavailable) => -2,
+        Ok(AppDefaultNetworkLinkMtu::PermissionUnavailable(_)) => -3,
+        Ok(AppDefaultNetworkLinkMtu::Observed(AppLinkMtu::SystemDefault)) => 0,
+        Ok(AppDefaultNetworkLinkMtu::Observed(AppLinkMtu::Explicit(mtu))) => mtu.get() as i32,
+        Err(_) => -91,
+    }
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_linkMtuFromProperties(
+    raw: *mut c_void, _: *mut c_void, properties: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::raw::android::{AppLinkMtu, AppLinkMtuError};
+    let (Ok(env), Some(properties)) = (unsafe { Env::from_raw(raw) }, NonNull::new(properties))
+    else { return -90; };
+    match unsafe { env.network_link_mtu_from_properties(properties) } {
+        Ok(AppLinkMtu::SystemDefault) => 0,
+        Ok(AppLinkMtu::Explicit(mtu)) => mtu.get() as i32,
+        Err(AppLinkMtuError::Bridge(Error::UnexpectedJavaType(_))) => -4,
+        Err(_) => -91,
+    }
+}
