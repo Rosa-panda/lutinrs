@@ -75,3 +75,17 @@ translates the structured sort and limit; Rust also enforces its own
 row bound and rejects non-descending IDs, even in the lookahead.
 The API 35 photo fixture compares actual Rust one-row pages with
 a separate SDK query before consent and after both partial selections.
+
+## Detect primary catalogue changes
+
+`Env::primary_media_store_revision` (Android 11+) reads the opaque
+MediaStore version, the generation, and the version again using the
+[public MediaStore contract](https://developer.android.com/reference/android/provider/MediaStore#getGeneration(android.content.Context,%20java.lang.String)).
+An observed epoch change during reading yields a typed error. A newer
+generation within the same epoch signals a catalogue change; a new
+epoch or generation regression means a full refresh. Neither result
+proves whether selected-media access is the same. In particular an
+unchanged revision cannot preserve cached permissions or row access.
+The isolated API 35 publication fixture compares the JNI reads with
+the SDK and checks that a separate owner's publication advances the
+catalogue without exposing the new rows to the ungranted app.

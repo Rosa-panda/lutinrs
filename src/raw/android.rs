@@ -225,6 +225,10 @@ pub use documents::{
 };
 #[path = "sharing.rs"]
 mod sharing;
+mod media_store_revision;
+pub use media_store_revision::{
+    PrimaryMediaStoreChange, PrimaryMediaStoreRevision, PrimaryMediaStoreRevisionError,
+};
 mod visual_media;
 pub use visual_media::{
     VisibleVisualMediaError, VisibleVisualMediaPage, VisualMediaCollection, VisualMediaContinuation,

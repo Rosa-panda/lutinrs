@@ -482,3 +482,19 @@ extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_visibleRust
     }
     -5
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_readPrimaryMediaStoreGeneration(
+    raw: *mut c_void, _: *mut c_void, context: *mut c_void, expected: *mut c_void,
+) -> i64 {
+    let (Ok(env), Some(context), Some(expected)) =
+        (unsafe { Env::from_raw(raw) }, NonNull::new(context), NonNull::new(expected))
+    else { return -1; };
+    let Ok(intent) = (unsafe { env.borrow_intent(expected) }) else { return -2; };
+    let Ok(Some(version)) = intent.string_extra("mediaStoreVersion") else { return -3; };
+    let Ok(revision) = (unsafe { env.primary_media_store_revision(context) }) else { return -4; };
+    if revision.version() != version {
+        return -5;
+    }
+    i64::try_from(revision.generation()).unwrap_or(-6)
+}

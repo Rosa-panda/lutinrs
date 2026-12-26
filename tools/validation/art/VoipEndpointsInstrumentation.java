@@ -1785,6 +1785,26 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         return DocumentGrantClientFixture.takePhotoIds();
     }
 
+    private static native long readPrimaryMediaStoreGeneration(Context context, android.content.Intent expected);
+
+    private static long checkedPrimaryMediaStoreGeneration(Context context) {
+        String volume = android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            String version = android.provider.MediaStore.getVersion(context, volume);
+            long before = android.provider.MediaStore.getGeneration(context, volume);
+            long rust = readPrimaryMediaStoreGeneration(context,
+                    new android.content.Intent().putExtra("mediaStoreVersion", version));
+            long after = android.provider.MediaStore.getGeneration(context, volume);
+            String finalVersion = android.provider.MediaStore.getVersion(context, volume);
+            if (version.equals(finalVersion) && before == after) {
+                if (rust != after)
+                    throw new IllegalStateException("Rust MediaStore generation did not match the SDK: " + rust);
+                return rust;
+            }
+        }
+        throw new IllegalStateException("unable to obtain a stable MediaStore fixture observation");
+    }
+
     private void checkPhotoOwnerWithoutGrant(Context context) throws InterruptedException {
         Exception primary = null;
         try {
@@ -1794,8 +1814,12 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                             android.content.pm.PackageManager.PERMISSION_DENIED) {
                 throw new IllegalStateException("photo receiver unexpectedly has media permission");
             }
+            long before = checkedPrimaryMediaStoreGeneration(context);
             long[] ids = requestPhotoOwner(context, "seed");
             if (ids == null) throw new IllegalStateException("photo owner did not return synthetic IDs");
+            long after = checkedPrimaryMediaStoreGeneration(context);
+            if (after <= before)
+                throw new IllegalStateException("owner publication did not advance the media catalogue revision");
             android.net.Uri uri = android.provider.MediaStore.Images.Media.getContentUri(
                     android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY);
             String id = android.provider.MediaStore.Images.Media._ID;
@@ -1853,6 +1877,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                 checkPhotoOwnerWithoutGrant(context);
                 result.putString("lutinrs_photo_owner_baseline",
                         "verified two published synthetic rows are hidden from the ungranted receiver and cleaned by the owner");
+                result.putString("lutinrs_primary_media_store_revision",
+                        "verified Rust epoch and generation match the SDK and publication advances the catalogue without granting access");
             } else if ("systemPicker".equals(documentGrantPhase)) {
                 DocumentPickerFixture.run(this);
                 result.putString("lutinrs_system_tree_picker",

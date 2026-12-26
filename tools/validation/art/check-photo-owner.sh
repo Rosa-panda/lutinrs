@@ -28,3 +28,4 @@ if [[ $(grep -Fxc 'INSTRUMENTATION_CODE: -1' <<< "$result") != 1 ]]; then
     exit 1
 fi
 [[ $(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_photo_owner_baseline=verified two published synthetic rows are hidden from the ungranted receiver and cleaned by the owner' <<< "$result") == 1 ]]
+[[ $(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_primary_media_store_revision=verified Rust epoch and generation match the SDK and publication advances the catalogue without granting access' <<< "$result") == 1 ]]
