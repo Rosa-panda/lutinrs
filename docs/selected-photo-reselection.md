@@ -89,3 +89,21 @@ unchanged revision cannot preserve cached permissions or row access.
 The isolated API 35 publication fixture compares the JNI reads with
 the SDK and checks that a separate owner's publication advances the
 catalogue without exposing the new rows to the ungranted app.
+
+## Read an emitted media row
+
+Pass `page.entry(index)` to `Env::read_listed_visual_media_slice`
+with the same app Context. Only an emitted row is accepted, not an
+arbitrary path, caller-supplied URI, or the lookahead row. Android
+rechecks access at the new [read-only asset open](https://developer.android.com/reference/android/content/ContentResolver#openAssetFileDescriptor(android.net.Uri,%20java.lang.String)).
+The token is neither a persisted grant nor a handle to an immutable
+file. Refresh the listing after permission changes, and handle OS
+denials if it changes again.
+
+The provider can supply redacted or transformed bytes. The callback
+borrows the finite window only, with positional reads within a supplied
+byte budget. Unknown-length non-regular files are unsupported; there
+is no streaming fallback or descriptor returned to the caller. The
+API 35 fixture compares the two selected synthetic PNGs byte-for-byte
+against an independent SDK stream and checks byte-budget refusal and
+the untouched byte beyond the requested range.

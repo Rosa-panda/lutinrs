@@ -25,6 +25,34 @@ final class PhotoReselectionFixture {
     private static native int stage();
     private static native int readVisualSnapshot(Context context);
     private static native int visibleRustIds(Context context, long first, long second);
+    private static native int readListedFixture(Context context, long id, byte[] reference, int length);
+
+    private static void checkListedFixture(Context context, long id) {
+        android.net.Uri collection = android.provider.MediaStore.Images.Media.getContentUri(
+                android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY);
+        android.net.Uri item = android.content.ContentUris.withAppendedId(collection, id);
+        try (java.io.InputStream stream = context.getContentResolver().openInputStream(item)) {
+            if (stream == null) throw new IllegalStateException("no SDK stream for fixture");
+            byte[] bytes = new byte[4097];
+            int length = 0;
+            while (length < bytes.length) {
+                int count = stream.read(bytes, length, bytes.length - length);
+                if (count < 0) break;
+                if (count == 0) throw new IllegalStateException("SDK stream did not advance");
+                length += count;
+            }
+            if (length < 8 || length >= bytes.length || (bytes[0] & 0xff) != 0x89
+                    || bytes[1] != 0x50 || bytes[2] != 0x4e || bytes[3] != 0x47) {
+                throw new IllegalStateException("not a bounded PNG fixture");
+            }
+            int status = readListedFixture(context, id, bytes, length);
+            if (status != 0)
+                throw new IllegalStateException("listed Rust slice differs from SDK: " + status);
+        } catch (java.io.IOException failure) {
+            throw new IllegalStateException("SDK fixture read failed", failure);
+        }
+    }
+
 
     private static boolean isPermissionController(String pkg) {
         return "com.android.permissioncontroller".equals(pkg) || "com.google.android.permissioncontroller".equals(pkg);
@@ -236,6 +264,8 @@ final class PhotoReselectionFixture {
                 int fromRust = visibleRustIds(context, ids[0], ids[1]);
                 if (fromRust != expected)
                     throw new IllegalStateException("Rust ID pages did not match confirmed selection " + i + ": " + fromRust);
+                checkListedFixture(context, ids[0]);
+                if (i == 2) checkListedFixture(context, ids[1]);
             }
         } finally {
             config.flags = original;

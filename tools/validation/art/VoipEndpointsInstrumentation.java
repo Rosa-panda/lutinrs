@@ -1873,6 +1873,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                         "verified image and video stay denied while selected access changes from denied to granted");
                 result.putString("lutinrs_visible_visual_media_pages",
                         "verified fresh Rust one-row ID pages match the ordinary visible set before and after selection");
+                result.putString("lutinrs_listed_visual_media_read",
+                        "verified exact SDK bytes from listed partial-access rows with budget and destination bounds");
             } else if ("photoOwnerBaseline".equals(documentGrantPhase)) {
                 checkPhotoOwnerWithoutGrant(context);
                 result.putString("lutinrs_photo_owner_baseline",

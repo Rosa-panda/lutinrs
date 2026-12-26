@@ -498,3 +498,57 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_readPr
     }
     i64::try_from(revision.generation()).unwrap_or(-6)
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_readListedFixture(
+    raw: *mut c_void, _: *mut c_void, context: *mut c_void, target: i64,
+    reference: *mut c_void, length: i32,
+) -> i32 {
+    use lutin_android_bridge::raw::android::{DocumentSliceError, VisualMediaCollection};
+    let (Ok(env), Some(context), Some(reference)) =
+        (unsafe { Env::from_raw(raw) }, NonNull::new(context), NonNull::new(reference))
+    else { return -1; };
+    if !(1..=4096).contains(&length) { return -2; }
+    let length = length as usize;
+    let mut expected = [0; 4096];
+    if unsafe { env.byte_array_region_into(reference, 0, &mut expected[..length]) }.is_err() {
+        return -3;
+    }
+
+    let mut continuation = None;
+    for _ in 0..32 {
+        let Ok(page) = (unsafe {
+            env.visible_visual_media_page(context, VisualMediaCollection::Images, continuation, 1)
+        }) else { return -4; };
+        if let Some(entry) = page.entry(0).filter(|entry| entry.id() == target) {
+            let mut entered = false;
+            let too_small = unsafe {
+                env.read_listed_visual_media_slice(context, &entry, length as u64 - 1, |_| {
+                    entered = true;
+                    Ok(())
+                })
+            };
+            if entered || !matches!(too_small, Err(DocumentSliceError::ByteLimit)) { return -5; }
+            let result = unsafe {
+                env.read_listed_visual_media_slice(context, &entry, length as u64, |slice| {
+                    if slice.len() != length as u64 {
+                        return Ok(false);
+                    }
+                    let mut output = [0xA5; 4097];
+                    let mut read = 0;
+                    while read < length {
+                        let count = slice.read_at(read as u64, &mut output[read..=length])?;
+                        if count == 0 { return Ok(false); }
+                        read += count;
+                    }
+                    let eof = slice.read_at(length as u64, &mut output[length..=length])?;
+                    Ok(eof == 0 && output[length] == 0xA5 && output[..length] == expected[..length])
+                })
+            };
+            return if matches!(result, Ok(Some(true))) { 0 } else { -6 };
+        }
+        continuation = page.continuation();
+        if continuation.is_none() { return -7; }
+    }
+    -8
+}

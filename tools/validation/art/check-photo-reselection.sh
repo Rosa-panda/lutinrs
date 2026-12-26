@@ -30,3 +30,4 @@ printf '%s\n' "$result"
 [[ $(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_photo_reselection=verified two Rust callbacks and the ordinary partial readable set expands from A to A plus B' <<< "$result") == 1 ]]
 [[ $(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_visual_media_permissions=verified image and video stay denied while selected access changes from denied to granted' <<< "$result") == 1 ]]
 [[ $(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_visible_visual_media_pages=verified fresh Rust one-row ID pages match the ordinary visible set before and after selection' <<< "$result") == 1 ]]
+[[ $(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_listed_visual_media_read=verified exact SDK bytes from listed partial-access rows with budget and destination bounds' <<< "$result") == 1 ]]

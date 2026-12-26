@@ -1,6 +1,6 @@
 //! Read only a provider-declared window or bounded whole regular file selected by the app.
 use super::{document_grants::{document_resolver, document_resolver_uri}, SelectedDocument};
-use super::super::ListedDocumentTreeFile;
+use super::super::{ListedDocumentTreeFile, ListedVisualMedia};
 #[cfg(target_os = "android")]
 use super::DocumentOpenCancellation;
 use super::super::{calls::method_id, intent::new_key};
@@ -314,6 +314,30 @@ impl Env<'_> {
             cancellation.with_open_signal(self, DocumentSliceError::OpenSignalAlreadyUsed,
                 |signal| Ok(open(signal.as_raw())))
         }, read)
+    }
+
+    /// Read a finite window for an emitted primary MediaStore row. Android
+    /// runs a fresh read-only resolver open and may deny access if the
+    /// catalogue or grant changed. A listing token never grants access.
+    /// Provider transformations or redaction can affect returned bytes.
+    /// The underlying descriptor stays private and closes after the callback.
+    /// Non-seekable/unknown-length streams are not a fallback. Use a worker.
+    ///
+    /// # Safety
+    /// Context must be the live Context of the same app and Android user
+    /// that queried the row, valid on this attached JNI thread.
+    pub unsafe fn read_listed_visual_media_slice<T>(
+        &self,
+        context: NonNull<c_void>,
+        row: &ListedVisualMedia<'_>,
+        max_bytes: u64,
+        read: impl for<'fd> FnOnce(SelectedDocumentSlice<'fd>) -> io::Result<T>,
+    ) -> Result<Option<T>, DocumentSliceError> {
+        // SAFETY: caller supplies the original app context; only the fixed
+        // primary collection and the positive ID carried by this row are used.
+        let refs = unsafe { document_resolver_uri(self, context, &row.primary_item_uri())? };
+        self.read_document_uri_slice(refs, max_bytes, false,
+            |open| Ok(open(ptr::null_mut())), read)
     }
 
     unsafe fn read_selected_document_slice_impl<T>(

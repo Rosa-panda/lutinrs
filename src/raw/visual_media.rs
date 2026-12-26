@@ -35,6 +35,7 @@ pub struct VisualMediaContinuation {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct VisibleVisualMediaPage {
+    collection: VisualMediaCollection,
     ids: Vec<i64>,
     continuation: Option<VisualMediaContinuation>,
 }
@@ -46,6 +47,40 @@ impl VisibleVisualMediaPage {
 
     pub fn continuation(&self) -> Option<VisualMediaContinuation> {
         self.continuation
+    }
+
+    /// Reference an emitted row, never the lookahead or an arbitrary ID.
+    pub fn entry(&self, index: usize) -> Option<ListedVisualMedia<'_>> {
+        self.ids.get(index).map(|id| ListedVisualMedia {
+            collection: self.collection,
+            id,
+        })
+    }
+}
+
+/// A row from a live visibility query. It carries no Android grant and
+/// does not pin the file, its contents or even its continued existence.
+#[derive(Debug)]
+pub struct ListedVisualMedia<'page> {
+    collection: VisualMediaCollection,
+    id: &'page i64,
+}
+
+impl ListedVisualMedia<'_> {
+    pub fn id(&self) -> i64 {
+        *self.id
+    }
+
+    pub fn collection(&self) -> VisualMediaCollection {
+        self.collection
+    }
+
+    #[cfg(any(
+        target_os = "android",
+        all(test, target_os = "linux", target_env = "gnu")
+    ))]
+    pub(super) fn primary_item_uri(&self) -> String {
+        format!("{}/{}", self.collection.primary_uri(), self.id)
     }
 }
 
@@ -88,6 +123,7 @@ fn read_page(
         }
         if ids.len() == usize::from(page_size) {
             return Ok(VisibleVisualMediaPage {
+                collection,
                 ids,
                 continuation: previous.map(|before| VisualMediaContinuation { collection, before }),
             });
@@ -96,6 +132,7 @@ fn read_page(
         previous = Some(id);
     }
     Ok(VisibleVisualMediaPage {
+        collection,
         ids,
         continuation: None,
     })
@@ -348,6 +385,17 @@ mod tests {
         let mut source = [9, 7, 4, 1].into_iter();
         let page = read_page(VisualMediaCollection::Images, None, 2, || Ok(source.next())).unwrap();
         assert_eq!(page.ids(), &[9, 7]);
+        assert_eq!(page.entry(0).unwrap().id(), 9);
+        assert_eq!(
+            page.entry(1).unwrap().collection(),
+            VisualMediaCollection::Images
+        );
+        assert!(page.entry(2).is_none(), "lookahead cannot be opened");
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        assert_eq!(
+            page.entry(1).unwrap().primary_item_uri(),
+            "content://media/external_primary/images/media/7",
+        );
         assert_eq!(page.continuation().unwrap().before, 7);
         assert_eq!(source.next(), Some(1));
         let mut next = [4, 1].into_iter();
