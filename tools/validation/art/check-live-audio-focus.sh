@@ -7,6 +7,7 @@ adb_ci() { timeout 35 adb -s emulator-5554 "$@"; }
 [[ $(adb_ci shell getprop ro.build.version.sdk | tr -d '\r') == 35 ]]
 result=$(adb_ci shell am instrument -w -r -e liveAudioFocusFixture true -e disposableClipboardFixture true "$component" | tr -d '\r')
 printf '%s\n' "$result"
+test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_visual_media_permission_abi=verified synthetic permission field order, raw values and exception identity at the second JNI call' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_live_audio_focus=verified Android loss and regain on the intended native listener Handler without playback' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_native_focus_only_request=verified Rust app focus-only prepare request and abandon on the foreground emulator Activity' <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_own_display_modes=verified app display mode order, geometry and refresh against Android SDK' <<< "$result")" = 1

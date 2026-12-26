@@ -24,7 +24,6 @@ readonly marker='INSTRUMENTATION_RESULT: lutinrs_voip=verified exact native VoIP
 result=$(timeout 30 adb -s emulator-5554 shell am instrument -w -r "$component" | tr -d '\r')
 printf '%s\n' "$result"
 test "$(grep -Fxc "$marker" <<< "$result")" = 1
-test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_visual_media_permission_abi=verified synthetic permission field order, raw values and exception identity at the second JNI call' <<< "$result")" = 1
 test "$(grep -Fxc "$control_marker" <<< "$result")" = 1
 test "$(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_communication_route_abi=verified public AudioManager route observation signatures without audio' <<< "$result")" = 1
 test "$(grep -Fxc "$catalog_marker" <<< "$result")" = 1
