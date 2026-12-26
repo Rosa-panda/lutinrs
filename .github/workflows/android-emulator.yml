@@ -438,6 +438,9 @@ jobs:
                 fi
               fi
             fi
+            if ! bash tools/validation/art/check-photo-owner.sh "$RUNNER_TEMP/photo-reselection-owner.apk"; then
+              failed=1
+            fi
             if ! bash tools/validation/art/check-gallery-sharesheet.sh "$RUNNER_TEMP/document-grant-provider.apk"; then
               failed=1
             fi

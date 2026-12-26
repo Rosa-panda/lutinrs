@@ -66,7 +66,13 @@ public final class PhotoOwnerActivity extends Activity {
             String match = MediaStore.Images.Media.DISPLAY_NAME + "=? AND "
                     + MediaStore.Images.Media.RELATIVE_PATH + "=? AND "
                     + MediaStore.Images.Media.OWNER_PACKAGE_NAME + "=?";
-            resolver.delete(row, match, new String[] {label, PATH, "dev.lutinrs.photo.fixture"});
+            String[] identity = {label, PATH, "dev.lutinrs.photo.fixture"};
+            resolver.delete(row, match, identity);
+            try (android.database.Cursor cursor = resolver.query(row, new String[] {MediaStore.Images.Media._ID},
+                    match, identity, null)) {
+                if (cursor == null || cursor.moveToFirst())
+                    throw new IOException("could not confirm removal of the owned fixture row");
+            }
             if (!ledger.edit().remove(label).commit()) throw new IOException("could not update fixture ledger");
         }
     }
@@ -113,6 +119,16 @@ public final class PhotoOwnerActivity extends Activity {
         ContentValues ready = new ContentValues();
         ready.put(MediaStore.Images.Media.IS_PENDING, 0);
         if (resolver.update(uri, ready, null, null) != 1) throw new IOException("fixture image publish did not update one row");
+        try (android.database.Cursor cursor = resolver.query(uri,
+                new String[] {MediaStore.Images.Media._ID, MediaStore.Images.Media.IS_PENDING,
+                        MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.MIME_TYPE},
+                null, null, null)) {
+            if (cursor == null || !cursor.moveToFirst() || cursor.getLong(0) != id || cursor.getInt(1) != 0
+                    || !label.equals(cursor.getString(2)) || !"image/png".equals(cursor.getString(3))
+                    || cursor.moveToNext()) {
+                throw new IOException("fixture did not expose its published row to the owner");
+            }
+        }
         return id;
     }
 }

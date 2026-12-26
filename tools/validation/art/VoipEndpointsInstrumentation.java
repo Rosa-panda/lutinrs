@@ -1775,13 +1775,62 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         }
     }
 
+    private long[] requestPhotoOwner(Context context, String command) throws InterruptedException {
+        DocumentGrantClientFixture.resetPhotoOwner();
+        startActivitySync(new android.content.Intent(context, DocumentGrantClientFixture.class)
+                .putExtra("photoOwnerFixture", command)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+        int status = DocumentGrantClientFixture.awaitFinished();
+        if (status != 0) throw new IllegalStateException("photo owner " + command + " result: " + status);
+        return DocumentGrantClientFixture.takePhotoIds();
+    }
+
+    private void checkPhotoOwnerWithoutGrant(Context context) throws InterruptedException {
+        Exception primary = null;
+        try {
+            if (context.checkSelfPermission("android.permission.READ_MEDIA_IMAGES") !=
+                            android.content.pm.PackageManager.PERMISSION_DENIED
+                    || context.checkSelfPermission("android.permission.READ_MEDIA_VISUAL_USER_SELECTED") !=
+                            android.content.pm.PackageManager.PERMISSION_DENIED) {
+                throw new IllegalStateException("photo receiver unexpectedly has media permission");
+            }
+            long[] ids = requestPhotoOwner(context, "seed");
+            if (ids == null) throw new IllegalStateException("photo owner did not return synthetic IDs");
+            android.net.Uri uri = android.provider.MediaStore.Images.Media.getContentUri(
+                    android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY);
+            String id = android.provider.MediaStore.Images.Media._ID;
+            try (android.database.Cursor cursor = context.getContentResolver().query(uri,
+                    new String[] {id}, id + " IN (?, ?)",
+                    new String[] {Long.toString(ids[0]), Long.toString(ids[1])}, null)) {
+                if (cursor == null || cursor.moveToFirst())
+                    throw new IllegalStateException("ungranted receiver should see zero fixture rows");
+            } catch (SecurityException denied) {
+                // An explicit Android denial and an empty filtered result both hide the rows.
+            }
+        } catch (InterruptedException | RuntimeException failure) {
+            primary = failure;
+            throw failure;
+        } finally {
+            try {
+                requestPhotoOwner(context, "clean");
+            } catch (InterruptedException | RuntimeException cleanup) {
+                if (primary == null) throw cleanup;
+                primary.addSuppressed(cleanup);
+            }
+        }
+    }
+
     private void runDocumentGrantPhase() {
         Bundle result = new Bundle();
         int code = Activity.RESULT_CANCELED;
         try {
             System.loadLibrary("lutinrs_runnable_demo");
             Context context = getTargetContext();
-            if ("systemPicker".equals(documentGrantPhase)) {
+            if ("photoOwnerBaseline".equals(documentGrantPhase)) {
+                checkPhotoOwnerWithoutGrant(context);
+                result.putString("lutinrs_photo_owner_baseline",
+                        "verified two published synthetic rows are hidden from the ungranted receiver and cleaned by the owner");
+            } else if ("systemPicker".equals(documentGrantPhase)) {
                 DocumentPickerFixture.run(this);
                 result.putString("lutinrs_system_tree_picker",
                         "verified actual DocumentsUI cancel and exact selected subtree read without persistence");

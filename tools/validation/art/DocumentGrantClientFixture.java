@@ -114,9 +114,33 @@ public final class DocumentGrantClientFixture extends Activity {
         }
     }
 
+    private static final String PHOTO_OWNER = "dev.lutinrs.photo.fixture";
+    private static final int PHOTO_SEED_CODE = 112;
+    private static final int PHOTO_CLEAN_CODE = 113;
+    private static volatile long[] photoIds;
+
+    static void resetPhotoOwner() {
+        reset();
+        photoIds = null;
+    }
+
+    static long[] takePhotoIds() {
+        long[] captured = photoIds;
+        photoIds = null;
+        return captured;
+    }
+
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         if (getIntent().getBooleanExtra("pickerTreeFixture", false)) return;
+        String photoOwner = getIntent().getStringExtra("photoOwnerFixture");
+        if ("seed".equals(photoOwner) || "clean".equals(photoOwner)) {
+            boolean seed = "seed".equals(photoOwner);
+            startActivityForResult(new Intent(PHOTO_OWNER + (seed ? ".SEED" : ".CLEAN"))
+                    .setComponent(new ComponentName(PHOTO_OWNER, PHOTO_OWNER + ".PhotoOwnerActivity")),
+                    seed ? PHOTO_SEED_CODE : PHOTO_CLEAN_CODE);
+            return;
+        }
         if (getIntent().getBooleanExtra("treeGrantFixture", false)) {
             startActivityForResult(new Intent("dev.lutinrs.document.fixture.OFFER_SYNTHETIC_TREE")
                     .setComponent(new ComponentName("dev.lutinrs.document.fixture",
@@ -152,6 +176,26 @@ public final class DocumentGrantClientFixture extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        String photoOwner = getIntent().getStringExtra("photoOwnerFixture");
+        if ("seed".equals(photoOwner) || "clean".equals(photoOwner)) {
+            boolean seed = "seed".equals(photoOwner);
+            int expected = seed ? PHOTO_SEED_CODE : PHOTO_CLEAN_CODE;
+            long[] ids = data == null ? null : data.getLongArrayExtra("lutinrs.fixture.photo_ids");
+            if (requestCode == expected && resultCode == RESULT_OK && data != null
+                    && data.getData() == null && data.getClipData() == null
+                    && (data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)) == 0
+                    && (seed ? ids != null && ids.length == 2 && ids[0] > 0
+                    && ids[1] > 0 && ids[0] != ids[1] : ids == null)) {
+                photoIds = ids;
+                status = 0;
+            } else {
+                status = -103;
+            }
+            finish();
+            return;
+        }
         if (getIntent().getBooleanExtra("pickerTreeFixture", false)) {
             CountDownLatch receipt = pickerDone;
             if (receipt == null || pendingPickerCode == 0)
