@@ -225,6 +225,10 @@ pub use documents::{
 };
 #[path = "sharing.rs"]
 mod sharing;
+mod visual_media;
+pub use visual_media::{
+    VisibleVisualMediaError, VisibleVisualMediaPage, VisualMediaCollection, VisualMediaContinuation,
+};
 #[cfg(any(target_os = "android", all(test, unix)))]
 mod gallery_image;
 #[cfg(any(target_os = "android", all(test, unix)))]

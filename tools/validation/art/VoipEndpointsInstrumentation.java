@@ -1847,6 +1847,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                         "verified two Rust callbacks and the ordinary partial readable set expands from A to A plus B");
                 result.putString("lutinrs_visual_media_permissions",
                         "verified image and video stay denied while selected access changes from denied to granted");
+                result.putString("lutinrs_visible_visual_media_pages",
+                        "verified fresh Rust one-row ID pages match the ordinary visible set before and after selection");
             } else if ("photoOwnerBaseline".equals(documentGrantPhase)) {
                 checkPhotoOwnerWithoutGrant(context);
                 result.putString("lutinrs_photo_owner_baseline",

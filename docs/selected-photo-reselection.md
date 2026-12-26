@@ -55,3 +55,23 @@ video are both denied. A sentinel exception from the second call must
 reach Java unchanged, without a third call or a partially successful
 Rust snapshot. This is synthetic ABI coverage, not a real full-image
 or video grant.
+
+## Query IDs from Rust
+
+On Android 10+, call `Env::visible_visual_media_page` on an attached
+worker with the app Context, an image or video collection and a page
+size from 1 to 64. Start with no continuation; use the returned token
+in the same collection to continue below the last ID. This uses the
+primary external volume; it does not enumerate removable storage.
+IDs are row identifiers, not a grant or proof that a later open will
+succeed. Discard pages and restart after access or catalogue changes.
+No cross-page snapshot, latest-selection-only filtering, or file reads
+are performed.
+
+Only `_id` is projected. The query uses Android's [Bundle overload and
+parameter binding](https://developer.android.com/reference/android/content/ContentResolver#query(android.net.Uri,%20java.lang.String[],%20android.os.Bundle,%20android.os.CancellationSignal)).
+The [Android 15 MediaProvider argument resolver](https://android.googlesource.com/platform/packages/providers/MediaProvider/+/refs/tags/android-15.0.0_r1/src/com/android/providers/media/util/DatabaseUtils.java)
+translates the structured sort and limit; Rust also enforces its own
+row bound and rejects non-descending IDs, even in the lookahead.
+The API 35 photo fixture compares actual Rust one-row pages with
+a separate SDK query before consent and after both partial selections.

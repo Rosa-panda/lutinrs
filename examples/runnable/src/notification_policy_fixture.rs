@@ -450,3 +450,35 @@ extern "system" fn Java_dev_lutinrs_runnable_VoipEndpointsInstrumentation_attemp
     // Leave the original IllegalStateException pending for the Java verifier.
     0
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_visibleRustIds(
+    raw: *mut c_void, _: *mut c_void, context: *mut c_void, first: i64, second: i64,
+) -> i32 {
+    use lutin_android_bridge::raw::android::{VisibleVisualMediaError, VisualMediaCollection};
+    let (Ok(env), Some(context)) = (unsafe { Env::from_raw(raw) }, NonNull::new(context))
+        else { return -1; };
+    let mut continuation = None;
+    let mut bits = 0;
+    for _ in 0..32 {
+        let Ok(page) = (unsafe {
+            env.visible_visual_media_page(context, VisualMediaCollection::Images, continuation, 1)
+        }) else { return -2; };
+        if let Some(&id) = page.ids().first() {
+            let bit = if id == first { 1 } else if id == second { 2 } else { 0 };
+            if bits & bit != 0 { return -3; }
+            bits |= bit;
+        }
+        continuation = page.continuation();
+        if let Some(token) = continuation {
+            if unsafe { env.visible_visual_media_page(context, VisualMediaCollection::Videos, Some(token), 1) }
+                != Err(VisibleVisualMediaError::WrongCollection)
+            {
+                return -4;
+            }
+        } else {
+            return bits;
+        }
+    }
+    -5
+}

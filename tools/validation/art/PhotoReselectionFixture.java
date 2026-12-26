@@ -24,6 +24,7 @@ final class PhotoReselectionFixture {
     private static native int request(Activity activity, int number);
     private static native int stage();
     private static native int readVisualSnapshot(Context context);
+    private static native int visibleRustIds(Context context, long first, long second);
 
     private static boolean isPermissionController(String pkg) {
         return "com.android.permissioncontroller".equals(pkg) || "com.google.android.permissioncontroller".equals(pkg);
@@ -201,7 +202,8 @@ final class PhotoReselectionFixture {
                 || context.checkSelfPermission(PARTIAL) != android.content.pm.PackageManager.PERMISSION_DENIED
                 || readVisualSnapshot(context) != 0)
             throw new IllegalStateException("permission fixture did not start ungranted in Android and Rust");
-        if (visibleIds(context, ids) != 0) throw new IllegalStateException("fixture rows visible before selection");
+        if (visibleIds(context, ids) != 0 || visibleRustIds(context, ids[0], ids[1]) != 0)
+            throw new IllegalStateException("fixture rows visible before selection");
         final Activity activity = runner.startActivitySync(new android.content.Intent()
                 .setClassName(context, "dev.lutinrs.runnable.CloudPermissionActivity")
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -231,6 +233,9 @@ final class PhotoReselectionFixture {
                 int expected = i == 1 ? 1 : 3;
                 if (visibleIds(context, ids) != expected)
                     throw new IllegalStateException("ordinary media IDs did not match confirmed selection " + i);
+                int fromRust = visibleRustIds(context, ids[0], ids[1]);
+                if (fromRust != expected)
+                    throw new IllegalStateException("Rust ID pages did not match confirmed selection " + i + ": " + fromRust);
             }
         } finally {
             config.flags = original;
