@@ -20,3 +20,18 @@ on a specific connected app socket, and account for protocol overhead.
 The emulator fixture compares with the SDK on a live default network,
 checks the zero and positive cases on disposable LinkProperties value
 objects, and exercises permission refusal in the ordinary smoke APK.
+
+## Native asynchronous UDP errors
+
+For a connected, app-owned IPv4 UDP socket,
+`Ipv4UdpErrorQueue::enable` opts in to Linux
+[IP_RECVERR](https://www.man7.org/linux/man-pages/man2/IP_RECVERR.2const.html).
+This changes error reporting on the socket and all descriptor aliases.
+The wrapper never sends a packet and requires one coordinated consumer.
+`try_take` dequeues one nonblocking `MSG_ERRQUEUE` record. It returns
+numeric diagnostics from [Linux's sock_extended_err UAPI](https://raw.githubusercontent.com/torvalds/linux/v6.6/include/uapi/linux/errqueue.h),
+not the original packet or offender address. This consumes an error
+independently of ordinary UDP data; it can change the pending socket
+error. It is not a probe, a reachability verdict, or full error history.
+The isolated test uses only an app-owned private loopback endpoint,
+then verifies data still arrives on the same socket.

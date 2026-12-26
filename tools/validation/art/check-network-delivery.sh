@@ -47,6 +47,7 @@ tcp_queue_depth='INSTRUMENTATION_RESULT: lutinrs_tcp_queue_depth=verified noncon
 udp_size='INSTRUMENTATION_RESULT: lutinrs_udp_datagram_size=verified nonconsuming UDP datagram length including zero-length packet on private loopback only'
 udp_mtu='INSTRUMENTATION_RESULT: lutinrs_udp_path_mtu=verified connected IPv4 and IPv6 UDP MTU on private loopback only'
 udp_mapped_mtu='INSTRUMENTATION_RESULT: lutinrs_udp_mapped_mtu=verified IPv4-mapped UDP uses IPv4 path MTU on private loopback only'
+ipv4_error_queue='INSTRUMENTATION_RESULT: lutinrs_udp_ipv4_error_queue=verified a private loopback ICMP error dequeues separately from ordinary data'
 same_socket='INSTRUMENTATION_RESULT: lutinrs_udp_same_socket=verified timestamped receive and scatter-gather reply on the same app socket'
 if [[ "$mode" == socket ]]; then
     test "$(grep -Fxc "$binding" <<< "$result")" = 1
@@ -79,7 +80,9 @@ if [[ "$mode" == socket ]]; then
     test "$(grep -Fxc "$udp_size" <<< "$result")" = 1
     test "$(grep -Fxc "$udp_mtu" <<< "$result")" = 1
     test "$(grep -Fxc "$udp_mapped_mtu" <<< "$result")" = 1
+    test "$(grep -Fxc "$ipv4_error_queue" <<< "$result")" = 1
 else
+    ! grep -Fxq "$ipv4_error_queue" <<< "$result"
     ! grep -Fxq "$binding" <<< "$result"
     ! grep -Fxq "$timestamp" <<< "$result"
     ! grep -Fxq "$overflow" <<< "$result"

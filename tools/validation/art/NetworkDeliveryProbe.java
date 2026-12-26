@@ -29,6 +29,7 @@ public final class NetworkDeliveryProbe extends Instrumentation {
     private static native int verifyPrivateUdpTrafficClass();
     private static native int verifyPrivateUdpPathMtu();
     private static native int verifyMappedUdpPathMtu();
+    private static native int verifyPrivateIpv4ErrorQueue();
     private static native int currentLinkMtu(Context context);
     private static native int linkMtuFromProperties(Object properties);
 
@@ -180,6 +181,14 @@ public final class NetworkDeliveryProbe extends Instrumentation {
                         return;
                     }
                     output.putString("lutinrs_udp_mapped_mtu", "verified IPv4-mapped UDP uses IPv4 path MTU on private loopback only");
+                    int errorQueue = verifyPrivateIpv4ErrorQueue();
+                    if (errorQueue != 0) {
+                        output.putInt("lutinrs_udp_ipv4_error_queue_failure", errorQueue);
+                        finish(result, output);
+                        return;
+                    }
+                    output.putString("lutinrs_udp_ipv4_error_queue",
+                            "verified a private loopback ICMP error dequeues separately from ordinary data");
                     int tcp = verifyPrivateTcpInfo();
                     if (tcp != 0) {
                         output.putInt("lutinrs_tcp_info_failure", tcp);

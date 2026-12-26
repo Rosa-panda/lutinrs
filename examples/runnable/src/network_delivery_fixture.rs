@@ -1275,3 +1275,46 @@ extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_linkMtuFromPro
         Err(_) => -91,
     }
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_NetworkDeliveryProbe_verifyPrivateIpv4ErrorQueue(
+    _: *mut c_void, _: *mut c_void,
+) -> i32 {
+    use lutin_android_bridge::native::{Ipv4UdpErrorOrigin, Ipv4UdpErrorQueue};
+    use std::{net::{Ipv4Addr, UdpSocket}, time::{Duration, Instant}};
+    let run = || -> std::io::Result<i32> {
+        let held_port = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let closed = held_port.local_addr()?;
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        sender.connect(closed)?;
+        let mut queue = Ipv4UdpErrorQueue::enable(sender).map_err(|(_, error)| error)?;
+        if queue.try_take()?.is_some() { return Ok(1); }
+        drop(held_port);
+        if queue.socket().send(b"fixture")? != 7 { return Ok(2); }
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let error = loop {
+            if let Some(error) = queue.try_take()? { break error; }
+            if Instant::now() >= deadline { return Ok(3); }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        // Linux/Bionic ECONNREFUSED and IPv4 ICMP destination/port unreachable.
+        if error.errno.get() != 111 || error.origin != Ipv4UdpErrorOrigin::Icmp
+            || error.kind != 3 || error.code != 3 || queue.try_take()?.is_some()
+        {
+            return Ok(4);
+        }
+
+        // Return to normal traffic on the exact same app-owned connected socket.
+        let receiver = UdpSocket::bind(closed)?;
+        if receiver.send_to(b"ok", queue.socket().local_addr()?)? != 2 { return Ok(5); }
+        queue.socket().set_read_timeout(Some(Duration::from_millis(500)))?;
+        let mut buf = [0_u8; 4];
+        if queue.socket().recv(&mut buf)? != 2 || &buf[..2] != b"ok"
+            || queue.try_take()?.is_some()
+        {
+            return Ok(6);
+        }
+        Ok(0)
+    };
+    run().unwrap_or(7)
+}
