@@ -76,10 +76,6 @@ impl ListedVisualMedia<'_> {
         self.collection
     }
 
-    #[cfg(any(
-        target_os = "android",
-        all(test, target_os = "linux", target_env = "gnu")
-    ))]
     pub(super) fn primary_item_uri(&self) -> String {
         format!("{}/{}", self.collection.primary_uri(), self.id)
     }

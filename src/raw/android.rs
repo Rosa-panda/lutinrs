@@ -230,6 +230,8 @@ pub use media_store_revision::{
     PrimaryMediaStoreChange, PrimaryMediaStoreRevision, PrimaryMediaStoreRevisionError,
 };
 mod visual_media;
+mod visual_media_metadata;
+pub use visual_media_metadata::{VisualMediaIndexedSize, VisualMediaIndexedSizeError};
 pub use visual_media::{
     ListedVisualMedia, PrimaryVisualMediaChangeContinuation, PrimaryVisualMediaChangePage,
     PrimaryVisualMediaChangeWindow, VisibleVisualMediaError, VisibleVisualMediaPage,

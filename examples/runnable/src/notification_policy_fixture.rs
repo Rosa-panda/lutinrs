@@ -729,3 +729,27 @@ extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_clearMediaG
 ) {
     FIXTURE_MEDIA_GENERATIONS.with(|snapshots| *snapshots.borrow_mut() = [None, None]);
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_readListedIndexedSize(
+    raw: *mut c_void, _: *mut c_void, context: *mut c_void, id: i64,
+    bytes: i64, width: i64, height: i64,
+) -> i32 {
+    use lutin_android_bridge::raw::android::{VisualMediaCollection, VisualMediaIndexedSize};
+    let (Ok(env), Some(context)) = (unsafe { Env::from_raw(raw) }, NonNull::new(context))
+    else { return -1; };
+    let Ok(page) = (unsafe {
+        env.visible_visual_media_page(context, VisualMediaCollection::Images, None, 64)
+    }) else { return -2; };
+    let Some(row) = page.ids().iter().position(|value| *value == id).and_then(|i| page.entry(i))
+    else { return -3; };
+    let expected = VisualMediaIndexedSize {
+        byte_size: u64::try_from(bytes).ok(),
+        width: u32::try_from(width).ok().filter(|n| *n != 0),
+        height: u32::try_from(height).ok().filter(|n| *n != 0),
+    };
+    match unsafe { env.listed_visual_media_indexed_size(context, &row) } {
+        Ok(Some(observed)) if observed == expected => 0,
+        _ => -4,
+    }
+}

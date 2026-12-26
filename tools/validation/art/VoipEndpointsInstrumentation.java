@@ -1886,6 +1886,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                         "verified original Android pre-cancel exception, no pixel callback, and a successful signal cannot be reused");
                 result.putString("lutinrs_visual_media_changes",
                         "verified Rust generation pages respect partial selection, equal-generation windows are empty, and mismatched continuations are rejected");
+                result.putString("lutinrs_visual_media_indexed_size",
+                        "verified Rust indexed size and dimensions match SDK item metadata without opening the media");
             } else if ("photoOwnerBaseline".equals(documentGrantPhase)) {
                 checkPhotoOwnerWithoutGrant(context);
                 result.putString("lutinrs_photo_owner_baseline",

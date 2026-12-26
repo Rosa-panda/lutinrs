@@ -151,3 +151,13 @@ enumerate deletions, discover permission changes, or retain read grants.
 Do a normal visibility refresh after changes in app access. The API 35
 fixture uses before/after observations around independent publication,
 then compares one-row Rust pages with the selected set.
+
+## Read indexed size and dimensions
+
+`Env::listed_visual_media_indexed_size` projects only the SDK's indexed
+`_size`, `width`, and `height` from one emitted item. It neither opens
+nor decodes the content. Use it to choose a preview strategy, not to
+enforce an allocation or file-read bound. Dimensions need not describe
+an orientation-adjusted or transformed view. Null and zero dimensions
+are unknown; known zero bytes remain zero. The OS checks visibility on
+every query, and an absent row is not inferred to have been deleted.

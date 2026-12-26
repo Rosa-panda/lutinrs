@@ -30,6 +30,42 @@ final class PhotoReselectionFixture {
     static native void clearMediaGenerations();
 
     private static native int readListedFixture(Context context, long id, byte[] reference, int length);
+    private static native int readListedIndexedSize(Context context, long id, long bytes, long width, long height);
+
+    private static void checkIndexedSize(Context context, long id) {
+        android.net.Uri collection = android.provider.MediaStore.Images.Media.getContentUri(
+                android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY);
+        android.net.Uri item = android.content.ContentUris.withAppendedId(collection, id);
+        String[] projection = {
+            android.provider.MediaStore.MediaColumns.SIZE,
+            android.provider.MediaStore.MediaColumns.WIDTH,
+            android.provider.MediaStore.MediaColumns.HEIGHT
+        };
+        try (android.database.Cursor cursor = context.getContentResolver().query(
+                item, projection, null, null, null)) {
+            if (cursor == null || !cursor.moveToFirst())
+                throw new IllegalStateException("SDK indexed-size fixture has no row");
+            long[] expected = new long[3];
+            for (int i = 0; i < expected.length; i++) {
+                int column = cursor.getColumnIndexOrThrow(projection[i]);
+                if (cursor.isNull(column)) {
+                    expected[i] = -1;
+                } else {
+                    if (cursor.getType(column) != android.database.Cursor.FIELD_TYPE_INTEGER)
+                        throw new IllegalStateException("SDK indexed-size fixture field is not numeric");
+                    expected[i] = cursor.getLong(column);
+                    if (expected[i] < 0)
+                        throw new IllegalStateException("SDK indexed-size fixture field is negative");
+                }
+            }
+            if (expected[0] <= 0 || cursor.moveToNext())
+                throw new IllegalStateException("SDK fixture size/row count is wrong");
+            int status = readListedIndexedSize(context, id, expected[0], expected[1], expected[2]);
+            if (status != 0)
+                throw new IllegalStateException("Rust indexed size differs from the SDK row: " + status);
+        }
+    }
+
     private static native int readListedThumbnail(Context context, long id, int width, int height, int argb);
     private static native int preCancelThumbnail(Context context, long id);
     private static native boolean takeThumbnailCancellationReceipt();
@@ -321,10 +357,12 @@ final class PhotoReselectionFixture {
                 int changes = visibleRustChanges(context, ids[0], ids[1]);
                 if (changes != expected)
                     throw new IllegalStateException("Rust generation window did not match confirmed selection " + i + ": " + changes);
+                checkIndexedSize(context, ids[0]);
                 checkListedFixture(context, ids[0]);
                 checkListedThumbnail(context, ids[0], RED);
                 checkPreCancelledThumbnail(context, ids[0]);
                 if (i == 2) {
+                    checkIndexedSize(context, ids[1]);
                     checkListedFixture(context, ids[1]);
                     checkListedThumbnail(context, ids[1], BLUE);
                 }
