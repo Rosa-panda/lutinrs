@@ -121,3 +121,12 @@ or decode memory. The callback only sees borrowed software RGBA8888 rows,
 without any Rust-side copy or conversion. Other bitmap formats are
 rejected rather than silently mapped or converted. This is a fresh
 permission-checked request, not a thumbnail store or an original-file open.
+
+The cancellable variant takes a fresh `VisualMediaThumbnailCancellation`
+from the same Java VM. Request cancellation on a separate worker:
+it may block on Binder. A pre-cancelled request raises the original
+Android exception without loading a thumbnail. The live signal is
+also passed to the provider/decoder, which can finish before it is
+observed. This is not an interruption guarantee for native decoding,
+and it cannot interrupt the Rust pixel callback once the framework
+has returned. A signal is consumed at most once.

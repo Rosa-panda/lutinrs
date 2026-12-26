@@ -1877,6 +1877,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                         "verified exact SDK bytes from listed partial-access rows with budget and destination bounds");
                 result.putString("lutinrs_listed_visual_media_thumbnail",
                         "verified SDK dimensions and opaque RGBA pixels from partial-access thumbnails without a Rust pixel copy");
+                result.putString("lutinrs_thumbnail_cancellation",
+                        "verified original Android pre-cancel exception, no pixel callback, and a successful signal cannot be reused");
             } else if ("photoOwnerBaseline".equals(documentGrantPhase)) {
                 checkPhotoOwnerWithoutGrant(context);
                 result.putString("lutinrs_photo_owner_baseline",

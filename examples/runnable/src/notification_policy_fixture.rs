@@ -559,7 +559,8 @@ extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_readListedT
     width: i32, height: i32, argb: i32,
 ) -> i32 {
     use lutin_android_bridge::raw::android::{
-        AppBitmapError, VisualMediaCollection, VisualMediaThumbnailError,
+        AppBitmapError, VisualMediaCollection, VisualMediaThumbnailCancelRequest,
+        VisualMediaThumbnailCancellation, VisualMediaThumbnailError,
     };
     let (Ok(env), Some(context), Ok(width), Ok(height)) = (
         unsafe { Env::from_raw(raw) }, NonNull::new(context), u32::try_from(width), u32::try_from(height),
@@ -580,8 +581,10 @@ extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_readListedT
             if entered || !matches!(too_small, Err(VisualMediaThumbnailError::Bitmap(AppBitmapError::ByteLimit))) {
                 return -3;
             }
+            let Ok(vm) = env.java_vm() else { return -7; };
+            let Ok(signal) = VisualMediaThumbnailCancellation::new(&env, &vm) else { return -8; };
             let result = unsafe {
-                env.with_listed_visual_media_thumbnail_rgba(context, &entry, (16, 16), 128 * 1024, |rows| {
+                env.with_listed_visual_media_thumbnail_rgba_cancellable(context, &entry, (16, 16), 128 * 1024, &signal, |rows| {
                     if width == 0 || height == 0 || rows.width() != width || rows.height() != height
                         || rows.row(height).is_some()
                     {
@@ -592,10 +595,59 @@ extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_readListedT
                         == Some(&[red, green, blue, alpha])
                 })
             };
-            return if matches!(result, Ok(true)) { 0 } else { -4 };
+            if !matches!(result, Ok(true)) { return -4; }
+            if signal.request_cancel() != Ok(VisualMediaThumbnailCancelRequest::LoadFinished) {
+                return -9;
+            }
+            return if matches!(unsafe {
+                env.with_listed_visual_media_thumbnail_rgba_cancellable(context, &entry, (16, 16), 128 * 1024, &signal, |_| ())
+            }, Err(VisualMediaThumbnailError::SignalAlreadyUsed)) { 0 } else { -10 };
         }
         continuation = page.continuation();
         if continuation.is_none() { return -5; }
     }
     -6
+}
+
+thread_local! {
+    static PRE_CANCELLED_THUMBNAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_preCancelThumbnail(
+    raw: *mut c_void, _: *mut c_void, context: *mut c_void, id: i64,
+) -> i32 {
+    use lutin_android_bridge::raw::android::{
+        VisualMediaCollection, VisualMediaThumbnailCancelRequest, VisualMediaThumbnailCancellation,
+        VisualMediaThumbnailError,
+    };
+    PRE_CANCELLED_THUMBNAIL.set(false);
+    let (Ok(env), Some(context)) = (unsafe { Env::from_raw(raw) }, NonNull::new(context))
+    else { return -1; };
+    let Ok(page) = (unsafe {
+        env.visible_visual_media_page(context, VisualMediaCollection::Images, None, 64)
+    }) else { return -2; };
+    let Some(entry) = page.ids().iter().position(|value| *value == id).and_then(|i| page.entry(i))
+    else { return -3; };
+    let Ok(vm) = env.java_vm() else { return -4; };
+    let Ok(signal) = VisualMediaThumbnailCancellation::new(&env, &vm) else { return -5; };
+    if signal.request_cancel() != Ok(VisualMediaThumbnailCancelRequest::Requested) { return -6; }
+    let mut entered = false;
+    let err = unsafe {
+        env.with_listed_visual_media_thumbnail_rgba_cancellable(
+            context, &entry, (16, 16), 128 * 1024, &signal, |_| { entered = true; },
+        )
+    };
+    let observed = !entered && matches!(err, Err(VisualMediaThumbnailError::Bridge(Error::PendingException)))
+        && signal.request_cancel() == Ok(VisualMediaThumbnailCancelRequest::LoadFinished)
+        && env.exception_pending() == Ok(true);
+    PRE_CANCELLED_THUMBNAIL.set(observed);
+    if observed { 0 } else { -7 }
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_takeThumbnailCancellationReceipt(
+    _: *mut c_void, _: *mut c_void,
+) -> u8 {
+    u8::from(PRE_CANCELLED_THUMBNAIL.replace(false))
 }

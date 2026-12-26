@@ -27,6 +27,19 @@ final class PhotoReselectionFixture {
     private static native int visibleRustIds(Context context, long first, long second);
     private static native int readListedFixture(Context context, long id, byte[] reference, int length);
     private static native int readListedThumbnail(Context context, long id, int width, int height, int argb);
+    private static native int preCancelThumbnail(Context context, long id);
+    private static native boolean takeThumbnailCancellationReceipt();
+
+    private static void checkPreCancelledThumbnail(Context context, long id) {
+        try {
+            int status = preCancelThumbnail(context, id);
+            throw new IllegalStateException("pre-cancel did not throw Android's original exception: " + status);
+        } catch (android.os.OperationCanceledException expected) {
+            if (!takeThumbnailCancellationReceipt())
+                throw new IllegalStateException("Rust did not observe pre-cancel without entering its pixel callback");
+        }
+    }
+
 
     private static void checkListedThumbnail(Context context, long id, int expectedColor) {
         android.net.Uri collection = android.provider.MediaStore.Images.Media.getContentUri(
@@ -300,6 +313,7 @@ final class PhotoReselectionFixture {
                     throw new IllegalStateException("Rust ID pages did not match confirmed selection " + i + ": " + fromRust);
                 checkListedFixture(context, ids[0]);
                 checkListedThumbnail(context, ids[0], RED);
+                checkPreCancelledThumbnail(context, ids[0]);
                 if (i == 2) {
                     checkListedFixture(context, ids[1]);
                     checkListedThumbnail(context, ids[1], BLUE);

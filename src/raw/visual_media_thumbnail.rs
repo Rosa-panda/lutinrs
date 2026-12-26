@@ -3,7 +3,8 @@ use super::super::{Env, Error, JValue};
 use super::{
     calls::{method_id, object_no_args},
     share_provider::parse_share_uri,
-    AppBitmapError, AppBitmapRgbaRows, ListedVisualMedia,
+    AppBitmapError, AppBitmapRgbaRows, DocumentOpenCancelRequest, DocumentOpenCancellation,
+    ListedVisualMedia,
 };
 use core::{
     ffi::c_void,
@@ -15,6 +16,7 @@ pub enum VisualMediaThumbnailError {
     Bridge(Error),
     Bitmap(AppBitmapError),
     InvalidTargetSize,
+    SignalAlreadyUsed,
     UnsupportedApi(i32),
 }
 
@@ -38,6 +40,34 @@ impl core::fmt::Display for VisualMediaThumbnailError {
 
 impl std::error::Error for VisualMediaThumbnailError {}
 
+/// The request reached Android, or the one-shot thumbnail load has ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VisualMediaThumbnailCancelRequest {
+    Requested,
+    LoadFinished,
+}
+
+/// One app-owned CancellationSignal for a single thumbnail load.
+pub struct VisualMediaThumbnailCancellation<'owner, 'vm>(DocumentOpenCancellation<'owner, 'vm>);
+
+impl<'owner, 'vm> VisualMediaThumbnailCancellation<'owner, 'vm> {
+    pub fn new(env: &Env<'_>, vm: &'owner super::super::Vm<'vm>) -> Result<Self, Error> {
+        Ok(Self(DocumentOpenCancellation::new(env, vm)?))
+    }
+
+    /// Request cancellation on a control worker; Binder may block. A request
+    /// can lose to platform completion. It cannot interrupt the Rust pixel
+    /// callback or guarantee interruption of an in-flight native decode.
+    pub fn request_cancel(&self) -> Result<VisualMediaThumbnailCancelRequest, Error> {
+        Ok(match self.0.request_cancel()? {
+            DocumentOpenCancelRequest::Requested => VisualMediaThumbnailCancelRequest::Requested,
+            DocumentOpenCancelRequest::OpenFinished => {
+                VisualMediaThumbnailCancelRequest::LoadFinished
+            }
+        })
+    }
+}
+
 impl Env<'_> {
     /// Ask Android for a preview of this emitted row, then borrow the visible
     /// software RGBA8888 pixels for a Rust-only callback. The requested width
@@ -58,6 +88,50 @@ impl Env<'_> {
         row: &ListedVisualMedia<'_>,
         target: (u16, u16),
         max_extent_bytes: usize,
+        inspect: impl for<'view> FnOnce(AppBitmapRgbaRows<'view>) -> R,
+    ) -> Result<R, VisualMediaThumbnailError> {
+        // SAFETY: same framework Context and exclusive Bitmap contract.
+        unsafe {
+            self.with_listed_thumbnail_impl(context, row, target, max_extent_bytes, None, inspect)
+        }
+    }
+
+    /// Version with a fresh one-shot signal for the Android load only.
+    /// A pre-cancelled signal is checked before the resolver load.
+    /// Android's exception stays pending. Cancellation is best-effort after
+    /// the load starts and cannot stop the Rust pixel callback.
+    ///
+    /// # Safety
+    /// Same framework Context and exclusive Bitmap contract as the ordinary load.
+    pub unsafe fn with_listed_visual_media_thumbnail_rgba_cancellable<R>(
+        &self,
+        context: NonNull<c_void>,
+        row: &ListedVisualMedia<'_>,
+        target: (u16, u16),
+        max_extent_bytes: usize,
+        cancellation: &VisualMediaThumbnailCancellation<'_, '_>,
+        inspect: impl for<'view> FnOnce(AppBitmapRgbaRows<'view>) -> R,
+    ) -> Result<R, VisualMediaThumbnailError> {
+        // SAFETY: same framework Context and exclusive Bitmap contract.
+        unsafe {
+            self.with_listed_thumbnail_impl(
+                context,
+                row,
+                target,
+                max_extent_bytes,
+                Some(cancellation),
+                inspect,
+            )
+        }
+    }
+
+    unsafe fn with_listed_thumbnail_impl<R>(
+        &self,
+        context: NonNull<c_void>,
+        row: &ListedVisualMedia<'_>,
+        target: (u16, u16),
+        max_extent_bytes: usize,
+        cancellation: Option<&VisualMediaThumbnailCancellation<'_, '_>>,
         inspect: impl for<'view> FnOnce(AppBitmapRgbaRows<'view>) -> R,
     ) -> Result<R, VisualMediaThumbnailError> {
         let (width, height) = target;
@@ -127,23 +201,50 @@ impl Env<'_> {
             delete,
             "thumbnail target Size",
         )?;
-        let args = [
-            JValue {
-                object: uri.ptr.as_ptr(),
-            },
-            JValue {
-                object: target.ptr.as_ptr(),
-            },
-            JValue {
-                object: ptr::null_mut(),
-            },
-        ];
-        // SAFETY: exact resolver overload, fixed primary item URI and null optional signal.
-        let bitmap = self.owned_ref(
-            unsafe { call(thread, resolver.ptr.as_ptr(), load.as_ptr(), args.as_ptr()) },
-            delete,
-            "MediaStore thumbnail Bitmap",
-        )?;
+        let load = |signal| {
+            let args = [
+                JValue {
+                    object: uri.ptr.as_ptr(),
+                },
+                JValue {
+                    object: target.ptr.as_ptr(),
+                },
+                JValue { object: signal },
+            ];
+            // SAFETY: exact resolver call, fixed item URI, and optional live CancellationSignal.
+            self.owned_ref(
+                unsafe { call(thread, resolver.ptr.as_ptr(), load.as_ptr(), args.as_ptr()) },
+                delete,
+                "MediaStore thumbnail Bitmap",
+            )
+        };
+        let bitmap = if let Some(cancellation) = cancellation {
+            let class = self.find_class(c"android/os/CancellationSignal")?;
+            let check = method_id(
+                self,
+                &class,
+                c"throwIfCanceled",
+                c"()V",
+                "CancellationSignal.throwIfCanceled",
+            )?;
+            // SAFETY: exact JNI void-call function slot.
+            let check_void = unsafe { addr_of!((*table).call_void_method_a).read() }
+                .ok_or(Error::MissingFunction("CallVoidMethodA"))?;
+            cancellation.0.with_open_signal(
+                self,
+                VisualMediaThumbnailError::SignalAlreadyUsed,
+                |signal| {
+                    // SAFETY: the retained signal is a live CancellationSignal on this VM.
+                    unsafe { check_void(thread, signal.as_raw(), check.as_ptr(), ptr::null()) };
+                    if self.exception_pending()? {
+                        return Err(Error::PendingException.into());
+                    }
+                    load(signal.as_raw()).map_err(VisualMediaThumbnailError::from)
+                },
+            )?
+        } else {
+            load(ptr::null_mut())?
+        };
         // SAFETY: fresh, initialized framework Bitmap remains a local strong reference;
         // the caller excludes use or mutation until this Rust-only view is released.
         unsafe { self.with_app_rgba_bitmap_rows(bitmap.ptr, max_extent_bytes, inspect) }
