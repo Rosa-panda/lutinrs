@@ -552,3 +552,50 @@ extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_readListedF
     }
     -8
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_readListedThumbnail(
+    raw: *mut c_void, _: *mut c_void, context: *mut c_void, target: i64,
+    width: i32, height: i32, argb: i32,
+) -> i32 {
+    use lutin_android_bridge::raw::android::{
+        AppBitmapError, VisualMediaCollection, VisualMediaThumbnailError,
+    };
+    let (Ok(env), Some(context), Ok(width), Ok(height)) = (
+        unsafe { Env::from_raw(raw) }, NonNull::new(context), u32::try_from(width), u32::try_from(height),
+    ) else { return -1; };
+    let [alpha, red, green, blue] = argb.to_be_bytes();
+    let mut continuation = None;
+    for _ in 0..32 {
+        let Ok(page) = (unsafe {
+            env.visible_visual_media_page(context, VisualMediaCollection::Images, continuation, 1)
+        }) else { return -2; };
+        if let Some(entry) = page.entry(0).filter(|entry| entry.id() == target) {
+            let mut entered = false;
+            let too_small = unsafe {
+                env.with_listed_visual_media_thumbnail_rgba(context, &entry, (16, 16), 1, |_| {
+                    entered = true;
+                })
+            };
+            if entered || !matches!(too_small, Err(VisualMediaThumbnailError::Bitmap(AppBitmapError::ByteLimit))) {
+                return -3;
+            }
+            let result = unsafe {
+                env.with_listed_visual_media_thumbnail_rgba(context, &entry, (16, 16), 128 * 1024, |rows| {
+                    if width == 0 || height == 0 || rows.width() != width || rows.height() != height
+                        || rows.row(height).is_some()
+                    {
+                        return false;
+                    }
+                    let offset = (width / 2) as usize * 4;
+                    rows.row(height / 2).and_then(|row| row.get(offset..offset + 4))
+                        == Some(&[red, green, blue, alpha])
+                })
+            };
+            return if matches!(result, Ok(true)) { 0 } else { -4 };
+        }
+        continuation = page.continuation();
+        if continuation.is_none() { return -5; }
+    }
+    -6
+}

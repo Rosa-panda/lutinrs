@@ -528,6 +528,10 @@ pub use java_shared_memory::JavaSharedMemoryError;
 mod java_bitmap;
 #[cfg(target_os = "android")]
 pub use java_bitmap::{AppBitmapError, AppBitmapRgbaRows, AppBitmapRgbaRowsMut};
+#[cfg(target_os = "android")]
+mod visual_media_thumbnail;
+#[cfg(target_os = "android")]
+pub use visual_media_thumbnail::VisualMediaThumbnailError;
 
 #[cfg(target_os = "android")]
 mod java_hardware_buffer;

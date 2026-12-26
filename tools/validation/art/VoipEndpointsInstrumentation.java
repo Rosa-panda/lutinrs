@@ -1875,6 +1875,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                         "verified fresh Rust one-row ID pages match the ordinary visible set before and after selection");
                 result.putString("lutinrs_listed_visual_media_read",
                         "verified exact SDK bytes from listed partial-access rows with budget and destination bounds");
+                result.putString("lutinrs_listed_visual_media_thumbnail",
+                        "verified SDK dimensions and opaque RGBA pixels from partial-access thumbnails without a Rust pixel copy");
             } else if ("photoOwnerBaseline".equals(documentGrantPhase)) {
                 checkPhotoOwnerWithoutGrant(context);
                 result.putString("lutinrs_photo_owner_baseline",

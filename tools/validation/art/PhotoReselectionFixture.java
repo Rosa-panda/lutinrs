@@ -26,6 +26,30 @@ final class PhotoReselectionFixture {
     private static native int readVisualSnapshot(Context context);
     private static native int visibleRustIds(Context context, long first, long second);
     private static native int readListedFixture(Context context, long id, byte[] reference, int length);
+    private static native int readListedThumbnail(Context context, long id, int width, int height, int argb);
+
+    private static void checkListedThumbnail(Context context, long id, int expectedColor) {
+        android.net.Uri collection = android.provider.MediaStore.Images.Media.getContentUri(
+                android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY);
+        android.net.Uri item = android.content.ContentUris.withAppendedId(collection, id);
+        try {
+            Bitmap reference = context.getContentResolver().loadThumbnail(item, new android.util.Size(16, 16), null);
+            try {
+                int width = reference.getWidth();
+                int height = reference.getHeight();
+                int pixel = reference.getPixel(width / 2, height / 2);
+                if (pixel != expectedColor) throw new IllegalStateException("SDK thumbnail did not match fixture color");
+                int status = readListedThumbnail(context, id, width, height, pixel);
+                if (status != 0)
+                    throw new IllegalStateException("listed Rust preview differs from SDK: " + status);
+            } finally {
+                reference.recycle();
+            }
+        } catch (java.io.IOException failure) {
+            throw new IllegalStateException("SDK fixture thumbnail failed", failure);
+        }
+    }
+
 
     private static void checkListedFixture(Context context, long id) {
         android.net.Uri collection = android.provider.MediaStore.Images.Media.getContentUri(
@@ -265,7 +289,11 @@ final class PhotoReselectionFixture {
                 if (fromRust != expected)
                     throw new IllegalStateException("Rust ID pages did not match confirmed selection " + i + ": " + fromRust);
                 checkListedFixture(context, ids[0]);
-                if (i == 2) checkListedFixture(context, ids[1]);
+                checkListedThumbnail(context, ids[0], RED);
+                if (i == 2) {
+                    checkListedFixture(context, ids[1]);
+                    checkListedThumbnail(context, ids[1], BLUE);
+                }
             }
         } finally {
             config.flags = original;

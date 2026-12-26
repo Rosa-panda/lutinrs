@@ -107,3 +107,17 @@ is no streaming fallback or descriptor returned to the caller. The
 API 35 fixture compares the two selected synthetic PNGs byte-for-byte
 against an independent SDK stream and checks byte-budget refusal and
 the untouched byte beyond the requested range.
+
+## Borrow an Android thumbnail
+
+`Env::with_listed_visual_media_thumbnail_rgba` requests a scoped preview
+from [ContentResolver.loadThumbnail](https://developer.android.com/reference/android/content/ContentResolver#loadThumbnail(android.net.Uri,%20android.util.Size,%20android.os.CancellationSignal)).
+The caller chooses the target size (1–1024 per dimension) and a native
+byte budget. Actual dimensions may differ: the
+[Android 15 implementation](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-15.0.0_r1/core/java/android/content/ContentResolver.java)
+uses provider size hints and integer sampling, and may rotate the output.
+The budget limits Rust's visible bitmap extent, not the provider's fetch
+or decode memory. The callback only sees borrowed software RGBA8888 rows,
+without any Rust-side copy or conversion. Other bitmap formats are
+rejected rather than silently mapped or converted. This is a fresh
+permission-checked request, not a thumbnail store or an original-file open.
