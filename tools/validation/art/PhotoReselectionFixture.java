@@ -38,7 +38,17 @@ final class PhotoReselectionFixture {
                 int width = reference.getWidth();
                 int height = reference.getHeight();
                 int pixel = reference.getPixel(width / 2, height / 2);
-                if (pixel != expectedColor) throw new IllegalStateException("SDK thumbnail did not match fixture color");
+                android.graphics.ColorSpace space = reference.getColorSpace();
+                String sample = "source=0x" + Integer.toHexString(expectedColor)
+                        + " preview=0x" + Integer.toHexString(pixel)
+                        + " " + width + "x" + height + " " + space;
+                android.util.Log.i("LutinrsPhotoFixture", "Synthetic thumbnail " + sample);
+                // A platform preview may be JPEG-compressed. Only the fixture identity
+                // permits tolerance; Rust's comparison with this actual SDK sample is exact.
+                if ((pixel >>> 24) != 255 || space == null || !space.isSrgb()
+                        || !closeColor(pixel, expectedColor)) {
+                    throw new IllegalStateException("SDK thumbnail did not match fixture identity: " + sample);
+                }
                 int status = readListedThumbnail(context, id, width, height, pixel);
                 if (status != 0)
                     throw new IllegalStateException("listed Rust preview differs from SDK: " + status);
