@@ -1853,13 +1853,18 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
             if ("photoReselection".equals(documentGrantPhase)) {
                 Exception primary = null;
                 try {
+                    if (PhotoReselectionFixture.rememberMediaGeneration(context, 0) != 0)
+                        throw new IllegalStateException("Rust pre-publication generation missing");
                     long[] ids = requestPhotoOwner(context, "seed");
                     if (ids == null) throw new IllegalStateException("fixture IDs missing");
+                    if (PhotoReselectionFixture.rememberMediaGeneration(context, 1) != 0)
+                        throw new IllegalStateException("Rust post-publication generation missing");
                     PhotoReselectionFixture.run(this, context, ids);
                 } catch (InterruptedException | RuntimeException failure) {
                     primary = failure;
                     throw failure;
                 } finally {
+                    PhotoReselectionFixture.clearMediaGenerations();
                     try {
                         requestPhotoOwner(context, "clean");
                     } catch (InterruptedException | RuntimeException cleanup) {
@@ -1879,6 +1884,8 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
                         "verified SDK dimensions and opaque RGBA pixels from partial-access thumbnails without a Rust pixel copy");
                 result.putString("lutinrs_thumbnail_cancellation",
                         "verified original Android pre-cancel exception, no pixel callback, and a successful signal cannot be reused");
+                result.putString("lutinrs_visual_media_changes",
+                        "verified Rust generation pages respect partial selection, equal-generation windows are empty, and mismatched continuations are rejected");
             } else if ("photoOwnerBaseline".equals(documentGrantPhase)) {
                 checkPhotoOwnerWithoutGrant(context);
                 result.putString("lutinrs_photo_owner_baseline",

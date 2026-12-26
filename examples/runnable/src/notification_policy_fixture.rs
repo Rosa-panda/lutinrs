@@ -651,3 +651,81 @@ extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_takeThumbna
 ) -> u8 {
     u8::from(PRE_CANCELLED_THUMBNAIL.replace(false))
 }
+
+thread_local! {
+    static FIXTURE_MEDIA_GENERATIONS: std::cell::RefCell<[
+        Option<lutin_android_bridge::raw::android::PrimaryMediaStoreRevision>; 2
+    ]> = const { std::cell::RefCell::new([None, None]) };
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_rememberMediaGeneration(
+    raw: *mut c_void, _: *mut c_void, context: *mut c_void, stage: i32,
+) -> i32 {
+    if !(0..=1).contains(&stage) { return -1; }
+    let (Ok(env), Some(context)) = (unsafe { Env::from_raw(raw) }, NonNull::new(context))
+    else { return -2; };
+    let Ok(value) = (unsafe { env.primary_media_store_revision(context) }) else { return -3; };
+    FIXTURE_MEDIA_GENERATIONS.with(|snapshots| {
+        let mut pair = snapshots.borrow_mut();
+        if stage == 0 { pair[1] = None; }
+        pair[stage as usize] = Some(value);
+    });
+    0
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_visibleRustChanges(
+    raw: *mut c_void, _: *mut c_void, context: *mut c_void, first: i64, second: i64,
+) -> i32 {
+    use lutin_android_bridge::raw::android::{
+        PrimaryVisualMediaChangeWindow, VisibleVisualMediaError, VisualMediaCollection,
+    };
+    let (Ok(env), Some(context)) = (unsafe { Env::from_raw(raw) }, NonNull::new(context))
+    else { return -1; };
+    FIXTURE_MEDIA_GENERATIONS.with(|snapshots| {
+        let snapshots = snapshots.borrow();
+        let [Some(before), Some(after)] = &*snapshots else { return -2; };
+        if after.generation() <= before.generation() { return -3; }
+        let Ok(window) = PrimaryVisualMediaChangeWindow::new(before, after) else { return -4; };
+        let Ok(empty) = PrimaryVisualMediaChangeWindow::new(after, after) else { return -5; };
+        let Ok(empty_page) = (unsafe {
+            env.primary_visual_media_change_page(context, VisualMediaCollection::Images, empty, None, 1)
+        }) else { return -6; };
+        if !empty_page.ids().is_empty() || empty_page.continuation().is_some() { return -7; }
+
+        let mut continuation = None;
+        let mut bits = 0;
+        let mut paged = false;
+        for _ in 0..32 {
+            let Ok(page) = (unsafe {
+                env.primary_visual_media_change_page(context, VisualMediaCollection::Images, window, continuation, 1)
+            }) else { return -8; };
+            if let Some(&id) = page.ids().first() {
+                let bit = if id == first { 1 } else if id == second { 2 } else { 0 };
+                if bits & bit != 0 { return -9; }
+                bits |= bit;
+            }
+            continuation = page.continuation();
+            if let Some(token) = continuation {
+                paged = true;
+                if !matches!(unsafe {
+                    env.primary_visual_media_change_page(context, VisualMediaCollection::Images, empty, Some(token), 1)
+                }, Err(VisibleVisualMediaError::WrongChangeWindow)) { return -10; }
+                if !matches!(unsafe {
+                    env.primary_visual_media_change_page(context, VisualMediaCollection::Videos, window, Some(token), 1)
+                }, Err(VisibleVisualMediaError::WrongCollection)) { return -11; }
+            } else {
+                return if bits == 3 && !paged { -12 } else { bits };
+            }
+        }
+        -13
+    })
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_clearMediaGenerations(
+    _: *mut c_void, _: *mut c_void,
+) {
+    FIXTURE_MEDIA_GENERATIONS.with(|snapshots| *snapshots.borrow_mut() = [None, None]);
+}

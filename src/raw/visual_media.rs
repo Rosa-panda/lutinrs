@@ -1,9 +1,10 @@
 //! Bounded ID pages for the app's ordinary MediaStore visibility.
 use super::super::{Env, Error, JValue};
 use super::{
-    calls::{method_id, object_no_args},
+    calls::{copy_string_bounded, method_id, object_no_args},
     intent::new_key,
     share_provider::parse_share_uri,
+    PrimaryMediaStoreChange, PrimaryMediaStoreRevision,
 };
 use core::{
     ffi::c_void,
@@ -84,6 +85,67 @@ impl ListedVisualMedia<'_> {
     }
 }
 
+/// Primary-volume generation bounds captured within the same MediaStore epoch.
+/// Results cover visible rows whose latest recorded modification is in
+/// `(lower, upper]`, not deleted rows or changes in app permissions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrimaryVisualMediaChangeWindow<'revision> {
+    lower: u64,
+    upper: &'revision PrimaryMediaStoreRevision,
+}
+
+impl<'revision> PrimaryVisualMediaChangeWindow<'revision> {
+    /// Supply revisions from the same device, app user profile and volume.
+    /// A version reset or generation regression requires a full refresh.
+    pub fn new(
+        previous: &PrimaryMediaStoreRevision,
+        upper: &'revision PrimaryMediaStoreRevision,
+    ) -> Result<Self, VisibleVisualMediaError> {
+        if upper.change_since(previous) == PrimaryMediaStoreChange::Reset {
+            return Err(VisibleVisualMediaError::ChangeWindowReset);
+        }
+        Ok(Self {
+            lower: previous.generation(),
+            upper,
+        })
+    }
+
+    fn contains(self, generation: i64) -> bool {
+        u64::try_from(generation).is_ok_and(|g| g > self.lower && g <= self.upper.generation())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrimaryVisualMediaChangeContinuation<'revision> {
+    window: PrimaryVisualMediaChangeWindow<'revision>,
+    cursor: VisualMediaContinuation,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct PrimaryVisualMediaChangePage<'revision> {
+    window: PrimaryVisualMediaChangeWindow<'revision>,
+    page: VisibleVisualMediaPage,
+}
+
+impl<'revision> PrimaryVisualMediaChangePage<'revision> {
+    pub fn ids(&self) -> &[i64] {
+        self.page.ids()
+    }
+
+    pub fn entry(&self, index: usize) -> Option<ListedVisualMedia<'_>> {
+        self.page.entry(index)
+    }
+
+    pub fn continuation(&self) -> Option<PrimaryVisualMediaChangeContinuation<'revision>> {
+        self.page
+            .continuation()
+            .map(|cursor| PrimaryVisualMediaChangeContinuation {
+                window: self.window,
+                cursor,
+            })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VisibleVisualMediaError {
     Bridge(Error),
@@ -93,6 +155,10 @@ pub enum VisibleVisualMediaError {
     NoCursor,
     InvalidIdColumn,
     InvalidIdOrder,
+    ChangeWindowReset,
+    WrongChangeWindow,
+    InvalidGenerationColumn,
+    GenerationOutsideWindow,
 }
 
 impl From<Error> for VisibleVisualMediaError {
@@ -138,6 +204,28 @@ fn read_page(
     })
 }
 
+// At most three decimal bind parameters. The ordinary one-parameter page
+// keeps its existing allocation/JNI profile; no String array is built if unfiltered.
+fn media_selection(
+    before: Option<i64>,
+    generations: Option<(u64, u64)>,
+) -> Option<(&'static str, [u64; 3], usize)> {
+    match (before, generations) {
+        (None, None) => None,
+        (Some(id), None) => Some(("_id < ?", [id as u64, 0, 0], 1)),
+        (None, Some((lower, upper))) => Some((
+            "generation_modified > ? AND generation_modified <= ?",
+            [lower, upper, 0],
+            2,
+        )),
+        (Some(id), Some((lower, upper))) => Some((
+            "generation_modified > ? AND generation_modified <= ? AND _id < ?",
+            [lower, upper, id as u64],
+            3,
+        )),
+    }
+}
+
 impl Env<'_> {
     /// Read 1–64 IDs in descending order from one primary external MediaStore
     /// collection on Android 10+. Each call makes a fresh query, using the
@@ -168,6 +256,141 @@ impl Env<'_> {
         if api < 29 {
             return Err(VisibleVisualMediaError::UnsupportedApi(api));
         }
+        // SAFETY: same live Context; the cursor is bound to the collection.
+        unsafe { self.query_live_media_ids(context, collection, continuation, page_size, None) }
+    }
+
+    /// Query one primary MediaStore collection on Android 11+ for rows with
+    /// a latest modification in a fixed generation window. Does not report
+    /// deletions or additions/removals of permission; refresh the full visible
+    /// listing after permission changes. An item updated beyond the upper
+    /// bound while paging is observed in a later window, not this one.
+    /// Check the database epoch around each page; this is not a transaction
+    /// or a guarantee of one stable view across pages. Call on a worker.
+    ///
+    /// # Safety
+    /// Context is live in this JNI frame and belongs to the same app and user
+    /// profile as the supplied MediaStore observations.
+    pub unsafe fn primary_visual_media_change_page<'revision>(
+        &self,
+        context: NonNull<c_void>,
+        collection: VisualMediaCollection,
+        window: PrimaryVisualMediaChangeWindow<'revision>,
+        continuation: Option<PrimaryVisualMediaChangeContinuation<'revision>>,
+        page_size: u8,
+    ) -> Result<PrimaryVisualMediaChangePage<'revision>, VisibleVisualMediaError> {
+        if !(1..=64).contains(&page_size) {
+            return Err(VisibleVisualMediaError::InvalidPageSize);
+        }
+        if let Some(cursor) = continuation {
+            if cursor.window != window {
+                return Err(VisibleVisualMediaError::WrongChangeWindow);
+            }
+            if cursor.cursor.collection != collection {
+                return Err(VisibleVisualMediaError::WrongCollection);
+            }
+        }
+        let api = self.android_api_level()?;
+        if api < 30 {
+            return Err(VisibleVisualMediaError::UnsupportedApi(api));
+        }
+        // SAFETY: the caller supplied a live reference; the helper checks its type.
+        let check = unsafe { self.primary_media_epoch_reader(context)? };
+        let epoch = window.upper.version();
+        if check()? != epoch {
+            return Err(VisibleVisualMediaError::ChangeWindowReset);
+        }
+        if window.lower == window.upper.generation() {
+            return Ok(PrimaryVisualMediaChangePage {
+                window,
+                page: VisibleVisualMediaPage {
+                    collection,
+                    ids: Vec::new(),
+                    continuation: None,
+                },
+            });
+        }
+        // SAFETY: same valid Context, validated window and matching continuation.
+        let page = unsafe {
+            self.query_live_media_ids(
+                context,
+                collection,
+                continuation.map(|c| c.cursor),
+                page_size,
+                Some(window),
+            )?
+        };
+        if check()? != epoch {
+            return Err(VisibleVisualMediaError::ChangeWindowReset);
+        }
+        Ok(PrimaryVisualMediaChangePage { window, page })
+    }
+
+    unsafe fn primary_media_epoch_reader<'capture>(
+        &'capture self,
+        context: NonNull<c_void>,
+    ) -> Result<
+        impl Fn() -> Result<String, VisibleVisualMediaError> + 'capture,
+        VisibleVisualMediaError,
+    > {
+        let context_class = self.find_class(c"android/content/Context")?;
+        // SAFETY: caller provides a valid reference on this JNI thread.
+        if !unsafe { context_class.is_instance(context) }? {
+            return Err(Error::UnexpectedJavaType("Context").into());
+        }
+        let store = self.find_class(c"android/provider/MediaStore")?;
+        let table = self.ready_table()?;
+        // SAFETY: typed JNI static method, object call and local deletion slots.
+        let (get, call, delete) = unsafe {
+            (
+                addr_of!((*table).get_static_method_id).read(),
+                addr_of!((*table).call_static_object_method_a).read(),
+                addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let get = get.ok_or(Error::MissingFunction("GetStaticMethodID"))?;
+        let call = call.ok_or(Error::MissingFunction("CallStaticObjectMethodA"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        let thread = self.ptr.as_ptr();
+        // SAFETY: the one-argument SDK overload always refers to primary storage.
+        let method = self.checked_pointer(
+            unsafe {
+                get(
+                    thread,
+                    store.0.ptr.as_ptr(),
+                    c"getVersion".as_ptr(),
+                    c"(Landroid/content/Context;)Ljava/lang/String;".as_ptr(),
+                )
+            },
+            "MediaStore primary version",
+        )?;
+        Ok(move || {
+            // SAFETY: the closure retains the class reference; caller's Context stays live.
+            let raw = unsafe {
+                call(
+                    thread,
+                    store.0.ptr.as_ptr(),
+                    method.as_ptr(),
+                    [JValue {
+                        object: context.as_ptr(),
+                    }]
+                    .as_ptr(),
+                )
+            };
+            let version = self.owned_ref(raw, delete, "MediaStore primary version")?;
+            let (version, _) = copy_string_bounded(version, 1024)?;
+            Ok(version)
+        })
+    }
+
+    unsafe fn query_live_media_ids(
+        &self,
+        context: NonNull<c_void>,
+        collection: VisualMediaCollection,
+        continuation: Option<VisualMediaContinuation>,
+        page_size: u8,
+        window: Option<PrimaryVisualMediaChangeWindow<'_>>,
+    ) -> Result<VisibleVisualMediaPage, VisibleVisualMediaError> {
         let before = continuation.map(|cursor| cursor.before);
         let context_class = self.find_class(c"android/content/Context")?;
         // SAFETY: caller guarantees the reference is live on this JNI thread.
@@ -260,6 +483,21 @@ impl Env<'_> {
             delete,
             "media ID projection",
         )?;
+        let changed_projection = if window.is_some() {
+            let generation = new_key(self, "generation_modified")?;
+            let set = slot!(set_object_array_element, "SetObjectArrayElement");
+            // SAFETY: two Strings; initialize ID at both slots, then replace slot 1.
+            let columns = self.owned_ref(
+                unsafe { array(thread, 2, strings.0.ptr.as_ptr(), id_key.ptr.as_ptr()) },
+                delete,
+                "media generation projection",
+            )?;
+            unsafe { set(thread, columns.ptr.as_ptr(), 1, generation.ptr.as_ptr()) };
+            pending()?;
+            Some((generation, columns))
+        } else {
+            None
+        };
         let args = self.owned_ref(
             unsafe { construct(thread, bundle.0.ptr.as_ptr(), ctor.as_ptr(), ptr::null()) },
             delete,
@@ -295,31 +533,53 @@ impl Env<'_> {
                 int: i32::from(page_size) + 1,
             },
         )?;
-        if let Some(before) = before {
-            let selection = new_key(self, "_id < ?")?;
+        if let Some((selection, parameters, count)) =
+            media_selection(before, window.map(|w| (w.lower, w.upper.generation())))
+        {
+            let selection = new_key(self, selection)?;
             put(
                 "android:query-arg-sql-selection",
                 put_string,
                 obj(selection.ptr.as_ptr()),
             )?;
-            let bound = new_key(self, &before.to_string())?;
-            // SAFETY: a one-element String array for the bound parameter.
+            let first = new_key(self, &parameters[0].to_string())?;
+            // SAFETY: positive bounded count and one correctly typed initial String.
             let values = self.owned_ref(
-                unsafe { array(thread, 1, strings.0.ptr.as_ptr(), bound.ptr.as_ptr()) },
+                unsafe {
+                    array(
+                        thread,
+                        count as i32,
+                        strings.0.ptr.as_ptr(),
+                        first.ptr.as_ptr(),
+                    )
+                },
                 delete,
                 "media ID selection arguments",
             )?;
+            if count > 1 {
+                let set = slot!(set_object_array_element, "SetObjectArrayElement");
+                for (index, value) in parameters[..count].iter().enumerate().skip(1) {
+                    let key = new_key(self, &value.to_string())?;
+                    // SAFETY: indices match array size and each reference is a String.
+                    unsafe { set(thread, values.ptr.as_ptr(), index as i32, key.ptr.as_ptr()) };
+                    pending()?;
+                }
+            }
             put(
                 "android:query-arg-sql-selection-args",
                 put_array,
                 obj(values.ptr.as_ptr()),
             )?;
         }
+        let query_projection = changed_projection
+            .as_ref()
+            .map(|(_, columns)| columns)
+            .unwrap_or(&projection);
 
         // SAFETY: SDK query overload with exact URI, String[], Bundle and null signal.
         let query_args = [
             obj(uri.ptr.as_ptr()),
-            obj(projection.ptr.as_ptr()),
+            obj(query_projection.ptr.as_ptr()),
             obj(args.ptr.as_ptr()),
             obj(ptr::null_mut()),
         ];
@@ -352,6 +612,24 @@ impl Env<'_> {
             if index < 0 {
                 return Err(VisibleVisualMediaError::InvalidIdColumn);
             }
+            let generation_at = match (&changed_projection, window) {
+                (Some((key, _)), Some(window)) => {
+                    let generation = unsafe {
+                        call_int(
+                            thread,
+                            row,
+                            column.as_ptr(),
+                            [obj(key.ptr.as_ptr())].as_ptr(),
+                        )
+                    };
+                    pending()?;
+                    if generation < 0 || generation == index {
+                        return Err(VisibleVisualMediaError::InvalidGenerationColumn);
+                    }
+                    Some(([JValue { int: generation }], window))
+                }
+                _ => None,
+            };
             let at = [JValue { int: index }];
             read_page(collection, before, page_size, || {
                 let more = unsafe { call_bool(thread, row, next.as_ptr(), ptr::null()) };
@@ -367,6 +645,18 @@ impl Env<'_> {
                 }
                 let id = unsafe { call_long(thread, row, long.as_ptr(), at.as_ptr()) };
                 pending()?;
+                if let Some((arg, window)) = &generation_at {
+                    let field = unsafe { call_int(thread, row, kind.as_ptr(), arg.as_ptr()) };
+                    pending()?;
+                    if field != 1 {
+                        return Err(VisibleVisualMediaError::InvalidGenerationColumn);
+                    }
+                    let generation = unsafe { call_long(thread, row, long.as_ptr(), arg.as_ptr()) };
+                    pending()?;
+                    if !window.contains(generation) {
+                        return Err(VisibleVisualMediaError::GenerationOutsideWindow);
+                    }
+                }
                 Ok(Some(id))
             })
         })();
@@ -408,6 +698,21 @@ mod tests {
         .unwrap();
         assert_eq!(page.ids(), &[4, 1]);
         assert_eq!(page.continuation(), None);
+    }
+
+    #[test]
+    fn change_window_binds_exclusive_lower_inclusive_upper_and_exclusive_id() {
+        let (sql, args, count) = media_selection(Some(19), Some((5, 11))).unwrap();
+        assert_eq!(
+            sql,
+            "generation_modified > ? AND generation_modified <= ? AND _id < ?"
+        );
+        assert_eq!(&args[..count], &[5, 11, 19]);
+        let (_, args, count) = media_selection(None, Some((5, 11))).unwrap();
+        assert_eq!(&args[..count], &[5, 11]);
+        let (_, args, count) = media_selection(Some(19), None).unwrap();
+        assert_eq!(&args[..count], &[19]);
+        assert!(media_selection(None, None).is_none());
     }
 
     #[test]

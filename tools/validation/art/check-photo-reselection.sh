@@ -33,3 +33,4 @@ printf '%s\n' "$result"
 [[ $(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_listed_visual_media_read=verified exact SDK bytes from listed partial-access rows with budget and destination bounds' <<< "$result") == 1 ]]
 [[ $(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_listed_visual_media_thumbnail=verified SDK dimensions and opaque RGBA pixels from partial-access thumbnails without a Rust pixel copy' <<< "$result") == 1 ]]
 [[ $(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_thumbnail_cancellation=verified original Android pre-cancel exception, no pixel callback, and a successful signal cannot be reused' <<< "$result") == 1 ]]
+[[ $(grep -Fxc 'INSTRUMENTATION_RESULT: lutinrs_visual_media_changes=verified Rust generation pages respect partial selection, equal-generation windows are empty, and mismatched continuations are rejected' <<< "$result") == 1 ]]

@@ -25,6 +25,10 @@ final class PhotoReselectionFixture {
     private static native int stage();
     private static native int readVisualSnapshot(Context context);
     private static native int visibleRustIds(Context context, long first, long second);
+    static native int rememberMediaGeneration(Context context, int stage);
+    private static native int visibleRustChanges(Context context, long first, long second);
+    static native void clearMediaGenerations();
+
     private static native int readListedFixture(Context context, long id, byte[] reference, int length);
     private static native int readListedThumbnail(Context context, long id, int width, int height, int argb);
     private static native int preCancelThumbnail(Context context, long id);
@@ -279,6 +283,9 @@ final class PhotoReselectionFixture {
             throw new IllegalStateException("permission fixture did not start ungranted in Android and Rust");
         if (visibleIds(context, ids) != 0 || visibleRustIds(context, ids[0], ids[1]) != 0)
             throw new IllegalStateException("fixture rows visible before selection");
+        int ungrantedChanges = visibleRustChanges(context, ids[0], ids[1]);
+        if (ungrantedChanges != 0)
+            throw new IllegalStateException("generation window exposed ungranted fixtures: " + ungrantedChanges);
         final Activity activity = runner.startActivitySync(new android.content.Intent()
                 .setClassName(context, "dev.lutinrs.runnable.CloudPermissionActivity")
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -311,6 +318,9 @@ final class PhotoReselectionFixture {
                 int fromRust = visibleRustIds(context, ids[0], ids[1]);
                 if (fromRust != expected)
                     throw new IllegalStateException("Rust ID pages did not match confirmed selection " + i + ": " + fromRust);
+                int changes = visibleRustChanges(context, ids[0], ids[1]);
+                if (changes != expected)
+                    throw new IllegalStateException("Rust generation window did not match confirmed selection " + i + ": " + changes);
                 checkListedFixture(context, ids[0]);
                 checkListedThumbnail(context, ids[0], RED);
                 checkPreCancelledThumbnail(context, ids[0]);

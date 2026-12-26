@@ -130,3 +130,24 @@ also passed to the provider/decoder, which can finish before it is
 observed. This is not an interruption guarantee for native decoding,
 and it cannot interrupt the Rust pixel callback once the framework
 has returned. A signal is consumed at most once.
+
+## Query a bounded set of changed visible rows
+
+On Android 11+, capture a lower and upper `PrimaryMediaStoreRevision`
+for the same device and app user profile. Construct a
+`PrimaryVisualMediaChangeWindow` and pass it to
+`Env::primary_visual_media_change_page`. The provider query binds
+`generation_modified > lower AND generation_modified <= upper` plus an
+exclusive row-ID continuation on later pages. Rust validates each
+returned generation and the MediaStore epoch on both sides of the query.
+A reset requires a full refresh rather than comparing generations across
+epochs. The fixed numeric range is not an atomic view across pages.
+
+The [SDK generation field](https://developer.android.com/reference/android/provider/MediaStore.MediaColumns#GENERATION_MODIFIED)
+reports the latest recorded modification, not a history. An item
+modified beyond the captured upper bound while paging can move into
+the next window. This only lists currently visible rows: it does not
+enumerate deletions, discover permission changes, or retain read grants.
+Do a normal visibility refresh after changes in app access. The API 35
+fixture uses before/after observations around independent publication,
+then compares one-row Rust pages with the selected set.

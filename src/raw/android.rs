@@ -231,8 +231,9 @@ pub use media_store_revision::{
 };
 mod visual_media;
 pub use visual_media::{
-    ListedVisualMedia, VisibleVisualMediaError, VisibleVisualMediaPage, VisualMediaCollection,
-    VisualMediaContinuation,
+    ListedVisualMedia, PrimaryVisualMediaChangeContinuation, PrimaryVisualMediaChangePage,
+    PrimaryVisualMediaChangeWindow, VisibleVisualMediaError, VisibleVisualMediaPage,
+    VisualMediaCollection, VisualMediaContinuation,
 };
 #[cfg(any(target_os = "android", all(test, unix)))]
 mod gallery_image;
