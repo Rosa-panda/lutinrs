@@ -206,6 +206,13 @@ jobs:
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
             --output "$RUNNER_TEMP/document-picker-provider.apk"
+      - name: Compile and sign the isolated photo reselection owner
+        if: env.ANDROID_TEST_API == '35'
+        run: |
+          python3 tools/validation/build_document_grant_fixture_apk.py --photo-owner \
+            --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
+            --output "$RUNNER_TEMP/photo-reselection-owner.apk"
       - name: Package isolated protected binding preflight probe
         if: env.ANDROID_TEST_API == '35'
         run: |

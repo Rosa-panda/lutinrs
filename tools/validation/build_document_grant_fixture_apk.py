@@ -15,13 +15,18 @@ def main():
     parser.add_argument("--build-tools", type=Path, required=True)
     parser.add_argument("--android-jar", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--picker", action="store_true", help="build the separate DocumentsUI fixture")
+    fixture = parser.add_mutually_exclusive_group()
+    fixture.add_argument("--picker", action="store_true", help="build the separate DocumentsUI fixture")
+    fixture.add_argument("--photo-owner", action="store_true", help="build the fixed-image owner fixture")
     args = parser.parse_args()
     sdk = args.build_tools.resolve()
     platform = args.android_jar.resolve()
-    src = Path(__file__).resolve().with_name("art") / (
-        "document-picker-provider" if args.picker else "document-grant-provider"
-    )
+    fixture_name = "document-grant-provider"
+    if args.picker:
+        fixture_name = "document-picker-provider"
+    elif args.photo_owner:
+        fixture_name = "photo-reselection-owner"
+    src = Path(__file__).resolve().with_name("art") / fixture_name
     if args.output.exists():
         parser.error("refusing to overwrite a fixture APK")
     with tempfile.TemporaryDirectory(prefix="lutinrs-doc-grant-") as directory:
@@ -32,6 +37,8 @@ def main():
                    src / "SyntheticDocumentTreeProvider.java"]
         if args.picker:
             sources = [src / "PickerTreeProvider.java"]
+        elif args.photo_owner:
+            sources = [src / "PhotoOwnerActivity.java"]
         run("javac", "-source", "8", "-target", "8", "-bootclasspath", platform,
             "-d", compiled, *sources)
         run(sdk / "d8", "--min-api", "35", "--lib", platform, "--output", root,
@@ -55,6 +62,8 @@ def main():
         tree = run(sdk / "aapt", "dump", "xmltree", signed, "AndroidManifest.xml", capture=True)
         badging = run(sdk / "aapt", "dump", "badging", signed, capture=True)
         package = "dev.lutinrs.document.picker" if args.picker else "dev.lutinrs.document.fixture"
+        if args.photo_owner:
+            package = "dev.lutinrs.photo.fixture"
         if f"package: name='{package}'" not in badging or re.search(r"(?m)^uses-permission", badging):
             raise ValueError("fixture APK package or permission mismatch")
         providers = re.findall(r"(?m)^ *E: provider[^\n]*\n((?: +A:[^\n]*\n)*)", tree)
@@ -76,6 +85,14 @@ def main():
         }
         if args.picker:
             expected = {"dev.lutinrs.document.picker.tree": expected["dev.lutinrs.document.fixture.tree"]}
+        if args.photo_owner:
+            expected = {}
+            activities = re.findall(r"(?m)^ *E: activity[^\n]*\n((?: +A:[^\n]*\n)*)", tree)
+            if (len(activities) != 1 or
+                not re.search(r'android:name[^=]*="\.PhotoOwnerActivity"', activities[0]) or
+                not re.search(r'android:exported[^=]*=\(type 0x12\)0xffffffff(?:\s|$)', activities[0]) or
+                re.search(r"(?m)^ *E: (?:intent-filter|receiver|service|instrumentation)\b", tree)):
+                raise ValueError("photo owner must expose only the explicit fixture Activity")
         if by_authority.keys() != expected.keys() or not all(
             all(re.search(pattern, by_authority[authority]) for pattern in patterns)
             and re.search(r'android:grantUriPermissions[^=]*=\(type 0x12\)0xffffffff(?:\s|$)',

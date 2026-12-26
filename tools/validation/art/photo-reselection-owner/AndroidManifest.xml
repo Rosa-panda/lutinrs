@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.lutinrs.photo.fixture" android:versionCode="1" android:versionName="1">
+  <uses-sdk android:minSdkVersion="35" android:targetSdkVersion="35" />
+  <application android:label="LutinRS disposable photo owner">
+    <activity android:name=".PhotoOwnerActivity" android:exported="true" />
+  </application>
+</manifest>
