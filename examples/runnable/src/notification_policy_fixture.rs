@@ -654,21 +654,21 @@ extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_takeThumbna
 
 thread_local! {
     static FIXTURE_MEDIA_GENERATIONS: std::cell::RefCell<[
-        Option<lutin_android_bridge::raw::android::PrimaryMediaStoreRevision>; 2
-    ]> = const { std::cell::RefCell::new([None, None]) };
+        Option<lutin_android_bridge::raw::android::PrimaryMediaStoreRevision>; 4
+    ]> = const { std::cell::RefCell::new([None, None, None, None]) };
 }
 
 #[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_rememberMediaGeneration(
     raw: *mut c_void, _: *mut c_void, context: *mut c_void, stage: i32,
 ) -> i32 {
-    if !(0..=1).contains(&stage) { return -1; }
+    if !(0..=3).contains(&stage) { return -1; }
     let (Ok(env), Some(context)) = (unsafe { Env::from_raw(raw) }, NonNull::new(context))
     else { return -2; };
     let Ok(value) = (unsafe { env.primary_media_store_revision(context) }) else { return -3; };
     FIXTURE_MEDIA_GENERATIONS.with(|snapshots| {
         let mut pair = snapshots.borrow_mut();
-        if stage == 0 { pair[1] = None; }
+        if stage == 0 { *pair = [None, None, None, None]; }
         pair[stage as usize] = Some(value);
     });
     0
@@ -676,7 +676,7 @@ extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_rememberMed
 
 #[no_mangle]
 extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_visibleRustChanges(
-    raw: *mut c_void, _: *mut c_void, context: *mut c_void, first: i64, second: i64,
+    raw: *mut c_void, _: *mut c_void, context: *mut c_void, first: i64, second: i64, later: u8,
 ) -> i32 {
     use lutin_android_bridge::raw::android::{
         PrimaryVisualMediaChangeWindow, VisibleVisualMediaError, VisualMediaCollection,
@@ -685,7 +685,9 @@ extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_visibleRust
     else { return -1; };
     FIXTURE_MEDIA_GENERATIONS.with(|snapshots| {
         let snapshots = snapshots.borrow();
-        let [Some(before), Some(after)] = &*snapshots else { return -2; };
+        let start = if later != 0 { 2 } else { 0 };
+        let (Some(before), Some(after)) = (&snapshots[start], &snapshots[start + 1])
+        else { return -2; };
         if after.generation() <= before.generation() { return -3; }
         let Ok(window) = PrimaryVisualMediaChangeWindow::new(before, after) else { return -4; };
         let Ok(empty) = PrimaryVisualMediaChangeWindow::new(after, after) else { return -5; };
@@ -727,7 +729,7 @@ extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_visibleRust
 extern "system" fn Java_dev_lutinrs_runnable_PhotoReselectionFixture_clearMediaGenerations(
     _: *mut c_void, _: *mut c_void,
 ) {
-    FIXTURE_MEDIA_GENERATIONS.with(|snapshots| *snapshots.borrow_mut() = [None, None]);
+    FIXTURE_MEDIA_GENERATIONS.with(|snapshots| *snapshots.borrow_mut() = [None, None, None, None]);
 }
 
 #[no_mangle]

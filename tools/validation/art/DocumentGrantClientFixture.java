@@ -117,6 +117,7 @@ public final class DocumentGrantClientFixture extends Activity {
     private static final String PHOTO_OWNER = "dev.lutinrs.photo.fixture";
     private static final int PHOTO_SEED_CODE = 112;
     private static final int PHOTO_CLEAN_CODE = 113;
+    private static final int PHOTO_FAVORITE_A_CODE = 114;
     private static volatile long[] photoIds;
 
     static void resetPhotoOwner() {
@@ -134,11 +135,12 @@ public final class DocumentGrantClientFixture extends Activity {
         super.onCreate(saved);
         if (getIntent().getBooleanExtra("pickerTreeFixture", false)) return;
         String photoOwner = getIntent().getStringExtra("photoOwnerFixture");
-        if ("seed".equals(photoOwner) || "clean".equals(photoOwner)) {
+        if ("seed".equals(photoOwner) || "clean".equals(photoOwner) || "favoriteA".equals(photoOwner)) {
             boolean seed = "seed".equals(photoOwner);
-            startActivityForResult(new Intent(PHOTO_OWNER + (seed ? ".SEED" : ".CLEAN"))
+            boolean favoriteA = "favoriteA".equals(photoOwner);
+            startActivityForResult(new Intent(PHOTO_OWNER + (seed ? ".SEED" : favoriteA ? ".FAVORITE_A" : ".CLEAN"))
                     .setComponent(new ComponentName(PHOTO_OWNER, PHOTO_OWNER + ".PhotoOwnerActivity")),
-                    seed ? PHOTO_SEED_CODE : PHOTO_CLEAN_CODE);
+                    seed ? PHOTO_SEED_CODE : favoriteA ? PHOTO_FAVORITE_A_CODE : PHOTO_CLEAN_CODE);
             return;
         }
         if (getIntent().getBooleanExtra("treeGrantFixture", false)) {
@@ -177,9 +179,9 @@ public final class DocumentGrantClientFixture extends Activity {
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         String photoOwner = getIntent().getStringExtra("photoOwnerFixture");
-        if ("seed".equals(photoOwner) || "clean".equals(photoOwner)) {
+        if ("seed".equals(photoOwner) || "clean".equals(photoOwner) || "favoriteA".equals(photoOwner)) {
             boolean seed = "seed".equals(photoOwner);
-            int expected = seed ? PHOTO_SEED_CODE : PHOTO_CLEAN_CODE;
+            int expected = seed ? PHOTO_SEED_CODE : "favoriteA".equals(photoOwner) ? PHOTO_FAVORITE_A_CODE : PHOTO_CLEAN_CODE;
             long[] ids = data == null ? null : data.getLongArrayExtra("lutinrs.fixture.photo_ids");
             if (requestCode == expected && resultCode == RESULT_OK && data != null
                     && data.getData() == null && data.getClipData() == null

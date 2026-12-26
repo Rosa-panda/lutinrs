@@ -26,7 +26,7 @@ final class PhotoReselectionFixture {
     private static native int readVisualSnapshot(Context context);
     private static native int visibleRustIds(Context context, long first, long second);
     static native int rememberMediaGeneration(Context context, int stage);
-    private static native int visibleRustChanges(Context context, long first, long second);
+    private static native int visibleRustChanges(Context context, long first, long second, boolean later);
     static native void clearMediaGenerations();
 
     private static native int readListedFixture(Context context, long id, byte[] reference, int length);
@@ -310,7 +310,25 @@ final class PhotoReselectionFixture {
             throw new IllegalStateException("live image scope is not partial in Android and Rust");
     }
 
-    static void run(Instrumentation runner, Context context, long[] ids) throws InterruptedException {
+    interface FavoriteA { void update() throws InterruptedException; }
+
+    private static long itemGeneration(Context context, long id) {
+        android.net.Uri collection = android.provider.MediaStore.Images.Media.getContentUri(
+                android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY);
+        android.net.Uri item = android.content.ContentUris.withAppendedId(collection, id);
+        String field = android.provider.MediaStore.MediaColumns.GENERATION_MODIFIED;
+        try (android.database.Cursor cursor = context.getContentResolver().query(
+                item, new String[]{field}, null, null, null)) {
+            if (cursor == null || !cursor.moveToFirst() || cursor.getType(0) != android.database.Cursor.FIELD_TYPE_INTEGER)
+                throw new IllegalStateException("SDK fixture generation missing");
+            long value = cursor.getLong(0);
+            if (value < 0 || cursor.moveToNext()) throw new IllegalStateException("invalid SDK fixture generation");
+            return value;
+        }
+    }
+
+    static void run(Instrumentation runner, Context context, long[] ids, FavoriteA favoriteA)
+            throws InterruptedException {
         // The shell runner validates emulator identity before launching instrumentation.
         if (Build.VERSION.SDK_INT != 35) throw new IllegalStateException("requires the API 35 fixture");
         if (context.checkSelfPermission(IMAGE) != android.content.pm.PackageManager.PERMISSION_DENIED
@@ -319,7 +337,7 @@ final class PhotoReselectionFixture {
             throw new IllegalStateException("permission fixture did not start ungranted in Android and Rust");
         if (visibleIds(context, ids) != 0 || visibleRustIds(context, ids[0], ids[1]) != 0)
             throw new IllegalStateException("fixture rows visible before selection");
-        int ungrantedChanges = visibleRustChanges(context, ids[0], ids[1]);
+        int ungrantedChanges = visibleRustChanges(context, ids[0], ids[1], false);
         if (ungrantedChanges != 0)
             throw new IllegalStateException("generation window exposed ungranted fixtures: " + ungrantedChanges);
         final Activity activity = runner.startActivitySync(new android.content.Intent()
@@ -335,6 +353,13 @@ final class PhotoReselectionFixture {
         try {
             for (int i = 1; i <= 2; i++) {
                 final int phase = i;
+                long newerLower = -1;
+                String volume = android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY;
+                if (i == 2) {
+                    newerLower = android.provider.MediaStore.getGeneration(context, volume);
+                    if (rememberMediaGeneration(context, 2) != 0)
+                        throw new IllegalStateException("Rust later lower bound missing");
+                }
                 final int[] launch = {-1};
                 runner.runOnMainSync(new Runnable() {
                     @Override public void run() { launch[0] = request(activity, phase); }
@@ -354,7 +379,7 @@ final class PhotoReselectionFixture {
                 int fromRust = visibleRustIds(context, ids[0], ids[1]);
                 if (fromRust != expected)
                     throw new IllegalStateException("Rust ID pages did not match confirmed selection " + i + ": " + fromRust);
-                int changes = visibleRustChanges(context, ids[0], ids[1]);
+                int changes = visibleRustChanges(context, ids[0], ids[1], false);
                 if (changes != expected)
                     throw new IllegalStateException("Rust generation window did not match confirmed selection " + i + ": " + changes);
                 checkIndexedSize(context, ids[0]);
@@ -365,6 +390,17 @@ final class PhotoReselectionFixture {
                     checkIndexedSize(context, ids[1]);
                     checkListedFixture(context, ids[1]);
                     checkListedThumbnail(context, ids[1], BLUE);
+                    favoriteA.update();
+                    long newerUpper = android.provider.MediaStore.getGeneration(context, volume);
+                    if (rememberMediaGeneration(context, 3) != 0)
+                        throw new IllegalStateException("Rust later upper bound missing");
+                    long a = itemGeneration(context, ids[0]);
+                    long b = itemGeneration(context, ids[1]);
+                    int newer = visibleRustChanges(context, ids[0], ids[1], true);
+                    if (a <= newerLower || a > newerUpper || b > newerLower || newer != 1
+                            || visibleRustIds(context, ids[0], ids[1]) != 3)
+                        throw new IllegalStateException("visibility and modification were not independent: "
+                                + newerLower + "/" + newerUpper + " A=" + a + " B=" + b + " Rust=" + newer);
                 }
             }
         } finally {

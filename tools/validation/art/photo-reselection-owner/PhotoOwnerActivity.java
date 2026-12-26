@@ -18,6 +18,7 @@ public final class PhotoOwnerActivity extends Activity {
     private static final String CLIENT = "dev.lutinrs.runnable";
     private static final String SEED = "dev.lutinrs.photo.fixture.SEED";
     private static final String CLEAN = "dev.lutinrs.photo.fixture.CLEAN";
+    private static final String FAVORITE_A = "dev.lutinrs.photo.fixture.FAVORITE_A";
     private static final Uri IMAGES = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
     private static final String PATH = "Pictures/LutinRS-Rebind-CI/";
     private static final String[] LABELS = {"LutinRS-Rebind-A.png", "LutinRS-Rebind-B.png"};
@@ -27,12 +28,13 @@ public final class PhotoOwnerActivity extends Activity {
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         String action = getIntent().getAction();
-        if (!CLIENT.equals(getCallingPackage()) || !(SEED.equals(action) || CLEAN.equals(action))) {
+        if (!CLIENT.equals(getCallingPackage()) || !(SEED.equals(action) || CLEAN.equals(action) || FAVORITE_A.equals(action))) {
             setResult(RESULT_CANCELED);
             finish();
             return;
         }
         final boolean seed = SEED.equals(action);
+        final boolean favoriteA = FAVORITE_A.equals(action);
         new Thread(new Runnable() {
             @Override public void run() {
                 Intent result = null;
@@ -40,8 +42,13 @@ public final class PhotoOwnerActivity extends Activity {
                     synchronized (LEDGER_LOCK) {
                         SharedPreferences ledger = getSharedPreferences("owned_fixture_rows", MODE_PRIVATE);
                         ContentResolver resolver = getContentResolver();
-                        clearOwned(resolver, ledger);
-                        result = seed ? insertPair(resolver, ledger) : new Intent();
+                        if (favoriteA) {
+                            favoriteOwnedA(resolver, ledger);
+                            result = new Intent();
+                        } else {
+                            clearOwned(resolver, ledger);
+                            result = seed ? insertPair(resolver, ledger) : new Intent();
+                        }
                     }
                 } catch (IOException | RuntimeException failure) {
                     android.util.Log.e("LutinRSPhotoOwner", "could not prepare or clear fixed images", failure);
@@ -55,6 +62,21 @@ public final class PhotoOwnerActivity extends Activity {
                 });
             }
         }, "lutinrs-photo-owner").start();
+    }
+
+    private static void favoriteOwnedA(ContentResolver resolver, SharedPreferences ledger) throws IOException {
+        long id = ledger.getLong(LABELS[0], -1);
+        if (id <= 0) throw new IOException("synthetic fixture A is not recorded");
+        Uri row = ContentUris.withAppendedId(IMAGES, id);
+        String filter = MediaStore.MediaColumns.DISPLAY_NAME + "=? AND "
+                + MediaStore.MediaColumns.RELATIVE_PATH + "=? AND "
+                + MediaStore.MediaColumns.OWNER_PACKAGE_NAME + "=? AND "
+                + MediaStore.MediaColumns.IS_FAVORITE + "=0";
+        String[] identity = {LABELS[0], PATH, "dev.lutinrs.photo.fixture"};
+        ContentValues changes = new ContentValues();
+        changes.put(MediaStore.MediaColumns.IS_FAVORITE, 1);
+        if (resolver.update(row, changes, filter, identity) != 1)
+            throw new IOException("expected exactly one owned fixture A update");
     }
 
     private static void clearOwned(ContentResolver resolver, SharedPreferences ledger) throws IOException {

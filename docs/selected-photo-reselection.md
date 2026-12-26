@@ -161,3 +161,10 @@ enforce an allocation or file-read bound. Dimensions need not describe
 an orientation-adjusted or transformed view. Null and zero dimensions
 are unknown; known zero bytes remain zero. The OS checks visibility on
 every query, and an absent row is not inferred to have been deleted.
+
+The real API 35 reselection check also verifies the distinction between
+visibility and modification. Both fixture images exist before the later
+watermark. After the second grant, the separate owner changes one
+metadata field on its own synthetic A. A new full query sees A and B,
+but the later fixed-generation query returns only A; B only became
+visible. A catalogue delta must not be the only refresh after consent.
