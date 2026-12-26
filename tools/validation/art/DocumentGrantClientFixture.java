@@ -92,8 +92,31 @@ public final class DocumentGrantClientFixture extends Activity {
         requireDeniedTreeQuery(context, SIBLING_CHILDREN);
     }
 
+    static final int PICKER_CANCEL = 104;
+    static final int PICKER_SELECT = 105;
+    private static volatile CountDownLatch pickerDone;
+    private static volatile int pickerStatus;
+    private int pendingPickerCode;
+
+    static native int launchPickerTree(Activity activity, int requestCode);
+    static native int checkPickerTree(android.content.Context context, Intent data, int requestCode, int resultCode);
+
+    void beginPicker(int code) {
+        pickerStatus = -100;
+        pickerDone = new CountDownLatch(1);
+        pendingPickerCode = code;
+        if (launchPickerTree(this, code) != 0) throw new IllegalStateException("could not launch framework picker");
+    }
+
+    static void awaitPicker() throws InterruptedException {
+        if (!pickerDone.await(12, TimeUnit.SECONDS) || pickerStatus != 0) {
+            throw new IllegalStateException("unexpected tree picker result: " + pickerStatus);
+        }
+    }
+
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        if (getIntent().getBooleanExtra("pickerTreeFixture", false)) return;
         if (getIntent().getBooleanExtra("treeGrantFixture", false)) {
             startActivityForResult(new Intent("dev.lutinrs.document.fixture.OFFER_SYNTHETIC_TREE")
                     .setComponent(new ComponentName("dev.lutinrs.document.fixture",
@@ -129,6 +152,32 @@ public final class DocumentGrantClientFixture extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (getIntent().getBooleanExtra("pickerTreeFixture", false)) {
+            CountDownLatch receipt = pickerDone;
+            if (receipt == null || pendingPickerCode == 0)
+                throw new IllegalStateException("unsolicited picker result");
+            int expected = pendingPickerCode;
+            pendingPickerCode = 0;
+            if (requestCode != expected || (expected == PICKER_CANCEL && resultCode != RESULT_CANCELED)
+                    || (expected == PICKER_SELECT && resultCode != RESULT_OK)) {
+                pickerStatus = -102;
+                receipt.countDown();
+                return;
+            }
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        pickerStatus = checkPickerTree(DocumentGrantClientFixture.this, data, requestCode, resultCode);
+                    } catch (Exception failure) {
+                        android.util.Log.e("LutinRSPickerTree", "picker result", failure);
+                        pickerStatus = -101;
+                    } finally {
+                        receipt.countDown();
+                    }
+                }
+            }, "lutinrs-picker-tree-worker").start();
+            return;
+        }
         if (requestCode == 44) {
             new Thread(new Runnable() {
                 @Override public void run() {

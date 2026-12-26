@@ -1781,7 +1781,15 @@ public final class VoipEndpointsInstrumentation extends Instrumentation implemen
         try {
             System.loadLibrary("lutinrs_runnable_demo");
             Context context = getTargetContext();
-            if ("treeList".equals(documentGrantPhase)) {
+            if ("systemPicker".equals(documentGrantPhase)) {
+                DocumentPickerFixture.run(this);
+                result.putString("lutinrs_system_tree_picker",
+                        "verified actual DocumentsUI cancel and exact selected subtree read without persistence");
+            } else if ("systemPickerReleased".equals(documentGrantPhase)) {
+                DocumentPickerFixture.requireReleased(context);
+                result.putString("lutinrs_system_tree_picker_released",
+                        "verified no picker fixture access in the fresh process");
+            } else if ("treeList".equals(documentGrantPhase)) {
                 DocumentGrantClientFixture.requireNoTreeGrant(context);
                 DocumentGrantClientFixture.reset();
                 startActivitySync(new android.content.Intent(context, DocumentGrantClientFixture.class)

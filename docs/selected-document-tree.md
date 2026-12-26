@@ -82,3 +82,17 @@ The [Android 15 implementation](https://github.com/aosp-mirror/platform_framewor
 forwards that signal to the typed asset open in read mode. A control thread
 can request cancellation; Android or the provider may complete first. The
 signal is not reused and does not interrupt positioned reads after open.
+
+### Opt-in real picker acceptance
+
+The API 35 emulator workflow input `test_system_document_picker` runs a
+separate, discoverable, read-only fixture. The launcher passes no initial
+URI. The UI driver cancels one real picker request and then selects only
+the uniquely named fixture folder. It validates the matching Android
+callback in Rust, a bounded read through the returned tree, denial on the
+sibling and in a fresh process, and the absence of a persisted grant.
+It does not require the exact read-only flag mask of the direct fixture:
+DocumentsUI may offer write and persistable access together with read
+and prefix. The test opens the file only for read and never takes the
+persistable offer. An unsupported picker layout fails this optional
+check; it does not substitute a synthetic result or select a fallback.

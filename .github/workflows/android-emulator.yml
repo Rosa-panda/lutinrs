@@ -66,6 +66,10 @@ on:
         description: Run experimental system edge-gesture fixture on the API 35 emulator
         type: boolean
         default: false
+      test_system_document_picker:
+        description: Run the opt-in real DocumentsUI tree workflow on API 35
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -77,6 +81,7 @@ jobs:
     timeout-minutes: 25
     env:
       ANDROID_TEST_API: ${{ inputs.api || '35' }}
+      TEST_SYSTEM_DOCUMENT_PICKER: ${{ inputs.test_system_document_picker || false }}
       TEST_PREDICTIVE_SWIPE: ${{ inputs.test_predictive_swipe || false }}
       RUSTUP_TOOLCHAIN: 1.100.1
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -192,6 +197,13 @@ jobs:
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
             --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
             --output "$RUNNER_TEMP/document-grant-provider.apk"
+      - name: Compile and sign the independent system-picker provider
+        if: env.ANDROID_TEST_API == '35'
+        run: |
+          python3 tools/validation/build_document_grant_fixture_apk.py --picker \
+            --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
+            --output "$RUNNER_TEMP/document-picker-provider.apk"
       - name: Package isolated protected binding preflight probe
         if: env.ANDROID_TEST_API == '35'
         run: |
@@ -401,6 +413,16 @@ jobs:
             fi
             if ! bash tools/validation/art/check-persisted-document.sh "$RUNNER_TEMP/document-grant-provider.apk"; then
               failed=1
+            fi
+            if [[ "$TEST_SYSTEM_DOCUMENT_PICKER" == true ]]; then
+              if ! bash tools/validation/art/check-system-document-tree.sh "$RUNNER_TEMP/document-picker-provider.apk"; then
+                failed=1
+              fi
+            elif [[ "${{ github.event_name }}" == pull_request && "${{ github.event.number }}" == 2 ]]; then
+              # Exploratory on the development draft until the system selectors are proven.
+              if ! bash tools/validation/art/check-system-document-tree.sh "$RUNNER_TEMP/document-picker-provider.apk"; then
+                echo '::warning::Experimental DocumentsUI check did not pass; see the separate instrumentation receipt.'
+              fi
             fi
             if ! bash tools/validation/art/check-gallery-sharesheet.sh "$RUNNER_TEMP/document-grant-provider.apk"; then
               failed=1

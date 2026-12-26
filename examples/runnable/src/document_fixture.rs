@@ -1170,3 +1170,54 @@ fn verify_granted_tree_file(
     }
     0
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_launchPickerTree(
+    raw: *mut c_void, _: *mut c_void, activity: *mut c_void, request_code: i32,
+) -> i32 {
+    let (Ok(env), Some(activity)) = (unsafe { Env::from_raw(raw) }, NonNull::new(activity))
+        else { return 1; };
+    let Ok(Some(main)) = env.android_main_thread() else { return 2; };
+    let code = match request_code { 104 => 104, 105 => 105, _ => return 3 };
+    if matches!(unsafe { main.request_open_document_tree(activity, code) }, Ok(true)) { 0 } else { 4 }
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lutinrs_runnable_DocumentGrantClientFixture_checkPickerTree(
+    raw: *mut c_void, _: *mut c_void, context: *mut c_void, intent: *mut c_void,
+    request_code: i32, result_code: i32,
+) -> i32 {
+    use lutin_android_bridge::raw::android::{DocumentTreeChildrenLimits, DocumentTreeSelection};
+    let (Ok(env), Some(context)) = (unsafe { Env::from_raw(raw) }, NonNull::new(context))
+        else { return 1; };
+    let Ok(result) = (unsafe { env.borrow_activity_result(request_code, result_code, NonNull::new(intent)) })
+        else { return 2; };
+    if request_code == 104 {
+        return if matches!(unsafe { result.document_tree_selection(104) }, Ok(DocumentTreeSelection::Canceled)) {
+            0
+        } else { 3 };
+    }
+    let Ok(DocumentTreeSelection::Selected(tree)) = (unsafe { result.document_tree_selection(105) })
+        else { return 4; };
+    if tree.as_uri() != "content://dev.lutinrs.document.picker.tree/tree/fixture-target"
+        || !tree.prefix_grant_offered() {
+        return 5;
+    }
+    let limits = DocumentTreeChildrenLimits { max_entries: 1, max_total_utf16_units: 128 };
+    let Ok(rows) = (unsafe { env.list_selected_document_tree_children(context, &tree, limits) })
+        else { return 6; };
+    let [row] = rows.entries() else { return 7; };
+    if rows.has_more || row.document_id != "fixture-bytes"
+        || row.display_name != "lutinrs-fixture.txt" || row.mime_type != "text/plain" {
+        return 8;
+    }
+    let Some(file) = rows.file(0) else { return 9; };
+    let data = unsafe {
+        env.read_listed_document_tree_file_slice(context, &file, 5, |window| {
+            let mut bytes = [0xa5; 5];
+            let length = window.subslice(1, 3)?.read_at(0, &mut bytes)?;
+            Ok(length == 3 && bytes == [85, 83, 84, 0xa5, 0xa5])
+        })
+    };
+    if matches!(data, Ok(Some(true))) { 0 } else { 10 }
+}
