@@ -81,6 +81,8 @@ jobs:
     timeout-minutes: 25
     env:
       ANDROID_TEST_API: ${{ inputs.api || '35' }}
+      PICKER_EVENT: ${{ github.event_name }}
+      PICKER_PR_NUMBER: ${{ github.event.number || 0 }}
       TEST_SYSTEM_DOCUMENT_PICKER: ${{ inputs.test_system_document_picker || false }}
       TEST_PREDICTIVE_SWIPE: ${{ inputs.test_predictive_swipe || false }}
       RUSTUP_TOOLCHAIN: 1.100.1
@@ -362,6 +364,7 @@ jobs:
           grep -E 'UND[[:space:]]+ANativeWindow_setBuffersTransform@LIBNATIVEWINDOW' \
             "$RUNNER_TEMP/runnable-native-symbols.txt"
       - name: Verify Activity and app-local receiver callbacks
+        id: runtime_checks
         run: |
           # Make avdmanager and the emulator resolve the same SDK user and
           # AVD paths, independent of the runner's preexisting environment.
@@ -414,14 +417,18 @@ jobs:
             if ! bash tools/validation/art/check-persisted-document.sh "$RUNNER_TEMP/document-grant-provider.apk"; then
               failed=1
             fi
-            if [[ "$TEST_SYSTEM_DOCUMENT_PICKER" == true ]]; then
-              if ! bash tools/validation/art/check-system-document-tree.sh "$RUNNER_TEMP/document-picker-provider.apk"; then
-                failed=1
-              fi
-            elif [[ "${{ github.event_name }}" == pull_request && "${{ github.event.number }}" == 2 ]]; then
-              # Exploratory on the development draft until the system selectors are proven.
-              if ! bash tools/validation/art/check-system-document-tree.sh "$RUNNER_TEMP/document-picker-provider.apk"; then
-                echo '::warning::Experimental DocumentsUI check did not pass; see the separate instrumentation receipt.'
+            if [[ "$TEST_SYSTEM_DOCUMENT_PICKER" == true ||
+                  ( "$PICKER_EVENT" == pull_request && "$PICKER_PR_NUMBER" == 2 ) ]]; then
+              # Separate the strict opt-in result from the exploratory draft verdict.
+              if bash tools/validation/art/check-system-document-tree.sh "$RUNNER_TEMP/document-picker-provider.apk"; then
+                echo 'picker_outcome=passed' >> "$GITHUB_OUTPUT"
+              else
+                echo 'picker_outcome=failed' >> "$GITHUB_OUTPUT"
+                if [[ "$TEST_SYSTEM_DOCUMENT_PICKER" == true ]]; then
+                  failed=1
+                else
+                  echo '::warning::Experimental DocumentsUI check did not pass; see the separate instrumentation receipt.'
+                fi
               fi
             fi
             if ! bash tools/validation/art/check-gallery-sharesheet.sh "$RUNNER_TEMP/document-grant-provider.apk"; then
@@ -518,6 +525,32 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Summarize optional DocumentsUI acceptance
+        if: ${{ always() }}
+        env:
+          PICKER_OUTCOME: ${{ steps.runtime_checks.outputs.picker_outcome }}
+          PICKER_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          case "$PICKER_OUTCOME" in
+            passed)
+              verdict='Passed: real selection and post-restart denial receipts verified, with distinct process IDs.'
+              ;;
+            failed)
+              verdict='Failed: see the picker fixture output in the runtime check. A green overall job does not imply picker success.'
+              ;;
+            *)
+              if [[ "$ANDROID_TEST_API" != 35 ]]; then
+                verdict='Not run: this fixture targets API 35.'
+              elif [[ "$TEST_SYSTEM_DOCUMENT_PICKER" == true ||
+                      ( "$PICKER_EVENT" == pull_request && "$PICKER_PR_NUMBER" == 2 ) ]]; then
+                verdict='Not reached: an earlier setup, packaging or runtime step stopped the job.'
+              else
+                verdict='Not requested.'
+              fi
+              ;;
+          esac
+          printf '### System directory picker\n\n- %s\n- API: %s\n- Source head: `%s`\n- Checkout SHA: `%s`\n' \
+            "$verdict" "$ANDROID_TEST_API" "$PICKER_HEAD_SHA" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
       - name: Run the independent consumer with 16 KiB guest pages
         if: >-
           env.ANDROID_TEST_API == '35' &&
