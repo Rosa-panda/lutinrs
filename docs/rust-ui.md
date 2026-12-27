@@ -48,7 +48,9 @@ lutin_android_bridge::ui_app!(Counter);
   EditText content isn't automatically parceled into Activity saved state.
 * All callbacks are on the Android main thread. Offload blocking work and
   poll a bounded channel from `tick` (return a positive `tick_ms`, minimum
-  200 ms). The task is removed on pause, and rearmed on resume. `pause`
+  32 ms). Return 0 when idle. A click, drag, Back or document result can
+  start or stop polling; unrelated actions do not extend an existing deadline.
+  The task is removed on pause and rearmed on resume. `pause`
   can also be used to snapshot changes into an application-owned worker.
   Never retain JNI arguments or the scoped `Ui` in that worker.
 * Use `back` for in-app navigation; default is `Finish`. On Android 13+
@@ -137,8 +139,16 @@ which writes to a user-selected destination, not the original.
 
 ## Read-only file analysis
 
-Call `native::analyze_files(&root, &relative, &cancel, progress)` on a worker
+Run `native::inventory_files(&root, &relative, &cancel, progress)` on a worker
 for a user-selected directory. `relative` is relative to the authorized root.
+This returns a `FileInventory` without reading file contents. Display
+`inventory.report()` immediately: its empty duplicate list means **not yet
+checked**, not a clean scan. When the user requests duplicate detection,
+move the inventory to a worker and call `inventory.confirm_duplicates(&cancel,
+progress)`. It reuses the candidate list, not an open directory or a long-lived
+file descriptor. Progress for this second phase is screened candidates / total
+same-size candidates, not bytes. Re-run inventory to include new files.
+`native::analyze_files` remains the one-call option for both phases.
 The result groups sizes by immediate subdirectory (including a separate
 entry for files directly in the directory), ranks large files, and counts
 extra copies only after a byte-for-byte comparison. Size, samples and stream

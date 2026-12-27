@@ -401,7 +401,7 @@ pub use camera_record::{CameraRecording, RecordingError, RecordingState};
 #[cfg(feature = "media-codec")]
 pub use call_video::{VideoAction, VideoAdaptation, VideoFeedback, VideoMode};
 mod file_analysis;
-pub use file_analysis::{analyze_files, FileAnalysis};
+pub use file_analysis::{analyze_files, inventory_files, FileAnalysis, FileInventory};
 mod capability;
 pub use capability::{ApiEligibility, NativeFacility, NativeRequirement};
 #[cfg(feature = "vulkan")]

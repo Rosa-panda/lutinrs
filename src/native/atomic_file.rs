@@ -97,26 +97,154 @@ unsafe extern "C" {
     fn renameat2(old: i32, from: *const c_char, new: i32, to: *const c_char, flags: u32) -> i32;
 }
 
+#[cfg(target_os = "android")]
+const DIR_FLAG: i32 = if cfg!(any(target_arch = "arm", target_arch = "aarch64")) {
+    0x4000
+} else {
+    0x10000
+};
+
 /// A verified directory handle with an Android path for std::fs operations.
 /// Never retain its path after dropping the guard. Append only a validated
 /// single component: this anchors the parent, not any further symlinks.
 #[cfg(target_os = "android")]
 pub struct AnchoredDirectory {
-    _directory: File,
+    directory: File,
     path: std::path::PathBuf,
 }
 #[cfg(target_os = "android")]
 impl AnchoredDirectory {
     pub fn open(root: &std::path::Path, source: &std::path::Path) -> io::Result<Self> {
         let directory = open_directory_beneath(root, source)?;
+        Ok(Self::from_directory(directory))
+    }
+    fn from_directory(directory: File) -> Self {
         let path = format!("/proc/self/fd/{}", directory.as_raw_fd()).into();
-        Ok(Self {
-            _directory: directory,
-            path,
-        })
+        Self { directory, path }
     }
     pub fn path(&self) -> &std::path::Path {
         &self.path
+    }
+}
+
+/// Recheck an entry after moving it away from its public name. A replacement
+/// arriving at the original name after the claim is never unlinked. Linux has
+/// no conditional unlink-by-inode: the caller still needs a cooperative volume
+/// (this does not protect against a writer tampering inside the recovery dir).
+#[cfg(target_os = "android")]
+impl AnchoredDirectory {
+    /// Remove only a regular file or an empty directory. `validate` must
+    /// compare the pinned metadata against the user's selected snapshot.
+    /// An interrupted operation may leave `LutinRS-recovery-*/<original>`;
+    /// do not auto-delete it. A failed rollback never overwrites a new file.
+    pub fn remove_checked(
+        &self,
+        name: &OsStr,
+        validate: impl FnOnce(&Metadata) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.claim_checked(name, validate, None)
+    }
+
+    /// Move a selected entry without replacing an existing destination.
+    pub fn move_checked(
+        &self,
+        name: &OsStr,
+        destination: &AnchoredDirectory,
+        new_name: &OsStr,
+        validate: impl FnOnce(&Metadata) -> io::Result<()>,
+    ) -> io::Result<()> {
+        entry_name(new_name)?;
+        self.claim_checked(name, validate, Some(destination.path().join(new_name)))
+    }
+
+    fn claim_checked(
+        &self,
+        name: &OsStr,
+        validate: impl FnOnce(&Metadata) -> io::Result<()>,
+        destination: Option<std::path::PathBuf>,
+    ) -> io::Result<()> {
+        use std::{fs, io::Read};
+        let component = entry_name(name)?;
+        let source = self.path.join(name);
+        // SAFETY: one live parent descriptor and one validated single name.
+        let raw = unsafe {
+            openat(
+                self.directory.as_raw_fd(),
+                component.as_ptr(),
+                PATH_ONLY | NO_FOLLOW | CLOSE_ON_EXEC,
+            )
+        };
+        if raw < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: this call owns the new descriptor until completion, which
+        // prevents inode reuse between validation and the second check.
+        let pinned = unsafe { File::from_raw_fd(raw) };
+        let before = pinned.metadata()?;
+        if !before.is_file() && !before.is_dir() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if destination.is_none()
+            && before.is_dir()
+            && fs::read_dir(format!("/proc/self/fd/{}", pinned.as_raw_fd()))?
+                .next()
+                .transpose()?
+                .is_some()
+        {
+            return Err(io::ErrorKind::DirectoryNotEmpty.into());
+        }
+        validate(&before)?;
+        let mut token = [0u8; 16];
+        File::open("/dev/urandom")?.read_exact(&mut token)?;
+        let label = format!("LutinRS-recovery-{:032x}", u128::from_le_bytes(token));
+        let stage = self.path.join(&label);
+        fs::create_dir(&stage)?;
+        let result = (|| {
+            // Open the recovery directory relative to the pinned parent. Its
+            // /proc alias is itself a symlink, not a trusted root to reopen.
+            let c_label = CString::new(label.as_str()).map_err(|_| io::ErrorKind::InvalidInput)?;
+            // SAFETY: only a generated single name, with O_NOFOLLOW and O_DIRECTORY.
+            let raw = unsafe {
+                openat(
+                    self.directory.as_raw_fd(),
+                    c_label.as_ptr(),
+                    DIR_FLAG | NO_FOLLOW | CLOSE_ON_EXEC,
+                )
+            };
+            if raw < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: verified successful openat, ownership transferred exactly once.
+            let held = Self::from_directory(unsafe { File::from_raw_fd(raw) });
+            let claimed = held.path.join(name);
+            rename_noreplace(&source, &claimed)?;
+            let apply = (|| {
+                let observed = claimed.symlink_metadata()?;
+                if (
+                    observed.dev(),
+                    observed.ino(),
+                    observed.len(),
+                    observed.modified()?,
+                ) != (before.dev(), before.ino(), before.len(), before.modified()?)
+                {
+                    return Err(io::Error::other("entry changed during operation"));
+                }
+                match destination {
+                    Some(dst) => rename_noreplace(&claimed, &dst),
+                    None if before.is_dir() => fs::remove_dir(&claimed),
+                    None => fs::remove_file(&claimed),
+                }
+            })();
+            if let Err(e) = apply {
+                if rename_noreplace(&claimed, &source).is_err() {
+                    return Err(io::Error::other(format!("restore failed; check {label}")));
+                }
+                return Err(e);
+            }
+            Ok(())
+        })();
+        let _ = fs::remove_dir(&stage); // never recursively clean a shared path
+        result
     }
 }
 
@@ -144,11 +272,6 @@ fn open_beneath(
 ) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
     use std::path::Component;
-    const DIRECTORY: i32 = if cfg!(any(target_arch = "arm", target_arch = "aarch64")) {
-        0x4000
-    } else {
-        0x10000
-    };
     if !root.is_absolute() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -158,7 +281,7 @@ fn open_beneath(
     let mut parts = suffix.components().peekable();
     let mut file = File::options()
         .read(true)
-        .custom_flags(DIRECTORY | NO_FOLLOW)
+        .custom_flags(DIR_FLAG | NO_FOLLOW)
         .open(root)?;
     while let Some(part) = parts.next() {
         let Component::Normal(name) = part else {
@@ -174,7 +297,7 @@ fn open_beneath(
             openat(
                 file.as_raw_fd(),
                 name.as_ptr(),
-                DIRECTORY | NO_FOLLOW | CLOSE_ON_EXEC,
+                DIR_FLAG | NO_FOLLOW | CLOSE_ON_EXEC,
             )
         };
         if fd < 0 {

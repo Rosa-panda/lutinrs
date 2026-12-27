@@ -18,7 +18,7 @@ const BLOCK: usize = 128 << 10;
 const SAMPLE: u64 = 4096;
 const SHOW: usize = 20;
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 pub struct FileAnalysis {
     /// Unique regular files and logical bytes observed during enumeration.
     pub files: u64,
@@ -337,6 +337,11 @@ fn inventory(
 struct Work<'a> {
     root: &'a Path,
     cancel: &'a AtomicBool,
+    progress: &'a mut dyn FnMut(u64, u64),
+    total: u64,
+    screened: u64,
+    #[cfg(target_os = "android")]
+    parent: Option<(PathBuf, File)>,
     hash: RandomState,
     remaining: u64,
     exhausted: bool,
@@ -346,6 +351,41 @@ struct Work<'a> {
 }
 
 impl Work<'_> {
+    #[cfg(not(target_os = "android"))]
+    fn checked(&mut self, item: &Candidate) -> io::Result<File> {
+        item.checked(self.root)
+    }
+
+    #[cfg(target_os = "android")]
+    fn checked(&mut self, item: &Candidate) -> io::Result<File> {
+        use std::os::fd::AsRawFd;
+        let source = self.root.join(&item.path);
+        let parent = source.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let name = source.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        if self.parent.as_ref().is_none_or(|(path, _)| path != parent) {
+            let dir = super::open_directory_beneath(self.root, parent)?;
+            self.parent = Some((parent.to_owned(), dir));
+        }
+        let (_, dir) = self.parent.as_ref().unwrap();
+        // Open just one validated name under the pinned parent. Before any
+        // content read, rule out a renamed ancestor and check the inventory
+        // stamp. For unsupported proc paths or reserved app names, use the
+        // original full walk. Final report validation never uses this cache.
+        match super::open_published_app_file(dir, name) {
+            Ok(file) => {
+                let path = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()));
+                if path.is_ok_and(|path| path == source) {
+                    item.verify(&file)?;
+                    return Ok(file);
+                }
+                self.parent = None;
+            }
+            Err(e) if e.kind() == io::ErrorKind::InvalidInput => {}
+            Err(e) => return Err(e),
+        }
+        item.checked(self.root)
+    }
+
     fn charge(&mut self, size: u64) -> io::Result<()> {
         check(self.cancel)?;
         if self.remaining < size {
@@ -357,7 +397,7 @@ impl Work<'_> {
     }
 
     fn digest(&mut self, item: &Candidate, sample: bool) -> io::Result<u64> {
-        let mut file = item.checked(self.root)?;
+        let mut file = self.checked(item)?;
         let mut hash = self.hash.build_hasher();
         let len = item.stamp.len;
         if sample && len > 3 * SAMPLE {
@@ -390,6 +430,17 @@ impl Work<'_> {
                 Ok(tag) => item.tag = tag,
                 Err(_) if self.exhausted => return Ok(()),
                 Err(_) => item.valid = false,
+            }
+            if sample {
+                self.screened += 1;
+                if self.screened < self.total && self.screened.is_multiple_of(64) {
+                    #[cfg(target_os = "android")]
+                    {
+                        self.parent = None;
+                    }
+                    (self.progress)(self.screened, self.total);
+                    check(self.cancel)?;
+                }
             }
         }
         items.sort_unstable_by_key(|x| (!x.valid, x.tag));
@@ -448,7 +499,7 @@ impl Work<'_> {
                 items = rest;
                 continue;
             }
-            let Ok(mut a) = first.checked(self.root) else {
+            let Ok(mut a) = self.checked(first) else {
                 first.valid = false;
                 items = rest;
                 continue;
@@ -465,7 +516,7 @@ impl Work<'_> {
                     return Ok(());
                 }
                 comparisons -= 1;
-                let Ok(mut b) = other.checked(self.root) else {
+                let Ok(mut b) = self.checked(other) else {
                     other.valid = false;
                     continue;
                 };
@@ -501,19 +552,49 @@ impl Work<'_> {
     }
 }
 
-/// Inventory a directory below a caller-authorized root. An empty relative
-/// path selects the root. Progress reports cumulative enumeration counts,
-/// not a precomputed total. Cancellation returns `Interrupted` in either pass.
-///
-/// This is a live scan, not an atomic filesystem snapshot. Revalidate before
-/// acting on results. Android uses descriptor-relative opens; host callers
-/// must keep ancestor directories stable for the duration of the scan.
+/// Run both phases. Progress retains the original inventory (files, bytes)
+/// semantics. For separate content progress, call [`inventory_files`] first.
 pub fn analyze_files(
     root: &Path,
     relative: &Path,
     cancel: &AtomicBool,
-    mut progress: impl FnMut(u64, u64),
+    progress: impl FnMut(u64, u64),
 ) -> io::Result<FileAnalysis> {
+    inventory_files(root, relative, cancel, progress)?.confirm_duplicates(cancel, |_, _| {})
+}
+
+/// In-memory inventory. Only names and metadata survive between phases;
+/// no file or directory handles are retained.
+pub struct FileInventory {
+    root: PathBuf,
+    files: Vec<Candidate>,
+    report: FileAnalysis,
+}
+
+#[cfg(not(target_os = "android"))]
+fn validate_root(root: &Path) -> io::Result<()> {
+    for ancestor in root.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        let meta = ancestor.symlink_metadata()?;
+        if linked(&meta) || !meta.is_dir() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    Ok(())
+}
+
+/// Inventory a directory below a caller-authorized root without hashing or
+/// reading file contents. Empty relative path selects the root. Progress
+/// reports cumulative file and byte counts. Cancellation returns `Interrupted`.
+///
+/// This is a live scan, not an atomic filesystem snapshot. Revalidate before
+/// acting on results. Android uses descriptor-relative opens; host callers
+/// must keep ancestor directories stable during each phase.
+pub fn inventory_files(
+    root: &Path,
+    relative: &Path,
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(u64, u64),
+) -> io::Result<FileInventory> {
     check(cancel)?;
     if root.as_os_str().is_empty() || relative.as_os_str().len() > MAX_PATH_BYTES {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -542,77 +623,136 @@ pub fn analyze_files(
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     #[cfg(not(target_os = "android"))]
-    for ancestor in root.ancestors().collect::<Vec<_>>().into_iter().rev() {
-        let meta = ancestor.symlink_metadata()?;
-        if linked(&meta) || !meta.is_dir() {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-    }
+    validate_root(&root)?;
     let mut report = FileAnalysis::default();
     let mut files = inventory(&root, &start, cancel, &mut progress, &mut report)?;
     check(cancel)?;
     progress(report.files, report.bytes);
     check(cancel)?;
     files.sort_unstable_by_key(|x| Reverse(x.stamp.len));
-    let mut work = Work {
-        root: &root,
-        cancel,
-        hash: RandomState::new(),
-        remaining: MAX_READ,
-        exhausted: false,
-        groups: 0,
-        left: vec![0; BLOCK],
-        right: vec![0; BLOCK],
+    let mut inventory = FileInventory {
+        root,
+        files,
+        report,
     };
-    for group in files.chunk_by_mut(|a, b| a.stamp.len == b.stamp.len) {
-        check(cancel)?;
-        if group.len() > 1 {
-            work.partition(group, true)?;
-            if work.exhausted {
-                report.partial = true;
-                break;
+    inventory.refresh_paths(cancel)?;
+    Ok(inventory)
+}
+
+impl FileInventory {
+    /// Enumeration totals, directory usage and largest files, before duplicate detection.
+    pub fn report(&self) -> &FileAnalysis {
+        &self.report
+    }
+
+    /// Re-open reported names, not just handles: an atomic replacement leaves
+    /// the old descriptor readable but invalidates the path result.
+    fn refresh_paths(&mut self, cancel: &AtomicBool) -> io::Result<()> {
+        let report = &mut self.report;
+        report.largest.clear();
+        for item in &mut self.files {
+            check(cancel)?;
+            if item.valid && (item.group != 0 || report.largest.len() < SHOW) {
+                item.valid = item.checked(&self.root).is_ok();
+            }
+            if !item.valid {
+                report.skipped += 1;
+            } else if report.largest.len() < SHOW {
+                report
+                    .largest
+                    .push((item.path.to_path_buf(), item.stamp.len));
             }
         }
+        self.files.retain(|x| x.valid);
+        check(cancel)
     }
-    // Re-open reported names, not just handles: an atomic replacement
-    // leaves the old descriptor readable but invalidates the path result.
-    for item in &mut files {
+
+    /// Check only stored candidates, never enumerate directories again.
+    /// Progress is (files screened, files in non-singleton size buckets),
+    /// including skipped reads. Each candidate counts once, not once per
+    /// hash or comparison. Completion is withheld until final revalidation;
+    /// a work limit can stop progress early. No candidates yields (0, 0).
+    pub fn confirm_duplicates(
+        mut self,
+        cancel: &AtomicBool,
+        mut progress: impl FnMut(u64, u64),
+    ) -> io::Result<FileAnalysis> {
         check(cancel)?;
-        if item.valid && (item.group != 0 || report.largest.len() < SHOW) {
-            item.valid = item.checked(&root).is_ok();
-        }
-        if !item.valid {
-            report.skipped += 1;
-        } else if report.largest.len() < SHOW {
-            report
-                .largest
-                .push((item.path.to_path_buf(), item.stamp.len));
-        }
-    }
-    files.retain(|x| x.valid && x.group != 0);
-    files.sort_unstable_by_key(|x| x.group);
-    let mut best = Vec::new();
-    for group in files.chunk_by(|a, b| a.group == b.group) {
+        #[cfg(not(target_os = "android"))]
+        validate_root(&self.root)?;
+        let same_size = |a: &Candidate, b: &Candidate| a.stamp.len == b.stamp.len;
+        let total = self
+            .files
+            .chunk_by(same_size)
+            .filter(|group| group.len() > 1)
+            .map(|group| group.len() as u64)
+            .sum();
+        progress(0, total);
         check(cancel)?;
-        if group.len() > 1 {
-            let saved = group[0].stamp.len * (group.len() as u64 - 1);
-            report.duplicate_bytes += saved;
-            let pos = best.partition_point(|&(other, _)| other >= saved);
-            if pos < SHOW {
-                best.insert(pos, (saved, group));
-                best.truncate(SHOW);
+        let mut exhausted = false;
+        if total != 0 {
+            let mut work = Work {
+                root: &self.root,
+                cancel,
+                progress: &mut progress,
+                total,
+                screened: 0,
+                #[cfg(target_os = "android")]
+                parent: None,
+                hash: RandomState::new(),
+                remaining: MAX_READ,
+                exhausted: false,
+                groups: 0,
+                left: vec![0; BLOCK],
+                right: vec![0; BLOCK],
+            };
+            for group in self.files.chunk_by_mut(same_size) {
+                check(cancel)?;
+                if group.len() > 1 {
+                    work.partition(group, true)?;
+                    if work.exhausted {
+                        exhausted = true;
+                        self.report.partial = true;
+                        break;
+                    }
+                }
             }
         }
+        self.refresh_paths(cancel)?;
+        let Self {
+            mut report,
+            mut files,
+            ..
+        } = self;
+        files.retain(|x| x.group != 0);
+        files.sort_unstable_by_key(|x| x.group);
+        let mut best = Vec::new();
+        for group in files.chunk_by(|a, b| a.group == b.group) {
+            check(cancel)?;
+            if group.len() > 1 {
+                let saved = group[0].stamp.len * (group.len() as u64 - 1);
+                report.duplicate_bytes += saved;
+                let pos = best.partition_point(|&(other, _)| other >= saved);
+                if pos < SHOW {
+                    best.insert(pos, (saved, group));
+                    best.truncate(SHOW);
+                }
+            }
+        }
+        for (_, group) in best {
+            report.duplicates.push(
+                group
+                    .iter()
+                    .take(10)
+                    .map(|x| x.path.to_path_buf())
+                    .collect(),
+            );
+        }
+        check(cancel)?;
+        if total != 0 && !exhausted {
+            progress(total, total);
+            check(cancel)?;
+        }
+        Ok(report)
     }
-    for (_, group) in best {
-        report.duplicates.push(
-            group
-                .iter()
-                .take(10)
-                .map(|x| x.path.to_path_buf())
-                .collect(),
-        );
-    }
-    check(cancel)?;
-    Ok(report)
 }

@@ -295,6 +295,7 @@ struct Screen {
     back: RefCell<Option<AppBackRegistration<'static, 'static>>>,
     files: PathBuf,
     resumed: Cell<bool>,
+    scheduled_ms: Cell<u32>,
     supports_results: bool,
     interrupted: Cell<bool>,
     next_code: Cell<u16>,
@@ -420,6 +421,7 @@ impl Screen {
             handler: env.app_main_handler()?.retain(vm)?,
             back: RefCell::new(None),
             resumed: Cell::new(false),
+            scheduled_ms: Cell::new(0),
             supports_results: unsafe { env.object_class_name(activity) }?
                 == "dev.lutinrs.ui.ResultActivity",
             interrupted: Cell::new(false),
@@ -475,14 +477,26 @@ impl Screen {
             .as_ref()
             .is_some_and(Pending::awaiting_delivery);
         let interval = self.app.try_borrow().map_or(0, |app| app.tick_ms());
-        if self.resumed.get() && (delivering || interval > 0) {
-            let handler = self.handler.local(env)?;
-            let task = self.ticker.local(env)?;
-            let ms = if delivering { 50 } else { interval.max(200) };
-            // Keep only one posted task, including synchronous permission callbacks.
-            unsafe {
+        let ms = match (self.resumed.get(), delivering, interval) {
+            (false, _, _) | (_, false, 0) => 0,
+            (_, true, _) => 50,
+            (_, _, ms) => ms.max(32),
+        };
+        // Re-evaluate after each action, but never postpone an existing
+        // deadline on an unrelated click. Zero means no pending callback.
+        if self.scheduled_ms.get() == ms {
+            return Ok(());
+        }
+        let handler = self.handler.local(env)?;
+        let task = self.ticker.local(env)?;
+        // SAFETY: this is the same Activity's retained Handler and Runnable.
+        unsafe {
+            if self.scheduled_ms.get() != 0 {
                 handler.remove(&task)?;
-                handler.post_delayed(&task, Duration::from_millis(ms as u64))?;
+                self.scheduled_ms.set(0);
+            }
+            if ms > 0 && handler.post_delayed(&task, Duration::from_millis(ms.into()))? {
+                self.scheduled_ms.set(ms);
             }
         }
         Ok(())
@@ -499,9 +513,7 @@ impl Screen {
             if let Ok(mut app) = self.app.try_borrow_mut() {
                 app.pause(&Ui(&frame))
             }
-            unsafe {
-                self.handler.local(env)?.remove(&self.ticker.local(env)?)?;
-            }
+            self.schedule(env)?;
         }
         Ok(())
     }
@@ -695,6 +707,9 @@ fn deliver(env: &Env<'_>, receiver: Obj, event: Event) -> Result<()> {
         if !matches {
             continue;
         }
+        if matches!(event, Event::Tick) {
+            screen.scheduled_ms.set(0);
+        }
         let activity = screen.activity.local(env)?;
         let frame = Frame {
             j: Jni(env),
@@ -746,9 +761,7 @@ fn deliver(env: &Env<'_>, receiver: Obj, event: Event) -> Result<()> {
             Update::Rebuild => frame.render(app.view())?,
         }
         drop(app);
-        if matches!(event, Event::Tick) {
-            screen.schedule(env)?;
-        }
+        screen.schedule(env)?;
         break;
     }
     Ok(())

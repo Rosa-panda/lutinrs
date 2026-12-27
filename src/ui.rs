@@ -87,7 +87,8 @@ pub trait App: 'static {
     fn tick(&mut self, _ui: &Ui<'_>) -> Update {
         Update::None
     }
-    /// Foreground only; 0 disables scheduling, otherwise at least 200 ms.
+    /// Rechecked after each action while in the foreground. Return 0 when
+    /// idle, otherwise the next tick is scheduled at a minimum of 32 ms.
     fn tick_ms(&self) -> u32 {
         0
     }
