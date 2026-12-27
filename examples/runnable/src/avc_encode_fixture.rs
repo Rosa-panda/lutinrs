@@ -1,4 +1,5 @@
 //! App-generated EGL colors encoded and decoded without physical capture.
+use super::avc_fixture::AVC_SIDE;
 use lutin_android_bridge::native::{
     AvcEncoderControls, AvcSurfaceEncodeConfig, CodecFormat, CodecOutput, EglDisplay, InputResult,
     MediaCodecError, NativeAvcSurfaceDecoder, NativeAvcSurfaceEncoder, ProducerDataSpace,
@@ -54,16 +55,16 @@ impl FixturePackets {
     }
 }
 
-pub fn verify() -> Result<(), String> {
-    std::thread::spawn(|| -> Result<(), String> { encode_and_decode().map_err(|e| e.to_string()) })
+pub fn verify(pixels: Option<&'static core::ffi::CStr>) -> Result<(), String> {
+    std::thread::spawn(move || encode_and_decode(pixels).map_err(|e| e.to_string()))
         .join()
         .map_err(|_| "AVC Surface encoder worker panicked".to_owned())?
 }
 
-fn encode_and_decode() -> Result<(), Box<dyn std::error::Error>> {
+fn encode_and_decode(pixels: Option<&core::ffi::CStr>) -> Result<(), Box<dyn std::error::Error>> {
     let mut encoder = NativeAvcSurfaceEncoder::new(AvcSurfaceEncodeConfig {
-        width: 32,
-        height: 32,
+        width: AVC_SIDE as u32,
+        height: AVC_SIDE as u32,
         bitrate: 150_000,
         frames_per_second: 20,
         keyframe_seconds: 10,
@@ -101,7 +102,7 @@ fn encode_and_decode() -> Result<(), Box<dyn std::error::Error>> {
         let display = EglDisplay::initialize_default()?;
         let config = display.recordable_window_config()?;
         let mut surface = config.window(window)?;
-        if surface.size()? != (32, 32) {
+        if surface.size()? != (AVC_SIDE, AVC_SIDE) {
             return Err("recordable EGL Surface dimensions differ from encoder".into());
         }
         let mut ctx = config.context()?;
@@ -192,23 +193,31 @@ fn encode_and_decode() -> Result<(), Box<dyn std::error::Error>> {
     let format = output
         .format
         .ok_or("missing native AVC encoder output format")?;
-    verify_encoded_colors(&format, &output.frames)?;
+    // Some decoders buffer both initial pictures until EOS. Only flush
+    // at a known sync picture so the next pair is independently decodable.
+    let drain_pair = output.sync_timestamps.contains(&130_000);
+    verify_encoded_colors(&format, &output.frames, pixels, drain_pair)?;
     log::info!("LutinRS verified native EGL Surface AVC encoding and YUV roundtrip");
     Ok(())
 }
 
 fn has_fixture_geometry(format: &CodecFormat) -> bool {
-    format.int(c"width") == Some(32) && format.int(c"height") == Some(32)
+    format.int(c"width") == Some(AVC_SIDE) && format.int(c"height") == Some(AVC_SIDE)
 }
 
 fn verify_encoded_colors(
     format: &CodecFormat,
     frames: &[(i64, Vec<u8>)],
+    pixels: Option<&core::ffi::CStr>,
+    drain_pair: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (reader, mut window) = super::avc_fixture::offscreen()?;
     let (next_reader, mut next_window) = super::avc_fixture::offscreen()?;
     let mut next_target = Some(&mut next_window);
-    let mut decoder = NativeAvcSurfaceDecoder::from_track_format(&mut window, format)?;
+    let mut decoder = match pixels {
+        Some(name) => NativeAvcSurfaceDecoder::from_track_format_by_name(&mut window, format, name)?,
+        None => NativeAvcSurfaceDecoder::from_track_format(&mut window, format)?,
+    };
     {
         let name = decoder
             .component_name()?
@@ -221,14 +230,6 @@ fn verify_encoded_colors(
     let (mut sent, mut received, mut eos, mut retargeted) = (0, 0, false, false);
     let deadline = Instant::now() + Duration::from_secs(4);
     loop {
-        if received == 2 && !retargeted {
-            decoder = decoder
-                .retarget_output(next_target.take().ok_or("missing second app consumer")?)?;
-            retargeted = true;
-            log::info!(
-                "LutinRS native AVC accepted a second app-owned Surface after output drained"
-            );
-        }
         if Instant::now() >= deadline {
             return Err("fixture AVC roundtrip decoder timed out".into());
         }
@@ -239,11 +240,12 @@ fn verify_encoded_colors(
             {
                 sent += 1;
             }
-        } else if !eos && retargeted {
+        } else if !eos && (retargeted || drain_pair) {
             eos = decoder.finish_input(Duration::ZERO)? == InputResult::Queued;
         }
         match decoder.poll_output(Duration::from_millis(20))? {
-            SurfaceVideoOutput::EndOfStream => break,
+            SurfaceVideoOutput::EndOfStream if retargeted => break,
+            SurfaceVideoOutput::EndOfStream => {}
             SurfaceVideoOutput::Frame(frame) => {
                 let pts = frame.info().presentation_time_us;
                 let output_format = if received == 0 {
@@ -258,9 +260,9 @@ fn verify_encoded_colors(
                     };
                     let geometry = format.video_frame_geometry()?;
                     let visible = geometry.visible_bounds();
-                    if (geometry.width, geometry.height) != (32, 32)
+                    if (geometry.width, geometry.height) != (AVC_SIDE as u32, AVC_SIDE as u32)
                         || (visible.left, visible.top, visible.right_exclusive, visible.bottom_exclusive)
-                            != (0, 0, 32, 32)
+                            != (0, 0, AVC_SIDE as u32, AVC_SIDE as u32)
                     {
                         return Err("AVC decoded slot format has unexpected geometry".into());
                     }
@@ -292,9 +294,22 @@ fn verify_encoded_colors(
                     return Err(format!("AVC encoder frame mismatch PTS={pts} U={u} V={v}").into());
                 }
                 received += 1;
+                if received != 2 || drain_pair {
+                    continue;
+                }
             }
-            _ => {}
+            _ => continue,
         }
+        if received != 2 {
+            return Err(format!("first consumer got {received} frames").into());
+        }
+        if drain_pair {
+            decoder.flush_for_seek()?;
+            eos = false;
+        }
+        decoder = decoder.retarget_output(next_target.take().ok_or("missing second app consumer")?)?;
+        retargeted = true;
+        log::info!("LutinRS native AVC accepted a second app-owned Surface after output drained");
     }
     if !eos || !retargeted || received != 4 {
         return Err("incorrect AVC roundtrip output count".into());

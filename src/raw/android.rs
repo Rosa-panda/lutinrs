@@ -97,7 +97,7 @@ pub use connectivity_events::{DefaultNetworkAccess, DefaultNetworkSnapshot, Defa
 pub use connectivity::{
     AppDefaultNetworkLinkMtu, AppLinkMtu, AppLinkMtuError, ConnectivityState, DefaultNetworkClose,
     DefaultNetworkRegistration, DefaultNetworkSubscription,
-    NetworkAvailability,
+    InternetTransport, NetworkAvailability,
 };
 #[path = "background_policy.rs"]
 mod background_policy;
@@ -157,6 +157,10 @@ pub use voip_account::{
 };
 #[path = "communication_audio.rs"]
 mod communication_audio;
+#[cfg(target_os = "android")]
+mod voice_effects;
+#[cfg(target_os = "android")]
+pub use voice_effects::{ProcessedVoiceInput, VoiceEffect, VoiceEffectStatus};
 #[path = "app_back.rs"]
 mod app_back;
 pub use app_back::{AppBackError, AppBackRegistration};
@@ -553,3 +557,9 @@ mod java_motion_event;
 mod java_surface_texture;
 #[cfg(target_os = "android")]
 pub use java_surface_texture::AppSurfaceTextureProducer;
+
+#[cfg(target_os = "android")]
+mod widgets;
+#[cfg(target_os = "android")]
+#[doc(hidden)]
+pub use widgets::UiHost;

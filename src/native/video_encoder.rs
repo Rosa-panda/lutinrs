@@ -113,10 +113,19 @@ impl AvcSurfaceEncoderOutput<'_> {
 
 impl NativeAvcSurfaceEncoder {
     pub fn new(config: AvcSurfaceEncodeConfig) -> Result<Self, MediaCodecError> {
+        Self::open(config, None)
+    }
+
+    /// Open only the requested AVC encoder, without a hidden fallback.
+    pub fn new_by_name(config: AvcSurfaceEncodeConfig, name: &core::ffi::CStr) -> Result<Self, MediaCodecError> {
+        Self::open(config, Some(name))
+    }
+
+    fn open(config: AvcSurfaceEncodeConfig, name: Option<&core::ffi::CStr>) -> Result<Self, MediaCodecError> {
         let mut core = NativeAudioCodec::configure(
             config.format()?,
             c"video/avc",
-            true,
+            super::CodecRole::Encoder(name),
             core::ptr::null_mut(),
         )?;
         let mut surface = core::ptr::null_mut();

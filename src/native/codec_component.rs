@@ -52,6 +52,11 @@ impl NativeAudioCodec {
     /// get/release pair) returns None without calling either function.
     pub fn component_name(&self) -> Result<Option<CodecComponentName<'_>>, MediaCodecError> {
         self.ready()?;
+        self.allocated_name()
+    }
+
+    // getName is valid immediately after component allocation, before configure.
+    fn allocated_name(&self) -> Result<Option<CodecComponentName<'_>>, MediaCodecError> {
         let Some(&(get, release)) = api() else {
             return Ok(None);
         };
@@ -71,4 +76,57 @@ impl NativeAudioCodec {
         }
         Ok(Some(name))
     }
+
+    pub(super) fn check_video_size(&self, width: i32, height: i32) -> Result<(), MediaCodecError> {
+        let Some(&(info_for, video_for, supports)) = video_api() else {
+            return Ok(());
+        };
+        // Some legacy component names have no matching NDK store entry.
+        // Unknown capabilities must not be treated as a negative answer.
+        let Ok(Some(name)) = self.allocated_name() else {
+            return Ok(());
+        };
+        let (mut info, mut caps) = (ptr::null(), ptr::null());
+        // SAFETY: name stays borrowed. Both results are framework-owned;
+        // only dereference successful, non-null outputs via their NDK APIs.
+        unsafe {
+            if info_for(name.as_c_str().as_ptr(), &mut info) == 0
+                && !info.is_null()
+                && video_for(info, &mut caps) == 0
+                && !caps.is_null()
+                && supports(caps, width, height) == 0
+            {
+                return Err(MediaCodecError::UnsupportedVideoSize {
+                    width: width as u32,
+                    height: height as u32,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+type GetInfo = unsafe extern "C" fn(*const c_char, *mut *const c_void) -> i32;
+type GetVideo = unsafe extern "C" fn(*const c_void, *mut *const c_void) -> i32;
+type SupportsSize = unsafe extern "C" fn(*const c_void, i32, i32) -> i32;
+type VideoApi = (GetInfo, GetVideo, SupportsSize);
+
+fn video_api() -> Option<&'static VideoApi> {
+    static API: OnceLock<Option<VideoApi>> = OnceLock::new();
+    API.get_or_init(|| {
+        use crate::native::image_reader::lookup_optional;
+        let symbol = |name| lookup_optional(c"libmediandk.so", name);
+        let info = symbol(c"AMediaCodecStore_getCodecInfo")?;
+        let video = symbol(c"AMediaCodecInfo_getVideoCapabilities")?;
+        let size = symbol(c"ACodecVideoCapabilities_isSizeSupported")?;
+        // SAFETY: API 36 NdkMediaCodecStore.h and NdkMediaCodecInfo.h signatures.
+        Some(unsafe {
+            (
+                core::mem::transmute::<*mut c_void, GetInfo>(info.as_ptr()),
+                core::mem::transmute::<*mut c_void, GetVideo>(video.as_ptr()),
+                core::mem::transmute::<*mut c_void, SupportsSize>(size.as_ptr()),
+            )
+        })
+    })
+    .as_ref()
 }

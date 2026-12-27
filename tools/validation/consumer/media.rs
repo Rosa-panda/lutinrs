@@ -7,7 +7,7 @@ use lutin_android_bridge::native::{
 use std::time::{Duration, Instant};
 
 const CLIP: &[u8] = &include!("avc_bt709_container.inc");
-const SIDE: usize = 16;
+const SIDE: usize = 160;
 const ROW: usize = SIDE * 4;
 const STRIDE: usize = ROW + 4;
 

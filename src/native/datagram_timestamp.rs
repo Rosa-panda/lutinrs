@@ -11,7 +11,7 @@ mod tcp_inq;
 pub use tcp_inq::{TcpInqRead, TcpInqReader, TcpInqWait, TcpReceiveQueueHint, MAX_TCP_INQ_READ_VECTORS};
 #[path = "udp_error_queue.rs"]
 mod udp_error_queue;
-pub use udp_error_queue::{Ipv4UdpErrorOrigin, Ipv4UdpErrorQueue, Ipv4UdpExtendedError};
+pub use udp_error_queue::{Ipv4UdpErrorOrigin, Ipv4UdpErrorQueue, Ipv4UdpExtendedError, Ipv6UdpErrorOrigin, Ipv6UdpErrorQueue, Ipv6UdpExtendedError};
 
 const SOL_SOCKET: i32 = 1;
 const SO_RCVBUF: i32 = 8;

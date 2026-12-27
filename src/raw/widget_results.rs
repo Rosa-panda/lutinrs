@@ -1,0 +1,337 @@
+//! Match a single foreground request by Activity identity, kind and request code.
+//! Result JNI calls may arrive before onResume, or even inside requestPermissions.
+use super::super::{
+    CreatedDocument, DocumentCreation, DocumentSelection, PermissionState, SelectedDocument,
+};
+use super::*;
+use crate::ui::DocumentEvent;
+use std::{
+    fs::File,
+    sync::mpsc::{self, Receiver, TryRecvError},
+};
+
+const MIC: &str = "android.permission.RECORD_AUDIO";
+pub(super) enum Request {
+    Open,
+    Export(File),
+    Microphone,
+}
+pub(super) enum Response {
+    Document(DocumentEvent),
+    Permission(bool),
+}
+pub(super) enum Pending {
+    Waiting(u16, Request),
+    Working(Receiver<DocumentEvent>),
+    Ready(Response),
+}
+impl Pending {
+    pub(super) fn awaiting_delivery(&self) -> bool {
+        !matches!(self, Self::Waiting(..))
+    }
+}
+fn failed(message: &str) -> Response {
+    Response::Document(DocumentEvent::Failed(message.into()))
+}
+
+impl Frame<'_, '_> {
+    pub(super) fn start_request(&self, request: Request, mime: &str, name: &str) -> bool {
+        let screen = self.screen;
+        if !screen.supports_results || !screen.resumed.get() || screen.pending.borrow().is_some() {
+            return false;
+        }
+        let env = self.j.0;
+        let Ok(Some(main)) = env.android_main_thread() else {
+            return false;
+        };
+        let code = screen.next_code.get();
+        let Some(next) = code.checked_add(1) else {
+            return false;
+        };
+        screen.next_code.set(next);
+        // Install state before dispatch: permission callbacks can be synchronous.
+        // SAFETY: this is a live foreground Activity. The short pending borrow
+        // is released before any Android call, even on the synchronous path.
+        let result = unsafe {
+            match request {
+                Request::Open => {
+                    screen
+                        .pending
+                        .replace(Some(Pending::Waiting(code, request)));
+                    main.request_open_document(self.activity, mime, code)
+                }
+                Request::Export(_) => {
+                    screen
+                        .pending
+                        .replace(Some(Pending::Waiting(code, request)));
+                    main.request_create_document(self.activity, mime, name, code)
+                }
+                Request::Microphone => {
+                    screen
+                        .pending
+                        .replace(Some(Pending::Waiting(code, request)));
+                    main.request_permissions(self.activity, &[MIC], i32::from(code))
+                }
+            }
+        };
+        if let Err(e) = result {
+            screen.pending.borrow_mut().take();
+            report(env, &e);
+            false
+        } else {
+            true
+        }
+    }
+    pub(super) fn granted(&self) -> bool {
+        match unsafe { self.j.0.self_permission(self.activity, MIC) } {
+            Ok(PermissionState::Granted) => true,
+            Err(e) => {
+                report(self.j.0, &e);
+                false
+            }
+            _ => false,
+        }
+    }
+}
+
+enum Job {
+    Open(SelectedDocument),
+    Export(File, CreatedDocument),
+}
+impl Job {
+    fn run(self, env: &Env<'_>, activity: Obj) -> Result<DocumentEvent> {
+        // SAFETY: the tokens originate only from the matching user picker and
+        // the worker holds a strong local reference from the same VM.
+        unsafe {
+            match self {
+                Self::Open(selection) => {
+                    let name = env
+                        .selected_document_metadata(activity, &selection, 512)
+                        .unwrap_or_else(|_| {
+                            let _ = env.discard_pending_exception();
+                            None
+                        })
+                        .and_then(|m| m.display_name)
+                        .unwrap_or_else(|| "文件".into());
+                    let fd = env
+                        .open_selected_document_read(activity, &selection)?
+                        .ok_or(Error::InvalidDocumentDescriptor)?;
+                    Ok(DocumentEvent::Opened {
+                        file: File::from(fd),
+                        name,
+                    })
+                }
+                Self::Export(input, target) => {
+                    // Independent Activity instances can choose the same target.
+                    // Do not allow another truncate/write while the previous
+                    // provider is still committing. Never block the main thread.
+                    static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+                    let Ok(_writer) = WRITER.try_lock() else {
+                        return Ok(DocumentEvent::Failed(
+                            "上一份文件仍在导出，请稍后重试".into(),
+                        ));
+                    };
+                    let length = input
+                        .metadata()
+                        .map_err(|_| Error::InvalidDocumentDescriptor)?
+                        .len();
+                    let source = super::super::DocumentFileExportRange {
+                        file: &input,
+                        offset: 0,
+                        length,
+                    };
+                    let bytes = env
+                        .write_created_document_file_range(
+                            activity,
+                            target,
+                            source,
+                            length,
+                            &mut [0; 32768],
+                        )
+                        .map_err(|_| Error::InvalidDocumentDescriptor)?
+                        .ok_or(Error::InvalidDocumentDescriptor)?;
+                    Ok(DocumentEvent::Exported { bytes })
+                }
+            }
+        }
+    }
+    fn spawn(self, env: &Env<'_>, activity: &LocalInstance<'_, '_>) -> Result<Pending> {
+        let vm = VM.get().ok_or(Error::NullVm)?;
+        // A slow provider must not keep a destroyed screen and all views alive.
+        let app = Jni(env).object(
+            activity.0.ptr,
+            ACTIVITY,
+            c"getApplicationContext",
+            c"()Landroid/content/Context;",
+        )?;
+        let owner = vm.keep_instance(&LocalInstance(app))?;
+        let (tx, rx) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("document-io".into())
+            .spawn(move || {
+                let result = vm.with_attached_env(|env| {
+                    let local = owner.local(env)?;
+                    let result = self.run(env, local.0.ptr);
+                    if result.is_err() {
+                        env.discard_pending_exception()?;
+                    }
+                    result
+                });
+                let event = match result {
+                    Ok(Ok(event)) => event,
+                    _ => DocumentEvent::Failed("无法读写所选文件，请检查权限和可用空间".into()),
+                };
+                let _ = tx.send(event);
+            })
+            .map_err(|_| Error::InvalidDocumentDescriptor)?;
+        Ok(Pending::Working(rx))
+    }
+}
+
+impl Screen {
+    pub(super) fn take_response(&self) -> Option<Response> {
+        let mut slot = self.pending.borrow_mut();
+        match slot.take()? {
+            Pending::Ready(event) => Some(event),
+            Pending::Working(rx) => match rx.try_recv() {
+                Ok(e) => Some(Response::Document(e)),
+                Err(TryRecvError::Empty) => {
+                    *slot = Some(Pending::Working(rx));
+                    None
+                }
+                Err(TryRecvError::Disconnected) => Some(failed("文件操作被中断")),
+            },
+            waiting => {
+                *slot = Some(waiting);
+                None
+            }
+        }
+    }
+}
+
+enum Reply {
+    Picker(i32, Option<Obj>),
+    Permission(Option<Obj>, Option<Obj>),
+}
+fn handle(
+    env: &Env<'_>,
+    activity: &LocalInstance<'_, '_>,
+    code: u16,
+    request: Request,
+    reply: Reply,
+) -> Result<Pending> {
+    // SAFETY: live platform Intent or permission arrays in this JNI frame.
+    unsafe {
+        match (request, reply) {
+            (Request::Microphone, Reply::Permission(names, results)) => {
+                let granted = if let (Some(names), Some(results)) = (names, results) {
+                    let p = env.borrow_permission_results(i32::from(code), names, results, 1)?;
+                    matches!(p.decisions.as_slice(),[one] if one.permission==MIC && one.state==PermissionState::Granted)
+                        && env.self_permission(activity.0.ptr, MIC)? == PermissionState::Granted
+                } else {
+                    false
+                };
+                Ok(Pending::Ready(Response::Permission(granted)))
+            }
+            (request, Reply::Picker(status, data)) => {
+                let result = env.borrow_activity_result(i32::from(code), status, data)?;
+                if !result.is_ok() {
+                    return Ok(Pending::Ready(Response::Document(DocumentEvent::Canceled)));
+                }
+                let job = match request {
+                    Request::Open => match result.document_selection(code)? {
+                        DocumentSelection::SelectedContentUri(selected) => Job::Open(selected),
+                        _ => return Err(Error::InvalidDocumentRequest),
+                    },
+                    Request::Export(file) => match result.document_creation(code)? {
+                        DocumentCreation::Created(target) => Job::Export(file, target),
+                        _ => return Err(Error::InvalidDocumentRequest),
+                    },
+                    _ => return Err(Error::InvalidDocumentRequest),
+                };
+                job.spawn(env, activity)
+            }
+            _ => Err(Error::InvalidPermissionResult),
+        }
+    }
+}
+fn receive(raw: *mut c_void, owner: *mut c_void, code: i32, reply: Reply) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let (Ok(env), Some(owner), Ok(code)) = (
+            unsafe { Env::from_raw(raw) },
+            NonNull::new(owner),
+            u16::try_from(code),
+        ) else {
+            return;
+        };
+        let screens = SCREENS.with(|s| {
+            s.borrow()
+                .iter()
+                .filter_map(Weak::upgrade)
+                .collect::<Vec<_>>()
+        });
+        for screen in screens {
+            let Ok(activity) = screen.activity.local(&env) else {
+                continue;
+            };
+            if !unsafe { env.is_same_object(activity.0.ptr, owner) }.unwrap_or(false) {
+                continue;
+            }
+            let permission = matches!(reply, Reply::Permission(..));
+            let request = {
+                let mut slot = screen.pending.borrow_mut();
+                if !matches!(slot.as_ref(),Some(Pending::Waiting(expected,kind)) if *expected==code && matches!(kind,Request::Microphone)==permission)
+                {
+                    return;
+                }
+                let Some(Pending::Waiting(_, request)) = slot.take() else {
+                    return;
+                };
+                request
+            };
+            let pending = handle(&env, &activity, code, request, reply).unwrap_or_else(|e| {
+                report(&env, &e);
+                Pending::Ready(if permission {
+                    Response::Permission(false)
+                } else {
+                    failed("无法处理系统选择结果")
+                })
+            });
+            screen.pending.replace(Some(pending));
+            if screen.resumed.get() {
+                if let Err(e) = screen.schedule(&env) {
+                    report(&env, &e)
+                }
+            }
+            break;
+        }
+    }));
+}
+
+// SAFETY: the generated DEX overrides have these exact descriptors. The
+// library is loaded by the Activity class initializer before first delivery.
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_lutinrs_ui_ResultActivity_onActivityResult(
+    env: *mut c_void,
+    this: *mut c_void,
+    code: i32,
+    status: i32,
+    intent: *mut c_void,
+) {
+    receive(env, this, code, Reply::Picker(status, NonNull::new(intent)))
+}
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_lutinrs_ui_ResultActivity_onRequestPermissionsResult(
+    env: *mut c_void,
+    this: *mut c_void,
+    code: i32,
+    names: *mut c_void,
+    grants: *mut c_void,
+) {
+    receive(
+        env,
+        this,
+        code,
+        Reply::Permission(NonNull::new(names), NonNull::new(grants)),
+    )
+}

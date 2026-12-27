@@ -134,6 +134,31 @@ output. The API 35 fixture checks the order and timestamps of two synthetic
 MP4 frames and observes the selected frame in the app's own consumer.
 
 
+### Select a decoder and handle unsupported sizes
+
+With `media-codec` enabled, `extractor.open_decoder(index, window, None)?`
+selects the track and opens the system decoder. Both operations report
+`MediaContainerError`; `Codec` and `Io` retain their underlying errors.
+If opening fails, no sample has been consumed. Retry on the same track
+with `Some(component_name)` to select an available component explicitly.
+For separate setup use `NativeAvcSurfaceDecoder::from_track_format_by_name`
+or `new_by_name` with an ASCII `&CStr`. There is no silent fallback and
+no component name is guaranteed to exist on every device.
+
+On API 36+, when the NDK codec store can identify the allocated AVC
+component, the library checks its advertised video size before configuration.
+A negative answer returns `MediaCodecError::UnsupportedVideoSize { width, height }`
+for either encoder or decoder. An older system or missing capabilities leave
+validation to the codec. Positive results do not guarantee stream support;
+continue checking output, EOS and deadlines. The examples use synthetic
+160×160 clips, not a hard-coded minimum for applications.
+
+The Runnable fixture checks the actual image format of the default MP4
+decoder. When it is neither YUV_420_888 nor YV12, the fixture explicitly
+requests `c2.android.avc.decoder` for CPU pixel comparisons only. The
+surface transfer and cancellation checks still use the default component.
+This is a test policy, not an automatic fallback in the library.
+
 ### Seeking without re-creating the decoder
 
 For the same coded format, first account for frames already submitted to the
@@ -336,8 +361,11 @@ may remain with the old consumer and still need normal release.
 The disposable fixture decodes two app-synthetic frames onto one offscreen
 consumer, withholds later access units until that consumer has delivered
 both old images and the switch completes, then decodes two onto a second
-consumer using one decoder. It requires correct
-timestamps and colors and no unexpected queued output. No camera, display
+consumer using one decoder. If the third picture is a sync frame, the
+fixture sends EOS and drains the first pair, then flushes before switching:
+some components buffer both pictures until EOS. Otherwise it keeps the
+continuous stream so the third picture retains its references. It requires
+correct timestamps and colors and no unexpected queued output. No camera, display
 capture, or protected buffer is used.
 
 Sources: [NDK Surface switch](https://developer.android.com/ndk/reference/group/media#AMediaCodec_setOutputSurface),
@@ -472,7 +500,7 @@ allocation contract. See [MediaCodec crop semantics](https://developer.android.c
 and [NDK media format](https://developer.android.com/ndk/reference/group/media).
 Host unit tests cover inclusive corners, partial/conflicting crops, and
 range rejection. The Android synthetic AVC decoder checks the actual
-dequeued slot's effective 32×32 output geometry and logs whether the
+dequeued slot's effective 160×160 output geometry and logs whether the
 crop was explicitly reported.
 
 
@@ -487,12 +515,12 @@ the existing converter for explicit BT.601 or BT.709 limited SDR; it
 does not guess from image dimensions, apply a transfer conversion,
 or interpret unknown/HDR/full-range output as a supported matrix.
 
-The bundled synthetic 16×16 blue AVC sample is one encoded frame,
-BT.709 color primaries, transfer and matrix, TV/limited range. It was
-generated with FFmpeg from the `color` test source (no camera), setting
-matching FFmpeg color options and libx264 VUI fields and writing MP4
-`colr`. The Android fixture reads its actual extractable metadata rather
-than embedding an assumed matrix in the assertion path.
+The bundled synthetic 160×160 blue AVC sample is one encoded frame,
+BT.709 color primaries, transfer and matrix, TV/limited range. FFmpeg
+encoded constant YUV420P (41, 240, 110) with libx264 at QP 10 and
+matching BT.709 tags on input and output. The Android fixture reads
+its actual extractable metadata rather than embedding an assumed matrix
+in the assertion path.
 
 
 `Yuv420View::convert_codec_sdr_rgba_into` checks the color policy

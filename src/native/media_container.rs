@@ -166,7 +166,15 @@ impl core::fmt::Display for MediaContainerError {
         write!(f, "{self:?}")
     }
 }
-impl std::error::Error for MediaContainerError {}
+impl std::error::Error for MediaContainerError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::Codec(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 fn check(operation: &'static str, code: i32) -> Result<(), MediaContainerError> {
     if code == 0 {
         Ok(())
@@ -944,6 +952,30 @@ impl AvcMediaExtractor {
 
     pub fn select_avc_track(&mut self, index: usize) -> Result<CodecFormat, MediaContainerError> {
         self.0.select_track(index, c"video/avc")
+    }
+
+    /// Select an AVC track and open its surface decoder, without consuming a sample.
+    /// `None` lets Android choose the component. If codec creation fails the
+    /// track remains selected; retry with the same index and another name.
+    /// Reopening an already selected track does not rewind the extractor.
+    pub fn open_decoder<'window>(
+        &mut self,
+        index: usize,
+        window: &'window mut super::NativeWindow,
+        component: Option<&core::ffi::CStr>,
+    ) -> Result<NativeAvcSurfaceDecoder<'window>, MediaContainerError> {
+        if self.0.poisoned {
+            return Err(MediaContainerError::Poisoned);
+        }
+        let format = if self.0.selected == Some(index) {
+            self.track_format(index)?
+        } else {
+            self.select_avc_track(index)?
+        };
+        Ok(match component {
+            Some(name) => NativeAvcSurfaceDecoder::from_track_format_by_name(window, &format, name)?,
+            None => NativeAvcSurfaceDecoder::from_track_format(window, &format)?,
+        })
     }
 
     /// Reposition the selected AVC track and report the actual sync sample

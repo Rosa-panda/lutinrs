@@ -59,6 +59,7 @@ unsafe extern "C" {
     ) -> bool;
     fn AMediaFormat_getInt32(format: *mut Format, name: *const c_char, value: *mut i32) -> bool;
     fn AMediaFormat_getInt64(format: *mut Format, name: *const c_char, value: *mut i64) -> bool;
+    fn AMediaCodec_createCodecByName(name: *const c_char) -> *mut Codec;
     fn AMediaCodec_createEncoderByType(mime: *const c_char) -> *mut Codec;
     fn AMediaCodec_createDecoderByType(mime: *const c_char) -> *mut Codec;
     fn AMediaCodec_delete(codec: *mut Codec) -> i32;
@@ -95,6 +96,8 @@ unsafe extern "C" {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MediaCodecError {
     InvalidConfig,
+    /// The selected component explicitly rejected this size (API 36+).
+    UnsupportedVideoSize { width: u32, height: u32 },
     InvalidTimeout,
     FlushNotReady,
     RenderObservationUnsupported,
@@ -346,6 +349,11 @@ pub struct NativeAudioCodec {
     pending_output: Option<usize>,
     _thread: PhantomData<Rc<()>>,
 }
+enum CodecRole<'a> {
+    Encoder(Option<&'a CStr>),
+    Decoder(Option<&'a CStr>),
+}
+
 impl NativeAudioCodec {
     pub fn aac_encoder(config: AacAudioConfig) -> Result<Self, MediaCodecError> {
         Self::open(config.format(None)?, true)
@@ -357,28 +365,28 @@ impl NativeAudioCodec {
         Self::open(config.format(Some(decoder_config))?, false)
     }
     fn open(format: CodecFormat, encoder: bool) -> Result<Self, MediaCodecError> {
-        Self::open_configured(format, c"audio/mp4a-latm", encoder, ptr::null_mut())
-    }
-    fn open_configured(
-        format: CodecFormat,
-        mime: &CStr,
-        encoder: bool,
-        window: *mut c_void,
-    ) -> Result<Self, MediaCodecError> {
-        let mut codec = Self::configure(format, mime, encoder, window)?;
+        let role = if encoder { CodecRole::Encoder(None) } else { CodecRole::Decoder(None) };
+        let mut codec = Self::configure(format, c"audio/mp4a-latm", role, ptr::null_mut())?;
         codec.start()?;
         Ok(codec)
     }
     fn configure(
         format: CodecFormat,
         mime: &CStr,
-        encoder: bool,
+        role: CodecRole<'_>,
         window: *mut c_void,
     ) -> Result<Self, MediaCodecError> {
-        let raw = if encoder {
-            unsafe { AMediaCodec_createEncoderByType(mime.as_ptr()) }
-        } else {
-            unsafe { AMediaCodec_createDecoderByType(mime.as_ptr()) }
+        let encoder = matches!(role, CodecRole::Encoder(_));
+        let raw = match role {
+            CodecRole::Encoder(None) => unsafe { AMediaCodec_createEncoderByType(mime.as_ptr()) },
+            CodecRole::Decoder(None) => unsafe { AMediaCodec_createDecoderByType(mime.as_ptr()) },
+            CodecRole::Decoder(Some(name)) | CodecRole::Encoder(Some(name)) => {
+                if name.is_empty() || !name.to_bytes().is_ascii() {
+                    return Err(MediaCodecError::InvalidConfig);
+                }
+                // SAFETY: live NUL-terminated component name, borrowed only for this call.
+                unsafe { AMediaCodec_createCodecByName(name.as_ptr()) }
+            }
         };
         let codec = Self {
             raw: NonNull::new(raw).ok_or(MediaCodecError::Unavailable)?,
@@ -393,6 +401,12 @@ impl NativeAudioCodec {
             pending_output: None,
             _thread: PhantomData,
         };
+        if mime == c"video/avc" {
+            codec.check_video_size(
+                format.int(c"width").ok_or(MediaCodecError::InvalidConfig)?,
+                format.int(c"height").ok_or(MediaCodecError::InvalidConfig)?,
+            )?;
+        }
         check("AMediaCodec_configure", unsafe {
             AMediaCodec_configure(
                 codec.raw.as_ptr(),

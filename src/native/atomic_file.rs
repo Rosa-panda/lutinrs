@@ -97,6 +97,138 @@ unsafe extern "C" {
     fn renameat2(old: i32, from: *const c_char, new: i32, to: *const c_char, flags: u32) -> i32;
 }
 
+/// A verified directory handle with an Android path for std::fs operations.
+/// Never retain its path after dropping the guard. Append only a validated
+/// single component: this anchors the parent, not any further symlinks.
+#[cfg(target_os = "android")]
+pub struct AnchoredDirectory {
+    _directory: File,
+    path: std::path::PathBuf,
+}
+#[cfg(target_os = "android")]
+impl AnchoredDirectory {
+    pub fn open(root: &std::path::Path, source: &std::path::Path) -> io::Result<Self> {
+        let directory = open_directory_beneath(root, source)?;
+        let path = format!("/proc/self/fd/{}", directory.as_raw_fd()).into();
+        Ok(Self {
+            _directory: directory,
+            path,
+        })
+    }
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+/// Open a regular file below a trusted absolute root. Reject parent
+/// components, symlinks and special files, even in intermediate directories.
+#[cfg(target_os = "android")]
+pub fn open_regular_beneath(root: &std::path::Path, source: &std::path::Path) -> io::Result<File> {
+    open_beneath(root, source, false)
+}
+
+/// As `open_regular_beneath`, but return a directory descriptor (including root).
+#[cfg(target_os = "android")]
+pub fn open_directory_beneath(
+    root: &std::path::Path,
+    source: &std::path::Path,
+) -> io::Result<File> {
+    open_beneath(root, source, true)
+}
+
+#[cfg(target_os = "android")]
+fn open_beneath(
+    root: &std::path::Path,
+    source: &std::path::Path,
+    directory: bool,
+) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::Component;
+    const DIRECTORY: i32 = if cfg!(any(target_arch = "arm", target_arch = "aarch64")) {
+        0x4000
+    } else {
+        0x10000
+    };
+    if !root.is_absolute() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let suffix = source
+        .strip_prefix(root)
+        .map_err(|_| io::ErrorKind::InvalidInput)?;
+    let mut parts = suffix.components().peekable();
+    let mut file = File::options()
+        .read(true)
+        .custom_flags(DIRECTORY | NO_FOLLOW)
+        .open(root)?;
+    while let Some(part) = parts.next() {
+        let Component::Normal(name) = part else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let name = CString::new(name.as_bytes()).map_err(|_| io::ErrorKind::InvalidInput)?;
+        if parts.peek().is_none() && !directory {
+            let (anchor, metadata) = anchor_regular_app_file(&file, &name)?;
+            return reopen_anchored_app_file(anchor, &metadata);
+        }
+        // SAFETY: held parent, single component, no link following or creation.
+        let fd = unsafe {
+            openat(
+                file.as_raw_fd(),
+                name.as_ptr(),
+                DIRECTORY | NO_FOLLOW | CLOSE_ON_EXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        file = unsafe { File::from_raw_fd(fd) };
+    }
+    if directory {
+        Ok(file)
+    } else {
+        Err(io::ErrorKind::InvalidInput.into())
+    }
+}
+
+/// Atomically publish a file or directory without replacing an existing entry.
+/// Both parent paths must already be trusted by the app. Cross-volume moves
+/// and unsupported filesystems fail; never fall back to an overwriting rename.
+#[cfg(target_os = "android")]
+pub fn rename_noreplace(from: &std::path::Path, to: &std::path::Path) -> io::Result<()> {
+    use std::ffi::c_long;
+    const CWD: i32 = -100;
+    let from = CString::new(from.as_os_str().as_bytes())?;
+    let to = CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: both NUL-terminated paths live through this syscall. Prefer the
+    // public API 30 function; pre-30 Bionic lacks its wrapper. Numbers are
+    // __NR_renameat2 from the Android NDK's per-ABI <sys/syscall.h>.
+    let status = unsafe {
+        if let Some(rename) = rename_noreplace_api() {
+            rename(CWD, from.as_ptr(), CWD, to.as_ptr(), RENAME_NOREPLACE)
+        } else {
+            unsafe extern "C" {
+                fn syscall(number: c_long, ...) -> c_long;
+            }
+            let nr = if cfg!(target_arch = "aarch64") {
+                276
+            } else if cfg!(target_arch = "x86_64") {
+                316
+            } else if cfg!(target_arch = "arm") {
+                382
+            } else if cfg!(target_arch = "x86") {
+                353
+            } else {
+                return Err(io::ErrorKind::Unsupported.into());
+            };
+            syscall(nr, CWD, from.as_ptr(), CWD, to.as_ptr(), RENAME_NOREPLACE) as i32
+        }
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 fn entry_name(target: &OsStr) -> io::Result<CString> {
     let bytes = target.as_bytes();
     if bytes.is_empty()
@@ -1127,6 +1259,7 @@ impl<'directory> AtomicAppFile<'directory> {
     /// In-crate native writers hold this private staging inode, never the
     /// published destination. They must finish before the stage is committed.
     #[cfg(target_os = "android")]
+    #[cfg(feature = "media-codec")]
     pub(super) fn try_clone_staging_file(&self) -> io::Result<File> {
         self.file.try_clone()
     }

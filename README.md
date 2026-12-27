@@ -10,6 +10,38 @@ Runnable/receiver demo separately uses android-activity for its bootstrap;
 the independent NativeActivity example does not. This is a developing
 foundation, not a claim of complete Android API or device coverage.
 
+[Android call media guide](docs/call-media.md): per-network UDP paths,
+Camera2 to AVC, video adaptation, AAudio voice input, optional platform
+effects and measured offscreen 1080p60 / 1440p30 encoder results.
+
+[Build a native Android UI in Rust](docs/rust-ui.md) with `ui_app!`: layouts,
+editable text, images, drag gestures, clipboard, lifecycle and foreground timers.
+The [system picker and file manager APIs](docs/rust-ui.md#system-document-and-permission-results)
+include result-aware APK packaging and cancellable, byte-confirmed duplicate analysis.
+
+## Library features (0.2.0-dev.1)
+
+The library targets Rust 1.99 or later. The default set keeps the native
+APIs available without adding any dependencies. To omit optional modules,
+set `default-features = false` and opt back in as needed:
+
+```toml
+[dependencies]
+lutin-android-bridge = { path = "../lutinrs", default-features = false, features = ["socket-io"] }
+```
+
+| Feature | Default | Scope |
+| --- | --- | --- |
+| `socket-io` | yes | Dual UDP paths, plus Android/Linux socket diagnostics and batching |
+| `media-codec` | yes | Video adaptation, Android Camera2 recording, AAC/AVC codecs and MP4 I/O |
+| `vulkan` | yes | Android Vulkan instance, queue, image and readback helpers |
+| `runtime` | no | Optional jni-rs adapter |
+
+NativeActivity, direct JNI/DEX, EGL and YUV conversion remain available
+without those features on their supported targets. `NativeFacility` describes
+platform API eligibility, not which Cargo features were built. This is an
+unpublished development version; use a path or a pinned Git revision.
+
 ## Toolchain and native foundations
 
 | Piece | Current capability |

@@ -134,7 +134,7 @@ impl ActivityInputQueue<'_> {
         self.raw
     }
 
-    /// True if this queue was attached through opt-in Activity dispatch.
+    /// True if this queue was attached through the library's Activity dispatch.
     pub fn is_managed(&self) -> bool {
         self.managed
     }
@@ -220,9 +220,12 @@ impl NativeActivityContext<'_> {
 /// be assigned to app-owned workers; window/input destruction must be
 /// synchronized before returning from their destruction callbacks.
 pub trait NativeActivityHandler: Sized + 'static {
-    /// Opt into bounded app-owned input delivery on this Activity's main
-    /// Looper. Do not attach a second consumer to a managed input queue.
-    const MANAGE_INPUT: bool = false;
+    /// Bounded app-owned input delivery on this Activity's main Looper, on
+    /// by default: Android hands NativeActivity's queue to native code, and
+    /// a queue nobody drains is an ANR five seconds after the first touch or
+    /// key. Set this to false only when the app attaches its own consumer;
+    /// never attach a second consumer to a managed input queue.
+    const MANAGE_INPUT: bool = true;
     fn create(
         context: &NativeActivityContext<'_>,
         saved_state: &[u8],

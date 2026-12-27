@@ -60,6 +60,14 @@ pub enum YuvReaderError {
     Planes(YuvPlaneError),
     P010Planes(super::P010ImageError),
 }
+
+impl core::fmt::Display for YuvReaderError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "YUV reader: {self:?}")
+    }
+}
+impl std::error::Error for YuvReaderError {}
+
 fn check(function: &'static str, status: i32) -> Result<(), YuvReaderError> {
     if status == 0 {
         Ok(())

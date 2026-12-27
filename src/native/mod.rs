@@ -1,7 +1,7 @@
 //! Direct public Android NDK resource ownership. No Java UI or private service.
 #[cfg(target_os = "android")]
 mod activity;
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 mod activity_bootstrap;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 mod saved_state;
@@ -9,6 +9,8 @@ mod saved_state;
 pub use saved_state::NativeSavedState;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 mod atomic_file;
+#[cfg(target_os = "android")]
+pub use atomic_file::{rename_noreplace, open_directory_beneath, open_regular_beneath, AnchoredDirectory};
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 pub use atomic_file::{
     AppFileLease, AtomicAppFile, AtomicFileCommitError, PublishedAppFileUpdate,
@@ -137,12 +139,16 @@ pub use egl::{CurrentEgl, EglCompositorTiming, EglConfig, EglContext, EglDisplay
 mod codec_color;
 #[cfg(any(target_os = "android", test))]
 pub use codec_color::{CodecColorRange, CodecColorStandard, CodecColorTransfer, CodecVideoColor};
+#[cfg(feature = "media-codec")]
 #[cfg(any(target_os = "android", test))]
 mod codec_geometry;
+#[cfg(feature = "media-codec")]
 #[cfg(any(target_os = "android", test))]
 pub use codec_geometry::{VideoCropBounds, VideoFrameGeometry, VideoFrameGeometryError};
+#[cfg(feature = "media-codec")]
 #[cfg(target_os = "android")]
 mod media_codec;
+#[cfg(feature = "media-codec")]
 #[cfg(target_os = "android")]
 pub use media_codec::{
     AacAudioConfig, AvcEncoderControls, AvcSurfaceConfig, AvcSurfaceEncodeConfig, AvcSurfaceEncoderOutput, CodecComponentName, CodecFormat, CodecOutput, CodecPacket, CodecPacketInfo, CodecRenderReports,
@@ -159,8 +165,10 @@ pub use font_matcher::{
     SystemFontRun, SystemFontRuns, SystemUtf8FontRun, SystemUtf8FontRuns,
     SystemFontCatalog, SystemFontFace, SystemFontFaceStyle, SystemFontMatcher,
 };
+#[cfg(feature = "media-codec")]
 #[cfg(any(target_os = "android", test))]
 mod codec_render_state;
+#[cfg(feature = "media-codec")]
 #[cfg(target_os = "android")]
 pub use codec_render_state::{CodecRenderSample, CodecRenderSnapshot};
 #[cfg(any(target_os = "android", test))]
@@ -295,8 +303,10 @@ pub(crate) use ndk_symbols::resolve_ndk_table;
 pub(crate) use image_reader::lookup_optional as lookup_native_symbol;
 #[cfg(target_os = "android")]
 pub use image_reader::{AppRgbaFrame, AppRgbaImage, AppRgbaQueue, ImageQueueError, RgbaColorTag, RgbaFrameInfo};
+#[cfg(feature = "media-codec")]
 #[cfg(target_os = "android")]
 mod media_container;
+#[cfg(feature = "media-codec")]
 #[cfg(target_os = "android")]
 pub use media_container::{
     mp4_explicit_track_end_supported, AacDecodeInput, AacMediaExtractor, AacMp4Muxer, AtomicAacError, AtomicAacMp4Muxer, AtomicAvcAacMp4Muxer, AtomicAvcError, AtomicAvcMp4Muxer, AvcDecodeInput, AvcMediaExtractor, AvcMp4Muxer, AvcSyncSeek, ExtractedSample, MediaContainerError, MediaSyncSeek, Mp4VideoOrientation,
@@ -327,16 +337,22 @@ pub use work_breakdown::{NativeWorkBreakdown, WorkBreakdownError};
 mod performance_hint;
 #[cfg(target_os = "android")]
 pub use performance_hint::{with_current_hint_worker, AppHintWorker, AppHintWorkerGroup, AppPerformanceHintSession, HintPowerPreference, PerformanceHintError};
+#[cfg(feature = "socket-io")]
 #[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
 mod datagram_timestamp;
+#[cfg(feature = "socket-io")]
 #[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
-pub use datagram_timestamp::{Ipv4UdpErrorOrigin, Ipv4UdpErrorQueue, Ipv4UdpExtendedError, next_udp_datagram_size, ConnectedUdpBatchSender, DatagramBatchWait, DatagramParts, DatagramSendWait, MAX_CONNECTED_DATAGRAM_SEND_BATCH, DatagramQueueDrops, DatagramRealtime, DatagramStamp, ReceivedDatagram, Ipv4PacketInfo, Ipv4DatagramIngress, ReceivedIpv4Datagram, Ipv6PacketInfo, Ipv6DatagramIngress, ReceivedIpv6Datagram, DatagramHopLimit, ReceivedHopDatagram, DatagramEcn, DatagramTrafficClass, ReceivedTrafficDatagram, DatagramPacketInfo, ReceivedIpDatagram, TimestampedUdp, TcpInqRead, TcpInqReader, TcpInqWait, TcpReceiveQueueHint, MAX_TCP_INQ_READ_VECTORS, MAX_TIMESTAMPED_DATAGRAM_BATCH};
+pub use datagram_timestamp::{Ipv4UdpErrorOrigin, Ipv4UdpErrorQueue, Ipv4UdpExtendedError, Ipv6UdpErrorOrigin, Ipv6UdpErrorQueue, Ipv6UdpExtendedError, next_udp_datagram_size, ConnectedUdpBatchSender, DatagramBatchWait, DatagramParts, DatagramSendWait, MAX_CONNECTED_DATAGRAM_SEND_BATCH, DatagramQueueDrops, DatagramRealtime, DatagramStamp, ReceivedDatagram, Ipv4PacketInfo, Ipv4DatagramIngress, ReceivedIpv4Datagram, Ipv6PacketInfo, Ipv6DatagramIngress, ReceivedIpv6Datagram, DatagramHopLimit, ReceivedHopDatagram, DatagramEcn, DatagramTrafficClass, ReceivedTrafficDatagram, DatagramPacketInfo, ReceivedIpDatagram, TimestampedUdp, TcpInqRead, TcpInqReader, TcpInqWait, TcpReceiveQueueHint, MAX_TCP_INQ_READ_VECTORS, MAX_TIMESTAMPED_DATAGRAM_BATCH};
+#[cfg(feature = "socket-io")]
 #[cfg(any(target_os = "android", target_os = "linux"))]
 mod udp_path_mtu;
+#[cfg(feature = "socket-io")]
 #[cfg(any(target_os = "android", target_os = "linux"))]
 pub use udp_path_mtu::{connected_udp_path_mtu, ConnectedUdpPathMtu, UdpPathFamily};
+#[cfg(feature = "socket-io")]
 #[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
 mod tcp_transport_info;
+#[cfg(feature = "socket-io")]
 #[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
 pub use tcp_transport_info::{
     set_tcp_keepalive, set_tcp_notsent_low_watermark, set_tcp_user_timeout, tcp_keepalive,
@@ -372,16 +388,35 @@ mod process_resident;
 pub use process_resident::ProcessResidentEstimate;
 #[cfg(any(target_os = "android", target_os = "linux"))]
 pub use worker_runqueue::{WorkerRunQueueCounters, WorkerRunQueueUsage};
+#[cfg(feature = "socket-io")]
+mod dual_path;
+#[cfg(feature = "socket-io")]
+pub use dual_path::{DualPathSender, DualPathUdp, PathQuality, UdpPath, UdpRoute};
+#[cfg(feature = "media-codec")]
+mod call_video;
+#[cfg(all(target_os = "android", feature = "media-codec"))]
+mod camera_record;
+#[cfg(all(target_os = "android", feature = "media-codec"))]
+pub use camera_record::{CameraRecording, RecordingError, RecordingState};
+#[cfg(feature = "media-codec")]
+pub use call_video::{VideoAction, VideoAdaptation, VideoFeedback, VideoMode};
+mod file_analysis;
+pub use file_analysis::{analyze_files, FileAnalysis};
 mod capability;
 pub use capability::{ApiEligibility, NativeFacility, NativeRequirement};
+#[cfg(feature = "vulkan")]
 #[cfg(any(target_os = "android", test))]
 mod vulkan_queue_family;
+#[cfg(feature = "vulkan")]
 #[cfg(any(target_os = "android", test))]
 pub use vulkan_queue_family::VulkanQueueFamilyProperties;
+#[cfg(feature = "vulkan")]
 #[cfg(any(target_os = "android", test))]
 mod vulkan_memory_plan;
+#[cfg(feature = "vulkan")]
 #[cfg(target_os = "android")]
 mod vulkan;
+#[cfg(feature = "vulkan")]
 #[cfg(target_os = "android")]
 pub use vulkan::{NativeVulkanF16Transfer, VulkanF16TransferError, NativeVulkanImageDevice, NativeVulkanInstance, NativeVulkanQueue, VulkanError, VulkanFenceWait, VulkanHardwareImage, VulkanTimestampSample};
 #[cfg(target_os = "android")]

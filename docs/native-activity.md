@@ -123,10 +123,14 @@ References: [NativeActivity configuration callback](https://developer.android.co
 [NDK configuration](https://developer.android.com/ndk/reference/group/configuration)
 and [AOSP Android configuration.cpp](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android14-mainline-mediaprovider-release/native/android/configuration.cpp).
 
-### Opt-in main Looper input dispatch
+### Main Looper input dispatch
 
-Set `NativeActivityHandler::MANAGE_INPUT` and implement `input` to
-consume events from this Activity's own queue. The dispatch and finish
+`NativeActivityHandler::MANAGE_INPUT` is true by default, so the library
+drains this Activity's own queue; implement `input` to consume its events.
+Unhandled events return to Android, which keeps the default Back behavior.
+Set it to false only if the app attaches its own consumer: Android reports
+an ANR about five seconds after the first touch or key that nobody drains.
+The dispatch and finish
 contracts use the [public NDK input queue](https://developer.android.com/ndk/reference/group/input). The library attaches and
 detaches the queue on its lifecycle thread, handles system pre-dispatch,
 limits a callback to 32 events and finishes each owned event once. The

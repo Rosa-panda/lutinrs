@@ -210,6 +210,7 @@ impl NativeWindow {
     pub(crate) unsafe fn adopt_owned(raw: NonNull<c_void>) -> Self {
         Self { ptr: raw.cast(), poisoned: false, _owner: PhantomData }
     }
+    #[cfg(feature = "media-codec")]
     pub(super) fn is_poisoned(&self) -> bool {
         self.poisoned
     }

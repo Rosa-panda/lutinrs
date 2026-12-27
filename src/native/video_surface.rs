@@ -6,7 +6,7 @@ use super::{
     MediaCodecError, NativeAudioCodec, AGAIN, BUFFERS_CHANGED, FORMAT_CHANGED,
 };
 use crate::native::{NativeWindow, TimerClock, TimerDeadline};
-use core::{ffi::c_void, marker::PhantomData};
+use core::{ffi::{c_void, CStr}, marker::PhantomData};
 use std::time::Duration;
 
 #[link(name = "mediandk")]
@@ -81,18 +81,37 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
         window: &'window mut NativeWindow,
         config: AvcSurfaceConfig<'_>,
     ) -> Result<Self, MediaCodecError> {
+        Self::open(window, config, None)
+    }
+
+    /// Open a specific AVC decoder. Never silently retry with a different component.
+    pub fn new_by_name(
+        window: &'window mut NativeWindow,
+        config: AvcSurfaceConfig<'_>,
+        name: &CStr,
+    ) -> Result<Self, MediaCodecError> {
+        Self::open(window, config, Some(name))
+    }
+
+    fn open(
+        window: &'window mut NativeWindow,
+        config: AvcSurfaceConfig<'_>,
+        name: Option<&CStr>,
+    ) -> Result<Self, MediaCodecError> {
         if window.is_poisoned() {
             return Err(MediaCodecError::Poisoned);
         }
+        let mut core = NativeAudioCodec::configure(
+            config.format()?,
+            c"video/avc",
+            super::CodecRole::Decoder(name),
+            window.as_raw().as_ptr(),
+        )?;
+        core.start()?;
         Ok(Self {
             render_subscription: None,
             render_registered: false,
-            core: NativeAudioCodec::open_configured(
-                config.format()?,
-                c"video/avc",
-                false,
-                window.as_raw().as_ptr(),
-            )?,
+            core,
             saw_output: false,
             _window: PhantomData,
         })
@@ -103,6 +122,23 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
     pub fn from_track_format(
         window: &'window mut NativeWindow,
         format: &CodecFormat,
+    ) -> Result<Self, MediaCodecError> {
+        Self::open_track(window, format, None)
+    }
+
+    /// Like `from_track_format`, using only the requested component.
+    pub fn from_track_format_by_name(
+        window: &'window mut NativeWindow,
+        format: &CodecFormat,
+        name: &CStr,
+    ) -> Result<Self, MediaCodecError> {
+        Self::open_track(window, format, Some(name))
+    }
+
+    fn open_track(
+        window: &'window mut NativeWindow,
+        format: &CodecFormat,
+        name: Option<&CStr>,
     ) -> Result<Self, MediaCodecError> {
         if !format.has_mime(c"video/avc") {
             return Err(MediaCodecError::InvalidConfig);
@@ -119,7 +155,7 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
         let pps = format
             .buffer(c"csd-1", 65_536)?
             .ok_or(MediaCodecError::InvalidConfig)?;
-        Self::new(
+        Self::open(
             window,
             AvcSurfaceConfig {
                 width: dimension(c"width")?,
@@ -127,6 +163,7 @@ impl<'window> NativeAvcSurfaceDecoder<'window> {
                 sps: &sps,
                 pps: &pps,
             },
+            name,
         )
     }
 

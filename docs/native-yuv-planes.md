@@ -13,8 +13,11 @@ samples, a live CPU-readable acquired image, and already-resolved producer
 synchronization. It owns neither the image nor its reader and must not be
 used across their destruction, reuse or mutation.
 
-For native projection, the selected format must be YUV_420_888 with three
-planes, unstrided luma and matching chroma strides. Android may return crop
+Native projection accepts YUV_420_888 and YV12 with three logical NDK
+planes, unstrided luma and matching chroma strides. A reader requesting
+YUV_420_888 may expose the backing YV12 format. Read the logical Y/Cb/Cr
+planes, not assumed offsets in the physical layout. Vendor-private formats
+are rejected even if the reader reports three planes. Android may return crop
 dimensions from its width/height methods while the planes still address the
 backing-frame origin. The NDK plane lengths and checked single-sample
 footprint remain the hard bounds. A short plane or incompatible crop fails

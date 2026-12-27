@@ -1,5 +1,4 @@
-//! Read-only default-network availability for the calling app.
-//! No addresses, network identifiers, scans or active network operations.
+//! Default-network observations and explicit, per-transport Internet requests.
 use super::super::{Env, Error, JValue, LocalInstance, Vm, VmGlobalInstance};
 use super::{
     calls::{method_id, object_no_args},
@@ -300,6 +299,42 @@ pub struct DefaultNetworkSubscription<'owner, 'vm> {
     attempted_close: bool,
 }
 
+/// A requested transport, not a claim about reachability or actual routing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InternetTransport {
+    Wifi,
+    Cellular,
+}
+
+fn internet_request<'env, 'thread>(
+    env: &'env Env<'thread>,
+    transport: InternetTransport,
+) -> Result<LocalInstance<'env, 'thread>, Error> {
+    let class = env.find_class(c"android/net/NetworkRequest$Builder")?;
+    // SAFETY: public no-argument framework builder, owned entirely by this frame.
+    let builder = unsafe { class.construct_no_args() }?;
+    let table = env.ready_table()?;
+    // SAFETY: exact JNI object-call and reference-deletion slots.
+    let call = unsafe { addr_of!((*table).call_object_method_a).read() }
+        .ok_or(Error::MissingFunction("CallObjectMethodA"))?;
+    let delete = unsafe { addr_of!((*table).delete_local_ref).read() }
+        .ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+    let id = match transport {
+        InternetTransport::Wifi => 1,
+        InternetTransport::Cellular => 0,
+    };
+    for (name, value) in [(c"addTransportType", id), (c"addCapability", 12)] {
+        let method = method_id(env, &class, name, c"(I)Landroid/net/NetworkRequest$Builder;", "NetworkRequest.Builder")?;
+        let args = [JValue { int: value }];
+        // SAFETY: both fluent methods take one int and return a local builder ref.
+        let next = unsafe { call(env.ptr.as_ptr(), builder.0.ptr.as_ptr(), method.as_ptr(), args.as_ptr()) };
+        drop(env.owned_ref(next, delete, "NetworkRequest.Builder")?);
+    }
+    // SAFETY: the builder is live, and build returns a fresh NetworkRequest.
+    unsafe { object_no_args(env, builder.0.ptr, &class, c"build", c"()Landroid/net/NetworkRequest;", "NetworkRequest.build") }
+        .map(LocalInstance)
+}
+
 const CALLBACK_ARG: &core::ffi::CStr = c"(Landroid/net/ConnectivityManager$NetworkCallback;)V";
 const CALLBACK_NAME: &core::ffi::CStr = c"android/net/ConnectivityManager$NetworkCallback";
 
@@ -323,6 +358,36 @@ impl<'vm> Vm<'vm> {
         context: NonNull<c_void>,
         callback: NonNull<c_void>,
     ) -> Result<DefaultNetworkRegistration<'owner, 'vm>, Error> {
+        // SAFETY: same context and callback contract as the shared registration.
+        unsafe { self.register_network(env, context, callback, None) }
+    }
+
+    /// Actively request an Internet network, potentially waking a metered radio.
+    /// Use two different callbacks to hold Wi-Fi and cellular concurrently.
+    /// Pending until Android calls back; explicitly unregister even on app timeout.
+    /// This does not bind the process or move any existing connection.
+    ///
+    /// # Safety
+    /// Same live references, callback isolation and teardown requirements as
+    /// `register_app_default_network`. The app must authorize the radio request.
+    pub unsafe fn request_internet_network<'owner>(
+        &'owner self,
+        env: &Env<'_>,
+        context: NonNull<c_void>,
+        callback: NonNull<c_void>,
+        transport: InternetTransport,
+    ) -> Result<DefaultNetworkRegistration<'owner, 'vm>, Error> {
+        // SAFETY: the caller supplies a fresh callback and a live app context.
+        unsafe { self.register_network(env, context, callback, Some(transport)) }
+    }
+
+    unsafe fn register_network<'owner>(
+        &'owner self,
+        env: &Env<'_>,
+        context: NonNull<c_void>,
+        callback: NonNull<c_void>,
+        transport: Option<InternetTransport>,
+    ) -> Result<DefaultNetworkRegistration<'owner, 'vm>, Error> {
         self.check_env(env)?;
         // SAFETY: checked VM and caller's app-owned Context contract.
         let permission =
@@ -332,6 +397,13 @@ impl<'vm> Vm<'vm> {
                 permission,
             ));
         }
+        if transport.is_some() {
+            // SAFETY: same live Context. Do not invoke requestNetwork without the grant.
+            let change = unsafe { env.self_permission(context, "android.permission.CHANGE_NETWORK_STATE") }?;
+            if change != PermissionState::Granted {
+                return Ok(DefaultNetworkRegistration::PermissionUnavailable(change));
+            }
+        }
         let class = env.find_class(CALLBACK_NAME)?;
         // SAFETY: live reference supplied by the caller.
         if !unsafe { class.is_instance(callback) }? {
@@ -339,7 +411,12 @@ impl<'vm> Vm<'vm> {
         }
         // SAFETY: caller supplies an app Context.
         let manager = unsafe { connectivity_manager(env, context) }?;
-        let call = network_callback_call(env, c"registerDefaultNetworkCallback")?;
+        let request = transport.map(|kind| internet_request(env, kind)).transpose()?;
+        let call = if request.is_some() {
+            network_callback_call(env, c"requestNetwork", c"(Landroid/net/NetworkRequest;Landroid/net/ConnectivityManager$NetworkCallback;)V")?
+        } else {
+            network_callback_call(env, c"registerDefaultNetworkCallback", CALLBACK_ARG)?
+        };
         // Keep both references before any mutating service call. Duplicate the
         // borrowed callback in this frame; never delete the caller's reference.
         let table = env.ready_table()?;
@@ -361,7 +438,7 @@ impl<'vm> Vm<'vm> {
             attempted_close: false,
         };
         // SAFETY: both objects match the resolved registration descriptor.
-        let result = unsafe { call_callback(env, call, manager.0.ptr, duplicate.0.ptr) };
+        let result = unsafe { call_callback(env, call, manager.0.ptr, duplicate.0.ptr, request.as_ref()) };
         Ok(match result {
             Ok(()) => DefaultNetworkRegistration::Registered(subscription),
             Err(error) => DefaultNetworkRegistration::Uncertain {
@@ -383,11 +460,11 @@ impl DefaultNetworkSubscription<'_, '_> {
         }
         let manager = self.manager.local(env)?;
         let callback = self.callback.local(env)?;
-        let call = network_callback_call(env, c"unregisterNetworkCallback")?;
+        let call = network_callback_call(env, c"unregisterNetworkCallback", CALLBACK_ARG)?;
         self.attempted_close = true;
         // SAFETY: these are same-VM local copies of the exact registered objects.
         Ok(
-            match unsafe { call_callback(env, call, manager.0.ptr, callback.0.ptr) } {
+            match unsafe { call_callback(env, call, manager.0.ptr, callback.0.ptr, None) } {
                 Ok(()) => DefaultNetworkClose::Unregistered,
                 Err(error) => DefaultNetworkClose::Uncertain(error),
             },
@@ -400,9 +477,10 @@ type CallbackCall = (super::super::CallVoidMethodAFn, NonNull<c_void>);
 fn network_callback_call(
     env: &Env<'_>,
     name: &'static core::ffi::CStr,
+    signature: &core::ffi::CStr,
 ) -> Result<CallbackCall, Error> {
     let class = env.find_class(c"android/net/ConnectivityManager")?;
-    let method = method_id(env, &class, name, CALLBACK_ARG, "NetworkCallback method")?;
+    let method = method_id(env, &class, name, signature, "NetworkCallback method")?;
     let table = env.ready_table()?;
     // SAFETY: exact CallVoidMethodA JNI slot.
     let call = unsafe { addr_of!((*table).call_void_method_a).read() }
@@ -415,10 +493,13 @@ unsafe fn call_callback(
     (call, method): CallbackCall,
     manager: NonNull<c_void>,
     callback: NonNull<c_void>,
+    request: Option<&LocalInstance<'_, '_>>,
 ) -> Result<(), Error> {
-    let args = [JValue {
-        object: callback.as_ptr(),
-    }];
+    let args = [
+        JValue { object: request.map_or(core::ptr::null_mut(), |r| r.0.ptr.as_ptr()) },
+        JValue { object: callback.as_ptr() },
+    ];
+    let args = if request.is_some() { &args[..] } else { &args[1..] };
     // SAFETY: caller checked receiver, methods, and reference lifetimes.
     unsafe {
         call(

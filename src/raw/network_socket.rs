@@ -32,6 +32,27 @@ impl AppSocketNetwork {
         set_network(self.0.get(), socket)
     }
 
+    /// Open a fresh UDP path. Bind to this network before connect or any I/O.
+    /// Supply an already resolved address (no process-default DNS lookup).
+    pub fn connect_udp(&self, peer: std::net::SocketAddr) -> io::Result<std::net::UdpSocket> {
+        use std::net::{Ipv4Addr, Ipv6Addr, UdpSocket};
+        use std::os::fd::AsFd;
+        let socket = if peer.is_ipv4() {
+            UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?
+        } else {
+            UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0))?
+        };
+        self.bind_unconnected(socket.as_fd())?;
+        socket.connect(peer)?;
+        Ok(socket)
+    }
+
+    /// Create independent media and echo sockets on this exact Android network.
+    #[cfg(feature = "socket-io")]
+    pub fn udp_path(&self, media: std::net::SocketAddr, echo: std::net::SocketAddr) -> io::Result<crate::native::UdpPath> {
+        crate::native::UdpPath::new(self.connect_udp(media)?, self.connect_udp(echo)?)
+    }
+
     /// Clear an explicit per-socket binding; does not select or alter a
     /// process default route. Use only before connecting or performing I/O.
     pub fn clear_unconnected_binding(socket: BorrowedFd<'_>) -> io::Result<()> {

@@ -1,6 +1,10 @@
 //! Rust-owned low-latency AAudio output stream.
 //! The native callback copies preallocated interleaved PCM, pads underruns,
 //! and publishes errors without blocking, allocation, JNI or network I/O.
+#[path = "voice_input.rs"]
+mod voice_input;
+pub use voice_input::VoiceInput;
+
 use super::{ClockedPlaybackTimestamp, PlaybackClock};
 use super::{output_device::classify_device, OutputDeviceId, OutputDeviceStatus, PlaybackQueueSample};
 use super::ring::{pcm_ring, PcmConsumer, PcmInputClose, PcmProducer, PcmRingError, PcmSample};

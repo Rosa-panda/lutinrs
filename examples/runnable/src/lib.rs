@@ -22,6 +22,8 @@ use frames::{
 };
 
 mod avc_encode_fixture;
+#[cfg(debug_assertions)]
+mod video_bench;
 mod avc_fixture;
 mod back_fixture;
 mod encoded_shared_fixture;
@@ -8821,6 +8823,10 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
             let mut simulate_missing_seals = false;
             // SAFETY: NativeActivity owns this live Activity reference.
             if let Some(intent) = unsafe { env.activity_intent(activity) }? {
+                #[cfg(debug_assertions)]
+                if intent.bool_extra("lutinrs-avc-bench", false)? {
+                    video_bench::start();
+                }
                 if intent.int_extra("lutinrs-smoke-count", 0)? == -17
                     && intent.string_extra("lutinrs-smoke-text")?.as_deref()
                         == Some("callback-fixture")
@@ -9050,8 +9056,9 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                 if lutin_android_bridge::native::mp4_explicit_track_end_supported() != (env.android_api_level()? >= 30) {
                     return Err("native MP4 explicit-duration gate differed from SDK_INT".into());
                 }
+                let mut decoders = avc_fixture::FixtureDecoders::default();
                 if env.android_api_level()? >= 28 {
-                    avc_fixture::verify_mp4(&own_cache, sealed_supported)?;
+                    decoders = avc_fixture::verify_mp4(&own_cache, sealed_supported)?;
                     avc_fixture::verify_atomic_mux(&own_cache)?;
                 }
                 if env.android_api_level()? >= 30 {
@@ -9067,8 +9074,9 @@ fn submit(app: &AndroidApp, receiver_sent: &mut bool) -> Result<(), Box<dyn std:
                     None
                 };
                 verify_native_codec(codec_cache)?;
-                avc_fixture::verify(completed_release_fence)?;
-                avc_encode_fixture::verify()?;
+                let pixels = decoders.pixels;
+                avc_fixture::verify(completed_release_fence, decoders)?;
+                avc_encode_fixture::verify(pixels)?;
                 if env.android_api_level()? >= 29 || cfg!(target_pointer_width = "64") {
                     verify_native_frame_ticket(env.android_api_level()?, env.java_vm()?)?;
                 }

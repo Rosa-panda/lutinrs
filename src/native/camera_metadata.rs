@@ -78,6 +78,13 @@ pub enum CameraMetadataError {
     InvalidStorage,
 }
 
+impl core::fmt::Display for CameraMetadataError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "camera metadata: {self:?}")
+    }
+}
+impl std::error::Error for CameraMetadataError {}
+
 #[derive(Debug, PartialEq)]
 pub enum CameraMetadataValues<'a> {
     Bytes(&'a [u8]),

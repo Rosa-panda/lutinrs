@@ -11,6 +11,7 @@ use std::{
 mod private_service_callback;
 mod private_service_component;
 mod project;
+mod ui_apk;
 mod spec;
 mod telecom_binding;
 
@@ -39,6 +40,11 @@ impl AndroidAbi {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Build a debug NativeActivity APK with Rust document and permission callbacks.
+    UiApk {
+        #[arg(long, default_value = "aarch64-linux-android")]
+        target: String,
+    },
     /// Emit tab-separated minimum API eligibility, without querying a device.
     Capabilities {
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
@@ -106,6 +112,7 @@ enum Command {
 
 fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
     match command {
+        Command::UiApk { target } => ui_apk::build(&target)?,
         Command::Capabilities { api, abi } => {
             let mut stdout = io::stdout().lock();
             writeln!(stdout, "capability\tminimum_api\teligibility")?;

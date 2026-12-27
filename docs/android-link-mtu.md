@@ -26,7 +26,11 @@ objects, and exercises permission refusal in the ordinary smoke APK.
 For a connected, app-owned IPv4 UDP socket,
 `Ipv4UdpErrorQueue::enable` opts in to Linux
 [IP_RECVERR](https://www.man7.org/linux/man-pages/man2/IP_RECVERR.2const.html).
-This changes error reporting on the socket and all descriptor aliases.
+For native IPv6 use `Ipv6UdpErrorQueue::enable` (`IPV6_RECVERR`); it
+rejects IPv4-mapped endpoints. The two queues distinguish `Icmp` and
+`Icmp6` respectively, and preserve local and unknown origin values.
+Both are part of the default `socket-io` feature. Enabling either option
+changes error reporting on the socket and all descriptor aliases.
 The wrapper never sends a packet and requires one coordinated consumer.
 `try_take` dequeues one nonblocking `MSG_ERRQUEUE` record. It returns
 numeric diagnostics from [Linux's sock_extended_err UAPI](https://raw.githubusercontent.com/torvalds/linux/v6.6/include/uapi/linux/errqueue.h),

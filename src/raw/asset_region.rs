@@ -95,6 +95,7 @@ impl AssetRegion {
 
     /// Transfer the validated extent only to in-crate native consumers.
     #[cfg(target_os = "android")]
+    #[cfg(feature = "media-codec")]
     pub(crate) fn into_file_extent(self) -> (File, u64, u64) {
         (self.file, self.start, self.length)
     }

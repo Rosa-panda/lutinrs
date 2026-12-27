@@ -591,7 +591,7 @@ mod android {
     }
 
     impl<'a> Yuv420View<'a> {
-        /// Borrow the CPU planes of the app's acquired YUV_420_888 AImage.
+        /// Borrow the CPU planes of the app's acquired YUV_420_888 or YV12 AImage.
         /// Does not acquire or free a slot, access a camera, or convert color.
         ///
         /// # Safety
@@ -611,7 +611,11 @@ mod android {
                     "AImage_getNumberOfPlanes",
                     AImage_getNumberOfPlanes(image, &mut planes),
                 )?;
-                if format != 0x23 || planes != 3 {
+                // Some readers expose the backing YV12 format instead of the
+                // requested flexible format. Use the NDK's logical Y/Cb/Cr
+                // planes, never infer chroma offsets from physical YV12 order.
+                const YV12: i32 = i32::from_le_bytes(*b"YV12");
+                if !matches!(format, 0x23 | YV12) || planes != 3 {
                     return Err(YuvPlaneError::WrongFormat);
                 }
                 status("AImage_getWidth", AImage_getWidth(image, &mut width))?;

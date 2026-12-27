@@ -5,6 +5,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod audio;
+pub mod ui;
 pub mod binding;
 pub mod native;
 pub mod service_binding;

@@ -7,6 +7,12 @@ use lutin_android_bridge::native::{
 };
 use std::time::{Duration, Instant};
 
+// Keep the synthetic clips above hardware encoder and decoder minimum sizes.
+pub(super) const AVC_SIDE: i32 = 160;
+const SIDE: usize = AVC_SIDE as usize;
+const ROW: usize = SIDE * 4;
+const STRIDE: usize = ROW + 4;
+
 #[link(name = "mediandk")]
 unsafe extern "C" {
     fn AImageReader_newWithUsage(
@@ -21,6 +27,7 @@ unsafe extern "C" {
     fn AImageReader_getWindow(reader: *mut c_void, window: *mut *mut c_void) -> i32;
     fn AImageReader_acquireNextImage(reader: *mut c_void, image: *mut *mut c_void) -> i32;
     fn AImage_delete(image: *mut c_void);
+    fn AImage_getFormat(image: *const c_void, format: *mut i32) -> i32;
     fn AImage_getNumberOfPlanes(image: *const c_void, planes: *mut i32) -> i32;
     fn AImage_getTimestamp(image: *const c_void, nanos: *mut i64) -> i32;
     fn AImage_getPlanePixelStride(image: *const c_void, plane: i32, stride: *mut i32) -> i32;
@@ -47,20 +54,11 @@ impl Drop for FixtureImage<'_> {
 }
 impl FixtureImage<'_> {
     pub(super) fn first_yuv_samples(&self) -> Result<[u8; 3], String> {
-        let mut samples = [0; 3];
-        for (i, sample) in samples.iter_mut().enumerate() {
-            let mut data = core::ptr::null_mut();
-            let mut len = 0;
-            status("sample own YUV plane", unsafe {
-                AImage_getPlaneData(self.0.as_ptr(), i as i32, &mut data, &mut len)
-            })?;
-            if len <= 0 || data.is_null() {
-                return Err("missing visible byte in synthetic YUV plane".into());
-            }
-            // SAFETY: one visible sample in a live native plane, no stride assumption.
-            *sample = unsafe { data.read() };
-        }
-        Ok(samples)
+        // SAFETY: synchronously acquired from our CPU-readable reader;
+        // the slot stays live and immutable through this one sample.
+        let view = unsafe { Yuv420View::from_ndk_image(self.0) }
+            .map_err(|e| format!("encoded YUV view: {e:?}"))?;
+        view.sample(0, 0).ok_or_else(|| "missing visible YUV sample".into())
     }
 }
 fn compare_yuv_projection(image: NonNull<c_void>, view: Yuv420View<'_>) -> Result<(), String> {
@@ -68,8 +66,8 @@ fn compare_yuv_projection(image: NonNull<c_void>, view: Yuv420View<'_>) -> Resul
         != (YuvCrop {
             left: 0,
             top: 0,
-            right: 32,
-            bottom: 32,
+            right: SIDE,
+            bottom: SIDE,
         })
     {
         return Err("synthetic YUV crop does not cover expected image".into());
@@ -82,21 +80,20 @@ fn compare_yuv_projection(image: NonNull<c_void>, view: Yuv420View<'_>) -> Resul
         cb.height(),
         cr.width(),
         cr.height(),
-    ) != (32, 32, 16, 16, 16, 16)
+    ) != (SIDE, SIDE, SIDE / 2, SIDE / 2, SIDE / 2, SIDE / 2)
     {
         return Err("synthetic YUV plane dimensions".into());
     }
-    const STRIDE: usize = 32 * 4 + 4;
-    let mut rgba = [0xa5_u8; STRIDE * 32];
+    let mut rgba = [0xa5_u8; STRIDE * SIDE];
     let span = view
         .convert_rgba_into(YuvRgbaMatrix::Bt601Limited, &mut rgba, STRIDE)
         .map_err(|error| error.to_string())?;
-    if span != STRIDE * 31 + 32 * 4
-        || rgba.as_chunks::<STRIDE>().0.iter().any(|row| row[32 * 4..] != [0xa5; 4])
+    if span != STRIDE * (SIDE - 1) + ROW
+        || rgba.as_chunks::<STRIDE>().0.iter().any(|row| row[ROW..] != [0xa5; 4])
     {
         return Err("native YUV conversion touched caller stride padding".into());
     }
-    for (x, y) in [(0usize, 0usize), (17, 19), (31, 31)] {
+    for (x, y) in [(0usize, 0usize), (17, 19), (SIDE - 1, SIDE - 1)] {
         let mut expected = [0; 3];
         for (i, expected) in expected.iter_mut().enumerate() {
             let mut data = core::ptr::null_mut();
@@ -153,7 +150,7 @@ fn compare_yuv_projection(image: NonNull<c_void>, view: Yuv420View<'_>) -> Resul
             return Err("native YUV conversion does not match scaled BT.601 sample".into());
         }
     }
-    let mut target = HardwareBuffer::allocate(32, 32, PixelFormat::Rgba8888, HardwareBufferUsage::CpuReadWrite)
+    let mut target = HardwareBuffer::allocate(AVC_SIDE, AVC_SIDE, PixelFormat::Rgba8888, HardwareBufferUsage::CpuReadWrite)
         .map_err(|error| error.to_string())?;
     // SAFETY: fresh app-owned destination, no GPU or external aliases.
     let mut lock = unsafe { target.lock_write() }.map_err(|error| error.to_string())?;
@@ -163,13 +160,13 @@ fn compare_yuv_projection(image: NonNull<c_void>, view: Yuv420View<'_>) -> Resul
     // SAFETY: all visible bytes initialized by a successful conversion;
     // synchronous CPU unlock completed, and no producer can mutate it.
     let ready = unsafe { target.lock_read() }.map_err(|error| error.to_string())?;
-    for row in [0, 19, 31] {
-        if ready.row(row) != Some(&rgba[row * STRIDE..row * STRIDE + 32 * 4]) {
+    for row in [0, 19, SIDE - 1] {
+        if ready.row(row) != Some(&rgba[row * STRIDE..row * STRIDE + ROW]) {
             return Err("direct native YUV hardware output differs from reference rows".into());
         }
     }
     ready.unlock_sync().map_err(|error| error.to_string())?;
-    if view.sample(32, 31).is_some() || cr.row(16).is_some() {
+    if view.sample(SIDE, SIDE - 1).is_some() || cr.row(SIDE / 2).is_some() {
         return Err("YUV crop exposed samples outside the visible image".into());
     }
     Ok(())
@@ -196,14 +193,20 @@ impl FixtureReader {
             .ok_or("AVC null image".into())
     }
 }
-pub fn verify(completed_release_fence: Option<NativeSyncFence>) -> Result<(), String> {
-    std::thread::spawn(move || fixture(completed_release_fence))
+#[derive(Default)]
+pub(super) struct FixtureDecoders {
+    surface: Option<std::ffi::CString>,
+    pub(super) pixels: Option<&'static core::ffi::CStr>,
+}
+
+pub fn verify(completed_release_fence: Option<NativeSyncFence>, decoders: FixtureDecoders) -> Result<(), String> {
+    std::thread::spawn(move || fixture(completed_release_fence, decoders))
         .join()
         .map_err(|_| "AVC fixture worker panicked".to_owned())?
 }
 
 pub(super) fn offscreen() -> Result<(FixtureReader, NativeWindow), String> {
-    offscreen_with_format(32, 32, 35)
+    offscreen_with_format(AVC_SIDE, AVC_SIDE, 35)
 }
 
 pub(super) fn offscreen_rgba() -> Result<(FixtureReader, NativeWindow), String> {
@@ -228,8 +231,8 @@ fn offscreen_with_format(width: i32, height: i32, format: i32) -> Result<(Fixtur
     Ok((reader, window))
 }
 
-fn fixture(completed_release_fence: Option<NativeSyncFence>) -> Result<(), String> {
-    let mut reader = AppYuvReader::new(32, 32, 2).map_err(|e| format!("owned YUV reader: {e:?}"))?;
+fn fixture(completed_release_fence: Option<NativeSyncFence>, decoders: FixtureDecoders) -> Result<(), String> {
+    let mut reader = AppYuvReader::new(AVC_SIDE, AVC_SIDE, 2).map_err(|e| format!("owned YUV reader: {e:?}"))?;
     let (window, mut consumer) = reader.split();
     let mut removals = consumer.attach_buffer_removals().map_err(|e| format!("YUV removals: {e:?}"))?;
     if !matches!(
@@ -247,13 +250,15 @@ fn fixture(completed_release_fence: Option<NativeSyncFence>) -> Result<(), Strin
         return Err("empty native YUV reader delivered an asynchronous frame".into());
     }
     let config = AvcSurfaceConfig {
-        width: 32,
-        height: 32,
+        width: AVC_SIDE as u32,
+        height: AVC_SIDE as u32,
         sps: SPS,
         pps: PPS,
     };
-    let mut decoder =
-        NativeAvcSurfaceDecoder::new(window, config).map_err(|e| e.to_string())?;
+    let mut decoder = match decoders.pixels {
+        Some(name) => NativeAvcSurfaceDecoder::new_by_name(window, config, name),
+        None => NativeAvcSurfaceDecoder::new(window, config),
+    }.map_err(|e| e.to_string())?;
     let mut render_reports = match decoder.observe_rendered_frames() {
         Ok(reports) => Some(reports),
         Err(lutin_android_bridge::native::MediaCodecError::RenderObservationUnsupported) => None,
@@ -371,20 +376,6 @@ fn fixture(completed_release_fence: Option<NativeSyncFence>) -> Result<(), Strin
     if timestamp as u128 != expected_time || planes != 3 {
         return Err(format!("AVC surface timestamp/layout mismatch: {timestamp}/{planes}, expected {expected_time}/3"));
     }
-    for (i, expected) in [61_u8, 113, 157].into_iter().enumerate() {
-        let mut data = core::ptr::null_mut();
-        let mut length = 0;
-        status("AVC AImage_getPlaneData", unsafe {
-            AImage_getPlaneData(raw.as_ptr(), i as i32, &mut data, &mut length)
-        })?;
-        // Only the first visible pixel of the known zero-crop fixture;
-        // never assume contiguous native rows, chroma stride, or padding.
-        if length <= 0 || data.is_null() || unsafe { data.read() }.abs_diff(expected) > 2 {
-            return Err(format!(
-                "AVC decoded plane {i} did not match synthetic source"
-            ));
-        }
-    }
     let before = image.data_space().map_err(|e| format!("YUV native dataspace: {e:?}"))?;
     if !matches!(image.view_p010(), Err(lutin_android_bridge::native::YuvReaderError::P010Planes(
         lutin_android_bridge::native::P010ImageError::WrongFormat
@@ -392,6 +383,10 @@ fn fixture(completed_release_fence: Option<NativeSyncFence>) -> Result<(), Strin
         return Err("an 8-bit Android YUV slot was accepted as P010".into());
     }
     let view = image.view().map_err(|e| format!("owned YUV view: {e:?}"))?;
+    let actual = view.sample(0, 0).ok_or("missing decoded YUV sample")?;
+    if actual.into_iter().zip([61, 113, 157]).any(|(a, b)| a.abs_diff(b) > 2) {
+        return Err(format!("AVC decoded YUV {actual:?}, expected [61, 113, 157]"));
+    }
     compare_yuv_projection(raw, view)?;
     let after = image.data_space().map_err(|e| format!("YUV native dataspace: {e:?}"))?;
     if before != after {
@@ -501,18 +496,30 @@ fn fixture(completed_release_fence: Option<NativeSyncFence>) -> Result<(), Strin
     log::info!("LutinRS verified owned YUV reader and slot lifecycle");
     log::info!("LutinRS verified native AVC surface timestamps and app-owned YUV output");
     log::info!("LutinRS verified native AVC timestamp from a synthetic audio anchor");
-    verify_async_cancellation()?;
+    verify_async_cancellation(decoders.surface.as_deref())?;
     Ok(())
 }
 
-fn verify_async_cancellation() -> Result<(), String> {
+fn verify_async_cancellation(component: Option<&core::ffi::CStr>) -> Result<(), String> {
     // A separate reader keeps this lease test independent of eviction caused
     // by the earlier decoder's actual disconnect. Limit acquired leases to two.
-    let mut reader = AppYuvReader::new(32, 32, 2).map_err(|e| format!("cancel YUV reader: {e:?}"))?;
+    let mut reader = AppYuvReader::new(AVC_SIDE, AVC_SIDE, 2).map_err(|e| format!("cancel YUV reader: {e:?}"))?;
     let (window, mut consumer) = reader.split();
-    let mut decoder = NativeAvcSurfaceDecoder::new(window, AvcSurfaceConfig {
-        width: 32, height: 32, sps: SPS, pps: PPS,
-    }).map_err(|e| e.to_string())?;
+    let config = AvcSurfaceConfig {
+        width: AVC_SIDE as u32, height: AVC_SIDE as u32, sps: SPS, pps: PPS,
+    };
+    let mut decoder = match component {
+        Some(name) => NativeAvcSurfaceDecoder::new_by_name(window, config, name),
+        None => NativeAvcSurfaceDecoder::new(window, config),
+    }.map_err(|e| e.to_string())?;
+    if let Some(expected) = component {
+        let actual = decoder.component_name().map_err(|e| e.to_string())?
+            .ok_or("named AVC decoder lost its component name")?;
+        if actual.as_c_str() != expected {
+            return Err("unexpected AVC component after explicit selection".into());
+        }
+        log::info!("LutinRS verified explicit AVC decoder selection");
+    }
     let deadline = Instant::now() + Duration::from_secs(3);
     let samples = [500_000, 600_000, 700_000];
     let mut queued = 0;
@@ -524,7 +531,9 @@ fn verify_async_cancellation() -> Result<(), String> {
             return Err("native async YUV cancellation ran out of time".into());
         }
         if let Some(&pts) = samples.get(queued) {
-            if decoder.queue_access_unit(FRAME_A, pts, Duration::ZERO)
+            // Adjacent IDR pictures must have distinct idr_pic_id values.
+            let unit = [FRAME_A, FRAME_B, FRAME_A][queued];
+            if decoder.queue_access_unit(unit, pts, Duration::ZERO)
                 .map_err(|e| e.to_string())? == InputResult::Queued
             {
                 queued += 1;
@@ -537,7 +546,7 @@ fn verify_async_cancellation() -> Result<(), String> {
             SurfaceVideoOutput::EndOfStream => break,
             SurfaceVideoOutput::Frame(frame) => {
                 if samples.get(discarded).copied() != u64::try_from(frame.info().presentation_time_us).ok() {
-                    return Err("native async YUV cancellation received a stale decoded frame".into());
+                    return Err(format!("async YUV frame {discarded}: expected {:?}, got {}", samples.get(discarded), frame.info().presentation_time_us));
                 }
                 frame.submit().map_err(|e| e.to_string())?;
                 loop {
@@ -566,14 +575,14 @@ fn verify_async_cancellation() -> Result<(), String> {
     Ok(())
 }
 
-pub fn verify_mp4(cache: &std::path::Path, sealed_supported: bool) -> Result<(), String> {
+pub fn verify_mp4(cache: &std::path::Path, sealed_supported: bool) -> Result<FixtureDecoders, String> {
     let cache = cache.to_path_buf();
     std::thread::spawn(move || fixture_mp4(&cache, sealed_supported))
         .join()
         .map_err(|_| "AVC file fixture worker panicked".to_owned())?
 }
 
-fn fixture_mp4(cache: &std::path::Path, sealed_supported: bool) -> Result<(), String> {
+fn fixture_mp4(cache: &std::path::Path, sealed_supported: bool) -> Result<FixtureDecoders, String> {
     use std::{
         fs,
         io::Write,
@@ -610,10 +619,8 @@ fn fixture_mp4(cache: &std::path::Path, sealed_supported: bool) -> Result<(), St
     if extractor.track_count() != 1 || extractor.select_avc_track(1).is_ok() {
         return Err("AVC MP4 track inventory mismatch".into());
     }
-    let format = extractor.select_avc_track(0).map_err(|e| e.to_string())?;
     let (reader, mut window) = offscreen()?;
-    let mut decoder = NativeAvcSurfaceDecoder::from_track_format(&mut window, &format)
-        .map_err(|e| e.to_string())?;
+    let mut decoder = extractor.open_decoder(0, &mut window, None).map_err(|e| e.to_string())?;
     if !matches!(
         decoder.flush_for_seek(),
         Err(MediaCodecError::FlushNotReady)
@@ -684,6 +691,16 @@ fn fixture_mp4(cache: &std::path::Path, sealed_supported: bool) -> Result<(), St
         }
         std::thread::sleep(Duration::from_millis(5));
     };
+    let mut fmt = -1;
+    status("AVC MP4 output format", unsafe { AImage_getFormat(image.0.as_ptr(), &mut fmt) })?;
+    // A Surface may deliver vendor-private buffers even when the reader
+    // requested YUV_420_888. Only the pixel tests need linear CPU access.
+    let pixels = if fmt == 0x23 || fmt == i32::from_le_bytes(*b"YV12") {
+        None
+    } else {
+        log::info!("AVC surface format {fmt:#x}: using software for CPU readback");
+        Some(c"c2.android.avc.decoder")
+    };
     let mut actual = -1;
     status("AVC MP4 output timestamp", unsafe {
         AImage_getTimestamp(image.0.as_ptr(), &mut actual)
@@ -696,9 +713,11 @@ fn fixture_mp4(cache: &std::path::Path, sealed_supported: bool) -> Result<(), St
         return Err("discarded AVC MP4 frame appeared at the consumer".into());
     }
     verify_seek_resume(&mut extractor, &mut decoder, &reader)?;
+    let surface = decoder.component_name().map_err(|e| e.to_string())?
+        .map(|name| name.as_c_str().to_owned());
     decoder.close().map_err(|e| e.to_string())?;
     log::info!("LutinRS verified direct MP4 AVC extractor-to-surface transfer");
-    Ok(())
+    Ok(FixtureDecoders { surface, pixels })
 }
 
 fn verify_sealed_avc(
@@ -1197,20 +1216,34 @@ pub fn verify_atomic_paired_mux(
     Ok(())
 }
 
-// Generated from two constant 32×32 YUV420P frames (61, 113, 157) using
+// Generated from two constant 160×160 YUV420P frames (61, 113, 157) using
 // FFmpeg libx264 Baseline, QP 10, all intra. Only SPS/PPS and two IDRs retained.
 const SPS: &[u8] = &[
-    0x0, 0x0, 0x0, 0x1, 0x67, 0x42, 0xc0, 0xa, 0xdc, 0x96, 0x84, 0x0, 0x0, 0x3, 0x0, 0x4, 0x0, 0x0,
-    0x3, 0x0, 0x28, 0x3c, 0x48, 0x9e,
+    0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x0b, 0xdc, 0x28, 0x56, 0x84, 0x00, 0x00,
+    0x03, 0x00, 0x04, 0x00, 0x00, 0x03, 0x00, 0x28, 0x3c, 0x50, 0xae,
 ];
-const PPS: &[u8] = &[0x0, 0x0, 0x0, 0x1, 0x68, 0xce, 0x1, 0xf, 0x20];
+const PPS: &[u8] = &[
+    0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x01, 0x0c, 0xb2,
+];
 const FRAME_A: &[u8] = &[
-    0x0, 0x0, 0x0, 0x1, 0x65, 0x88, 0x84, 0x3a, 0x11, 0x8a, 0x0, 0x2, 0xbe, 0xf1, 0xc0, 0x0, 0x42,
-    0x26, 0x38, 0x0, 0x8, 0x95, 0x49, 0xd7, 0x5e,
+    0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x3a, 0x11, 0x8a, 0x00, 0x02, 0xbe, 0xf1,
+    0xc0, 0x00, 0x42, 0xbe, 0x38, 0x00, 0x08, 0xba, 0x49, 0xc9, 0xc9, 0xc9, 0xc9, 0xc9,
+    0xc9, 0xc9, 0xc9, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d,
+    0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7,
+    0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75,
+    0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d,
+    0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7,
+    0x5e,
 ];
 const FRAME_B: &[u8] = &[
-    0x0, 0x0, 0x0, 0x1, 0x65, 0x88, 0x82, 0xe, 0x84, 0x62, 0x80, 0x0, 0xaf, 0xbc, 0x70, 0x0, 0x10,
-    0x89, 0x8e, 0x0, 0x2, 0x25, 0x52, 0x75, 0xd7, 0x80,
+    0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x82, 0x0e, 0x84, 0x62, 0x80, 0x00, 0xaf, 0xbc,
+    0x70, 0x00, 0x10, 0xaf, 0x8e, 0x00, 0x02, 0x2e, 0x92, 0x72, 0x72, 0x72, 0x72, 0x72,
+    0x72, 0x72, 0x72, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7,
+    0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75,
+    0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d,
+    0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7,
+    0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75,
+    0xd7, 0x80,
 ];
 
 fn verify_synthetic_p010() -> Result<(), String> {
@@ -1524,7 +1557,7 @@ fn check_decoded_codec_sdr(cache: &std::path::Path) -> Result<(), i32> {
     const MP4: &[u8] = &include!("avc_bt709_container.inc");
     let mut extractor = regular_probe_extractor(cache, MP4)?;
     let format = extractor.select_avc_track(0).map_err(|_| 2)?;
-    let (reader, mut window) = offscreen_with_format(16, 16, 35).map_err(|_| 3)?;
+    let (reader, mut window) = offscreen().map_err(|_| 3)?;
     let mut decoder = NativeAvcSurfaceDecoder::from_track_format(&mut window, &format)
         .map_err(|_| 3)?;
     let limit = Instant::now() + Duration::from_secs(3);
@@ -1567,20 +1600,19 @@ fn check_decoded_codec_sdr(cache: &std::path::Path) -> Result<(), i32> {
     // SAFETY: this private acquired ImageReader slot stays live, with no
     // external writer, until we finish all affected reads.
     let view = unsafe { Yuv420View::from_ndk_image(image.0) }.map_err(|_| 7)?;
-    const STRIDE: usize = 68;
-    let mut rgba = [0xa5; STRIDE * 16];
+    let mut rgba = [0xa5; STRIDE * SIDE];
     if view.convert_codec_sdr_rgba_into(decoded_color, &mut rgba, STRIDE).map_err(|_| 7)?
-        != STRIDE * 15 + 64
+        != STRIDE * (SIDE - 1) + ROW
     {
         return Err(7);
     }
-    if rgba.as_chunks::<STRIDE>().0.iter().any(|row| row[64..] != [0xa5; 4]) {
+    if rgba.as_chunks::<STRIDE>().0.iter().any(|row| row[ROW..] != [0xa5; 4]) {
         return Err(8);
     }
     // Compare against independently scaled BT.709 equations for samples
     // from the actual decoded blue frame. The compressed fixture's
     // (41,240,110) YUV codes are not exact pure-blue R'G'B' after BT.709.
-    for (x, y) in [(0, 0), (7, 8), (15, 15)] {
+    for (x, y) in [(0, 0), (7, 8), (SIDE - 1, SIDE - 1)] {
         let [luma, cb, cr] = view.sample(x, y).ok_or(8)?;
         let y_scaled = (f64::from(luma) - 16.0) * 255.0 / 219.0;
         let cb_scaled = (f64::from(cb) - 128.0) * 255.0 / 224.0;
@@ -1603,7 +1635,7 @@ fn check_decoded_codec_sdr(cache: &std::path::Path) -> Result<(), i32> {
         }
     }
     let mut destination = HardwareBuffer::allocate(
-        16, 16, PixelFormat::Rgba8888, HardwareBufferUsage::CpuReadWrite,
+        AVC_SIDE, AVC_SIDE, PixelFormat::Rgba8888, HardwareBufferUsage::CpuReadWrite,
     ).map_err(|_| 10)?;
     // SAFETY: fresh app-owned buffer, no GPU operations, aliases or other
     // producers; this fixture owns all access to it.
@@ -1623,8 +1655,8 @@ fn check_decoded_codec_sdr(cache: &std::path::Path) -> Result<(), i32> {
     // SAFETY: the visible RGBA bytes were initialized, and the exclusive
     // write lock has finished synchronously. Do not read native padding.
     let output = unsafe { destination.lock_read() }.map_err(|_| 12)?;
-    for row in 0..16 {
-        if output.row(row) != Some(&rgba[row * STRIDE..row * STRIDE + 64]) {
+    for row in 0..SIDE {
+        if output.row(row) != Some(&rgba[row * STRIDE..row * STRIDE + ROW]) {
             return Err(13);
         }
     }

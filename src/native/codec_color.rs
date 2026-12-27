@@ -8,6 +8,7 @@ macro_rules! code_enum {
             $( $variant, )+
             Other(i32),
         }
+        #[cfg(any(test, feature = "media-codec"))]
         impl $name {
             const fn from_native(value: i32) -> Self {
                 match value {
@@ -39,6 +40,7 @@ pub struct CodecVideoColor {
 }
 
 impl CodecVideoColor {
+    #[cfg(any(test, feature = "media-codec"))]
     pub(super) fn from_android(
         standard: Option<i32>,
         transfer: Option<i32>,

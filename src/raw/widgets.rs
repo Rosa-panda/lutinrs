@@ -1,0 +1,755 @@
+//! Private main-thread adapter for the Rust UI descriptions. No JNI handle
+//! escapes into application state; native callbacks are matched by identity.
+use super::super::{
+    Env, Error, JValue, LocalClass, LocalInstance, NativeMethod, OwnedRef, Vm, VmGlobalInstance,
+};
+use super::{
+    calls::{copy_string, method_id, object_no_args},
+    intent::new_key,
+    AppBackRegistration, RetainedMainHandler, ToastLength,
+};
+use crate::{
+    native::{ActivityEvent, NativeActivityContext, NativeActivityError, NativeActivityHandler},
+    ui::{Align, App, Kind, Node, Platform, Ui, Update},
+};
+use core::{
+    ffi::{c_char, c_void, CStr},
+    marker::PhantomData,
+    ptr::{self, addr_of, NonNull},
+};
+use std::{
+    cell::{Cell, RefCell},
+    path::{Path, PathBuf},
+    rc::{Rc, Weak},
+    sync::OnceLock,
+    time::Duration,
+};
+
+type Obj = NonNull<c_void>;
+type Global = VmGlobalInstance<'static, 'static>;
+type Result<T> = std::result::Result<T, Error>;
+const VIEW: &CStr = c"android/view/View";
+const TEXT: &CStr = c"android/widget/TextView";
+const ACTIVITY: &CStr = c"android/app/Activity";
+const WINDOW: &CStr = c"android/view/Window";
+const LINEAR: &CStr = c"android/widget/LinearLayout";
+const FRAME: &CStr = c"android/widget/FrameLayout";
+const DRAWABLE: &CStr = c"android/graphics/drawable/GradientDrawable";
+fn int(int: i32) -> JValue {
+    JValue { int }
+}
+fn obj(p: Obj) -> JValue {
+    JValue { object: p.as_ptr() }
+}
+fn null() -> JValue {
+    JValue {
+        object: ptr::null_mut(),
+    }
+}
+fn flag(v: bool) -> JValue {
+    JValue {
+        boolean: u8::from(v),
+    }
+}
+fn float(float: f32) -> JValue {
+    JValue { float }
+}
+
+#[link(name = "log")]
+unsafe extern "C" {
+    fn __android_log_write(priority: i32, tag: *const c_char, text: *const c_char) -> i32;
+}
+fn report(env: &Env<'_>, error: &dyn core::fmt::Debug) {
+    let _ = env.discard_pending_exception();
+    if let Ok(message) = std::ffi::CString::new(format!("UI: {error:?}")) {
+        unsafe {
+            __android_log_write(6, c"LutinRS".as_ptr(), message.as_ptr());
+        }
+    }
+}
+
+// Only fixed descriptors and corresponding argument arrays from this module
+// are passed to these private JNI call sites. Each returned local is scoped.
+struct Jni<'a, 't>(&'a Env<'t>);
+impl<'a, 't> Jni<'a, 't> {
+    fn construct(&self, name: &CStr, sig: &CStr, args: &[JValue]) -> Result<OwnedRef<'a, 't>> {
+        let env = self.0;
+        let class = env.find_class(name)?;
+        let ctor = method_id(env, &class, c"<init>", sig, "UI constructor")?;
+        let table = env.ready_table()?;
+        // SAFETY: exact constructor resolved on this local class, packed JNI args.
+        unsafe {
+            let call = addr_of!((*table).new_object_a)
+                .read()
+                .ok_or(Error::MissingFunction("NewObjectA"))?;
+            let delete = addr_of!((*table).delete_local_ref)
+                .read()
+                .ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+            let p = call(
+                env.ptr.as_ptr(),
+                class.0.ptr.as_ptr(),
+                ctor.as_ptr(),
+                args.as_ptr(),
+            );
+            env.owned_ref(p, delete, "UI constructor")
+        }
+    }
+    fn void(&self, p: Obj, class: &CStr, name: &CStr, sig: &CStr, args: &[JValue]) -> Result<()> {
+        let env = self.0;
+        let class = env.find_class(class)?;
+        let method = method_id(env, &class, name, sig, "UI method")?;
+        let table = env.ready_table()?;
+        // SAFETY: all receivers are live instances of the named framework type.
+        unsafe {
+            let call = addr_of!((*table).call_void_method_a)
+                .read()
+                .ok_or(Error::MissingFunction("CallVoidMethodA"))?;
+            call(env.ptr.as_ptr(), p.as_ptr(), method.as_ptr(), args.as_ptr());
+        }
+        if env.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        Ok(())
+    }
+    fn object(&self, p: Obj, class: &CStr, name: &CStr, sig: &CStr) -> Result<OwnedRef<'a, 't>> {
+        let ty = self.0.find_class(class)?;
+        unsafe { object_no_args(self.0, p, &ty, name, sig, "UI object getter") }
+    }
+    fn string(&self, p: Obj, name: &CStr, text: &str) -> Result<()> {
+        let value = new_key(self.0, text)?;
+        self.void(
+            p,
+            TEXT,
+            name,
+            c"(Ljava/lang/CharSequence;)V",
+            &[obj(value.ptr)],
+        )
+    }
+    fn lookup(&self, activity: Obj, id: i32) -> Result<OwnedRef<'a, 't>> {
+        let env = self.0;
+        let ty = env.find_class(ACTIVITY)?;
+        let method = method_id(
+            env,
+            &ty,
+            c"findViewById",
+            c"(I)Landroid/view/View;",
+            "findViewById",
+        )?;
+        let table = env.ready_table()?;
+        let args = [int(id)];
+        // SAFETY: this Activity owns the view hierarchy, use a local ref only.
+        unsafe {
+            let call = addr_of!((*table).call_object_method_a)
+                .read()
+                .ok_or(Error::MissingFunction("CallObjectMethodA"))?;
+            let delete = addr_of!((*table).delete_local_ref)
+                .read()
+                .ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+            let p = call(
+                env.ptr.as_ptr(),
+                activity.as_ptr(),
+                method.as_ptr(),
+                args.as_ptr(),
+            );
+            env.owned_ref(p, delete, "findViewById")
+        }
+    }
+    fn text_view(&self, activity: Obj, id: i32) -> Result<OwnedRef<'a, 't>> {
+        let view = self.lookup(activity, id)?;
+        if !unsafe { self.0.find_class(TEXT)?.is_instance(view.ptr) }? {
+            return Err(Error::UnexpectedJavaType("TextView"));
+        }
+        Ok(view)
+    }
+    fn listener(
+        &self,
+        activity: Obj,
+        binary: &CStr,
+        interface: &str,
+        method: crate::Method<'_>,
+        native: NativeMethod<'_>,
+    ) -> Result<LocalClass<'a, 't>> {
+        let descriptor = format!("L{};", binary.to_string_lossy().replace('.', "/"));
+        let dex = crate::interface(&descriptor, interface, &[method])
+            .map_err(|_| Error::InvalidClassName)?;
+        // SAFETY: Rust generates the exact stateless class and matching native
+        // ABI. Each registration is on its own in-memory child loader.
+        unsafe {
+            let parent = self.0.activity_class_loader(activity)?;
+            let class = self
+                .0
+                .load_embedded_dex_class(Some(parent.as_raw()), &dex, binary)?;
+            class.register_natives(&[native])?;
+            Ok(class)
+        }
+    }
+}
+
+struct Frame<'a, 't> {
+    j: Jni<'a, 't>,
+    activity: Obj,
+    screen: &'a Screen,
+}
+impl Platform for Frame<'_, '_> {
+    fn shared_storage(&self) -> Option<PathBuf> {
+        self.storage_root().unwrap_or_else(|e| {
+            report(self.j.0, &e);
+            None
+        })
+    }
+    fn request_shared_storage(&self) -> bool {
+        self.storage_settings()
+            .map_err(|e| report(self.j.0, &e))
+            .is_ok()
+    }
+    fn open_shared_file(&self, path: &Path) -> bool {
+        self.open_file(path)
+            .map_err(|e| report(self.j.0, &e))
+            .is_ok()
+    }
+    fn open_document(&self, mime: &str) -> bool {
+        self.start_request(Request::Open, mime, "")
+    }
+    fn export_document(&self, source: &Path, mime: &str, name: &str) -> bool {
+        let Ok(file) = crate::native::open_regular_beneath(self.files_dir(), source) else {
+            return false;
+        };
+        self.start_request(Request::Export(file), mime, name)
+    }
+    fn microphone_granted(&self) -> bool {
+        self.granted()
+    }
+    fn request_microphone(&self) -> bool {
+        self.start_request(Request::Microphone, "", "")
+    }
+
+    fn files_dir(&self) -> &Path {
+        &self.screen.files
+    }
+    fn toast(&self, text: &str) {
+        let env = self.j.0;
+        if let Ok(Some(main)) = env.android_main_thread() {
+            if let Err(e) = unsafe { main.show_toast(self.activity, text, ToastLength::Short) } {
+                report(env, &e)
+            }
+        }
+    }
+    fn copy(&self, text: &str) {
+        let env = self.j.0;
+        if let Ok(Some(main)) = env.android_main_thread() {
+            if let Err(e) = unsafe { main.copy_plain_text(self.activity, "文本", text) } {
+                report(env, &e)
+            }
+        }
+    }
+    fn finish(&self) {
+        if let Err(e) = self.j.void(self.activity, ACTIVITY, c"finish", c"()V", &[]) {
+            report(self.j.0, &e)
+        }
+    }
+    fn read(&self, id: i32) -> Option<String> {
+        let result = (|| {
+            let v = self.j.text_view(self.activity, id)?;
+            let chars = self
+                .j
+                .object(v.ptr, TEXT, c"getText", c"()Ljava/lang/CharSequence;")?;
+            copy_string(self.j.object(
+                chars.ptr,
+                c"java/lang/Object",
+                c"toString",
+                c"()Ljava/lang/String;",
+            )?)
+        })();
+        result.map_err(|e| report(self.j.0, &e)).ok()
+    }
+    fn set_text(&self, id: i32, text: &str) {
+        if let Err(e) = self
+            .j
+            .text_view(self.activity, id)
+            .and_then(|v| self.j.string(v.ptr, c"setText", text))
+        {
+            report(self.j.0, &e)
+        }
+    }
+}
+
+#[path = "widget_drag.rs"]
+mod drag;
+#[path = "widget_layout.rs"]
+mod layout;
+#[path = "widget_results.rs"]
+mod results;
+#[path = "widget_storage.rs"]
+mod storage;
+use results::{Pending, Request, Response};
+
+struct Screen {
+    app: RefCell<Box<dyn App>>,
+    activity: Global,
+    click: Global,
+    ticker: Global,
+    keys: Global,
+    touch: RefCell<Option<Global>>,
+    gesture: Cell<Option<drag::Start>>,
+    handler: RetainedMainHandler<'static, 'static>,
+    back: RefCell<Option<AppBackRegistration<'static, 'static>>>,
+    files: PathBuf,
+    resumed: Cell<bool>,
+    supports_results: bool,
+    interrupted: Cell<bool>,
+    next_code: Cell<u16>,
+    pending: RefCell<Option<Pending>>,
+}
+thread_local! {
+    static SCREENS: RefCell<Vec<Weak<Screen>>> = const { RefCell::new(Vec::new()) };
+}
+static VM: OnceLock<Vm<'static>> = OnceLock::new();
+
+#[doc(hidden)]
+pub struct UiHost<A>(Rc<Screen>, PhantomData<A>);
+impl Screen {
+    fn create<A: App + Default>(
+        env: &Env<'_>,
+        activity: Obj,
+        vm: &'static Vm<'static>,
+    ) -> Result<Rc<Self>> {
+        let j = Jni(env);
+        // NativeActivity installs its own input/surface consumers before calling
+        // into Rust. Give both back to ViewRoot before attachment so native
+        // widgets get normal Android input, IME, drawing and accessibility.
+        let window = j.object(activity, ACTIVITY, c"getWindow", c"()Landroid/view/Window;")?;
+        j.void(
+            window.ptr,
+            WINDOW,
+            c"takeSurface",
+            c"(Landroid/view/SurfaceHolder$Callback2;)V",
+            &[null()],
+        )?;
+        j.void(
+            window.ptr,
+            WINDOW,
+            c"takeInputQueue",
+            c"(Landroid/view/InputQueue$Callback;)V",
+            &[null()],
+        )?;
+        j.void(
+            window.ptr,
+            WINDOW,
+            c"setSoftInputMode",
+            c"(I)V",
+            &[int(0x10)],
+        )?;
+        let click = j.listener(
+            activity,
+            c"dev.lutinrs.ui.Press",
+            "Landroid/view/View$OnClickListener;",
+            crate::Method {
+                name: "onClick",
+                params: &["Landroid/view/View;"],
+                ret: "V",
+            },
+            NativeMethod::new(
+                c"onClick",
+                c"(Landroid/view/View;)V",
+                NonNull::new(click as *mut c_void).unwrap(),
+            )
+            .ok_or(Error::InvalidClassName)?,
+        )?;
+        // Legacy dispatch is still used on API 33+ when the APK manifest
+        // does not opt in to OnBackInvokedCallback (including cargo-apk 0.10).
+        let keys = j.listener(
+            activity,
+            c"dev.lutinrs.ui.Keys",
+            "Landroid/view/View$OnKeyListener;",
+            crate::Method {
+                name: "onKey",
+                params: &["Landroid/view/View;", "I", "Landroid/view/KeyEvent;"],
+                ret: "Z",
+            },
+            NativeMethod::new(
+                c"onKey",
+                c"(Landroid/view/View;ILandroid/view/KeyEvent;)Z",
+                NonNull::new(key as *mut c_void).unwrap(),
+            )
+            .ok_or(Error::InvalidClassName)?,
+        )?;
+        let keys = vm.keep_instance(&unsafe { keys.alloc_instance()? })?;
+        let ticker = j.listener(
+            activity,
+            c"dev.lutinrs.ui.Tick",
+            "Ljava/lang/Runnable;",
+            crate::Method {
+                name: "run",
+                params: &[],
+                ret: "V",
+            },
+            NativeMethod::new(c"run", c"()V", NonNull::new(tick as *mut c_void).unwrap())
+                .ok_or(Error::InvalidClassName)?,
+        )?;
+        // SAFETY: the framework's NativeActivity owns a global. Duplicate it
+        // instead of adopting it; stateless listeners need no Java constructor.
+        let (activity_copy, click, ticker, files) = unsafe {
+            let table = env.ready_table()?;
+            let new = addr_of!((*table).new_local_ref)
+                .read()
+                .ok_or(Error::MissingFunction("NewLocalRef"))?;
+            let delete = addr_of!((*table).delete_local_ref)
+                .read()
+                .ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+            let local = LocalInstance(env.owned_ref(
+                new(env.ptr.as_ptr(), activity.as_ptr()),
+                delete,
+                "Activity",
+            )?);
+            (
+                vm.keep_instance(&local)?,
+                vm.keep_instance(&click.alloc_instance()?)?,
+                vm.keep_instance(&ticker.alloc_instance()?)?,
+                env.app_files_dir(activity)?,
+            )
+        };
+        let screen = Rc::new(Self {
+            app: RefCell::new(Box::<A>::default()),
+            activity: activity_copy,
+            click,
+            ticker,
+            keys,
+            touch: RefCell::new(None),
+            gesture: Cell::new(None),
+            files,
+            handler: env.app_main_handler()?.retain(vm)?,
+            back: RefCell::new(None),
+            resumed: Cell::new(false),
+            supports_results: unsafe { env.object_class_name(activity) }?
+                == "dev.lutinrs.ui.ResultActivity",
+            interrupted: Cell::new(false),
+            next_code: Cell::new(1024),
+            pending: RefCell::new(None),
+        });
+        let frame = Frame {
+            j,
+            activity,
+            screen: &screen,
+        };
+        screen.app.borrow_mut().init(&Ui(&frame));
+        frame.render(screen.app.borrow().view())?;
+        if env.android_api_level()? >= 33 {
+            let class = frame.j.listener(
+                activity,
+                c"dev.lutinrs.ui.Back",
+                "Landroid/window/OnBackInvokedCallback;",
+                crate::Method {
+                    name: "onBackInvoked",
+                    params: &[],
+                    ret: "V",
+                },
+                NativeMethod::new(
+                    c"onBackInvoked",
+                    c"()V",
+                    NonNull::new(back as *mut c_void).unwrap(),
+                )
+                .ok_or(Error::InvalidClassName)?,
+            )?;
+            if let Some(main) = env.android_main_thread()? {
+                match unsafe { main.prepare_app_back(vm, activity, &class) } {
+                    Ok(Some(mut registration)) => match registration.activate(&main) {
+                        Ok(()) => *screen.back.borrow_mut() = Some(registration),
+                        Err(e) => report(env, &e),
+                    },
+                    Err(e) => report(env, &e),
+                    _ => {}
+                }
+            }
+        }
+        SCREENS.with(|s| {
+            let mut s = s.borrow_mut();
+            s.retain(|w| w.strong_count() > 0);
+            s.push(Rc::downgrade(&screen));
+        });
+        Ok(screen)
+    }
+    fn schedule(&self, env: &Env<'_>) -> Result<()> {
+        let delivering = self
+            .pending
+            .borrow()
+            .as_ref()
+            .is_some_and(Pending::awaiting_delivery);
+        let interval = self.app.try_borrow().map_or(0, |app| app.tick_ms());
+        if self.resumed.get() && (delivering || interval > 0) {
+            let handler = self.handler.local(env)?;
+            let task = self.ticker.local(env)?;
+            let ms = if delivering { 50 } else { interval.max(200) };
+            // Keep only one posted task, including synchronous permission callbacks.
+            unsafe {
+                handler.remove(&task)?;
+                handler.post_delayed(&task, Duration::from_millis(ms as u64))?;
+            }
+        }
+        Ok(())
+    }
+    fn pause(&self, env: &Env<'_>) -> Result<()> {
+        self.gesture.set(None);
+        if self.resumed.replace(false) {
+            let activity = self.activity.local(env)?;
+            let frame = Frame {
+                j: Jni(env),
+                activity: activity.0.ptr,
+                screen: self,
+            };
+            if let Ok(mut app) = self.app.try_borrow_mut() {
+                app.pause(&Ui(&frame))
+            }
+            unsafe {
+                self.handler.local(env)?.remove(&self.ticker.local(env)?)?;
+            }
+        }
+        Ok(())
+    }
+}
+impl<A: App + Default> NativeActivityHandler for UiHost<A> {
+    fn create(
+        ctx: &NativeActivityContext<'_>,
+        saved: &[u8],
+    ) -> std::result::Result<Self, NativeActivityError> {
+        let env = ctx.env()?;
+        let raw = ctx.vm()?.as_raw();
+        // SAFETY: Android's one process JavaVM lives through native library use.
+        if VM.get().is_none() {
+            let _ = VM.set(unsafe { Vm::from_raw(raw) }?);
+        }
+        let vm = VM.get().ok_or(NativeActivityError::AppRejected)?;
+        let state =
+            Screen::create::<A>(&env, ctx.activity()?, vm).inspect_err(|e| report(&env, e))?;
+        // Never reconstruct an export from a path or resurrect a previous
+        // Activity's grant. Reserve its code and surface the interruption.
+        if let [b'U', b'I', 1, lo, hi, pending] = *saved {
+            state.next_code.set(u16::from_le_bytes([lo, hi]).max(1024));
+            state.interrupted.set(pending != 0);
+        }
+        Ok(Self(state, PhantomData))
+    }
+    fn save_state(&mut self, _: &NativeActivityContext<'_>) -> Option<Vec<u8>> {
+        let [lo, hi] = self.0.next_code.get().to_le_bytes();
+        Some(vec![
+            b'U',
+            b'I',
+            1,
+            lo,
+            hi,
+            u8::from(self.0.pending.borrow().is_some()),
+        ])
+    }
+    fn event(&mut self, ctx: &NativeActivityContext<'_>, event: ActivityEvent<'_>) {
+        let Ok(env) = ctx.env() else { return };
+        let result = match event {
+            ActivityEvent::Resume if !self.0.resumed.replace(true) => {
+                if self.0.interrupted.replace(false) {
+                    if let Ok(activity) = ctx.activity() {
+                        Frame {
+                            j: Jni(&env),
+                            activity,
+                            screen: &self.0,
+                        }
+                        .toast("上次系统操作未确认完成，请检查结果后重试");
+                    }
+                }
+                if let Ok(activity) = ctx.activity() {
+                    let frame = Frame {
+                        j: Jni(&env),
+                        activity,
+                        screen: &self.0,
+                    };
+                    let mut app = self.0.app.borrow_mut();
+                    match app.resume(&Ui(&frame)) {
+                        Update::None => {}
+                        Update::Finish => frame.finish(),
+                        Update::Rebuild => {
+                            if let Err(e) = frame.render(app.view()) {
+                                report(&env, &e)
+                            }
+                        }
+                    }
+                }
+                self.0.schedule(&env)
+            }
+            ActivityEvent::Pause | ActivityEvent::Stop => self.0.pause(&env),
+            ActivityEvent::Destroy => {
+                if let (Some(mut registration), Ok(Some(main))) =
+                    (self.0.back.borrow_mut().take(), env.android_main_thread())
+                {
+                    if let Err(e) = registration.close(&main) {
+                        report(&env, &e)
+                    }
+                }
+                self.0.pause(&env)
+            }
+            _ => Ok(()),
+        };
+        if let Err(e) = result {
+            report(&env, &e)
+        }
+    }
+}
+
+enum Event {
+    Click(Obj),
+    Drag(Obj, f32, f32),
+    Tick,
+    Back,
+    BackKey,
+}
+extern "system" fn key(
+    raw: *mut c_void,
+    receiver: *mut c_void,
+    _view: *mut c_void,
+    code: i32,
+    event: *mut c_void,
+) -> u8 {
+    if code != 4 || event.is_null() {
+        return 0;
+    }
+    std::panic::catch_unwind(|| {
+        let Ok(env) = (unsafe { Env::from_raw(raw) }) else {
+            return 0;
+        };
+        let inspect = || -> Result<bool> {
+            let class = env.find_class(c"android/view/KeyEvent")?;
+            let table = env.ready_table()?;
+            let call = unsafe { addr_of!((*table).call_int_method_a).read() }
+                .ok_or(Error::MissingFunction("CallIntMethodA"))?;
+            let read = |name: &CStr| -> Result<i32> {
+                let method = method_id(&env, &class, name, c"()I", "KeyEvent getter")?;
+                // SAFETY: exact KeyEvent receiver and no-argument int getters.
+                let result = unsafe { call(env.ptr.as_ptr(), event, method.as_ptr(), ptr::null()) };
+                if env.exception_pending()? {
+                    return Err(Error::PendingException);
+                }
+                Ok(result)
+            };
+            Ok(read(c"getAction")? == 1 && read(c"getFlags")? & 0x20 == 0)
+        };
+        match inspect() {
+            Ok(true) => dispatch(raw, receiver, Event::BackKey),
+            Ok(false) => {}
+            Err(e) => {
+                report(&env, &e);
+                return 0;
+            }
+        }
+        1
+    })
+    .unwrap_or(0)
+}
+extern "system" fn click(env: *mut c_void, receiver: *mut c_void, view: *mut c_void) {
+    if let Some(v) = NonNull::new(view) {
+        dispatch(env, receiver, Event::Click(v))
+    }
+}
+extern "system" fn tick(env: *mut c_void, receiver: *mut c_void) {
+    dispatch(env, receiver, Event::Tick)
+}
+extern "system" fn back(env: *mut c_void, receiver: *mut c_void) {
+    dispatch(env, receiver, Event::Back)
+}
+fn dispatch(raw: *mut c_void, receiver: *mut c_void, event: Event) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: these arguments come only from the registered JNI natives.
+        let (Ok(env), Some(receiver)) = (unsafe { Env::from_raw(raw) }, NonNull::new(receiver))
+        else {
+            return;
+        };
+        if let Err(e) = deliver(&env, receiver, event) {
+            report(&env, &e)
+        }
+    }));
+}
+fn deliver(env: &Env<'_>, receiver: Obj, event: Event) -> Result<()> {
+    let Some(main) = env.android_main_thread()? else {
+        return Ok(());
+    };
+    let screens = SCREENS.with(|s| {
+        s.borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect::<Vec<_>>()
+    });
+    for screen in screens {
+        if !screen.resumed.get() {
+            continue;
+        }
+        let matches = unsafe {
+            match event {
+                Event::Drag(..) => screen.is_touch_receiver(env, receiver)?,
+                Event::Click(_) => env.is_same_object(screen.click.local(env)?.0.ptr, receiver)?,
+                Event::Tick => env.is_same_object(screen.ticker.local(env)?.0.ptr, receiver)?,
+                Event::BackKey => env.is_same_object(screen.keys.local(env)?.0.ptr, receiver)?,
+                Event::Back => {
+                    if let Some(b) = screen.back.borrow().as_ref() {
+                        b.accepts(&main, receiver).unwrap_or(false)
+                    } else {
+                        false
+                    }
+                }
+            }
+        };
+        if !matches {
+            continue;
+        }
+        let activity = screen.activity.local(env)?;
+        let frame = Frame {
+            j: Jni(env),
+            activity: activity.0.ptr,
+            screen: &screen,
+        };
+        let ui = Ui(&frame);
+        let Ok(mut app) = screen.app.try_borrow_mut() else {
+            return Ok(());
+        };
+        let update = match event {
+            Event::Click(view) | Event::Drag(view, ..) => {
+                let class = env.find_class(VIEW)?;
+                let mid = method_id(env, &class, c"getId", c"()I", "View.getId")?;
+                let table = env.ready_table()?;
+                let id = unsafe {
+                    let call = addr_of!((*table).call_int_method_a)
+                        .read()
+                        .ok_or(Error::MissingFunction("CallIntMethodA"))?;
+                    call(env.ptr.as_ptr(), view.as_ptr(), mid.as_ptr(), ptr::null())
+                };
+                if env.exception_pending()? {
+                    return Err(Error::PendingException);
+                }
+                // A delayed click from a removed layout must not hit its replacement.
+                let current = frame.j.lookup(frame.activity, id)?;
+                if !unsafe { env.is_same_object(current.ptr, view) }? {
+                    return Ok(());
+                }
+                if let Event::Drag(_, dx, dy) = event {
+                    app.drag(id, dx, dy, &ui)
+                } else {
+                    app.click(id, &ui)
+                }
+            }
+            Event::Tick => match screen.take_response() {
+                Some(Response::Document(event)) => app.document(event, &ui),
+                Some(Response::Permission(granted)) => {
+                    app.microphone_permission(granted && frame.granted(), &ui)
+                }
+                None if app.tick_ms() > 0 => app.tick(&ui),
+                None => Update::None,
+            },
+            Event::Back | Event::BackKey => app.back(&ui),
+        };
+        match update {
+            Update::None => {}
+            Update::Finish => ui.finish(),
+            Update::Rebuild => frame.render(app.view())?,
+        }
+        drop(app);
+        if matches!(event, Event::Tick) {
+            screen.schedule(env)?;
+        }
+        break;
+    }
+    Ok(())
+}
