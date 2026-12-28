@@ -173,6 +173,9 @@ pub struct Tcp {
     eof: bool,
     /// Acknowledge and forget further app data.
     discard: bool,
+    /// In-order input was accepted but not yet passed on; see `settle`.
+    pub unsettled: bool,
+    ack_due: bool,
 }
 impl Tcp {
     pub fn new(
@@ -219,6 +222,8 @@ impl Tcp {
             offered_fin: false,
             eof: false,
             discard: false,
+            unsettled: false,
+            ack_due: false,
         }
     }
     pub fn reuse(&self, s: &Segment<'_>) -> bool {
@@ -273,6 +278,7 @@ impl Tcp {
         u32::from(win) << scale
     }
     fn ack(&mut self, out: &mut Output) {
+        self.ack_due = false;
         self.last_window = self.emit(self.nxt, ACK, &[], out)
     }
     fn transmit(&mut self, flags: u8, data: &[u8], now: Instant, out: &mut Output) {
@@ -280,6 +286,7 @@ impl Tcp {
             self.timer = now;
             self.retries = 0;
         }
+        self.ack_due = false;
         self.last_window = self.emit(self.nxt, flags, data, out);
         self.flight.push_back(Flight {
             seq: self.nxt,
@@ -514,9 +521,29 @@ impl Tcp {
             self.active = now;
         }
     }
+    /// Pass on what a run of segments brought: one upstream write and one ACK
+    /// for all of them rather than for each. The caller does this as soon as the
+    /// TUN has nothing more to read, so a lone segment isn't delayed.
+    fn settle(&mut self, now: Instant, out: &mut Output) -> io::Result<()> {
+        self.unsettled = false;
+        if self.gate.is_some() {
+            self.pump(now, out)?;
+        } else {
+            self.flush()?;
+        }
+        if self.ack_due {
+            self.ack(out)
+        }
+        self.finish(now);
+        Ok(())
+    }
+    /// If this leaves `unsettled` set, call `ready` once the TUN is drained.
     pub fn input(&mut self, s: &Segment<'_>, now: Instant, out: &mut Output) -> io::Result<bool> {
         if s.flags & RST != 0 {
             if self.phase != Phase::TimeWait && s.seq == self.rcv {
+                if self.unsettled {
+                    let _ = self.settle(now, out); // sent before the RST
+                }
                 return Ok(false);
             }
             if self.phase == Phase::Open {
@@ -585,17 +612,22 @@ impl Tcp {
             }
         }
         if s.flags & FIN != 0 || !s.data.is_empty() {
+            // The app needs to hear about each gap and repetition at once.
+            let in_order = s.seq == self.rcv && self.holes.is_empty();
             self.receive(s);
             if self.discard {
                 self.up.clear();
             }
-            if self.gate.is_none() {
-                self.flush()?;
+            self.ack_due = true;
+            self.unsettled = true;
+            if !in_order || self.peer_fin || self.up.len() >= CREDIT / 2 {
+                self.settle(now, out)?;
             }
-            self.ack(out)
+        } else if self.gate.is_some() {
+            self.unsettled = true;
+        } else {
+            self.finish(now);
         }
-        self.pump(now, out)?;
-        self.finish(now);
         Ok(true)
     }
     /// `mask` 0 means a decision or a timer rather than a socket event.
@@ -626,6 +658,12 @@ impl Tcp {
         }
         if self.phase != Phase::Open {
             return Ok(());
+        }
+        if self.unsettled {
+            self.settle(now, out)?;
+            if mask == 0 {
+                return Ok(());
+            }
         }
         if self.gate.is_some() {
             let mut budget = 256 * 1024;

@@ -519,6 +519,8 @@ struct Relay {
     poll: Poll,
     flows: HashMap<Key, Flow>,
     tokens: HashMap<u64, Key>,
+    /// Flows with unsettled input from the current run of TUN reads.
+    unsettled: Vec<u64>,
     next: u64,
     fragments: Fragments,
     random: std::collections::hash_map::RandomState,
@@ -742,7 +744,17 @@ impl Relay {
             return;
         };
         let result = match (&mut f.transport, seg) {
-            (Transport::Tcp(t), Some(s)) => t.input(&s, now, &mut self.out),
+            (Transport::Tcp(t), Some(s)) => {
+                let listed = t.unsettled;
+                let result = t.input(&s, now, &mut self.out);
+                if t.unsettled && matches!(result, Ok(true)) {
+                    if !listed {
+                        self.unsettled.push(f.id);
+                    }
+                    return;
+                }
+                result
+            }
             (Transport::Udp(d), _) => d.send(k, body, raw, now, &mut self.out).map(|_| true),
             _ => return,
         }
@@ -786,6 +798,13 @@ impl Relay {
             f.fail(k, e, &mut self.out);
             self.remove(k)
         }
+    }
+    fn settle(&mut self, now: Instant, buf: &mut [u8]) {
+        let mut ids = std::mem::take(&mut self.unsettled);
+        for id in ids.drain(..) {
+            self.ready(id, 0, now, buf);
+        }
+        self.unsettled = ids;
     }
     fn tick(&mut self, now: Instant) {
         self.fragments.expire(now);
@@ -912,6 +931,7 @@ impl Relay {
                         while let Some(d) = self.admissions.take() {
                             self.decision(d, now)
                         }
+                        self.settle(now, &mut buf);
                     }
                     TUN => {
                         if event.mask & ERROR != 0 {
@@ -921,12 +941,15 @@ impl Relay {
                             self.out.drain()
                         }
                         if event.mask & IN != 0 {
-                            for _ in 0..512 {
+                            for i in 1..=512 {
                                 match self.out.tun.read(&mut buf) {
                                     Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
                                     Ok(n) => {
                                         down_since = None;
-                                        self.input(&buf[..n], now)
+                                        self.input(&buf[..n], now);
+                                        if i % 64 == 0 {
+                                            self.settle(now, &mut buf);
+                                        }
                                     }
                                     Err(e) if matches!(e.raw_os_error(), Some(5 | 100)) => {
                                         self.out.fatal = Some(e);
@@ -937,6 +960,7 @@ impl Relay {
                                     Err(e) => return Err(e),
                                 }
                             }
+                            self.settle(now, &mut buf);
                         }
                     }
                     id => self.ready(id, event.mask, now, &mut buf),
@@ -1001,11 +1025,16 @@ impl TunRelay {
         let observer = thread::Builder::new()
             .name("tun-observer".into())
             .spawn(move || {
-                for event in rx {
-                    match event {
-                        Event::Packet { out, info, raw } => sink.packet(out, &raw, info),
-                        Event::Modified(m) => sink.modified(m),
-                    }
+                let handle = |event| match event {
+                    Event::Packet { out, info, raw } => sink.packet(out, &raw, info),
+                    Event::Modified(m) => sink.modified(m),
+                };
+                while let Ok(event) = rx.recv() {
+                    handle(event);
+                    // Waking a blocked receiver costs the relay more than the
+                    // packet itself. Let a burst queue up, then take it whole.
+                    thread::sleep(Duration::from_millis(1));
+                    rx.try_iter().for_each(handle);
                 }
             })?;
         let out = Output {
@@ -1030,6 +1059,7 @@ impl TunRelay {
             poll,
             flows: HashMap::new(),
             tokens: HashMap::new(),
+            unsettled: Vec::new(),
             next: 4,
             fragments: Fragments::default(),
             random: std::collections::hash_map::RandomState::new(),
