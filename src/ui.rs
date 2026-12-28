@@ -1,10 +1,99 @@
 //! Rust descriptions of Android views. All App callbacks run on the UI thread.
-use std::path::Path;
+//! A new `Node::canvas` closure is a new drawing on each `view()` call. Supply
+//! `.revision(value)` to skip redraws when all its inputs are unchanged.
+//! No permission is required. Use `App::view` to describe current state:
+//! ```
+//! use lutin_android_bridge::ui::{Id, Node, Span, FontWeight};
+//! const SAVE: Id = Id::new("save");
+//! let page = Node::column(vec![
+//!     Node::rich([Span::new("Total "), Span::new("42").font_weight(FontWeight::Medium)])
+//!         .tabular_digits().line_height(24.),
+//!     Node::button(SAVE, "Save"),
+//! ]).key("counter");
+//! assert_eq!(Id::from_raw(SAVE.raw()), Some(SAVE));
+//! ```
+use std::path::Path as FilePath;
+
+/// Physical sides in dp. `..Edges::default()` leaves unspecified sides at zero.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Edges { pub left: i32, pub top: i32, pub right: i32, pub bottom: i32 }
+impl Edges {
+    pub const fn symmetric(x: i32, y: i32) -> Self { Self { left:x, top:y, right:x, bottom:y } }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SystemBars { pub color: u32, pub dark_icons: bool }
+impl SystemBars {
+    pub fn new(color: u32) -> Self {
+        let dark_icons = ((color >> 16)&255)*299 + ((color >> 8)&255)*587 + (color&255)*114 > 150_000;
+        Self { color, dark_icons }
+    }
+    pub fn dark_icons(mut self, dark: bool) -> Self { self.dark_icons = dark; self }
+}
+
+/// A symbolic ID. Names only need to be unique within the current screen.
+/// Match `Id::from_raw(id)` in App callbacks. Raw numbers are process-local;
+/// never persist them. Use row callbacks instead of interning unbounded data IDs.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub struct Id {
+    pub name: &'static str,
+    pub index: u32,
+}
+#[derive(Default)]
+struct Names {
+    ids: Vec<Id>,
+    raw: std::collections::HashMap<Id, i32>,
+}
+fn names() -> std::sync::MutexGuard<'static, Names> {
+    static NAMES: std::sync::LazyLock<std::sync::Mutex<Names>> = std::sync::LazyLock::new(Default::default);
+    NAMES.lock().unwrap_or_else(|e| e.into_inner())
+}
+impl Id {
+    const BASE: i32 = 0x4000_0000;
+    pub const fn new(name: &'static str) -> Self { Self { name, index: 0 } }
+    pub const fn at(self, index: u32) -> Self { Self { index, ..self } }
+    pub fn raw(self) -> i32 {
+        let mut names = names();
+        if let Some(&raw) = names.raw.get(&self) { return raw; }
+        let raw = Self::BASE.checked_add(names.ids.len() as i32).expect("too many UI names; use App::row_click for lists");
+        names.ids.push(self);
+        names.raw.insert(self, raw);
+        raw
+    }
+    pub fn from_raw(raw: i32) -> Option<Self> {
+        if raw < Self::BASE { return None; }
+        names().ids.get((raw - Self::BASE) as usize).copied()
+    }
+}
+impl From<Id> for i32 {
+    fn from(id: Id) -> i32 { id.raw() }
+}
+
+/// Android 28+ uses numeric weights. Android 26–27 uses system light/medium
+/// families and regular/bold styles (monospace falls back to regular or bold).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FontWeight { Light = 300, #[default] Regular = 400, Medium = 500, Bold = 700 }
+
+/// A styled run. Unspecified properties inherit from the node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Span {
+    pub(crate) text: String,
+    pub(crate) color: Option<u32>,
+    pub(crate) weight: Option<FontWeight>,
+}
+impl Span {
+    pub fn new(text: impl Into<String>) -> Self { Self { text: text.into(), color: None, weight: None } }
+    pub fn color(mut self, argb: u32) -> Self { self.color = Some(argb); self }
+    pub fn font_weight(mut self, weight: FontWeight) -> Self { self.weight = Some(weight); self }
+    pub fn bold(self) -> Self { self.font_weight(FontWeight::Bold) }
+}
 
 #[cfg(any(target_os = "android", test))]
 #[path = "raw/widget_diff.rs"]
 pub(crate) mod diff;
 
+#[path = "raw/widget_canvas.rs"]
+pub mod vector;
+pub use vector::{Canvas, Paint, Path, Pointer, PointerPhase};
 #[path = "raw/vpn_foreground.rs"]
 pub mod foreground;
 pub use foreground::{ForegroundNotification, ForegroundService, ServiceState, ServiceType};
@@ -106,6 +195,11 @@ pub trait App: 'static {
         Update::None
     }
     fn click(&mut self, id: i32, ui: &Ui<'_>) -> Update;
+    /// Changes from an editor marked `on_edit`, coalesced on the UI queue.
+    fn edited(&mut self, _id: i32, _text: &str, _ui: &Ui<'_>) -> Update { Update::None }
+    /// Long presses on views marked `on_long_click`. Replaces the short click.
+    fn long_click(&mut self, _id: i32, _ui: &Ui<'_>) -> Update { Update::None }
+    fn pointer(&mut self, _id: i32, _p: Pointer, _ui: &Ui<'_>) -> Update { Update::None }
     /// Completed one-finger drag in fractions of the widget width/height.
     /// Positive deltas go right/down. Taps still deliver `click` instead.
     fn drag(&mut self, _id: i32, _dx: f32, _dy: f32, _ui: &Ui<'_>) -> Update {
@@ -142,9 +236,15 @@ pub trait App: 'static {
 pub(crate) trait Platform {
     fn shared_storage(&self) -> Option<std::path::PathBuf>;
     fn request_shared_storage(&self) -> bool;
-    fn open_shared_file(&self, path: &Path) -> bool;
+    fn open_shared_file(&self, path: &FilePath) -> bool;
     fn open_document(&self, mime: &str) -> bool;
-    fn export_document(&self, source: &Path, mime: &str, name: &str) -> bool;
+    fn export_document(&self, source: &FilePath, mime: &str, name: &str) -> bool;
+    fn network_current(&self) -> crate::network::Result<Option<crate::network::NetworkInfo>> {
+        Err(crate::network::Error::Unsupported)
+    }
+    fn network_watch(&self) -> crate::network::Result<crate::network::NetworkWatch> {
+        Err(crate::network::Error::Unsupported)
+    }
     fn request_vpn(&self) -> bool;
     fn start_vpn(&self, options: VpnOptions, worker: vpn::Worker) -> bool;
     fn stop_vpn(&self);
@@ -154,10 +254,11 @@ pub(crate) trait Platform {
     fn request_permission(&self, name: &str) -> bool;
     fn start_foreground(&self, kind: ServiceType, note: ForegroundNotification, worker: foreground::Worker) -> bool;
     fn stop_foreground(&self);
-    fn files_dir(&self) -> &Path;
+    fn files_dir(&self) -> &FilePath;
     fn read(&self, id: i32) -> Option<String>;
     fn set_text(&self, id: i32, text: &str);
     fn hide_keyboard(&self) {}
+    fn forget_page(&self, _key:&str) {}
     fn list_changed(&self, _id: i32, _count: u32) {}
     fn list_scroll_to(&self, _id: i32, _index: u32) {}
     fn list_at_end(&self, _id: i32) -> bool { false }
@@ -180,7 +281,7 @@ impl Ui<'_> {
         self.0.open_document(mime)
     }
     /// Export a regular file below files_dir(), without deleting the source.
-    pub fn export_document(&self, source: &Path, mime: &str, suggested_name: &str) -> bool {
+    pub fn export_document(&self, source: &FilePath, mime: &str, suggested_name: &str) -> bool {
         self.0.export_document(source, mime, suggested_name)
     }
     /// Request consent after a user action. True means dispatched; even an
@@ -238,34 +339,37 @@ impl Ui<'_> {
         self.0.request_shared_storage()
     }
     /// Offer one selected regular file to another viewer, read-only.
-    pub fn open_shared_file(&self, path: &Path) -> bool {
+    pub fn open_shared_file(&self, path: &FilePath) -> bool {
         self.0.open_shared_file(path)
     }
-    pub fn files_dir(&self) -> &Path {
+    pub fn files_dir(&self) -> &FilePath {
         self.0.files_dir()
     }
-    pub fn read(&self, id: i32) -> Option<String> {
-        self.0.read(id)
+    pub fn read(&self, id: impl Into<i32>) -> Option<String> {
+        self.0.read(id.into())
     }
-    pub fn set_text(&self, id: i32, text: &str) {
-        self.0.set_text(id, text)
+    pub fn set_text(&self, id: impl Into<i32>, text: &str) {
+        self.0.set_text(id.into(), text)
     }
     /// Request that Android hide the soft keyboard without clearing focus or input.
     pub fn hide_keyboard(&self) {
         self.0.hide_keyboard()
     }
+    /// Drop a saved keyed page. If it is still visible, skip the next snapshot
+    /// on departure. Call before navigating away after saving or discarding.
+    pub fn forget_page(&self, key:impl ToString) { self.0.forget_page(&key.to_string()); }
     /// Publish a new row count or invalidate visible rows without replacing the list.
-    pub fn list_changed(&self, id: i32, count: u32) {
-        self.0.list_changed(id, count)
+    pub fn list_changed(&self, id: impl Into<i32>, count: u32) {
+        self.0.list_changed(id.into(), count)
     }
-    pub fn list_scroll_to(&self, id: i32, index: u32) {
-        self.0.list_scroll_to(id, index)
+    pub fn list_scroll_to(&self, id: impl Into<i32>, index: u32) {
+        self.0.list_scroll_to(id.into(), index)
     }
-    pub fn list_at_end(&self, id: i32) -> bool {
-        self.0.list_at_end(id)
+    pub fn list_at_end(&self, id: impl Into<i32>) -> bool {
+        self.0.list_at_end(id.into())
     }
-    pub fn list_first(&self, id: i32) -> u32 {
-        self.0.list_first(id)
+    pub fn list_first(&self, id: impl Into<i32>) -> u32 {
+        self.0.list_first(id.into())
     }
     pub fn width_dp(&self) -> u32 {
         self.0.width_dp()
@@ -305,6 +409,10 @@ pub(crate) enum Kind {
     Image(Picture),
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     AppIcon(String),
+    #[cfg_attr(not(target_os="android"), allow(dead_code))]
+    Canvas(vector::Drawing),
+    #[cfg_attr(not(target_os="android"), allow(dead_code))]
+    Switch(bool),
 }
 /// Colors are ARGB, dimensions are dp (-1 match parent, -2 wrap content),
 /// font sizes are sp. Use unique positive IDs for editable or updated views.
@@ -320,20 +428,35 @@ pub struct Node {
     pub(crate) width: i32,
     pub(crate) height: i32,
     pub(crate) weight: f32,
-    pub(crate) padding: (i32, i32),
-    pub(crate) margin: (i32, i32),
+    pub(crate) padding: Edges,
+    pub(crate) margin: Edges,
     pub(crate) background: Option<u32>,
     pub(crate) radius: f32,
     pub(crate) color: u32,
     pub(crate) size: f32,
     pub(crate) align: Align,
-    pub(crate) bold: bool,
+    pub(crate) font_weight: FontWeight,
+    pub(crate) tabular: bool,
+    pub(crate) line_height: Option<f32>,
+    pub(crate) spans: Vec<Span>,
+    pub(crate) shadow: f32,
+    pub(crate) ripple: Option<u32>,
+    pub(crate) bars: Option<SystemBars>,
+    pub(crate) hide_ime: bool,
+    pub(crate) list_divider: Option<(u32,i32,i32)>,
     pub(crate) mono: bool,
     pub(crate) multiline: bool,
     pub(crate) search_action: i32,
     pub(crate) lines: i32,
     pub(crate) enabled: bool,
     pub(crate) draggable: bool,
+    pub(crate) pointer: bool,
+    pub(crate) touch_target: bool,
+    pub(crate) description: String,
+    pub(crate) long_click: bool,
+    pub(crate) on_edit: bool,
+    pub(crate) selected: bool,
+    pub(crate) segment: Option<usize>,
 }
 impl Node {
     fn new(kind: Kind) -> Self {
@@ -347,20 +470,35 @@ impl Node {
             width: -1,
             height: -2,
             weight: 0.,
-            padding: (0, 0),
-            margin: (0, 0),
+            padding: Edges::symmetric(0, 0),
+            margin: Edges::symmetric(0, 0),
             background: None,
             radius: 0.,
             color: 0xff1c293d,
             size: 16.,
             align: Align::Left,
-            bold: false,
+            font_weight: FontWeight::Regular,
+            tabular: false,
+            line_height: None,
+            spans: Vec::new(),
+            shadow: 0.,
+            ripple: None,
+            bars: None,
+            hide_ime: false,
+            list_divider: None,
             mono: false,
             multiline: false,
             search_action: 0,
             lines: 0,
             enabled: true,
             draggable: false,
+            pointer:false,
+            touch_target:false,
+            description:String::new(),
+            long_click:false,
+            on_edit:false,
+            selected:false,
+            segment:None,
         }
     }
     pub fn row(children: Vec<Self>) -> Self {
@@ -382,7 +520,7 @@ impl Node {
         }
     }
     /// Give the list a bounded viewport (e.g. height(0).weight(1.) in a column).
-    pub fn list(id: i32, count: u32, row_height_dp: i32) -> Self {
+    pub fn list(id: impl Into<i32>, count: u32, row_height_dp: i32) -> Self {
         Self::new(Kind::List { count, row_dp: row_height_dp.max(1), first: 0, fast: false }).id(id)
     }
     /// Use Android's draggable fast-scroll thumb on a long list.
@@ -408,31 +546,31 @@ impl Node {
             ..Self::new(Kind::Text)
         }
     }
-    pub fn button(id: i32, text: impl Into<String>) -> Self {
+    pub fn button(id: impl Into<i32>, text: impl Into<String>) -> Self {
         Self {
-            id,
+            id: id.into(),
             text: text.into(),
             align: Align::Center,
-            padding: (8, 8),
+            padding: Edges::symmetric(8, 8),
             background: Some(0xffe3ecf7),
             radius: 12.,
             ..Self::new(Kind::Button)
         }
     }
-    pub fn edit(id: i32, text: impl Into<String>, hint: impl Into<String>) -> Self {
+    pub fn edit(id: impl Into<i32>, text: impl Into<String>, hint: impl Into<String>) -> Self {
         Self {
-            id,
+            id: id.into(),
             text: text.into(),
             hint: hint.into(),
-            padding: (8, 10),
+            padding: Edges::symmetric(8, 10),
             ..Self::new(Kind::Edit)
         }
     }
     /// On a single-line editor, send Search or Enter to `App::click` with
     /// this positive action ID. Use `Ui::hide_keyboard` after a successful submit.
-    pub fn search_action(mut self, button_id: i32) -> Self {
+    pub fn search_action(mut self, button_id: impl Into<i32>) -> Self {
         if matches!(self.kind, Kind::Edit) && !self.multiline {
-            self.search_action = button_id.max(0);
+            self.search_action = button_id.into().max(0);
         }
         self
     }
@@ -458,8 +596,8 @@ impl Node {
     pub fn app_icon(package: impl Into<String>) -> Self {
         Self::new(Kind::AppIcon(package.into()))
     }
-    pub fn id(mut self, v: i32) -> Self {
-        self.id = v;
+    pub fn id(mut self, v: impl Into<i32>) -> Self {
+        self.id = v.into();
         self
     }
     pub fn width(mut self, v: i32) -> Self {
@@ -475,15 +613,16 @@ impl Node {
         self
     }
     pub fn padding(mut self, x: i32, y: i32) -> Self {
-        self.padding = (x, y);
+        self.padding = Edges::symmetric(x, y);
         self
     }
     pub fn margin(mut self, x: i32, y: i32) -> Self {
-        self.margin = (x, y);
+        self.margin = Edges::symmetric(x, y);
         self
     }
     pub fn background(mut self, argb: u32) -> Self {
         self.background = Some(argb);
+        self.style_segments();
         self
     }
     pub fn radius(mut self, v: f32) -> Self {
@@ -492,16 +631,39 @@ impl Node {
     }
     pub fn color(mut self, argb: u32) -> Self {
         self.color = argb;
+        self.style_segments();
         self
     }
     pub fn size(mut self, sp: f32) -> Self {
         self.size = sp;
         self
     }
-    pub fn bold(mut self) -> Self {
-        self.bold = true;
-        self
+    pub fn bold(self) -> Self { self.font_weight(FontWeight::Bold) }
+    pub fn font_weight(mut self, weight: FontWeight) -> Self { self.font_weight = weight; self }
+    /// Request tabular digits without changing the surrounding typeface.
+    pub fn tabular_digits(mut self) -> Self { self.tabular = true; self }
+    /// Baseline step in sp for multiline text, not an extra margin.
+    pub fn line_height(mut self, sp: f32) -> Self { self.line_height = Some(sp.max(1.)); self }
+    pub fn rich(spans: impl IntoIterator<Item = Span>) -> Self {
+        let spans: Vec<_> = spans.into_iter().collect();
+        let text = spans.iter().map(|s| s.text.as_str()).collect::<String>();
+        Self { spans, ..Self::text(text) }
     }
+    pub fn padding_edges(mut self, edges: Edges) -> Self { self.padding = edges; self }
+    pub fn margin_edges(mut self, edges: Edges) -> Self { self.margin = edges; self }
+    /// Elevation on light surfaces, subdued on dark surfaces. Leave space around the node.
+    pub fn shadow(mut self, dp: f32) -> Self { self.shadow = dp.max(0.); self }
+    /// ARGB press feedback clipped to the node radius.
+    pub fn ripple(mut self, argb: u32) -> Self { self.ripple = Some(argb); self }
+    pub fn divider(argb: u32) -> Self { Self::space().height(1).background(argb) }
+    /// Add an inset, one-physical-pixel separator to a list.
+    pub fn list_divider(mut self, argb: u32, left_dp: i32, right_dp: i32) -> Self {
+        self.list_divider = Some((argb,left_dp.max(0),right_dp.max(0))); self
+    }
+    /// Set on the root to paint both system bars. Insets remain automatic.
+    pub fn system_bars(mut self, bars: SystemBars) -> Self { self.bars = Some(bars); self }
+    /// Hide this subtree (e.g. bottom navigation) while the soft keyboard is visible.
+    pub fn hide_on_keyboard(mut self) -> Self { self.hide_ime = true; self }
     pub fn align(mut self, v: Align) -> Self {
         self.align = v;
         self
@@ -515,7 +677,41 @@ impl Node {
         self.lines = v;
         self
     }
+    /// Subscribe this editor to `App::edited`. Programmatic writes are silent.
+    pub fn on_edit(mut self)->Self { self.on_edit=true; self }
+    pub fn on_edited(self)->Self { self.on_edit() }
+    pub fn on_long_click(mut self)->Self { self.long_click=true; self }
+    pub fn description(mut self,text:impl Into<String>)->Self {self.description=text.into();self}
+    /// Reserve at least 48dp in each dimension. A weighted parent must have
+    /// enough room for the requested targets.
+    pub fn touch_target(mut self)->Self {self.touch_target=true;self}
+    /// Change the state in `App::click`, then return `Update::Rebuild`.
+    pub fn switch(id:impl Into<i32>, checked:bool)->Self {
+        Self::new(Kind::Switch(checked)).id(id).width(56).height(48).color(0xff2968bb).background(0xff888888)
+    }
+    /// The first label uses `first_id`, then consecutive integers or `Id::at`
+    /// indices. `color` is the selected background; `background` the track.
+    pub fn segments(first_id:impl Into<i32>, labels:impl IntoIterator<Item=impl Into<String>>, selected:usize)->Self {
+        let first=first_id.into();
+        let named=Id::from_raw(first);
+        let children=labels.into_iter().enumerate().map(|(i,label)| {
+            let id=if let Some(name)=named {name.at(name.index.checked_add(i as u32).expect("segment index overflow")).raw()} else {first.checked_add(i as i32).expect("segment id overflow")};
+            let mut b=Self::button(id,label).width(0).weight(1.).lines(1).padding(4,4).radius(10.);
+            b.selected=i==selected;b
+        }).collect();
+        let mut n=Self::row(children).radius(10.);n.segment=Some(selected);n.background(0xffeeeeee).color(0xff2968bb)
+    }
+    fn style_segments(&mut self){
+        if let Some(selected)=self.segment {
+            for (i,b) in self.children.iter_mut().enumerate(){
+                let bg=if i==selected{self.color}else{self.background.unwrap_or(0)};
+                b.background=Some(if i==selected{bg}else{0});
+                b.color=if SystemBars::new(bg).dark_icons{0xff191919}else{0xfff7f7f7};
+            }
+        }
+    }
     pub fn enabled(mut self, v: bool) -> Self {
+        if self.segment.is_some(){for child in &mut self.children {child.enabled=v;}}
         self.enabled = v;
         self
     }

@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 /// update must compare against what we actually displayed, not a stale value.
 pub(crate) fn text_written(tree: &mut Node, id: i32, text: &str) -> bool {
     if id > 0 && tree.id == id && matches!(tree.kind, Kind::Text | Kind::Edit | Kind::Button) {
+        tree.spans.clear();
         tree.text.clear();
         tree.text.push_str(text);
         return true;
@@ -56,15 +57,30 @@ fn changed(a: &Node, b: &Node) -> bool {
         || a.color != b.color
         || a.size != b.size
         || a.align != b.align
-        || a.bold != b.bold
+        || a.font_weight != b.font_weight
+        || a.spans != b.spans
+        || a.line_height != b.line_height
+        || a.tabular != b.tabular
+        || a.ripple != b.ripple
+        || a.shadow != b.shadow
+        || a.hide_ime != b.hide_ime
+        || a.list_divider != b.list_divider
         || a.mono != b.mono
         || a.multiline != b.multiline
         || a.search_action != b.search_action
         || a.lines != b.lines
         || a.enabled != b.enabled
         || a.draggable != b.draggable
+        || a.selected != b.selected
+        || a.long_click != b.long_click
+        || a.pointer != b.pointer
+        || a.touch_target != b.touch_target
+        || a.on_edit != b.on_edit
+        || a.description != b.description
         || match (&a.kind, &b.kind) {
             (Kind::Image(x), Kind::Image(y)) => !std::sync::Arc::ptr_eq(&x.pixels, &y.pixels),
+            (Kind::Canvas(x),Kind::Canvas(y))=>x!=y,
+            (Kind::Switch(x),Kind::Switch(y))=>x!=y,
             (Kind::AppIcon(x), Kind::AppIcon(y)) => x != y,
             (Kind::List { count: x, .. }, Kind::List { count: y, .. }) => x != y,
             _ => false,

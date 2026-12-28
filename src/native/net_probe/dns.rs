@@ -1,0 +1,452 @@
+use super::*;
+use std::{
+    hash::{BuildHasher, RandomState},
+    io::{Read, Write},
+    net::ToSocketAddrs,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u16)]
+pub enum RecordType {
+    A = 1,
+    NS = 2,
+    CNAME = 5,
+    PTR = 12,
+    MX = 15,
+    TXT = 16,
+    AAAA = 28,
+    SRV = 33,
+    HTTPS = 65,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SvcParam {
+    pub key: u16,
+    pub value: Vec<u8>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RecordData {
+    A(Ipv4Addr),
+    AAAA(Ipv6Addr),
+    NS(String),
+    CNAME(String),
+    PTR(String),
+    MX {
+        preference: u16,
+        exchange: String,
+    },
+    TXT(Vec<Vec<u8>>),
+    SRV {
+        priority: u16,
+        weight: u16,
+        port: u16,
+        target: String,
+    },
+    HTTPS {
+        priority: u16,
+        target: String,
+        params: Vec<SvcParam>,
+    },
+    Other {
+        kind: u16,
+        data: Vec<u8>,
+    },
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DnsRecord {
+    pub name: String,
+    pub ttl: u32,
+    pub data: RecordData,
+}
+#[derive(Clone, Debug)]
+pub struct DnsAnswer {
+    pub rcode: u8,
+    /// Internet-class records from the answer section, in wire order.
+    pub records: Vec<DnsRecord>,
+    pub elapsed: Duration,
+    pub tcp: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compressed_answer_respects_record_end_and_rejects_loops() {
+        let q = question(7, "example.test.", RecordType::CNAME).unwrap();
+        let mut msg = q.clone();
+        msg[2] = 0x81;
+        msg[7] = 1;
+        let rr = msg.len();
+        msg.extend([192, 12, 0, 5, 0, 1, 0, 0, 0, 60, 0, 4, 1, b'a', 192, 12]);
+        let parse = |bytes: &[u8]| header(bytes, &q)?.0.record();
+        assert_eq!(
+            parse(&msg).unwrap().data,
+            RecordData::CNAME("a.example.test".into())
+        );
+        for n in 0..msg.len() {
+            assert!(parse(&msg[..n]).is_err());
+        }
+        msg[rr + 11] = 3;
+        assert!(parse(&msg).is_err());
+        msg[rr + 11] = 4;
+        msg[rr + 1] = rr as u8;
+        assert!(parse(&msg).is_err());
+    }
+}
+
+fn malformed() -> io::Error {
+    invalid("DNS 应答的名称、长度或记录格式不正确")
+}
+struct Cursor<'a> {
+    msg: &'a [u8],
+    pos: usize,
+    end: usize,
+}
+impl<'a> Cursor<'a> {
+    fn new(msg: &'a [u8]) -> Self {
+        Self {
+            msg,
+            pos: 0,
+            end: msg.len(),
+        }
+    }
+    fn take(&mut self, len: usize) -> io::Result<&'a [u8]> {
+        if len > self.end - self.pos {
+            return Err(malformed());
+        }
+        let b = &self.msg[self.pos..self.pos + len];
+        self.pos += len;
+        Ok(b)
+    }
+    fn word(&mut self) -> io::Result<u16> {
+        Ok(u16::from_be_bytes(self.take(2)?.try_into().unwrap()))
+    }
+    fn name(&mut self) -> io::Result<String> {
+        let mut pos = self.pos;
+        let mut end = self.end;
+        let mut jumped = false;
+        let mut out = String::new();
+        let mut size = 1;
+        // Each pointer must refer to earlier bytes. Bound pointer chains as well
+        // as the expanded wire name, independently of the record's own extent.
+        for _ in 0..160 {
+            if pos >= end {
+                return Err(malformed());
+            }
+            let n = usize::from(self.msg[pos]);
+            if n >= 192 {
+                if pos + 2 > end {
+                    return Err(malformed());
+                }
+                let offset = ((n & 63) << 8) | usize::from(self.msg[pos + 1]);
+                if offset >= pos || offset < 12 {
+                    return Err(malformed());
+                }
+                if !jumped {
+                    self.pos = pos + 2;
+                    jumped = true;
+                }
+                end = pos;
+                pos = offset;
+            } else if n == 0 {
+                if !jumped {
+                    self.pos = pos + 1;
+                }
+                if out.is_empty() {
+                    out.push('.')
+                }
+                return Ok(out);
+            } else {
+                size += n + 1;
+                if n > 63 || size > 255 || pos + 1 + n > end {
+                    return Err(malformed());
+                }
+                if !out.is_empty() {
+                    out.push('.')
+                }
+                for &c in &self.msg[pos + 1..pos + 1 + n] {
+                    if c.is_ascii_graphic() && !matches!(c, b'.' | b'\\') {
+                        out.push(char::from(c))
+                    } else {
+                        use std::fmt::Write;
+                        let _ = write!(out, "\\{c:03}");
+                    }
+                }
+                pos += 1 + n;
+            }
+        }
+        Err(malformed())
+    }
+    fn record(&mut self) -> io::Result<DnsRecord> {
+        let name = self.name()?;
+        let kind = self.word()?;
+        if self.word()? != 1 {
+            return Err(malformed());
+        }
+        let ttl = u32::from_be_bytes(self.take(4)?.try_into().unwrap());
+        let len = self.word()? as usize;
+        let pos = self.pos;
+        self.take(len)?;
+        let mut r = Cursor {
+            msg: self.msg,
+            pos,
+            end: self.pos,
+        };
+        let data = match kind {
+            1 => RecordData::A(Ipv4Addr::from(<[u8; 4]>::try_from(r.take(4)?).unwrap())),
+            28 => RecordData::AAAA(Ipv6Addr::from(<[u8; 16]>::try_from(r.take(16)?).unwrap())),
+            2 => RecordData::NS(r.name()?),
+            5 => RecordData::CNAME(r.name()?),
+            12 => RecordData::PTR(r.name()?),
+            15 => RecordData::MX {
+                preference: r.word()?,
+                exchange: r.name()?,
+            },
+            16 => {
+                let mut strings = Vec::new();
+                while r.pos < r.end {
+                    let n = r.take(1)?[0];
+                    strings.push(r.take(n.into())?.to_vec());
+                }
+                RecordData::TXT(strings)
+            }
+            33 => RecordData::SRV {
+                priority: r.word()?,
+                weight: r.word()?,
+                port: r.word()?,
+                target: r.name()?,
+            },
+            65 => {
+                let priority = r.word()?;
+                let target = r.name()?;
+                let mut params: Vec<SvcParam> = Vec::new();
+                while r.pos < r.end {
+                    let key = r.word()?;
+                    if key == 65535 || params.last().is_some_and(|p| p.key >= key) {
+                        return Err(malformed());
+                    }
+                    let n = r.word()?;
+                    params.push(SvcParam {
+                        key,
+                        value: r.take(n.into())?.to_vec(),
+                    });
+                }
+                RecordData::HTTPS {
+                    priority,
+                    target,
+                    params,
+                }
+            }
+            _ => RecordData::Other {
+                kind,
+                data: r.take(len)?.to_vec(),
+            },
+        };
+        if r.pos != r.end {
+            return Err(malformed());
+        }
+        Ok(DnsRecord { name, ttl, data })
+    }
+}
+pub(super) fn question(id: u16, name: &str, kind: RecordType) -> io::Result<Vec<u8>> {
+    let mut q = Vec::with_capacity(272);
+    for n in [id, 0x100, 1, 0, 0, 0] {
+        q.extend(n.to_be_bytes())
+    }
+    if name != "." {
+        for label in name.strip_suffix('.').unwrap_or(name).split('.') {
+            if label.is_empty()
+                || label.len() > 63
+                || !label.bytes().all(|c| c.is_ascii_graphic() && c != b'\\')
+                || q.len() + label.len() + 2 > 267
+            {
+                return Err(input(
+                    "请输入有效 DNS 名称，国际域名请使用 ASCII/Punycode，单段不超过 63 字节",
+                ));
+            }
+            q.push(label.len() as u8);
+            q.extend(label.as_bytes());
+        }
+    }
+    q.push(0);
+    q.extend((kind as u16).to_be_bytes());
+    q.extend(1u16.to_be_bytes());
+    Ok(q)
+}
+fn header<'a>(msg: &'a [u8], q: &[u8]) -> io::Result<(Cursor<'a>, u16, u16)> {
+    let mut c = Cursor::new(msg);
+    if c.take(2)? != &q[..2] {
+        return Err(invalid("DNS 应答编号不符"));
+    }
+    let flags = c.word()?;
+    if flags & 0xf800 != 0x8000 || c.word()? != 1 {
+        return Err(malformed());
+    }
+    let count = c.word()?;
+    c.take(4)?;
+    let mut query = Cursor::new(q);
+    query.pos = 12;
+    if !c.name()?.eq_ignore_ascii_case(&query.name()?) || c.take(4)? != query.take(4)? {
+        return Err(invalid("DNS 应答问题与请求不符"));
+    }
+    Ok((c, flags, count))
+}
+impl Probe<'_> {
+    fn dns_tcp(&self, server: SocketAddr, q: &[u8]) -> io::Result<Vec<u8>> {
+        let mut s = self.connect(server)?;
+        for mut data in [&(q.len() as u16).to_be_bytes()[..], q] {
+            while !data.is_empty() {
+                let n = self.transfer_io(&mut s, true, |s| s.write(data))?;
+                data = &data[n..];
+            }
+        }
+        let mut read = |mut buf: &mut [u8]| -> io::Result<()> {
+            while !buf.is_empty() {
+                let n = self.transfer_io(&mut s, false, |s| s.read(buf))?;
+                buf = &mut buf[n..];
+            }
+            Ok(())
+        };
+        let mut len = [0; 2];
+        read(&mut len)?;
+        let mut msg = vec![0; usize::from(u16::from_be_bytes(len))];
+        read(&mut msg)?;
+        Ok(msg)
+    }
+    /// Query the specified server directly. Use a reverse DNS name for PTR.
+    /// A truncated UDP answer is retried over TCP within the same budget.
+    /// Negative answers such as NXDOMAIN return a nonzero `rcode`, not an I/O error.
+    /// ```no_run
+    /// use lutin_android_bridge::native::net_probe::{Probe, RecordType};
+    /// let answer = Probe::default().dns(([127,0,0,1], 53).into(), "example.test",
+    ///     RecordType::A, |rr| println!("{:?}", rr.data))?;
+    /// # Ok::<(),std::io::Error>(())
+    /// ```
+    pub fn dns(
+        &self,
+        server: SocketAddr,
+        name: &str,
+        kind: RecordType,
+        mut progress: impl FnMut(&DnsRecord),
+    ) -> io::Result<DnsAnswer> {
+        target(server.ip())?;
+        if server.port() == 0 {
+            return Err(input("请输入 DNS 端口，通常为 53"));
+        }
+        let start = Instant::now();
+        let id = RandomState::new().hash_one(start) as u16;
+        let q = question(id, name, kind)?;
+        let s = self.udp(server)?;
+        s.send(&q)?;
+        let mut msg = vec![0; 65535];
+        let until = self.deadline(self.remaining()?)?;
+        loop {
+            if !self.ready(Interest::read(&s), until)? {
+                return Err(ErrorKind::TimedOut.into());
+            }
+            match s.recv(&mut msg) {
+                Ok(n) if n >= 4 && msg[..2] == q[..2] && msg[2] & 0xf8 == 0x80 => {
+                    msg.truncate(n);
+                    break;
+                }
+                Ok(_) => continue,
+                Err(e) if retry(&e) => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        drop(s);
+        let tcp = msg[2] & 2 != 0;
+        if tcp {
+            msg = self.dns_tcp(server, &q)?;
+        }
+        let elapsed = start.elapsed();
+        let (mut c, flags, count) = header(&msg, &q)?;
+        if flags & 512 != 0 {
+            return Err(invalid("DNS TCP 应答仍被截断"));
+        }
+        let mut records = Vec::new();
+        for _ in 0..count {
+            self.remaining()?;
+            records.push(c.record()?);
+        }
+        for rr in &records {
+            self.remaining()?;
+            progress(rr);
+        }
+        self.remaining()?;
+        Ok(DnsAnswer {
+            rcode: (flags & 15) as u8,
+            records,
+            elapsed,
+            tcp,
+        })
+    }
+    /// Resolve through the OS (hosts, cache, VPN and private DNS policy). **The
+    /// system resolver's sockets cannot be passed to `on_socket` or VPN protect.**
+    /// Canceling stops the wait, not the OS lookup: at most four helpers can be
+    /// in flight, and none retains a probe, callback or app socket.
+    /// ```no_run
+    /// use lutin_android_bridge::native::net_probe::Probe;
+    /// let ips = Probe::default().resolve("localhost", |ip| println!("{ip}"))?;
+    /// # Ok::<(),std::io::Error>(())
+    /// ```
+    pub fn resolve(&self, name: &str, mut progress: impl FnMut(IpAddr)) -> io::Result<Vec<IpAddr>> {
+        static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+        struct Slot;
+        impl Drop for Slot {
+            fn drop(&mut self) {
+                ACTIVE.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+        self.remaining()?;
+        if name.is_empty() || name.len() > 254 || name.contains('\0') {
+            return Err(input("请提供有效主机名，不带端口或路径"));
+        }
+        if let Ok(ip) = name.parse::<IpAddr>() {
+            progress(ip);
+            self.remaining()?;
+            return Ok(vec![ip]);
+        }
+        ACTIVE
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n < 4).then_some(n + 1)
+            })
+            .map_err(|_| io::Error::new(ErrorKind::WouldBlock, "系统解析正在进行，请稍后重试"))?;
+        let slot = Slot;
+        let name = name.to_owned();
+        let (tx, rx) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("system-resolve".into())
+            .spawn(move || {
+                let result = (name.as_str(), 0).to_socket_addrs().map(|answers| {
+                    let mut out = Vec::new();
+                    for a in answers {
+                        if !out.contains(&a.ip()) {
+                            out.push(a.ip())
+                        }
+                    }
+                    out
+                });
+                drop(slot);
+                let _ = tx.send(result);
+            })?;
+        let out = loop {
+            match rx.recv_timeout(self.remaining()?.min(SLICE)) {
+                Ok(r) => break r?,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(_) => return Err(io::Error::other("系统解析线程异常结束")),
+            }
+        };
+        for &ip in &out {
+            self.remaining()?;
+            progress(ip);
+        }
+        self.remaining()?;
+        Ok(out)
+    }
+}

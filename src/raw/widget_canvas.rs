@@ -1,0 +1,97 @@
+//! Size-dependent vector drawings. A fresh closure means new data on every
+//! `view()` unless `.revision(...)` identifies *all* its inputs (including
+//! theme). Size changes always redraw. No permissions; draw on the UI thread,
+//! capture owned data, never read files or block in the closure.
+//!
+//! One update per second:
+//! ```
+//! use lutin_android_bridge::ui::*;
+//! #[derive(Default)] struct Clock(u32);
+//! impl App for Clock {
+//!     fn view(&self) -> Node {
+//!         let second = self.0;
+//!         Node::canvas(move |c| {
+//!             let (w,h)=c.size();
+//!             c.rect((0.,0.,w*(second%60) as f32/60.,h),0xff257dd2);
+//!         }).height(12).revision(second)
+//!     }
+//!     fn tick_ms(&self)->u32 { 1000 }
+//!     fn tick(&mut self,_:&Ui)->Update { self.0+=1; Update::Rebuild }
+//!     fn click(&mut self,_:i32,_:&Ui)->Update {Update::None}
+//! }
+//! ```
+//! Static SVG icon (path data, not an XML document):
+//! ```
+//! use lutin_android_bridge::ui::{Node,Path,Paint};
+//! let check = Path::svg("M4 12 l5 5 L20 6")?;
+//! let button = Node::icon(check,24.,Paint::Stroke{color:0xff257dd2,width:2.})
+//!     .id(3).description("Accept");
+//! # Ok::<(),String>(())
+//! ```
+#![cfg_attr(not(target_os="android"),allow(dead_code))]
+use super::{Kind,Node};
+use std::rc::Rc;
+#[path="widget_svg.rs"] pub(crate) mod svg;
+pub use svg::Path;
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub enum Paint { Fill(u32), Stroke { color:u32, width:f32 } }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum PointerPhase { Down, Move, Up, Cancel }
+/// Coordinates are local dp. An outside drag may give negative coordinates.
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct Pointer { pub phase:PointerPhase, pub x:f32,pub y:f32,pub width:f32,pub height:f32 }
+#[derive(Clone,Debug,PartialEq)]
+pub(crate) enum Shape {
+    Lines(Vec<f32>,u32,f32),
+    Rect((f32,f32,f32,f32),f32,u32),
+    Circle((f32,f32),f32,u32),
+    Text((f32,f32),String,f32,u32),
+    Path(Path,Paint),
+}
+/// A cloneable, comparable display list. Coordinates are dp; rectangles are
+/// `(left,top,width,height)`, text origins are on the baseline.
+#[derive(Clone,Debug,PartialEq)]
+pub struct Canvas { pub(crate) width:f32,pub(crate) height:f32,pub(crate) shapes:Vec<Shape> }
+impl Canvas {
+    pub fn size(&self)->(f32,f32){(self.width,self.height)}
+    /// Consecutive segments with the same paint share one native draw call.
+    pub fn line(&mut self,a:(f32,f32),b:(f32,f32),color:u32,width:f32){
+        let coords=[a.0,a.1,b.0,b.1];
+        if let Some(Shape::Lines(v,c,w))=self.shapes.last_mut(){if *c==color && *w==width {v.extend(coords);return;}}
+        self.shapes.push(Shape::Lines(coords.to_vec(),color,width));
+    }
+    pub fn polyline(&mut self,points:&[(f32,f32)],color:u32,width:f32){for pair in points.windows(2){self.line(pair[0],pair[1],color,width);}}
+    pub fn polygon(&mut self,points:&[(f32,f32)],color:u32){if let Some(path)=Path::polygon(points){self.path(&path,Paint::Fill(color));}}
+    pub fn rect(&mut self,bounds:(f32,f32,f32,f32),color:u32){self.round_rect(bounds,0.,color);}
+    pub fn round_rect(&mut self,bounds:(f32,f32,f32,f32),radius:f32,color:u32){ self.shapes.push(Shape::Rect(bounds,radius,color)); }
+    pub fn circle(&mut self,center:(f32,f32),radius:f32,color:u32){self.shapes.push(Shape::Circle(center,radius,color));}
+    pub fn text(&mut self,origin:(f32,f32),text:impl Into<String>,sp:f32,color:u32){self.shapes.push(Shape::Text(origin,text.into(),sp,color));}
+    pub fn path(&mut self,path:&Path,paint:Paint){self.shapes.push(Shape::Path(path.clone(),paint));}
+}
+#[derive(Clone)]
+pub(crate) enum Drawing {
+    Dynamic(Rc<dyn Fn(&mut Canvas)>,Option<String>),
+    Icon(Path,f32,Paint),
+}
+impl std::fmt::Debug for Drawing {
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {f.write_str("Drawing")}
+}
+impl PartialEq for Drawing {
+    fn eq(&self,other:&Self)->bool {match (self,other){
+        (Self::Icon(p,v,c),Self::Icon(q,w,d))=> v==w && c==d && p==q,
+        (Self::Dynamic(a,None),Self::Dynamic(b,None))=>Rc::ptr_eq(a,b),
+        (Self::Dynamic(_,Some(a)),Self::Dynamic(_,Some(b)))=>a==b,
+        _=>false,
+    }}
+}
+impl Node {
+    /// Set a finite height. Without `revision`, a new closure redraws on every rebuild.
+    pub fn canvas(draw:impl Fn(&mut Canvas)+'static)->Self {Self::new(Kind::Canvas(Drawing::Dynamic(Rc::new(draw),None)))}
+    /// Include every drawing input in the revision, including colors and row identity.
+    pub fn revision(mut self,key:impl ToString)->Self {if let Kind::Canvas(Drawing::Dynamic(_,ref mut version))=self.kind{*version=Some(key.to_string());} self}
+    /// Render a path in a square view box, preserving aspect ratio. Default size 24dp.
+    pub fn icon(path:Path,view_box:f32,paint:Paint)->Self { Self::new(Kind::Canvas(Drawing::Icon(path,view_box.max(0.001),paint))).width(24).height(24) }
+    /// Forward one-finger gestures. Vertical drags yield to a parent scroller;
+    /// list row canvases remain passive and use App::row_click instead.
+    pub fn pointer(mut self,id:impl Into<i32>)->Self { self.pointer=true; self.id(id) }
+}

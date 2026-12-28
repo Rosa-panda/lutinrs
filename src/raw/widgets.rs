@@ -213,6 +213,12 @@ impl Platform for Frame<'_, '_> {
         };
         self.start_request(Request::Export(file), mime, name)
     }
+    fn network_current(&self) -> crate::network::Result<Option<crate::network::NetworkInfo>> {
+        self.read_network()
+    }
+    fn network_watch(&self) -> crate::network::Result<crate::network::NetworkWatch> {
+        self.watch_network()
+    }
     fn request_vpn(&self) -> bool {
         self.request_consent().unwrap_or_else(|e| {
             report(self.j.0, &e);
@@ -338,6 +344,12 @@ impl Platform for Frame<'_, '_> {
     }
 }
 
+#[path = "widget_actions.rs"]
+mod actions;
+#[path = "widget_draw.rs"]
+mod draw;
+#[path = "widget_text.rs"]
+mod text;
 #[path = "widget_drag.rs"]
 mod drag;
 #[path = "widget_ime.rs"]
@@ -350,6 +362,8 @@ mod list;
 mod wake;
 #[path = "widget_results.rs"]
 mod results;
+#[path = "network_android.rs"]
+pub(super) mod network;
 #[path = "vpn_android.rs"]
 mod vpn;
 #[path = "widget_storage.rs"]
@@ -366,6 +380,8 @@ struct Screen {
     touch: RefCell<Option<Global>>,
     gesture: Cell<Option<drag::Start>>,
     lists: list::Lists,
+    drawings: draw::Drawings,
+    actions: actions::Actions,
     layout: layout::State,
     wake: wake::Wake,
     handler: RetainedMainHandler<'static, 'static>,
@@ -496,6 +512,8 @@ impl Screen {
             touch: RefCell::new(None),
             gesture: Cell::new(None),
             lists: list::Lists::default(),
+            drawings: draw::Drawings::default(),
+            actions: actions::Actions::default(),
             layout: layout::State::default(),
             wake: wake::Wake::new(env, activity, vm)?,
             files,
@@ -706,6 +724,8 @@ impl<A: App + Default> NativeActivityHandler for UiHost<A> {
 enum Event {
     Row(Obj, u32, bool),
     Click(Obj),
+    Long(Obj),
+    Pointer(Obj, crate::ui::Pointer),
     Search(Obj),
     Drag(Obj, f32, f32),
     Tick,
@@ -798,7 +818,8 @@ fn deliver(env: &Env<'_>, receiver: Obj, event: Event) -> Result<()> {
         let matches = unsafe {
             match event {
                 Event::Row(_, _, long) => screen.lists.accepts(env, receiver, long)?,
-                Event::Drag(..) => screen.is_touch_receiver(env, receiver)?,
+                Event::Long(_) => match screen.actions.long.get() {Some(l)=>env.is_same_object(l.local(env)?.0.ptr,receiver)?,None=>false},
+                Event::Pointer(..) | Event::Drag(..) => screen.is_touch_receiver(env, receiver)?,
                 Event::Search(_) => match screen.search.get() {
                     Some(listener) => env.is_same_object(listener.local(env)?.0.ptr, receiver)?,
                     None => false,
@@ -841,14 +862,14 @@ fn deliver(env: &Env<'_>, receiver: Obj, event: Event) -> Result<()> {
                 let Some(id) = screen.lists.clicked(env, view, index)? else { return Ok(()); };
                 if long { app.row_long_click(id, index, &ui) } else { app.row_click(id, index, &ui) }
             }
-            Event::Click(view) | Event::Search(view) | Event::Drag(view, ..) => {
+            Event::Click(view) | Event::Pointer(view,_) | Event::Long(view) | Event::Search(view) | Event::Drag(view, ..) => {
                 let id = frame.j.integer(view, VIEW, c"getId")?;
                 // A delayed click from a removed layout must not hit its replacement.
                 let current = frame.j.lookup(frame.activity, id)?;
                 if !unsafe { env.is_same_object(current.ptr, view) }? {
                     return Ok(());
                 }
-                if let Event::Search(_) = event {
+                if let Event::Pointer(_,p)=event {app.pointer(id,p,&ui)} else if let Event::Long(_)=event {app.long_click(id,&ui)} else if let Event::Search(_) = event {
                     let Some(button) = screen.layout.search_button(id) else { return Ok(()); };
                     app.click(button, &ui)
                 } else if let Event::Drag(_, dx, dy) = event {
@@ -859,7 +880,10 @@ fn deliver(env: &Env<'_>, receiver: Obj, event: Event) -> Result<()> {
             }
             Event::Wake => {
                 screen.wake.waker.begin_delivery();
-                app.wake(&ui)
+                match screen.actions.deliver(&mut **app, &ui) {
+                    Update::Finish=>Update::Finish,
+                    edits=>match app.wake(&ui) {Update::None=>edits, other=>other},
+                }
             }
             Event::Tick => match screen.take_response() {
                 Some(Response::PrepareVpn) if frame.start_request(Request::Vpn, "", "") => Update::None,

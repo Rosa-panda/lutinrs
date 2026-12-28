@@ -3,11 +3,16 @@ use crate::ui::{
     diff::{self, Op},
     Picture,
 };
+use crate::ui::{Edges, SystemBars};
 use std::collections::VecDeque;
+#[path = "widget_bars.rs"]
+mod bars;
 
 #[derive(Default)]
 pub(super) struct State {
     mounted: RefCell<Option<(Global, Node, f32, f32)>>,
+    insets: std::cell::OnceCell<Global>,
+    keyboard: Cell<bool>,
     icons: RefCell<VecDeque<(String, Option<Picture>)>>,
 }
 const SCROLL: &CStr = c"android/widget/ScrollView";
@@ -26,6 +31,9 @@ fn find(node: &Node, id: i32) -> Option<&Node> {
     }
 }
 impl State {
+    pub(super) fn pointer(&self,id:i32)->bool {
+        self.mounted.try_borrow().ok().and_then(|m|m.as_ref().and_then(|(_,root,..)|find(root,id).map(|n|n.pointer && n.enabled))).unwrap_or(false)
+    }
     pub(super) fn search_button(&self, id: i32) -> Option<i32> {
         // Resolve against the current declaration, not the one that built the view.
         let mounted = self.mounted.try_borrow().ok()?;
@@ -59,10 +67,19 @@ impl State {
         }
     }
 }
+fn clickable(n:&Node)->bool {
+    n.id>0 && matches!(n.kind,Kind::Button|Kind::Row|Kind::Column|Kind::Switch(_)|Kind::Canvas(_)|Kind::AppIcon(_)|Kind::Image(_))
+}
+fn target(n:&Node)->bool {n.touch_target || matches!(n.kind,Kind::Button|Kind::Switch(_)) || (n.id>0 && matches!(n.kind,Kind::Canvas(_)|Kind::Image(_)|Kind::AppIcon(_)))}
+fn target_size(n:&Node,v:i32)->i32 {if target(n)&&v>0 {v.max(48)}else{v}}
 fn light(bg: u32) -> bool {
     ((bg >> 16) & 255) * 299 + ((bg >> 8) & 255) * 587 + (bg & 255) * 114 > 150_000
 }
 impl<'a, 't> Jni<'a, 't> {
+    pub(super) fn description(&self,p:Obj,n:&Node)->Result<()> {
+        let value=new_key(self.0,&n.description)?;
+        self.void(p,VIEW,c"setContentDescription",c"(Ljava/lang/CharSequence;)V",&[if n.description.is_empty(){null()}else{obj(value.ptr)}])
+    }
     fn image(&self, view: Obj, picture: &crate::ui::Picture) -> Result<()> {
         let env = self.0;
         let bitmap = env.find_class(c"android/graphics/Bitmap")?;
@@ -150,45 +167,26 @@ impl<'a, 't> Jni<'a, 't> {
             &[obj(pixels.ptr)],
         )
     }
-    fn ripple(&self, content: Obj, light_surface: bool) -> Result<OwnedRef<'a, 't>> {
-        let env = self.0;
-        let ty = env.find_class(c"android/content/res/ColorStateList")?;
-        let table = env.ready_table()?;
-        // SAFETY: ColorStateList.valueOf(int) produces a new local reference.
-        let colors = unsafe {
-            let get = addr_of!((*table).get_static_method_id)
-                .read()
-                .ok_or(Error::MissingFunction("GetStaticMethodID"))?;
-            let call = addr_of!((*table).call_static_object_method_a)
-                .read()
-                .ok_or(Error::MissingFunction("CallStaticObjectMethodA"))?;
-            let delete = addr_of!((*table).delete_local_ref)
-                .read()
-                .ok_or(Error::MissingFunction("DeleteLocalRef"))?;
-            let id = get(
-                env.ptr.as_ptr(),
-                ty.0.ptr.as_ptr(),
-                c"valueOf".as_ptr(),
-                c"(I)Landroid/content/res/ColorStateList;".as_ptr(),
-            );
-            let id = env.checked_pointer(id, "ColorStateList.valueOf")?;
-            let args = [int(if light_surface {
-                0x24000000
-            } else {
-                0x42ffffff
-            })];
-            let p = call(
-                env.ptr.as_ptr(),
-                ty.0.ptr.as_ptr(),
-                id.as_ptr(),
-                args.as_ptr(),
-            );
-            env.owned_ref(p, delete, "ColorStateList.valueOf")?
-        };
-        self.construct(c"android/graphics/drawable/RippleDrawable",c"(Landroid/content/res/ColorStateList;Landroid/graphics/drawable/Drawable;Landroid/graphics/drawable/Drawable;)V",&[obj(colors.ptr),obj(content),null()])
+    fn ripple(&self, content: Obj, color: u32, radius: f32) -> Result<OwnedRef<'a, 't>> {
+        let colors = self.static_object(
+            c"android/content/res/ColorStateList",
+            c"valueOf",
+            c"(I)Landroid/content/res/ColorStateList;",
+            &[int(color as i32)],
+        )?;
+        let mask = self.construct(DRAWABLE, c"()V", &[])?;
+        self.void(mask.ptr, DRAWABLE, c"setColor", c"(I)V", &[int(-1)])?;
+        self.void(
+            mask.ptr,
+            DRAWABLE,
+            c"setCornerRadius",
+            c"(F)V",
+            &[float(radius)],
+        )?;
+        self.construct(c"android/graphics/drawable/RippleDrawable",c"(Landroid/content/res/ColorStateList;Landroid/graphics/drawable/Drawable;Landroid/graphics/drawable/Drawable;)V",&[obj(colors.ptr),obj(content),obj(mask.ptr)])
     }
-    fn background(&self, view: Obj, bg: u32, radius: f32, clickable: bool) -> Result<()> {
-        if radius == 0. && !clickable {
+    fn background(&self, view: Obj, bg: u32, radius: f32, ripple: Option<u32>) -> Result<()> {
+        if radius == 0. && ripple.is_none() {
             return self.void(
                 view,
                 VIEW,
@@ -206,8 +204,8 @@ impl<'a, 't> Jni<'a, 't> {
             c"(F)V",
             &[float(radius)],
         )?;
-        let drawable = if clickable {
-            self.ripple(shape.ptr, light(bg))?
+        let drawable = if let Some(color) = ripple {
+            self.ripple(shape.ptr, color, radius)?
         } else {
             shape
         };
@@ -299,64 +297,14 @@ impl<'a, 't> Jni<'a, 't> {
         self.void(p, TEXT, c"setTextSize", c"(F)V", &[float(n.size)])?;
         self.void(p, TEXT, c"setTextColor", c"(I)V", &[int(n.color as i32)])?;
         self.void(p, TEXT, c"setIncludeFontPadding", c"(Z)V", &[flag(false)])?;
-        self.typeface(p, n)?;
+        self.typography(p, None, n)?;
         if n.lines > 0 {
             self.void(p, TEXT, c"setMaxLines", c"(I)V", &[int(n.lines)])?;
             if !matches!(n.kind, Kind::Edit) {
                 self.ellipsize(p)?;
             }
         }
-        self.string(p, c"setText", &n.text)
-    }
-    fn typeface(&self, p: Obj, n: &Node) -> Result<()> {
-        if n.mono {
-            let env = self.0;
-            let ty = env.find_class(c"android/graphics/Typeface")?;
-            let table = env.ready_table()?;
-            // SAFETY: public static Typeface.MONOSPACE is a Typeface.
-            let face = unsafe {
-                let field = addr_of!((*table).get_static_field_id)
-                    .read()
-                    .ok_or(Error::MissingFunction("GetStaticFieldID"))?;
-                let read = addr_of!((*table).get_static_object_field)
-                    .read()
-                    .ok_or(Error::MissingFunction("GetStaticObjectField"))?;
-                let delete = addr_of!((*table).delete_local_ref)
-                    .read()
-                    .ok_or(Error::MissingFunction("DeleteLocalRef"))?;
-                let class = ty.0.ptr.as_ptr();
-                let id = env.checked_pointer(
-                    field(
-                        env.ptr.as_ptr(),
-                        class,
-                        c"MONOSPACE".as_ptr(),
-                        c"Landroid/graphics/Typeface;".as_ptr(),
-                    ),
-                    "MONOSPACE",
-                )?;
-                env.owned_ref(
-                    read(env.ptr.as_ptr(), class, id.as_ptr()),
-                    delete,
-                    "MONOSPACE",
-                )?
-            };
-            self.void(
-                p,
-                TEXT,
-                c"setTypeface",
-                c"(Landroid/graphics/Typeface;I)V",
-                &[obj(face.ptr), int(n.bold.into())],
-            )?;
-        } else {
-            self.void(
-                p,
-                TEXT,
-                c"setTypeface",
-                c"(Landroid/graphics/Typeface;I)V",
-                &[null(), int(n.bold.into())],
-            )?;
-        }
-        Ok(())
+        self.content(p, n)
     }
     fn child(&self, p: Obj, index: usize) -> Result<OwnedRef<'a, 't>> {
         let env = self.0;
@@ -415,6 +363,7 @@ struct Layout<'a, 't> {
     keys: Obj,
     density: f32,
     config: bool,
+    row: bool,
 }
 impl<'a, 't> Layout<'a, 't> {
     fn px(&self, dp: i32) -> i32 {
@@ -423,22 +372,17 @@ impl<'a, 't> Layout<'a, 't> {
     fn dimension(&self, dp: i32) -> JValue {
         int(if dp < 0 { dp.max(-2) } else { self.px(dp) })
     }
-    fn sides(&self, (x, y): (i32, i32)) -> [JValue; 4] {
-        [
-            int(self.px(x)),
-            int(self.px(y)),
-            int(self.px(x)),
-            int(self.px(y)),
-        ]
+    fn sides(&self, e: Edges) -> [JValue; 4] {
+        [e.left, e.top, e.right, e.bottom].map(|v| int(self.px(v)))
     }
     fn params(&self, frame: bool, child: &Node) -> Result<OwnedRef<'a, 't>> {
-        let w = self.dimension(child.width);
+        let w = self.dimension(target_size(child,child.width));
         // Plain View measures WRAP_CONTENT as the entire available span.
         // A horizontal spacer must not stretch the row vertically.
         let h = if matches!(child.kind, Kind::Space) && child.height == -2 {
             int(0)
         } else {
-            self.dimension(child.height)
+            self.dimension(target_size(child,child.height))
         };
         let params = if frame {
             self.j.construct(FRAME_PARAMS, c"(II)V", &[w, h])?
@@ -475,7 +419,7 @@ impl<'a, 't> Layout<'a, 't> {
     }
     fn set(&self, p: Obj, frame: bool, a: &Node, b: &Node) -> Result<()> {
         let j = &self.j;
-        if a.width != b.width
+        if a.touch_target!=b.touch_target || a.width != b.width
             || a.height != b.height
             || a.margin != b.margin
             || a.weight != b.weight
@@ -489,29 +433,38 @@ impl<'a, 't> Layout<'a, 't> {
                 &[obj(params.ptr)],
             )?;
         }
-        let clickable = matches!(b.kind, Kind::Button | Kind::Column | Kind::Row) && b.id > 0;
-        if a.background != b.background || a.radius != b.radius {
-            match b.background {
-                Some(bg) => j.background(p, bg, b.radius * self.density, clickable)?,
-                None => j.void(
-                    p,
-                    VIEW,
-                    c"setBackground",
-                    c"(Landroid/graphics/drawable/Drawable;)V",
-                    &[null()],
-                )?,
-            }
+        let clickable = clickable(b);
+        if a.background != b.background
+            || a.radius != b.radius
+            || a.ripple != b.ripple
+            || a.shadow != b.shadow
+        {
+            self.surface(p, b, clickable)?;
         }
-        if a.padding != b.padding || a.background != b.background || a.radius != b.radius {
+        if a.list_divider != b.list_divider && matches!(b.kind, Kind::List { .. }) {
+            self.divider(p, b)?;
+        }
+        if a.hide_ime != b.hide_ime {
+            self.visibility(p, b)?;
+        }
+        if a.ripple != b.ripple
+            || a.padding != b.padding
+            || a.background != b.background
+            || a.radius != b.radius
+        {
             j.void(p, VIEW, c"setPadding", c"(IIII)V", &self.sides(b.padding))?;
         }
         if a.enabled != b.enabled {
             j.void(p, VIEW, c"setEnabled", c"(Z)V", &[flag(b.enabled)])?;
         }
-        if clickable && (a.draggable && a.enabled) != (b.draggable && b.enabled) {
-            self.drag(p, b.draggable && b.enabled)?;
+        if (a.draggable || a.pointer) && a.enabled != b.enabled || a.draggable!=b.draggable || a.pointer!=b.pointer {
+            self.drag(p, (b.pointer || (clickable && b.draggable)) && b.enabled)?;
         }
+        self.extras(p,Some(a),b)?;
         match &b.kind {
+            Kind::Canvas(drawing)=>{
+                if !matches!(&a.kind,Kind::Canvas(old) if old==drawing){self.screen.drawings.bind(&self.frame(),p,drawing,self.density,false)?;}
+            }
             Kind::Edit | Kind::Button | Kind::Text => {
                 if matches!(b.kind, Kind::Edit) {
                     if a.hint != b.hint {
@@ -549,9 +502,7 @@ impl<'a, 't> Layout<'a, 't> {
                 if a.size != b.size {
                     j.void(p, TEXT, c"setTextSize", c"(F)V", &[float(b.size)])?;
                 }
-                if a.bold != b.bold || a.mono != b.mono {
-                    j.typeface(p, b)?;
-                }
+                j.typography(p, Some(a), b)?;
                 if a.align != b.align || a.multiline != b.multiline {
                     let gravity = match b.align {
                         Align::Left => 3,
@@ -585,8 +536,12 @@ impl<'a, 't> Layout<'a, 't> {
                 }
                 // A configuration change can arrive after autosave, while a newer
                 // edit is still in the IME. Never replay the saved text then.
-                if a.text != b.text && !(self.config && matches!(b.kind, Kind::Edit)) {
-                    j.string(p, c"setText", &b.text)?;
+                if (a.text != b.text
+                    || a.spans != b.spans
+                    || (a.mono != b.mono && !b.spans.is_empty()))
+                    && !(self.config && matches!(b.kind, Kind::Edit))
+                {
+                    j.content(p, b)?;
                 }
             }
             Kind::Image(pic) => {
@@ -626,6 +581,7 @@ impl<'a, 't> Layout<'a, 't> {
                         self.frame().hide_keyboard();
                     }
                     self.screen.lists.remove(old);
+                    self.screen.actions.remove(old);
                     j.void(p, GROUP, c"removeViewAt", c"(I)V", &[int(*i as i32)])?;
                 }
                 Op::Move(from, to) => {
@@ -647,6 +603,37 @@ impl<'a, 't> Layout<'a, 't> {
                         j.focus_method(focus.ptr, c"requestFocus")?;
                     }
                 }
+            }
+        }
+        Ok(())
+    }
+    fn extras(&self,p:Obj,a:Option<&Node>,n:&Node)->Result<()> {
+        let j=&self.j;
+        if a.map_or("",|o|o.description.as_str())!=n.description {
+            j.description(p,n)?;
+        }
+        if a.is_some_and(target)!=target(n){
+            let size=if target(n){self.px(48)}else{0};
+            for name in [c"setMinimumWidth",c"setMinimumHeight"]{j.void(p,VIEW,name,c"(I)V",&[int(size)])?;}
+        }
+        if a.is_some_and(|o|o.selected)!=n.selected {j.void(p,VIEW,c"setSelected",c"(Z)V",&[flag(n.selected)])?;}
+        if a.is_some_and(|o|o.long_click)!=n.long_click && n.id>0 && !self.row {self.frame().bind_long(p,n.long_click)?;}
+        if a.is_some_and(|o|o.on_edit)!=n.on_edit && matches!(n.kind,Kind::Edit){self.frame().bind_edit(p,n)?;}
+        if let Kind::Switch(checked)=n.kind {
+            let switch=c"android/widget/Switch";
+            if a.is_none(){
+                j.void(p,switch,c"setShowText",c"(Z)V",&[flag(false)])?;
+                j.void(p,switch,c"setSwitchMinWidth",c"(I)V",&[int(self.px(52))])?;
+                j.void(p,TEXT,c"setGravity",c"(I)V",&[int(17)])?;
+            }
+            j.void(p,switch,c"setChecked",c"(Z)V",&[flag(checked)])?;
+            let color=if checked{n.color}else{n.background.unwrap_or(0xff888888)};
+            for (method,w,h,bg) in [(c"setTrackDrawable",52,28,color),(c"setThumbDrawable",24,24,0xffffffff)]{
+                let shape=j.construct(DRAWABLE,c"()V",&[])?;
+                j.void(shape.ptr,DRAWABLE,c"setColor",c"(I)V",&[int(bg as i32)])?;
+                j.void(shape.ptr,DRAWABLE,c"setCornerRadius",c"(F)V",&[float(14.*self.density)])?;
+                j.void(shape.ptr,DRAWABLE,c"setSize",c"(II)V",&[int(self.px(w)),int(self.px(h))])?;
+                j.void(p,switch,method,c"(Landroid/graphics/drawable/Drawable;)V",&[obj(shape.ptr)])?;
             }
         }
         Ok(())
@@ -683,7 +670,8 @@ impl<'a, 't> Layout<'a, 't> {
             Kind::List { .. } => c"android/widget/ListView",
             Kind::Button => BUTTON,
             Kind::Edit => EDIT,
-            Kind::Space => VIEW,
+            Kind::Space | Kind::Canvas(_) => VIEW,
+            Kind::Switch(_)=>c"android/widget/Switch",
             Kind::Image(_) | Kind::AppIcon(_) => c"android/widget/ImageView",
             Kind::Text => TEXT,
         };
@@ -691,13 +679,9 @@ impl<'a, 't> Layout<'a, 't> {
             .j
             .construct(name, c"(Landroid/content/Context;)V", &[obj(self.activity)])?;
         let p = v.ptr;
-        let clickable = matches!(n.kind, Kind::Button | Kind::Column | Kind::Row) && n.id > 0;
+        let clickable = clickable(n) && !(self.row && matches!(n.kind,Kind::Canvas(_)));
         if n.id > 0 {
             self.j.void(p, VIEW, c"setId", c"(I)V", &[int(n.id)])?;
-        }
-        if let Some(bg) = n.background {
-            self.j
-                .background(p, bg, n.radius * self.density, clickable)?;
         }
         match n.kind {
             Kind::Column | Kind::Row => {
@@ -749,7 +733,17 @@ impl<'a, 't> Layout<'a, 't> {
             Kind::Edit | Kind::Text | Kind::Button => self.j.text_style(p, n)?,
             Kind::Image(ref picture) => self.j.image(p, picture)?,
             Kind::AppIcon(ref package) => self.frame().bind_icon(p, package)?,
-            Kind::Space => {}
+            Kind::Canvas(ref drawing)=>self.screen.drawings.bind(&self.frame(),p,drawing,self.density,true)?,
+            Kind::Space | Kind::Switch(_) => {}
+        }
+        if n.background.is_some() || n.radius > 0. || clickable || n.shadow > 0. {
+            self.surface(p, n, clickable)?;
+        }
+        if n.hide_ime {
+            self.visibility(p, n)?;
+        }
+        if n.list_divider.is_some() && matches!(n.kind, Kind::List { .. }) {
+            self.divider(p, n)?;
         }
         self.j
             .void(p, VIEW, c"setPadding", c"(IIII)V", &self.sides(n.padding))?;
@@ -779,7 +773,8 @@ impl<'a, 't> Layout<'a, 't> {
         if n.search_action > 0 {
             self.frame().bind_search(p, true)?;
         }
-        if clickable && n.enabled && n.draggable {
+        self.extras(p,None,n)?;
+        if !self.row && n.enabled && (n.pointer || (clickable && n.draggable)) {
             self.drag(p, true)?;
         }
         if !n.enabled {
@@ -805,6 +800,7 @@ impl<'a, 't> Frame<'a, 't> {
             keys: keys.0.ptr,
             density,
             config: false,
+            row:true,
         }
         .build(node)
     }
@@ -864,7 +860,6 @@ impl<'a, 't> Frame<'a, 't> {
         let metrics = unsafe { env.app_resource_metrics(self.activity) }?;
         let listener = self.screen.click.local(env)?;
         let keys = self.screen.keys.local(env)?;
-        self.screen.gesture.set(None);
         let layout = Layout {
             screen: self.screen,
             j: Jni(env),
@@ -873,6 +868,7 @@ impl<'a, 't> Frame<'a, 't> {
             keys: keys.0.ptr,
             density: metrics.density,
             config,
+            row:false,
         };
         let mounted = &self.screen.layout.mounted;
         let old = mounted.take();
@@ -881,7 +877,11 @@ impl<'a, 't> Frame<'a, 't> {
         } else {
             old.as_ref().map_or(1., |m| m.3)
         };
-        let bg = node.background.unwrap_or(0xffffffff);
+        let bars = node
+            .bars
+            .unwrap_or_else(|| SystemBars::new(node.background.unwrap_or(0xffffffff)));
+        #[cfg(debug_assertions)]
+        bars::check_ids(env, &node);
         let mut restored = None;
         if let Some((outer, previous, density, font)) = old {
             let plan = diff::plan(&previous, &node);
@@ -904,17 +904,11 @@ impl<'a, 't> Frame<'a, 't> {
                         let root = self.j.child(container.0.ptr, 0)?;
                         layout.apply(root.ptr, true, &node, &ops)?;
                     }
-                    if previous.background != node.background || config {
-                        self.j.background(container.0.ptr, bg, 0., false)?;
-                        if let Some(main) = env.android_main_thread()? {
-                            unsafe {
-                                main.set_app_system_bar_icons(
-                                    self.activity,
-                                    Some(light(bg)),
-                                    Some(light(bg)),
-                                )?;
-                            }
-                        }
+                    if previous.background != node.background
+                        || previous.bars != node.bars
+                        || config
+                    {
+                        self.paint_bars(container.0.ptr, bars)?;
                     }
                     if config {
                         self.screen.lists.refresh(&self.j)?;
@@ -937,20 +931,16 @@ impl<'a, 't> Frame<'a, 't> {
                 self.hide_keyboard();
             }
         }
+        self.screen.gesture.set(None);
         self.screen.lists.reset();
+        self.screen.actions.reset();
+        self.screen.drawings.reset();
         let outer = self.j.construct(
             FRAME,
             c"(Landroid/content/Context;)V",
             &[obj(self.activity)],
         )?;
-        self.j.background(outer.ptr, bg, 0., false)?;
-        self.j.void(
-            outer.ptr,
-            VIEW,
-            c"setFitsSystemWindows",
-            c"(Z)V",
-            &[flag(true)],
-        )?;
+        self.install_insets(outer.ptr)?;
         self.j.void(
             outer.ptr,
             VIEW,
@@ -981,11 +971,6 @@ impl<'a, 't> Frame<'a, 't> {
             .ok_or(Error::InvalidClassName)?
             .keep_instance(&LocalInstance(outer))?;
         mounted.replace(Some((global, node, metrics.density, scale)));
-        if let Some(main) = env.android_main_thread()? {
-            unsafe {
-                main.set_app_system_bar_icons(self.activity, Some(light(bg)), Some(light(bg)))?;
-            }
-        }
-        Ok(())
+        self.paint_bars(mounted.borrow().as_ref().unwrap().0.local(env)?.0.ptr, bars)
     }
 }

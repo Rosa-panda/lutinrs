@@ -495,7 +495,7 @@ extern "system" fn row(
             for (global, prev) in rows.iter_mut() {
                 if same(env, global, view)? {
                     if compatible(prev, &node) {
-                        bind(&frame, view, prev, &node)?;
+                        bind(&frame, view, prev, &node,list.density)?;
                         *prev = node;
                         return Ok(convert);
                     }
@@ -526,7 +526,7 @@ extern "system" fn row(
 fn compatible(a: &Node, b: &Node) -> bool {
     matches!(
         a.kind,
-        Kind::Text | Kind::Row | Kind::Column | Kind::Space | Kind::AppIcon(_)
+        Kind::Text | Kind::Row | Kind::Column | Kind::Space | Kind::Canvas(_) | Kind::AppIcon(_)
     ) && std::mem::discriminant(&a.kind) == std::mem::discriminant(&b.kind)
         && a.width == b.width
         && a.height == b.height
@@ -536,7 +536,12 @@ fn compatible(a: &Node, b: &Node) -> bool {
         && a.radius == b.radius
         && a.align == b.align
         && a.size == b.size
-        && a.bold == b.bold
+        && a.font_weight == b.font_weight
+        && a.line_height == b.line_height
+        && a.tabular == b.tabular
+        && a.ripple == b.ripple
+        && a.shadow == b.shadow
+        && a.hide_ime == b.hide_ime
         && a.mono == b.mono
         && a.multiline == b.multiline
         && a.lines == b.lines
@@ -550,8 +555,12 @@ fn compatible(a: &Node, b: &Node) -> bool {
             .zip(&b.children)
             .all(|(a, b)| compatible(a, b))
 }
-fn bind(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node) -> Result<()> {
+fn bind(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node,density:f32) -> Result<()> {
     let j = &frame.j;
+    if a.description!=b.description {j.description(p,b)?;}
+    if let (Kind::Canvas(old),Kind::Canvas(new))=(&a.kind,&b.kind) {
+        if old!=new {frame.screen.drawings.bind(frame,p,new,density,false)?;}
+    }
     if let (Kind::AppIcon(old), Kind::AppIcon(new)) = (&a.kind, &b.kind) {
         if old != new {
             frame.bind_icon(p, new)?;
@@ -573,8 +582,8 @@ fn bind(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node) -> Result<()> {
         if a.color != b.color {
             j.void(p, TEXT, c"setTextColor", c"(I)V", &[int(b.color as i32)])?;
         }
-        if a.text != b.text {
-            j.string(p, c"setText", &b.text)?;
+        if a.text != b.text || a.spans != b.spans {
+            j.content(p, b)?;
         }
     }
     if !b.children.is_empty() {
@@ -607,7 +616,7 @@ fn bind(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node) -> Result<()> {
                     delete,
                     "row child",
                 )?;
-                bind(frame, child.ptr, old, new)?;
+                bind(frame, child.ptr, old, new,density)?;
             }
         }
     }

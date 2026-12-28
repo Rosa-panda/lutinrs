@@ -9,6 +9,7 @@ pub mod task;
 pub mod ui;
 pub mod binding;
 pub mod native;
+pub mod network;
 pub mod service_binding;
 mod service_connection_dex;
 pub use service_connection_dex::{private_service_connection_spec, PrivateServiceComponentEvent, PrivateServiceConnected, PrivateServiceConnectionCallbacks};

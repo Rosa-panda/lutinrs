@@ -9,6 +9,7 @@ pub(super) struct Start {
     y: f32,
     moved: bool,
     threshold: f32,
+    density:f32,
 }
 impl Jni<'_, '_> {
     pub(super) fn integer(&self, receiver: Obj, class: &CStr, name: &CStr) -> Result<i32> {
@@ -88,13 +89,24 @@ impl Screen {
         let j = Jni(env);
         let action = j.integer(event, MOTION, c"getActionMasked")?;
         let prior = self.gesture.take();
+        let id = j.integer(view, VIEW, c"getId")?;
+        let pointer=self.layout.pointer(id);
+        let (x, y) = (j.coordinate(event, c"getX")?, j.coordinate(event, c"getY")?);
+        let emit=|phase,density:f32|->Result<()> {
+            let pointer=crate::ui::Pointer{phase,x:x/density,y:y/density,width:j.integer(view,VIEW,c"getWidth")? as f32/density,height:j.integer(view,VIEW,c"getHeight")? as f32/density};
+            deliver(env,receiver,Event::Pointer(view,pointer))
+        };
+        let capture=|disallow:bool|->Result<()> {
+            let parent=j.object(view,VIEW,c"getParent",c"()Landroid/view/ViewParent;")?;
+            j.void(parent.ptr,c"android/view/ViewParent",c"requestDisallowInterceptTouchEvent",c"(Z)V",&[flag(disallow)])
+        };
+        use crate::ui::PointerPhase::*;
         // Any second finger, CANCEL, malformed event or interrupted gesture
         // invalidates this stream. A later UP must not trigger a click.
         if !matches!(action, 0..=2) || j.integer(event, MOTION, c"getPointerCount")? != 1 {
+            if let Some(start)=prior.filter(|s|s.id==id && pointer){capture(false)?;emit(Cancel,start.density)?;}
             return Ok(());
         }
-        let id = j.integer(view, VIEW, c"getId")?;
-        let (x, y) = (j.coordinate(event, c"getX")?, j.coordinate(event, c"getY")?);
         if !x.is_finite() || !y.is_finite() {
             return Ok(());
         }
@@ -113,19 +125,30 @@ impl Screen {
                     c"getScaledTouchSlop",
                 )?
                 .max(1) as f32;
+            let density=unsafe{env.app_resource_metrics(activity.0.ptr)}?.density;
             self.gesture.set(Some(Start {
+                density,
                 id,
                 x,
                 y,
                 threshold,
                 moved: false,
             }));
+            if pointer {capture(true)?;emit(Down,density)?;}
             return Ok(());
         }
         let Some(mut start) = prior.filter(|s| s.id == id) else {
             return Ok(());
         };
         let (dx, dy) = (x - start.x, y - start.y);
+        if pointer {
+            if action==1 {capture(false)?; return emit(Up,start.density);}
+            if !start.moved && dx.hypot(dy)>start.threshold {
+                if dy.abs()>dx.abs(){capture(false)?;return emit(Cancel,start.density);}
+                start.moved=true;
+            }
+            self.gesture.set(Some(start));return emit(Move,start.density);
+        }
         start.moved |= dx.hypot(dy) > start.threshold;
         if action == 2 {
             self.gesture.set(Some(start));

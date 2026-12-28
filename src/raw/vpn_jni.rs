@@ -3,7 +3,7 @@
 use super::*;
 
 impl<'a, 't> Jni<'a, 't> {
-    pub(super) fn call(
+    pub(in super::super) fn call(
         &self,
         receiver: Obj,
         class: &CStr,
@@ -13,7 +13,7 @@ impl<'a, 't> Jni<'a, 't> {
     ) -> Result<OwnedRef<'a, 't>> {
         self.call_ref(Some(receiver), class, name, sig, args)
     }
-    pub(super) fn static_call(
+    pub(in super::super) fn static_call(
         &self,
         class: &CStr,
         name: &CStr,
@@ -68,7 +68,7 @@ impl<'a, 't> Jni<'a, 't> {
             )
         }
     }
-    pub(super) fn number(
+    pub(in super::super) fn number(
         &self,
         receiver: Obj,
         class: &CStr,
@@ -100,7 +100,7 @@ impl<'a, 't> Jni<'a, 't> {
         }
         Ok(value)
     }
-    pub(super) fn keep(&self, p: Obj) -> Result<Global> {
+    pub(in super::super) fn keep(&self, p: Obj) -> Result<Global> {
         let env = self.0;
         let table = env.ready_table()?;
         // SAFETY: duplicate the borrowed service parameter, never adopt it.
@@ -115,10 +115,10 @@ impl<'a, 't> Jni<'a, 't> {
         };
         vm()?.keep_instance(&local)
     }
-    pub(super) fn list_len(&self, list: Obj) -> Result<i32> {
+    pub(in super::super) fn list_len(&self, list: Obj) -> Result<i32> {
         self.number(list, c"java/util/List", c"size", c"()I", &[])
     }
-    pub(super) fn list_get(&self, list: Obj, i: i32) -> Result<OwnedRef<'a, 't>> {
+    pub(in super::super) fn list_get(&self, list: Obj, i: i32) -> Result<OwnedRef<'a, 't>> {
         self.call(
             list,
             c"java/util/List",

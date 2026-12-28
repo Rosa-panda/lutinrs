@@ -1,0 +1,178 @@
+//! TextView styling; ranges passed to Spannable use UTF-16 code units.
+use super::*;
+use crate::ui::FontWeight;
+const FACE: &CStr = c"android/graphics/Typeface";
+const SPANNABLE: &CStr = c"android/text/SpannableString";
+fn family(mono: bool, weight: FontWeight) -> &'static str {
+    if mono {
+        return "monospace";
+    }
+    match weight {
+        FontWeight::Light => "sans-serif-light",
+        FontWeight::Medium => "sans-serif-medium",
+        _ => "sans-serif",
+    }
+}
+impl<'a, 't> Jni<'a, 't> {
+    fn face(&self, mono: bool, weight: FontWeight) -> Result<OwnedRef<'a, 't>> {
+        let numeric = self.0.android_api_level()? >= 28;
+        let family = new_key(
+            self.0,
+            family(mono, if numeric { FontWeight::Regular } else { weight }),
+        )?;
+        let base = self.static_object(
+            FACE,
+            c"create",
+            c"(Ljava/lang/String;I)Landroid/graphics/Typeface;",
+            &[
+                obj(family.ptr),
+                int((!numeric && weight == FontWeight::Bold) as i32),
+            ],
+        )?;
+        if numeric && weight != FontWeight::Regular {
+            self.static_object(
+                FACE,
+                c"create",
+                c"(Landroid/graphics/Typeface;IZ)Landroid/graphics/Typeface;",
+                &[obj(base.ptr), int(weight as i32), flag(false)],
+            )
+        } else {
+            Ok(base)
+        }
+    }
+    pub(super) fn typeface(&self, p: Obj, n: &Node) -> Result<()> {
+        let face = self.face(n.mono, n.font_weight)?;
+        self.void(
+            p,
+            TEXT,
+            c"setTypeface",
+            c"(Landroid/graphics/Typeface;)V",
+            &[obj(face.ptr)],
+        )
+    }
+    pub(super) fn typography(&self, p: Obj, old: Option<&Node>, n: &Node) -> Result<()> {
+        let face_changed = old.is_none_or(|a| {
+            a.font_weight != n.font_weight || a.mono != n.mono || a.multiline != n.multiline
+        });
+        if face_changed {
+            self.typeface(p, n)?;
+        }
+        if n.tabular != old.is_some_and(|a| a.tabular) {
+            let digits = new_key(self.0, "'tnum' 1")?;
+            self.void(
+                p,
+                TEXT,
+                c"setFontFeatureSettings",
+                c"(Ljava/lang/String;)V",
+                &[if n.tabular { obj(digits.ptr) } else { null() }],
+            )?;
+        }
+        if (n.line_height.is_some() || old.is_some_and(|a| a.line_height.is_some()))
+            && (face_changed
+                || old.is_none_or(|a| a.size != n.size || a.line_height != n.line_height))
+        {
+            self.void(
+                p,
+                TEXT,
+                c"setLineSpacing",
+                c"(FF)V",
+                &[float(0.), float(1.)],
+            )?;
+            if let Some(height) = n.line_height {
+                let class = self.0.find_class(TEXT)?;
+                let method = method_id(
+                    self.0,
+                    &class,
+                    c"getTextSize",
+                    c"()F",
+                    "TextView.getTextSize",
+                )?;
+                let table = self.0.ready_table()?;
+                // SAFETY: no-argument float getter on the same TextView.
+                let px = unsafe {
+                    addr_of!((*table).call_float_method_a)
+                        .read()
+                        .ok_or(Error::MissingFunction("CallFloatMethodA"))?(
+                        self.0.ptr.as_ptr(),
+                        p.as_ptr(),
+                        method.as_ptr(),
+                        ptr::null(),
+                    )
+                };
+                if self.0.exception_pending()? {
+                    return Err(Error::PendingException);
+                }
+                let extra = (height * px / n.size.max(1.)).round()
+                    - self.integer(p, TEXT, c"getLineHeight")? as f32;
+                self.void(
+                    p,
+                    TEXT,
+                    c"setLineSpacing",
+                    c"(FF)V",
+                    &[float(extra), float(1.)],
+                )?;
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn content(&self, p: Obj, n: &Node) -> Result<()> {
+        if n.spans.is_empty() {
+            return self.string(p, c"setText", &n.text);
+        }
+        let s = new_key(self.0, &n.text)?;
+        let rich = self.construct(SPANNABLE, c"(Ljava/lang/CharSequence;)V", &[obj(s.ptr)])?;
+        let mut start = 0;
+        let numeric = self.0.android_api_level()? >= 28;
+        for span in &n.spans {
+            if span.text.is_empty() {
+                continue;
+            }
+            let end = start + span.text.encode_utf16().count() as i32;
+            let apply = |v: OwnedRef<'_, '_>| {
+                self.void(
+                    rich.ptr,
+                    SPANNABLE,
+                    c"setSpan",
+                    c"(Ljava/lang/Object;III)V",
+                    &[obj(v.ptr), int(start), int(end), int(33)],
+                )
+            };
+            if let Some(color) = span.color {
+                apply(self.construct(
+                    c"android/text/style/ForegroundColorSpan",
+                    c"(I)V",
+                    &[int(color as i32)],
+                )?)?;
+            }
+            if let Some(weight) = span.weight {
+                let ty = c"android/text/style/TypefaceSpan";
+                if numeric {
+                    let face = self.face(n.mono, weight)?;
+                    apply(self.construct(
+                        ty,
+                        c"(Landroid/graphics/Typeface;)V",
+                        &[obj(face.ptr)],
+                    )?)?;
+                } else {
+                    let name = new_key(self.0, family(n.mono, weight))?;
+                    apply(self.construct(ty, c"(Ljava/lang/String;)V", &[obj(name.ptr)])?)?;
+                    if weight == FontWeight::Bold {
+                        apply(self.construct(
+                            c"android/text/style/StyleSpan",
+                            c"(I)V",
+                            &[int(1)],
+                        )?)?;
+                    }
+                }
+            }
+            start = end;
+        }
+        self.void(
+            p,
+            TEXT,
+            c"setText",
+            c"(Ljava/lang/CharSequence;)V",
+            &[obj(rich.ptr)],
+        )
+    }
+}

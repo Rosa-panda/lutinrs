@@ -1,4 +1,20 @@
 //! Stream a new app-local file and publish it with directory-relative rename.
+//!
+//! For a small document in an existing application-private directory, call on
+//! a worker thread. No storage permission is required. Use a single file name,
+//! never an untrusted path. Use `begin` instead for streaming large data.
+//!
+//! ```no_run
+//! # #[cfg(target_os = "android")]
+//! fn preferences(files_dir: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+//!     use lutin_android_bridge::native::AtomicAppFile;
+//!     let dir = std::fs::File::open(files_dir)?;
+//!     AtomicAppFile::save(&dir, "theme", b"dark")?;
+//!     let theme = AtomicAppFile::read(&dir, "theme", 32)?;
+//!     assert_eq!(theme, b"dark");
+//!     Ok(())
+//! }
+//! ```
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::{
     ffi::{c_char, CString, OsStr},
@@ -317,16 +333,22 @@ fn open_beneath(
 /// and unsupported filesystems fail; never fall back to an overwriting rename.
 #[cfg(target_os = "android")]
 pub fn rename_noreplace(from: &std::path::Path, to: &std::path::Path) -> io::Result<()> {
-    use std::ffi::c_long;
     const CWD: i32 = -100;
     let from = CString::new(from.as_os_str().as_bytes())?;
     let to = CString::new(to.as_os_str().as_bytes())?;
-    // SAFETY: both NUL-terminated paths live through this syscall. Prefer the
-    // public API 30 function; pre-30 Bionic lacks its wrapper. Numbers are
-    // __NR_renameat2 from the Android NDK's per-ABI <sys/syscall.h>.
+    // SAFETY: CString names remain live through the call.
+    unsafe { rename_new_at(CWD, from.as_ptr(), to.as_ptr()) }
+}
+
+// SAFETY: both names must be live, NUL-terminated strings.
+#[cfg(target_os = "android")]
+unsafe fn rename_new_at(dir: i32, from: *const c_char, to: *const c_char) -> io::Result<()> {
+    use std::ffi::c_long;
+    // SAFETY: fixed ABI, live directory and names. API 26–29 lack the libc
+    // wrapper; reuse the same Linux no-replace operation, not a check-rename.
     let status = unsafe {
         if let Some(rename) = rename_noreplace_api() {
-            rename(CWD, from.as_ptr(), CWD, to.as_ptr(), RENAME_NOREPLACE)
+            rename(dir, from, dir, to, RENAME_NOREPLACE)
         } else {
             unsafe extern "C" {
                 fn syscall(number: c_long, ...) -> c_long;
@@ -342,14 +364,14 @@ pub fn rename_noreplace(from: &std::path::Path, to: &std::path::Path) -> io::Res
             } else {
                 return Err(io::ErrorKind::Unsupported.into());
             };
-            syscall(nr, CWD, from.as_ptr(), CWD, to.as_ptr(), RENAME_NOREPLACE) as i32
+            syscall(nr as c_long, dir, from, dir, to, RENAME_NOREPLACE) as i32
         }
     };
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    rename_result(status)
+}
+
+fn rename_result(status: i32) -> io::Result<()> {
+    if status == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
 fn entry_name(target: &OsStr) -> io::Result<CString> {
@@ -687,6 +709,36 @@ fn probe_pipe_after_limit(
 }
 
 impl<'directory> AtomicAppFile<'directory> {
+    /// Read one regular app file, rejecting links, paths and contents over
+    /// `max_bytes`. Missing files return `NotFound`, never an empty default.
+    pub fn read(directory: &File, name: &str, max_bytes: usize) -> io::Result<Vec<u8>> {
+        use std::io::Read;
+        let file = open_published_app_file(directory, OsStr::new(name))?;
+        let mut bytes = Vec::new();
+        file.take((max_bytes as u64).saturating_add(1)).read_to_end(&mut bytes)?;
+        if bytes.len() > max_bytes {
+            return Err(io::Error::new(io::ErrorKind::FileTooLarge, "app file exceeds max_bytes"));
+        }
+        Ok(bytes)
+    }
+
+    /// Publish complete bytes, replacing the named entry. A directory sync
+    /// error after publication is reported as `PublishedButUnsynced`.
+    pub fn save(directory: &'directory File, name: &str, bytes: &[u8]) -> Result<(), AtomicFileCommitError> {
+        Self::stage_bytes(directory, name, bytes)?.commit()
+    }
+
+    /// Like `save`, but never replace an existing entry, even in a race.
+    #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+    pub fn save_new(directory: &'directory File, name: &str, bytes: &[u8]) -> Result<(), AtomicFileCommitError> {
+        Self::stage_bytes(directory, name, bytes)?.commit_if_absent()
+    }
+
+    fn stage_bytes(directory: &'directory File, name: &str, bytes: &[u8]) -> Result<Self, AtomicFileCommitError> {
+        let mut stage = Self::begin(directory, OsStr::new(name)).map_err(AtomicFileCommitError::BeforePublish)?;
+        stage.write_all(bytes).map_err(AtomicFileCommitError::BeforePublish)?;
+        Ok(stage)
+    }
     /// Stream to a new private file without opening the target for writing.
     /// Target is one relative entry, never a path or a followed symlink.
     pub fn begin(directory: &'directory File, target: &OsStr) -> io::Result<Self> {
@@ -1391,9 +1443,9 @@ impl<'directory> AtomicAppFile<'directory> {
     /// sync the directory. A post-publication error must not be treated as
     /// a rollback. This uses the local filesystem's guarantees.
     pub fn commit(self) -> Result<(), AtomicFileCommitError> {
-        self.commit_using(|directory, from, to| {
+        self.commit_using_checked(|_| Ok(()), |directory, from, to| {
             // SAFETY: relative names in a live caller-owned directory.
-            unsafe { renameat(directory, from, directory, to) }
+            rename_result(unsafe { renameat(directory, from, directory, to) })
         })
     }
 
@@ -1432,44 +1484,27 @@ impl<'directory> AtomicAppFile<'directory> {
     fn commit_if_absent_using<T>(
         self, check: impl FnOnce(&File) -> io::Result<T>,
     ) -> Result<T, AtomicFileCommitError> {
-        #[cfg(target_os = "android")]
-        let rename = rename_noreplace_api().ok_or_else(|| {
-            AtomicFileCommitError::BeforePublish(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "renameat2 unavailable",
-            ))
-        })?;
-        #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        let rename = renameat2;
         self.commit_using_checked(check, |directory, from, to| {
-            // SAFETY: same-directory validated entries and the fixed
-            // public NDK flag. The target itself is not followed.
-            unsafe { rename(directory, from, directory, to, RENAME_NOREPLACE) }
+            // SAFETY: same-directory validated entries, held alive by the stage.
+            #[cfg(target_os = "android")]
+            unsafe { rename_new_at(directory, from, to) }
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            rename_result(unsafe { renameat2(directory, from, directory, to, RENAME_NOREPLACE) })
         })
-    }
-
-    fn commit_using(
-        self,
-        rename: impl FnOnce(i32, *const c_char, *const c_char) -> i32,
-    ) -> Result<(), AtomicFileCommitError> {
-        self.commit_using_checked(|_| Ok(()), rename)
     }
 
     fn commit_using_checked<T>(
         mut self,
         check: impl FnOnce(&File) -> io::Result<T>,
-        rename: impl FnOnce(i32, *const c_char, *const c_char) -> i32,
+        rename: impl FnOnce(i32, *const c_char, *const c_char) -> io::Result<()>,
     ) -> Result<T, AtomicFileCommitError> {
         self.file
             .sync_all()
             .map_err(AtomicFileCommitError::BeforePublish)?;
         let checked = check(&self.file).map_err(AtomicFileCommitError::BeforePublish)?;
         let directory = self.directory.as_raw_fd();
-        if rename(directory, self.stage.as_ptr(), self.target.as_ptr()) != 0 {
-            return Err(AtomicFileCommitError::BeforePublish(
-                io::Error::last_os_error(),
-            ));
-        }
+        rename(directory, self.stage.as_ptr(), self.target.as_ptr())
+            .map_err(AtomicFileCommitError::BeforePublish)?;
         self.unpublished = false;
         self.directory
             .sync_all()
