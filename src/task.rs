@@ -32,6 +32,27 @@ struct Shared {
 #[derive(Clone)]
 pub struct Waker(Arc<Shared>);
 
+/// Process-scoped work may finish after its service or original UI has gone.
+/// Keep only a weak reference to the most recently resumed UI's dispatcher.
+#[cfg(any(target_os = "android", test))]
+pub(crate) struct UiWatch(Mutex<std::sync::Weak<Shared>>);
+
+#[cfg(any(target_os = "android", test))]
+impl UiWatch {
+    pub(crate) const fn new() -> Self {
+        Self(Mutex::new(std::sync::Weak::new()))
+    }
+    pub(crate) fn watch(&self, waker: &Waker) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&waker.0);
+    }
+    pub(crate) fn wake(&self) {
+        let target = self.0.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
+        if let Some(target) = target {
+            Waker(target).wake();
+        }
+    }
+}
+
 impl fmt::Debug for Waker {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Waker")
@@ -225,6 +246,24 @@ mod tests {
             assert!(Instant::now() < end, "timed out");
             std::thread::yield_now();
         }
+    }
+
+    #[test]
+    fn late_completion_notifies_the_current_ui_without_retaining_it() {
+        let watch = UiWatch::new();
+        let (old, stopped) = counting();
+        watch.watch(&old);
+        watch.wake();
+        old.begin_delivery();
+        let (current, finished) = counting();
+        watch.watch(&current);
+        watch.wake();
+        assert_eq!(stopped.load(Ordering::SeqCst), 1);
+        assert_eq!(finished.load(Ordering::SeqCst), 1);
+        current.begin_delivery();
+        drop(current);
+        watch.wake();
+        assert_eq!(finished.load(Ordering::SeqCst), 1);
     }
 
     #[test]

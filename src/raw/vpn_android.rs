@@ -74,7 +74,6 @@ struct Session {
     java: Option<Arc<Global>>,
     wake: Option<Stop>,
     stopping: Option<&'static str>,
-    ui: Waker,
 }
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -91,12 +90,9 @@ fn attached<T>(run: impl FnOnce(&Jni<'_, '_>) -> Result<T>) -> Result<T> {
         result
     })?
 }
+static UI: crate::task::UiWatch = crate::task::UiWatch::new();
 pub(super) fn watch(waker: &Waker) {
-    for lane in [&TUNNEL, &WORK] {
-        if let Some(s) = lock(&lane.active).as_mut() {
-            s.ui = waker.clone();
-        }
-    }
+    UI.watch(waker);
 }
 impl Frame<'_, '_> {
     pub(super) fn request_consent(&self) -> Result<bool> {
@@ -179,7 +175,6 @@ impl Frame<'_, '_> {
                 java: None,
                 wake: None,
                 stopping: None,
-                ui: self.waker(),
             });
             *lock(lane.state) = ServiceState::Starting;
         }
@@ -288,13 +283,12 @@ impl Lane {
 impl Ticket {
     fn running(self) -> bool {
         let slot = lock(&self.lane.active);
-        let Some(s) = slot.as_ref().filter(|s| s.ticket.id == self.id) else {
+        if slot.as_ref().is_none_or(|s| s.ticket.id != self.id) {
             return false;
-        };
+        }
         *lock(self.lane.state) = ServiceState::Running;
-        let ui = s.ui.clone();
         drop(slot);
-        ui.wake();
+        UI.wake();
         true
     }
     fn request_stop(self, reason: &'static str) {
@@ -314,17 +308,20 @@ impl Ticket {
         };
         s.stopping = Some(reason);
         let wake = s.wake.take();
-        let ui = s.ui.clone();
         drop(slot);
         if let Some(wake) = wake {
             wake();
         }
-        ui.wake();
+        UI.wake();
     }
     fn finish(self, reason: Option<&str>, destroyed: bool) {
         let session = {
             let mut slot = lock(&self.lane.active);
             let Some(s) = slot.as_ref().filter(|s| s.ticket.id == self.id) else {
+                // onDestroy/onTimeout can remove the service before its worker
+                // sends the result. Wake the current UI without touching a successor.
+                drop(slot);
+                UI.wake();
                 return;
             };
             // Serialize stopForeground against re-start on the same Service.
@@ -353,7 +350,7 @@ impl Ticket {
             if let Some(wake) = s.wake {
                 wake();
             }
-            s.ui.wake();
+            UI.wake();
         }
     }
     fn run(self, java: Arc<Global>, job: Job) {
