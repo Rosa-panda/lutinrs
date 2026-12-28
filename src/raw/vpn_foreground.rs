@@ -91,14 +91,22 @@ struct Run<S, T> {
 /// another task. Process death still requires application-specific recovery.
 pub struct Session<S, T>(Mutex<Option<Run<S, T>>>);
 impl<S, T> Default for Session<S, T> {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 impl<S, T> Session<S, T> {
-    pub const fn new() -> Self { Self(Mutex::new(None)) }
+    pub const fn new() -> Self {
+        Self(Mutex::new(None))
+    }
     /// Shared progress/control object, including during shutdown and until
     /// the result is consumed. Dropping it never stops the worker.
     pub fn attach(&self) -> Option<Arc<S>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|r| r.shared.clone())
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|r| r.shared.clone())
     }
     /// Never let an obsolete Activity take a new invocation's result.
     pub fn poll(&self, shared: &Arc<S>) -> Option<Result<T, crate::task::TaskLost>> {
@@ -122,17 +130,28 @@ impl<S: Send + Sync + 'static, T: Send + 'static> Session<S, T> {
     /// Dispatches to the service's existing worker thread. No extra thread
     /// or Activity reference. `None` means busy or not dispatched.
     pub fn start(
-        &self, ui: &super::Ui<'_>, kind: ServiceType, note: ForegroundNotification,
-        state: S, run: impl FnOnce(ForegroundService, Arc<S>) -> T + Send + 'static,
+        &self,
+        ui: &super::Ui<'_>,
+        kind: ServiceType,
+        note: ForegroundNotification,
+        state: S,
+        run: impl FnOnce(ForegroundService, Arc<S>) -> T + Send + 'static,
     ) -> Option<Arc<S>> {
         let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if slot.is_some() { return None; }
+        if slot.is_some() {
+            return None;
+        }
         let shared = Arc::new(state);
         let worker = shared.clone();
         let (tx, result) = std::sync::mpsc::sync_channel(1);
-        *slot = Some(Run { shared: shared.clone(), result });
+        *slot = Some(Run {
+            shared: shared.clone(),
+            result,
+        });
         drop(slot);
-        if ui.start_foreground(kind, note, move |service| { let _ = tx.send(run(service, worker)); }) {
+        if ui.start_foreground(kind, note, move |service| {
+            let _ = tx.send(run(service, worker));
+        }) {
             Some(shared)
         } else {
             let _ = self.poll(&shared);

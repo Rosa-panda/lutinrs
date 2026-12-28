@@ -191,7 +191,7 @@ impl Frame<'_, '_> {
             &[obj(intent.ptr)],
         ) {
             report(self.j.0, &e);
-            ticket.finish("前台服务启动失败", false);
+            ticket.finish(Some("前台服务启动失败"), false);
             return Err(Error::InvalidServiceRequest);
         }
         self.waker().wake();
@@ -259,7 +259,7 @@ impl Lane {
         });
         if let Err(e) = result {
             report(j.0, &e);
-            ticket.finish("前台服务启动失败", false);
+            ticket.finish(Some("前台服务启动失败"), false);
             j.void(this, SERVICE, c"stopSelf", c"(I)V", &[int(start)])?;
         }
         Ok(())
@@ -279,7 +279,7 @@ impl Lane {
             // SAFETY: both instances are live in this frame. A late onDestroy
             // from a previous Service must not touch its successor.
             if unsafe { j.0.is_same_object(owner.0.ptr, this)? } {
-                ticket.finish(reason, destroyed);
+                ticket.finish(Some(reason), destroyed);
             }
         }
         Ok(())
@@ -302,19 +302,26 @@ impl Ticket {
         // publishes. Destruction, timeout and VPN revocation still tear down
         // immediately. An ordinary worker must cooperate and return promptly.
         if !std::ptr::eq(self.lane, &WORK) {
-            self.finish(reason, false);
+            self.finish(Some(reason), false);
             return;
         }
         let mut slot = lock(&self.lane.active);
-        let Some(s) = slot.as_mut().filter(|s| s.ticket.id == self.id && s.stopping.is_none()) else {return};
+        let Some(s) = slot
+            .as_mut()
+            .filter(|s| s.ticket.id == self.id && s.stopping.is_none())
+        else {
+            return;
+        };
         s.stopping = Some(reason);
         let wake = s.wake.take();
         let ui = s.ui.clone();
         drop(slot);
-        if let Some(wake) = wake { wake(); }
+        if let Some(wake) = wake {
+            wake();
+        }
         ui.wake();
     }
-    fn finish(self, reason: &str, destroyed: bool) {
+    fn finish(self, reason: Option<&str>, destroyed: bool) {
         let session = {
             let mut slot = lock(&self.lane.active);
             let Some(s) = slot.as_ref().filter(|s| s.ticket.id == self.id) else {
@@ -336,14 +343,16 @@ impl Ticket {
                     });
                 }
             }
-            let reason = if reason == "任务已结束" { s.stopping.unwrap_or(reason) } else { reason };
+            let reason = reason.or(s.stopping).unwrap_or("任务已结束");
             *lock(self.lane.state) = ServiceState::Stopped(reason.into());
             slot.take()
         };
         // Never invoke application code or drop closures under the session lock.
         if let Some(s) = session {
             drop(s.pending);
-            if let Some(wake) = s.wake { wake(); }
+            if let Some(wake) = s.wake {
+                wake();
+            }
             s.ui.wake();
         }
     }
@@ -363,9 +372,9 @@ impl Ticket {
         }));
         self.finish(
             match result {
-                Ok(Ok(())) => "任务已结束",
-                Ok(Err(_)) => "无法建立 VPN 隧道",
-                Err(_) => "工作线程异常",
+                Ok(Ok(())) => None,
+                Ok(Err(_)) => Some("无法建立 VPN 隧道"),
+                Err(_) => Some("工作线程异常"),
             },
             false,
         );
@@ -424,7 +433,10 @@ impl Control for Ticket {
     }
     fn on_stop(&self, wake: Stop) {
         let mut slot = lock(&self.lane.active);
-        if let Some(s) = slot.as_mut().filter(|s| s.ticket.id == self.id && s.stopping.is_none()) {
+        if let Some(s) = slot
+            .as_mut()
+            .filter(|s| s.ticket.id == self.id && s.stopping.is_none())
+        {
             let old = s.wake.replace(wake);
             drop(slot);
             drop(old);
