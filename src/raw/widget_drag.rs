@@ -11,10 +11,10 @@ pub(super) struct Start {
     threshold: f32,
 }
 impl Jni<'_, '_> {
-    fn integer(&self, receiver: Obj, class: &CStr, name: &CStr) -> Result<i32> {
+    pub(super) fn integer(&self, receiver: Obj, class: &CStr, name: &CStr) -> Result<i32> {
         let env = self.0;
         let ty = env.find_class(class)?;
-        let method = method_id(env, &ty, name, c"()I", "touch getter")?;
+        let method = method_id(env, &ty, name, c"()I", "UI integer getter")?;
         let table = env.ready_table()?;
         // SAFETY: zero-arg integer getter on the matching callback argument.
         let n = unsafe {

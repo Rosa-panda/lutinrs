@@ -18,7 +18,23 @@ const BUTTON: &CStr = c"android/widget/Button";
 const PARAMS: &CStr = c"android/widget/LinearLayout$LayoutParams";
 const FRAME_PARAMS: &CStr = c"android/widget/FrameLayout$LayoutParams";
 
+fn find(node: &Node, id: i32) -> Option<&Node> {
+    if node.id == id {
+        Some(node)
+    } else {
+        node.children.iter().find_map(|child| find(child, id))
+    }
+}
 impl State {
+    pub(super) fn search_button(&self, id: i32) -> Option<i32> {
+        // Resolve against the current declaration, not the one that built the view.
+        let mounted = self.mounted.try_borrow().ok()?;
+        let (_, tree, ..) = mounted.as_ref()?;
+        let edit = find(tree, id)?;
+        let target = edit.search_action;
+        (edit.enabled && target > 0 && find(tree, target).is_none_or(|n| n.enabled))
+            .then_some(target)
+    }
     pub(super) fn count_written(&self, id: i32, count: u32) {
         fn update(n: &mut Node, id: i32, count: u32) -> bool {
             if let Kind::List { count: old, .. } = &mut n.kind {
@@ -510,6 +526,12 @@ impl<'a, 't> Layout<'a, 't> {
                             &[int(((b.color & 0xffffff) | 0x88000000) as i32)],
                         )?;
                     }
+                    if (a.search_action > 0) != (b.search_action > 0) {
+                        self.frame().bind_search(p, b.search_action > 0)?;
+                        if j.focus_method(p, c"hasFocus")? {
+                            self.frame().restart_input(p)?;
+                        }
+                    }
                     if a.multiline != b.multiline {
                         j.void(p, TEXT, c"setSingleLine", c"(Z)V", &[flag(!b.multiline)])?;
                         j.void(
@@ -601,7 +623,7 @@ impl<'a, 't> Layout<'a, 't> {
                 Op::Remove(i, old) => {
                     let v = j.child(p, *i)?;
                     if j.focus_method(v.ptr, c"hasFocus")? {
-                        self.frame().hide_keyboard()?;
+                        self.frame().hide_keyboard();
                     }
                     self.screen.lists.remove(old);
                     j.void(p, GROUP, c"removeViewAt", c"(I)V", &[int(*i as i32)])?;
@@ -754,6 +776,9 @@ impl<'a, 't> Layout<'a, 't> {
                 &[obj(self.keys)],
             )?;
         }
+        if n.search_action > 0 {
+            self.frame().bind_search(p, true)?;
+        }
         if clickable && n.enabled && n.draggable {
             self.drag(p, true)?;
         }
@@ -807,13 +832,6 @@ impl<'a, 't> Frame<'a, 't> {
         }
     }
     fn restore_inputs(&self, node: &mut Node, old: &Node) {
-        fn find(node: &Node, id: i32) -> Option<&Node> {
-            if node.id == id {
-                Some(node)
-            } else {
-                node.children.iter().find_map(|child| find(child, id))
-            }
-        }
         if node.id > 0 && matches!(node.kind, Kind::Edit | Kind::List { .. }) {
             if let Some(prev) = find(old, node.id).filter(|prev| prev.key == node.key) {
                 match (&prev.kind, &mut node.kind) {
@@ -832,17 +850,6 @@ impl<'a, 't> Frame<'a, 't> {
         for child in &mut node.children {
             self.restore_inputs(child, old);
         }
-    }
-    fn hide_keyboard(&self) -> Result<()> {
-        let env = self.j.0;
-        if self.screen.resumed.get() {
-            if let Some(main) = env.android_main_thread()? {
-                if let Err(e) = unsafe { main.request_ime_visibility(self.activity, false) } {
-                    report(env, &e);
-                }
-            }
-        }
-        Ok(())
     }
     pub(super) fn render(&self, node: Node) -> Result<()> {
         self.reconcile(node, false)
@@ -927,7 +934,7 @@ impl<'a, 't> Frame<'a, 't> {
                 self.restore_inputs(&mut saved, &previous);
                 restored = Some(saved);
             } else {
-                self.hide_keyboard()?;
+                self.hide_keyboard();
             }
         }
         self.screen.lists.reset();

@@ -157,6 +157,7 @@ pub(crate) trait Platform {
     fn files_dir(&self) -> &Path;
     fn read(&self, id: i32) -> Option<String>;
     fn set_text(&self, id: i32, text: &str);
+    fn hide_keyboard(&self) {}
     fn list_changed(&self, _id: i32, _count: u32) {}
     fn list_scroll_to(&self, _id: i32, _index: u32) {}
     fn list_at_end(&self, _id: i32) -> bool { false }
@@ -249,6 +250,10 @@ impl Ui<'_> {
     pub fn set_text(&self, id: i32, text: &str) {
         self.0.set_text(id, text)
     }
+    /// Request that Android hide the soft keyboard without clearing focus or input.
+    pub fn hide_keyboard(&self) {
+        self.0.hide_keyboard()
+    }
     /// Publish a new row count or invalidate visible rows without replacing the list.
     pub fn list_changed(&self, id: i32, count: u32) {
         self.0.list_changed(id, count)
@@ -325,6 +330,7 @@ pub struct Node {
     pub(crate) bold: bool,
     pub(crate) mono: bool,
     pub(crate) multiline: bool,
+    pub(crate) search_action: i32,
     pub(crate) lines: i32,
     pub(crate) enabled: bool,
     pub(crate) draggable: bool,
@@ -351,6 +357,7 @@ impl Node {
             bold: false,
             mono: false,
             multiline: false,
+            search_action: 0,
             lines: 0,
             enabled: true,
             draggable: false,
@@ -420,6 +427,14 @@ impl Node {
             padding: (8, 10),
             ..Self::new(Kind::Edit)
         }
+    }
+    /// On a single-line editor, send Search or Enter to `App::click` with
+    /// this positive action ID. Use `Ui::hide_keyboard` after a successful submit.
+    pub fn search_action(mut self, button_id: i32) -> Self {
+        if matches!(self.kind, Kind::Edit) && !self.multiline {
+            self.search_action = button_id.max(0);
+        }
+        self
     }
     /// A centered, aspect-preserving image. Give the view a finite area.
     pub fn image(picture: Picture) -> Self {
@@ -493,6 +508,7 @@ impl Node {
     }
     pub fn multiline(mut self) -> Self {
         self.multiline = true;
+        self.search_action = 0;
         self
     }
     pub fn lines(mut self, v: i32) -> Self {

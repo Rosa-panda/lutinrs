@@ -126,18 +126,15 @@ impl<'a, 't> Jni<'a, 't> {
         )
     }
     fn lookup(&self, activity: Obj, id: i32) -> Result<OwnedRef<'a, 't>> {
+        self.activity_object(activity, c"findViewById", c"(I)Landroid/view/View;", int(id))
+    }
+    fn activity_object(&self, activity: Obj, name: &CStr, sig: &CStr, arg: JValue) -> Result<OwnedRef<'a, 't>> {
         let env = self.0;
         let ty = env.find_class(ACTIVITY)?;
-        let method = method_id(
-            env,
-            &ty,
-            c"findViewById",
-            c"(I)Landroid/view/View;",
-            "findViewById",
-        )?;
+        let method = method_id(env, &ty, name, sig, "Activity object getter")?;
         let table = env.ready_table()?;
-        let args = [int(id)];
-        // SAFETY: this Activity owns the view hierarchy, use a local ref only.
+        let args = [arg];
+        // SAFETY: the Activity and single argument match the fixed descriptor.
         unsafe {
             let call = addr_of!((*table).call_object_method_a)
                 .read()
@@ -151,7 +148,7 @@ impl<'a, 't> Jni<'a, 't> {
                 method.as_ptr(),
                 args.as_ptr(),
             );
-            env.owned_ref(p, delete, "findViewById")
+            env.owned_ref(p, delete, "Activity object getter")
         }
     }
     fn text_view(&self, activity: Obj, id: i32) -> Result<OwnedRef<'a, 't>> {
@@ -323,6 +320,11 @@ impl Platform for Frame<'_, '_> {
         })();
         result.map_err(|e| report(self.j.0, &e)).ok()
     }
+    fn hide_keyboard(&self) {
+        if let Err(e) = self.dismiss_ime() {
+            report(self.j.0, &e);
+        }
+    }
     fn set_text(&self, id: i32, text: &str) {
         if let Err(e) = self
             .j
@@ -338,6 +340,8 @@ impl Platform for Frame<'_, '_> {
 
 #[path = "widget_drag.rs"]
 mod drag;
+#[path = "widget_ime.rs"]
+mod ime;
 #[path = "widget_layout.rs"]
 mod layout;
 #[path = "widget_list.rs"]
@@ -358,6 +362,7 @@ struct Screen {
     click: Global,
     ticker: Global,
     keys: Global,
+    search: std::cell::OnceCell<Global>,
     touch: RefCell<Option<Global>>,
     gesture: Cell<Option<drag::Start>>,
     lists: list::Lists,
@@ -487,6 +492,7 @@ impl Screen {
             click,
             ticker,
             keys,
+            search: std::cell::OnceCell::new(),
             touch: RefCell::new(None),
             gesture: Cell::new(None),
             lists: list::Lists::default(),
@@ -700,6 +706,7 @@ impl<A: App + Default> NativeActivityHandler for UiHost<A> {
 enum Event {
     Row(Obj, u32, bool),
     Click(Obj),
+    Search(Obj),
     Drag(Obj, f32, f32),
     Tick,
     Wake,
@@ -792,6 +799,10 @@ fn deliver(env: &Env<'_>, receiver: Obj, event: Event) -> Result<()> {
             match event {
                 Event::Row(_, _, long) => screen.lists.accepts(env, receiver, long)?,
                 Event::Drag(..) => screen.is_touch_receiver(env, receiver)?,
+                Event::Search(_) => match screen.search.get() {
+                    Some(listener) => env.is_same_object(listener.local(env)?.0.ptr, receiver)?,
+                    None => false,
+                },
                 Event::Click(_) => env.is_same_object(screen.click.local(env)?.0.ptr, receiver)?,
                 Event::Wake => screen.wake.is(env, receiver)?,
                 Event::Tick => env.is_same_object(screen.ticker.local(env)?.0.ptr, receiver)?,
@@ -830,25 +841,17 @@ fn deliver(env: &Env<'_>, receiver: Obj, event: Event) -> Result<()> {
                 let Some(id) = screen.lists.clicked(env, view, index)? else { return Ok(()); };
                 if long { app.row_long_click(id, index, &ui) } else { app.row_click(id, index, &ui) }
             }
-            Event::Click(view) | Event::Drag(view, ..) => {
-                let class = env.find_class(VIEW)?;
-                let mid = method_id(env, &class, c"getId", c"()I", "View.getId")?;
-                let table = env.ready_table()?;
-                let id = unsafe {
-                    let call = addr_of!((*table).call_int_method_a)
-                        .read()
-                        .ok_or(Error::MissingFunction("CallIntMethodA"))?;
-                    call(env.ptr.as_ptr(), view.as_ptr(), mid.as_ptr(), ptr::null())
-                };
-                if env.exception_pending()? {
-                    return Err(Error::PendingException);
-                }
+            Event::Click(view) | Event::Search(view) | Event::Drag(view, ..) => {
+                let id = frame.j.integer(view, VIEW, c"getId")?;
                 // A delayed click from a removed layout must not hit its replacement.
                 let current = frame.j.lookup(frame.activity, id)?;
                 if !unsafe { env.is_same_object(current.ptr, view) }? {
                     return Ok(());
                 }
-                if let Event::Drag(_, dx, dy) = event {
+                if let Event::Search(_) = event {
+                    let Some(button) = screen.layout.search_button(id) else { return Ok(()); };
+                    app.click(button, &ui)
+                } else if let Event::Drag(_, dx, dy) = event {
                     app.drag(id, dx, dy, &ui)
                 } else {
                     app.click(id, &ui)

@@ -59,6 +59,7 @@ fn changed(a: &Node, b: &Node) -> bool {
         || a.bold != b.bold
         || a.mono != b.mono
         || a.multiline != b.multiline
+        || a.search_action != b.search_action
         || a.lines != b.lines
         || a.enabled != b.enabled
         || a.draggable != b.draggable

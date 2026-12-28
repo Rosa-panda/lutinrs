@@ -42,6 +42,10 @@ lutin_android_bridge::ui_app!(Counter);
 * Assign distinct IDs from `1..0x01000000`. A button, row or column with an
   ID is clickable. `Ui::read` returns the current native text. `set_text`
   updates one text widget. `copy` is for explicit user actions only.
+* `Node::edit(QUERY, text, hint).search_action(FIND)` sends a single-line
+  keyboard Search or Enter to the same `App::click(FIND, ui)` handler as the
+  search button. Read `ui.read(QUERY)` there. Call `ui.hide_keyboard()` after
+  successful submission; keep the editor available for invalid input.
 * `Update::Rebuild` compares the new description with the mounted tree.
   Use `.key(...)` for page identity and to distinguish siblings. Reused views
   can retain focus, drafts and scroll position; replacing a node can lose them.
