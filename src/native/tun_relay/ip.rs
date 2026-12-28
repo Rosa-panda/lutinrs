@@ -28,7 +28,7 @@ pub fn checksum(mut n: u64, b: &[u8]) -> u16 {
     }
     !(n as u16)
 }
-fn pseudo(a: IpAddr, b: IpAddr, p: u8, len: usize) -> u64 {
+pub fn pseudo(a: IpAddr, b: IpAddr, p: u8, len: usize) -> u64 {
     let n = len as u64 + p as u64;
     match (a, b) {
         (IpAddr::V4(a), IpAddr::V4(b)) => sum(sum(n, &a.octets()), &b.octets()),

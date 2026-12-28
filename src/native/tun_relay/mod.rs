@@ -2,15 +2,68 @@
 //! no offload headers). The caller owns routing and granting VPN access.
 //! Observer callbacks run in order on a separate bounded queue; if overloaded,
 //! forwarding takes priority and `RelayReport` records the gap.
+//!
+//! By default the relay forwards without inspecting payloads. `RelayHost::route`
+//! decides per connection: refuse it, simulate a slow or lossy network, or offer
+//! its content to `RelayHost::intercept`, which passes, drops, rewrites or
+//! answers it, now or minutes later from another thread. Paused connections are
+//! held by TCP flow control and bounded queues; the others are not affected.
+//!
+//! Content is what the app put on the wire: TLS stays encrypted. TCP content is
+//! a byte stream, so a message may span several items or share one.
+//!
+//! ```no_run
+//! use lutin_android_bridge::native::tun_relay::*;
+//! use std::{io, os::fd::{BorrowedFd, OwnedFd}, sync::Arc, time::Duration};
+//!
+//! struct Rules { slow: Shaper }
+//! impl RelayHost for Rules {
+//!     // On Android: `self.network.protect(fd)` of the tunnel, or traffic loops.
+//!     fn protect(&self, _: BorrowedFd<'_>) -> bool { true }
+//!     fn route(&self, flow: FlowInfo) -> Route {
+//!         match flow.remote.port() {
+//!             23 => Route::Reject,
+//!             80 => Route::Intercept(InterceptOptions::default()),
+//!             443 => Route::Shape(self.slow.clone()),
+//!             _ => Route::Forward,
+//!         }
+//!     }
+//!     fn intercept(&self, item: Content, reply: Reply) {
+//!         let verdict = if item.direction == Direction::Outbound && item.bytes.starts_with(b"GET /ads") {
+//!             Verdict::Respond(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_vec(), true)
+//!         } else if item.bytes.starts_with(b"HTTP/1.1 200") {
+//!             Verdict::Replace([b"HTTP/1.1 503", &item.bytes[12..]].concat())
+//!         } else {
+//!             Verdict::Pass
+//!         };
+//!         let _ = reply.respond(verdict); // Err: the connection ended meanwhile
+//!     }
+//!     fn modified(&self, m: Modification) {
+//!         println!("{} -> {} bytes", m.original.bytes.len(), m.bytes.len());
+//!     }
+//! }
+//! fn relay(tun: OwnedFd, stop: Arc<StopSignal>) -> io::Result<RelayReport> {
+//!     let slow = Shaper::new(Shape { delay: Duration::from_millis(200), ..Shape::default() })?;
+//!     TunRelay::run(tun, 1500, Arc::new(Rules { slow }), stop)
+//! }
+//! ```
 mod admit;
+mod control;
+use control::Gate;
+pub use control::{
+    Content, Direction, Fallback, InterceptOptions, Modification, Reply, Route, Shape, Shaper,
+    Verdict, MAX_DATAGRAM_PAYLOAD, MAX_STREAM_PAYLOAD,
+};
+use Direction::{Inbound, Outbound};
 mod ip;
+pub(super) use ip::{checksum, pseudo, u16_at};
 mod sys;
 mod tcp;
 #[cfg(test)]
 mod tests;
 use ip::{Fragments, Ip};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     fs::File,
     hash::BuildHasher,
     io::{self, Read, Write},
@@ -56,6 +109,23 @@ pub trait RelayHost: Send + Sync + 'static {
     fn allow(&self, _flow: FlowInfo) -> bool {
         true
     }
+    /// Richer form of `allow`, with the same thread and timing: also shape the
+    /// flow or offer its content to `intercept`. The default calls `allow`.
+    fn route(&self, flow: FlowInfo) -> Route {
+        if self.allow(flow) {
+            Route::Forward
+        } else {
+            Route::Reject
+        }
+    }
+    /// Content of a flow routed to `Route::Intercept`, in order and one item at
+    /// a time per direction. Runs on one of four worker threads: decide here,
+    /// or move `reply` elsewhere and return at once to wait for a person.
+    /// Dropping `reply` applies the flow's fallback.
+    fn intercept(&self, _item: Content, _reply: Reply) {}
+    /// After `Verdict::Replace` or `Verdict::Respond` took effect. Runs on the
+    /// observer thread, in order with `packet`.
+    fn modified(&self, _event: Modification) {}
     /// Runs on the observer thread. `outbound` means phone to network.
     fn packet(&self, _outbound: bool, _ip: &[u8], _flow: FlowInfo) {}
 }
@@ -76,6 +146,9 @@ pub struct RelayReport {
     /// An unavailable kernel counter is unknown, not zero.
     pub tun_dropped: u64,
     pub malformed: u64,
+    /// Contents replaced or answered by `intercept`.
+    pub modified: u64,
+    /// Flows refused by policy or limits, or disconnected by `intercept`.
     pub rejected: u64,
     pub socket_errors: u64,
     pub last_error: Option<String>,
@@ -108,16 +181,19 @@ impl StopSignal {
 const TUN: u64 = 1;
 const STOP: u64 = 2;
 const MAX_FLOWS: usize = 4096;
-struct Packet {
-    out: bool,
-    info: FlowInfo,
-    raw: Vec<u8>,
+enum Event {
+    Packet {
+        out: bool,
+        info: FlowInfo,
+        raw: Vec<u8>,
+    },
+    Modified(Modification),
 }
 struct Output {
     tun: File,
     mtu: usize,
     report: RelayReport,
-    tx: SyncSender<Packet>,
+    tx: SyncSender<Event>,
     pending: VecDeque<(Vec<u8>, Key, u64)>,
     fragment_id: u32,
     flow: u64,
@@ -144,10 +220,16 @@ impl Output {
             remote: k.remote,
             protocol: k.protocol,
         };
-        if self.tx.try_send(Packet { out, info, raw }).is_err() {
+        if self.tx.try_send(Event::Packet { out, info, raw }).is_err() {
             self.report.observer_dropped += 1;
         }
         info
+    }
+    fn modified(&mut self, m: Modification) {
+        self.report.modified += 1;
+        if self.tx.try_send(Event::Modified(m)).is_err() {
+            self.report.observer_dropped += 1;
+        }
     }
     fn write(&mut self, raw: &[u8]) -> bool {
         loop {
@@ -224,24 +306,79 @@ struct Datagram {
     socket: UdpSocket,
     last: Instant,
     quote: Vec<u8>,
+    gate: Option<Box<Gate>>,
+}
+/// The app must see the same address pair whoever produced the payload.
+fn datagram(k: Key, payload: &[u8]) -> Vec<u8> {
+    let mut b = Vec::with_capacity(payload.len() + 8);
+    b.extend_from_slice(&k.remote.port().to_be_bytes());
+    b.extend_from_slice(&k.local.port().to_be_bytes());
+    b.extend_from_slice(&((payload.len() + 8) as u16).to_be_bytes());
+    b.extend_from_slice(&[0, 0]);
+    b.extend_from_slice(payload);
+    b
 }
 impl Datagram {
-    fn send(&mut self, k: Key, body: &[u8], raw: &[u8], now: Instant) -> io::Result<()> {
+    /// Settle decisions and send what is due, in both directions.
+    fn pump(&mut self, k: Key, now: Instant, out: &mut Output) -> io::Result<()> {
+        let Some(gate) = &mut self.gate else {
+            return Ok(());
+        };
+        gate.advance(now);
+        for m in gate.modified.drain(..) {
+            out.modified(m);
+        }
+        if gate.closed {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "连接被规则断开",
+            ));
+        }
+        while let Some(unit) = gate.next(Outbound, now) {
+            self.last = now;
+            match self.socket.send(&unit.bytes) {
+                Ok(_) => (),
+                // As on a real link, a full send buffer loses the datagram.
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => out.report.tun_dropped += 1,
+                Err(e) => return Err(e),
+            }
+        }
+        while let Some(unit) = gate.next(Inbound, now) {
+            self.last = now;
+            out.send(k, datagram(k, &unit.bytes));
+        }
+        Ok(())
+    }
+    fn send(
+        &mut self,
+        k: Key,
+        body: &[u8],
+        raw: &[u8],
+        now: Instant,
+        out: &mut Output,
+    ) -> io::Result<()> {
         self.last = now;
         self.quote.clear();
         self.quote.extend_from_slice(&raw[..raw.len().min(1232)]);
         let b = if k.protocol == 17 { &body[8..] } else { body };
+        if let Some(gate) = &mut self.gate {
+            if !gate.lose() && !gate.offer(Outbound, b, false) {
+                out.report.tun_dropped += 1;
+            }
+            return self.pump(k, now, out);
+        }
         if self.socket.send(b)? != b.len() {
             return Err(io::ErrorKind::WriteZero.into());
         }
         Ok(())
     }
     fn ready(&mut self, k: Key, now: Instant, out: &mut Output, buf: &mut [u8]) -> io::Result<()> {
+        self.pump(k, now, out)?;
         if let Some(e) = self.socket.take_error()? {
             return Err(e);
         }
         for _ in 0..32 {
-            if out.busy() {
+            if out.busy() || self.gate.as_ref().is_some_and(|g| !g.idle(Inbound)) {
                 break;
             }
             let n = match self.socket.recv(buf) {
@@ -255,13 +392,14 @@ impl Datagram {
                 if n > 65527 {
                     continue;
                 }
-                let mut b = Vec::with_capacity(n + 8);
-                b.extend_from_slice(&k.remote.port().to_be_bytes());
-                b.extend_from_slice(&k.local.port().to_be_bytes());
-                b.extend_from_slice(&((n + 8) as u16).to_be_bytes());
-                b.extend_from_slice(&[0, 0]);
-                b.extend_from_slice(&buf[..n]);
-                out.send(k, b);
+                if let Some(gate) = &mut self.gate {
+                    if !gate.lose() {
+                        gate.offer(Inbound, &buf[..n], false);
+                        self.pump(k, now, out)?;
+                    }
+                    continue;
+                }
+                out.send(k, datagram(k, &buf[..n]));
             } else if n >= 8 && buf[0] == if k.protocol == 1 { 0 } else { 129 } {
                 // Linux ping sockets replace the identifier with their local port.
                 buf[4..6].copy_from_slice(&k.local.port().to_be_bytes());
@@ -278,9 +416,35 @@ enum Transport {
 struct Flow {
     id: u64,
     mask: u32,
+    /// Its entry in `Relay::timers`.
+    due: Option<Instant>,
     transport: Transport,
 }
 impl Flow {
+    fn gate(&self) -> Option<&Gate> {
+        match &self.transport {
+            Transport::Tcp(t) => t.gate.as_deref(),
+            Transport::Udp(d) => d.gate.as_deref(),
+        }
+    }
+    fn schedule(&mut self, timers: &mut BTreeSet<(Instant, u64)>) {
+        let due = match &self.transport {
+            Transport::Tcp(t) => t.deadline(),
+            Transport::Udp(d) => d.gate.as_ref().and_then(|g| g.deadline([false; 2])),
+        };
+        self.reschedule(due, timers);
+    }
+    fn reschedule(&mut self, due: Option<Instant>, timers: &mut BTreeSet<(Instant, u64)>) {
+        if due != self.due {
+            if let Some(old) = self.due {
+                timers.remove(&(old, self.id));
+            }
+            if let Some(due) = due {
+                timers.insert((due, self.id));
+            }
+            self.due = due;
+        }
+    }
     fn arm(&mut self, poll: &Poll) -> io::Result<()> {
         let (fd, mask) = match &self.transport {
             Transport::Tcp(t) => match &t.socket {
@@ -290,14 +454,32 @@ impl Flow {
                     return Ok(());
                 }
             },
-            Transport::Udp(d) => (d.socket.as_fd(), IN),
+            Transport::Udp(d) => (
+                d.socket.as_fd(),
+                if d.gate.as_ref().is_none_or(|g| g.idle(Inbound)) {
+                    IN
+                } else {
+                    0
+                },
+            ),
+        };
+        // Errors and hangups are reported whatever the mask. While a paused flow
+        // wants nothing else, hear about them once instead of spinning.
+        let mask = if mask == 0 && self.gate().is_some() {
+            sys::EDGE
+        } else {
+            mask
         };
         poll.interest(fd, self.id, self.mask, mask)?;
         self.mask = mask;
         Ok(())
     }
     fn fail(&self, k: Key, e: io::Error, out: &mut Output) {
-        out.error(&e);
+        if self.gate().is_some_and(|g| g.closed) {
+            out.report.rejected += 1;
+        } else {
+            out.error(&e);
+        }
         match &self.transport {
             Transport::Tcp(t) => t.abort(out),
             Transport::Udp(d) if e.raw_os_error() == Some(90) => {
@@ -328,6 +510,9 @@ impl Default for RelayOptions {
 struct Relay {
     options: RelayOptions,
     admissions: admit::Admissions,
+    workers: control::Workers,
+    /// When gated flows need attention without any event.
+    timers: BTreeSet<(Instant, u64)>,
     pending: HashMap<Key, (u64, admit::Pending)>,
     capacity: usize,
     out: Output,
@@ -340,7 +525,8 @@ struct Relay {
 }
 impl Relay {
     fn remove(&mut self, k: Key) {
-        if let Some(f) = self.flows.remove(&k) {
+        if let Some(mut f) = self.flows.remove(&k) {
+            f.reschedule(None, &mut self.timers);
             self.tokens.remove(&f.id);
         }
     }
@@ -473,27 +659,36 @@ impl Relay {
         let mut result = d.result;
         if now >= p.until {
             result = if !p.opening && self.options.allow_on_timeout {
-                Ok(None)
+                Ok(admit::Approval::Policy(Route::Forward))
             } else {
                 Err(io::ErrorKind::TimedOut.into())
             };
         }
-        if matches!(result, Ok(None)) {
-            match self.admissions.open(p, now) {
-                Ok(()) => return,
-                Err(e) => result = Err(e),
+        let result = match result {
+            Ok(admit::Approval::Socket(fd)) => Ok(fd),
+            Ok(admit::Approval::Policy(route)) => {
+                let seed = self.random.hash_one((k, id));
+                let opened = self.workers.gate(p.info, route, seed).and_then(|gate| {
+                    p.gate = gate;
+                    self.admissions.open(p, now)
+                });
+                match opened {
+                    Ok(()) => return,
+                    Err(e) => Err(e),
+                }
             }
-        }
-        let Some((_, p)) = self.pending.remove(&k) else {
+            Err(e) => Err(e),
+        };
+        let Some((_, mut p)) = self.pending.remove(&k) else {
             return;
         };
+        let gate = p.gate.take();
         let Some((body, raw)) = p.packets.first() else {
             return;
         };
         self.out.flow = id;
         let fd = match result {
-            Ok(Some(fd)) => fd,
-            Ok(None) => return,
+            Ok(fd) => fd,
             Err(e) => return self.reject(k, body, raw, e),
         };
         let transport = if k.protocol == 6 {
@@ -511,12 +706,15 @@ impl Relay {
                 // Some kernels disallow tuning; that need not break the connection.
                 let _ = set_tcp_keepalive(&socket, option);
             }
-            Transport::Tcp(Box::new(Tcp::new(socket, k, &s, isn, now, self.out.mtu)))
+            let mut tcp = Tcp::new(socket, k, &s, isn, now, self.out.mtu);
+            tcp.gate = gate;
+            Transport::Tcp(Box::new(tcp))
         } else {
             Transport::Udp(Datagram {
                 socket: UdpSocket::from(fd),
                 last: now,
                 quote: Vec::new(),
+                gate,
             })
         };
         self.flows.insert(
@@ -524,6 +722,7 @@ impl Relay {
             Flow {
                 id,
                 mask: 0,
+                due: None,
                 transport,
             },
         );
@@ -544,7 +743,7 @@ impl Relay {
         };
         let result = match (&mut f.transport, seg) {
             (Transport::Tcp(t), Some(s)) => t.input(&s, now, &mut self.out),
-            (Transport::Udp(d), _) => d.send(k, body, raw, now).map(|_| true),
+            (Transport::Udp(d), _) => d.send(k, body, raw, now, &mut self.out).map(|_| true),
             _ => return,
         }
         .and_then(|keep| {
@@ -553,6 +752,7 @@ impl Relay {
             }
             Ok(keep)
         });
+        f.schedule(&mut self.timers);
         if matches!(&f.transport,Transport::Tcp(t) if t.socket.is_none()) {
             self.tokens.remove(&f.id);
         }
@@ -578,6 +778,7 @@ impl Relay {
             Transport::Udp(d) => d.ready(k, now, &mut self.out, buf),
         }
         .and_then(|_| f.arm(&self.poll));
+        f.schedule(&mut self.timers);
         if matches!(&f.transport,Transport::Tcp(t) if t.socket.is_none()) {
             self.tokens.remove(&f.id);
         }
@@ -609,6 +810,9 @@ impl Relay {
             let keep = match &mut f.transport {
                 Transport::Tcp(t) => t.tick(now, &mut self.out),
                 Transport::Udp(d) => {
+                    if d.gate.as_ref().is_some_and(|g| g.holding()) {
+                        d.last = now;
+                    }
                     now.duration_since(d.last).as_secs()
                         < if k.protocol != 17 || k.remote.port() == 53 {
                             15
@@ -619,9 +823,23 @@ impl Relay {
             };
             if !keep {
                 self.tokens.remove(&f.id);
+                f.reschedule(None, &mut self.timers);
             }
             keep
         });
+    }
+    /// Gated flows whose reply notification was lost to a full wake queue, or
+    /// whose output waited for the TUN, are picked up here at the latest.
+    fn sweep(&mut self, now: Instant, buf: &mut [u8]) {
+        let gated: Vec<u64> = self
+            .flows
+            .values()
+            .filter(|f| f.gate().is_some())
+            .map(|f| f.id)
+            .collect();
+        for id in gated {
+            self.ready(id, 0, now, buf);
+        }
     }
     fn run(&mut self, stop: &StopSignal) -> io::Result<()> {
         let mut mask = IN;
@@ -655,9 +873,10 @@ impl Relay {
             self.poll
                 .interest(self.out.tun.as_fd(), TUN, mask, wanted)?;
             mask = wanted;
+            let wake = self.timers.first().map_or(next, |t| t.0.min(next));
             let n = match self.poll.wait(
                 &mut events,
-                next.saturating_duration_since(Instant::now()).as_millis() as i32 + 1,
+                wake.saturating_duration_since(Instant::now()).as_millis() as i32 + 1,
             ) {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 other => other?,
@@ -683,7 +902,13 @@ impl Relay {
                 match event.token {
                     STOP => return Ok(()),
                     admit::WAKE => {
-                        self.admissions.drain();
+                        // One byte: admissions. Eight: the flow whose reply is in.
+                        let mut id = [0; 8];
+                        while let Ok(n) = self.admissions.wake.recv(&mut id) {
+                            if n == 8 {
+                                self.ready(u64::from_ne_bytes(id), 0, now, &mut buf);
+                            }
+                        }
                         while let Some(d) = self.admissions.take() {
                             self.decision(d, now)
                         }
@@ -717,8 +942,22 @@ impl Relay {
                     id => self.ready(id, event.mask, now, &mut buf),
                 }
             }
+            while let Some(&(due, id)) = self.timers.first() {
+                if due > now {
+                    break;
+                }
+                self.timers.pop_first();
+                if let Some(f) = self.tokens.get(&id).and_then(|k| self.flows.get_mut(k)) {
+                    f.due = None;
+                }
+                self.ready(id, 0, now, &mut buf);
+                if self.timers.contains(&(due, id)) {
+                    break; // blocked elsewhere; the next event or sweep continues
+                }
+            }
             if now >= next {
                 self.tick(now);
+                self.sweep(now, &mut buf);
                 next = now + Duration::from_millis(100);
             }
         }
@@ -757,13 +996,16 @@ impl TunRelay {
         }
         sys::nonblocking(fd.as_fd())?;
         let poll = Poll::new()?;
-        let (tx, rx) = sync_channel::<Packet>((12 * 1024 * 1024 / usize::from(mtu)).min(8192));
+        let (tx, rx) = sync_channel::<Event>((12 * 1024 * 1024 / usize::from(mtu)).min(8192));
         let sink = host.clone();
         let observer = thread::Builder::new()
             .name("tun-observer".into())
             .spawn(move || {
-                for p in rx {
-                    sink.packet(p.out, &p.raw, p.info);
+                for event in rx {
+                    match event {
+                        Event::Packet { out, info, raw } => sink.packet(out, &raw, info),
+                        Event::Modified(m) => sink.modified(m),
+                    }
                 }
             })?;
         let out = Output {
@@ -776,9 +1018,12 @@ impl TunRelay {
             flow: 0,
             fatal: None,
         };
+        let admissions = admit::Admissions::new(host.clone(), stop.clone())?;
         let mut relay = Relay {
             options,
-            admissions: admit::Admissions::new(host, stop.clone())?,
+            workers: control::Workers::new(host, admissions.poke.clone(), &stop),
+            timers: BTreeSet::new(),
+            admissions,
             pending: HashMap::new(),
             capacity: admit::capacity(),
             out,

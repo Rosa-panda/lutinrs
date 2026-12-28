@@ -1,6 +1,6 @@
 //! Bounded admission: expensive per-flow policy and VPN protection must never
 //! run on the epoll thread. Only a nonblocking socket connect follows approval.
-use super::{sys, FlowInfo, Key, RelayHost, StopSignal};
+use super::{sys, FlowInfo, Key, RelayHost, Route, StopSignal};
 use std::{
     io,
     os::{fd::OwnedFd, unix::net::UnixDatagram},
@@ -19,14 +19,19 @@ struct Request {
     info: FlowInfo,
     until: Instant,
 }
+pub enum Approval {
+    Policy(Route),
+    Socket(OwnedFd),
+}
 pub struct Decision {
     pub key: Key,
     pub id: u64,
-    pub result: io::Result<Option<OwnedFd>>,
+    pub result: io::Result<Approval>,
     pub opening: bool,
 }
 pub struct Admissions {
     pub wake: UnixDatagram,
+    pub poke: Arc<UnixDatagram>,
     tx: SyncSender<Request>,
     open: SyncSender<Request>,
     rx: Receiver<Decision>,
@@ -36,6 +41,7 @@ impl Admissions {
         let (wake, poke) = UnixDatagram::pair()?;
         wake.set_nonblocking(true)?;
         poke.set_nonblocking(true)?;
+        let poke = Arc::new(poke);
         let (tx, jobs) = sync_channel::<Request>(MAX_PENDING);
         let jobs = Arc::new(Mutex::new(jobs));
         let (reply, rx) = sync_channel(MAX_PENDING);
@@ -50,7 +56,7 @@ impl Admissions {
                 host.clone(),
                 jobs.clone(),
                 stop.clone(),
-                poke.try_clone()?,
+                poke.clone(),
                 reply.clone(),
             );
             thread::Builder::new()
@@ -72,11 +78,13 @@ impl Admissions {
                         protocol: info.protocol,
                     };
                     let result = if opening {
-                        sys::open(&*host, key.remote, key.protocol, until, &stop).map(Some)
-                    } else if host.allow(info) {
-                        Ok(None)
+                        sys::open(&*host, key.remote, key.protocol, until, &stop)
+                            .map(Approval::Socket)
                     } else {
-                        Err(io::Error::from_raw_os_error(13))
+                        match host.route(info) {
+                            Route::Reject => Err(io::Error::from_raw_os_error(13)),
+                            r => Ok(Approval::Policy(r)),
+                        }
                     };
                     if reply
                         .send(Decision {
@@ -93,7 +101,13 @@ impl Admissions {
                     let _ = poke.send(&[1]);
                 })?;
         }
-        Ok(Self { wake, tx, rx, open })
+        Ok(Self {
+            wake,
+            poke,
+            tx,
+            rx,
+            open,
+        })
     }
     pub fn open(&self, p: &mut Pending, now: Instant) -> io::Result<()> {
         p.opening = true;
@@ -112,21 +126,20 @@ impl Admissions {
             .map_err(|_| io::Error::other("连接判定队列已满"))?;
         Ok(Pending {
             info,
+            gate: None,
             opening: false,
             until,
             packets: Vec::new(),
             bytes: 0,
         })
     }
-    pub fn drain(&self) {
-        while self.wake.recv(&mut [0; 1]).is_ok() {}
-    }
     pub fn take(&self) -> Option<Decision> {
         self.rx.try_recv().ok()
     }
 }
 pub struct Pending {
-    info: FlowInfo,
+    pub info: FlowInfo,
+    pub gate: Option<Box<super::control::Gate>>,
     pub opening: bool,
     pub until: Instant,
     pub packets: Vec<(Vec<u8>, Vec<u8>)>,

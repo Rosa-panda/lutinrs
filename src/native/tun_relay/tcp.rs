@@ -2,8 +2,10 @@
 //! TcpStream. Never acknowledge data merely because it was present in a packet:
 //! it must have reached the socket or have a reserved place in `up`.
 use super::{
+    control::{Gate, CHUNK},
     ip::{u16_at, u32_at},
     sys::{ERROR, IN, OUT},
+    Direction::{Inbound, Outbound},
     Key, Output,
 };
 use std::{
@@ -158,6 +160,19 @@ pub struct Tcp {
     retries: u8,
     probe: Instant,
     dupacks: u8,
+    /// Set for shaped or intercepted connections. Content then goes
+    /// up -> gate -> send -> socket and socket -> gate -> down -> flight.
+    pub gate: Option<Box<Gate>>,
+    send: VecDeque<u8>,
+    send_fin: bool,
+    down: VecDeque<u8>,
+    down_fin: bool,
+    /// The app's FIN was handed to the gate.
+    offered_fin: bool,
+    /// The upstream has nothing more to say, or nobody listens to it.
+    eof: bool,
+    /// Acknowledge and forget further app data.
+    discard: bool,
 }
 impl Tcp {
     pub fn new(
@@ -196,6 +211,14 @@ impl Tcp {
             retries: 0,
             probe: now,
             dupacks: 0,
+            gate: None,
+            send: VecDeque::new(),
+            send_fin: false,
+            down: VecDeque::new(),
+            down_fin: false,
+            offered_fin: false,
+            eof: false,
+            discard: false,
         }
     }
     pub fn reuse(&self, s: &Segment<'_>) -> bool {
@@ -213,6 +236,10 @@ impl Tcp {
     pub fn interest(&self) -> u32 {
         match self.phase {
             Phase::Connecting => IN | OUT,
+            Phase::Open if self.gate.is_some() => {
+                (if self.send.is_empty() { 0 } else { OUT })
+                    | (if self.wants_read() { IN } else { 0 })
+            }
             Phase::Open => {
                 (if self.up.is_empty() { 0 } else { OUT }) | (if self.room() > 0 { IN } else { 0 })
             }
@@ -236,10 +263,13 @@ impl Tcp {
             SCALE
         };
         let win = ((CREDIT - self.up.len()) >> scale).min(65535) as u16;
-        out.send(
-            self.k,
-            segment(self.k, seq, self.rcv, flags, win, &opts[..n], data),
-        );
+        // Simulated loss: the segment stays in `flight` and is sent again later.
+        if data.is_empty() || !self.gate.as_ref().is_some_and(|g| g.lose()) {
+            out.send(
+                self.k,
+                segment(self.k, seq, self.rcv, flags, win, &opts[..n], data),
+            );
+        }
         u32::from(win) << scale
     }
     fn ack(&mut self, out: &mut Output) {
@@ -300,24 +330,128 @@ impl Tcp {
     }
     fn flush(&mut self) -> io::Result<()> {
         let socket = self.socket.as_mut().ok_or(io::ErrorKind::NotConnected)?;
-        while !self.up.is_empty() {
-            match socket.write(self.up.as_slices().0) {
+        let (queue, fin) = if self.gate.is_some() {
+            (&mut self.send, self.send_fin)
+        } else {
+            (&mut self.up, self.peer_fin)
+        };
+        while !queue.is_empty() {
+            match socket.write(queue.as_slices().0) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(n) => {
-                    self.up.drain(..n);
+                    queue.drain(..n);
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) => return Err(e),
             }
         }
-        if self.up.is_empty() && self.peer_fin && !self.shutdown {
+        if queue.is_empty() && fin && !self.shutdown {
             self.shutdown = true;
             if let Err(e) = socket.shutdown(Shutdown::Write) {
                 if e.kind() != io::ErrorKind::NotConnected {
                     return Err(e);
                 }
             }
+        }
+        Ok(())
+    }
+    fn wants_read(&self) -> bool {
+        !self.eof && self.down.len() < CHUNK && self.gate.as_ref().is_some_and(|g| g.idle(Inbound))
+    }
+    /// When a gated connection must be pumped without any packet arriving.
+    pub fn deadline(&self) -> Option<Instant> {
+        if self.phase != Phase::Open {
+            return None;
+        }
+        let blocked = [self.send.len() >= CREDIT, self.down.len() >= CREDIT];
+        self.gate.as_ref()?.deadline(blocked)
+    }
+    /// Move content through the gate as far as decisions, pacing and both
+    /// destinations allow. Every queue on the way is bounded, so a paused
+    /// connection ends up as a closed TCP window on either side.
+    fn pump(&mut self, now: Instant, out: &mut Output) -> io::Result<()> {
+        if self.phase != Phase::Open {
+            return Ok(());
+        }
+        let Some(mut gate) = self.gate.take() else {
+            return Ok(());
+        };
+        let mut drained = false;
+        loop {
+            let mut moved = false;
+            if self.discard {
+                self.up.clear();
+            } else if gate.idle(Outbound)
+                && !self.offered_fin
+                && (!self.up.is_empty() || self.peer_fin)
+            {
+                let n = self.up.len().min(CHUNK);
+                let bytes: Vec<u8> = self.up.drain(..n).collect();
+                let end = self.peer_fin && self.up.is_empty();
+                gate.offer(Outbound, &bytes, end);
+                self.offered_fin = end;
+                (moved, drained) = (true, true);
+            }
+            gate.advance(now);
+            for m in gate.modified.drain(..) {
+                out.modified(m);
+            }
+            if gate.closed {
+                self.gate = Some(gate);
+                return Err(io::Error::new(
+                    io::ErrorKind::ConnectionAborted,
+                    "连接被规则断开",
+                ));
+            }
+            if gate.cut == Some(Outbound) && !self.eof {
+                // Answered in the server's place: it is no longer involved.
+                (self.eof, self.shutdown, self.send_fin) = (true, true, true);
+                self.send.clear();
+                if let Some(socket) = &self.socket {
+                    let _ = socket.shutdown(Shutdown::Both);
+                }
+            }
+            self.discard |= gate.cut.is_some();
+            while self.send.len() < CREDIT {
+                let Some(unit) = gate.next(Outbound, now) else {
+                    break;
+                };
+                moved = true;
+                if !self.send_fin {
+                    self.send.extend(unit.bytes);
+                    self.send_fin = unit.end;
+                }
+            }
+            while self.down.len() < CREDIT {
+                let Some(unit) = gate.next(Inbound, now) else {
+                    break;
+                };
+                moved = true;
+                if !self.down_fin {
+                    self.down.extend(unit.bytes);
+                    self.down_fin = unit.end;
+                }
+            }
+            if !moved {
+                break;
+            }
+        }
+        self.gate = Some(gate);
+        self.flush()?;
+        while self.room() > 0 && !self.down.is_empty() && !out.busy() {
+            let n = self.room().min(self.mss).min(self.down.len());
+            let data: Vec<u8> = self.down.drain(..n).collect();
+            self.active = now;
+            self.transmit(PSH | ACK, &data, now, out);
+        }
+        if self.down.is_empty() && self.down_fin && !self.our_fin && self.flight.len() < 512 {
+            self.our_fin = true;
+            self.transmit(FIN | ACK, &[], now, out);
+        }
+        // Everything just taken out of `up` reopened the receive window.
+        if drained && (self.last_window as usize) < CREDIT / 4 {
+            self.ack(out);
         }
         Ok(())
     }
@@ -366,13 +500,16 @@ impl Tcp {
         }
     }
     fn finish(&mut self, now: Instant) {
-        if self.shutdown && self.our_fin && self.flight.is_empty() {
+        if self.shutdown && self.peer_fin && self.our_fin && self.flight.is_empty() {
             // Only the sequence state survives TIME_WAIT. The upstream kernel
             // handles its own FIN lifetime after close; don't pin an fd per URL.
             self.socket = None;
             self.holes = Vec::new();
             self.up = VecDeque::new();
             self.flight = VecDeque::new();
+            self.gate = None;
+            self.send = VecDeque::new();
+            self.down = VecDeque::new();
             self.phase = Phase::TimeWait;
             self.active = now;
         }
@@ -405,7 +542,9 @@ impl Tcp {
             }
             return Ok(true);
         }
-        if s.flags & ACK == 0 {
+        if s.flags & ACK == 0
+            || (!s.data.is_empty() && self.gate.as_ref().is_some_and(|g| g.lose()))
+        {
             return Ok(true);
         }
         let end = s
@@ -447,12 +586,19 @@ impl Tcp {
         }
         if s.flags & FIN != 0 || !s.data.is_empty() {
             self.receive(s);
-            self.flush()?;
+            if self.discard {
+                self.up.clear();
+            }
+            if self.gate.is_none() {
+                self.flush()?;
+            }
             self.ack(out)
         }
+        self.pump(now, out)?;
         self.finish(now);
         Ok(true)
     }
+    /// `mask` 0 means a decision or a timer rather than a socket event.
     pub fn ready(
         &mut self,
         mask: u32,
@@ -469,6 +615,9 @@ impl Tcp {
             }
         }
         if self.phase == Phase::Connecting {
+            if mask == 0 {
+                return Ok(());
+            }
             socket.peer_addr()?;
             self.phase = Phase::SynReceived;
             self.active = now;
@@ -476,6 +625,32 @@ impl Tcp {
             return Ok(());
         }
         if self.phase != Phase::Open {
+            return Ok(());
+        }
+        if self.gate.is_some() {
+            let mut budget = 256 * 1024;
+            while mask & (IN | ERROR) != 0 && budget > 0 && self.wants_read() {
+                let Some(socket) = self.socket.as_mut() else {
+                    break;
+                };
+                let n = budget.min(CHUNK).min(buf.len());
+                match socket.read(&mut buf[..n]) {
+                    Ok(n) => {
+                        self.active = now;
+                        self.eof = n == 0;
+                        budget -= n;
+                        if let Some(gate) = &mut self.gate {
+                            gate.offer(Inbound, &buf[..n], n == 0);
+                        }
+                        self.pump(now, out)?;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+            self.pump(now, out)?;
+            self.finish(now);
             return Ok(());
         }
         if !self.up.is_empty() && mask & (OUT | ERROR) != 0 {
@@ -518,6 +693,9 @@ impl Tcp {
         Ok(())
     }
     pub fn tick(&mut self, now: Instant, out: &mut Output) -> bool {
+        if self.gate.as_ref().is_some_and(|g| g.holding()) {
+            self.active = now; // waiting for a person or a timer, not for a peer
+        }
         let idle = now.duration_since(self.active);
         let limit = match self.phase {
             Phase::Connecting => 20,

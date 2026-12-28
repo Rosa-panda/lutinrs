@@ -32,11 +32,10 @@ pub use file_volume::{AppFileAllocation, AppFileAllocationLimitExceeded, AppFile
 mod pipe_occupancy;
 #[cfg(any(target_os = "android", all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64", target_arch = "x86"))))]
 pub use pipe_occupancy::{request_pipe_capacity, PipeOccupancy, MAX_APP_PIPE_CAPACITY_REQUEST};
-#[cfg(all(feature = "socket-io", any(target_os = "linux", target_os = "android")))]
-#[path = "tun_relay/packet_capture.rs"]
-pub mod packet_capture;
 #[cfg(all(feature = "socket-io", any(target_os = "linux", target_os = "android"), any(target_arch = "arm", target_arch = "aarch64", target_arch = "x86", target_arch = "x86_64")))]
 pub mod tun_relay;
+#[cfg(all(feature = "socket-io", any(target_os = "linux", target_os = "android"), any(target_arch = "arm", target_arch = "aarch64", target_arch = "x86", target_arch = "x86_64")))]
+pub mod root;
 mod document_import;
 pub use document_import::DocumentImport;
 mod event;

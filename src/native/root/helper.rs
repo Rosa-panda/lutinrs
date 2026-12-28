@@ -1,0 +1,727 @@
+//! The root side. A supervisor starts the real worker, so that whichever of
+//! the two dies first, the other removes the firewall rules.
+use super::{
+    queue::Queue, wire::*, Direction, FirewallAction, FirewallRule, IpProtocol, Layer, PacketMatch,
+};
+use std::{
+    ffi::{c_void, CString},
+    fmt::Write as _,
+    io::{self, Write},
+    net::IpAddr,
+    os::{
+        fd::{AsRawFd, FromRawFd, OwnedFd},
+        unix::process::CommandExt,
+    },
+    process::{Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        mpsc::{sync_channel, Receiver, SyncSender},
+        Arc,
+    },
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+// Bionic poll.h uses unsigned int; GNU Linux uses unsigned long.
+#[cfg(target_os = "android")]
+type Nfds = u32;
+#[cfg(target_os = "linux")]
+type Nfds = core::ffi::c_ulong;
+#[repr(C)]
+struct PollFd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+/// `struct sockaddr_ll`.
+#[repr(C)]
+#[derive(Default)]
+struct LinkAddress {
+    family: u16,
+    protocol: u16,
+    index: i32,
+    hardware: u16,
+    kind: u8,
+    length: u8,
+    addr: [u8; 8],
+}
+unsafe extern "C" {
+    fn socket(domain: i32, kind: i32, protocol: i32) -> i32;
+    fn poll(fds: *mut PollFd, count: Nfds, ms: i32) -> i32;
+    fn read(fd: i32, data: *mut c_void, size: usize) -> isize;
+    fn recvfrom(
+        fd: i32,
+        data: *mut c_void,
+        size: usize,
+        flags: i32,
+        address: *mut LinkAddress,
+        len: *mut u32,
+    ) -> isize;
+    fn sendto(
+        fd: i32,
+        data: *const c_void,
+        size: usize,
+        flags: i32,
+        address: *const c_void,
+        len: u32,
+    ) -> isize;
+    fn setsockopt(fd: i32, level: i32, name: i32, value: *const c_void, size: u32) -> i32;
+    fn getsockopt(fd: i32, level: i32, name: i32, value: *mut c_void, size: *mut u32) -> i32;
+    fn if_nametoindex(name: *const std::ffi::c_char) -> u32;
+    fn getppid() -> i32;
+    fn signal(number: i32, handler: usize) -> usize;
+}
+pub fn check(rc: i32) -> io::Result<i32> {
+    if rc < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(rc)
+    }
+}
+/// True when readable, closed or failed; false on timeout.
+pub fn wait(fd: i32, ms: i32) -> io::Result<bool> {
+    let mut p = PollFd {
+        fd,
+        events: 1,
+        revents: 0,
+    };
+    // SAFETY: one writable pollfd.
+    match check(unsafe { poll(&mut p, 1, ms) }) {
+        Ok(n) => Ok(n > 0),
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+/// None on timeout, Some(0) at end of file.
+pub fn read_some(fd: i32, buffer: &mut [u8], ms: i32) -> io::Result<Option<usize>> {
+    if !wait(fd, ms)? {
+        return Ok(None);
+    }
+    // SAFETY: buffer is writable for its full length.
+    let n = unsafe { read(fd, buffer.as_mut_ptr().cast(), buffer.len()) };
+    if n >= 0 {
+        return Ok(Some(n as usize));
+    }
+    let e = io::Error::last_os_error();
+    if e.kind() == io::ErrorKind::Interrupted {
+        Ok(None)
+    } else {
+        Err(e)
+    }
+}
+
+/// Our own packets carry this so that they are not intercepted again. Android
+/// uses the low 21 bits of the mark to pick a network; this one is free.
+const MARK: u32 = 1 << 30;
+const TOOLS: [&str; 2] = ["iptables", "ip6tables"];
+
+/// Entry point of the packaged helper binary (see the `root` module). It does
+/// nothing by itself: without an app on the other end of stdin it exits.
+pub fn helper_main() -> io::Result<()> {
+    // SAFETY: SIGHUP is ignored; the closed pipe is what ends the helper.
+    unsafe { signal(1, 1) };
+    let mut args = std::env::args().skip(1);
+    let owner: u32 = args.next().and_then(|a| a.parse().ok()).unwrap_or(0);
+    let rules = Rules { owner };
+    if args.next().as_deref() == Some("worker") {
+        let result = worker(&rules);
+        rules.clear();
+        return result;
+    }
+    rules.clear(); // left behind by a reboot-less double kill
+    let status = Command::new(std::env::current_exe()?)
+        .arg(owner.to_string())
+        .arg("worker")
+        .process_group(0)
+        .status()?;
+    if !status.success() {
+        rules.clear();
+    }
+    Ok(())
+}
+
+struct Rules {
+    owner: u32,
+}
+#[derive(Clone, Copy)]
+struct Table {
+    name: &'static str,
+    tag: &'static str,
+}
+const FILTER: Table = Table {
+    name: "filter",
+    tag: "f",
+};
+const MANGLE: Table = Table {
+    name: "mangle",
+    tag: "q",
+};
+impl Rules {
+    fn chain(&self, table: Table, direction: Direction) -> (&'static str, String) {
+        let (parent, side) = match direction {
+            Direction::Outbound => ("OUTPUT", 'o'),
+            Direction::Inbound => ("INPUT", 'i'),
+        };
+        (parent, format!("lutinrs{}_{}{side}", self.owner, table.tag))
+    }
+    fn run(tool: &str, args: &[&str]) -> bool {
+        Command::new(tool)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+    fn remove(&self, table: Table) {
+        for tool in TOOLS {
+            for direction in [Direction::Outbound, Direction::Inbound] {
+                let (parent, chain) = self.chain(table, direction);
+                let base = ["-w", "-t", table.name];
+                while Self::run(tool, &[&base[..], &["-D", parent, "-j", &chain]].concat()) {}
+                if Self::run(tool, &[&base[..], &["-F", &chain]].concat()) {
+                    Self::run(tool, &[&base[..], &["-X", &chain]].concat());
+                }
+            }
+        }
+    }
+    fn clear(&self) {
+        self.remove(FILTER);
+        self.remove(MANGLE);
+    }
+    /// Replace the whole content of our chains. `iptables-restore` commits a
+    /// table atomically, per address family.
+    fn install(&self, table: Table, rules: &[(PacketMatch, String)]) -> io::Result<()> {
+        if rules.is_empty() {
+            self.remove(table);
+            return Ok(());
+        }
+        for (v6, tool) in TOOLS.into_iter().enumerate() {
+            let v6 = v6 == 1;
+            let mut text = format!("*{}\n", table.name);
+            for d in [Direction::Outbound, Direction::Inbound] {
+                let _ = writeln!(text, ":{} - [0:0]", self.chain(table, d).1);
+            }
+            if table.tag == MANGLE.tag {
+                let chain = self.chain(table, Direction::Outbound).1;
+                let _ = writeln!(
+                    text,
+                    "-A {chain} -m mark --mark {MARK:#x}/{MARK:#x} -j RETURN"
+                );
+            }
+            let mut used = false;
+            for (m, target) in rules {
+                let chain = self.chain(table, m.direction).1;
+                used |= rule(&mut text, &chain, m, target, v6);
+            }
+            text.push_str("COMMIT\n");
+            if let Err(e) = Self::restore(tool, &text) {
+                if v6 && !used {
+                    continue; // a device without IPv6 tables, and no rule needs them
+                }
+                return Err(e);
+            }
+            for d in [Direction::Outbound, Direction::Inbound] {
+                let (parent, chain) = self.chain(table, d);
+                let base = ["-w", "-t", table.name];
+                if !Self::run(tool, &[&base[..], &["-C", parent, "-j", &chain]].concat())
+                    && !Self::run(
+                        tool,
+                        &[&base[..], &["-I", parent, "1", "-j", &chain]].concat(),
+                    )
+                {
+                    return Err(io::Error::other(format!("无法挂接 {tool} {parent}")));
+                }
+            }
+        }
+        Ok(())
+    }
+    fn restore(tool: &str, text: &str) -> io::Result<()> {
+        let missing = |e: io::Error| match e.kind() {
+            io::ErrorKind::NotFound => {
+                io::Error::new(io::ErrorKind::Unsupported, format!("系统没有 {tool}"))
+            }
+            _ => e,
+        };
+        let mut child = Command::new(format!("{tool}-restore"))
+            .args(["-w", "--noflush"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(missing)?;
+        if let Some(mut input) = child.stdin.take() {
+            let _ = input.write_all(text.as_bytes()); // stderr explains a failure
+        }
+        let output = child.wait_with_output()?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let why = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        Err(
+            if why.contains("NFQUEUE") || why.contains("No chain/target/match") {
+                io::Error::new(io::ErrorKind::Unsupported, why)
+            } else {
+                io::Error::other(format!("{tool}: {why}"))
+            },
+        )
+    }
+}
+/// Append the iptables lines for one match; false if none concerns this family.
+fn rule(text: &mut String, chain: &str, m: &PacketMatch, target: &str, v6: bool) -> bool {
+    if m.remote.is_some_and(|(a, _)| a.is_ipv6() != v6) {
+        return false;
+    }
+    let ports = m.remote_ports.is_some() || m.local_ports.is_some();
+    let icmp = if v6 { "ipv6-icmp" } else { "icmp" };
+    let protocols: &[&str] = match m.protocol {
+        Some(IpProtocol::Tcp) => &["tcp"],
+        Some(IpProtocol::Udp) => &["udp"],
+        Some(IpProtocol::Icmp) => &[icmp],
+        None if ports => &["tcp", "udp"],
+        // A reset is the only refusal every TCP stack reacts to at once.
+        None if target == "REJECT" => &["tcp", ""],
+        None => &[""],
+    };
+    let out = m.direction == Direction::Outbound;
+    for p in protocols {
+        let _ = write!(text, "-A {chain}");
+        if let Some(n) = &m.interface {
+            let _ = write!(text, " {} {n}", if out { "-o" } else { "-i" });
+        }
+        if let Some((a, n)) = m.remote {
+            let _ = write!(text, " {} {a}/{n}", if out { "-d" } else { "-s" });
+        }
+        if !p.is_empty() {
+            let _ = write!(text, " -p {p}");
+        }
+        let (remote, local) = if out {
+            ("--dport", "--sport")
+        } else {
+            ("--sport", "--dport")
+        };
+        for (option, range) in [(remote, &m.remote_ports), (local, &m.local_ports)] {
+            if let Some(r) = range {
+                let _ = write!(text, " {option} {}:{}", r.start(), r.end());
+            }
+        }
+        if let Some(uid) = m.uid {
+            let _ = write!(text, " -m owner --uid-owner {uid}");
+        }
+        let reset = target == "REJECT" && *p == "tcp";
+        let _ = writeln!(
+            text,
+            " -j {target}{}",
+            if reset {
+                " --reject-with tcp-reset"
+            } else {
+                ""
+            }
+        );
+    }
+    true
+}
+
+#[derive(Default)]
+struct Shared {
+    capturing: AtomicU32,
+    lost: AtomicU32,
+    done: AtomicBool,
+}
+fn writer(rx: Receiver<Vec<u8>>, shared: Arc<Shared>) {
+    let mut out = io::BufWriter::with_capacity(256 * 1024, io::stdout());
+    let mut run = || -> io::Result<()> {
+        out.write_all(HELLO)?;
+        out.flush()?;
+        while let Ok(m) = rx.recv() {
+            out.write_all(&m)?;
+            while let Ok(m) = rx.try_recv() {
+                out.write_all(&m)?;
+            }
+            out.flush()?;
+        }
+        Ok(())
+    };
+    let _ = run();
+    shared.done.store(true, Ordering::Release);
+}
+fn worker(rules: &Rules) -> io::Result<()> {
+    // SAFETY: getppid has no preconditions.
+    let parent = unsafe { getppid() };
+    let shared = Arc::new(Shared::default());
+    let (tx, rx) = sync_channel(4096);
+    let s = shared.clone();
+    thread::spawn(move || writer(rx, s));
+    let mut state = Worker {
+        rules,
+        tx,
+        shared: shared.clone(),
+        queue: None,
+        firewall: Vec::new(),
+        raw: [None, None],
+        link: None,
+    };
+    let mut buffer = Vec::new();
+    let mut chunk = vec![0; 256 * 1024];
+    // SAFETY: as above.
+    while !shared.done.load(Ordering::Acquire) && unsafe { getppid() } == parent {
+        match read_some(0, &mut chunk, 250)? {
+            None => continue,
+            Some(0) => break,
+            Some(n) => buffer.extend_from_slice(&chunk[..n]),
+        }
+        while let Some(m) = split(&mut buffer)? {
+            state.handle(&m)?;
+        }
+    }
+    shared.done.store(true, Ordering::Release);
+    Ok(())
+}
+struct Held {
+    queue: Arc<Queue>,
+    generation: u32,
+    stop: Arc<AtomicBool>,
+    thread: thread::JoinHandle<()>,
+}
+struct Worker<'a> {
+    rules: &'a Rules,
+    tx: SyncSender<Vec<u8>>,
+    shared: Arc<Shared>,
+    queue: Option<Held>,
+    firewall: Vec<(PacketMatch, String)>,
+    raw: [Option<OwnedFd>; 2],
+    link: Option<OwnedFd>,
+}
+impl Worker<'_> {
+    fn handle(&mut self, message: &[u8]) -> io::Result<()> {
+        let mut r = Reader(message);
+        let tag = r.u8()?;
+        if tag == VERDICT {
+            let (generation, id, kind, bytes) = (r.u32()?, r.u32()?, r.u8()?, r.bytes()?);
+            if let Some(h) = self.queue.as_ref().filter(|h| h.generation == generation) {
+                // A packet the kernel no longer has is not a channel failure.
+                let _ = h.queue.decide(id, kind != 1, (kind == 2).then_some(bytes));
+            }
+            return Ok(());
+        }
+        let sequence = r.u32()?;
+        let result = match tag {
+            CAPTURE => self.capture(),
+            CAPTURE_STOP => {
+                self.shared.capturing.fetch_add(1, Ordering::AcqRel);
+                Ok(())
+            }
+            SEND_IP => r.bytes().and_then(|b| self.send_ip(b)),
+            SEND_FRAME => {
+                let name = r.text()?.to_owned();
+                r.bytes().and_then(|b| self.send_frame(&name, b))
+            }
+            FIREWALL => self.firewall(&mut r),
+            QUEUE => self.intercept(&mut r),
+            QUEUE_STOP => {
+                self.release();
+                Ok(())
+            }
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        };
+        let reply = Writer::new(REPLY).u32(sequence);
+        let reply = match result {
+            Ok(()) => reply.u8(0).u32(0).bytes(&[]),
+            Err(e) => {
+                let kind = match e.kind() {
+                    io::ErrorKind::Unsupported => 1,
+                    io::ErrorKind::InvalidInput => 2,
+                    _ => 3,
+                };
+                reply
+                    .u8(kind)
+                    .u32(e.raw_os_error().unwrap_or(0) as u32)
+                    .bytes(e.to_string().as_bytes())
+            }
+        };
+        self.tx
+            .send(reply.done())
+            .map_err(|_| io::ErrorKind::BrokenPipe.into())
+    }
+    fn firewall(&mut self, r: &mut Reader<'_>) -> io::Result<()> {
+        let mut rules = Vec::new();
+        for _ in 0..r.u32()? {
+            let FirewallRule { matching, action } = r.rule()?;
+            let target = match action {
+                FirewallAction::Allow => "RETURN",
+                FirewallAction::Drop => "DROP",
+                FirewallAction::Reject => "REJECT",
+            };
+            rules.push((matching, target.to_owned()));
+        }
+        match self.rules.install(FILTER, &rules) {
+            Ok(()) => {
+                self.firewall = rules;
+                Ok(())
+            }
+            Err(e) => {
+                // One address family may have taken the new rules already.
+                let _ = self.rules.install(FILTER, &self.firewall);
+                Err(e)
+            }
+        }
+    }
+    fn intercept(&mut self, r: &mut Reader<'_>) -> io::Result<()> {
+        if self.queue.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "已有一组逐包拦截在运行，请先停止",
+            ));
+        }
+        let generation = r.u32()?;
+        let timeout = Duration::from_millis(r.u64()?);
+        let accept = r.u8()? != 0;
+        let mut matches = Vec::new();
+        for _ in 0..r.u32()? {
+            matches.push(r.matching()?);
+        }
+        let queue = Arc::new(Queue::open(
+            20000 + (self.rules.owner % 20000) as u16,
+            timeout,
+            accept,
+        )?);
+        let target = format!(
+            "NFQUEUE --queue-num {}{}",
+            queue.number,
+            if accept { " --queue-bypass" } else { "" }
+        );
+        let rules: Vec<_> = matches.into_iter().map(|m| (m, target.clone())).collect();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (q, s, tx, shared) = (
+            queue.clone(),
+            stop.clone(),
+            self.tx.clone(),
+            self.shared.clone(),
+        );
+        let thread = thread::Builder::new()
+            .name("nfqueue".into())
+            .spawn(move || {
+                let mut buffer = vec![0; 128 * 1024];
+                while !s.load(Ordering::Acquire) && !shared.done.load(Ordering::Acquire) {
+                    let result = q.poll(&mut buffer, |p| {
+                        let m = Writer::new(QUEUED)
+                            .u32(generation)
+                            .u32(p.id)
+                            .u8(u8::from(!p.outbound))
+                            .u8(p.uid.is_some().into())
+                            .u32(p.uid.unwrap_or(0))
+                            .u32(p.interface)
+                            .bytes(p.bytes);
+                        tx.try_send(m.done()).is_ok()
+                    });
+                    if result.is_err() {
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                }
+            })?;
+        self.queue = Some(Held {
+            queue,
+            generation,
+            stop,
+            thread,
+        });
+        // Only now does traffic reach the queue: somebody is already reading.
+        self.rules
+            .install(MANGLE, &rules)
+            .inspect_err(|_| self.release())
+    }
+    fn release(&mut self) {
+        self.rules.remove(MANGLE);
+        if let Some(h) = self.queue.take() {
+            // Let the thread hand out what was queued before the rules went.
+            thread::sleep(Duration::from_millis(20));
+            h.stop.store(true, Ordering::Release);
+            let _ = h.thread.join();
+        }
+    }
+    fn send_ip(&mut self, b: &[u8]) -> io::Result<()> {
+        let bad = || io::Error::new(io::ErrorKind::InvalidInput, "不是完整的 IP 数据包");
+        let (v6, address) = match b.first().ok_or_else(bad)? >> 4 {
+            4 if b.len() >= 20 => (false, IpAddr::from([b[16], b[17], b[18], b[19]])),
+            6 if b.len() >= 40 => (
+                true,
+                IpAddr::from(<[u8; 16]>::try_from(&b[24..40]).map_err(|_| bad())?),
+            ),
+            _ => return Err(bad()),
+        };
+        let slot = &mut self.raw[usize::from(v6)];
+        if slot.is_none() {
+            // SAFETY: SOCK_RAW | CLOEXEC with IPPROTO_RAW; result checked.
+            let raw = check(unsafe { socket(if v6 { 10 } else { 2 }, 3 | 0o2000000, 255) })?;
+            // SAFETY: a fresh descriptor owned by nobody else.
+            let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+            // SAFETY: SO_MARK takes a u32, SO_BROADCAST an int.
+            unsafe {
+                check(setsockopt(raw, 1, 36, (&MARK as *const u32).cast(), 4))?;
+                check(setsockopt(raw, 1, 6, (&1i32 as *const i32).cast(), 4))?;
+            }
+            *slot = Some(fd);
+        }
+        let Some(fd) = slot else { return Err(bad()) };
+        let mut to = [0u8; 28];
+        to[..2].copy_from_slice(&(if v6 { 10u16 } else { 2 }).to_ne_bytes());
+        let size = match address {
+            IpAddr::V4(a) => {
+                to[4..8].copy_from_slice(&a.octets());
+                16
+            }
+            IpAddr::V6(a) => {
+                to[8..24].copy_from_slice(&a.octets());
+                28
+            }
+        };
+        // SAFETY: both buffers outlive the synchronous call.
+        let n = unsafe {
+            sendto(
+                fd.as_raw_fd(),
+                b.as_ptr().cast(),
+                b.len(),
+                0,
+                to.as_ptr().cast(),
+                size,
+            )
+        };
+        if n == b.len() as isize {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    fn send_frame(&mut self, name: &str, b: &[u8]) -> io::Result<()> {
+        let bad = |m| io::Error::new(io::ErrorKind::InvalidInput, m);
+        let name = CString::new(name).map_err(|_| bad("网卡名称无效"))?;
+        // SAFETY: name is NUL-terminated.
+        let index = unsafe { if_nametoindex(name.as_ptr()) };
+        if index == 0 {
+            return Err(bad("没有这个网卡"));
+        }
+        let hardware =
+            std::fs::read_to_string(format!("/sys/class/net/{}/type", name.to_string_lossy()))
+                .ok()
+                .and_then(|s| s.trim().parse::<u16>().ok());
+        let protocol = match hardware {
+            Some(1 | 772) | None => u16::from_be_bytes([
+                *b.get(12).ok_or_else(|| bad("以太网帧至少 14 字节"))?,
+                *b.get(13).ok_or_else(|| bad("以太网帧至少 14 字节"))?,
+            ]),
+            _ => match b.first().ok_or_else(|| bad("空帧"))? >> 4 {
+                4 => 0x0800,
+                6 => 0x86dd,
+                _ => return Err(bad("这个网卡没有链路层头，内容须是 IP 包")),
+            },
+        };
+        if self.link.is_none() {
+            // SAFETY: protocol 0 receives nothing; result checked before owning.
+            let raw = check(unsafe { socket(17, 3 | 0o2000000, 0) })?;
+            // SAFETY: a fresh descriptor owned by nobody else.
+            self.link = Some(unsafe { OwnedFd::from_raw_fd(raw) });
+        }
+        let Some(fd) = &self.link else {
+            return Err(bad("空帧"));
+        };
+        let to = LinkAddress {
+            family: 17,
+            protocol: protocol.to_be(),
+            index: index as i32,
+            ..Default::default()
+        };
+        // SAFETY: `to` is a complete sockaddr_ll (20 bytes).
+        let n = unsafe {
+            sendto(
+                fd.as_raw_fd(),
+                b.as_ptr().cast(),
+                b.len(),
+                0,
+                (&to as *const LinkAddress).cast(),
+                20,
+            )
+        };
+        if n == b.len() as isize {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    fn capture(&mut self) -> io::Result<()> {
+        const ALL: u16 = 3;
+        // SAFETY: AF_PACKET, SOCK_RAW | CLOEXEC | NONBLOCK; result checked.
+        let raw = check(unsafe { socket(17, 3 | 0o2000000 | 0o4000, ALL.to_be().into()) })?;
+        // SAFETY: a fresh descriptor owned by nobody else.
+        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+        let size = 8 * 1024 * 1024i32;
+        // SAFETY: SO_RCVBUFFORCE takes an int. Best effort.
+        unsafe { setsockopt(raw, 1, 33, (&size as *const i32).cast(), 4) };
+        let mine = self.shared.capturing.fetch_add(1, Ordering::AcqRel) + 1;
+        self.shared.lost.store(0, Ordering::Release);
+        let (tx, shared) = (self.tx.clone(), self.shared.clone());
+        thread::Builder::new()
+            .name("capture".into())
+            .spawn(move || {
+                let mut data = vec![0u8; 65536];
+                let mut checked = Instant::now();
+                while shared.capturing.load(Ordering::Acquire) == mine
+                    && !shared.done.load(Ordering::Acquire)
+                {
+                    if checked.elapsed() > Duration::from_millis(500) {
+                        checked = Instant::now();
+                        let (mut stats, mut n) = ([0u32; 2], 8u32);
+                        // SAFETY: PACKET_STATISTICS fills two u32 and resets them.
+                        if unsafe {
+                            getsockopt(fd.as_raw_fd(), 263, 6, stats.as_mut_ptr().cast(), &mut n)
+                        } == 0
+                        {
+                            shared.lost.fetch_add(stats[1], Ordering::AcqRel);
+                        }
+                    }
+                    if !matches!(wait(fd.as_raw_fd(), 200), Ok(true)) {
+                        continue;
+                    }
+                    let mut from = LinkAddress::default();
+                    let mut len = std::mem::size_of::<LinkAddress>() as u32;
+                    // SAFETY: both buffers live for this call. MSG_TRUNC reports
+                    // the full length, so the slice is capped separately.
+                    let n = unsafe {
+                        recvfrom(
+                            fd.as_raw_fd(),
+                            data.as_mut_ptr().cast(),
+                            data.len(),
+                            0x20,
+                            &mut from,
+                            &mut len,
+                        )
+                    };
+                    if n <= 0 {
+                        continue; // e.g. ENETDOWN for one interface: others go on
+                    }
+                    let held = (n as usize).min(data.len());
+                    let layer = match from.hardware {
+                        1 | 772 if held >= 14 => Layer::Ethernet,
+                        519 | 65534 | 530 if matches!(data[0] >> 4, 4 | 6) => Layer::Ip,
+                        803 => Layer::Radiotap,
+                        _ => continue,
+                    };
+                    let time = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_nanos() as u64;
+                    let m = Writer::new(FRAME)
+                        .u8(layer as u8)
+                        .u8((from.kind == 4).into())
+                        .u32(from.index as u32)
+                        .u32(n as u32)
+                        .u64(time)
+                        .u32(shared.lost.load(Ordering::Acquire))
+                        .bytes(&data[..held]);
+                    if tx.try_send(m.done()).is_err() {
+                        shared.lost.fetch_add(1, Ordering::AcqRel);
+                    }
+                }
+            })?;
+        Ok(())
+    }
+}

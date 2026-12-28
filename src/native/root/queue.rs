@@ -1,0 +1,256 @@
+//! NFQUEUE over raw netlink. Attribute payloads are big-endian, headers native.
+use super::helper::{check, wait};
+use std::{
+    collections::HashMap,
+    ffi::c_void,
+    io,
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+unsafe extern "C" {
+    fn socket(domain: i32, kind: i32, protocol: i32) -> i32;
+    fn bind(fd: i32, address: *const c_void, size: u32) -> i32;
+    fn setsockopt(fd: i32, level: i32, name: i32, value: *const c_void, size: u32) -> i32;
+    fn send(fd: i32, data: *const c_void, size: usize, flags: i32) -> isize;
+    fn recv(fd: i32, data: *mut c_void, size: usize, flags: i32) -> isize;
+}
+const CONFIG: u16 = 0x0302;
+const VERDICT: u16 = 0x0301;
+const PACKET: u16 = 0x0300;
+
+pub struct Packet<'a> {
+    pub id: u32,
+    pub outbound: bool,
+    pub uid: Option<u32>,
+    pub interface: u32,
+    pub bytes: &'a [u8],
+}
+pub struct Queue {
+    fd: OwnedFd,
+    pub number: u16,
+    timeout: Duration,
+    accept: bool,
+    pending: Mutex<HashMap<u32, Instant>>,
+}
+fn message(kind: u16, flags: u16, queue: u16, attributes: &[(u16, &[u8])]) -> Vec<u8> {
+    let mut b = vec![0; 20];
+    b[4..6].copy_from_slice(&kind.to_ne_bytes());
+    b[6..8].copy_from_slice(&(flags | 1).to_ne_bytes()); // NLM_F_REQUEST
+    b[18..20].copy_from_slice(&queue.to_be_bytes());
+    for (kind, value) in attributes {
+        b.extend_from_slice(&((value.len() + 4) as u16).to_ne_bytes());
+        b.extend_from_slice(&kind.to_ne_bytes());
+        b.extend_from_slice(value);
+        b.resize(b.len().next_multiple_of(4), 0);
+    }
+    let n = b.len() as u32;
+    b[..4].copy_from_slice(&n.to_ne_bytes());
+    b
+}
+fn u16_ne(b: &[u8], at: usize) -> usize {
+    u16::from_ne_bytes([b[at], b[at + 1]]).into()
+}
+fn u32_ne(b: &[u8], at: usize) -> u32 {
+    u32::from_ne_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+}
+fn u32_be(b: &[u8]) -> Option<u32> {
+    Some(u32::from_be_bytes(b.get(..4)?.try_into().ok()?))
+}
+impl Queue {
+    fn send(&self, b: &[u8]) -> io::Result<()> {
+        // SAFETY: the kernel copies the complete buffer synchronously.
+        let n = unsafe { send(self.fd.as_raw_fd(), b.as_ptr().cast(), b.len(), 0) };
+        if n == b.len() as isize {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    fn configure(&self, number: u16, attribute: u16, value: &[u8]) -> io::Result<()> {
+        self.send(&message(CONFIG, 4, number, &[(attribute, value)]))?; // NLM_F_ACK
+        let mut b = [0u8; 4096];
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            if !wait(self.fd.as_raw_fd(), 100)? {
+                continue;
+            }
+            // Only the acknowledgement can arrive before a rule feeds the queue.
+            // SAFETY: b is writable for its full length.
+            let n = unsafe { recv(self.fd.as_raw_fd(), b.as_mut_ptr().cast(), b.len(), 0) };
+            if n >= 20 && u16_ne(&b, 4) == 2 {
+                return match -(u32_ne(&b, 16) as i32) {
+                    0 => Ok(()),
+                    e => Err(io::Error::from_raw_os_error(e)),
+                };
+            }
+        }
+        Err(io::ErrorKind::TimedOut.into())
+    }
+    /// Err(Unsupported) when the kernel was built without NFQUEUE.
+    pub fn open(first: u16, timeout: Duration, accept: bool) -> io::Result<Self> {
+        let unsupported = |e: io::Error| match e.raw_os_error() {
+            // EPROTONOSUPPORT, EINVAL (no subsystem), EOPNOTSUPP
+            Some(93 | 22 | 95) => io::Error::new(io::ErrorKind::Unsupported, "NFQUEUE（逐包拦截）"),
+            _ => e,
+        };
+        // SAFETY: AF_NETLINK, SOCK_RAW | CLOEXEC, NETLINK_NETFILTER; result checked.
+        let raw = check(unsafe { socket(16, 3 | 0o2000000, 12) }).map_err(unsupported)?;
+        // SAFETY: a fresh descriptor owned by nobody else.
+        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+        let mut address = [0u8; 12];
+        address[..2].copy_from_slice(&16u16.to_ne_bytes());
+        // SAFETY: sockaddr_nl is 12 bytes; option values are plain integers.
+        unsafe {
+            check(bind(raw, address.as_ptr().cast(), 12))?;
+            let (size, on) = (8 * 1024 * 1024i32, 1i32);
+            setsockopt(raw, 1, 33, (&size as *const i32).cast(), 4); // SO_RCVBUFFORCE
+            setsockopt(raw, 270, 5, (&on as *const i32).cast(), 4); // NETLINK_NO_ENOBUFS
+        }
+        let mut q = Self {
+            fd,
+            number: first,
+            timeout,
+            accept,
+            pending: Mutex::default(),
+        };
+        let mut tried = 0;
+        loop {
+            match q.configure(q.number, 1, &[1, 0, 0, 0]) {
+                Ok(()) => break,
+                // Another program owns this number.
+                Err(e) if matches!(e.raw_os_error(), Some(1 | 16)) && tried < 32 => {
+                    tried += 1;
+                    q.number = q.number.wrapping_add(1);
+                }
+                Err(e) => return Err(unsupported(e)),
+            }
+        }
+        q.configure(q.number, 2, &[0, 0, 255, 255, 2])?; // copy whole packets
+        q.configure(q.number, 3, &4096u32.to_be_bytes())?;
+        // Report UIDs (8); let packets through a full queue when accepting (1).
+        // Old kernels lack either flag: do without.
+        let flags = (8 | u32::from(accept)).to_be_bytes();
+        let _ = q.send(&message(
+            CONFIG,
+            0,
+            q.number,
+            &[(4, &9u32.to_be_bytes()), (5, &flags)],
+        ));
+        Ok(q)
+    }
+    /// Read what is queued, at most 200 ms. False from `on_packet` means nobody
+    /// can take the packet now, which settles it like a timeout.
+    pub fn poll(
+        &self,
+        buffer: &mut [u8],
+        mut on_packet: impl FnMut(Packet<'_>) -> bool,
+    ) -> io::Result<()> {
+        let now = Instant::now();
+        let mut late = Vec::new();
+        self.lock().retain(|&id, until| {
+            let keep = *until > now;
+            if !keep {
+                late.push(id);
+            }
+            keep
+        });
+        for id in late {
+            self.settle(id, self.accept, None)?;
+        }
+        let next = self.lock().values().min().copied();
+        let ms = next.map_or(200, |t| {
+            t.saturating_duration_since(now).as_millis().min(199) as i32 + 1
+        });
+        if !wait(self.fd.as_raw_fd(), ms)? {
+            return Ok(());
+        }
+        // SAFETY: buffer is writable for its full length.
+        let n = unsafe {
+            recv(
+                self.fd.as_raw_fd(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                0x40,
+            )
+        };
+        if n < 0 {
+            let e = io::Error::last_os_error();
+            // EAGAIN, EINTR, ENOBUFS
+            return if matches!(e.raw_os_error(), Some(11 | 4 | 105)) {
+                Ok(())
+            } else {
+                Err(e)
+            };
+        }
+        let mut rest = &buffer[..n as usize];
+        while rest.len() >= 20 {
+            let len = u32_ne(rest, 0) as usize;
+            if len < 16 || len > rest.len() {
+                break;
+            }
+            let (one, tail) = rest.split_at(len);
+            rest = &tail[(len.next_multiple_of(4) - len).min(tail.len())..];
+            if u16_ne(one, 4) != PACKET.into() || one.len() < 20 {
+                continue;
+            }
+            let Some(p) = parse(&one[20..]) else { continue };
+            let id = p.id;
+            self.lock().insert(id, Instant::now() + self.timeout);
+            if !on_packet(p) && self.lock().remove(&id).is_some() {
+                self.settle(id, self.accept, None)?;
+            }
+        }
+        Ok(())
+    }
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Instant>> {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// The app's decision. Ignored if the timeout was faster.
+    pub fn decide(&self, id: u32, accept: bool, bytes: Option<&[u8]>) -> io::Result<()> {
+        if self.lock().remove(&id).is_none() {
+            return Ok(());
+        }
+        self.settle(id, accept, bytes).or_else(|e| {
+            // Never leave the kernel waiting because an edit was unacceptable.
+            self.settle(id, self.accept, None)?;
+            Err(e)
+        })
+    }
+    fn settle(&self, id: u32, accept: bool, bytes: Option<&[u8]>) -> io::Result<()> {
+        let mut head = [0; 8];
+        head[..4].copy_from_slice(&u32::from(accept).to_be_bytes());
+        head[4..].copy_from_slice(&id.to_be_bytes());
+        let mut attributes: Vec<(u16, &[u8])> = vec![(2, &head)];
+        attributes.extend(bytes.map(|b| (10, b)));
+        self.send(&message(VERDICT, 0, self.number, &attributes))
+    }
+}
+fn parse(mut b: &[u8]) -> Option<Packet<'_>> {
+    let mut p = Packet {
+        id: 0,
+        outbound: false,
+        uid: None,
+        interface: 0,
+        bytes: &[],
+    };
+    let mut known = false;
+    while b.len() >= 4 {
+        let len = u16_ne(b, 0);
+        let value = b.get(4..len)?;
+        match u16_ne(b, 2) & 0x3fff {
+            1 => {
+                p.id = u32_be(value)?;
+                p.outbound = *value.get(6)? == 3; // NF_INET_LOCAL_OUT
+                known = true;
+            }
+            5 | 6 => p.interface = u32_be(value)?,
+            10 => p.bytes = value,
+            16 => p.uid = u32_be(value),
+            _ => (),
+        }
+        b = b.get(len.next_multiple_of(4)..).unwrap_or(&[]);
+    }
+    known.then_some(p)
+}

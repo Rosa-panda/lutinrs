@@ -13,6 +13,8 @@ use std::{
 pub const IN: u32 = 1;
 pub const OUT: u32 = 4;
 pub const ERROR: u32 = 8 | 16;
+/// EPOLLET alone: errors and hangups only, once per change.
+pub const EDGE: u32 = 1 << 31;
 const NONBLOCK: i32 = 0o4000;
 const CLOEXEC: i32 = 0o2000000;
 #[repr(C)]
