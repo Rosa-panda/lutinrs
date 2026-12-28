@@ -132,6 +132,13 @@ impl Ui<'_> {
         // SAFETY: as above.
         self.service(|_, main, activity| unsafe { main.cancel_notification(activity, id) });
     }
+    /// The user's text size setting; 1 is normal. Multiply by it to compute
+    /// how much text at some `size` fits, or the height of a row that holds it.
+    pub fn font_scale(&self) -> f32 {
+        // SAFETY: as above.
+        self.service(|env, _, activity| unsafe { env.app_configuration(activity) })
+            .map_or(1., |c| c.font_scale)
+    }
     /// This app's package name and version.
     pub fn app_info(&self) -> Option<AppInfo> {
         // SAFETY: as above.

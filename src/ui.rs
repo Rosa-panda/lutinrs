@@ -378,6 +378,7 @@ impl Ui<'_> {
     pub fn list_first(&self, id: impl Into<i32>) -> u32 {
         self.0.list_first(id.into())
     }
+    /// Width available to the page, without system bars and cutouts.
     pub fn width_dp(&self) -> u32 {
         self.0.width_dp()
     }
@@ -663,7 +664,9 @@ impl Node {
     pub fn shadow(mut self, dp: f32) -> Self { self.shadow = dp.max(0.); self }
     /// ARGB press feedback clipped to the node radius.
     pub fn ripple(mut self, argb: u32) -> Self { self.ripple = Some(argb); self }
-    pub fn divider(argb: u32) -> Self { Self::space().height(1).background(argb) }
+    /// A line one physical pixel thick, like `list_divider`.
+    pub fn divider(argb: u32) -> Self { Self::space().height(Self::HAIRLINE).background(argb) }
+    pub(crate) const HAIRLINE: i32 = i32::MIN;
     /// Add an inset, one-physical-pixel separator to a list.
     pub fn list_divider(mut self, argb: u32, left_dp: i32, right_dp: i32) -> Self {
         self.list_divider = Some((argb,left_dp.max(0),right_dp.max(0))); self

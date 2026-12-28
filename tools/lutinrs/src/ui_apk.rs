@@ -144,6 +144,27 @@ pub fn build(target: &str) -> Result<()> {
             1,
         )
     };
+    // The library redraws through App::configuration_changed. A change missing
+    // here makes Android recreate the Activity and lose the application state.
+    let mut handled = String::from(
+        "mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|\
+         screenLayout|uiMode|screenSize|smallestScreenSize|layoutDirection|colorMode|\
+         density|fontScale",
+    );
+    if level >= 31 {
+        handled.push_str("|fontWeightAdjustment");
+    }
+    let xml = match xml.split_once("android:configChanges=\"") {
+        Some((head, rest)) => {
+            let (_, tail) = rest.split_once('"').ok_or("malformed configChanges")?;
+            format!("{head}android:configChanges=\"{handled}\"{tail}")
+        }
+        None => xml.replacen(
+            "<activity ",
+            &format!("<activity android:configChanges=\"{handled}\" "),
+            1,
+        ),
+    };
     let xml = if level >= 33 {
         xml.replacen(
             "<application ",

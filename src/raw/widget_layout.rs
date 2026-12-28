@@ -381,7 +381,11 @@ impl<'a, 't> Layout<'a, 't> {
         (dp as f32 * self.density).round() as i32
     }
     fn dimension(&self, dp: i32) -> JValue {
-        int(if dp < 0 { dp.max(-2) } else { self.px(dp) })
+        int(match dp {
+            Node::HAIRLINE => 1,
+            ..0 => dp.max(-2),
+            _ => self.px(dp),
+        })
     }
     fn sides(&self, e: Edges) -> [JValue; 4] {
         [e.left, e.top, e.right, e.bottom].map(|v| int(self.px(v)))

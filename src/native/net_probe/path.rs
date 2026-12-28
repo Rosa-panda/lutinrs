@@ -101,7 +101,8 @@ struct Flight {
     start: Instant,
 }
 impl Probe<'_> {
-    /// Send one ICMP echo at a time. `None` RTT is a lost packet, not zero latency.
+    /// Ping a host: is it reachable, and how long does a round trip take. Sends one
+    /// ICMP echo at a time. `None` RTT is a lost packet, not zero latency.
     /// ```no_run
     /// use lutin_android_bridge::native::net_probe::{Probe, PingOptions};
     /// let stats = Probe::default().ping([127,0,0,1].into(), PingOptions::default(),
@@ -158,7 +159,7 @@ impl Probe<'_> {
         }
         Ok(stats)
     }
-    /// UDP traceroute. A port-unreachable reply counts as arrival only from the target.
+    /// Trace the route to a host, hop by hop, with UDP. A port-unreachable reply counts as arrival only from the target.
     /// ```no_run
     /// use lutin_android_bridge::native::net_probe::{Probe, TraceOptions};
     /// let path = Probe::default().trace([127,0,0,1].into(), TraceOptions::default(),

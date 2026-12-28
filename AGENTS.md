@@ -47,6 +47,7 @@ another crate.
 | Show an image | `ui::Picture` `ui::Node::image` | |
 | Decode an image, thumbnail | `native::NativeImageDecoder` | API 30+ |
 | Copy, paste, share text with another app | `ui::Ui::copy` `ui::Ui::paste` `ui::Ui::share_text` | |
+| Today's date, local time of a file | `native::LocalTime` | std only has UTC seconds |
 | Remember a small setting | `ui::Ui::preference` `ui::Ui::set_preference` | |
 | Post a notification | `ui::Ui::notify` | `POST_NOTIFICATIONS`, declared and requested |
 | Vibrate on touch, keep the screen on, own version | `ui::Ui::haptic` `ui::Ui::keep_screen_on` `ui::Ui::app_info` | |

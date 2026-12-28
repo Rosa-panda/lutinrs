@@ -38,6 +38,8 @@ pub mod net_probe;
 pub mod tun_relay;
 #[cfg(all(feature = "socket-io", any(target_os = "linux", target_os = "android"), any(target_arch = "arm", target_arch = "aarch64", target_arch = "x86", target_arch = "x86_64")))]
 pub mod root;
+mod local_time;
+pub use local_time::LocalTime;
 mod document_import;
 pub use document_import::DocumentImport;
 mod event;

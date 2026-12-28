@@ -302,6 +302,24 @@ impl Platform for Frame<'_, '_> {
         self.first_visible(id)
     }
     fn width_dp(&self) -> u32 {
+        // From Android 15 the configuration counts the area under a cutout
+        // or side navigation bar, where the page is not placed.
+        let window = || -> Result<Option<u32>> {
+            let Some(main) = self.j.0.android_main_thread()? else {
+                return Ok(None);
+            };
+            let Some(layout) = (unsafe { main.app_current_window_layout(self.activity) })? else {
+                return Ok(None);
+            };
+            let i = layout.stable_system_insets;
+            let px = layout.bounds.width_pixels() as i32 - i.left - i.right;
+            let density = unsafe { self.j.0.app_resource_metrics(self.activity) }?.density;
+            Ok(Some((px as f32 / density) as u32))
+        };
+        if let Ok(Some(dp)) = window() {
+            return dp.max(1);
+        }
+        let _ = self.j.0.discard_pending_exception();
         unsafe { self.j.0.app_configuration(self.activity) }
             .map(|c| c.screen_width_dp.max(1) as u32)
             .unwrap_or_else(|e| { report(self.j.0, &e); 360 })
