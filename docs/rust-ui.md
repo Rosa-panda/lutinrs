@@ -166,6 +166,14 @@ and type-specific permissions before starting from the visible Activity.
   `ui.request_vpn()` before `start_vpn`. Selection routes by UID; system control
   traffic may have no application owner. `native::tun_relay` requires `socket-io`.
   Its drop counters cover user-space queues, not loss before reading the TUN.
+* Use `tunnel.network.on_stop(...)` for immediate shutdown. If the worker needs
+  to flush local output, opt in with `on_stop_with_cleanup(...)` **instead**.
+  The callback must promptly signal shutdown, not perform I/O. Release the TUN
+  and all duplicates first, then call `network.tun_closed()` on the worker.
+  `Some(remaining)` is a best-effort budget of at most five seconds from the
+  user's stop request, not a new timeout. `None` means return without waiting.
+  Revocation or service destruction ends foreground protection immediately.
+  Persist long-running work incrementally; Android may still kill the process.
 * `query_all_packages = true` separately opts into broad package visibility;
   only use it when essential. `helpers = ["name"]` packages a matching Rust
   binary for the APK's ABI; it grants no additional privileges.

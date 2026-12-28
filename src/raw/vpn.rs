@@ -78,7 +78,8 @@ pub(crate) trait Network: Send + Sync {
     fn protect(&self, fd: BorrowedFd<'_>) -> bool;
     fn owner(&self, protocol: u8, local: SocketAddr, remote: SocketAddr) -> Option<AppOwner>;
     fn stop(&self);
-    fn on_stop(&self, wake: Stop);
+    fn on_stop(&self, wake: Stop, cleanup: bool);
+    fn tun_closed(&self) -> Option<std::time::Duration>;
 }
 pub struct TunnelNetwork(pub(crate) Box<dyn Network>);
 impl TunnelNetwork {
@@ -96,6 +97,22 @@ impl TunnelNetwork {
     /// Register one nonblocking wakeup to end the worker and drop its fd. If
     /// already stopped, calls it immediately. Never wait for the worker here.
     pub fn on_stop(&self, wake: Box<dyn FnOnce() + Send>) {
-        self.0.on_stop(wake)
+        self.0.on_stop(wake, false)
+    }
+    /// Like `on_stop`, replacing the same wakeup, but opt this tunnel into
+    /// brief foreground cleanup on user stop (UI or notification). Stop all
+    /// forwarding and release the TUN immediately; never wait in `wake`.
+    /// Return from the original worker promptly. Its return, system teardown
+    /// or five seconds from the stop request ends the window, whichever is
+    /// first. This does not guarantee execution or extend VPN authorization.
+    pub fn on_stop_with_cleanup(&self, wake: Box<dyn FnOnce() + Send>) {
+        self.0.on_stop(wake, true)
+    }
+    /// Call only AFTER closing the TUN and any duplicates. Updates the
+    /// notification once and returns the remaining user-stop cleanup budget.
+    /// Rechecking never extends it. `None` means no protected time remains;
+    /// do not wait for cleanup on revocation, destruction or worker failure.
+    pub fn tun_closed(&self) -> Option<std::time::Duration> {
+        self.0.tun_closed()
     }
 }

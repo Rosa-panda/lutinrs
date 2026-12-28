@@ -47,13 +47,13 @@ impl<'a, 't> Jni<'a, 't> {
         }
         Ok(())
     }
-    pub(super) fn foreground(
+    fn notification(
         &self,
         service: Obj,
         ticket: Ticket,
         note: &ForegroundNotification,
-        job: &Job,
-    ) -> Result<()> {
+        closing: bool,
+    ) -> Result<OwnedRef<'a, 't>> {
         let Ticket { lane, id } = ticket;
         let icon = self
             .0
@@ -124,14 +124,63 @@ impl<'a, 't> Jni<'a, 't> {
             let label = new_key(self.0, label)?;
             set(c"addAction", c"(ILjava/lang/CharSequence;Landroid/app/PendingIntent;)Landroid/app/Notification$Builder;", &[int(icon), obj(label.ptr), obj(target.ptr)])
         };
-        if let Some((label, _)) = &note.action {
-            button("action", label)?;
+        if closing {
+            set(
+                c"setOnlyAlertOnce",
+                c"(Z)Landroid/app/Notification$Builder;",
+                &[flag(true)],
+            )?;
+        } else {
+            if let Some((label, _)) = &note.action {
+                button("action", label)?;
+            }
+            button("stop", &note.stop_label)?;
         }
-        button("stop", &note.stop_label)?;
-        let note = self.object(b.ptr, BUILDER, c"build", c"()Landroid/app/Notification;")?;
+        self.object(b.ptr, BUILDER, c"build", c"()Landroid/app/Notification;")
+    }
+    pub(super) fn cleanup_notification(
+        &self,
+        service: Obj,
+        ticket: Ticket,
+        title: String,
+        deadline: Instant,
+    ) -> Result<()> {
+        let note = ForegroundNotification::new(title, "VPN 隧道已关闭，正在收尾");
+        let note = self.notification(service, ticket, &note, true)?;
+        let key = new_key(self.0, "notification")?;
+        let manager = self.call(
+            service,
+            CONTEXT,
+            c"getSystemService",
+            c"(Ljava/lang/String;)Ljava/lang/Object;",
+            &[obj(key.ptr)],
+        )?;
+        // Serialize only the actual replacement with stopForeground. A late
+        // update must not resurrect a removed notification or replace a new one.
+        let slot = lock(&ticket.lane.active);
+        if slot.as_ref().is_some_and(|s| s.ticket.id == ticket.id) && Instant::now() < deadline {
+            self.void(
+                manager.ptr,
+                c"android/app/NotificationManager",
+                c"notify",
+                c"(ILandroid/app/Notification;)V",
+                &[int(ticket.lane.notification), obj(note.ptr)],
+            )?;
+        }
+        Ok(())
+    }
+    pub(super) fn foreground(
+        &self,
+        service: Obj,
+        ticket: Ticket,
+        note: &ForegroundNotification,
+        job: Option<&Job>,
+    ) -> Result<()> {
+        let lane = ticket.lane;
+        let note = self.notification(service, ticket, note, job.is_none())?;
         // The manifest can declare several types but each start must select
         // only the active one (e.g. playback must not require microphone).
-        if let Job::Other(kind, _) = job {
+        if let Some(Job::Other(kind, _)) = job {
             let api = self.0.android_api_level()?;
             if api >= 29 {
                 let mask = match kind {

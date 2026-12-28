@@ -16,8 +16,9 @@ use std::{
     os::fd::{AsRawFd, BorrowedFd},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex, MutexGuard,
+        mpsc, Arc, Mutex, MutexGuard,
     },
+    time::Instant,
 };
 #[path = "vpn_apps.rs"]
 mod apps;
@@ -66,6 +67,16 @@ enum Job {
     Vpn(VpnOptions, Worker),
     Other(ServiceType, foreground::Worker),
 }
+enum VpnCleanup {
+    Off,
+    Armed,
+    Closing {
+        deadline: Instant,
+        tun_closed: bool,
+        // Dropping the session disconnects the timer immediately.
+        _cancel: mpsc::Sender<()>,
+    },
+}
 struct Session {
     ticket: Ticket,
     start_id: i32,
@@ -74,6 +85,7 @@ struct Session {
     java: Option<Arc<Global>>,
     wake: Option<Stop>,
     stopping: Option<&'static str>,
+    cleanup: VpnCleanup,
 }
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -175,6 +187,7 @@ impl Frame<'_, '_> {
                 java: None,
                 wake: None,
                 stopping: None,
+                cleanup: VpnCleanup::Off,
             });
             *lock(lane.state) = ServiceState::Starting;
         }
@@ -236,20 +249,28 @@ impl Lane {
         if action.as_deref() != Some(&format!("start:{id}")) {
             return Ok(());
         }
-        let Some(job) = s.pending.take() else {
+        // startForegroundService must be acknowledged even when the UI
+        // canceled before onStartCommand. Never establish a canceled tunnel.
+        if s.java.is_some() {
             return Ok(());
-        };
+        }
+        let job = s.pending.take();
         let launch = (|| {
             let java = Arc::new(j.keep(this)?);
             s.java = Some(java.clone());
-            j.foreground(this, ticket, &s.note, &job)?;
+            j.foreground(this, ticket, &s.note, job.as_ref())?;
             Ok::<_, Error>(java)
         })();
         drop(slot);
         let result = launch.and_then(|java| {
+            let Some(job) = job else {
+                ticket.finish(None, false);
+                return Ok(());
+            };
             std::thread::Builder::new()
                 .name(self.label.into())
                 .spawn(move || ticket.run(java, job))
+                .map(drop)
                 .map_err(|_| Error::InvalidServiceRequest)
         });
         if let Err(e) = result {
@@ -283,7 +304,9 @@ impl Lane {
 impl Ticket {
     fn running(self) -> bool {
         let slot = lock(&self.lane.active);
-        if slot.as_ref().is_none_or(|s| s.ticket.id != self.id) {
+        if slot.as_ref().is_none_or(|s| {
+            s.ticket.id != self.id || (std::ptr::eq(self.lane, &TUNNEL) && s.stopping.is_some())
+        }) {
             return false;
         }
         *lock(self.lane.state) = ServiceState::Running;
@@ -292,13 +315,6 @@ impl Ticket {
         true
     }
     fn request_stop(self, reason: &'static str) {
-        // A recording must stay foreground while it drains buffers, syncs and
-        // publishes. Destruction, timeout and VPN revocation still tear down
-        // immediately. An ordinary worker must cooperate and return promptly.
-        if !std::ptr::eq(self.lane, &WORK) {
-            self.finish(Some(reason), false);
-            return;
-        }
         let mut slot = lock(&self.lane.active);
         let Some(s) = slot
             .as_mut()
@@ -307,12 +323,58 @@ impl Ticket {
             return;
         };
         s.stopping = Some(reason);
+        // Only an already delivered tunnel can arm this path. Setup, default
+        // tunnels and forced lifecycle callbacks never wait for cleanup.
+        let timer = if std::ptr::eq(self.lane, &TUNNEL) {
+            if let Some(job) = s.pending.take() {
+                // Retain only the ticket and notification for the outstanding
+                // Android start. Release the worker (and e.g. its sender) now.
+                s.note.text = "VPN 启动已取消".into();
+                *lock(self.lane.state) = ServiceState::Stopped(reason.into());
+                drop(slot);
+                drop(job);
+                UI.wake();
+                return;
+            }
+            if !matches!(s.cleanup, VpnCleanup::Armed) {
+                drop(slot);
+                self.finish(Some(reason), false);
+                return;
+            }
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let (cancel, rx) = mpsc::channel();
+            s.cleanup = VpnCleanup::Closing {
+                deadline,
+                tun_closed: false,
+                _cancel: cancel,
+            };
+            Some((deadline, rx))
+        } else {
+            None // Ordinary foreground workers still stop cooperatively.
+        };
         let wake = s.wake.take();
         drop(slot);
+        // The watchdog owns only this ticket, not a Service or a TUN. Arm it
+        // independently of the application callback; never join on the UI.
+        let failed = timer.is_some_and(|(deadline, rx)| {
+            std::thread::Builder::new()
+                .name("vpn-stop".into())
+                .spawn(move || {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if let Err(mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(left) {
+                        self.finish(None, false);
+                    }
+                })
+                .is_err()
+        });
         if let Some(wake) = wake {
             wake();
         }
-        UI.wake();
+        if failed {
+            self.finish(None, false);
+        } else {
+            UI.wake();
+        }
     }
     fn finish(self, reason: Option<&str>, destroyed: bool) {
         let session = {
@@ -429,11 +491,21 @@ impl Control for Ticket {
             .is_none_or(|s| s.ticket.id != self.id || s.stopping.is_some())
     }
     fn on_stop(&self, wake: Stop) {
+        self.register_stop(wake, false);
+    }
+}
+impl Ticket {
+    fn register_stop(self, wake: Stop, cleanup: bool) {
         let mut slot = lock(&self.lane.active);
         if let Some(s) = slot
             .as_mut()
             .filter(|s| s.ticket.id == self.id && s.stopping.is_none())
         {
+            s.cleanup = if cleanup {
+                VpnCleanup::Armed
+            } else {
+                VpnCleanup::Off
+            };
             let old = s.wake.replace(wake);
             drop(slot);
             drop(old);
@@ -474,10 +546,40 @@ impl Network for Service {
             .flatten()
     }
     fn stop(&self) {
-        self.ticket.stop();
+        // A worker-initiated abort isn't a user request for a cleanup window.
+        self.ticket.finish(Some("已停止"), false);
     }
-    fn on_stop(&self, wake: Stop) {
-        self.ticket.on_stop(wake);
+    fn on_stop(&self, wake: Stop, cleanup: bool) {
+        self.ticket.register_stop(wake, cleanup);
+    }
+    fn tun_closed(&self) -> Option<Duration> {
+        let (deadline, title) = {
+            let mut slot = lock(&TUNNEL.active);
+            let s = slot.as_mut().filter(|s| s.ticket.id == self.ticket.id)?;
+            let VpnCleanup::Closing {
+                deadline,
+                tun_closed,
+                ..
+            } = &mut s.cleanup
+            else {
+                return None;
+            };
+            if *tun_closed || Instant::now() >= *deadline {
+                return deadline.checked_duration_since(Instant::now());
+            }
+            *tun_closed = true;
+            (*deadline, s.note.title.clone())
+        };
+        // The descriptor belongs to the worker: only its explicit confirmation
+        // allows us to tell the user forwarding has ended. Never re-start FGS.
+        let _ = attached(|j| {
+            let service = self.java.local(j.0)?;
+            j.cleanup_notification(service.0.ptr, self.ticket, title, deadline)
+                .inspect_err(|e| report(j.0, e))
+        });
+        let slot = lock(&TUNNEL.active);
+        slot.as_ref().filter(|s| s.ticket.id == self.ticket.id)?;
+        deadline.checked_duration_since(Instant::now())
     }
 }
 fn callback(
