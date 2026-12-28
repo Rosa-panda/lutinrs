@@ -1,4 +1,4 @@
-# Rust UI for small NativeActivity applications
+# Rust UI for NativeActivity applications
 
 `lutin_android_bridge::ui` is available with `default-features = false`.
 The application describes the interface in Rust, using the Android framework's
@@ -42,17 +42,14 @@ lutin_android_bridge::ui_app!(Counter);
 * Assign distinct IDs from `1..0x01000000`. A button, row or column with an
   ID is clickable. `Ui::read` returns the current native text. `set_text`
   updates one text widget. `copy` is for explicit user actions only.
-* Prefer `Update::None` for edits and incremental changes. `Rebuild` swaps
-  the view hierarchy, losing focus, selection, and scroll. Read edits first.
-  The framework owns IME composition. The application owns durable drafts:
-  EditText content isn't automatically parceled into Activity saved state.
-* All callbacks are on the Android main thread. Offload blocking work and
-  poll a bounded channel from `tick` (return a positive `tick_ms`, minimum
-  32 ms). Return 0 when idle. A click, drag, Back or document result can
-  start or stop polling; unrelated actions do not extend an existing deadline.
-  The task is removed on pause and rearmed on resume. `pause`
-  can also be used to snapshot changes into an application-owned worker.
-  Never retain JNI arguments or the scoped `Ui` in that worker.
+* `Update::Rebuild` compares the new description with the mounted tree.
+  Use `.key(...)` for page identity and to distinguish siblings. Reused views
+  can retain focus, drafts and scroll position; replacing a node can lose them.
+  Keep durable drafts in the application, not just in an EditText.
+* UI callbacks run on Android's main thread. Use `Task` or a `Waker` for
+  worker results. Reserve `tick` for time-driven display changes such as
+  playback position (`tick_ms` minimum 32 ms, 0 disables it). Timers pause
+  with the Activity. Never retain JNI arguments or `Ui` in a worker.
 * Use `back` for in-app navigation; default is `Finish`. On Android 13+
   opt into `android:enableOnBackInvokedCallback` in a custom manifest if
   available. APKs without that option also handle legacy BACK key events.
@@ -62,6 +59,44 @@ The host can build the descriptions and application logic without a device.
 The Android backend creates stateless in-memory DEX callbacks and checks
 receiver identity on the main thread. `Ui::files_dir()` refers only to the
 application's own internal files directory. No permissions are added by UI.
+
+## Background tasks
+
+Store an `Option<task::Task<T, P>>` in the app (`T` is the result, `P` the
+latest progress value). For example, after a document was opened, start this
+on the UI thread and keep the returned task:
+
+```rust
+use lutin_android_bridge::{native::DocumentImport, task::Task, ui::Ui};
+use std::{fs::File, io};
+
+fn read_document(ui: &Ui<'_>, file: File) -> io::Result<Task<io::Result<Vec<u8>>, u64>> {
+    Task::spawn(ui.waker(), move |ctx| {
+        DocumentImport::new(8 << 20).read(file, || ctx.canceled(), |n, _| ctx.progress(n))
+    })
+}
+```
+
+In `App::wake`, read `task.progress()` and `Task::take(&mut self.pending)`.
+`None` means no result yet; `Some(Err(TaskLost))` means the worker ended
+without a result. Handle the worker's own `io::Result` inside `Some(Ok(...))`.
+`cancel()` requests cooperation but still notifies on completion. Keep the task
+until the result arrives: a file may already have been saved. Dropping the task
+requests cancellation and discards the result. Existing serial workers can
+instead publish to their own queues, then call `ui.waker()`'s cloned handle
+from the worker. Wakeups coalesce: drain all ready results on each wake.
+
+## Virtual lists
+
+In a column use `Node::list(id, count, row_height_dp).fast_scroll().height(0).weight(1.)`.
+The thumb is opt-in. Build requested rows in `App::row` using the zero-based index;
+handle `row_click` and `row_long_click` against the current data. Do not build
+all rows or wrap the list in a vertical scroll view. After changing the data,
+call `ui.list_changed(id, count)` even if the count is unchanged. An explicit
+`ui.list_scroll_to(id, index)` can follow in the same callback. Use `list_first`
+and `list_at_end` to preserve browsing position or follow new rows. For adaptive
+layouts consult `width_dp()` and `dark_mode()` in `configuration_changed` when
+the Activity handles the corresponding configuration changes.
 
 ## System document and permission results
 
@@ -77,10 +112,10 @@ cargo run --manifest-path ../lutinrs/Cargo.toml -p lutinrs -- ui-apk --target aa
 
 Use the **final signed APK under `target/debug/ui-apk/`**, not the intermediate
 cargo-apk package. This debug-only command is for one `ui_app!` cdylib and
-one Activity, with no extra native libraries. It reuses the generated
-manifest, resources and assets, disables default app backup and emits
-`dev.lutinrs.ui.ResultActivity` using Rust's DEX writer. `java` runs the SDK
-signer, not an application source compiler. `ui-apk` doesn't add permissions.
+one Activity. It reuses the generated manifest, resources and assets, disables
+app backup and emits `dev.lutinrs.ui.ResultActivity` using Rust's DEX writer.
+`java` runs the SDK signer, not an application source compiler. Optional
+service and package-visibility metadata below adds manifest declarations.
 
 * `ui.open_document("image/*")` or `ui.open_document("*/*")` opens a system
   picker on a user click. Check the boolean; false means not dispatched. One
@@ -98,10 +133,38 @@ signer, not an application source compiler. `ui-apk` doesn't add permissions.
   that pause. Results are scoped to the original instance and delivered only
   in the foreground; they are not replayed after process death. Keep drafts
   independently. Always handle cancellation and failed dispatch.
-* For microphone input, declare only `android.permission.RECORD_AUDIO` as
-  needed. Ask via `ui.request_microphone()` on user action, handle
-  `App::microphone_permission`, and recheck `ui.microphone_granted()` before
-  recording. Granting access never starts recording. Stop input on pause.
+* For runtime permissions, declare the permission, check `ui.permission_granted(name)`,
+  then `ui.request_permission(name)` on user action. Handle `App::permission`
+  and recheck before use. For example, `ui::MICROPHONE` is `RECORD_AUDIO`;
+  granting it alone never starts recording.
+* `native::DocumentImport::new(limit)` bounds bytes read from the current
+  cursor. The progress total is optional and may change. Use `temporary` for
+  a seekable copy in a private directory, `save_new` or `save_staged` for
+  non-overwriting publication. Set idle and overall limits with `timeouts`.
+
+## Foreground services and VPN
+
+Opt in under `[package.metadata.android]` and build with `ui-apk`. Declare
+only what the app uses. `foreground_services = ["microphone"]` adds the
+foreground service and notification declarations, **not** `RECORD_AUDIO`.
+The other supported types are `dataSync` and `mediaPlayback`. Obtain notification
+and type-specific permissions before starting from the visible Activity.
+
+* `ui.start_foreground(kind, notification, worker)` runs the worker independently
+  of the page. Register a nonblocking `service.on_stop` callback. A user stop
+  requests shutdown: finish writing and return promptly to end the notification.
+  System teardown or process death need not wait for cleanup.
+* To reconnect after Activity recreation, use a process-local static
+  `ui::foreground::Session<S, T>`. Call `start` once, `attach` on recreation,
+  and `poll(&shared)` on resume and wake. Consume the result before restarting.
+  Do not store UI references. Recovery after process death requires durable data.
+* `vpn = true` adds a separate VPN service. Request Android consent with
+  `ui.request_vpn()` before `start_vpn`. Selection routes by UID; system control
+  traffic may have no application owner. `native::tun_relay` requires `socket-io`.
+  Its drop counters cover user-space queues, not loss before reading the TUN.
+* `query_all_packages = true` separately opts into broad package visibility;
+  only use it when essential. `helpers = ["name"]` packages a matching Rust
+  binary for the APK's ABI; it grants no additional privileges.
 
 ## Display a decoded picture
 

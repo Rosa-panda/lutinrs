@@ -14,10 +14,11 @@ foundation, not a claim of complete Android API or device coverage.
 Camera2 to AVC, video adaptation, AAudio voice input, optional platform
 effects and measured offscreen 1080p60 / 1440p30 encoder results.
 
-[Build a native Android UI in Rust](docs/rust-ui.md) with `ui_app!`: layouts,
-editable text, images, drag gestures, clipboard, lifecycle and foreground timers.
-The [system picker and file manager APIs](docs/rust-ui.md#system-document-and-permission-results)
-include result-aware APK packaging and cancellable, byte-confirmed duplicate analysis.
+[Build a native Android UI in Rust](docs/rust-ui.md) with `ui_app!`: keyed updates,
+virtual lists, editable text, images and gestures. [Background tasks](docs/rust-ui.md#background-tasks)
+notify the UI without polling. Use [foreground services](docs/rust-ui.md#foreground-services-and-vpn)
+for user-visible work that outlives an Activity. The [system picker and file manager APIs](docs/rust-ui.md#system-document-and-permission-results)
+include bounded imports and cancellable, byte-confirmed duplicate analysis.
 
 ## Library features (0.2.0-dev.1)
 
