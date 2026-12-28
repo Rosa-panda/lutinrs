@@ -14,7 +14,8 @@ const CHECK: Duration = Duration::from_millis(50);
 
 /// Limits for a single import. Cancellation is reported as `Interrupted`, timeouts
 /// as `TimedOut`, and exceeding the byte budget as `FileTooLarge`. The progress
-/// callback gets bytes actually copied and an optional, advisory provider length.
+/// callback gets bytes actually copied and an optional estimate of the bytes
+/// remaining at the initial cursor. Only data read counts against the limit.
 #[derive(Debug, Clone, Copy)]
 pub struct DocumentImport {
     limit: u64,
@@ -163,6 +164,7 @@ impl DocumentImport {
         })?;
         let mut done = 0;
         let mut last = start;
+        let mut reported_total = None;
         loop {
             self.check(start, last, cancel)?;
             let wait = CHECK
@@ -175,7 +177,9 @@ impl DocumentImport {
             };
             self.check(start, last, cancel)?;
             if block.is_empty() {
-                if done == 0 {
+                // EOF can invalidate an exaggerated provider length even when
+                // the last nonempty block still fit the estimate.
+                if done == 0 || total != reported_total {
                     progress(done, total)
                 }
                 self.check(start, last, cancel)?;
@@ -184,6 +188,7 @@ impl DocumentImport {
             write(&block)?;
             done += block.len() as u64;
             last = Instant::now();
+            reported_total = total;
             progress(done, total);
         }
     }
@@ -255,14 +260,16 @@ fn provider(
         .iter()
         .find_map(|m| m.try_lock().ok())
         .ok_or_else(|| Error::new(ErrorKind::WouldBlock, "document providers still busy"))?;
-    let meta = input.metadata()?;
-    let total = meta.is_file().then(|| meta.len());
-    if total.is_some_and(|len| len > remaining) {
-        return Err(ErrorKind::FileTooLarge.into());
-    }
+    // Query the current position only; seeking to EOF and back would move
+    // the cursor of other descriptors sharing this open file description.
+    let regular = input.metadata().ok().filter(|meta| meta.is_file());
+    let mut total = regular
+        .as_ref()
+        .and_then(|meta| meta.len().checked_sub(input.stream_position().ok()?));
+    let limit = remaining;
     while !stop.cancel.load(Ordering::Acquire) {
         #[cfg(target_os = "android")]
-        if !meta.is_file() {
+        if regular.is_none() {
             use super::fence_wait::{read_or_cancel_once, CancellableReadiness};
             use std::os::fd::AsFd;
             match read_or_cancel_once(input.as_fd(), stop.event.borrowed_poll_fd(), 500) {
@@ -287,6 +294,8 @@ fn provider(
             return Err(ErrorKind::FileTooLarge.into());
         }
         remaining -= n as u64;
+        let done = limit - remaining;
+        total = total.filter(|&estimate| done <= estimate && (n != 0 || done == estimate));
         block.truncate(n);
         if tx.send(Ok((block, total))).is_err() || n == 0 {
             break;
