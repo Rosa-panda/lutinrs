@@ -12,6 +12,7 @@ struct Classes {
     tap: Global,
     hold: Global,
     scroll: Global,
+    layout: Global,
 }
 #[derive(Default)]
 pub(super) struct Lists {
@@ -24,6 +25,8 @@ struct List {
     adapter: Global,
     count: Cell<i32>,
     at_end: Cell<bool>,
+    dirty: Cell<bool>,
+    jump: Cell<Option<u32>>,
     height: i32,
     density: f32,
     // Only accept convertView after matching its identity and layout. The
@@ -155,8 +158,35 @@ impl Classes {
             )?,
         )?;
         let scroll = vm.keep_instance(&unsafe { scroll.alloc_instance()? })?;
+        let layout = j.listener(
+            activity,
+            c"dev.lutinrs.ui.ListLayout",
+            "Landroid/view/View$OnLayoutChangeListener;",
+            crate::Method {
+                name: "onLayoutChange",
+                params: &[
+                    "Landroid/view/View;",
+                    "I",
+                    "I",
+                    "I",
+                    "I",
+                    "I",
+                    "I",
+                    "I",
+                    "I",
+                ],
+                ret: "V",
+            },
+            native(
+                c"onLayoutChange",
+                c"(Landroid/view/View;IIIIIIII)V",
+                laid_out as *mut c_void,
+            )?,
+        )?;
+        let layout = vm.keep_instance(&unsafe { layout.alloc_instance()? })?;
         Ok(Self {
             adapter,
+            layout,
             tap,
             hold,
             scroll,
@@ -224,6 +254,8 @@ impl Lists {
             adapter: vm()?.keep_instance(&adapter)?,
             count: Cell::new(count),
             at_end: Cell::new(true),
+            dirty: Cell::new(false),
+            jump: Cell::new(None),
             height,
             density,
             rows: RefCell::default(),
@@ -238,6 +270,13 @@ impl Lists {
             &[null()],
         )?;
         j.void(p, VIEW, c"setSaveEnabled", c"(Z)V", &[flag(false)])?;
+        j.void(
+            p,
+            VIEW,
+            c"addOnLayoutChangeListener",
+            c"(Landroid/view/View$OnLayoutChangeListener;)V",
+            &[obj(classes.layout.local(j.0)?.0.ptr)],
+        )?;
         j.void(
             p,
             VIEW,
@@ -289,6 +328,24 @@ extern "system" fn scrolled(
     _: i32,
     _: i32,
 ) {
+    list_event(raw, receiver, view, false);
+}
+extern "system" fn laid_out(
+    raw: *mut c_void,
+    receiver: *mut c_void,
+    view: *mut c_void,
+    _: i32,
+    _: i32,
+    _: i32,
+    _: i32,
+    _: i32,
+    _: i32,
+    _: i32,
+    _: i32,
+) {
+    list_event(raw, receiver, view, true);
+}
+fn list_event(raw: *mut c_void, receiver: *mut c_void, view: *mut c_void, layout: bool) {
     let _ = std::panic::catch_unwind(|| {
         let (Ok(env), Some(receiver), Some(view)) = (
             unsafe { Env::from_raw(raw) },
@@ -302,7 +359,15 @@ extern "system" fn scrolled(
                 let Some(classes) = screen.lists.classes.get() else {
                     continue;
                 };
-                if !same(&env, &classes.scroll, receiver)? {
+                if !same(
+                    &env,
+                    if layout {
+                        &classes.layout
+                    } else {
+                        &classes.scroll
+                    },
+                    receiver,
+                )? {
                     continue;
                 }
                 for list in screen.lists.current.borrow().iter() {
@@ -313,6 +378,22 @@ extern "system" fn scrolled(
                             activity: activity.0.ptr,
                             screen: &screen,
                         };
+                        if layout {
+                            list.dirty.set(false);
+                            if let Some(index) = list.jump.take() {
+                                // AbsListView may restore its old anchor during handleDataChanged.
+                                // Reassert an explicit request once after that traversal.
+                                let end = index + 1 == list.count.get() as u32;
+                                if (end && !frame.at_end(list.id))
+                                    || (!end && frame.first_visible(list.id) != index)
+                                {
+                                    frame.scroll_list(list.id, index);
+                                    return Ok(());
+                                }
+                            }
+                        } else if list.jump.get().is_some() {
+                            return Ok(());
+                        }
                         let end = frame.at_end(list.id);
                         if list.at_end.replace(end) != end {
                             screen.wake.waker.wake();
@@ -556,7 +637,16 @@ impl Frame<'_, '_> {
     pub(super) fn change_list(&self, id: i32, count: u32) {
         self.on_list(id, |list, _| {
             let adapter = list.adapter.local(self.j.0)?;
-            list.count.set(count.min(i32::MAX as u32) as i32);
+            let count = count.min(i32::MAX as u32);
+            let old = list.count.replace(count as i32);
+            list.dirty.set(true);
+            if count == 0 {
+                list.jump.set(None);
+            } else if let Some(index) = list.jump.get() {
+                list.jump.set(Some(index.min(count - 1)));
+            } else if count < old as u32 && self.first_visible(id) >= count {
+                list.jump.set(Some(count - 1));
+            }
             self.j
                 .void(adapter.0.ptr, ADAPTER, c"notifyDataSetChanged", c"()V", &[])?;
             self.screen.layout.count_written(id, count);
@@ -568,12 +658,16 @@ impl Frame<'_, '_> {
             if list.count.get() == 0 {
                 return Ok(());
             }
+            let index = index.min(list.count.get() as u32 - 1);
+            if list.dirty.get() {
+                list.jump.set(Some(index));
+            }
             self.j.void(
                 p,
                 LIST,
-                c"setSelection",
-                c"(I)V",
-                &[int(index.min(list.count.get() as u32 - 1) as i32)],
+                c"setSelectionFromTop",
+                c"(II)V",
+                &[int(index as i32), int(0)],
             )
         })
     }

@@ -700,7 +700,19 @@ impl<'a, 't> Layout<'a, 't> {
                 count,
                 row_dp,
                 first,
+                fast,
             } => {
+                if fast {
+                    self.j
+                        .void(p, name, c"setFastScrollEnabled", c"(Z)V", &[flag(true)])?;
+                    self.j.void(
+                        p,
+                        name,
+                        c"setFastScrollAlwaysVisible",
+                        c"(Z)V",
+                        &[flag(true)],
+                    )?;
+                }
                 self.screen.lists.install(
                     &self.j,
                     self.activity,

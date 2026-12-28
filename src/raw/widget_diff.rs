@@ -41,7 +41,7 @@ fn compatible(a: &Node, b: &Node) -> bool {
     a.id == b.id
         && a.key == b.key
         && std::mem::discriminant(&a.kind) == std::mem::discriminant(&b.kind)
-        && !matches!((&a.kind,&b.kind),(Kind::List{row_dp:x,..},Kind::List{row_dp:y,..}) if x!=y)
+        && !matches!((&a.kind,&b.kind),(Kind::List{row_dp:x,fast:u,..},Kind::List{row_dp:y,fast:v,..}) if x!=y || u!=v)
 }
 fn changed(a: &Node, b: &Node) -> bool {
     a.text != b.text

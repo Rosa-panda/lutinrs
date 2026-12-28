@@ -291,7 +291,7 @@ pub(crate) enum Kind {
     Scroll,
     ScrollX,
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-    List { count: u32, row_dp: i32, first: u32 },
+    List { count: u32, row_dp: i32, first: u32, fast: bool },
     Text,
     Button,
     Edit,
@@ -376,7 +376,12 @@ impl Node {
     }
     /// Give the list a bounded viewport (e.g. height(0).weight(1.) in a column).
     pub fn list(id: i32, count: u32, row_height_dp: i32) -> Self {
-        Self::new(Kind::List { count, row_dp: row_height_dp.max(1), first: 0 }).id(id)
+        Self::new(Kind::List { count, row_dp: row_height_dp.max(1), first: 0, fast: false }).id(id)
+    }
+    /// Use Android's draggable fast-scroll thumb on a long list.
+    pub fn fast_scroll(mut self) -> Self {
+        if let Kind::List { fast, .. } = &mut self.kind { *fast = true; }
+        self
     }
     /// First visible row on construction. Use Ui::list_scroll_to for an existing list.
     pub fn first_row(mut self, index: u32) -> Self {
