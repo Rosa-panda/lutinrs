@@ -10,15 +10,17 @@ use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
 };
 
-const MIC: &str = "android.permission.RECORD_AUDIO";
 pub(super) enum Request {
     Open,
     Export(File),
-    Microphone,
+    Permission(String, bool), // true: continue to system VPN consent
+    Vpn,
 }
 pub(super) enum Response {
+    PrepareVpn,
+    Vpn(bool),
     Document(DocumentEvent),
-    Permission(bool),
+    Permission(String, bool),
 }
 pub(super) enum Pending {
     Waiting(u16, Request),
@@ -66,11 +68,27 @@ impl Frame<'_, '_> {
                         .replace(Some(Pending::Waiting(code, request)));
                     main.request_create_document(self.activity, mime, name, code)
                 }
-                Request::Microphone => {
+                Request::Vpn => {
                     screen
                         .pending
                         .replace(Some(Pending::Waiting(code, request)));
-                    main.request_permissions(self.activity, &[MIC], i32::from(code))
+                    self.prepare_vpn(code)
+                }
+                Request::Permission(ref permission, _) => {
+                    let name = permission.clone();
+                    if self.granted(&name) {
+                        let event = if matches!(request, Request::Permission(_, true)) {
+                            Response::PrepareVpn
+                        } else {
+                            Response::Permission(name, true)
+                        };
+                        screen.pending.replace(Some(Pending::Ready(event)));
+                        return true;
+                    }
+                    screen
+                        .pending
+                        .replace(Some(Pending::Waiting(code, request)));
+                    main.request_permissions(self.activity, &[&name], i32::from(code))
                 }
             }
         };
@@ -82,8 +100,11 @@ impl Frame<'_, '_> {
             true
         }
     }
-    pub(super) fn granted(&self) -> bool {
-        match unsafe { self.j.0.self_permission(self.activity, MIC) } {
+    pub(super) fn granted(&self, name: &str) -> bool {
+        if name == crate::ui::NOTIFICATIONS && self.j.0.android_api_level().is_ok_and(|v| v < 33) {
+            return true;
+        }
+        match unsafe { self.j.0.self_permission(self.activity, name) } {
             Ok(PermissionState::Granted) => true,
             Err(e) => {
                 report(self.j.0, &e);
@@ -223,15 +244,22 @@ fn handle(
     // SAFETY: live platform Intent or permission arrays in this JNI frame.
     unsafe {
         match (request, reply) {
-            (Request::Microphone, Reply::Permission(names, results)) => {
+            (Request::Vpn, Reply::Picker(status, _)) => {
+                Ok(Pending::Ready(Response::Vpn(status == -1)))
+            }
+            (Request::Permission(name, vpn), Reply::Permission(names, results)) => {
                 let granted = if let (Some(names), Some(results)) = (names, results) {
                     let p = env.borrow_permission_results(i32::from(code), names, results, 1)?;
-                    matches!(p.decisions.as_slice(),[one] if one.permission==MIC && one.state==PermissionState::Granted)
-                        && env.self_permission(activity.0.ptr, MIC)? == PermissionState::Granted
+                    matches!(p.decisions.as_slice(),[one] if one.permission==name && one.state==PermissionState::Granted)
+                        && env.self_permission(activity.0.ptr, &name)? == PermissionState::Granted
                 } else {
                     false
                 };
-                Ok(Pending::Ready(Response::Permission(granted)))
+                Ok(Pending::Ready(match (vpn, granted) {
+                    (true, true) => Response::PrepareVpn,
+                    (true, false) => Response::Vpn(false),
+                    _ => Response::Permission(name, granted),
+                }))
             }
             (request, Reply::Picker(status, data)) => {
                 let result = env.borrow_activity_result(i32::from(code), status, data)?;
@@ -280,7 +308,7 @@ fn receive(raw: *mut c_void, owner: *mut c_void, code: i32, reply: Reply) {
             let permission = matches!(reply, Reply::Permission(..));
             let request = {
                 let mut slot = screen.pending.borrow_mut();
-                if !matches!(slot.as_ref(),Some(Pending::Waiting(expected,kind)) if *expected==code && matches!(kind,Request::Microphone)==permission)
+                if !matches!(slot.as_ref(),Some(Pending::Waiting(expected,kind)) if *expected==code && matches!(kind,Request::Permission(..))==permission)
                 {
                     return;
                 }
@@ -289,13 +317,14 @@ fn receive(raw: *mut c_void, owner: *mut c_void, code: i32, reply: Reply) {
                 };
                 request
             };
+            let denial = match &request {
+                Request::Vpn | Request::Permission(_, true) => Some(Response::Vpn(false)),
+                Request::Permission(name, false) => Some(Response::Permission(name.clone(), false)),
+                _ => None,
+            };
             let pending = handle(&env, &activity, code, request, reply).unwrap_or_else(|e| {
                 report(&env, &e);
-                Pending::Ready(if permission {
-                    Response::Permission(false)
-                } else {
-                    failed("无法处理系统选择结果")
-                })
+                Pending::Ready(denial.unwrap_or_else(|| failed("无法处理系统选择结果")))
             });
             screen.pending.replace(Some(pending));
             if screen.resumed.get() {

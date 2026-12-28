@@ -216,11 +216,50 @@ impl Platform for Frame<'_, '_> {
         };
         self.start_request(Request::Export(file), mime, name)
     }
-    fn microphone_granted(&self) -> bool {
-        self.granted()
+    fn request_vpn(&self) -> bool {
+        self.request_consent().unwrap_or_else(|e| {
+            report(self.j.0, &e);
+            false
+        })
     }
-    fn request_microphone(&self) -> bool {
-        self.start_request(Request::Microphone, "", "")
+    fn start_vpn(&self, options: crate::ui::VpnOptions, worker: crate::ui::vpn::Worker) -> bool {
+        self.launch_vpn(options, worker)
+            .map_err(|e| report(self.j.0, &e))
+            .is_ok()
+    }
+    fn stop_vpn(&self) {
+        vpn::stop_current();
+    }
+    fn installed_apps(&self) -> Vec<crate::ui::InstalledApp> {
+        self.visible_apps().unwrap_or_else(|e| {
+            report(self.j.0, &e);
+            Vec::new()
+        })
+    }
+    fn app_icon(&self, package: &str) -> Option<crate::ui::Picture> {
+        self.icon(package).map_err(|e| report(self.j.0, &e)).ok()
+    }
+    fn waker(&self) -> crate::task::Waker {
+        self.screen.wake.waker.clone()
+    }
+    fn permission_granted(&self, name: &str) -> bool {
+        self.granted(name)
+    }
+    fn request_permission(&self, name: &str) -> bool {
+        self.start_request(Request::Permission(name.into(), false), "", "")
+    }
+    fn start_foreground(
+        &self,
+        kind: crate::ui::ServiceType,
+        note: crate::ui::ForegroundNotification,
+        worker: crate::ui::foreground::Worker,
+    ) -> bool {
+        self.launch_worker(kind, note, worker)
+            .map_err(|e| report(self.j.0, &e))
+            .is_ok()
+    }
+    fn stop_foreground(&self) {
+        vpn::stop_worker();
     }
 
     fn files_dir(&self) -> &Path {
@@ -247,6 +286,28 @@ impl Platform for Frame<'_, '_> {
             report(self.j.0, &e)
         }
     }
+    fn list_changed(&self, id: i32, count: u32) {
+        self.change_list(id, count)
+    }
+    fn list_scroll_to(&self, id: i32, index: u32) {
+        self.scroll_list(id, index)
+    }
+    fn list_at_end(&self, id: i32) -> bool {
+        self.at_end(id)
+    }
+    fn list_first(&self, id: i32) -> u32 {
+        self.first_visible(id)
+    }
+    fn width_dp(&self) -> u32 {
+        unsafe { self.j.0.app_configuration(self.activity) }
+            .map(|c| c.screen_width_dp.max(1) as u32)
+            .unwrap_or_else(|e| { report(self.j.0, &e); 360 })
+    }
+    fn dark_mode(&self) -> bool {
+        unsafe { self.j.0.app_configuration(self.activity) }
+            .map(|c| c.night_mode == super::NightMode::Dark)
+            .unwrap_or_else(|e| { report(self.j.0, &e); false })
+    }
     fn read(&self, id: i32) -> Option<String> {
         let result = (|| {
             let v = self.j.text_view(self.activity, id)?;
@@ -269,6 +330,8 @@ impl Platform for Frame<'_, '_> {
             .and_then(|v| self.j.string(v.ptr, c"setText", text))
         {
             report(self.j.0, &e)
+        } else {
+            self.screen.layout.text_written(id, text);
         }
     }
 }
@@ -277,8 +340,14 @@ impl Platform for Frame<'_, '_> {
 mod drag;
 #[path = "widget_layout.rs"]
 mod layout;
+#[path = "widget_list.rs"]
+mod list;
+#[path = "widget_wake.rs"]
+mod wake;
 #[path = "widget_results.rs"]
 mod results;
+#[path = "vpn_android.rs"]
+mod vpn;
 #[path = "widget_storage.rs"]
 mod storage;
 use results::{Pending, Request, Response};
@@ -291,6 +360,9 @@ struct Screen {
     keys: Global,
     touch: RefCell<Option<Global>>,
     gesture: Cell<Option<drag::Start>>,
+    lists: list::Lists,
+    layout: layout::State,
+    wake: wake::Wake,
     handler: RetainedMainHandler<'static, 'static>,
     back: RefCell<Option<AppBackRegistration<'static, 'static>>>,
     files: PathBuf,
@@ -417,6 +489,9 @@ impl Screen {
             keys,
             touch: RefCell::new(None),
             gesture: Cell::new(None),
+            lists: list::Lists::default(),
+            layout: layout::State::default(),
+            wake: wake::Wake::new(env, activity, vm)?,
             files,
             handler: env.app_main_handler()?.retain(vm)?,
             back: RefCell::new(None),
@@ -433,6 +508,12 @@ impl Screen {
             activity,
             screen: &screen,
         };
+        // ListView.setAdapter synchronously calls getCount during the first render.
+        SCREENS.with(|s| {
+            let mut s = s.borrow_mut();
+            s.retain(|w| w.strong_count() > 0);
+            s.push(Rc::downgrade(&screen));
+        });
         screen.app.borrow_mut().init(&Ui(&frame));
         frame.render(screen.app.borrow().view())?;
         if env.android_api_level()? >= 33 {
@@ -463,11 +544,6 @@ impl Screen {
                 }
             }
         }
-        SCREENS.with(|s| {
-            let mut s = s.borrow_mut();
-            s.retain(|w| w.strong_count() > 0);
-            s.push(Rc::downgrade(&screen));
-        });
         Ok(screen)
     }
     fn schedule(&self, env: &Env<'_>) -> Result<()> {
@@ -555,6 +631,7 @@ impl<A: App + Default> NativeActivityHandler for UiHost<A> {
         let Ok(env) = ctx.env() else { return };
         let result = match event {
             ActivityEvent::Resume if !self.0.resumed.replace(true) => {
+                vpn::watch(&self.0.wake.waker);
                 if self.0.interrupted.replace(false) {
                     if let Ok(activity) = ctx.activity() {
                         Frame {
@@ -582,10 +659,27 @@ impl<A: App + Default> NativeActivityHandler for UiHost<A> {
                         }
                     }
                 }
+                self.0.wake.resume();
+                self.0.schedule(&env)
+            }
+            ActivityEvent::ConfigurationChanged => {
+                if let Ok(activity) = ctx.activity() {
+                    let frame = Frame { j: Jni(&env), activity, screen: &self.0 };
+                    if let Ok(mut app) = self.0.app.try_borrow_mut() {
+                        match app.configuration_changed(&Ui(&frame)) {
+                            Update::None => {}
+                            Update::Finish => frame.finish(),
+                            Update::Rebuild => {
+                                if let Err(e) = frame.render_config(app.view()) { report(&env, &e); }
+                            }
+                        }
+                    }
+                }
                 self.0.schedule(&env)
             }
             ActivityEvent::Pause | ActivityEvent::Stop => self.0.pause(&env),
             ActivityEvent::Destroy => {
+                self.0.wake.close();
                 if let (Some(mut registration), Ok(Some(main))) =
                     (self.0.back.borrow_mut().take(), env.android_main_thread())
                 {
@@ -604,9 +698,11 @@ impl<A: App + Default> NativeActivityHandler for UiHost<A> {
 }
 
 enum Event {
+    Row(Obj, u32, bool),
     Click(Obj),
     Drag(Obj, f32, f32),
     Tick,
+    Wake,
     Back,
     BackKey,
 }
@@ -687,12 +783,17 @@ fn deliver(env: &Env<'_>, receiver: Obj, event: Event) -> Result<()> {
     });
     for screen in screens {
         if !screen.resumed.get() {
+            if matches!(event, Event::Wake) && screen.wake.is(env, receiver)? {
+                screen.wake.defer();
+            }
             continue;
         }
         let matches = unsafe {
             match event {
+                Event::Row(_, _, long) => screen.lists.accepts(env, receiver, long)?,
                 Event::Drag(..) => screen.is_touch_receiver(env, receiver)?,
                 Event::Click(_) => env.is_same_object(screen.click.local(env)?.0.ptr, receiver)?,
+                Event::Wake => screen.wake.is(env, receiver)?,
                 Event::Tick => env.is_same_object(screen.ticker.local(env)?.0.ptr, receiver)?,
                 Event::BackKey => env.is_same_object(screen.keys.local(env)?.0.ptr, receiver)?,
                 Event::Back => {
@@ -718,9 +819,17 @@ fn deliver(env: &Env<'_>, receiver: Obj, event: Event) -> Result<()> {
         };
         let ui = Ui(&frame);
         let Ok(mut app) = screen.app.try_borrow_mut() else {
+            if matches!(event, Event::Wake) {
+                screen.wake.waker.begin_delivery();
+                screen.wake.waker.wake();
+            }
             return Ok(());
         };
         let update = match event {
+            Event::Row(view, index, long) => {
+                let Some(id) = screen.lists.clicked(env, view, index)? else { return Ok(()); };
+                if long { app.row_long_click(id, index, &ui) } else { app.row_click(id, index, &ui) }
+            }
             Event::Click(view) | Event::Drag(view, ..) => {
                 let class = env.find_class(VIEW)?;
                 let mid = method_id(env, &class, c"getId", c"()I", "View.getId")?;
@@ -745,10 +854,17 @@ fn deliver(env: &Env<'_>, receiver: Obj, event: Event) -> Result<()> {
                     app.click(id, &ui)
                 }
             }
+            Event::Wake => {
+                screen.wake.waker.begin_delivery();
+                app.wake(&ui)
+            }
             Event::Tick => match screen.take_response() {
+                Some(Response::PrepareVpn) if frame.start_request(Request::Vpn, "", "") => Update::None,
+                Some(Response::PrepareVpn) => app.vpn_permission(false, &ui),
+                Some(Response::Vpn(granted)) => app.vpn_permission(granted, &ui),
                 Some(Response::Document(event)) => app.document(event, &ui),
-                Some(Response::Permission(granted)) => {
-                    app.microphone_permission(granted && frame.granted(), &ui)
+                Some(Response::Permission(name, granted)) => {
+                    app.permission(&name, granted && frame.granted(&name), &ui)
                 }
                 None if app.tick_ms() > 0 => app.tick(&ui),
                 None => Update::None,

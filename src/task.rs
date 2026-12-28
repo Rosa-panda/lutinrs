@@ -1,0 +1,293 @@
+//! Background work that reports back to the UI without polling.
+//!
+//! `Ui::waker` returns a [`Waker`] any thread can use to schedule `App::wake`
+//! on the UI thread. [`Task`] runs one closure on its own thread, with a
+//! cancellation flag and latest-value progress, and wakes the UI for both
+//! progress and completion.
+use std::{
+    fmt,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, TryRecvError},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+
+/// Wakes are merged so a busy worker cannot flood the UI thread.
+const SPACING: Duration = Duration::from_millis(16);
+
+/// Schedule one delivery on the UI thread. False means it cannot be delivered,
+/// for example because the Activity is gone.
+pub(crate) type Post = Box<dyn Fn(Duration) -> bool + Send + Sync>;
+
+struct Shared {
+    post: Post,
+    pending: AtomicBool,
+    delivered: Mutex<Option<Instant>>,
+}
+
+/// Cheap to clone and safe to keep on any thread. It does not keep the
+/// Activity alive; waking a destroyed one does nothing.
+#[derive(Clone)]
+pub struct Waker(Arc<Shared>);
+
+impl fmt::Debug for Waker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Waker")
+    }
+}
+
+impl Waker {
+    pub(crate) fn new(post: Post) -> Self {
+        Self(Arc::new(Shared {
+            post,
+            pending: AtomicBool::new(false),
+            delivered: Mutex::new(None),
+        }))
+    }
+    /// A waker that delivers nothing, for running application logic off-device.
+    pub fn disconnected() -> Self {
+        Self::new(Box::new(|_| false))
+    }
+    /// Ask for one `App::wake`. Publish the data first, then call this. Calls
+    /// made before that delivery starts are merged into it.
+    pub fn wake(&self) {
+        if self.0.pending.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let delay = self
+            .0
+            .delivered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map_or(Duration::ZERO, |at| SPACING.saturating_sub(at.elapsed()));
+        if !(self.0.post)(delay) {
+            self.0.pending.store(false, Ordering::Release);
+        }
+    }
+    /// Called on the UI thread before `App::wake`, so that anything published
+    /// from here on schedules another delivery.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub(crate) fn begin_delivery(&self) {
+        *self.0.delivered.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        // Acquire publications from workers whose wakes were merged.
+        self.0.pending.swap(false, Ordering::AcqRel);
+    }
+}
+
+/// The worker ended without a result, i.e. its closure panicked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaskLost;
+impl fmt::Display for TaskLost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the background task ended without a result")
+    }
+}
+impl std::error::Error for TaskLost {}
+
+#[derive(Default)]
+struct Control {
+    canceled: AtomicBool,
+    detached: AtomicBool,
+}
+
+/// The worker's side of a [`Task`].
+pub struct TaskContext<P> {
+    control: Arc<Control>,
+    progress: Arc<Mutex<Option<P>>>,
+    waker: Waker,
+}
+impl<P> TaskContext<P> {
+    pub fn canceled(&self) -> bool {
+        self.control.canceled.load(Ordering::Acquire)
+    }
+    /// The same flag, for functions that take `&AtomicBool`.
+    pub fn cancel_flag(&self) -> &AtomicBool {
+        &self.control.canceled
+    }
+    /// Replace the latest progress value. The UI may skip intermediate values.
+    pub fn progress(&self, value: P) {
+        *self.progress.lock().unwrap_or_else(|e| e.into_inner()) = Some(value);
+        if !self.canceled() {
+            self.waker.wake();
+        }
+    }
+}
+
+/// One background closure. Dropping the task requests cancellation and
+/// discards its result; the closure decides when to look at the flag.
+pub struct Task<T, P = ()> {
+    control: Arc<Control>,
+    progress: Arc<Mutex<Option<P>>>,
+    result: mpsc::Receiver<T>,
+}
+impl<T: Send + 'static, P: Send + 'static> Task<T, P> {
+    /// Fails only when the system cannot start another thread.
+    pub fn spawn(
+        waker: Waker,
+        run: impl FnOnce(&TaskContext<P>) -> T + Send + 'static,
+    ) -> std::io::Result<Self> {
+        // Declared first so it drops last: the result channel is closed before
+        // the UI is told to look, including while unwinding.
+        struct Finish(Waker, Arc<Control>);
+        impl Drop for Finish {
+            fn drop(&mut self) {
+                if !self.1.detached.load(Ordering::Acquire) {
+                    self.0.wake();
+                }
+            }
+        }
+        let control = Arc::new(Control::default());
+        let progress = Arc::new(Mutex::new(None));
+        let (send, result) = mpsc::sync_channel(1);
+        let context = TaskContext {
+            control: control.clone(),
+            progress: progress.clone(),
+            waker: waker.clone(),
+        };
+        let finish = Finish(waker, control.clone());
+        std::thread::Builder::new()
+            .name("lutin-task".into())
+            .spawn(move || {
+                let _finish = finish;
+                let send = send;
+                let _ = send.send(run(&context));
+                drop(send);
+            })?;
+        Ok(Self {
+            control,
+            progress,
+            result,
+        })
+    }
+    /// The result once finished. Never blocks. Take it only once.
+    pub fn poll(&self) -> Option<Result<T, TaskLost>> {
+        match self.result.try_recv() {
+            Ok(value) => Some(Ok(value)),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(TaskLost)),
+        }
+    }
+    /// Clear `slot` and return the result if its task has finished.
+    pub fn take(slot: &mut Option<Self>) -> Option<Result<T, TaskLost>> {
+        let result = slot.as_ref()?.poll()?;
+        *slot = None;
+        Some(result)
+    }
+    /// The newest progress not read yet.
+    pub fn progress(&self) -> Option<P> {
+        self.progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+}
+impl<T, P> Task<T, P> {
+    /// Request cancellation. Progress stops waking the UI, but completion
+    /// still wakes it: an operation may already have committed successfully.
+    /// Drop the task instead if the result is no longer needed.
+    pub fn cancel(&self) {
+        self.control.canceled.store(true, Ordering::Release);
+    }
+    /// Whether cancellation was requested, not whether it succeeded.
+    pub fn cancel_requested(&self) -> bool {
+        self.control.canceled.load(Ordering::Acquire)
+    }
+}
+impl<T, P> Drop for Task<T, P> {
+    fn drop(&mut self) {
+        self.control.detached.store(true, Ordering::Release);
+        self.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    fn counting() -> (Waker, Arc<AtomicUsize>) {
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        let waker = Waker::new(Box::new(move |_| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            true
+        }));
+        (waker, count)
+    }
+    fn until<T>(mut ready: impl FnMut() -> Option<T>) -> T {
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(value) = ready() {
+                return value;
+            }
+            assert!(Instant::now() < end, "timed out");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn wakes_merge_until_delivery_and_none_is_lost() {
+        let (waker, count) = counting();
+        waker.wake();
+        waker.wake();
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        waker.begin_delivery();
+        waker.wake();
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+        // A failed post must not leave the waker stuck.
+        let dead = Waker::disconnected();
+        dead.wake();
+        assert!(!dead.0.pending.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn result_or_panic_is_visible_when_the_ui_is_woken() {
+        let (waker, count) = counting();
+        let mut slot = Some(Task::<_, u8>::spawn(waker.clone(), |_| 7).unwrap());
+        until(|| (count.load(Ordering::SeqCst) == 1).then_some(()));
+        assert_eq!(Task::take(&mut slot), Some(Ok(7)));
+        assert!(slot.is_none());
+
+        waker.begin_delivery();
+        let task = Task::<u8>::spawn(waker, |_| panic!("expected by this test")).unwrap();
+        until(|| (count.load(Ordering::SeqCst) == 2).then_some(()));
+        assert_eq!(task.poll(), Some(Err(TaskLost)));
+    }
+
+    #[test]
+    fn explicit_cancel_still_reports_the_final_result() {
+        let (waker, count) = counting();
+        let (finish, wait) = mpsc::channel();
+        let task = Task::<_, u8>::spawn(waker, move |ctx| {
+            wait.recv().unwrap();
+            assert!(ctx.canceled());
+            ctx.progress(1);
+            "already saved"
+        })
+        .unwrap();
+        task.cancel();
+        assert!(task.cancel_requested());
+        finish.send(()).unwrap();
+        until(|| (count.load(Ordering::SeqCst) == 1).then_some(()));
+        assert_eq!(task.poll(), Some(Ok("already saved")));
+    }
+
+    #[test]
+    fn dropping_cancels_without_waking() {
+        let (waker, count) = counting();
+        let (left, stopped) = mpsc::channel();
+        let task = Task::<(), ()>::spawn(waker, move |ctx| {
+            while !ctx.canceled() {
+                std::thread::yield_now();
+            }
+            left.send(()).unwrap();
+        })
+        .unwrap();
+        drop(task);
+        stopped.recv_timeout(Duration::from_secs(5)).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+    }
+}

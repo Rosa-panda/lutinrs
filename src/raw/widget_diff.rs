@@ -1,0 +1,249 @@
+//! Declarative reconciliation. All indices refer to the result of preceding
+//! operations. No references to JNI objects or live editor values belong here.
+#![cfg_attr(not(target_os = "android"), allow(dead_code))]
+use super::{Kind, Node};
+use std::collections::{HashMap, HashSet};
+
+/// Imperative writes are acknowledged after JNI succeeds. A later declarative
+/// update must compare against what we actually displayed, not a stale value.
+pub(crate) fn text_written(tree: &mut Node, id: i32, text: &str) -> bool {
+    if id > 0 && tree.id == id && matches!(tree.kind, Kind::Text | Kind::Edit | Kind::Button) {
+        tree.text.clear();
+        tree.text.push_str(text);
+        return true;
+    }
+    tree.children
+        .iter_mut()
+        .any(|child| text_written(child, id, text))
+}
+
+#[derive(Debug)]
+pub(crate) enum Op<'a> {
+    Set(&'a Node, &'a Node),
+    Child(usize, Vec<Op<'a>>),
+    Insert(usize, &'a Node),
+    Remove(usize, &'a Node),
+    Move(usize, usize),
+    Duplicate,
+}
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+enum Identity<'a> {
+    Key(&'a str),
+    Id(i32),
+}
+fn identity(n: &Node) -> Option<Identity<'_>> {
+    n.key
+        .as_deref()
+        .map(Identity::Key)
+        .or_else(|| (n.id > 0).then_some(Identity::Id(n.id)))
+}
+fn compatible(a: &Node, b: &Node) -> bool {
+    a.id == b.id
+        && a.key == b.key
+        && std::mem::discriminant(&a.kind) == std::mem::discriminant(&b.kind)
+        && !matches!((&a.kind,&b.kind),(Kind::List{row_dp:x,..},Kind::List{row_dp:y,..}) if x!=y)
+}
+fn changed(a: &Node, b: &Node) -> bool {
+    a.text != b.text
+        || a.hint != b.hint
+        || a.width != b.width
+        || a.height != b.height
+        || a.weight != b.weight
+        || a.padding != b.padding
+        || a.margin != b.margin
+        || a.background != b.background
+        || a.radius != b.radius
+        || a.color != b.color
+        || a.size != b.size
+        || a.align != b.align
+        || a.bold != b.bold
+        || a.mono != b.mono
+        || a.multiline != b.multiline
+        || a.lines != b.lines
+        || a.enabled != b.enabled
+        || a.draggable != b.draggable
+        || match (&a.kind, &b.kind) {
+            (Kind::Image(x), Kind::Image(y)) => !std::sync::Arc::ptr_eq(&x.pixels, &y.pixels),
+            (Kind::AppIcon(x), Kind::AppIcon(y)) => x != y,
+            (Kind::List { count: x, .. }, Kind::List { count: y, .. }) => x != y,
+            _ => false,
+        }
+}
+// Old clients often wrap every screen in the same anonymous Scroll/Column.
+// Treat a substantially different set of controls as navigation. A stable
+// root key opts out, e.g. a wizard updating a form in place.
+fn navigation(a: &Node, b: &Node) -> bool {
+    fn controls(n: &Node, ids: &mut HashSet<i32>) {
+        if n.id > 0 {
+            ids.insert(n.id);
+        }
+        for child in &n.children {
+            controls(child, ids);
+        }
+    }
+    if a.key.is_some() {
+        return false;
+    }
+    let (mut left, mut right) = (HashSet::new(), HashSet::new());
+    controls(a, &mut left);
+    controls(b, &mut right);
+    let common = left.intersection(&right).count();
+    let shorter = left.len().min(right.len());
+    if shorter > 0 {
+        return common * 2 < shorter || (common <= 1 && left.len().max(right.len()) > 4);
+    }
+    left.len().max(right.len()) > 2
+}
+/// None means install a new screen, including new native input and scroll state.
+pub(crate) fn plan<'a>(old: &'a Node, new: &'a Node) -> Option<Vec<Op<'a>>> {
+    if !compatible(old, new) || navigation(old, new) {
+        return None;
+    }
+    Some(diff(old, new))
+}
+fn diff<'a>(old: &'a Node, new: &'a Node) -> Vec<Op<'a>> {
+    let mut ops = Vec::new();
+    if changed(old, new) {
+        ops.push(Op::Set(old, new));
+    }
+    let (a, b) = (&old.children, &new.children);
+    if a.is_empty() && b.is_empty() {
+        return ops;
+    }
+    let mut by_key = HashMap::new();
+    let mut duplicates = HashSet::new();
+    for (i, n) in a.iter().enumerate() {
+        if let Some(k) = identity(n) {
+            if by_key.insert(k, i).is_some() {
+                duplicates.insert(k);
+            }
+        }
+    }
+    let mut seen = HashSet::new();
+    for k in b.iter().filter_map(identity) {
+        if !seen.insert(k) {
+            duplicates.insert(k);
+        }
+    }
+    if !duplicates.is_empty() {
+        ops.push(Op::Duplicate);
+    }
+    let mut kept = vec![false; a.len()];
+    let mut sources = Vec::with_capacity(b.len());
+    for (i, n) in b.iter().enumerate() {
+        let src = match identity(n) {
+            Some(k) if !duplicates.contains(&k) => by_key.get(&k).copied(),
+            _ => Some(i),
+        }
+        .filter(|&j| a.get(j).is_some_and(|prev| compatible(prev, n)));
+        if let Some(j) = src {
+            kept[j] = true;
+        }
+        sources.push(src);
+    }
+    // Remove first: ScrollView can never transiently hold two children.
+    for (i, n) in a.iter().enumerate().rev() {
+        if !kept[i] {
+            ops.push(Op::Remove(i, n));
+        }
+    }
+    let mut live: Vec<_> = kept
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, keep)| keep.then_some(i))
+        .collect();
+    let mut cursor = 0;
+    for (i, src) in sources.into_iter().enumerate() {
+        let Some(j) = src else {
+            ops.push(Op::Insert(i, &b[i]));
+            continue;
+        };
+        if live[cursor] != j {
+            let offset = live[cursor..].iter().position(|&v| v == j).unwrap();
+            live[cursor..=cursor + offset].rotate_right(1);
+            ops.push(Op::Move(i + offset, i));
+        }
+        cursor += 1;
+        let nested = diff(&a[j], &b[i]);
+        if !nested.is_empty() {
+            ops.push(Op::Child(i, nested));
+        }
+    }
+    ops
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn root(children: Vec<Node>) -> Node {
+        Node::column(children).key("form")
+    }
+    #[test]
+    fn declarative_refresh_undoes_imperative_status_or_edit_write() {
+        let page = root(vec![Node::text("已完成").id(1), Node::edit(2, "", "搜索")]);
+        let mut mounted = page.clone();
+        assert!(text_written(&mut mounted, 1, "调整中…"));
+        assert!(text_written(&mut mounted, 2, "临时"));
+        assert!(!text_written(&mut mounted, 3, "错位"));
+        assert!(matches!(
+            plan(&mounted, &page).unwrap()[..],
+            [Op::Child(0, _), Op::Child(1, _)]
+        ));
+    }
+    #[test]
+    fn unchanged_draft_is_not_written_when_siblings_change() {
+        let a = root(vec![Node::edit(7, "", "search"), Node::list(9, 500000, 60)]);
+        let b = root(vec![
+            Node::text("new"),
+            Node::edit(7, "", "search"),
+            Node::list(9, 500001, 60),
+        ]);
+        let ops = plan(&a, &b).unwrap();
+        assert!(
+            matches!(&ops[..],[Op::Insert(0,_),Op::Child(2,changes)] if matches!(changes[..],[Op::Set(..)]))
+        );
+        let c = root(vec![
+            Node::text("new"),
+            Node::edit(7, "reset", "search"),
+            Node::list(9, 500001, 60),
+        ]);
+        assert!(matches!(plan(&b, &c).unwrap()[..], [Op::Child(1, _)]));
+    }
+    #[test]
+    fn reorder_insert_delete_and_type_change() {
+        let item = |k| Node::text("item").key(k);
+        let a = root(vec![item(1), item(2), item(3), item(4)]);
+        let b = root(vec![item(5), item(3), item(1), Node::space().key(4)]);
+        assert!(matches!(
+            plan(&a, &b).unwrap()[..],
+            [
+                Op::Remove(3, _),
+                Op::Remove(1, _),
+                Op::Insert(0, _),
+                Op::Move(2, 1),
+                Op::Insert(3, _)
+            ]
+        ));
+    }
+    #[test]
+    fn duplicate_keys_are_positional_and_scoped_to_siblings() {
+        let a = root(vec![Node::text("a").key(1), Node::text("b").key(1)]);
+        let b = root(vec![Node::text("b").key(1), Node::text("a").key(1)]);
+        assert!(matches!(
+            plan(&a, &b).unwrap()[..],
+            [Op::Duplicate, Op::Child(0, _), Op::Child(1, _)]
+        ));
+        let c = root(vec![
+            Node::row(vec![Node::text("x").key(1)]),
+            Node::row(vec![Node::text("x").key(1)]),
+        ]);
+        assert!(plan(&c, &c).unwrap().is_empty());
+    }
+    #[test]
+    fn navigation_does_not_reuse_inputs() {
+        let a = Node::column(vec![Node::edit(1, "", "a"), Node::button(2, "go")]);
+        let b = Node::column(vec![Node::edit(6, "", "b"), Node::button(7, "back")]);
+        assert!(plan(&a, &b).is_none());
+        assert!(plan(&a.clone().key("a"), &a.key("b")).is_none());
+    }
+}

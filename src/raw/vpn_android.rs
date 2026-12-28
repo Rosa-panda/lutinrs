@@ -1,0 +1,556 @@
+//! Foreground services are process-scoped, never owned by an Activity. VPN
+//! and ordinary work have distinct components and notification IDs but share
+//! the same generation, cancellation, notification and lifetime rules.
+use super::*;
+use crate::{
+    task::Waker,
+    ui::{
+        foreground::{self, Control},
+        vpn::{AppOwner, Network, Stop, Tunnel, TunnelNetwork, VpnOptions, Worker},
+        ForegroundNotification, ForegroundService, ServiceState, ServiceType, NOTIFICATIONS,
+    },
+};
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    os::fd::{AsRawFd, BorrowedFd},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard,
+    },
+};
+#[path = "vpn_apps.rs"]
+mod apps;
+#[path = "vpn_builder.rs"]
+mod builder;
+#[path = "vpn_jni.rs"]
+mod jni;
+#[path = "vpn_notification.rs"]
+mod notification;
+const VPN: &CStr = c"android/net/VpnService";
+const CONTEXT: &CStr = c"android/content/Context";
+const INTENT: &CStr = c"android/content/Intent";
+const SERVICE: &CStr = c"android/app/Service";
+const CM: &CStr = c"android/net/ConnectivityManager";
+
+struct Lane {
+    class: &'static str,
+    channel: &'static str,
+    label: &'static str,
+    notification: i32,
+    state: &'static Mutex<ServiceState>,
+    active: Mutex<Option<Session>>,
+}
+static TUNNEL: Lane = Lane {
+    class: "dev.lutinrs.ui.TunnelService",
+    channel: "lutinrs.vpn",
+    label: "VPN",
+    notification: 721,
+    state: &crate::ui::vpn::STATE,
+    active: Mutex::new(None),
+};
+static WORK: Lane = Lane {
+    class: "dev.lutinrs.ui.WorkerService",
+    channel: "lutinrs.worker",
+    label: "前台任务",
+    notification: 722,
+    state: &foreground::STATE,
+    active: Mutex::new(None),
+};
+#[derive(Clone, Copy)]
+struct Ticket {
+    lane: &'static Lane,
+    id: u64,
+}
+enum Job {
+    Vpn(VpnOptions, Worker),
+    Other(ServiceType, foreground::Worker),
+}
+struct Session {
+    ticket: Ticket,
+    start_id: i32,
+    pending: Option<Job>,
+    note: ForegroundNotification,
+    java: Option<Arc<Global>>,
+    wake: Option<Stop>,
+    stopping: Option<&'static str>,
+    ui: Waker,
+}
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+fn vm() -> Result<&'static Vm<'static>> {
+    VM.get().ok_or(Error::NullVm)
+}
+fn attached<T>(run: impl FnOnce(&Jni<'_, '_>) -> Result<T>) -> Result<T> {
+    vm()?.with_attached_env(|env| {
+        let result = run(&Jni(env));
+        if result.is_err() {
+            let _ = env.discard_pending_exception();
+        }
+        result
+    })?
+}
+pub(super) fn watch(waker: &Waker) {
+    for lane in [&TUNNEL, &WORK] {
+        if let Some(s) = lock(&lane.active).as_mut() {
+            s.ui = waker.clone();
+        }
+    }
+}
+impl Frame<'_, '_> {
+    pub(super) fn request_consent(&self) -> Result<bool> {
+        let request = if self.granted(NOTIFICATIONS) {
+            Request::Vpn
+        } else {
+            Request::Permission(NOTIFICATIONS.into(), true)
+        };
+        Ok(self.start_request(request, "", ""))
+    }
+    fn consent(&self) -> Result<Option<OwnedRef<'_, '_>>> {
+        match self.j.static_call(
+            VPN,
+            c"prepare",
+            c"(Landroid/content/Context;)Landroid/content/Intent;",
+            &[obj(self.activity)],
+        ) {
+            Ok(intent) => Ok(Some(intent)),
+            Err(Error::NullResult(_)) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+    pub(super) fn prepare_vpn(&self, code: u16) -> Result<()> {
+        if let Some(it) = self.consent()? {
+            self.j.void(
+                self.activity,
+                ACTIVITY,
+                c"startActivityForResult",
+                c"(Landroid/content/Intent;I)V",
+                &[obj(it.ptr), int(code.into())],
+            )?;
+        } else {
+            self.screen
+                .pending
+                .replace(Some(Pending::Ready(Response::Vpn(true))));
+        }
+        Ok(())
+    }
+    pub(super) fn launch_vpn(&self, options: VpnOptions, worker: Worker) -> Result<()> {
+        if !builder::validate(&options) || self.consent()?.is_some() {
+            return Err(Error::InvalidServiceRequest);
+        }
+        let note = ForegroundNotification::new(&options.session, "本地 VPN 正在处理网络流量");
+        self.launch_service(&TUNNEL, note, Job::Vpn(options, worker))
+    }
+    pub(super) fn launch_worker(
+        &self,
+        kind: ServiceType,
+        note: ForegroundNotification,
+        worker: foreground::Worker,
+    ) -> Result<()> {
+        self.launch_service(&WORK, note, Job::Other(kind, worker))
+    }
+    fn launch_service(
+        &self,
+        lane: &'static Lane,
+        note: ForegroundNotification,
+        job: Job,
+    ) -> Result<()> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        if !self.screen.resumed.get() || note.title.is_empty() || note.stop_label.is_empty() {
+            return Err(Error::InvalidServiceRequest);
+        }
+        self.j.channel(self.activity, lane)?;
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let ticket = Ticket { lane, id };
+        let intent = self
+            .j
+            .service_intent(self.activity, lane, &format!("start:{id}"))?;
+        {
+            let mut slot = lock(&lane.active);
+            if slot.is_some() {
+                return Err(Error::InvalidServiceRequest);
+            }
+            *slot = Some(Session {
+                ticket,
+                start_id: 0,
+                pending: Some(job),
+                note,
+                java: None,
+                wake: None,
+                stopping: None,
+                ui: self.waker(),
+            });
+            *lock(lane.state) = ServiceState::Starting;
+        }
+        if let Err(e) = self.j.call(
+            self.activity,
+            CONTEXT,
+            c"startForegroundService",
+            c"(Landroid/content/Intent;)Landroid/content/ComponentName;",
+            &[obj(intent.ptr)],
+        ) {
+            report(self.j.0, &e);
+            ticket.finish("前台服务启动失败", false);
+            return Err(Error::InvalidServiceRequest);
+        }
+        self.waker().wake();
+        Ok(())
+    }
+}
+pub(super) fn stop_current() {
+    TUNNEL.stop();
+}
+pub(super) fn stop_worker() {
+    WORK.stop();
+}
+impl Lane {
+    fn stop(&self) {
+        let ticket = lock(&self.active).as_ref().map(|s| s.ticket);
+        if let Some(ticket) = ticket {
+            ticket.stop();
+        }
+    }
+    fn command(&self, j: &Jni<'_, '_>, this: Obj, intent: Option<Obj>, start: i32) -> Result<()> {
+        let action = intent.and_then(|it| {
+            j.object(it, INTENT, c"getAction", c"()Ljava/lang/String;")
+                .and_then(copy_string)
+                .ok()
+        });
+        let mut slot = lock(&self.active);
+        let Some(s) = slot.as_mut() else {
+            drop(slot);
+            return j.void(this, SERVICE, c"stopSelf", c"(I)V", &[int(start)]);
+        };
+        let ticket = s.ticket;
+        let id = ticket.id;
+        s.start_id = start;
+        if action.as_deref() == Some(&format!("stop:{id}")) {
+            drop(slot);
+            ticket.request_stop("已从通知停止");
+            return Ok(());
+        }
+        if action.as_deref() == Some(&format!("action:{id}")) {
+            let button = s.note.action.clone().filter(|_| s.stopping.is_none());
+            drop(slot);
+            if let Some((_, send)) = button {
+                send();
+            }
+            return Ok(());
+        }
+        if action.as_deref() != Some(&format!("start:{id}")) {
+            return Ok(());
+        }
+        let Some(job) = s.pending.take() else {
+            return Ok(());
+        };
+        let launch = (|| {
+            let java = Arc::new(j.keep(this)?);
+            s.java = Some(java.clone());
+            j.foreground(this, ticket, &s.note, &job)?;
+            Ok::<_, Error>(java)
+        })();
+        drop(slot);
+        let result = launch.and_then(|java| {
+            std::thread::Builder::new()
+                .name(self.label.into())
+                .spawn(move || ticket.run(java, job))
+                .map_err(|_| Error::InvalidServiceRequest)
+        });
+        if let Err(e) = result {
+            report(j.0, &e);
+            ticket.finish("前台服务启动失败", false);
+            j.void(this, SERVICE, c"stopSelf", c"(I)V", &[int(start)])?;
+        }
+        Ok(())
+    }
+    fn disconnected(
+        &self,
+        j: &Jni<'_, '_>,
+        this: Obj,
+        reason: &str,
+        destroyed: bool,
+    ) -> Result<()> {
+        let active = lock(&self.active)
+            .as_ref()
+            .and_then(|s| Some((s.ticket, s.java.clone()?)));
+        if let Some((ticket, java)) = active {
+            let owner = java.local(j.0)?;
+            // SAFETY: both instances are live in this frame. A late onDestroy
+            // from a previous Service must not touch its successor.
+            if unsafe { j.0.is_same_object(owner.0.ptr, this)? } {
+                ticket.finish(reason, destroyed);
+            }
+        }
+        Ok(())
+    }
+}
+impl Ticket {
+    fn running(self) -> bool {
+        let slot = lock(&self.lane.active);
+        let Some(s) = slot.as_ref().filter(|s| s.ticket.id == self.id) else {
+            return false;
+        };
+        *lock(self.lane.state) = ServiceState::Running;
+        let ui = s.ui.clone();
+        drop(slot);
+        ui.wake();
+        true
+    }
+    fn request_stop(self, reason: &'static str) {
+        // A recording must stay foreground while it drains buffers, syncs and
+        // publishes. Destruction, timeout and VPN revocation still tear down
+        // immediately. An ordinary worker must cooperate and return promptly.
+        if !std::ptr::eq(self.lane, &WORK) {
+            self.finish(reason, false);
+            return;
+        }
+        let mut slot = lock(&self.lane.active);
+        let Some(s) = slot.as_mut().filter(|s| s.ticket.id == self.id && s.stopping.is_none()) else {return};
+        s.stopping = Some(reason);
+        let wake = s.wake.take();
+        let ui = s.ui.clone();
+        drop(slot);
+        if let Some(wake) = wake { wake(); }
+        ui.wake();
+    }
+    fn finish(self, reason: &str, destroyed: bool) {
+        let session = {
+            let mut slot = lock(&self.lane.active);
+            let Some(s) = slot.as_ref().filter(|s| s.ticket.id == self.id) else {
+                return;
+            };
+            // Serialize stopForeground against re-start on the same Service.
+            // stopSelf(startId) must never stop a newer Android start request.
+            if !destroyed {
+                if let Some(java) = &s.java {
+                    let _ = attached(|j| {
+                        let object = java.local(j.0)?;
+                        let p = object.0.ptr;
+                        if let Err(e) =
+                            j.void(p, SERVICE, c"stopForeground", c"(Z)V", &[flag(true)])
+                        {
+                            report(j.0, &e);
+                        }
+                        j.void(p, SERVICE, c"stopSelf", c"(I)V", &[int(s.start_id)])
+                    });
+                }
+            }
+            let reason = if reason == "任务已结束" { s.stopping.unwrap_or(reason) } else { reason };
+            *lock(self.lane.state) = ServiceState::Stopped(reason.into());
+            slot.take()
+        };
+        // Never invoke application code or drop closures under the session lock.
+        if let Some(s) = session {
+            drop(s.pending);
+            if let Some(wake) = s.wake { wake(); }
+            s.ui.wake();
+        }
+    }
+    fn run(self, java: Arc<Global>, job: Job) {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match job {
+            Job::Other(_, worker) => {
+                if self.running() {
+                    worker(ForegroundService(Arc::new(self)));
+                }
+                Ok(())
+            }
+            // Stay attached across the callback to avoid attaching per flow.
+            Job::Vpn(options, worker) => attached(|j| {
+                self.tunnel(j, java, options, worker)
+                    .inspect_err(|e| report(j.0, e))
+            }),
+        }));
+        self.finish(
+            match result {
+                Ok(Ok(())) => "任务已结束",
+                Ok(Err(_)) => "无法建立 VPN 隧道",
+                Err(_) => "工作线程异常",
+            },
+            false,
+        );
+    }
+    fn tunnel(
+        self,
+        j: &Jni<'_, '_>,
+        java: Arc<Global>,
+        options: VpnOptions,
+        worker: Worker,
+    ) -> Result<()> {
+        // A canceled setup must not establish *after* a newer generation.
+        static SETUP: Mutex<()> = Mutex::new(());
+        let setup = lock(&SETUP);
+        if self.stopped() {
+            return Ok(());
+        }
+        let service = java.local(j.0)?;
+        let key = new_key(j.0, "connectivity")?;
+        let cm = j.call(
+            service.0.ptr,
+            CONTEXT,
+            c"getSystemService",
+            c"(Ljava/lang/String;)Ljava/lang/Object;",
+            &[obj(key.ptr)],
+        )?;
+        let network = Service {
+            ticket: self,
+            java,
+            connectivity: j.keep(cm.ptr)?,
+            modern: j.0.android_api_level()? >= 29,
+            owners: Mutex::new(HashMap::new()),
+        };
+        let mtu = options.mtu;
+        let fd = j.establish(&network, options)?;
+        if !self.running() {
+            return Ok(());
+        }
+        drop(setup);
+        worker(Tunnel {
+            fd,
+            mtu,
+            network: Arc::new(TunnelNetwork(Box::new(network))),
+        });
+        Ok(())
+    }
+}
+impl Control for Ticket {
+    fn stop(&self) {
+        self.request_stop("已停止");
+    }
+    fn stopped(&self) -> bool {
+        lock(&self.lane.active)
+            .as_ref()
+            .is_none_or(|s| s.ticket.id != self.id || s.stopping.is_some())
+    }
+    fn on_stop(&self, wake: Stop) {
+        let mut slot = lock(&self.lane.active);
+        if let Some(s) = slot.as_mut().filter(|s| s.ticket.id == self.id && s.stopping.is_none()) {
+            let old = s.wake.replace(wake);
+            drop(slot);
+            drop(old);
+        } else {
+            drop(slot);
+            wake();
+        }
+    }
+}
+struct Service {
+    ticket: Ticket,
+    java: Arc<Global>,
+    connectivity: Global,
+    modern: bool,
+    owners: Mutex<HashMap<u32, AppOwner>>,
+}
+impl Network for Service {
+    fn protect(&self, fd: BorrowedFd<'_>) -> bool {
+        !self.ticket.stopped()
+            && attached(|j| {
+                let service = self.java.local(j.0)?;
+                j.number(
+                    service.0.ptr,
+                    VPN,
+                    c"protect",
+                    c"(I)Z",
+                    &[int(fd.as_raw_fd())],
+                )
+            })
+            .is_ok_and(|v| v != 0)
+    }
+    fn owner(&self, protocol: u8, local: SocketAddr, remote: SocketAddr) -> Option<AppOwner> {
+        if !self.modern || !matches!(protocol, 6 | 17) || self.ticket.stopped() {
+            return None;
+        }
+        attached(|j| self.lookup(j, protocol, local, remote))
+            .ok()
+            .flatten()
+    }
+    fn stop(&self) {
+        self.ticket.stop();
+    }
+    fn on_stop(&self, wake: Stop) {
+        self.ticket.on_stop(wake);
+    }
+}
+fn callback(
+    raw: *mut c_void,
+    this: *mut c_void,
+    body: impl FnOnce(&Jni<'_, '_>, Obj) -> Result<()>,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: invoked only via the generated service JNI overrides.
+        if let (Ok(env), Some(this)) = (unsafe { Env::from_raw(raw) }, NonNull::new(this)) {
+            if let Err(e) = body(&Jni(&env), this) {
+                report(&env, &e);
+            }
+        }
+    }));
+}
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_lutinrs_ui_TunnelService_onStartCommand(
+    raw: *mut c_void,
+    this: *mut c_void,
+    intent: *mut c_void,
+    _flags: i32,
+    start: i32,
+) -> i32 {
+    callback(raw, this, |j, p| {
+        TUNNEL.command(j, p, NonNull::new(intent), start)
+    });
+    2 // START_NOT_STICKY: a new process has no worker or consent request.
+}
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_lutinrs_ui_TunnelService_onRevoke(raw: *mut c_void, this: *mut c_void) {
+    callback(raw, this, |j, p| {
+        TUNNEL.disconnected(j, p, "系统已断开 VPN", false)
+    });
+}
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_lutinrs_ui_TunnelService_onDestroy(
+    raw: *mut c_void,
+    this: *mut c_void,
+) {
+    callback(raw, this, |j, p| {
+        TUNNEL.disconnected(j, p, "VPN 服务已关闭", true)
+    });
+}
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_lutinrs_ui_WorkerService_onStartCommand(
+    raw: *mut c_void,
+    this: *mut c_void,
+    intent: *mut c_void,
+    _flags: i32,
+    start: i32,
+) -> i32 {
+    callback(raw, this, |j, p| {
+        WORK.command(j, p, NonNull::new(intent), start)
+    });
+    2
+}
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_lutinrs_ui_WorkerService_onBind(
+    _: *mut c_void,
+    _: *mut c_void,
+    _: *mut c_void,
+) -> *mut c_void {
+    ptr::null_mut()
+}
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_lutinrs_ui_WorkerService_onTimeout(
+    raw: *mut c_void,
+    this: *mut c_void,
+    _start: i32,
+    _kind: i32,
+) {
+    callback(raw, this, |j, p| {
+        WORK.disconnected(j, p, "前台任务达到系统时限", false)
+    });
+}
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_lutinrs_ui_WorkerService_onDestroy(
+    raw: *mut c_void,
+    this: *mut c_void,
+) {
+    callback(raw, this, |j, p| {
+        WORK.disconnected(j, p, "前台服务已关闭", true)
+    });
+}

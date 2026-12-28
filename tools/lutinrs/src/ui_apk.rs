@@ -50,6 +50,47 @@ pub fn build(target: &str) -> Result<()> {
         .and_then(|p| p.get("metadata"))
         .and_then(|m| m.get("android"))
         .ok_or("run in a standalone Android app directory")?;
+    let enabled = |key: &str| -> Result<bool> {
+        match android.get(key) {
+            None => Ok(false),
+            Some(v) => v
+                .as_bool()
+                .ok_or_else(|| format!("{key} must be a boolean").into()),
+        }
+    };
+    let vpn = enabled("vpn")?;
+    let packages = enabled("query_all_packages")?;
+    let list = |key: &str| -> Result<Vec<&str>> {
+        let Some(value) = android.get(key) else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for v in value
+            .as_array()
+            .ok_or_else(|| format!("{key} must be a string array"))?
+        {
+            let item = v
+                .as_str()
+                .ok_or_else(|| format!("expected string in {key}"))?;
+            if out.contains(&item) {
+                return Err(format!("duplicate {key} entry: {item}").into());
+            }
+            out.push(item);
+        }
+        Ok(out)
+    };
+    let services = list("foreground_services")?;
+    let helpers = list("helpers")?;
+    for name in &helpers {
+        if name.is_empty()
+            || name.starts_with('-')
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        {
+            return Err(format!("invalid helper name: {name}").into());
+        }
+    }
     let sdk = PathBuf::from(env::var_os("ANDROID_HOME").ok_or("set ANDROID_HOME")?);
     let tools = tools(&sdk)?;
     let level = android
@@ -64,9 +105,14 @@ pub fn build(target: &str) -> Result<()> {
         .ok_or("no home directory")?
         .join(".android/debug.keystore");
     let tool = |name: &str| Command::new(tools.join(format!("{name}{}", env::consts::EXE_SUFFIX)));
-    run(Command::new("cargo")
+    let mut build = Command::new("cargo");
+    build
         .env("CARGO_BUILD_BUILD_DIR", "target")
-        .args(["apk", "build", "--target", target]))?;
+        .args(["apk", "build", "--target", target]);
+    if !helpers.is_empty() {
+        build.arg("--lib");
+    }
+    run(&mut build)?;
     let apk = root.join("target/debug/apk");
     let manifest = fs::read_to_string(apk.join("AndroidManifest.xml"))?;
     const BASE: &str = "android:name=\"android.app.NativeActivity\"";
@@ -126,6 +172,73 @@ pub fn build(target: &str) -> Result<()> {
     } else {
         xml
     };
+    let mut xml = xml;
+    if !helpers.is_empty() {
+        if xml.contains("android:extractNativeLibs=") {
+            xml = xml.replace(
+                r#"android:extractNativeLibs="false""#,
+                r#"android:extractNativeLibs="true""#,
+            );
+        } else {
+            xml = xml.replacen(
+                "<application ",
+                r#"<application android:extractNativeLibs="true" "#,
+                1,
+            );
+        }
+    }
+    let mut permission = |name: &str| {
+        let attr = format!(r#"android:name="android.permission.{name}""#);
+        if !xml.contains(&attr) {
+            xml = xml.replacen(
+                "<application ",
+                &format!("<uses-permission {attr}/><application "),
+                1,
+            );
+        }
+    };
+    if packages {
+        permission("QUERY_ALL_PACKAGES");
+    }
+    if vpn || !services.is_empty() {
+        permission("FOREGROUND_SERVICE");
+        permission("POST_NOTIFICATIONS");
+    }
+    for kind in &services {
+        permission(match *kind {
+            "dataSync" => "FOREGROUND_SERVICE_DATA_SYNC",
+            "mediaPlayback" => "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+            "microphone" => "FOREGROUND_SERVICE_MICROPHONE",
+            _ => return Err(format!("unsupported foreground service: {kind}").into()),
+        });
+    }
+    let mut dex_count = 1 + usize::from(manager);
+    if vpn {
+        permission("INTERNET");
+        permission("ACCESS_NETWORK_STATE");
+        permission("FOREGROUND_SERVICE_SYSTEM_EXEMPTED");
+        // An authorized VPN is eligible for systemExempted on Android 14+.
+        // Only the system can bind; always-on cannot restore a Rust closure.
+        xml = xml.replacen("</application>", r#"<service android:name="dev.lutinrs.ui.TunnelService"
+            android:permission="android.permission.BIND_VPN_SERVICE" android:exported="true"
+            android:stopWithTask="false" android:foregroundServiceType="systemExempted">
+            <intent-filter><action android:name="android.net.VpnService"/></intent-filter>
+            <meta-data android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON" android:value="false"/>
+        </service></application>"#, 1);
+        dex_count += 1;
+        fs::write(
+            dir.join(format!("classes{dex_count}.dex")),
+            service_dex(library, true)?,
+        )?;
+    }
+    if !services.is_empty() {
+        xml = xml.replacen("</application>",&format!(r#"<service android:name="dev.lutinrs.ui.WorkerService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="{}"/></application>"#, services.join("|")),1);
+        dex_count += 1;
+        fs::write(
+            dir.join(format!("classes{dex_count}.dex")),
+            service_dex(library, false)?,
+        )?;
+    }
     fs::write(dir.join("AndroidManifest.xml"), xml)?;
     fs::write(dir.join("classes.dex"), dex)?;
     let unsigned = dir.join("unsigned.apk");
@@ -148,12 +261,33 @@ pub fn build(target: &str) -> Result<()> {
         .arg("add")
         .arg(&unsigned)
         .arg("classes.dex"))?;
-    if manager {
+    for i in 2..=dex_count {
         run(tool("aapt")
             .current_dir(&dir)
             .arg("add")
             .arg(&unsigned)
-            .arg("classes2.dex"))?;
+            .arg(format!("classes{i}.dex")))?;
+    }
+    for name in helpers {
+        let entry = format!("lib/{abi}/lib{name}.so");
+        if entry.eq_ignore_ascii_case(&lib_path) {
+            return Err("helper conflicts with app library".into());
+        }
+        // cargo-apk's passthrough supplies the same NDK linker, target and
+        // minimum SDK, but leaves the bin target as a PIE executable.
+        run(Command::new("cargo")
+            .env("CARGO_BUILD_BUILD_DIR", "target")
+            .args(["apk", "--", "build", "--target", target, "--bin", name]))?;
+        fs::create_dir_all(dir.join("lib").join(abi))?;
+        fs::copy(
+            root.join("target").join(target).join("debug").join(name),
+            dir.join(&entry),
+        )?;
+        run(tool("aapt")
+            .current_dir(&dir)
+            .arg("add")
+            .arg(&unsigned)
+            .arg(entry))?;
     }
     run(tool("aapt")
         .current_dir(&apk)
@@ -189,6 +323,43 @@ pub fn build(target: &str) -> Result<()> {
         .arg(&output))?;
     println!("Result-aware debug APK: {}", output.display());
     Ok(())
+}
+
+fn service_dex(library: &str, vpn: bool) -> Result<Vec<u8>> {
+    use lutin_android_bridge::{manifest_class, Method};
+    let mut methods = vec![
+        Method {
+            name: "onStartCommand",
+            params: &["Landroid/content/Intent;", "I", "I"],
+            ret: "I",
+        },
+        Method {
+            name: "onDestroy",
+            params: &[],
+            ret: "V",
+        },
+    ];
+    let (class, parent) = if vpn {
+        methods.push(Method {
+            name: "onRevoke",
+            params: &[],
+            ret: "V",
+        });
+        ("Ldev/lutinrs/ui/TunnelService;", "Landroid/net/VpnService;")
+    } else {
+        methods.push(Method {
+            name: "onBind",
+            params: &["Landroid/content/Intent;"],
+            ret: "Landroid/os/IBinder;",
+        });
+        methods.push(Method {
+            name: "onTimeout",
+            params: &["I", "I"],
+            ret: "V",
+        });
+        ("Ldev/lutinrs/ui/WorkerService;", "Landroid/app/Service;")
+    };
+    Ok(manifest_class(class, parent, library, &methods)?)
 }
 
 fn viewer_dex(library: &str) -> Result<Vec<u8>> {

@@ -41,7 +41,7 @@ struct NativeFdLimits {
     hard: u64,
 }
 
-#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
 #[link(name = "c")]
 unsafe extern "C" {
     fn getrlimit64(resource: c_int, result: *mut NativeFdLimits) -> c_int;
@@ -98,7 +98,7 @@ impl ProcessFdLimits {
 /// Bounded process census with its observed nofile limits. Descriptors
 /// already open above a lowered soft limit need not disappear, so the
 /// total is deliberately separate from the count below that threshold.
-#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProcessFdPressure {
     pub limits: ProcessFdLimits,
@@ -107,7 +107,7 @@ pub struct ProcessFdPressure {
     pub open_below_soft_limit: Option<usize>,
 }
 
-#[cfg(any(target_os = "android", all(test, target_os = "linux", target_env = "gnu")))]
+#[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
 impl ProcessFdPressure {
     /// Observe limits before and after one bounded census. Reject a visible
     /// change instead of mixing different limits. Concurrent opens/closes

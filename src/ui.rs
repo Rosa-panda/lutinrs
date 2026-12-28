@@ -1,6 +1,20 @@
 //! Rust descriptions of Android views. All App callbacks run on the UI thread.
 use std::path::Path;
 
+#[cfg(any(target_os = "android", test))]
+#[path = "raw/widget_diff.rs"]
+pub(crate) mod diff;
+
+#[path = "raw/vpn_foreground.rs"]
+pub mod foreground;
+pub use foreground::{ForegroundNotification, ForegroundService, ServiceState, ServiceType};
+pub const MICROPHONE: &str = "android.permission.RECORD_AUDIO";
+pub const NOTIFICATIONS: &str = "android.permission.POST_NOTIFICATIONS";
+
+#[path = "raw/vpn.rs"]
+pub mod vpn;
+pub use vpn::{AppOwner, InstalledApp, Tunnel, TunnelNetwork, VpnOptions, VpnState};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Align {
     #[default]
@@ -12,7 +26,8 @@ pub enum Align {
 pub enum Update {
     /// Keep native state, including the keyboard, selection and scroll offset.
     None,
-    /// Replace the screen from `view`. Read any unsaved edits first.
+    /// Reconcile `view()` with the current screen. Reused editors retain live
+    /// input unless their declared text changes. Change the root key to navigate.
     Rebuild,
     Finish,
 }
@@ -64,11 +79,32 @@ pub trait App: 'static {
     fn document(&mut self, _event: DocumentEvent, _ui: &Ui<'_>) -> Update {
         Update::None
     }
+    fn vpn_permission(&mut self, _granted: bool, _ui: &Ui<'_>) -> Update {
+        Update::None
+    }
+    /// Result of `Ui::request_permission`, rechecked at delivery time.
+    fn permission(&mut self, name: &str, granted: bool, ui: &Ui<'_>) -> Update {
+        match name {
+            MICROPHONE => self.microphone_permission(granted, ui),
+            _ => Update::None,
+        }
+    }
     fn microphone_permission(&mut self, _granted: bool, _ui: &Ui<'_>) -> Update {
         Update::None
     }
     fn init(&mut self, _ui: &Ui<'_>) {}
     fn view(&self) -> Node;
+    /// Called on demand by ListView. Keep rows cheap and use the same layout
+    /// across indices to allow recycling; the list handles taps and long presses.
+    fn row(&self, _list: i32, _index: u32) -> Node {
+        Node::space()
+    }
+    fn row_click(&mut self, _list: i32, _index: u32, _ui: &Ui<'_>) -> Update {
+        Update::None
+    }
+    fn row_long_click(&mut self, _list: i32, _index: u32, _ui: &Ui<'_>) -> Update {
+        Update::None
+    }
     fn click(&mut self, id: i32, ui: &Ui<'_>) -> Update;
     /// Completed one-finger drag in fractions of the widget width/height.
     /// Positive deltas go right/down. Taps still deliver `click` instead.
@@ -79,10 +115,19 @@ pub trait App: 'static {
     fn resume(&mut self, _ui: &Ui<'_>) -> Update {
         Update::None
     }
+    /// Configuration-only rebuilds retain edit text and list positions by ID.
+    fn configuration_changed(&mut self, _ui: &Ui<'_>) -> Update {
+        Update::Rebuild
+    }
     fn pause(&mut self, _ui: &Ui<'_>) {}
     /// Committed system Back or legacy Back key. Always provide in-app navigation too.
     fn back(&mut self, _ui: &Ui<'_>) -> Update {
         Update::Finish
+    }
+    /// A worker used `Ui::waker`, or a `Task` made progress or finished. Runs in
+    /// the foreground only; one that arrives while paused is delivered on resume.
+    fn wake(&mut self, _ui: &Ui<'_>) -> Update {
+        Update::None
     }
     fn tick(&mut self, _ui: &Ui<'_>) -> Update {
         Update::None
@@ -100,11 +145,27 @@ pub(crate) trait Platform {
     fn open_shared_file(&self, path: &Path) -> bool;
     fn open_document(&self, mime: &str) -> bool;
     fn export_document(&self, source: &Path, mime: &str, name: &str) -> bool;
-    fn microphone_granted(&self) -> bool;
-    fn request_microphone(&self) -> bool;
+    fn request_vpn(&self) -> bool;
+    fn start_vpn(&self, options: VpnOptions, worker: vpn::Worker) -> bool;
+    fn stop_vpn(&self);
+    fn installed_apps(&self) -> Vec<InstalledApp>;
+    fn app_icon(&self, package: &str) -> Option<Picture>;
+    fn permission_granted(&self, name: &str) -> bool;
+    fn request_permission(&self, name: &str) -> bool;
+    fn start_foreground(&self, kind: ServiceType, note: ForegroundNotification, worker: foreground::Worker) -> bool;
+    fn stop_foreground(&self);
     fn files_dir(&self) -> &Path;
     fn read(&self, id: i32) -> Option<String>;
     fn set_text(&self, id: i32, text: &str);
+    fn list_changed(&self, _id: i32, _count: u32) {}
+    fn list_scroll_to(&self, _id: i32, _index: u32) {}
+    fn list_at_end(&self, _id: i32) -> bool { false }
+    fn list_first(&self, _id: i32) -> u32 { 0 }
+    fn width_dp(&self) -> u32 { 360 }
+    fn dark_mode(&self) -> bool { false }
+    fn waker(&self) -> crate::task::Waker {
+        crate::task::Waker::disconnected()
+    }
     fn toast(&self, text: &str);
     fn copy(&self, text: &str);
     fn finish(&self);
@@ -121,12 +182,51 @@ impl Ui<'_> {
     pub fn export_document(&self, source: &Path, mime: &str, suggested_name: &str) -> bool {
         self.0.export_document(source, mime, suggested_name)
     }
+    /// Request consent after a user action. True means dispatched; even an
+    /// existing grant is delivered asynchronously through `App::vpn_permission`.
+    pub fn request_vpn(&self) -> bool {
+        self.0.request_vpn()
+    }
+    /// Starts a foreground service. The worker owns the tunnel until it returns.
+    pub fn start_vpn(&self, options: VpnOptions, on_tunnel: Box<dyn FnOnce(Tunnel) + Send>) -> bool {
+        self.0.start_vpn(options, on_tunnel)
+    }
+    pub fn stop_vpn(&self) {
+        self.0.stop_vpn()
+    }
+    pub fn installed_apps(&self) -> Vec<InstalledApp> {
+        self.0.installed_apps()
+    }
+    pub fn app_icon(&self, package: &str) -> Option<Picture> {
+        self.0.app_icon(package)
+    }
+    /// Start a user-visible worker. Declare the matching `foreground_services`
+    /// type in the APK and obtain notification and type-specific permissions first.
+    pub fn start_foreground(
+        &self,
+        kind: ServiceType,
+        notification: ForegroundNotification,
+        worker: impl FnOnce(ForegroundService) + Send + 'static,
+    ) -> bool {
+        self.0.start_foreground(kind, notification, Box::new(worker))
+    }
+    pub fn stop_foreground(&self) {
+        self.0.stop_foreground()
+    }
+    pub fn permission_granted(&self, name: &str) -> bool {
+        self.0.permission_granted(name)
+    }
+    /// Request one manifest-declared Android runtime permission on explicit
+    /// user action. Returns dispatch status, not the grant. See `App::permission`.
+    pub fn request_permission(&self, name: &str) -> bool {
+        self.0.request_permission(name)
+    }
     pub fn microphone_granted(&self) -> bool {
-        self.0.microphone_granted()
+        self.permission_granted(MICROPHONE)
     }
     /// Only request following an explicit user action. Never starts capture.
     pub fn request_microphone(&self) -> bool {
-        self.0.request_microphone()
+        self.request_permission(MICROPHONE)
     }
     /// Primary shared storage only if Android currently grants all-files management.
     pub fn shared_storage(&self) -> Option<std::path::PathBuf> {
@@ -149,6 +249,29 @@ impl Ui<'_> {
     pub fn set_text(&self, id: i32, text: &str) {
         self.0.set_text(id, text)
     }
+    /// Publish a new row count or invalidate visible rows without replacing the list.
+    pub fn list_changed(&self, id: i32, count: u32) {
+        self.0.list_changed(id, count)
+    }
+    pub fn list_scroll_to(&self, id: i32, index: u32) {
+        self.0.list_scroll_to(id, index)
+    }
+    pub fn list_at_end(&self, id: i32) -> bool {
+        self.0.list_at_end(id)
+    }
+    pub fn list_first(&self, id: i32) -> u32 {
+        self.0.list_first(id)
+    }
+    pub fn width_dp(&self) -> u32 {
+        self.0.width_dp()
+    }
+    pub fn dark_mode(&self) -> bool {
+        self.0.dark_mode()
+    }
+    /// A handle any thread can use to schedule `App::wake`. See `task::Task`.
+    pub fn waker(&self) -> crate::task::Waker {
+        self.0.waker()
+    }
     pub fn toast(&self, text: &str) {
         self.0.toast(text)
     }
@@ -166,12 +289,17 @@ pub(crate) enum Kind {
     Row,
     Column,
     Scroll,
+    ScrollX,
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    List { count: u32, row_dp: i32, first: u32 },
     Text,
     Button,
     Edit,
     Space,
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     Image(Picture),
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    AppIcon(String),
 }
 /// Colors are ARGB, dimensions are dp (-1 match parent, -2 wrap content),
 /// font sizes are sp. Use unique positive IDs for editable or updated views.
@@ -183,6 +311,7 @@ pub struct Node {
     pub(crate) text: String,
     pub(crate) hint: String,
     pub(crate) id: i32,
+    pub(crate) key: Option<String>,
     pub(crate) width: i32,
     pub(crate) height: i32,
     pub(crate) weight: f32,
@@ -194,6 +323,7 @@ pub struct Node {
     pub(crate) size: f32,
     pub(crate) align: Align,
     pub(crate) bold: bool,
+    pub(crate) mono: bool,
     pub(crate) multiline: bool,
     pub(crate) lines: i32,
     pub(crate) enabled: bool,
@@ -207,6 +337,7 @@ impl Node {
             text: String::new(),
             hint: String::new(),
             id: 0,
+            key: None,
             width: -1,
             height: -2,
             weight: 0.,
@@ -218,6 +349,7 @@ impl Node {
             size: 16.,
             align: Align::Left,
             bold: false,
+            mono: false,
             multiline: false,
             lines: 0,
             enabled: true,
@@ -241,6 +373,22 @@ impl Node {
             children: vec![child],
             ..Self::new(Kind::Scroll)
         }
+    }
+    /// Give the list a bounded viewport (e.g. height(0).weight(1.) in a column).
+    pub fn list(id: i32, count: u32, row_height_dp: i32) -> Self {
+        Self::new(Kind::List { count, row_dp: row_height_dp.max(1), first: 0 }).id(id)
+    }
+    /// First visible row on construction. Use Ui::list_scroll_to for an existing list.
+    pub fn first_row(mut self, index: u32) -> Self {
+        if let Kind::List { first, .. } = &mut self.kind { *first = index; }
+        self
+    }
+    pub fn scroll_x(child: Self) -> Self {
+        Self { children: vec![child], ..Self::new(Kind::ScrollX) }
+    }
+    pub fn monospace(mut self) -> Self {
+        self.mono = true;
+        self
     }
     pub fn text(text: impl Into<String>) -> Self {
         Self {
@@ -279,6 +427,16 @@ impl Node {
     pub fn draggable(mut self) -> Self {
         self.draggable = true;
         self
+    }
+    /// Stable sibling identity, independent of the Android view ID. Give each
+    /// screen a different root key. Duplicate siblings fall back to position.
+    pub fn key(mut self, key: impl ToString) -> Self {
+        self.key = Some(key.to_string());
+        self
+    }
+    /// Load a package icon on first display, not while constructing the model.
+    pub fn app_icon(package: impl Into<String>) -> Self {
+        Self::new(Kind::AppIcon(package.into()))
     }
     pub fn id(mut self, v: i32) -> Self {
         self.id = v;

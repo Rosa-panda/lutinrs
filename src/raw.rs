@@ -361,6 +361,7 @@ pub enum Error {
     InvalidComponentName,
     InvalidActivityResultCode,
     InvalidDocumentRequest,
+    InvalidServiceRequest,
     InvalidLocaleTag,
     InvalidDocumentDescriptor,
     InvalidPreferenceName,
@@ -427,6 +428,7 @@ impl core::fmt::Display for Error {
                 f.write_str("expected a non-empty app-private preference filename")
             }
             Self::InvalidDocumentDescriptor => f.write_str("Android did not transfer a valid document file descriptor"),
+            Self::InvalidServiceRequest => f.write_str("this foreground service or permission request is not declared or not valid now"),
             Self::InvalidLocaleTag => f.write_str("expected a nonempty single BCP47 language tag"),
             Self::InvalidDocumentRequest => f.write_str("expected one valid MIME filter and, for creation, a simple filename and concrete MIME type"),
             Self::InvalidActivityResultCode => {
