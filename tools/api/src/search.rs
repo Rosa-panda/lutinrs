@@ -1,0 +1,282 @@
+//! Rank public items by purpose, using names, documentation, `#[doc(alias)]`,
+//! the task table in AGENTS.md and a few everyday synonyms.
+use super::index::{Index, Item, Kind};
+use std::{collections::HashMap, fs};
+
+const SYNONYMS: &str = include_str!("synonyms.txt");
+/// Carry no meaning in "how do I ..." questions.
+const NOISE: &[&str] = &[
+    "a", "an", "the", "to", "of", "in", "on", "for", "and", "or", "with", "how", "do", "i", "my", "from", "is", "it", "when", "app", "android",
+];
+
+pub struct Concept {
+    typed: String,
+    terms: Vec<(String, f32)>,
+}
+
+fn stem(word: &str) -> String {
+    let mut w = word.to_ascii_lowercase();
+    for (suffix, minimum) in [("ies", 5), ("ing", 6), ("ed", 5), ("s", 4)] {
+        if w.len() >= minimum && w.ends_with(suffix) && !w.ends_with("ss") {
+            w.truncate(w.len() - suffix.len());
+            break;
+        }
+    }
+    if w.len() > 4 && w.ends_with('e') { w.pop(); }
+    w
+}
+/// Split snake_case, CamelCase and prose alike.
+fn tokens(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let chars: Vec<char> = text.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        let boundary = c.is_ascii_uppercase()
+            && (i > 0 && !chars[i - 1].is_ascii_uppercase()
+                || chars.get(i + 1).is_some_and(char::is_ascii_lowercase));
+        if (!c.is_ascii_alphanumeric() || boundary) && !word.is_empty() {
+            out.push(stem(&std::mem::take(&mut word)));
+        }
+        if c.is_ascii_alphanumeric() { word.push(c); }
+    }
+    if !word.is_empty() { out.push(stem(&word)); }
+    out
+}
+
+pub fn concepts(query: &str) -> Vec<Concept> {
+    let mut known: HashMap<String, Vec<&str>> = HashMap::new();
+    for line in SYNONYMS.lines().filter(|l| !l.starts_with('#')) {
+        let Some((names, terms)) = line.split_once(" = ") else { continue };
+        for name in names.split_whitespace() {
+            known.entry(stem(name)).or_default().extend(terms.split_whitespace());
+        }
+    }
+    let mut out: Vec<Concept> = Vec::new();
+    for word in query.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+        if word.is_empty() || NOISE.contains(&word.to_ascii_lowercase().as_str()) || out.iter().any(|o| o.typed == word) { continue }
+        let mut terms: Vec<(String, f32)> = tokens(word).into_iter().map(|t| (t, 1.)).collect();
+        for (i, t) in known.get(&stem(word)).into_iter().flatten().enumerate() {
+            let t = stem(t);
+            if !terms.iter().any(|(old, _)| *old == t) { terms.push((t, if i == 0 { 1. } else { 0.65 })); }
+        }
+        if !terms.is_empty() { out.push(Concept { typed: word.into(), terms }); }
+    }
+    out
+}
+
+/// A row of the task table: the purpose, then the paths that solve it.
+pub fn tasks(index: &Index) -> Vec<(String, Vec<String>)> {
+    let text = fs::read_to_string(index.root.join("AGENTS.md")).unwrap_or_default();
+    text.lines().filter_map(|line| {
+        let mut cells = line.strip_prefix('|')?.split('|');
+        let purpose = cells.next()?.trim().to_string();
+        let paths: Vec<String> = cells.next()?.split('`').skip(1).step_by(2).map(String::from).collect();
+        (!paths.is_empty()).then_some((purpose, paths))
+    }).collect()
+}
+
+struct Entry {
+    terms: HashMap<String, f32>,
+}
+impl Entry {
+    fn add(&mut self, text: &str, weight: f32) {
+        for t in tokens(text) {
+            let slot = self.terms.entry(t).or_default();
+            // A second mention helps a little; the strongest field dominates.
+            *slot = slot.max(weight) + slot.min(weight) * 0.15;
+        }
+    }
+}
+
+fn score(entries: &[Entry], concepts: &[Concept]) -> Vec<f32> {
+    let count = entries.len() as f32;
+    let rarity: HashMap<&str, f32> = concepts.iter().flat_map(|c| &c.terms).map(|(t, _)| {
+        let seen = entries.iter().filter(|e| e.terms.contains_key(t)).count() as f32;
+        (t.as_str(), (1. + count / (1. + seen)).ln())
+    }).collect();
+    entries.iter().map(|e| {
+        let mut total = 0.;
+        let mut matched = 0.;
+        for c in concepts {
+            let mut hits: Vec<f32> = c.terms.iter()
+                .filter_map(|(t, w)| e.terms.get(t).map(|f| f * w * rarity[t.as_str()])).collect();
+            hits.sort_by(|a, b| b.total_cmp(a));
+            // Synonyms agreeing with each other is weak extra evidence.
+            total += hits.first().unwrap_or(&0.) + hits.iter().skip(1).sum::<f32>() * 0.25;
+            matched += f32::from(!hits.is_empty());
+        }
+        total * f32::powf(matched / concepts.len().max(1) as f32, 1.5)
+    }).collect()
+}
+
+pub fn first_sentence(doc: &str) -> String {
+    let paragraph = doc.lines().take_while(|l| !l.trim().is_empty()).collect::<Vec<_>>().join(" ");
+    let end = paragraph.match_indices('.').map(|(i, m)| i + m.len())
+        .find(|&i| i > 12 && !paragraph[..i].ends_with("i.e.") && !paragraph[..i].ends_with("e.g.") && paragraph[i..].chars().next().is_none_or(char::is_whitespace));
+    paragraph[..end.unwrap_or(paragraph.len())].to_string()
+}
+
+/// Ranked items, and the needs no item is named or described as serving.
+pub fn search(index: &Index, query: &str) -> (Vec<(usize, f32)>, Vec<String>) {
+    let concepts = concepts(query);
+    if concepts.is_empty() { return Default::default() }
+    let public: Vec<(usize, &Item)> = index.public().collect();
+    let mut entries: Vec<Entry> = public.iter().map(|(_, item)| {
+        let mut e = Entry { terms: HashMap::new() };
+        e.add(&item.name, 10.);
+        for a in &item.aliases { e.add(a, 14.); }
+        if let Some(p) = item.parent {
+            let parent = &index.items[p];
+            // `Env` and `Ui` are gateways: their own purpose says little about a method.
+            e.add(&parent.name, 4.);
+            for a in &parent.aliases { e.add(a, 5.); }
+        }
+        for part in item.paths[0].split("::") { e.add(part, 3.); }
+        let first = first_sentence(&item.doc);
+        e.add(&first, 5.);
+        e.add(&item.doc, 1.8);
+        e.add(&item.module_doc, 0.6);
+        e
+    }).collect();
+    for (purpose, paths) in tasks(index) {
+        for (rank, path) in paths.iter().enumerate() {
+            let Some(&found) = find(index, path).first() else { continue };
+            if let Some(at) = public.iter().position(|(id, _)| *id == found) {
+                entries[at].add(&purpose, if rank == 0 { 16. } else { 11. });
+            }
+        }
+    }
+    let rank = |concepts: &[Concept]| {
+        let mut ranked: Vec<(usize, f32)> = score(&entries, concepts).into_iter().zip(&public).map(|(s, (id, item))| {
+            let path = &item.paths[0];
+            let level = if path.starts_with("ui::") || path.starts_with("task::") { 1.3 }
+                else if path.starts_with("raw::") { 0.85 } else { 1. };
+            let kind = match item.kind { Kind::Const => 0.6, Kind::Module => 1.15, Kind::Trait | Kind::Struct | Kind::Fn => 1.1, _ => 1. };
+            (*id, s * level * kind * if item.is_unsafe { 0.75 } else { 1. })
+        }).filter(|(_, s)| *s > 0.).collect();
+        ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| index.items[a.0].paths[0].cmp(&index.items[b.0].paths[0])));
+        let best = ranked.first().map_or(0., |r| r.1);
+        let mut per_parent: HashMap<usize, usize> = HashMap::new();
+        ranked.retain(|(id, s)| {
+            let seen = per_parent.entry(index.items[*id].parent.unwrap_or(*id)).or_default();
+            *seen += 1;
+            *seen <= 4 && *s > best * 0.12
+        });
+        let strong = ranked.iter().filter(|(_, s)| *s > best * 0.38).count();
+        ranked.truncate(strong.max(4));
+        ranked
+    };
+    let mut ranked = rank(&concepts);
+    if concepts.len() > 1 {
+        // "record and show progress" is several needs; keep the best answers to each.
+        ranked.truncate(4);
+        let mut each: Vec<_> = concepts.chunks(1).map(|c| rank(c).into_iter()).collect();
+        for _ in 0..3 {
+            for one in &mut each {
+                let Some(next) = one.find(|(id, _)| !ranked.iter().any(|(r, _)| r == id)) else { continue };
+                ranked.push(next);
+            }
+        }
+    }
+    let missing = concepts.iter()
+        .filter(|c| !entries.iter().any(|e| c.terms.iter().any(|(t, _)| e.terms.get(t).is_some_and(|w| *w >= 9.))))
+        .map(|c| c.typed.clone()).collect();
+    (ranked, missing)
+}
+
+/// Items whose path ends with `path`; exact case first.
+pub fn find(index: &Index, path: &str) -> Vec<usize> {
+    let wanted = path.trim().trim_end_matches("()").trim_end_matches('!');
+    let wanted = wanted.strip_prefix(super::index::CRATE).unwrap_or(wanted).trim_start_matches("::");
+    if wanted.is_empty() || wanted.contains(char::is_whitespace) { return Vec::new() }
+    let matches = |fold: bool| -> Vec<usize> {
+        index.public().filter(|(_, i)| i.paths.iter().any(|p| {
+            let (p, w) = if fold { (p.to_ascii_lowercase(), wanted.to_ascii_lowercase()) } else { (p.clone(), wanted.to_string()) };
+            p == w || p.ends_with(&format!("::{w}"))
+        })).map(|(id, _)| id).collect()
+    };
+    let full: Vec<usize> = index.public().filter(|(_, i)| i.paths.iter().any(|p| p == wanted)).map(|(id, _)| id).collect();
+    if !full.is_empty() { return full }
+    let exact = matches(false);
+    if exact.is_empty() { matches(true) } else { exact }
+}
+
+pub fn nearest(index: &Index, query: &str, count: usize) -> Vec<usize> {
+    let wanted = query.rsplit("::").next().unwrap_or(query).to_ascii_lowercase();
+    let grams = |s: &str| -> Vec<String> {
+        let padded: Vec<char> = format!(" {} ", s.to_ascii_lowercase()).chars().collect();
+        padded.windows(2).map(|w| w.iter().collect()).collect()
+    };
+    let mine = grams(&wanted);
+    let mut all: Vec<(usize, f32)> = index.public().map(|(id, i)| {
+        let theirs = grams(&i.name);
+        let shared = mine.iter().filter(|g| theirs.contains(g)).count() as f32;
+        (id, 2. * shared / (mine.len() + theirs.len()) as f32)
+    }).filter(|(_, s)| *s > 0.35).collect();
+    all.sort_by(|a, b| b.1.total_cmp(&a.1));
+    all.into_iter().take(count).map(|(id, _)| id).collect()
+}
+
+/// Matching headings in the guides, as `docs/file.md` and the heading text.
+pub fn guides(index: &Index, query: &str) -> Vec<(String, String)> {
+    let mut files = vec![index.root.join("README.md")];
+    files.extend(fs::read_dir(index.root.join("docs")).into_iter().flatten().flatten().map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "md")));
+    let (mut places, mut entries) = (Vec::new(), Vec::new());
+    for file in files {
+        let name = file.strip_prefix(&index.root).unwrap_or(&file).to_string_lossy().replace('\\', "/");
+        for line in fs::read_to_string(&file).unwrap_or_default().lines() {
+            if let Some(heading) = line.strip_prefix('#').map(|l| l.trim_start_matches('#')).filter(|l| l.starts_with(' ')) {
+                places.push((name.clone(), heading.trim().to_string()));
+                let mut e = Entry { terms: HashMap::new() };
+                e.add(heading, 6.);
+                entries.push(e);
+            } else if let Some(e) = entries.last_mut().filter(|_| places.last().is_some_and(|p| p.0 == name)) {
+                e.add(line, 0.8);
+            }
+        }
+    }
+    let concepts = concepts(query);
+    let mut ranked: Vec<_> = score(&entries, &concepts).into_iter().zip(places).collect();
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+    ranked.into_iter().filter(|(s, _)| *s > 12.).take(2).map(|(_, p)| p).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn index() -> Index {
+        Index::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))).unwrap()
+    }
+
+    /// The task table is written by hand; renaming an item must not leave it behind.
+    #[test]
+    fn every_path_in_the_task_table_exists() {
+        let index = index();
+        let rows = tasks(&index);
+        assert!(rows.len() > 15);
+        for (purpose, paths) in rows {
+            for path in paths {
+                assert!(!find(&index, &path).is_empty(), "AGENTS.md, {purpose}: {path} does not exist");
+            }
+        }
+    }
+
+    #[test]
+    fn purposes_lead_to_the_right_item() {
+        let index = index();
+        for (query, expected) in [
+            ("record audio", "audio::VoiceInput"),
+            ("pick a file", "ui::Ui::open_document"),
+            ("save a file where the user wants", "ui::Ui::export_document"),
+            ("intercept traffic", "native::tun_relay"),
+            ("ping a host", "native::net_probe::Probe::ping"),
+            ("background work with progress", "task::Task"),
+        ] {
+            let found = search(&index, query).0;
+            let top: Vec<_> = found.iter().take(4).map(|(id, _)| index.items[*id].paths[0].as_str()).collect();
+            assert!(top.contains(&expected), "{query}: {top:?}");
+        }
+    }
+}

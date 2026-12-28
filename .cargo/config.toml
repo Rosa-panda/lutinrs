@@ -1,0 +1,5 @@
+[alias]
+# Look up the library by purpose or name: cargo api record audio, cargo api ui::Ui
+api = "run --quiet --release -p lutinrs-api --"
+# New app, APK packaging, environment check: cargo lutinrs --help
+lutinrs = "run --quiet -p lutinrs --"

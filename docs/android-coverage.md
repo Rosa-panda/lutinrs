@@ -1,85 +1,9 @@
-# Android coverage and ownership
+# Calling the Android framework directly from Rust
 
-LutinRS is the Rust-owned adapter to Android's framework/NDK boundary. We
-read official APIs and other libraries to check behavior and compare
-approaches; their bridge code is not the design of our direct JNI core.
-System-provided JVM/Android and SDK/NDK tooling remain prerequisites.
-
-| Area | Works in this draft | Next practical boundary |
-| --- | --- | --- |
-| Direct JNI and VM | Typed primitive/object/array calls, assignability and identity, frame-local/VM-owned guards, thread attachment and class/DEX registration | Expand only with exact ABI and exception tests |
-| Native lifecycle and event loop | Rust-only NativeActivity bootstrap alongside the Runnable example, native windows and input queues, Looper, worker wake, timers and frame callbacks | More app-owned cancellation and re-creation fixtures |
-| Framework and app resources | Private preferences, own package/configuration, app-local components, permission results, scoped document selection and [user-chosen save output](created-document-save.md) | Broaden public app-component arguments and denial paths |
-| App filesystem and IPC | Atomic publication and preallocation on the private stage, file watches, direct regular-file range copy, app-local FD channel, sealed memory and per-process native Binder | Batch stream export through app-owned descriptors; no public peer discovery |
-| Graphics and media | Own hardware buffers, EGL, Vulkan private-queue transfer and image readback, native media extraction from bounded app storage or sealed memory | Explicit Android-to-Vulkan image ownership and content-preserving transfer |
-| Native image and camera metadata | Bounded NDK PNG/JPEG/WebP streams, caller-owned RGBA decode, native crop/alpha/animation, read-only camera sensor geometry and stream timing, HDR profiles, selected readiness and optional Looper wake | Expand producer interop; no capture in the fixture |
-| Native audio | AAudio output callbacks, bounded PCM ring, separate hardware geometry, monotonic and boot playback timestamps, requested device readback, two-phase release, xrun tuning, decoder PCM ring feed, opt-in app focus-owned render gate, separate performance preference and actual mode, opt-in platform sample rate, and opt-in API 32 stream spatialization policy | Longer synthetic pipeline tests; do not infer device latency from the emulator |
-| App-owned Telecom | Direct JNI account/attributes, read-only prepared account observation, user-mediated dialer handoff, one-shot platform acknowledgements, typed own-call disconnect requests, exact endpoint identities and app-origin activation/hold bookkeeping | Finish scoped creation and route-selection adapters; no carrier/private call access |
-| App networking | Default-network lifecycle and policy, binding an own idle socket, time64 and queue losses on connected UDP, bounded native scatter/gather send and receive, typed TCP statistics and user timeout | Examples for app-owned event-loop integration; no peer discovery or global observation |
-| Device and workload signals | Public sensor queue, thermal and performance-hint lifecycle | Expand public, explicitly app-scoped observation and release contracts |
-| Tooling and packaging | Pinned standalone app generator, exact DEX and APK verification, 64-bit ELF/ZIP alignment checks | Batch physical tests separately from development emulator |
-
-The CLI lists the app communication output gate separately from Android 14 Telecom: it still needs this app’s focus and runtime stream support. It also distinguishes Vulkan queue support, coherent readback,
-private RGBA8 image readback, and controlled Android F16 readback. Native motion
-batch projection is separate from the API 31 Java event-copy adapter. The
-native batch row uses the toolkit package floor; it does not assert that a
-particular input device reports every axis requested. The inventory also
-lists hardware-backed half-float image decode
-and sealed-memory media extraction separately from CPU decode and ordinary
-descriptor extraction. These rows are minimum platform checks only; they do
-not prove a device can allocate compatible buffers, use hardware acceleration,
-or read an imported Android image on the GPU. See Android's
-[Vulkan availability](https://developer.android.com/games/develop/vulkan/native-engine-support)
-and [NDK image decoder](https://developer.android.com/ndk/reference/group/image-decoder)
-contracts; the kernel's no-execute seal remains a separate runtime check.
-
-The bridge's default runtime path is implemented in Rust, without a
-third-party JNI wrapper. The Runnable example keeps android-activity for
-bootstrap; the independent NativeActivity example uses the Rust-owned
-entry and callbacks. Neither path is evidence of privileged or hidden API
-coverage. See the subsystem guides for version floors and fixture limits:
-[Android lifecycle](native-activity.md), [audio](native-audio.md),
-[Telecom](telecom.md), [event and graphics](native-event-graphics.md),
-[codec](native-media-codec.md), [image pipeline](native-image-queue.md),
-[camera metadata](native-camera-metadata.md), [IPC](native-local-binder.md),
-[storage and memory](native-memory-sensors.md), [network data plane](native-connectivity.md) and
-[consumer packaging](consumer-smoke.md). A synthetic platform object or an
-offline APK/ABI check is not a physical test.
-
-The host inventory exposes version floors for device-protected Context,
-private preference listeners, the calibrated magnetic queue, system font
-enumeration, gallery publication and the published-image chooser, the
-native-window preallocation hint, animation metadata, committed Back and
-predictive Back. These rows deliberately require a runtime check after
-the version floor. The CLI does not attach to a device, inspect storage
-unlock state, measure frame latency or verify a physical feature.
-
-## Verification checkpoints
-
-- Rust direct ABI: compare the exact signatures, pointer layout and slot
-  offsets against the JNI spec and Android NDK headers. Retain tests for
-  thread affinity, null environments, missing entries and pending
-  exceptions. An attached host JVM test verifies dispatch independently of
-  our synthetic table, but does not substitute for Android execution.
-- Compiler and linker success is not a device check. The smoke APK must
-  deliver framework callbacks on a supported device before that path is
-  marked stable.
-- Measure start-up registration, Android enqueue/delivery and warmed native
-  dispatch separately. Validate invocation counts and report device/API,
-  profile, median and tail. No speed claims from tests or build times.
-
-
-### First direct-ABI evidence
-
-The Android emulator workflow runs the JNI header layout and signature
-checks on all four ABIs. To reproduce just that check locally:
-`ANDROID_NDK_HOME=/path/to/ndk sh tools/validation/check-ndk-jni-layout.sh`
-checks slot offsets and prototypes with the NDK's compiler and header on
-Android arm64, armv7, x86, and x86_64. This passed with NDK r27c.
-A separate Linux OpenJDK 21 `-Xcheck:jni` probe reached both Rust calls and
-returned a JNI version and a clear exception flag. This is host JVM
-interoperability evidence, not an Android run. The script is verification
-only; no C code is compiled into the bridge or sample APK.
+Notes for `raw::Env` and `raw::android`, one topic per section: what each call
+does, who owns the references, and what Android decides. Most applications only
+need `ui`; look items up with `cargo api <purpose>` and come here for detail.
+Permissions, OS consent and vendor behavior always stay with Android.
 
 ### Scoped references and registration
 
@@ -221,17 +145,6 @@ all four distinct subdirectories against the actual data root.
 also delegates no-backup/code-cache paths to Context and gates getDataDir
 at API 24; the LutinRS API 26 floor makes a legacy fallback unnecessary.
 
-### Warm-resume acceptance
-
-The example now logs a process-local Activity instance sequence and whether a
-resume reused its submitted callback. The emulator backgrounds the first
-cold-start instance with Home, waits for its Pause, and brings it back with
-single-top launch. It requires the same process and instance, a fresh resume
-marker, and exactly one main-thread callback. This validates only warm resume;
-recreation with a new instance in the same process remains a separate gate.
-See [Android lifecycle](https://developer.android.com/guide/components/activities/activity-lifecycle)
-and [android-activity v0.6.2 MainEvent](https://github.com/rust-mobile/android-activity/blob/v0.6.2/android-activity/src/lib.rs).
-
 ### Intent action, data and explicit MIME type
 
 The frame-local Intent now exposes its optional action, data URI string and
@@ -264,20 +177,6 @@ where both primitive getters delegate to Bundle's typed/default behavior.
 The [jni-rs 0.22.5 Env API](https://docs.rs/jni/0.22.5/jni/struct.Env.html)
 offers generalized signature dispatch; this wrapper stays with fixed
 descriptors and native primitive return types. No latency claim is made.
-
-### Activity replacement acceptance
-
-The emulator separately launches the same disposable demo as a new task
-root with CLEAR_TASK + NEW_TASK, after the second cold launch. The gate
-requires the same Linux PID, destruction of the first instance, creation
-of the second instance, and two unique main-thread callbacks with both
-sets of app-context and Intent verification markers. This intentionally
-does not claim configuration-change recreation; it establishes the distinct
-same-process replacement case needed before reference-caching work.
-[Android's task flags](https://developer.android.com/reference/android/content/Intent#FLAG_ACTIVITY_CLEAR_TASK)
-define that old Activities finish and a new root starts; process continuity
-is checked rather than assumed. [android-activity 0.6.2 native glue](https://github.com/rust-mobile/android-activity/blob/v0.6.2/android-activity/src/native_activity/glue.rs)
-finishes/stops its per-Activity native thread after android_main returns.
 
 ### Retained VM-owned class references
 
@@ -425,18 +324,6 @@ uses that framework conversion for both DIP/SP;
 documents its density and deprecated scaledDensity. The host CheckJNI
 fixture returns a distinctive SP result to verify exact delegation,
 and the Android smoke checks valid current metrics on the test Context.
-
-### Minimum API acceptance
-
-In addition to the normal Android 35 x86-64 smoke, a one-off API 26
-Google APIs x86-64 emulator compatibility job was exercised. Both images are listed in
-Google's official SDK image repository. The test reads the guest's
-ro.build.version.sdk and refuses a wrong API before installing the APK.
-Use the exact same packaged app and JNI smoke across both APIs; API 26
-exercises the minSdk class loader and legacy PackageInfo int path on real ART.
-API 26 passed the complete smoke at the compatibility milestone. Per the
-owner's direction, routine PR tests return to API 35; API 26 is available
-on demand through the workflow input, not allocated on every commit.
 
 ### Per-Context locale and UI configuration
 
@@ -1195,24 +1082,6 @@ this API. Compressed assets continue to use the existing streaming reader.
 This is a bounded data-plane path, not a measured throughput improvement.
 
 
-### Host capability matrix
-
-The CLI separates the app-owned document READ grant and size APIs (19),
-native logical camera membership (29), framework camera pair and stream
-templates (30), and correlated audio output profiles (31). Each needs a
-live platform check even above its API floor. Camera template matching
-does not promise a particular session will open, and optional data may
-be absent.
-
-Run `lutinrs capabilities --api 35 --abi arm64-v8a` to plan an Android build
-without accessing a device. The stable output distinguishes the native
-window's color and rotation APIs, EGL driver-dependent damage/age/timing,
-private SurfaceControl transactions, live AVC controls and codec format
-diagnostics, and app-owned VoIP event handling. Version eligibility is not
-a runtime guarantee. The EGL rows use the toolkit's minimum package API;
-a driver probe is still necessary for each extension. Codec, layer and
-Telecom permissions and support remain explicit at the point of use.
-
 ### Explicit Activity target for an app notification tap
 
 `post_text_notification_with_activity_tap` attaches a same-app
@@ -1255,17 +1124,6 @@ remains plain. The disposable app checks exact multiline/Unicode expanded
 text, collapsed text and the absence of expanded content on a later
 plain update. The OS still decides actual rendering. No Activity launch,
 notification drawer interaction or sound is tested.
-
-### Disposable API 35 notification ledger
-
-The opt-in x86_64 CI APK declares only the notification permission for
-this test; normal smoke APKs remain permission-free. The test starts
-denied, then temporarily grants only this fixture package. Rust posts to
-a dedicated minimum-importance channel, replaces the same ID, and
-cancels it. The Android fixture reads only its own
-[active notification ledger](https://developer.android.com/reference/android/app/NotificationManager#getActiveNotifications())
-to confirm content and cleanup, then revokes the permission. This is not
-an assertion about physical-device banners, sounds, or tap routing.
 
 ### Distinguish missing local notification channels from disabled posting
 
@@ -1380,3 +1238,81 @@ the new clip before publishing it using Android's
 [sensitive-preview hint](https://developer.android.com/privacy-and-security/risks/secure-clipboard-handling).
 An ordinary copy does not set it. This is a UI hint only, not clipboard
 access control or proof of redacted rendering. Use a neutral label.
+
+### App-scoped native timing markers
+
+`native::with_native_trace(c"decode thumbnails", || work())` marks a synchronous
+Rust operation directly through `libandroid` (`ATrace_*`). It does not start or
+configure recording. Fixed static labels have no allocation; the operation
+always executes even when no trace is requested. Nested operations close on the
+same OS thread on return or unwind. A future's execution is not implicitly
+traced. On API 29+, use a `native::begin_native_async_trace` guard to mark a
+task explicitly from submission to completion: it may move across threads
+and drops with the identical name and unique process-local cookie. Use a
+name owned by the application and not shared with another instrumentation
+producer. `native::native_trace_counter` emits signed 64-bit app observations
+such as queue depth. Newer symbols resolve lazily; API 26–28 retain their
+synchronous path. System categories and private tracing are out of scope.
+Trace activation can change externally while the operation runs; a recorded
+marker or completed pair is therefore not guaranteed by the API.
+
+The disposable API 35 fixture allows shell profiling only in its generated
+manifest. The check filters captured records on the emulator to its synthetic
+workers and their own PID. It verifies nested markers, two overlapping
+same-name spans with distinct cookies on a separate finishing thread, and an
+exact signed counter outside the 32-bit range. This is
+a correctness check, not a latency benchmark or a recommendation to enable
+profiling in consumer production manifests.
+
+References: [public Android NDK tracing](https://developer.android.com/ndk/reference/group/tracing),
+[Perfetto app-only ATrace instrumentation](https://perfetto.dev/docs/getting-started/atrace),
+and [AOSP NDK tracing implementation](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android14-mainline-mediaprovider-release/native/android/trace.cpp).
+
+### Borrowed APK asset directory names
+
+App asset directory iteration can borrow the native filename scratch slot
+with `next_name` and rewind explicitly before another scan. There is no
+filename allocation for matching a known name. Rust rejects advancing
+or rewinding while a previous borrowed filename remains in use. The
+existing iterator still produces owned UTF-8 names for callers who want
+to retain them. This enumerates regular packaged app assets only.
+
+References: [Android NDK assets](https://developer.android.com/ndk/reference/group/asset)
+and [AOSP native filename slot and rewind](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android14-mainline-mediaprovider-release/native/android/asset_manager.cpp).
+The Android smoke checks a borrowed lookup and a real rewind in its APK,
+and an Android-target compiler check rejects rewinding across a live borrow.
+
+### Scope a route to one native socket
+
+Use `Env::app_socket_network` with a live app-owned Android `Network` to
+obtain an opaque routing token. The Rust binding preserves every bit of the
+public JNI `long` as the NDK `net_handle_t`; zero is reserved for clearing
+the route. `AppSocketNetwork` binds or clears an app-owned unconnected
+descriptor through `android_setsocknetwork`, and returns the OS error
+without taking descriptor ownership. The application must serialize this
+before connecting or using the socket. A token confers no network permissions
+and the route may fail if the network was lost. No process, DNS, or other-app
+routing is changed.
+
+The regular observer fixture still has only `ACCESS_NETWORK_STATE`. A
+separate disposable socket fixture also declares `INTERNET` to create one
+idle UDP socket, set and clear its route, and verify a non-socket fails
+without being consumed. It sends no packets and makes no DNS requests.
+
+References: [NDK networking](https://developer.android.com/ndk/reference/group/networking)
+and [AOSP libandroid socket binding](https://android.googlesource.com/platform/frameworks/base/+/1c42e7caeb0f/native/android/net.c).
+
+### Replace a timerfd schedule without a separate query
+
+`NativeTimer::replace_at` and `disarm_with_previous` pass the optional
+old-state slot to Bionic's existing timerfd ABI. The kernel snapshots the
+outgoing relative delay and period as it reprograms the same descriptor.
+This avoids a separate observation that can disagree with the swap.
+Unread expiration counts are cleared, previously delivered readiness may
+be stale, and the snapshot is not a restorable absolute phase. The
+disposable fixture verifies the old period, clearing an actually pending
+tick, disarming, and a fresh wake on the original ALooper token. This
+does not change the separate `PhaseAlignedTimer` delivery policy.
+
+References: [Bionic timerfd header](https://android.googlesource.com/platform/bionic/+/46cce4899/libc/include/sys/timerfd.h)
+and [Android common kernel timerfd, android14-6.1-2025-06_r9](https://android.googlesource.com/kernel/common/+/refs/tags/android14-6.1-2025-06_r9/fs/timerfd.c).

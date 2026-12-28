@@ -41,13 +41,12 @@ pub fn valid_package_id(id: &str) -> bool {
         })
 }
 
-pub fn create(
-    path: &Path,
+/// Validate the name, revision and package before touching the disk.
+pub fn checked_ids(
     name: &str,
-    rev: &str,
+    rev: Option<&str>,
     package_id: Option<&str>,
-    host: ActivityHost,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<String, Box<dyn std::error::Error>> {
     let valid_name = (1..=64).contains(&name.len())
         && name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
         && name
@@ -56,7 +55,7 @@ pub fn create(
     if !valid_name {
         return Err("project name must start with a-z and contain only a-z, digits, underscores or hyphens (64 bytes max)".into());
     }
-    if rev.len() != 40 || !rev.bytes().all(|c| c.is_ascii_hexdigit()) {
+    if rev.is_some_and(|rev| rev.len() != 40 || !rev.bytes().all(|c| c.is_ascii_hexdigit())) {
         return Err("rev must be one exact 40-character Git commit".into());
     }
     let default_id = format!("dev.lutinrs.{}", name.replace('-', "_"));
@@ -66,6 +65,17 @@ pub fn create(
             "package ID requires dot-separated ASCII identifiers starting with a letter".into(),
         );
     }
+    Ok(id.into())
+}
+
+pub fn create(
+    path: &Path,
+    name: &str,
+    rev: &str,
+    package_id: Option<&str>,
+    host: ActivityHost,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let id = &checked_ids(name, Some(rev), package_id)?;
 
     if MANIFEST.matches("path = \"../..\"").count() != 2
         || CALLBACK.matches(OLD_CLASS).count() != 1

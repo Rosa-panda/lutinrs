@@ -266,7 +266,7 @@ jobs:
           CONSUMER_REV: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
-          target/debug/lutinrs new consumer-smoke --rev "$CONSUMER_REV" \
+          target/debug/lutinrs new consumer-smoke --callback-only --rev "$CONSUMER_REV" \
             --package-id dev.example.consumer -o "$RUNNER_TEMP/consumer-smoke"
           if (( ANDROID_TEST_API >= 35 )); then
             python3 tools/validation/consumer/prepare.py "$RUNNER_TEMP/consumer-smoke"

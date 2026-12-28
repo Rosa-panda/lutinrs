@@ -4,8 +4,7 @@
 The application describes the interface in Rust, using the Android framework's
 own TextView, Button, EditText, LinearLayout and ScrollView. There is no Java
 or Kotlin project, XML layout or third-party UI dependency. Use Android API
-26+ and package a `cdylib` as `android.app.NativeActivity`, e.g. with
-cargo-apk and the `@android:style/Theme.Material.Light.NoActionBar` theme.
+26+. `cargo lutinrs new` generates a complete application to start from.
 
 ```rust
 use lutin_android_bridge::ui::{App, Node as N, Ui, Update};
@@ -105,21 +104,13 @@ the Activity handles the corresponding configuration changes.
 ## System document and permission results
 
 A bare `android.app.NativeActivity` has no NDK callbacks for picker and
-permission results. For apps using these features build from the standalone
-app directory with Rust, cargo-apk 0.10, `ANDROID_HOME`, `ANDROID_NDK_HOME`,
-`JAVA_HOME` and the target SDK platform installed:
-
-```sh
-cargo run --manifest-path ../lutinrs/Cargo.toml -p lutinrs -- ui-apk --target aarch64-linux-android
-# For the emulator use --target x86_64-linux-android
-```
-
-Use the **final signed APK under `target/debug/ui-apk/`**, not the intermediate
-cargo-apk package. This debug-only command is for one `ui_app!` cdylib and
-one Activity. It reuses the generated manifest, resources and assets, disables
-app backup and emits `dev.lutinrs.ui.ResultActivity` using Rust's DEX writer.
-`java` runs the SDK signer, not an application source compiler. Optional
-service and package-visibility metadata below adds manifest declarations.
+permission results, so package with `cargo lutinrs apk` from the application
+directory, not with cargo-apk alone. It adds `dev.lutinrs.ui.ResultActivity`
+(emitted by Rust, no Java compiler) and the service and visibility declarations
+requested below, disables app backup, signs with the debug key and prints the
+final path under `target/debug/ui-apk/`. Use `--target x86_64-linux-android` for
+the emulator. It handles one `ui_app!` cdylib with one Activity.
+`cargo lutinrs doctor` lists what the build environment is missing.
 
 * `ui.open_document("image/*")` or `ui.open_document("*/*")` opens a system
   picker on a user click. Check the boolean; false means not dispatched. One
@@ -148,7 +139,7 @@ service and package-visibility metadata below adds manifest declarations.
 
 ## Foreground services and VPN
 
-Opt in under `[package.metadata.android]` and build with `ui-apk`. Declare
+Opt in under `[package.metadata.android]` and build with `cargo lutinrs apk`. Declare
 only what the app uses. `foreground_services = ["microphone"]` adds the
 foreground service and notification declarations, **not** `RECORD_AUDIO`.
 The other supported types are `dataSync` and `mediaPlayback`. Obtain notification
@@ -204,7 +195,7 @@ settings; there is no automatic grant. Check `Ui::shared_storage()` in
 root only when currently permitted, never other apps' private directories.
 Respect Android/data and Android/obb restrictions and permission revocation.
 
-For file managers built via `ui-apk`, `Ui::open_shared_file` sends an
+For file managers built via `cargo lutinrs apk`, `Ui::open_shared_file` sends an
 ACTION_VIEW intent with one temporary read-only content URI. The package's
 non-exported provider recognizes only issued tokens, never arbitrary paths.
 It keeps up to 16 open descriptors; tokens expire after five minutes or on

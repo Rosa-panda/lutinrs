@@ -1,0 +1,14 @@
+[package]
+name = "lutinrs-api"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Find LutinRS items by purpose or name, straight from the source"
+
+# Never depend on the library itself: lookups must work without compiling it.
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
+syn = { version = "2", features = ["full"] }

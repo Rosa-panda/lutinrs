@@ -172,7 +172,7 @@ unchanged.
 
 Build the host CLI from the revision you intend to exercise, then generate
 a new standalone project in an empty destination outside the checkout.
-The commands below use the default `android-activity` adapter. Add
+The commands below use the `android-activity` adapter (`--callback-only`). Add
 `--direct-native` to the generation command to select the Rust-owned
 bootstrap instead. Both default starters are intentionally blank; verify
 the callback in logcat before adding your own UI.
@@ -186,7 +186,7 @@ preferences fixture are not copied into the new application.
 cargo build --locked -p lutinrs
 REV="$(git rev-parse HEAD)"
 # Use a revision already pushed to the public repository.
-target/debug/lutinrs new consumer-smoke \
+target/debug/lutinrs new consumer-smoke --callback-only \
   --rev "$REV" --package-id dev.example.consumer \
   -o /path/outside/checkout/consumer-smoke
 cd /path/outside/checkout/consumer-smoke
@@ -226,23 +226,6 @@ and no bridge-bind error. To check a second delivery, repeat the force-stop
 and launch of **this demo package only**. Foregrounding the existing Activity
 need not submit a second callback. This is a correctness smoke test, not
 a benchmark; the callback includes a log write.
-
-## Recorded cloud evidence
-
-The first (transitional-adapter) external integration run pinned both dependency roles to draft
-PR #1 code commit `b40f01be7e12942fd58d788cda2e5e0c47e0a244` using Rust 1.100.1,
-cargo-apk 0.10.0, and Android build tools 35.0.0. Git source resolution,
-locked ARM64 lint, build, APK signature and DEX inspection all passed.
-Device acceptance has not been run. This draft pin is a test artifact, not
-a stable version recommendation.
-
-The direct-bridge starter was separately generated in a clean directory and
-pinned to `7ae6d8c78d66f25aba1215bb6f445cf4bef0205c`. Both dependency roles resolved
-to the same public commit. Locked ARM64 Clippy and APK packaging with
-NDK r27c, cargo-apk 0.10.0, and build tools 35.0.0 passed. The debug APK
-verified with signature schemes v2/v3; its minimum API was 26. The 424-byte
-callback DEX was found exactly once in the ARM64 library inside the APK and
-decoded as the expected Runnable implementation. This did not run on ART.
 
 ## Free cloud runtime test
 

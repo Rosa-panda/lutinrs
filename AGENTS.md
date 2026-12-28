@@ -1,0 +1,99 @@
+# LutinRS
+
+Write Android applications entirely in Rust: UI, background tasks, file picking,
+permissions, foreground services, VPN, audio, video, sensors, networking. No Java,
+Kotlin or XML layouts. The crate is `lutin-android-bridge`, imported as
+`lutin_android_bridge`.
+
+This library is not in your training data. **Look items up before writing code;
+do not guess names, and do not read the source or `docs/` end to end.**
+
+## Three steps to a running app
+
+```sh
+cargo lutinrs new my-app -o ../my-app   # run here; a UI with a background task
+cd ../my-app && cargo check             # edit src/lib.rs; the host check is fastest
+cargo lutinrs apk                       # build and sign; the last line is the APK path
+```
+
+Missing tools are named together with the command that installs them. For an
+emulator add `--target x86_64-linux-android`. Install with `adb install -r <APK>`.
+
+## Look things up
+
+```sh
+cargo api record audio             # by purpose
+cargo api ui::Ui::open_document    # one item: signature, requirements, example
+cargo api                          # modules; --all prints everything, for grep
+```
+
+Works here and in generated applications, always from the current source. "No
+item is named for ..." usually means the library does not have it: use std or
+another crate.
+
+## What to use
+
+| Task | Items | Note |
+|---|---|---|
+| Build a UI, handle clicks and lifecycle | `ui::App` `ui::Node` `ui::Ui` `ui_app!` | state lives in your struct, `view()` describes it |
+| Background work with progress and cancel | `task::Task` `ui::App::wake` | read progress and result in `wake` |
+| Long scrolling list | `ui::Node::list` `ui::App::row` `ui::Ui::list_changed` | never inside another scroll |
+| Text input, search box | `ui::Node::edit` `ui::Ui::read` `ui::Node::search_action` | |
+| Back key, pages inside the app | `ui::App::back` `ui::Node::key` | a different root `key` per page |
+| Pick a file, open a document | `ui::Ui::open_document` `ui::App::document` `native::DocumentImport` | may be a pipe; read it on a worker |
+| Export, save a file where the user wants | `ui::Ui::export_document` | write it under `files_dir()` first |
+| Save app data, private directory | `ui::Ui::files_dir` `native::AtomicAppFile` | |
+| Request a permission | `ui::Ui::request_permission` `ui::App::permission` | declare it in Cargo.toml too |
+| Show an image | `ui::Picture` `ui::Node::image` | |
+| Decode an image, thumbnail | `native::NativeImageDecoder` | API 30+ |
+| Copy text to the clipboard | `ui::Ui::copy` | |
+| Keep working off screen, foreground service, notification | `ui::Ui::start_foreground` `ui::foreground::Session` | `foreground_services = [..]` |
+| Record audio, microphone | `audio::VoiceInput` | API 28+, `RECORD_AUDIO` |
+| Play sound | `audio::open_output` | you produce the PCM |
+| Record video, camera | `native::CameraRecording` | feature `media-codec`, `CAMERA` |
+| Encode audio or video, write MP4 | `native::AvcMp4Muxer` `native::AacMp4Muxer` | feature `media-codec` |
+| Scan directories, find duplicate files | `native::inventory_files` `native::analyze_files` | |
+| Manage all shared storage | `ui::Ui::shared_storage` `ui::Ui::request_shared_storage` | file managers only |
+| Open a file in another app | `ui::Ui::open_shared_file` | |
+| Installed apps and icons | `ui::Ui::installed_apps` `ui::Node::app_icon` | `query_all_packages = true` |
+| Current network, Wi-Fi, TLS certificate of a server | `network` | |
+| Ping, traceroute, ports, DNS, LAN discovery, speed test | `native::net_probe` | feature `socket-io`, `INTERNET` |
+| Capture this phone's traffic, VPN | `ui::Ui::request_vpn` `ui::Ui::start_vpn` `native::tun_relay::TunRelay` | `vpn = true`, feature `socket-io` |
+| Intercept, rewrite, answer or slow down that traffic | `native::tun_relay` `native::tun_relay::RelayHost` | same; decided per connection |
+| Root: capture every interface, send raw packets, firewall per app, rewrite packets | `native::root` | package `root_helper`; steps in the module docs |
+| Motion sensors, gyroscope, accelerometer | `native::AppMotionSensors` | events arrive on your Looper thread |
+| Render the whole window yourself | `native::NativeActivityHandler` `rust_native_activity!` | instead of `ui_app!`, not alongside |
+| Call the Android framework directly | `raw::Env` `raw::android` | `unsafe`; read the item first |
+
+## Rules that trip people up
+
+1. Every `App` callback runs on the main thread. Files, sockets and computation go
+   in `Task::spawn(ui.waker(), ..)`. `Ui` cannot leave the callback.
+2. `ui.open_..`, `request_..` and `start_..` return whether the request was sent.
+   The outcome arrives in an `App` callback. Tell the user about `false`.
+3. Return `Update::Rebuild` after changing state, or nothing is redrawn. For one
+   text use `ui.set_text(id, ..)` with `Update::None`.
+4. IDs are positive and unique on a screen. Colors are `0xAARRGGBB`: without the
+   leading `ff` they are transparent. Sizes are dp.
+5. To fill the rest of a column use `.height(0).weight(1.)`. Lists and images
+   need their height given this way or as a number.
+6. Permissions, foreground services and VPN are declared under
+   `[package.metadata.android]` in the application's Cargo.toml, then requested
+   at run time.
+7. Only `cargo lutinrs apk` produces a package that receives picker and permission
+   results; `cargo apk build` does not.
+8. Generated applications turn default features off. When an item needs one, add
+   it to `features` of the dependency.
+
+## Changing the library itself
+
+- The library is Rust and assembly only, without dependencies. Tools may differ.
+- The user and the lead decide the scope. Do not add restrictions of your own
+  ("not supported", "loopback only"); state real technical limits with the reason.
+- A signature should explain itself: named structs or enums for options, errors
+  that say what is missing and how to fix it.
+- The first doc sentence states the purpose. Mention the API level (`API 29+`),
+  permissions and Cargo.toml keys; `cargo api` picks them up. Add everyday words
+  with `#[doc(alias = "...")]`.
+- Add a row to the table above for a new capability; the search uses it, and a
+  test checks that the paths exist. Verify with `cargo test --workspace --all-features`.

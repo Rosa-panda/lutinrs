@@ -8,15 +8,17 @@ use std::{
     process::ExitCode,
 };
 
+mod doctor;
 mod private_service_callback;
 mod private_service_component;
 mod project;
 mod ui_apk;
 mod spec;
+mod starter;
 mod telecom_binding;
 
 #[derive(Parser)]
-#[command(version, about = "Rust Android integration toolkit")]
+#[command(name = "cargo lutinrs", version, about = "New app, APK packaging and environment check for LutinRS. Look up APIs with `cargo api`")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -40,11 +42,40 @@ impl AndroidAbi {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Build a debug NativeActivity APK with Rust document and permission callbacks.
-    UiApk {
+    /// Create a runnable app with a UI and a cancellable background task.
+    #[command(display_order = 1)]
+    New {
+        name: String,
+        /// Depend on a published LutinRS commit instead of this checkout.
+        #[arg(long)]
+        rev: Option<String>,
+        #[arg(long)]
+        package_id: Option<String>,
+        /// LutinRS checkout to depend on. Defaults to the one this tool was built from.
+        #[arg(long)]
+        library: Option<PathBuf>,
+        /// Callback smoke app on the android-activity adapter, without a UI.
+        #[arg(long, requires = "rev", conflicts_with = "direct_native")]
+        callback_only: bool,
+        /// Callback smoke app on LutinRS's Rust-owned NativeActivity entry.
+        #[arg(long, requires = "rev")]
+        direct_native: bool,
+        /// Draw one simple app-owned frame on window events; requires --direct-native.
+        #[arg(long, requires = "direct_native")]
+        visible_frame: bool,
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// Build a debug-signed APK of the app in the current directory.
+    #[command(display_order = 2, alias = "ui-apk")]
+    Apk {
+        /// Use x86_64-linux-android for the emulator.
         #[arg(long, default_value = "aarch64-linux-android")]
         target: String,
     },
+    /// Check the Android build environment and print how to fix what is missing.
+    #[command(display_order = 3)]
+    Doctor,
     /// Emit tab-separated minimum API eligibility, without querying a device.
     Capabilities {
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
@@ -92,27 +123,20 @@ enum Command {
         #[arg(short, long)]
         output: PathBuf,
     },
-    /// Create a standalone Android app pinned to a public LutinRS Git commit.
-    New {
-        name: String,
-        #[arg(long)]
-        rev: String,
-        #[arg(long)]
-        package_id: Option<String>,
-        /// Use LutinRS's Rust-owned NativeActivity entry without android-activity.
-        #[arg(long)]
-        direct_native: bool,
-        /// Draw one simple app-owned frame on window events; requires --direct-native.
-        #[arg(long, requires = "direct_native")]
-        visible_frame: bool,
-        #[arg(short, long)]
-        output: Option<PathBuf>,
-    },
 }
 
 fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
     match command {
-        Command::UiApk { target } => ui_apk::build(&target)?,
+        Command::Apk { target } => {
+            let level = doctor::target_sdk(&std::env::current_dir()?)?;
+            doctor::require(&target, level)?;
+            ui_apk::build(&target)?;
+        }
+        Command::Doctor => {
+            let level = doctor::target_sdk(&std::env::current_dir()?).unwrap_or(35);
+            doctor::require("aarch64-linux-android", level)?;
+            println!("Ready to build (target SDK {level})");
+        }
         Command::Capabilities { api, abi } => {
             let mut stdout = io::stdout().lock();
             writeln!(stdout, "capability\tminimum_api\teligibility")?;
@@ -162,21 +186,35 @@ fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             name,
             rev,
             package_id,
+            library,
+            callback_only,
             direct_native,
             visible_frame,
             output,
         } => {
             let output = output.unwrap_or_else(|| PathBuf::from(&name));
             let host = if visible_frame {
-                project::ActivityHost::DirectNativeVisible
+                Some(project::ActivityHost::DirectNativeVisible)
             } else if direct_native {
-                project::ActivityHost::DirectNative
+                Some(project::ActivityHost::DirectNative)
+            } else if callback_only {
+                Some(project::ActivityHost::AndroidActivity)
             } else {
-                project::ActivityHost::AndroidActivity
+                None
             };
-            project::create(&output, &name, &rev, package_id.as_deref(), host)?;
-            println!("Created {}", output.display());
-            println!("From that directory: cargo apk build");
+            if let (Some(host), Some(rev)) = (host, &rev) {
+                project::create(&output, &name, rev, package_id.as_deref(), host)?;
+                println!("Created {}", output.display());
+                println!("From that directory: cargo apk build");
+                return Ok(());
+            }
+            let library = library.unwrap_or_else(|| {
+                let tool = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+                tool.ancestors().nth(2).unwrap_or(tool).into()
+            });
+            starter::create(&output, &name, package_id.as_deref(), &library, rev.as_deref())?;
+            println!("Created {}. Start at src/lib.rs; notes are in AGENTS.md", output.display());
+            println!("Next: cd {} && cargo lutinrs apk", output.display());
         }
     }
     Ok(())

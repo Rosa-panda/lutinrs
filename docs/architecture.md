@@ -1,11 +1,13 @@
-# Architecture and acceptance criteria
+# How the bridge is put together
 
-LutinRS is a Rust implementation of the Android framework bridge, not a UI
-framework or a replacement for the Android SDK or NDK. Its owned low-level
-layer calls only the system-provided ABI. The existing feature-gated jni-rs
-adapter is transitional; it remains the comparison path until a direct Rust
-replacement passes the same Android acceptance checks. An application should be able to consume it without copying
-Lutin code or adding Java/Kotlin source for the supported callback shapes.
+For people changing LutinRS itself. An application starts from
+[AGENTS.md](../AGENTS.md) and [rust-ui.md](rust-ui.md).
+
+`ui` describes framework widgets in Rust and is built on `raw`, a direct JNI
+layer that calls only the system-provided ABI. `native` wraps public NDK
+resources. Android needs a few classes for its callbacks; those are emitted as
+DEX by Rust, so no Java or Kotlin is compiled. The feature-gated jni-rs adapter
+(`runtime`) remains for comparison.
 
 | Boundary | Responsibility | Verification |
 | --- | --- | --- |
@@ -37,16 +39,7 @@ Lutin code or adding Java/Kotlin source for the supported callback shapes.
 - New APIs should be additive while the private toolkit becomes a public
   library. No empty platforms or unimplemented features in public APIs.
 
-## First working slice
-
-The independent Runnable sample shares one const declaration between its
-build script and Android consumer. It packages through cargo-apk with no
-custom APK patching. The manifest subclass writer exists, but a portable
-manifest-component packaging example and API-level matrix are separate
-follow-ups, not first-slice capabilities. No general assembler, arbitrary
-external code loading, or GUI backend is in scope.
-
-## Upstream sources reviewed for this slice
+## Upstream sources reviewed
 
 - [JNI function table specification](https://docs.oracle.com/en/java/javase/25/docs/specs/jni/functions.html)
   and [Android JNI guidance](https://developer.android.com/ndk/guides/jni-tips):
@@ -72,60 +65,3 @@ external code loading, or GUI backend is in scope.
 - [Android loader API](https://developer.android.com/reference/dalvik/system/InMemoryDexClassLoader)
   and [cargo-apk](https://github.com/rust-mobile/cargo-apk): set the runtime
   floor and use standard APK tooling, owned by the sample rather than the core.
-
-## Scope and fill order
-
-1. **Foundation:** project scaffolding, typed declarations, host emission and
-   an independent Android sample. Keep the low-level JNI escape hatch; do
-   implement the required system ABI, not unrelated convenience APIs.
-2. **Framework calls and lifetime:** API-level requirements, Activity/context
-   ownership, UI-thread work and callback cleanup. Keep Android policy,
-   app state and privileged features outside the emitter. Validate lifecycle
-   changes such as rotation, stop, recreation and duplicate registration.
-3. **Components:** separate examples for interface callbacks and manifest-
-   instantiated receivers. Add packaging validation before supporting
-   additional component shapes; never auto-change permissions.
-4. **Conveniences:** only add specific typed platform wrappers after comparing
-   AOSP behavior and existing Rust libraries. Keep new APIs feature-scoped
-   and benchmark cold registrations separately from callback dispatch.
-
-The first CLI reads Clap's [derive subcommand examples](https://docs.rs/clap/latest/clap/_derive/_tutorial/)
-and takes the scaffold idea from [cargo-generate](https://github.com/cargo-generate/cargo-generate).
-Unlike a general template runner, the starter uses audited, local files,
-substitutes only a valid package name and fixed public Git revision, and
-does not run template hooks. Cargo's [workspace](https://doc.rust-lang.org/cargo/reference/workspaces.html)
-keeps host tooling separate from the target library.
-
-## Future changes
-
-Every Android feature PR names the exact upstream revision or spec, explains
-what differs here, and documents host/target/APK/device results separately.
-Next: add a manifest-subclass example and real-device compatibility tests.
-Record benchmark results only with a repeatable device baseline.
-
-
-### AAC decoder reuse after drain
-
-`NativeAudioCodec::restart_drained_aac` keeps one app-owned synchronous decoder for
-another same-configuration segment after both ends have reached EOS. It does not
-flush an uninitialized codec, flush an encoder, reset an external PCM queue, or
-take the place of reconfiguration. Failure poisons the old instance; use a new
-decoder when changing configurations or when a device does not support this reuse.
-
-References: [Android MediaCodec flush/CSD contract](https://developer.android.com/reference/android/media/MediaCodec#flush()),
-[AOSP NDK wrapper at eff2f387a3](https://android.googlesource.com/platform/frameworks/av/+/eff2f387a3/media/ndk/NdkMediaCodec.cpp),
-and [Media3 1.5.1 renderer](https://github.com/androidx/media/blob/1.5.1/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/mediacodec/MediaCodecRenderer.java),
-which accounts for component-specific EOS flush workarounds. The emulator fixture
-uses disjoint timestamps, drains both segments, and checks PCM delivery after reuse;
-it does not measure startup savings or validate physical codec components.
-
-For app-owned AAC containers the selected extractor can also call
-`AacMediaExtractor::rewind` after EOS: it seeks to the native start, returns the
-actual unconsumed sample, and leaves the decoder and downstream PCM state to
-the caller. The fixture drains the same native extractor/codec pair twice
-without reopening either resource or staging AAC bytes in Rust. The
-[NDK media API](https://developer.android.com/ndk/reference/group/media) and
-[AOSP extractor wrapper](https://android.googlesource.com/platform/frameworks/av/+/eff2f387a3/media/ndk/NdkMediaExtractor.cpp)
-describe the native seek; as in
-[Media3 1.5.1 progressive playback](https://github.com/androidx/media/blob/1.5.1/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/source/ProgressiveMediaPeriod.java),
-the actual seek position can differ from the requested time.

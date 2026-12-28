@@ -554,3 +554,29 @@ codec configuration length, AVC duration/color metadata, and decoded
 SDR checks. These checks do not require strict memfd; sealed-input and
 sealed handoff are verified separately. The ordinary fixture uses only
 its compiled-in synthetic samples.
+
+## AAC decoder reuse after drain
+
+`NativeAudioCodec::restart_drained_aac` keeps one app-owned synchronous decoder for
+another same-configuration segment after both ends have reached EOS. It does not
+flush an uninitialized codec, flush an encoder, reset an external PCM queue, or
+take the place of reconfiguration. Failure poisons the old instance; use a new
+decoder when changing configurations or when a device does not support this reuse.
+
+References: [Android MediaCodec flush/CSD contract](https://developer.android.com/reference/android/media/MediaCodec#flush()),
+[AOSP NDK wrapper at eff2f387a3](https://android.googlesource.com/platform/frameworks/av/+/eff2f387a3/media/ndk/NdkMediaCodec.cpp),
+and [Media3 1.5.1 renderer](https://github.com/androidx/media/blob/1.5.1/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/mediacodec/MediaCodecRenderer.java),
+which accounts for component-specific EOS flush workarounds. The emulator fixture
+uses disjoint timestamps, drains both segments, and checks PCM delivery after reuse;
+it does not measure startup savings or validate physical codec components.
+
+For app-owned AAC containers the selected extractor can also call
+`AacMediaExtractor::rewind` after EOS: it seeks to the native start, returns the
+actual unconsumed sample, and leaves the decoder and downstream PCM state to
+the caller. The fixture drains the same native extractor/codec pair twice
+without reopening either resource or staging AAC bytes in Rust. The
+[NDK media API](https://developer.android.com/ndk/reference/group/media) and
+[AOSP extractor wrapper](https://android.googlesource.com/platform/frameworks/av/+/eff2f387a3/media/ndk/NdkMediaExtractor.cpp)
+describe the native seek; as in
+[Media3 1.5.1 progressive playback](https://github.com/androidx/media/blob/1.5.1/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/source/ProgressiveMediaPeriod.java),
+the actual seek position can differ from the requested time.

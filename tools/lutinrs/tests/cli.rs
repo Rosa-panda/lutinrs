@@ -68,6 +68,7 @@ fn scaffold_is_independent_and_pins_both_dependency_roles() {
         &[
             "new",
             "demo-app",
+            "--callback-only",
             "--rev",
             PIN,
             "--package-id",
@@ -98,6 +99,21 @@ fn scaffold_is_independent_and_pins_both_dependency_roles() {
         fs::read_to_string(app.join("Cargo.toml")).unwrap(),
         manifest
     );
+}
+
+/// The starter is the first code anyone copies; it must follow API changes.
+#[test]
+fn starter_compiles_against_this_checkout() {
+    let tmp = tempfile::tempdir().unwrap();
+    passing(invoke(tmp.path(), &["new", "first-app"]));
+    let app = tmp.path().join("first-app");
+    for file in ["Cargo.toml", "AGENTS.md", ".cargo/config.toml", "res/values/colors.xml"] {
+        let text = fs::read_to_string(app.join(file)).unwrap();
+        assert!(["@NAME@", "@PACKAGE@", "@SOURCE@", "@LIBRARY@"].iter().all(|p| !text.contains(p)), "{file}");
+    }
+    failing(invoke(tmp.path(), &["new", "first-app"]));
+    let check = Command::new(env!("CARGO")).current_dir(&app).args(["check", "--quiet"]).output().unwrap();
+    passing(check);
 }
 
 #[test]
