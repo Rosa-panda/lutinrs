@@ -1,7 +1,7 @@
 //! Read-only inventory and byte-confirmed duplicates. No persistent index.
 use std::{
     cmp::Reverse,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::{self, File, Metadata},
     hash::{BuildHasher, Hasher, RandomState},
     io::{self, Read, Seek, SeekFrom},
@@ -16,6 +16,9 @@ const MAX_DEPTH: usize = 64;
 const MAX_READ: u64 = 32 << 30;
 const BLOCK: usize = 128 << 10;
 const SAMPLE: u64 = 4096;
+// One size bucket at a time. Bound retained key bytes even if all contents
+// differ. Map entries are separately bounded by MAX_FILES.
+const EXACT_BYTES: u64 = 8 << 20;
 const SHOW: usize = 20;
 
 #[derive(Default, Debug, Clone)]
@@ -319,7 +322,7 @@ fn inventory(
             files.push(Candidate {
                 path: path.into_boxed_path(),
                 stamp: observed,
-                tag: 0,
+                tag: files.len() as u64,
                 group: 0,
                 valid: true,
             });
@@ -334,23 +337,21 @@ fn inventory(
     Ok(files)
 }
 
-struct Work<'a> {
+// Never share a directory descriptor between screening and the independent
+// final read-access and identity check, even when there is just one parent.
+struct Reader<'a> {
     root: &'a Path,
-    cancel: &'a AtomicBool,
-    progress: &'a mut dyn FnMut(u64, u64),
-    total: u64,
-    screened: u64,
     #[cfg(target_os = "android")]
     parent: Option<(PathBuf, File)>,
-    hash: RandomState,
-    remaining: u64,
-    exhausted: bool,
-    groups: u32,
-    left: Vec<u8>,
-    right: Vec<u8>,
 }
-
-impl Work<'_> {
+impl<'a> Reader<'a> {
+    fn new(root: &'a Path) -> Self {
+        Self {
+            root,
+            #[cfg(target_os = "android")]
+            parent: None,
+        }
+    }
     #[cfg(not(target_os = "android"))]
     fn checked(&mut self, item: &Candidate) -> io::Result<File> {
         item.checked(self.root)
@@ -370,7 +371,7 @@ impl Work<'_> {
         // Open just one validated name under the pinned parent. Before any
         // content read, rule out a renamed ancestor and check the inventory
         // stamp. For unsupported proc paths or reserved app names, use the
-        // original full walk. Final report validation never uses this cache.
+        // original full walk. Never trust a cached parent path alone.
         match super::open_published_app_file(dir, name) {
             Ok(file) => {
                 let path = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()));
@@ -385,7 +386,23 @@ impl Work<'_> {
         }
         item.checked(self.root)
     }
+}
 
+struct Work<'a> {
+    reader: Reader<'a>,
+    cancel: &'a AtomicBool,
+    progress: &'a mut dyn FnMut(u64, u64),
+    total: u64,
+    screened: u64,
+    hash: RandomState,
+    remaining: u64,
+    exhausted: bool,
+    groups: u32,
+    left: Vec<u8>,
+    right: Vec<u8>,
+}
+
+impl Work<'_> {
     fn charge(&mut self, size: u64) -> io::Result<()> {
         check(self.cancel)?;
         if self.remaining < size {
@@ -397,7 +414,7 @@ impl Work<'_> {
     }
 
     fn digest(&mut self, item: &Candidate, sample: bool) -> io::Result<u64> {
-        let mut file = self.checked(item)?;
+        let mut file = self.reader.checked(item)?;
         let mut hash = self.hash.build_hasher();
         let len = item.stamp.len;
         if sample && len > 3 * SAMPLE {
@@ -423,6 +440,55 @@ impl Work<'_> {
         Ok(hash.finish())
     }
 
+    fn screened_one(&mut self) -> io::Result<()> {
+        self.screened += 1;
+        if self.screened < self.total && self.screened.is_multiple_of(64) {
+            #[cfg(target_os = "android")]
+            {
+                self.reader.parent = None;
+            }
+            (self.progress)(self.screened, self.total);
+            check(self.cancel)?;
+        }
+        Ok(())
+    }
+
+    // Small files are already read in full during screening. Use their entire
+    // contents as the key: HashMap compares [u8] with byte-for-byte Eq, never
+    // just a fingerprint. Retain only one copy per distinct value. The index
+    // is valid until we leave this bucket; its path may still fail revalidation.
+    fn exact(&mut self, items: &mut [Candidate], size: usize) -> io::Result<()> {
+        let mut first = HashMap::<Box<[u8]>, usize>::new();
+        for i in 0..items.len() {
+            check(self.cancel)?;
+            let item = &items[i];
+            let result = self.reader.checked(item).and_then(|mut file| {
+                self.charge(size as u64)?;
+                file.read_exact(&mut self.left[..size])?;
+                item.verify(&file)
+            });
+            if self.exhausted {
+                break;
+            }
+            if result.is_err() {
+                items[i].valid = false;
+            } else {
+                let bytes = &self.left[..size];
+                if let Some(&j) = first.get(bytes) {
+                    if items[j].group == 0 {
+                        self.groups += 1;
+                        items[j].group = self.groups;
+                    }
+                    items[i].group = items[j].group;
+                } else {
+                    first.insert(bytes.into(), i);
+                }
+            }
+            self.screened_one()?;
+        }
+        Ok(())
+    }
+
     fn partition(&mut self, items: &mut [Candidate], sample: bool) -> io::Result<()> {
         for item in items.iter_mut() {
             check(self.cancel)?;
@@ -432,15 +498,7 @@ impl Work<'_> {
                 Err(_) => item.valid = false,
             }
             if sample {
-                self.screened += 1;
-                if self.screened < self.total && self.screened.is_multiple_of(64) {
-                    #[cfg(target_os = "android")]
-                    {
-                        self.parent = None;
-                    }
-                    (self.progress)(self.screened, self.total);
-                    check(self.cancel)?;
-                }
+                self.screened_one()?;
             }
         }
         items.sort_unstable_by_key(|x| (!x.valid, x.tag));
@@ -499,7 +557,7 @@ impl Work<'_> {
                 items = rest;
                 continue;
             }
-            let Ok(mut a) = self.checked(first) else {
+            let Ok(mut a) = self.reader.checked(first) else {
                 first.valid = false;
                 items = rest;
                 continue;
@@ -516,7 +574,7 @@ impl Work<'_> {
                     return Ok(());
                 }
                 comparisons -= 1;
-                let Ok(mut b) = self.checked(other) else {
+                let Ok(mut b) = self.reader.checked(other) else {
                     other.valid = false;
                     continue;
                 };
@@ -629,7 +687,9 @@ pub fn inventory_files(
     check(cancel)?;
     progress(report.files, report.bytes);
     check(cancel)?;
-    files.sort_unstable_by_key(|x| Reverse(x.stamp.len));
+    // Keep the original directory order within each size bucket without a
+    // stable sort's temporary candidate array. Later passes can reuse `tag`.
+    files.sort_unstable_by_key(|x| (Reverse(x.stamp.len), x.tag));
     let mut inventory = FileInventory {
         root,
         files,
@@ -649,11 +709,12 @@ impl FileInventory {
     /// the old descriptor readable but invalidates the path result.
     fn refresh_paths(&mut self, cancel: &AtomicBool) -> io::Result<()> {
         let report = &mut self.report;
+        let mut reader = Reader::new(&self.root);
         report.largest.clear();
         for item in &mut self.files {
             check(cancel)?;
             if item.valid && (item.group != 0 || report.largest.len() < SHOW) {
-                item.valid = item.checked(&self.root).is_ok();
+                item.valid = reader.checked(item).is_ok();
             }
             if !item.valid {
                 report.skipped += 1;
@@ -692,13 +753,11 @@ impl FileInventory {
         let mut exhausted = false;
         if total != 0 {
             let mut work = Work {
-                root: &self.root,
+                reader: Reader::new(&self.root),
                 cancel,
                 progress: &mut progress,
                 total,
                 screened: 0,
-                #[cfg(target_os = "android")]
-                parent: None,
                 hash: RandomState::new(),
                 remaining: MAX_READ,
                 exhausted: false,
@@ -709,7 +768,12 @@ impl FileInventory {
             for group in self.files.chunk_by_mut(same_size) {
                 check(cancel)?;
                 if group.len() > 1 {
-                    work.partition(group, true)?;
+                    let size = group[0].stamp.len;
+                    if size <= 3 * SAMPLE && size <= EXACT_BYTES / group.len() as u64 {
+                        work.exact(group, size as usize)?;
+                    } else {
+                        work.partition(group, true)?;
+                    }
                     if work.exhausted {
                         exhausted = true;
                         self.report.partial = true;
