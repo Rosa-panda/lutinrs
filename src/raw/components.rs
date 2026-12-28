@@ -11,7 +11,9 @@ use core::{
 };
 
 pub(super) fn app_class_name(package: &str, class: &str) -> bool {
-    class
+    // The Activity that `ui_app!` applications declare keeps this library's name.
+    class == "dev.lutinrs.ui.ResultActivity"
+        || class
         .strip_prefix(package)
         .and_then(|rest| rest.strip_prefix('.'))
         .is_some_and(|rest| {
@@ -415,6 +417,16 @@ impl<'env, 'thread> AppIntent<'env, 'thread> {
                 boolean: u8::from(value),
             },
             c"(Ljava/lang/String;Z)Landroid/content/Intent;",
+        )
+    }
+
+    /// Bring an existing instance to the front instead of stacking another
+    /// one (FLAG_ACTIVITY_SINGLE_TOP | FLAG_ACTIVITY_CLEAR_TOP).
+    pub fn reuse_activity(&mut self) -> Result<(), Error> {
+        self.mutate(
+            c"addFlags",
+            c"(I)Landroid/content/Intent;",
+            &[JValue { int: 0x2400_0000 }],
         )
     }
 

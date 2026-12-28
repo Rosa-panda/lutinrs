@@ -24,7 +24,7 @@ impl Layout<'_, '_> {
     pub(super) fn surface(&self, p: Obj, n: &Node, clickable: bool) -> Result<()> {
         let bg = if matches!(n.kind,Kind::Switch(_)){0}else{n.background.unwrap_or(0)};
         let ripple = clickable.then(|| {
-            n.ripple.unwrap_or(if light(bg) || bg == 0 {
+            n.ripple.unwrap_or(if if bg >> 24 < 0x80 { !self.dark } else { light(bg) } {
                 0x24000000
             } else {
                 0x42ffffff

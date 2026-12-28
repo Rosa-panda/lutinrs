@@ -7,6 +7,8 @@ use crate::ui::{Edges, SystemBars};
 use std::collections::VecDeque;
 #[path = "widget_bars.rs"]
 mod bars;
+#[path = "widget_pages.rs"]
+mod pages;
 
 #[derive(Default)]
 pub(super) struct State {
@@ -14,6 +16,8 @@ pub(super) struct State {
     insets: std::cell::OnceCell<Global>,
     keyboard: Cell<bool>,
     icons: RefCell<VecDeque<(String, Option<Picture>)>>,
+    pages: pages::History,
+    themed: RefCell<Option<(bool, Global)>>,
 }
 const SCROLL: &CStr = c"android/widget/ScrollView";
 const SCROLL_X: &CStr = c"android/widget/HorizontalScrollView";
@@ -29,6 +33,10 @@ fn find(node: &Node, id: i32) -> Option<&Node> {
     } else {
         node.children.iter().find_map(|child| find(child, id))
     }
+}
+fn system_bars(root: &Node) -> SystemBars {
+    root.bars
+        .unwrap_or_else(|| SystemBars::new(root.background.unwrap_or(0xffffffff)))
 }
 impl State {
     pub(super) fn pointer(&self,id:i32)->bool {
@@ -359,6 +367,9 @@ struct Layout<'a, 't> {
     screen: &'a Screen,
     j: Jni<'a, 't>,
     activity: Obj,
+    /// The Activity seen through a light or dark theme, for new views.
+    context: Obj,
+    dark: bool,
     listener: Obj,
     keys: Obj,
     density: f32,
@@ -628,11 +639,13 @@ impl<'a, 't> Layout<'a, 't> {
             }
             j.void(p,switch,c"setChecked",c"(Z)V",&[flag(checked)])?;
             let color=if checked{n.color}else{n.background.unwrap_or(0xff888888)};
-            for (method,w,h,bg) in [(c"setTrackDrawable",52,28,color),(c"setThumbDrawable",24,24,0xffffffff)]{
+            // The thumb fills the track's height; its own inset leaves the rim.
+            for (method,w,h,bg,rim) in [(c"setTrackDrawable",52,28,color,0),(c"setThumbDrawable",20,20,0xffffffff,4)]{
                 let shape=j.construct(DRAWABLE,c"()V",&[])?;
                 j.void(shape.ptr,DRAWABLE,c"setColor",c"(I)V",&[int(bg as i32)])?;
                 j.void(shape.ptr,DRAWABLE,c"setCornerRadius",c"(F)V",&[float(14.*self.density)])?;
                 j.void(shape.ptr,DRAWABLE,c"setSize",c"(II)V",&[int(self.px(w)),int(self.px(h))])?;
+                let shape=j.construct(c"android/graphics/drawable/InsetDrawable",c"(Landroid/graphics/drawable/Drawable;I)V",&[obj(shape.ptr),int(self.px(rim))])?;
                 j.void(p,switch,method,c"(Landroid/graphics/drawable/Drawable;)V",&[obj(shape.ptr)])?;
             }
         }
@@ -677,7 +690,7 @@ impl<'a, 't> Layout<'a, 't> {
         };
         let v = self
             .j
-            .construct(name, c"(Landroid/content/Context;)V", &[obj(self.activity)])?;
+            .construct(name, c"(Landroid/content/Context;)V", &[obj(self.context)])?;
         let p = v.ptr;
         let clickable = clickable(n) && !(self.row && matches!(n.kind,Kind::Canvas(_)));
         if n.id > 0 {
@@ -709,15 +722,10 @@ impl<'a, 't> Layout<'a, 't> {
                 fast,
             } => {
                 if fast {
+                    // Android shows the thumb while scrolling and only when
+                    // the content is several screens long.
                     self.j
                         .void(p, name, c"setFastScrollEnabled", c"(Z)V", &[flag(true)])?;
-                    self.j.void(
-                        p,
-                        name,
-                        c"setFastScrollAlwaysVisible",
-                        c"(Z)V",
-                        &[flag(true)],
-                    )?;
                 }
                 self.screen.lists.install(
                     &self.j,
@@ -792,9 +800,14 @@ impl<'a, 't> Frame<'a, 't> {
     pub(super) fn build_row(&self, node: &Node, density: f32) -> Result<OwnedRef<'a, 't>> {
         let listener = self.screen.click.local(self.j.0)?;
         let keys = self.screen.keys.local(self.j.0)?;
+        let themed = self.screen.layout.themed.borrow();
+        let (dark, context) = themed.as_ref().ok_or(Error::InvalidClassName)?;
+        let context = context.local(self.j.0)?;
         Layout {
             screen: self.screen,
             activity: self.activity,
+            context: context.0.ptr,
+            dark: *dark,
             j: Jni(self.j.0),
             listener: listener.0.ptr,
             keys: keys.0.ptr,
@@ -803,6 +816,25 @@ impl<'a, 't> Frame<'a, 't> {
             row:true,
         }
         .build(node)
+    }
+    /// Text cursors, selection handles, scroll bars and thumbs take their
+    /// colors from the view's theme, which must follow the page, not the
+    /// one theme named in the manifest.
+    fn themed(&self, dark: bool) -> Result<LocalInstance<'a, 't>> {
+        let mut themed = self.screen.layout.themed.borrow_mut();
+        if themed.as_ref().is_none_or(|(d, _)| *d != dark) {
+            // ThemeOverlay.Material.Dark / ThemeOverlay.Material.Light
+            let style = if dark { 16974411 } else { 16974410 };
+            let context = self.j.construct(
+                c"android/view/ContextThemeWrapper",
+                c"(Landroid/content/Context;I)V",
+                &[obj(self.activity), int(style)],
+            )?;
+            let vm = VM.get().ok_or(Error::NullVm)?;
+            *themed = Some((dark, vm.keep_instance(&LocalInstance(context))?));
+        }
+        let (_, context) = themed.as_ref().ok_or(Error::NullVm)?;
+        context.local(self.j.0)
     }
     pub(super) fn bind_icon(&self, p: Obj, package: &str) -> Result<()> {
         let mut cache = self.screen.layout.icons.borrow_mut();
@@ -827,26 +859,6 @@ impl<'a, 't> Frame<'a, 't> {
             )
         }
     }
-    fn restore_inputs(&self, node: &mut Node, old: &Node) {
-        if node.id > 0 && matches!(node.kind, Kind::Edit | Kind::List { .. }) {
-            if let Some(prev) = find(old, node.id).filter(|prev| prev.key == node.key) {
-                match (&prev.kind, &mut node.kind) {
-                    (Kind::Edit, Kind::Edit) => {
-                        if let Some(text) = self.read(node.id) {
-                            node.text = text;
-                        }
-                    }
-                    (Kind::List { .. }, Kind::List { first, .. }) => {
-                        *first = self.list_first(node.id)
-                    }
-                    _ => {}
-                }
-            }
-        }
-        for child in &mut node.children {
-            self.restore_inputs(child, old);
-        }
-    }
     pub(super) fn render(&self, node: Node) -> Result<()> {
         self.reconcile(node, false)
     }
@@ -860,10 +872,15 @@ impl<'a, 't> Frame<'a, 't> {
         let metrics = unsafe { env.app_resource_metrics(self.activity) }?;
         let listener = self.screen.click.local(env)?;
         let keys = self.screen.keys.local(env)?;
+        let bars = system_bars(&node);
+        let dark = !bars.dark_icons;
+        let context = self.themed(dark)?;
         let layout = Layout {
             screen: self.screen,
             j: Jni(env),
             activity: self.activity,
+            context: context.0.ptr,
+            dark,
             listener: listener.0.ptr,
             keys: keys.0.ptr,
             density: metrics.density,
@@ -877,13 +894,12 @@ impl<'a, 't> Frame<'a, 't> {
         } else {
             old.as_ref().map_or(1., |m| m.3)
         };
-        let bars = node
-            .bars
-            .unwrap_or_else(|| SystemBars::new(node.background.unwrap_or(0xffffffff)));
         #[cfg(debug_assertions)]
         bars::check_ids(env, &node);
-        let mut restored = None;
+        let mut page = None;
         if let Some((outer, previous, density, font)) = old {
+            // Views keep the theme they were created with.
+            let retheme = system_bars(&previous).dark_icons == dark;
             let plan = diff::plan(&previous, &node);
             fn structural(ops: &[Op<'_>]) -> bool {
                 ops.iter().any(|op| match op {
@@ -896,7 +912,10 @@ impl<'a, 't> Frame<'a, 't> {
                 self.screen.layout.icons.borrow_mut().clear();
             }
             if let Some(ops) = plan.filter(|ops| {
-                density == metrics.density && font == scale && !(config && structural(ops))
+                density == metrics.density
+                    && font == scale
+                    && !retheme
+                    && !(config && structural(ops))
             }) {
                 let result = (|| -> Result<()> {
                     let container = outer.local(env)?;
@@ -923,11 +942,9 @@ impl<'a, 't> Frame<'a, 't> {
                     Err(e) => report(env, &e), // Repair a partially applied patch with a clean mount.
                 }
             }
-            if config && previous.key == node.key {
-                let mut saved = node.clone();
-                self.restore_inputs(&mut saved, &previous);
-                restored = Some(saved);
-            } else {
+            let same = (config || retheme) && previous.key == node.key;
+            page = self.transition(&previous, &node, same);
+            if !same {
                 self.hide_keyboard();
             }
         }
@@ -955,7 +972,7 @@ impl<'a, 't> Frame<'a, 't> {
             c"(Landroid/view/View$OnKeyListener;)V",
             &[obj(keys.0.ptr)],
         )?;
-        layout.add(outer.ptr, true, restored.as_ref().unwrap_or(&node), -1)?;
+        layout.add(outer.ptr, true, &node, -1)?;
         self.j.void(
             self.activity,
             ACTIVITY,
@@ -970,6 +987,11 @@ impl<'a, 't> Frame<'a, 't> {
             .get()
             .ok_or(Error::InvalidClassName)?
             .keep_instance(&LocalInstance(outer))?;
+        if let Some((page, config)) = page {
+            if let Err(e) = self.restore_page(page, &node, config) {
+                report(env, &e);
+            }
+        }
         mounted.replace(Some((global, node, metrics.density, scale)));
         self.paint_bars(mounted.borrow().as_ref().unwrap().0.local(env)?.0.ptr, bars)
     }

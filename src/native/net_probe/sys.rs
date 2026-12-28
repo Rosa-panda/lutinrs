@@ -55,9 +55,21 @@ unsafe extern "C" {
     fn poll(fds: *mut Interest, count: Nfds, ms: i32) -> i32;
     fn socket(family: i32, kind: i32, proto: i32) -> i32;
     fn connect(fd: i32, addr: *const c_void, len: u32) -> i32;
+    fn syscall(number: core::ffi::c_long, ...) -> core::ffi::c_long;
     fn setsockopt(fd: i32, level: i32, option: i32, value: *const c_void, length: u32) -> i32;
     fn recvmsg(fd: i32, msg: *mut Message, flags: i32) -> isize;
 }
+const SYS_CONNECT: core::ffi::c_long = if cfg!(target_arch = "aarch64") {
+    203
+} else if cfg!(target_arch = "x86_64") {
+    42
+} else if cfg!(target_arch = "arm") {
+    283
+} else if cfg!(target_arch = "x86") {
+    362
+} else {
+    0
+};
 pub(super) fn wait(items: &mut [Interest], wait: Duration) -> io::Result<()> {
     // SAFETY: repr(C) pollfd array, all fds kept alive by the calling operation.
     let rc = unsafe {
@@ -176,7 +188,15 @@ pub(super) fn stream(
         }
     };
     // SAFETY: a holds a fully initialized, aligned sockaddr_in or sockaddr_in6.
-    let rc = unsafe { connect(s.as_raw_fd(), a.as_ptr().cast(), len) };
+    // Bionic's connect() asks netd for a routing mark each time, about 0.7 ms.
+    // Loopback has no route to choose, so go to the kernel directly.
+    let rc = unsafe {
+        if remote.ip().is_loopback() && SYS_CONNECT != 0 {
+            syscall(SYS_CONNECT, s.as_raw_fd(), a.as_ptr(), len) as i32
+        } else {
+            connect(s.as_raw_fd(), a.as_ptr().cast(), len)
+        }
+    };
     let result = if rc < 0 {
         let e = io::Error::last_os_error();
         if e.raw_os_error() == Some(115) {

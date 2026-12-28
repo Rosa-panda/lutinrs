@@ -3,8 +3,10 @@ use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy)]
 pub struct DiscoveryOptions {
-    /// Maximum addresses in the supplied network, including reserved ones. Default 256, hard limit 256.
+    /// Largest network accepted, counting reserved addresses. Default 1024 (/22), at most 65536 (/16).
     pub max_hosts: usize,
+    /// Peers checked at the same time (1..=512, default 64), each using up to two descriptors.
+    pub concurrency: usize,
     /// Port of the single local service to check. Set None for ICMP and service discovery only.
     pub tcp_port: Option<u16>,
     pub timeout: Duration,
@@ -12,7 +14,8 @@ pub struct DiscoveryOptions {
 impl Default for DiscoveryOptions {
     fn default() -> Self {
         Self {
-            max_hosts: 256,
+            max_hosts: 1024,
+            concurrency: 64,
             tcp_port: Some(80),
             timeout: Duration::from_millis(400),
         }
@@ -62,12 +65,14 @@ fn service_reply(socket: &UdpSocket, mdns: bool) -> io::Result<Option<Ipv4Addr>>
     })
 }
 impl Probe<'_> {
-    /// Discover neighbors on an authorized, directly connected private IPv4 LAN.
+    /// Discover neighbors on a directly connected IPv4 network.
     /// Supply the interface's actual address and prefix, not a remote network.
-    /// Networks larger than `max_hosts` (default and hard limit 256) are refused,
-    /// never silently truncated. Excludes this device and reserved addresses.
+    /// Networks larger than `max_hosts` are refused, never silently truncated.
+    /// Silent peers cost `hosts / concurrency * timeout` in total: about 2 s for a
+    /// /24 with defaults; a /16 needs a higher concurrency and `Probe::timeout`.
+    /// Excludes this device and reserved addresses.
     /// Sends one link-local mDNS and SSDP request; ICMP and one optional TCP
-    /// service check run on at most 12 local peers at a time without a gateway.
+    /// service check run on `concurrency` peers at a time without a gateway.
     /// ICMP permission failure falls back to the remaining methods. Silence does
     /// not prove absence (client isolation, Wi-Fi multicast filtering, firewall).
     /// Each new observation reports a cumulative device; results are unique by IP.
@@ -87,14 +92,13 @@ impl Probe<'_> {
     ) -> io::Result<Vec<Device>> {
         self.remaining()?;
         let subnet = subnet(local.into(), prefix)?;
-        if !(local.is_private() || local.is_link_local() || local.is_loopback()) {
-            return Err(input(
-                "请选择本机私有局域网、链路本地或回环接口的 IPv4 地址",
-            ));
+        if !(1..=512).contains(&options.concurrency) {
+            return Err(input("并发数须为 1 至 512"));
         }
-        if options.max_hosts > 256 || prefix < 24 || (1usize << (32 - prefix)) > options.max_hosts {
+        if options.max_hosts > 65536 || prefix < 16 || (1usize << (32 - prefix)) > options.max_hosts
+        {
             return Err(input(
-                "请使用实际连接的 /24 或更小网段，地址总数不能超过 max_hosts（上限 256）",
+                "网段地址总数超过 max_hosts（最大 65536，即 /16）",
             ));
         }
         if options.tcp_port == Some(0) || options.timeout.is_zero() {
@@ -140,7 +144,7 @@ impl Probe<'_> {
         let mut allow_echo = true;
         while peers.peek().is_some() {
             let mut batch = Vec::new();
-            for ip in peers.by_ref().take(12) {
+            for ip in peers.by_ref().take(options.concurrency) {
                 let echo = if allow_echo {
                     match Echo::start(self, ip.into(), 1, true) {
                         Ok(e) => Some(e),
@@ -245,5 +249,6 @@ fn offline(e: &io::Error) -> bool {
     matches!(
         e.kind(),
         ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable | ErrorKind::TimedOut
-    )
+    ) || matches!(e.raw_os_error(), Some(13 | 105)) // EACCES: a broadcast address inside
+                                                    // a wider prefix. ENOBUFS: neighbor table full.
 }

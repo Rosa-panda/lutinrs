@@ -72,6 +72,13 @@ impl Jni<'_, '_>{
     fn render_shapes(&self,canvas:Obj,list:Canvas,font:f32)->Result<()>{
         let paint=self.construct(PAINT,c"(I)V",&[int(1)])?;
         let p=paint.ptr;
+        // Icon ends and polyline corners are round. Butt caps leave notches.
+        for (name,class,sig) in [(c"setStrokeCap",c"android/graphics/Paint$Cap",c"(Landroid/graphics/Paint$Cap;)V"),(c"setStrokeJoin",c"android/graphics/Paint$Join",c"(Landroid/graphics/Paint$Join;)V")] {
+            let round=new_key(self.0,"ROUND")?;
+            let sig_of=if name==c"setStrokeCap"{c"(Ljava/lang/String;)Landroid/graphics/Paint$Cap;"}else{c"(Ljava/lang/String;)Landroid/graphics/Paint$Join;"};
+            let style=self.static_object(class,c"valueOf",sig_of,&[obj(round.ptr)])?;
+            self.void(p,PAINT,name,sig,&[obj(style.ptr)])?;
+        }
         let mut color=None; let mut width=0.;let mut stroke=false;
         for shape in list.shapes {
             let (c,w)=match &shape {

@@ -48,6 +48,9 @@ lutin_android_bridge::ui_app!(Counter);
 * `Update::Rebuild` compares the new description with the mounted tree.
   Use `.key(...)` for page identity and to distinguish siblings. Reused views
   can retain focus, drafts and scroll position; replacing a node can lose them.
+- A different root `key` is a different page. Its scroll positions (scrolls and
+  lists with an ID) and the drafts of editors without `on_edit` are kept for the
+  last 16 pages and return with the key. `ui.forget_page(key)` starts afresh.
   Keep durable drafts in the application, not just in an EditText.
 * UI callbacks run on Android's main thread. Use `Task` or a `Waker` for
   worker results. Reserve `tick` for time-driven display changes such as

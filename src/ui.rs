@@ -94,6 +94,9 @@ pub(crate) mod diff;
 #[path = "raw/widget_canvas.rs"]
 pub mod vector;
 pub use vector::{Canvas, Paint, Path, Pointer, PointerPhase};
+#[path = "raw/ui_services.rs"]
+mod services;
+pub use crate::raw::android::{AppInfo, HapticFeedback};
 #[path = "raw/vpn_foreground.rs"]
 pub mod foreground;
 pub use foreground::{ForegroundNotification, ForegroundService, ServiceState, ServiceType};
@@ -259,6 +262,8 @@ pub(crate) trait Platform {
     fn set_text(&self, id: i32, text: &str);
     fn hide_keyboard(&self) {}
     fn forget_page(&self, _key:&str) {}
+    fn android(&self) -> Option<(&crate::raw::Env<'_>, std::ptr::NonNull<std::ffi::c_void>)> { None }
+    fn report(&self, _problem: &dyn std::fmt::Debug) {}
     fn list_changed(&self, _id: i32, _count: u32) {}
     fn list_scroll_to(&self, _id: i32, _index: u32) {}
     fn list_at_end(&self, _id: i32) -> bool { false }
@@ -355,8 +360,10 @@ impl Ui<'_> {
     pub fn hide_keyboard(&self) {
         self.0.hide_keyboard()
     }
-    /// Drop a saved keyed page. If it is still visible, skip the next snapshot
-    /// on departure. Call before navigating away after saving or discarding.
+    /// A page with a root `key` keeps its scroll positions, and the text of
+    /// editors without `on_edit`, when another page replaces it and gets them
+    /// back when it returns (the last 16 pages; give scrolls and lists an ID).
+    /// Call this before leaving a page that should start fresh next time.
     pub fn forget_page(&self, key:impl ToString) { self.0.forget_page(&key.to_string()); }
     /// Publish a new row count or invalidate visible rows without replacing the list.
     pub fn list_changed(&self, id: impl Into<i32>, count: u32) {
@@ -523,12 +530,13 @@ impl Node {
     pub fn list(id: impl Into<i32>, count: u32, row_height_dp: i32) -> Self {
         Self::new(Kind::List { count, row_dp: row_height_dp.max(1), first: 0, fast: false }).id(id)
     }
-    /// Use Android's draggable fast-scroll thumb on a long list.
+    /// A draggable thumb while scrolling a list several screens long.
     pub fn fast_scroll(mut self) -> Self {
         if let Kind::List { fast, .. } = &mut self.kind { *fast = true; }
         self
     }
-    /// First visible row on construction. Use Ui::list_scroll_to for an existing list.
+    /// First visible row on construction, ahead of a remembered position.
+    /// Use `Ui::list_scroll_to` for an existing list.
     pub fn first_row(mut self, index: u32) -> Self {
         if let Kind::List { first, .. } = &mut self.kind { *first = index; }
         self

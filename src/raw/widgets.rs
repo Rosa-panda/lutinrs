@@ -326,6 +326,15 @@ impl Platform for Frame<'_, '_> {
         })();
         result.map_err(|e| report(self.j.0, &e)).ok()
     }
+    fn forget_page(&self, key: &str) {
+        self.screen.layout.forget(key)
+    }
+    fn report(&self, problem: &dyn core::fmt::Debug) {
+        report(self.j.0, &problem)
+    }
+    fn android(&self) -> Option<(&Env<'_>, Obj)> {
+        Some((self.j.0, self.activity))
+    }
     fn hide_keyboard(&self) {
         if let Err(e) = self.dismiss_ime() {
             report(self.j.0, &e);

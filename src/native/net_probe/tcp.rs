@@ -3,8 +3,8 @@ use std::io::{Read, Write};
 
 #[derive(Clone, Copy, Debug)]
 pub struct PortOptions {
-    /// Maximum in-flight checks (1..=256, default 64). Non-loopback endpoints
-    /// are limited to 16. Descriptor pressure can reduce both limits further.
+    /// Maximum in-flight checks (1..=1024, default 128), the same for every
+    /// target. Descriptor pressure can reduce it while the check runs.
     pub concurrency: usize,
     /// Per-service timeout, independent of the shared [`Probe::timeout`].
     pub timeout: Duration,
@@ -12,7 +12,7 @@ pub struct PortOptions {
 impl Default for PortOptions {
     fn default() -> Self {
         Self {
-            concurrency: 64,
+            concurrency: 128,
             timeout: Duration::from_secs(2),
         }
     }
@@ -58,15 +58,15 @@ pub struct TransferProgress {
 }
 
 impl Probe<'_> {
-    /// Check TCP services on one authorized host. Supply 1..=65535 nonzero
-    /// port numbers. Loopback accepts the full range, other addresses at most
-    /// 64 distinct services. Duplicates are checked only once. Progress arrives
-    /// in completion order; the final list follows first occurrence order.
+    /// Check TCP services on one host, local or remote. Supply 1..=65535 nonzero
+    /// port numbers; any subset up to the full range is accepted for any address.
+    /// Duplicates are checked only once. Progress arrives in completion order;
+    /// the final list follows first occurrence order.
     ///
-    /// For a full loopback check, start with `Probe::default().timeout(Duration::from_secs(120))`.
-    /// This is not a guarantee: silent services can take the full per-port timeout,
-    /// and descriptor limits can reduce concurrency. With 64 slots and a 2 s wait,
-    /// 1024 completely silent batches alone would take 2048 s. Keep the callback
+    /// Size the total budget first. A host that answers finishes the full range in
+    /// seconds; one that silently drops packets costs
+    /// `ports / concurrency * PortOptions::timeout` (65535 / 512 * 1 s = 128 s),
+    /// so raise `concurrency`, lower `timeout` and extend `Probe::timeout`. Keep the callback
     /// lightweight and collect partial results there: the overall deadline returns
     /// `Err(TimedOut)` and cancellation `Err(Interrupted)`, never fabricated results
     /// for unchecked ports. An individual service timeout is [`PortState::Timeout`].
@@ -87,24 +87,17 @@ impl Probe<'_> {
         self.remaining()?;
         if !(1..=65535).contains(&ports.len())
             || ports.contains(&0)
-            || !(1..=256).contains(&options.concurrency)
+            || !(1..=1024).contains(&options.concurrency)
             || options.timeout.is_zero()
         {
             return Err(input(
-                "请提供 1 至 65535 个非零服务端口，并发数 1 至 256，等待时间须大于零",
+                "请提供 1 至 65535 个非零服务端口，并发数 1 至 1024，等待时间须大于零",
             ));
         }
         let mut seen = std::collections::HashSet::new();
         let ports: Vec<_> = ports.iter().copied().filter(|p| seen.insert(*p)).collect();
         drop(seen);
-        let mut concurrency = if ip.is_loopback() {
-            options.concurrency
-        } else {
-            if ports.len() > 64 {
-                return Err(input("非回环地址一次最多检查 64 个不同的服务端口"));
-            }
-            options.concurrency.min(16)
-        };
+        let mut concurrency = options.concurrency;
         let mut pending = Vec::new();
         let mut out = vec![None; ports.len()];
         let mut next = 0;

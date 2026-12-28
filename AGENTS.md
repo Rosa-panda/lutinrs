@@ -39,14 +39,17 @@ another crate.
 | Background work with progress and cancel | `task::Task` `ui::App::wake` | read progress and result in `wake` |
 | Long scrolling list | `ui::Node::list` `ui::App::row` `ui::Ui::list_changed` | never inside another scroll |
 | Text input, search box | `ui::Node::edit` `ui::Ui::read` `ui::Node::search_action` | |
-| Back key, pages inside the app | `ui::App::back` `ui::Node::key` | a different root `key` per page |
+| Back key, pages inside the app | `ui::App::back` `ui::Node::key` `ui::Ui::forget_page` | a different root `key` per page; scroll positions and drafts come back with it |
 | Pick a file, open a document | `ui::Ui::open_document` `ui::App::document` `native::DocumentImport` | may be a pipe; read it on a worker |
 | Export, save a file where the user wants | `ui::Ui::export_document` | write it under `files_dir()` first |
 | Save app data, private directory | `ui::Ui::files_dir` `native::AtomicAppFile` | |
 | Request a permission | `ui::Ui::request_permission` `ui::App::permission` | declare it in Cargo.toml too |
 | Show an image | `ui::Picture` `ui::Node::image` | |
 | Decode an image, thumbnail | `native::NativeImageDecoder` | API 30+ |
-| Copy text to the clipboard | `ui::Ui::copy` | |
+| Copy, paste, share text with another app | `ui::Ui::copy` `ui::Ui::paste` `ui::Ui::share_text` | |
+| Remember a small setting | `ui::Ui::preference` `ui::Ui::set_preference` | |
+| Post a notification | `ui::Ui::notify` | `POST_NOTIFICATIONS`, declared and requested |
+| Vibrate on touch, keep the screen on, own version | `ui::Ui::haptic` `ui::Ui::keep_screen_on` `ui::Ui::app_info` | |
 | Keep working off screen, foreground service, notification | `ui::Ui::start_foreground` `ui::foreground::Session` | `foreground_services = [..]` |
 | Record audio, microphone | `audio::VoiceInput` | API 28+, `RECORD_AUDIO` |
 | Play sound | `audio::open_output` | you produce the PCM |
@@ -63,7 +66,7 @@ another crate.
 | Root: capture every interface, send raw packets, firewall per app, rewrite packets | `native::root` | package `root_helper`; steps in the module docs |
 | Motion sensors, gyroscope, accelerometer | `native::AppMotionSensors` | events arrive on your Looper thread |
 | Render the whole window yourself | `native::NativeActivityHandler` `rust_native_activity!` | instead of `ui_app!`, not alongside |
-| Call the Android framework directly | `raw::Env` `raw::android` | `unsafe`; read the item first |
+| Anything else Android offers | `ui::Ui::android` `raw::Env` `raw::android` | `unsafe`; read the item first |
 
 ## Rules that trip people up
 
