@@ -61,9 +61,19 @@ pub trait RelayHost: Send + Sync + 'static {
 }
 #[derive(Debug, Default)]
 pub struct RelayReport {
+    /// Packets read from TUN (device → relay), including malformed input.
     pub outbound: u64,
+    /// Packets successfully written to TUN (relay → device), not a delivery receipt.
     pub inbound: u64,
+    /// Observer copies in either direction not enqueued after a TUN read or
+    /// successful write (full/disconnected observer channel). Not forwarding
+    /// loss; excludes drops before TUN read and in downstream consumers.
     pub observer_dropped: u64,
+    /// User-space forwarding queue overflows only: a device-bound IP packet
+    /// couldn't fit the pending TUN write queue, or a network-bound datagram
+    /// couldn't fit the per-flow admission buffer. Not kernel TUN TX/RX drops,
+    /// socket errors, observer loss, shutdown discards, or TCP retransmissions.
+    /// An unavailable kernel counter is unknown, not zero.
     pub tun_dropped: u64,
     pub malformed: u64,
     pub rejected: u64,
