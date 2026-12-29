@@ -23,24 +23,23 @@ struct Starter {
 impl App for Starter {
     /// Describe the current state. No file access or heavy work here.
     fn view(&self) -> Node {
-        let running = self.task.is_some();
         let status = if self.status.is_empty() { "Count primes in the background" } else { &self.status };
+        let action = match &self.task {
+            None => Node::button(START, "Start"),
+            Some(task) => Node::button(CANCEL, "Cancel").enabled(!task.cancel_requested()),
+        };
         Node::column(vec![
             Node::text("Starter").size(28.).bold(),
             Node::text(status).id(STATUS).size(18.).align(Align::Center).margin(0, 32),
-            if running {
-                Node::button(CANCEL, "Cancel").height(56)
-            } else {
-                Node::button(START, "Start").height(56)
-            },
+            action.height(56),
         ])
         .padding(24, 24)
         .background(0xfff4f7fb)
     }
 
     fn click(&mut self, id: i32, ui: &Ui<'_>) -> Update {
-        match id {
-            START => {
+        match (id, &self.task) {
+            (START, None) => {
                 let spawned = Task::spawn(ui.waker(), |ctx| {
                     count_primes(LIMIT, || ctx.canceled(), |percent| ctx.progress(percent))
                 });
@@ -53,9 +52,11 @@ impl App for Starter {
                 }
                 Update::Rebuild
             }
-            CANCEL => {
-                if let Some(task) = &self.task { task.cancel(); }
-                Update::None
+            (CANCEL, Some(task)) if !task.cancel_requested() => {
+                // Keep the handle until the worker reports whether it stopped or finished.
+                task.cancel();
+                self.status = "Canceling...".into();
+                Update::Rebuild
             }
             _ => Update::None,
         }
@@ -63,17 +64,21 @@ impl App for Starter {
 
     /// Called on the UI thread when the task has new progress or has finished.
     fn wake(&mut self, ui: &Ui<'_>) -> Update {
-        if let Some(percent) = self.task.as_ref().and_then(|task| task.progress()) {
+        if let Some(result) = Task::take(&mut self.task) {
+            self.status = match result {
+                Ok(Some(count)) => format!("{count} primes up to {LIMIT}"),
+                Ok(None) => "Canceled".into(),
+                Err(lost) => format!("The task failed: {lost}"),
+            };
+            return Update::Rebuild;
+        }
+        // Progress queued before Cancel must not overwrite the pending status.
+        let running = self.task.as_ref().filter(|task| !task.cancel_requested());
+        if let Some(percent) = running.and_then(Task::progress) {
             self.status = format!("{percent}% done");
             ui.set_text(STATUS, &self.status);
         }
-        let Some(result) = Task::take(&mut self.task) else { return Update::None };
-        self.status = match result {
-            Ok(Some(count)) => format!("{count} primes up to {LIMIT}"),
-            Ok(None) => "Canceled".into(),
-            Err(lost) => format!("The task failed: {lost}"),
-        };
-        Update::Rebuild
+        Update::None
     }
 }
 
@@ -82,11 +87,10 @@ fn count_primes(limit: u32, canceled: impl Fn() -> bool, progress: impl Fn(u32))
     let mut count = 0;
     let step = (limit / 100).max(1);
     for n in 2..=limit {
-        if n % step == 0 {
-            if canceled() { return None }
-            progress(n / step);
-        }
+        // Check cancellation more often than we publish progress.
+        if canceled() { return None; }
         if (2..).take_while(|d| d * d <= n).all(|d| n % d != 0) { count += 1; }
+        if n % step == 0 { progress(n / step); }
     }
     Some(count)
 }

@@ -20,6 +20,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
+    time::Duration,
 };
 
 /// Network operation result. Permissions depend on the operation.
@@ -224,12 +225,24 @@ pub enum Validation {
 /// A closed connection's report. Requires INTERNET to obtain. The leaf-first
 /// chain contains what the server sent, not an invented root. Negotiation
 /// details can be unavailable if Android aborted the handshake early.
+/// Both trusted and rejected reports include monotonic timings from this
+/// connection. They exclude TLS setup, report construction and socket cleanup.
 /// ```
 /// use lutin_android_bridge::network::TlsReport;
 /// fn leaf(r: &TlsReport) -> Option<&str> { r.chain.first().map(|c| c.subject.as_str()) }
 /// ```
 #[derive(Debug, Clone)]
 pub struct TlsReport {
+    /// Remote IP reported by the connected TCP socket, if available.
+    pub peer: Option<IpAddr>,
+    /// Time to construct Android's `InetSocketAddress` for a host name,
+    /// including system resolver cache hits. `None` for IP literals.
+    pub resolve_time: Option<Duration>,
+    /// Time spent in TCP `Socket.connect` only.
+    pub connect_time: Duration,
+    /// Time spent in `SSLSocket.startHandshake`, including Android's certificate
+    /// and host verification, even when verification rejects the peer.
+    pub handshake_time: Duration,
     pub protocol: Option<String>,
     pub cipher_suite: Option<String>,
     pub chain: Vec<Certificate>,
@@ -265,7 +278,7 @@ pub fn inspect_tls(host: &str, port: u16) -> Result<TlsReport> {
     }
     #[cfg(target_os = "android")]
     {
-        crate::raw::android::inspect_tls(host, port)
+        crate::raw::android::inspect_tls(host, port, ip)
     }
     #[cfg(not(target_os = "android"))]
     {

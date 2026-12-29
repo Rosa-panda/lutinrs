@@ -260,6 +260,7 @@ pub(crate) trait Platform {
     fn files_dir(&self) -> &FilePath;
     fn read(&self, id: i32) -> Option<String>;
     fn set_text(&self, id: i32, text: &str);
+    fn set_canvas(&self, _id: i32, _drawing: vector::Drawing) {}
     fn hide_keyboard(&self) {}
     fn forget_page(&self, _key:&str) {}
     fn android(&self) -> Option<(&crate::raw::Env<'_>, std::ptr::NonNull<std::ffi::c_void>)> { None }
@@ -274,7 +275,9 @@ pub(crate) trait Platform {
         crate::task::Waker::disconnected()
     }
     fn toast(&self, text: &str);
-    fn copy(&self, text: &str);
+    fn try_copy(&self, _text: &str) -> Result<(), String> {
+        Err("Clipboard writes are unavailable on this platform".into())
+    }
     fn finish(&self);
 }
 /// A scoped handle to the current Activity. Never send it to a worker.
@@ -356,6 +359,17 @@ impl Ui<'_> {
     pub fn set_text(&self, id: impl Into<i32>, text: &str) {
         self.0.set_text(id.into(), text)
     }
+    /// Replace the drawing of one mounted [`Node::canvas`] and request a redraw.
+    /// Return [`Update::None`] to leave the view tree, scroll offsets and input intact.
+    /// Android calls the latest closure on the UI thread with the actual size in dp
+    /// (see [`Canvas::size`]), including after a resize. A later [`Update::Rebuild`]
+    /// uses the drawing declared by [`App::view`] again, even with the same revision.
+    ///
+    /// Use a unique positive ID. Missing IDs, icons and other non-canvas nodes are
+    /// ignored. For recycled list rows, update the model and call [`Ui::list_changed`].
+    pub fn set_canvas(&self, id: impl Into<i32>, draw: impl Fn(&mut Canvas) + 'static) {
+        self.0.set_canvas(id.into(), vector::Drawing::Dynamic(std::rc::Rc::new(draw), None))
+    }
     /// Request that Android hide the soft keyboard without clearing focus or input.
     pub fn hide_keyboard(&self) {
         self.0.hide_keyboard()
@@ -392,9 +406,19 @@ impl Ui<'_> {
     pub fn toast(&self, text: &str) {
         self.0.toast(text)
     }
-    /// For a user-initiated copy action in the foreground.
+    /// For a user-initiated copy action in the foreground. Use [`Self::try_copy`]
+    /// if the app needs to tell the user when the write fails.
     pub fn copy(&self, text: &str) {
-        self.0.copy(text)
+        let _ = self.try_copy(text);
+    }
+    /// Write plain text to the clipboard on an explicit foreground user action.
+    /// `Ok(())` means Android's write call returned without an error. This never
+    /// reads the clipboard to verify its contents or their availability later.
+    ///
+    /// Returns an error if the platform or main thread is unavailable or the
+    /// write fails. Error messages do not include the supplied text.
+    pub fn try_copy(&self, text: &str) -> Result<(), String> {
+        self.0.try_copy(text)
     }
     pub fn finish(&self) {
         self.0.finish()

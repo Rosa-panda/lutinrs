@@ -27,9 +27,16 @@ impl Drawings {
         if !initial {
             let native=j.object(view,VIEW,c"getForeground",c"()Landroid/graphics/drawable/Drawable;")?;
             let key=j.integer(native.ptr,DRAW,c"getLevel")?;
-            if let Some(item)=self.items.borrow_mut().get_mut(&key){
-                item.drawing=drawing.clone();
-                return j.void(view,VIEW,c"invalidate",c"()V",&[]);
+            let mut items = self.items.borrow_mut();
+            if let Some(item) = items.get_mut(&key) {
+                // A drawable level is only a lookup token, not proof of ownership.
+                let receiver = item.receiver.local(env)?.ok_or(Error::UnexpectedJavaType("Canvas drawable"))?;
+                if !unsafe { env.is_same_object(receiver.0.ptr, native.ptr) }? {
+                    return Err(Error::UnexpectedJavaType("Canvas drawable"));
+                }
+                item.drawing = drawing.clone();
+                drop(items);
+                return j.void(view, VIEW, c"invalidate", c"()V", &[]);
             }
         }
         let vm=VM.get().ok_or(Error::NullVm)?;
@@ -69,6 +76,20 @@ impl Jni<'_, '_>{
         let style=self.static_object(c"android/graphics/Paint$Style",c"valueOf",c"(Ljava/lang/String;)Landroid/graphics/Paint$Style;",&[obj(name.ptr)])?;
         self.void(p,PAINT,c"setStyle",c"(Landroid/graphics/Paint$Style;)V",&[obj(style.ptr)])
     }
+    fn paint_align(&self, p: Obj, align: Align) -> Result<()> {
+        let name = new_key(self.0, match align {
+            Align::Left => "LEFT",
+            Align::Center => "CENTER",
+            Align::Right => "RIGHT",
+        })?;
+        let value = self.static_object(
+            c"android/graphics/Paint$Align",
+            c"valueOf",
+            c"(Ljava/lang/String;)Landroid/graphics/Paint$Align;",
+            &[obj(name.ptr)],
+        )?;
+        self.void(p, PAINT, c"setTextAlign", c"(Landroid/graphics/Paint$Align;)V", &[obj(value.ptr)])
+    }
     fn render_shapes(&self,canvas:Obj,list:Canvas,font:f32)->Result<()>{
         let paint=self.construct(PAINT,c"(I)V",&[int(1)])?;
         let p=paint.ptr;
@@ -80,10 +101,11 @@ impl Jni<'_, '_>{
             self.void(p,PAINT,name,sig,&[obj(style.ptr)])?;
         }
         let mut color=None; let mut width=0.;let mut stroke=false;
+        let mut text_align = Align::Left; // Android's default for a new Paint.
         for shape in list.shapes {
             let (c,w)=match &shape {
                 Shape::Lines(_,c,w)|Shape::Path(_,Paint::Stroke{color:c,width:w})=>(*c,Some(*w)),
-                Shape::Path(_,Paint::Fill(c))|Shape::Text(_,_,_,c)|Shape::Circle(_,_,c)|Shape::Rect(_,_,c)=>(*c,None),
+                Shape::Path(_,Paint::Fill(c))|Shape::Text(_,_,_,c,_)|Shape::Circle(_,_,c)|Shape::Rect(_,_,c)=>(*c,None),
             };
             if color!=Some(c){self.void(p,PAINT,c"setColor",c"(I)V",&[int(c as i32)])?;color=Some(c);}
             if let Some(w)=w {if w!=width {self.void(p,PAINT,c"setStrokeWidth",c"(F)V",&[float(w)])?;width=w;}}
@@ -100,7 +122,11 @@ impl Jni<'_, '_>{
                 }
                 Shape::Rect((x,y,w,h),r,_)=>self.void(canvas,CANVAS,c"drawRoundRect",c"(FFFFFFLandroid/graphics/Paint;)V",&[float(x),float(y),float(x+w),float(y+h),float(r),float(r),obj(p)])?,
                 Shape::Circle((x,y),r,_)=>self.void(canvas,CANVAS,c"drawCircle",c"(FFFLandroid/graphics/Paint;)V",&[float(x),float(y),float(r),obj(p)])?,
-                Shape::Text((x,y),s,size,_)=>{
+                Shape::Text((x, y), s, size, _, align) => {
+                    if text_align != align {
+                        self.paint_align(p, align)?;
+                        text_align = align;
+                    }
                     let t=new_key(self.0,&s)?;
                     self.void(p,PAINT,c"setTextSize",c"(F)V",&[float(size*font)])?;
                     self.void(canvas,CANVAS,c"drawText",c"(Ljava/lang/String;FFLandroid/graphics/Paint;)V",&[obj(t.ptr),float(x),float(y),obj(p)])?;

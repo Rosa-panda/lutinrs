@@ -1,6 +1,7 @@
 use super::*;
 use crate::ui::{
     diff::{self, Op},
+    vector::Drawing,
     Picture,
 };
 use crate::ui::{Edges, SystemBars};
@@ -64,6 +65,27 @@ impl State {
         if let Ok(mut mounted) = self.mounted.try_borrow_mut() {
             if let Some((_, tree, ..)) = mounted.as_mut() {
                 update(tree, id, count);
+            }
+        }
+    }
+    pub(super) fn canvas_density(&self, id: i32) -> Option<f32> {
+        let mounted = self.mounted.try_borrow().ok()?;
+        let (_, tree, density, _) = mounted.as_ref()?;
+        (id > 0 && matches!(find(tree, id)?.kind, Kind::Canvas(Drawing::Dynamic(..))))
+            .then_some(*density)
+    }
+    pub(super) fn canvas_written(&self, id: i32, drawing: &Drawing) {
+        fn update(n: &mut Node, id: i32, drawing: &Drawing) -> bool {
+            if n.id == id && matches!(n.kind, Kind::Canvas(Drawing::Dynamic(..))) {
+                // The previous revision no longer describes what is on screen.
+                n.kind = Kind::Canvas(drawing.clone());
+                return true;
+            }
+            n.children.iter_mut().any(|child| update(child, id, drawing))
+        }
+        if let Ok(mut mounted) = self.mounted.try_borrow_mut() {
+            if let Some((_, tree, ..)) = mounted.as_mut() {
+                update(tree, id, drawing);
             }
         }
     }

@@ -15,12 +15,14 @@ pub enum RecordType {
     A = 1,
     NS = 2,
     CNAME = 5,
+    SOA = 6,
     PTR = 12,
     MX = 15,
     TXT = 16,
     AAAA = 28,
     SRV = 33,
     HTTPS = 65,
+    CAA = 257,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SvcParam {
@@ -34,6 +36,16 @@ pub enum RecordData {
     AAAA(Ipv6Addr),
     NS(String),
     CNAME(String),
+    /// Zone authority. `rname` is the administrator mailbox in DNS name form.
+    SOA {
+        mname: String,
+        rname: String,
+        serial: u32,
+        refresh: u32,
+        retry: u32,
+        expire: u32,
+        minimum: u32,
+    },
     PTR(String),
     MX {
         preference: u16,
@@ -50,6 +62,12 @@ pub enum RecordData {
         priority: u16,
         target: String,
         params: Vec<SvcParam>,
+    },
+    /// Certification authority authorization. Unknown tags can carry binary values.
+    CAA {
+        flags: u8,
+        tag: String,
+        value: Vec<u8>,
     },
     Other {
         kind: u16,
@@ -126,6 +144,9 @@ impl<'a> Cursor<'a> {
     fn word(&mut self) -> io::Result<u16> {
         Ok(u16::from_be_bytes(self.take(2)?.try_into().unwrap()))
     }
+    fn dword(&mut self) -> io::Result<u32> {
+        Ok(u32::from_be_bytes(self.take(4)?.try_into().unwrap()))
+    }
     fn name(&mut self) -> io::Result<String> {
         let mut pos = self.pos;
         let mut end = self.end;
@@ -188,7 +209,7 @@ impl<'a> Cursor<'a> {
         if self.word()? != 1 {
             return Err(malformed());
         }
-        let ttl = u32::from_be_bytes(self.take(4)?.try_into().unwrap());
+        let ttl = self.dword()?;
         let len = self.word()? as usize;
         let pos = self.pos;
         self.take(len)?;
@@ -202,6 +223,15 @@ impl<'a> Cursor<'a> {
             28 => RecordData::AAAA(Ipv6Addr::from(<[u8; 16]>::try_from(r.take(16)?).unwrap())),
             2 => RecordData::NS(r.name()?),
             5 => RecordData::CNAME(r.name()?),
+            6 => RecordData::SOA {
+                mname: r.name()?,
+                rname: r.name()?,
+                serial: r.dword()?,
+                refresh: r.dword()?,
+                retry: r.dword()?,
+                expire: r.dword()?,
+                minimum: r.dword()?,
+            },
             12 => RecordData::PTR(r.name()?),
             15 => RecordData::MX {
                 preference: r.word()?,
@@ -240,6 +270,19 @@ impl<'a> Cursor<'a> {
                     priority,
                     target,
                     params,
+                }
+            }
+            257 => {
+                let flags = r.take(1)?[0];
+                let size = r.take(1)?[0];
+                let tag = r.take(size.into())?;
+                if tag.is_empty() || !tag.iter().all(u8::is_ascii_alphanumeric) {
+                    return Err(malformed());
+                }
+                RecordData::CAA {
+                    flags,
+                    tag: std::str::from_utf8(tag).map_err(|_| malformed())?.to_owned(),
+                    value: r.take(r.end - r.pos)?.to_vec(),
                 }
             }
             _ => RecordData::Other {

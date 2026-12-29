@@ -29,7 +29,7 @@
 //! # Ok::<(),String>(())
 //! ```
 #![cfg_attr(not(target_os="android"),allow(dead_code))]
-use super::{Kind,Node};
+use super::{Align, Kind, Node};
 use std::rc::Rc;
 #[path="widget_svg.rs"] pub(crate) mod svg;
 pub use svg::Path;
@@ -45,7 +45,7 @@ pub(crate) enum Shape {
     Lines(Vec<f32>,u32,f32),
     Rect((f32,f32,f32,f32),f32,u32),
     Circle((f32,f32),f32,u32),
-    Text((f32,f32),String,f32,u32),
+    Text((f32,f32),String,f32,u32,Align),
     Path(Path,Paint),
 }
 /// A cloneable, comparable display list. Coordinates are dp; rectangles are
@@ -65,7 +65,23 @@ impl Canvas {
     pub fn rect(&mut self,bounds:(f32,f32,f32,f32),color:u32){self.round_rect(bounds,0.,color);}
     pub fn round_rect(&mut self,bounds:(f32,f32,f32,f32),radius:f32,color:u32){ self.shapes.push(Shape::Rect(bounds,radius,color)); }
     pub fn circle(&mut self,center:(f32,f32),radius:f32,color:u32){self.shapes.push(Shape::Circle(center,radius,color));}
-    pub fn text(&mut self,origin:(f32,f32),text:impl Into<String>,sp:f32,color:u32){self.shapes.push(Shape::Text(origin,text.into(),sp,color));}
+    /// Draw left-aligned text at the given baseline origin. See [`Self::text_aligned`].
+    pub fn text(&mut self, origin: (f32, f32), text: impl Into<String>, sp: f32, color: u32) {
+        self.text_aligned(origin, text, sp, color, Align::Left);
+    }
+    /// Draw one line of text at `(x, y)` in dp, with size in sp and an ARGB color.
+    /// Android uses the rendered text width to anchor its left edge, center or
+    /// right edge at `x` according to [`Align`]. The baseline is always at `y`.
+    pub fn text_aligned(
+        &mut self,
+        origin: (f32, f32),
+        text: impl Into<String>,
+        sp: f32,
+        color: u32,
+        align: Align,
+    ) {
+        self.shapes.push(Shape::Text(origin, text.into(), sp, color, align));
+    }
     pub fn path(&mut self,path:&Path,paint:Paint){self.shapes.push(Shape::Path(path.clone(),paint));}
 }
 #[derive(Clone)]
@@ -86,6 +102,7 @@ impl PartialEq for Drawing {
 }
 impl Node {
     /// Set a finite height. Without `revision`, a new closure redraws on every rebuild.
+    /// Give the canvas an ID to redraw it without rebuilding via [`crate::ui::Ui::set_canvas`].
     pub fn canvas(draw:impl Fn(&mut Canvas)+'static)->Self {Self::new(Kind::Canvas(Drawing::Dynamic(Rc::new(draw),None)))}
     /// Include every drawing input in the revision, including colors and row identity.
     pub fn revision(mut self,key:impl ToString)->Self {if let Kind::Canvas(Drawing::Dynamic(_,ref mut version))=self.kind{*version=Some(key.to_string());} self}

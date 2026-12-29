@@ -3,6 +3,7 @@
 //! No process defaults are changed and no socket or TLS context is exported.
 use super::*;
 use net::{Certificate, TlsReport, Validation};
+use std::time::{Duration, Instant};
 
 const TCP: &CStr = c"java/net/Socket";
 const SSL: &CStr = c"javax/net/ssl/SSLSocket";
@@ -394,7 +395,14 @@ extern "system" fn issuers(raw: Raw, _: Raw) -> Raw {
         .unwrap_or(ptr::null_mut())
 }
 
-fn handshake(j: &Jni<'_, '_>, ssl: Obj, verifier: Obj) -> net::Result<TlsReport> {
+fn handshake(
+    j: &Jni<'_, '_>,
+    ssl: Obj,
+    verifier: Obj,
+    peer: Option<IpAddr>,
+    resolve_time: Option<Duration>,
+    connect_time: Duration,
+) -> net::Result<TlsReport> {
     let parameters = j.object(
         ssl,
         SSL,
@@ -427,7 +435,9 @@ fn handshake(j: &Jni<'_, '_>, ssl: Obj, verifier: Obj) -> net::Result<TlsReport>
     };
     CHECK.with(|s| s.replace(Some(state)));
     let _guard = Clear;
+    let started = Instant::now();
     let result = j.void(ssl, SSL, c"startHandshake", c"()V", &[]);
+    let handshake_time = started.elapsed();
     let state = CHECK
         .with(|s| s.take())
         .ok_or(Error::InvalidServiceRequest)?;
@@ -445,28 +455,32 @@ fn handshake(j: &Jni<'_, '_>, ssl: Obj, verifier: Obj) -> net::Result<TlsReport>
             ))
         }
     };
-    let peer = state
+    let peer_chain = state
         .chain
         .ok_or(Error::NullResult("peer chain"))?
         .local(j.0)?;
-    let count = j.array_size(peer.0.ptr, 32)?;
+    let count = j.array_size(peer_chain.0.ptr, 32)?;
     if count == 0 {
         return Err(Error::NullResult("empty peer chain").into());
     }
     let mut chain = Vec::with_capacity(count);
     let mut remaining = 2 << 20;
     for i in 0..count {
-        let cert = j.element(peer.0.ptr, i)?;
+        let cert = j.element(peer_chain.0.ptr, i)?;
         chain.push(j.certificate(cert.ptr, &mut remaining)?);
     }
     Ok(TlsReport {
+        peer,
+        resolve_time,
+        connect_time,
+        handshake_time,
         protocol,
         cipher_suite,
         chain,
         validation,
     })
 }
-fn inspect(j: &Jni<'_, '_>, host: &str, port: u16) -> net::Result<TlsReport> {
+fn inspect(j: &Jni<'_, '_>, host: &str, port: u16, ip_literal: bool) -> net::Result<TlsReport> {
     if j.0.android_main_thread()?.is_some() {
         return Err(net::Error::WrongThread);
     }
@@ -474,13 +488,16 @@ fn inspect(j: &Jni<'_, '_>, host: &str, port: u16) -> net::Result<TlsReport> {
     let verifier = j.trust_manager()?;
     let host = new_key(j.0, host)?;
     let port = i32::from(port);
+    let resolving = (!ip_literal).then(Instant::now);
     let remote = j.construct(
         c"java/net/InetSocketAddress",
         c"(Ljava/lang/String;I)V",
         &[obj(host.ptr), int(port)],
     )?;
+    let resolve_time = resolving.map(|start| start.elapsed());
     let tcp = j.construct(TCP, c"()V", &[])?;
     let run = || -> net::Result<TlsReport> {
+        let connecting = Instant::now();
         j.void(
             tcp.ptr,
             TCP,
@@ -488,6 +505,16 @@ fn inspect(j: &Jni<'_, '_>, host: &str, port: u16) -> net::Result<TlsReport> {
             c"(Ljava/net/SocketAddress;I)V",
             &[obj(remote.ptr), int(10000)],
         )?;
+        let connect_time = connecting.elapsed();
+        // Read only the connected socket's address bytes. A missing address
+        // must not trigger another lookup or prevent the TLS inspection.
+        let peer = checked(
+            j.0,
+            j.object(tcp.ptr, TCP, c"getInetAddress", c"()Ljava/net/InetAddress;")
+                .and_then(|address| j.ip(address.ptr))
+                .map_err(Into::into),
+        )
+        .ok();
         let socket = j.call(
             factory.ptr,
             c"javax/net/ssl/SSLSocketFactory",
@@ -499,7 +526,10 @@ fn inspect(j: &Jni<'_, '_>, host: &str, port: u16) -> net::Result<TlsReport> {
         if !unsafe { j.0.find_class(SSL)?.is_instance(socket.ptr) }? {
             return Err(Error::UnexpectedJavaType("SSLSocket").into());
         }
-        let result = checked(j.0, handshake(j, socket.ptr, verifier.ptr));
+        let result = checked(
+            j.0,
+            handshake(j, socket.ptr, verifier.ptr, peer, resolve_time, connect_time),
+        );
         let _ = checked(
             j.0,
             j.void(socket.ptr, TCP, c"close", c"()V", &[])
@@ -515,7 +545,7 @@ fn inspect(j: &Jni<'_, '_>, host: &str, port: u16) -> net::Result<TlsReport> {
     );
     result
 }
-pub(crate) fn inspect_tls(host: &str, port: u16) -> net::Result<TlsReport> {
+pub(crate) fn inspect_tls(host: &str, port: u16, ip_literal: bool) -> net::Result<TlsReport> {
     let vm = VM.get().ok_or(net::Error::Unsupported)?;
-    vm.with_attached_env(|env| checked(env, inspect(&Jni(env), host, port)))?
+    vm.with_attached_env(|env| checked(env, inspect(&Jni(env), host, port, ip_literal)))?
 }

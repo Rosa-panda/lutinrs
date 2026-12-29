@@ -22,7 +22,7 @@ emulator add `--target x86_64-linux-android`. Install with `adb install -r <APK>
 ## Look things up
 
 ```sh
-cargo api record audio             # by purpose
+cargo api cancelable task          # by purpose
 cargo api ui::Ui::open_document    # one item: signature, requirements, example
 cargo api                          # modules; --all prints everything, for grep
 ```
@@ -36,8 +36,12 @@ another crate.
 | Task | Items | Note |
 |---|---|---|
 | Build a UI, handle clicks and lifecycle | `ui::App` `ui::Node` `ui::Ui` `ui_app!` | state lives in your struct, `view()` describes it |
-| Background work with progress and cancel | `task::Task` `ui::App::wake` | read progress and result in `wake` |
-| Long scrolling list | `ui::Node::list` `ui::App::row` `ui::Ui::list_changed` | never inside another scroll |
+| Background work: start a task with progress | `task::Task` `task::Task::spawn` `ui::App::wake` | in `wake`, use `Task::take(&mut slot)` for the result or `task.progress()` while running |
+| Cancel a running task | `task::Task::cancel` `task::TaskContext::canceled` `task::Task::cancel_requested` | check `ctx.canceled()` in the worker; keep the handle until the result arrives |
+| Long scrolling list | `ui::Node::list` `ui::App::row` | never inside another scroll |
+| Partial list refresh, update visible rows | `ui::Ui::list_changed` `ui::App::row` | pass the current row count even if unchanged |
+| Draw a chart, align axis labels | `ui::Node::canvas` `ui::Canvas::polyline` `ui::Canvas::text_aligned` | give the canvas a height and an ID; text uses a baseline |
+| Update a live chart or dynamic canvas | `ui::Ui::set_canvas` `ui::Node::canvas` | for a canvas in `view()`, not an icon or a recycled list row |
 | Text input, search box | `ui::Node::edit` `ui::Ui::read` `ui::Node::search_action` | |
 | Back key, pages inside the app | `ui::App::back` `ui::Node::key` `ui::Ui::forget_page` | a different root `key` per page; scroll positions and drafts come back with it |
 | Pick a file, open a document | `ui::Ui::open_document` `ui::App::document` `native::DocumentImport` | may be a pipe; read it on a worker |
@@ -46,7 +50,7 @@ another crate.
 | Request a permission | `ui::Ui::request_permission` `ui::App::permission` | declare it in Cargo.toml too |
 | Show an image | `ui::Picture` `ui::Node::image` | |
 | Decode an image, thumbnail | `native::NativeImageDecoder` | API 30+ |
-| Copy, paste, share text with another app | `ui::Ui::copy` `ui::Ui::paste` `ui::Ui::share_text` | |
+| Copy, paste, share text with another app | `ui::Ui::try_copy` `ui::Ui::paste` `ui::Ui::share_text` | for user actions; `ui::Ui::copy` ignores write errors |
 | Today's date, local time of a file | `native::LocalTime` | std only has UTC seconds |
 | Remember a small setting | `ui::Ui::preference` `ui::Ui::set_preference` | |
 | Post a notification | `ui::Ui::notify` | `POST_NOTIFICATIONS`, declared and requested |
@@ -60,7 +64,8 @@ another crate.
 | Manage all shared storage | `ui::Ui::shared_storage` `ui::Ui::request_shared_storage` | file managers only |
 | Open a file in another app | `ui::Ui::open_shared_file` | |
 | Installed apps and icons | `ui::Ui::installed_apps` `ui::Node::app_icon` | `query_all_packages = true` |
-| Current network, Wi-Fi, TLS certificate of a server | `network` | |
+| Current network and Wi-Fi changes | `network::current` `network::watch` | `ACCESS_NETWORK_STATE`, optionally `ACCESS_WIFI_STATE` |
+| Server certificate chain, peer IP, resolution, TCP connect and TLS handshake timings | `network::inspect_tls` `network::TlsReport` | one connection on a worker thread, `INTERNET` |
 | Ping, traceroute, ports, DNS, LAN discovery, speed test | `native::net_probe` | feature `socket-io`, `INTERNET` |
 | Capture this phone's traffic, VPN | `ui::Ui::request_vpn` `ui::Ui::start_vpn` `native::tun_relay::TunRelay` | `vpn = true`, feature `socket-io` |
 | Intercept, rewrite, answer or slow down that traffic | `native::tun_relay` `native::tun_relay::RelayHost` | same; decided per connection |
@@ -75,8 +80,9 @@ another crate.
    in `Task::spawn(ui.waker(), ..)`. `Ui` cannot leave the callback.
 2. `ui.open_..`, `request_..` and `start_..` return whether the request was sent.
    The outcome arrives in an `App` callback. Tell the user about `false`.
-3. Return `Update::Rebuild` after changing state, or nothing is redrawn. For one
-   text use `ui.set_text(id, ..)` with `Update::None`.
+3. Update your state first. Return `Update::Rebuild` to reconcile `view()`, or
+   call `ui.set_text`, `ui.list_changed` or `ui.set_canvas` for a local update
+   and return `Update::None`. The next rebuild uses your state again.
 4. IDs are positive and unique on a screen. Colors are `0xAARRGGBB`: without the
    leading `ff` they are transparent. Sizes are dp.
 5. To fill the rest of a column use `.height(0).weight(1.)`. Lists and images

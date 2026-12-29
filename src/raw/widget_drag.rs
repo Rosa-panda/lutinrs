@@ -85,6 +85,26 @@ impl Screen {
         ));
         Ok(())
     }
+    // Android can pause or reconfigure the Activity without delivering the
+    // final MOVE/UP. End a pointer preview before its view loses the listener.
+    pub(super) fn cancel_pointer(&self, env: &Env<'_>) -> Result<()> {
+        let Some(start) = self.gesture.take().filter(|s| self.layout.pointer(s.id)) else {
+            return Ok(());
+        };
+        let listener = self.touch.borrow().as_ref().map(|g| g.local(env)).transpose()?;
+        let Some(listener) = listener else { return Ok(()) };
+        let j = Jni(env);
+        let activity = self.activity.local(env)?;
+        let view = j.lookup(activity.0.ptr, start.id)?;
+        let point = crate::ui::Pointer {
+            phase: crate::ui::PointerPhase::Cancel,
+            x: start.x / start.density,
+            y: start.y / start.density,
+            width: j.integer(view.ptr, VIEW, c"getWidth")? as f32 / start.density,
+            height: j.integer(view.ptr, VIEW, c"getHeight")? as f32 / start.density,
+        };
+        deliver(env, listener.0.ptr, Event::Pointer(view.ptr, point))
+    }
     fn track(&self, env: &Env<'_>, receiver: Obj, view: Obj, event: Obj) -> Result<()> {
         let j = Jni(env);
         let action = j.integer(event, MOTION, c"getActionMasked")?;

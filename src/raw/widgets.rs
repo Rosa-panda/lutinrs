@@ -276,13 +276,26 @@ impl Platform for Frame<'_, '_> {
             }
         }
     }
-    fn copy(&self, text: &str) {
+    fn try_copy(&self, text: &str) -> std::result::Result<(), String> {
         let env = self.j.0;
-        if let Ok(Some(main)) = env.android_main_thread() {
-            if let Err(e) = unsafe { main.copy_plain_text(self.activity, "文本", text) } {
-                report(env, &e)
+        let main = match env.android_main_thread() {
+            Ok(Some(main)) => main,
+            Ok(None) => return Err("Clipboard writes require the Android main thread".into()),
+            Err(e) => {
+                let _ = env.discard_pending_exception();
+                return Err(format!("Could not check the Android main thread: {e}"));
             }
-        }
+        };
+        // SAFETY: this frame holds the live Activity on the verified main thread.
+        unsafe { main.copy_plain_text(self.activity, "文本", text) }.map_err(|e| {
+            // Preserve copy's diagnostic and clear the exception before the app
+            // shows an error. Never include the clip or a Java exception message.
+            report(env, &e);
+            match e {
+                Error::PendingException => "Android raised a Java exception during clipboard write".into(),
+                _ => format!("Clipboard write failed: {e}"),
+            }
+        })
     }
     fn finish(&self) {
         if let Err(e) = self.j.void(self.activity, ACTIVITY, c"finish", c"()V", &[]) {
@@ -367,6 +380,16 @@ impl Platform for Frame<'_, '_> {
             report(self.j.0, &e)
         } else {
             self.screen.layout.text_written(id, text);
+        }
+    }
+    fn set_canvas(&self, id: i32, drawing: crate::ui::vector::Drawing) {
+        let Some(density) = self.screen.layout.canvas_density(id) else { return };
+        if let Err(e) = self.j.lookup(self.activity, id).and_then(|v| {
+            self.screen.drawings.bind(self, v.ptr, &drawing, density, false)
+        }) {
+            report(self.j.0, &e);
+        } else {
+            self.screen.layout.canvas_written(id, &drawing);
         }
     }
 }
@@ -629,7 +652,9 @@ impl Screen {
         Ok(())
     }
     fn pause(&self, env: &Env<'_>) -> Result<()> {
-        self.gesture.set(None);
+        if let Err(e) = self.cancel_pointer(env) {
+            report(env, &e);
+        }
         if self.resumed.replace(false) {
             let activity = self.activity.local(env)?;
             let frame = Frame {
@@ -714,6 +739,9 @@ impl<A: App + Default> NativeActivityHandler for UiHost<A> {
                 self.0.schedule(&env)
             }
             ActivityEvent::ConfigurationChanged => {
+                if let Err(e) = self.0.cancel_pointer(&env) {
+                    report(&env, &e);
+                }
                 if let Ok(activity) = ctx.activity() {
                     let frame = Frame { j: Jni(&env), activity, screen: &self.0 };
                     if let Ok(mut app) = self.0.app.try_borrow_mut() {
