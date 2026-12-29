@@ -1,9 +1,9 @@
-//! A single direct JSSE connection. A fixed HTTP/1.1 GET avoids URLConnection's
+//! A single direct JSSE connection. Fixed HTTP/1.1 requests avoid URLConnection's
 //! process-wide CookieHandler, Authenticator, proxy and redirect machinery.
 use super::*;
 use net::{
     DownloadSample, DownloadStop, Error as WebError, Result as WebResult, WebMode, WebReport,
-    WebRequest, WEB_BYTE_LIMIT, WEB_TIME_LIMIT,
+    WebMethod, WebRequest, POST_BODY_LIMIT, WEB_BYTE_LIMIT, WEB_TIME_LIMIT,
 };
 use std::{
     sync::{mpsc, TryLockError},
@@ -162,8 +162,10 @@ fn handshake(j: &Jni<'_, '_>, ssl: Obj) -> Result<Duration> {
     Ok(started.elapsed())
 }
 
+type Exchange = (WebReport, Vec<u8>);
+
 impl WebRequest<'_> {
-    pub(crate) fn run(self, cancel: &AtomicBool) -> WebResult<WebReport> {
+    pub(crate) fn run(self, cancel: &AtomicBool) -> WebResult<Exchange> {
         static ACTIVE: Mutex<()> = Mutex::new(());
         let _permit = match ACTIVE.try_lock() {
             Ok(g) => g,
@@ -174,17 +176,18 @@ impl WebRequest<'_> {
         let vm = VM.get().ok_or(WebError::Unsupported)?;
         vm.with_attached_env(|env| {
             let result = checked(env, self.connect(&Jni(env), budget));
-            if cancel.load(Ordering::Acquire) {
-                return Err(WebError::Canceled);
-            }
+            // A cancel arriving during close must not obscure an already
+            // complete POST response to a possibly non-idempotent operation.
             if result.is_err() {
                 budget.check()?;
+            } else if matches!(self.method, WebMethod::Get(_)) && cancel.load(Ordering::Acquire) {
+                return Err(WebError::Canceled);
             }
             result
         })?
     }
 
-    fn connect(&self, j: &Jni<'_, '_>, budget: Budget<'_>) -> WebResult<WebReport> {
+    fn connect(&self, j: &Jni<'_, '_>, budget: Budget<'_>) -> WebResult<Exchange> {
         if j.0.android_main_thread()?.is_some() {
             return Err(WebError::WrongThread);
         }
@@ -218,19 +221,24 @@ impl WebRequest<'_> {
                 )?;
                 let connect_time = connecting.elapsed();
                 budget.check()?;
-                let peer = tls::peer_address(j, tcp);
+                let checking = matches!(self.method, WebMethod::Get(_));
+                let peer = if checking { tls::peer_address(j, tcp) } else { None };
                 with_socket(j, wrap_tls(j, tcp, host.ptr, port)?, |ssl| {
                     let _ = send.send(j.keep(ssl)?);
                     budget.check()?;
                     let handshake_time = handshake(j, ssl)?;
-                    // Pin the already negotiated session before the peer can close.
-                    // Defer certificate decoding until after both HTTP clocks stop.
-                    let session = checked(
-                        j.0,
-                        j.object(ssl, SSL, c"getSession", c"()Ljavax/net/ssl/SSLSession;")
-                            .map_err(Into::into),
-                    ).ok();
-                    let mut report = self.get_response(j, ssl, budget)?;
+                    // Only GET diagnostics need session metadata. Decode the
+                    // certificates after both HTTP clocks stop.
+                    let session = if checking {
+                        checked(
+                            j.0,
+                            j.object(ssl, SSL, c"getSession", c"()Ljavax/net/ssl/SSLSession;")
+                                .map_err(Into::into),
+                        ).ok()
+                    } else {
+                        None
+                    };
+                    let (mut report, body) = self.get_response(j, ssl, budget)?;
                     if let Some(session) = session {
                         report.tls = checked(
                             j.0,
@@ -239,13 +247,13 @@ impl WebRequest<'_> {
                             ),
                         ).ok();
                     }
-                    Ok(report)
+                    Ok((report, body))
                 })
             })
         })
     }
 
-    fn get_response(&self, j: &Jni<'_, '_>, ssl: Obj, budget: Budget<'_>) -> WebResult<WebReport> {
+    fn get_response(&self, j: &Jni<'_, '_>, ssl: Obj, budget: Budget<'_>) -> WebResult<Exchange> {
         let input = j.object(ssl, TCP, c"getInputStream", c"()Ljava/io/InputStream;")?;
         let output = j.object(ssl, TCP, c"getOutputStream", c"()Ljava/io/OutputStream;")?;
         let block = j.static_call(
@@ -255,18 +263,32 @@ impl WebRequest<'_> {
             &[int(BLOCK as i32)],
         )?;
         let array = j.object(block.ptr, c"java/nio/ByteBuffer", c"array", c"()[B")?;
-        // SAFETY: local private byte[], larger than the validated request. The
-        // synchronous write finishes before this same storage is reused for reads.
-        unsafe { j.0.byte_array_region_from(array.ptr, 0, self.get.as_bytes()) }?;
+        let write = |len: usize| {
+            j.void(
+                output.ptr,
+                OUTPUT,
+                c"write",
+                c"([BII)V",
+                &[obj(array.ptr), int(0), int(len as i32)],
+            )
+        };
+        // SAFETY: the validated URL plus fixed headers fit in this private
+        // byte[]. Each synchronous write finishes before the array is reused.
+        unsafe { j.0.byte_array_region_from(array.ptr, 0, self.headers.as_bytes()) }?;
         budget.check()?;
         let sent = Instant::now();
-        j.void(
-            output.ptr,
-            OUTPUT,
-            c"write",
-            c"([BII)V",
-            &[obj(array.ptr), int(0), int(self.get.len() as i32)],
-        )?;
+        write(self.headers.len())?;
+        if let WebMethod::Post(body) = self.method {
+            // Write the caller's bytes exactly once. An exception may mean
+            // partial delivery, so never reconnect or repeat a write.
+            for part in body.chunks(BLOCK) {
+                budget.check()?;
+                // SAFETY: the private array holds BLOCK bytes; no concurrent reader.
+                unsafe { j.0.byte_array_region_from(array.ptr, 0, part) }?;
+                write(part.len())?;
+            }
+            budget.check()?;
+        }
         j.void(output.ptr, OUTPUT, c"flush", c"()V", &[])?;
         let mut response = Response {
             read: |out: &mut [u8]| -> WebResult<usize> {
@@ -296,10 +318,15 @@ impl WebRequest<'_> {
             end: 0,
             metadata: 64 << 10,
             bytes: 0,
+            collected: matches!(self.method, WebMethod::Post(_)).then(|| Vec::with_capacity(BLOCK)),
         };
         let (mut report, chunked) = response.headers(self.url, budget.start)?;
         budget.check()?;
-        if self.mode == WebMode::Download && matches!(report.status, 200..=203 | 206..=299) {
+        if matches!(self.method, WebMethod::Post(_)) {
+            response.complete_post(&report, chunked)?;
+        } else if matches!(self.method, WebMethod::Get(WebMode::Download))
+            && matches!(report.status, 200..=203 | 206..=299)
+        {
             let result = checked(j.0, response.body(report.content_length, chunked));
             let stop = match result {
                 Ok(stop) => stop,
@@ -313,7 +340,7 @@ impl WebRequest<'_> {
                 stop,
             });
         }
-        Ok(report)
+        Ok((report, response.collected.unwrap_or_default()))
     }
 }
 
@@ -326,12 +353,20 @@ struct Response<F> {
     end: usize,
     metadata: usize,
     bytes: u64,
+    // Only POST collects payload. GET measurements continue to discard it.
+    collected: Option<Vec<u8>>,
 }
 impl<F: FnMut(&mut [u8]) -> WebResult<usize>> Response<F> {
+    fn room(&self) -> u64 {
+        let limit = if self.collected.is_some() { POST_BODY_LIMIT as u64 } else { WEB_BYTE_LIMIT };
+        limit.saturating_sub(self.bytes)
+    }
+
     fn fill(&mut self, max: usize) -> WebResult<bool> {
         if self.pos == self.end {
-            // Reading the next chunk-size line may also fetch some payload.
-            let room = (WEB_BYTE_LIMIT - self.bytes) as usize;
+            // At the POST ceiling, still allow framing reads or a one-byte
+            // EOF probe. No extra payload byte can enter the returned body.
+            let room = self.room().max(1) as usize;
             self.end = (self.read)(&mut self.buf[..max.min(BLOCK).min(room)])?;
             self.pos = 0;
         }
@@ -366,6 +401,17 @@ impl<F: FnMut(&mut [u8]) -> WebResult<usize>> Response<F> {
         Ok(String::from_utf8_lossy(line).into_owned())
     }
 
+    fn field(line: &str) -> WebResult<(&str, &str)> {
+        let (name, value) = line.split_once(':')
+            .ok_or(WebError::InvalidResponse("malformed header field"))?;
+        if name.is_empty() || !name.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+        }) {
+            return Err(WebError::InvalidResponse("invalid field name"));
+        }
+        Ok((name, value.trim_matches([' ', '\t'])))
+    }
+
     fn headers(&mut self, url: &str, start: Instant) -> WebResult<(WebReport, bool)> {
         loop {
             let line = self.line()?;
@@ -382,19 +428,13 @@ impl<F: FnMut(&mut [u8]) -> WebResult<usize>> Response<F> {
             let mut content_length = None;
             let mut location = None;
             let mut chunked = false;
+            let mut encoded = false;
             loop {
                 let line = self.line()?;
                 if line.is_empty() {
                     break;
                 }
-                let (name, value) = line.split_once(':')
-                    .ok_or(WebError::InvalidResponse("malformed header field"))?;
-                if name.is_empty() || !name.bytes().all(|b| {
-                    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
-                }) {
-                    return Err(WebError::InvalidResponse("invalid field name"));
-                }
-                let value = value.trim_matches([' ', '\t']);
+                let (name, value) = Self::field(&line)?;
                 if name.eq_ignore_ascii_case("Content-Length") {
                     for item in value.split(',') {
                         let item = item.trim_matches([' ', '\t']);
@@ -410,6 +450,9 @@ impl<F: FnMut(&mut [u8]) -> WebResult<usize>> Response<F> {
                         return Err(WebError::InvalidResponse("unsupported Transfer-Encoding"));
                     }
                     chunked = true;
+                } else if name.eq_ignore_ascii_case("Content-Encoding") {
+                    // A later identity field must not mask a previous coding.
+                    encoded |= !value.eq_ignore_ascii_case("identity");
                 } else if name.eq_ignore_ascii_case("Content-Type") && !value.is_empty() {
                     content_type = Some(value.to_owned());
                 } else if name.eq_ignore_ascii_case("Location") && !value.is_empty() {
@@ -422,6 +465,9 @@ impl<F: FnMut(&mut [u8]) -> WebResult<usize>> Response<F> {
             // Skip informational responses such as Early Hints. Never upgrade.
             if status < 200 && status != 101 {
                 continue;
+            }
+            if self.collected.is_some() && encoded && !matches!(status, 204 | 205 | 304) {
+                return Err(WebError::InvalidResponse("unsupported Content-Encoding; expected identity"));
             }
             let report = WebReport {
                 url: url.to_owned(),
@@ -437,6 +483,30 @@ impl<F: FnMut(&mut [u8]) -> WebResult<usize>> Response<F> {
         }
     }
 
+    fn complete_post(&mut self, report: &WebReport, chunked: bool) -> WebResult<()> {
+        let status = report.status;
+        if status == 101 {
+            return Err(WebError::InvalidResponse("unsolicited protocol upgrade"));
+        }
+        // A 304 length describes a selected representation, not a body here.
+        // A 205 may explicitly frame zero bytes with a terminating chunk.
+        if (matches!(status, 204 | 205) && report.content_length.is_some_and(|n| n != 0))
+            || (status == 204 && chunked)
+        {
+            return Err(WebError::InvalidResponse("body declared for a no-content status"));
+        }
+        let framed = !matches!(status, 204 | 205 | 304) || (status == 205 && chunked);
+        if framed && self.body(report.content_length, chunked)? != DownloadStop::Complete {
+            return Err(WebError::Limit("POST response body (1 MiB)"));
+        }
+        // This connection has only one request. Surplus buffered data cannot
+        // belong to a second response or to an upgraded protocol.
+        if self.pos != self.end || (status == 205 && self.bytes != 0) {
+            return Err(WebError::InvalidResponse("unexpected data after HTTP response"));
+        }
+        Ok(())
+    }
+
     fn body(&mut self, length: Option<u64>, chunked: bool) -> WebResult<DownloadStop> {
         if !chunked {
             return self.payload(length);
@@ -449,11 +519,23 @@ impl<F: FnMut(&mut [u8]) -> WebResult<usize>> Response<F> {
                 .filter(|_| size.bytes().all(|b| b.is_ascii_hexdigit()))
                 .ok_or(WebError::InvalidResponse("invalid chunk size"))?;
             if count == 0 {
-                while !self.line()?.is_empty() {} // discard trailers
-                return Ok(DownloadStop::Complete);
+                loop {
+                    let trailer = self.line()?;
+                    if trailer.is_empty() {
+                        return Ok(DownloadStop::Complete);
+                    }
+                    if self.collected.is_some() {
+                        let (name, _) = Self::field(&trailer)?;
+                        if ["Content-Length", "Transfer-Encoding", "Content-Encoding", "Content-Type"]
+                            .iter().any(|field| name.eq_ignore_ascii_case(field))
+                        {
+                            return Err(WebError::InvalidResponse("framing or content metadata in trailer"));
+                        }
+                    }
+                }
             }
             self.payload(Some(count))?;
-            if self.bytes == WEB_BYTE_LIMIT {
+            if self.collected.is_none() && self.bytes == WEB_BYTE_LIMIT {
                 return Ok(DownloadStop::ByteLimit);
             }
             if !self.line()?.is_empty() {
@@ -463,10 +545,22 @@ impl<F: FnMut(&mut [u8]) -> WebResult<usize>> Response<F> {
     }
 
     fn payload(&mut self, mut left: Option<u64>) -> WebResult<DownloadStop> {
+        if self.collected.is_some() && left.is_some_and(|n| n > self.room()) {
+            return Err(WebError::Limit("POST response body (1 MiB)"));
+        }
         while left != Some(0) {
-            let room = WEB_BYTE_LIMIT - self.bytes;
+            let room = self.room();
             if room == 0 {
-                return Ok(DownloadStop::ByteLimit);
+                if self.collected.is_none() {
+                    return Ok(DownloadStop::ByteLimit);
+                }
+                // Only an EOF-delimited POST can reach this point. A payload
+                // exactly at the limit is complete only if EOF actually follows.
+                return if self.fill(1)? {
+                    Err(WebError::Limit("POST response body (1 MiB)"))
+                } else {
+                    Ok(DownloadStop::Complete)
+                };
             }
             let want = room.min(left.unwrap_or(room)) as usize;
             if !self.fill(want)? {
@@ -477,6 +571,9 @@ impl<F: FnMut(&mut [u8]) -> WebResult<usize>> Response<F> {
                 };
             }
             let n = want.min(self.end - self.pos);
+            if let Some(body) = &mut self.collected {
+                body.extend_from_slice(&self.buf[self.pos..self.pos + n]);
+            }
             self.pos += n;
             self.bytes += n as u64;
             if let Some(remaining) = &mut left {

@@ -404,7 +404,7 @@ impl<'a, 't> Jni<'a, 't> {
             )
         }
     }
-    fn focus_method(&self, p: Obj, method: &CStr) -> Result<bool> {
+    pub(super) fn focus_method(&self, p: Obj, method: &CStr) -> Result<bool> {
         let env = self.0;
         let ty = env.find_class(VIEW)?;
         let mid = method_id(env, &ty, method, c"()Z", "View focus")?;
@@ -754,8 +754,14 @@ impl<'a, 't> Layout<'a, 't> {
             .j
             .construct(name, c"(Landroid/content/Context;)V", &[obj(self.context)])?;
         let p = v.ptr;
-        let clickable = clickable(n) && !(self.row && matches!(n.kind,Kind::Canvas(_)));
-        if n.id > 0 {
+        let action = self.row && n.row_action > 0;
+        let clickable = action || (clickable(n) && !(self.row && matches!(n.kind, Kind::Canvas(_))));
+        if action {
+            // Leave View.NO_ID intact: recycled children must not shadow a page ID
+            // in findViewById. Only the action, never a row position, is retained.
+            let tag = self.j.construct(c"java/lang/Integer", c"(I)V", &[int(n.row_action)])?;
+            self.j.void(p, VIEW, c"setTag", c"(Ljava/lang/Object;)V", &[obj(tag.ptr)])?;
+        } else if n.id > 0 {
             self.j.void(p, VIEW, c"setId", c"(I)V", &[int(n.id)])?;
         }
         match n.kind {

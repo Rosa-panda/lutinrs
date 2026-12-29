@@ -45,6 +45,7 @@ another crate.
 | Text input, search box | `ui::Node::edit` `ui::Ui::read` `ui::Node::search_action` | use `ui::Node::on_edit` for live filtering |
 | URL, numeric or plain text keyboard | `ui::Node::input_type` `ui::InputType` | keyboard hint only; validate submitted text |
 | Highlight part of a text label | `ui::Node::rich` `ui::Span::background` `ui::Span::color` | style each run separately |
+| Click a button inside a recycled row | `ui::Node::row_action` `ui::App::row_click` | use a fixed action ID; the index is resolved on tap |
 | Back key, pages inside the app | `ui::App::back` `ui::Node::key` `ui::Ui::forget_page` | a different root `key` per page; scroll positions and drafts come back with it |
 | Pick a file, open a document | `ui::Ui::open_document` `ui::App::document` `native::DocumentImport` | may be a pipe; read it on a worker |
 | Export, save a file where the user wants | `ui::Ui::export_document` | write it under `files_dir()` first |
@@ -67,6 +68,11 @@ another crate.
 | Open a file in another app | `ui::Ui::open_shared_file` | |
 | Installed apps and icons | `ui::Ui::installed_apps` `ui::Node::app_icon` | `query_all_packages = true` |
 | Current network and Wi-Fi changes | `network::current` `network::watch` | `ACCESS_NETWORK_STATE`, optionally `ACCESS_WIFI_STATE` |
+| List local interfaces, IP prefixes and MTU | `native::network_interfaces` `native::NetworkInterface` | feature `socket-io`, Android API 26+, worker thread |
+| Device, mobile and own-app traffic counters and rates | `network::traffic` `network::TrafficSnapshot::delta_since` | `None` is not zero; compare consecutive readings |
+| Send a UTF-8 text or JSON HTTPS POST | `network::post_https` `network::PostResponse` | one explicit write on a worker, `INTERNET`; no retry |
+| Review selected debug request and response bodies between cooperating local apps | `native::body_review::ReviewDesk` `native::body_review::review` | Android/Linux, temporary pairing, client calls on a worker |
+| Ask before allowing a local VPN connection | `native::tun_relay::Route::ask` `native::tun_relay::PendingRoute` | inside `RelayHost::route`, return promptly and answer once |
 | Server certificate chain, peer IP, resolution, TCP connect and TLS handshake timings | `network::inspect_tls` `network::TlsReport` | one connection on a worker thread, `INTERNET` |
 | HTTPS response status and download rate | `network::check_https` `network::WebMode` `network::WebReport` | one GET on a worker; pass `ctx.cancel_flag()`, `INTERNET` |
 | International domain names, IDN, parse HTTPS authority | `network::ascii_host` `network::ascii_https_url` `network::https_endpoint` | local conversion before DNS or TLS |

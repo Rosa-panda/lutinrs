@@ -919,18 +919,30 @@ fn deliver(env: &Env<'_>, receiver: Obj, event: Event) -> Result<()> {
             }
             Event::Click(view) | Event::Pointer(view,_) | Event::Long(view) | Event::Search(view) | Event::Drag(view, ..) => {
                 let id = frame.j.integer(view, VIEW, c"getId")?;
-                // A delayed click from a removed layout must not hit its replacement.
-                let current = frame.j.lookup(frame.activity, id)?;
-                if !unsafe { env.is_same_object(current.ptr, view) }? {
-                    return Ok(());
-                }
-                if let Event::Pointer(_,p)=event {app.pointer(id,p,&ui)} else if let Event::Long(_)=event {app.long_click(id,&ui)} else if let Event::Search(_) = event {
-                    let Some(button) = screen.layout.search_button(id) else { return Ok(()); };
-                    app.click(button, &ui)
-                } else if let Event::Drag(_, dx, dy) = event {
-                    app.drag(id, dx, dy, &ui)
+                if id == -1 && matches!(event, Event::Click(_)) {
+                    // List actions deliberately have no global Android view ID.
+                    let Some((action, index)) = screen.lists.action(&frame.j, view)? else {
+                        return Ok(());
+                    };
+                    app.row_click(action, index, &ui)
                 } else {
-                    app.click(id, &ui)
+                    // A delayed click from a removed layout must not hit its replacement.
+                    let current = frame.j.lookup(frame.activity, id)?;
+                    if !unsafe { env.is_same_object(current.ptr, view) }? {
+                        return Ok(());
+                    }
+                    if let Event::Pointer(_, p) = event {
+                        app.pointer(id, p, &ui)
+                    } else if let Event::Long(_) = event {
+                        app.long_click(id, &ui)
+                    } else if let Event::Search(_) = event {
+                        let Some(button) = screen.layout.search_button(id) else { return Ok(()); };
+                        app.click(button, &ui)
+                    } else if let Event::Drag(_, dx, dy) = event {
+                        app.drag(id, dx, dy, &ui)
+                    } else {
+                        app.click(id, &ui)
+                    }
                 }
             }
             Event::Wake => {

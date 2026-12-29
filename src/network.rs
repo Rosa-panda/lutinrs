@@ -4,6 +4,8 @@
 //! Declare `android.permission.ACCESS_NETWORK_STATE`, optionally
 //! `android.permission.ACCESS_WIFI_STATE` for Wi-Fi metrics, and
 //! `android.permission.INTERNET` for TLS and HTTPS. No location permission is requested.
+//! [`traffic`] reads byte counters without these permissions or a packet capture.
+//! [`check_https`] uses GET; only [`post_https`] sends an app-supplied body.
 //!
 //! ```
 //! use lutin_android_bridge::{network, ui::Ui};
@@ -44,6 +46,8 @@ pub enum Error {
     /// IDN conversion would change or discard input. Supply the exact ASCII A-label instead.
     AmbiguousIdn,
     InvalidUrl,
+    /// POST accepts only the bare media types `text/plain` and `application/json`.
+    InvalidContentType,
     Busy,
     Canceled,
     Timeout,
@@ -58,7 +62,7 @@ impl std::fmt::Display for Error {
                 f.write_str("Use an Android ui_app! after Activity initialization")
             }
             Self::WrongThread => {
-                f.write_str("Run inspect_tls or check_https on a worker thread, not the Android UI thread")
+                f.write_str("Run inspect_tls, check_https or post_https on a worker thread, not the Android UI thread")
             }
             Self::Permission(p) => write!(f, "Declare {p} in the Android manifest"),
             Self::InvalidEndpoint => f.write_str(
@@ -70,9 +74,10 @@ impl std::fmt::Display for Error {
             Self::InvalidUrl => f.write_str(
                 "Supply one absolute ASCII https:// URL without credentials, fragments or spaces; percent-encode the path and query",
             ),
-            Self::Busy => f.write_str("Wait for the active HTTPS check to finish or cancel it"),
-            Self::Canceled => f.write_str("HTTPS check canceled"),
-            Self::Timeout => f.write_str("HTTPS check timed out"),
+            Self::InvalidContentType => f.write_str("Use text/plain or application/json without parameters"),
+            Self::Busy => f.write_str("Wait for the active HTTPS request to finish or cancel it"),
+            Self::Canceled => f.write_str("HTTPS request canceled"),
+            Self::Timeout => f.write_str("HTTPS request timed out"),
             Self::InvalidResponse(reason) => write!(f, "Invalid HTTP response: {reason}"),
             Self::Limit(what) => write!(f, "Android network data exceeds the limit for {what}"),
             Self::Platform(reason) => f.write_str(reason),
@@ -211,6 +216,141 @@ impl NetworkWatch {
 /// ```
 pub fn watch(ui: &Ui<'_>) -> Result<NetworkWatch> {
     ui.0.network_watch()
+}
+
+/// Network-layer bytes reported by Android. `None` means the platform does
+/// not support this counter, not zero bytes. Directions are independent.
+/// ```
+/// use lutin_android_bridge::network::TrafficCounters;
+/// fn received(c: TrafficCounters) -> Option<u64> { c.rx_bytes }
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TrafficCounters {
+    pub rx_bytes: Option<u64>,
+    pub tx_bytes: Option<u64>,
+}
+
+/// One set of sequential `TrafficStats` readings, not an atomic snapshot.
+/// Counters generally start at boot but can reset, e.g. when interfaces are
+/// recreated. The scopes overlap: do not sum them or infer Wi-Fi by subtraction.
+/// ```
+/// use lutin_android_bridge::network::TrafficSnapshot;
+/// fn app_sent(s: &TrafficSnapshot) -> Option<u64> { s.app.tx_bytes }
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrafficSnapshot {
+    /// Monotonic time since boot at the end of the readings, including sleep.
+    pub elapsed_realtime: Duration,
+    /// All interfaces reported by the device.
+    pub device: TrafficCounters,
+    /// All mobile interfaces, not just the default connection.
+    pub mobile: TrafficCounters,
+    /// All interfaces for the calling UID only. Apps sharing a UID share counters.
+    pub app: TrafficCounters,
+}
+
+/// A single direction between snapshots. Never turn a missing value or a
+/// decrease into zero traffic, an unsigned wrap or a rate spike.
+/// ```
+/// use lutin_android_bridge::network::TrafficChange;
+/// fn rate(change: TrafficChange) -> Option<f64> {
+///     match change { TrafficChange::Measured { bytes_per_second, .. } => Some(bytes_per_second), _ => None }
+/// }
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TrafficChange {
+    /// Either endpoint lacked this counter.
+    Unavailable,
+    /// The counter decreased. Use the newer snapshot as the next baseline.
+    Reset,
+    /// Observed bytes and their average rate over the actual interval.
+    Measured { bytes: u64, bytes_per_second: f64 },
+}
+
+/// Received and transmitted changes for one traffic scope.
+/// ```
+/// use lutin_android_bridge::network::{TrafficChange, TrafficRates};
+/// fn reset(r: TrafficRates) -> bool { matches!(r.rx, TrafficChange::Reset) }
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrafficRates {
+    pub rx: TrafficChange,
+    pub tx: TrafficChange,
+}
+
+/// Changes over one positive elapsed-realtime interval, with no wall clock
+/// dependence. Reading the result requires no Android permissions.
+/// ```
+/// use lutin_android_bridge::network::{TrafficDelta, TrafficRates};
+/// fn mobile_rates(d: TrafficDelta) -> TrafficRates { d.mobile }
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrafficDelta {
+    pub elapsed: Duration,
+    pub device: TrafficRates,
+    pub mobile: TrafficRates,
+    pub app: TrafficRates,
+}
+
+impl TrafficSnapshot {
+    /// Compare readings from the same boot and UID. `None` means the clock did
+    /// not advance; start a new baseline. Discard the baseline across pauses
+    /// if the pause should not count. This is local arithmetic, with no I/O.
+    /// ```
+    /// use lutin_android_bridge::network::{TrafficSnapshot, TrafficChange};
+    /// fn device_rx(previous: &TrafficSnapshot, now: &TrafficSnapshot) -> Option<TrafficChange> {
+    ///     Some(now.delta_since(previous)?.device.rx)
+    /// }
+    /// ```
+    pub fn delta_since(&self, previous: &Self) -> Option<TrafficDelta> {
+        let elapsed = self.elapsed_realtime.checked_sub(previous.elapsed_realtime)?;
+        if elapsed.is_zero() {
+            return None;
+        }
+        let change = |old: Option<u64>, new: Option<u64>| {
+            let (Some(old), Some(new)) = (old, new) else { return TrafficChange::Unavailable };
+            match new.checked_sub(old) {
+                Some(bytes) => TrafficChange::Measured {
+                    bytes,
+                    bytes_per_second: bytes as f64 / elapsed.as_secs_f64(),
+                },
+                None => TrafficChange::Reset,
+            }
+        };
+        let rates = |old: TrafficCounters, new: TrafficCounters| TrafficRates {
+            rx: change(old.rx_bytes, new.rx_bytes),
+            tx: change(old.tx_bytes, new.tx_bytes),
+        };
+        Some(TrafficDelta {
+            elapsed,
+            device: rates(previous.device, self.device),
+            mobile: rates(previous.mobile, self.mobile),
+            app: rates(previous.app, self.app),
+        })
+    }
+}
+
+/// Read Android device, mobile and own-UID byte counters once. Requires an
+/// initialized `ui_app!`, not INTERNET, usage access or a VPN. Does not inspect
+/// packets or query other UIDs. A platform failure is an error; unsupported
+/// counters are individually `None`. These are not billing or payload totals.
+/// For monitoring, call from a worker periodically while visible and use
+/// [`TrafficSnapshot::delta_since`], not an assumed polling period.
+/// ```no_run
+/// use lutin_android_bridge::network;
+/// let sample = network::traffic()?;
+/// println!("{:?}", sample.device.rx_bytes);
+/// # Ok::<(), network::Error>(())
+/// ```
+pub fn traffic() -> Result<TrafficSnapshot> {
+    #[cfg(target_os = "android")]
+    {
+        TrafficSnapshot::read_android()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Err(Error::Unsupported)
+    }
 }
 
 /// Peer-presented certificate, validity in Unix milliseconds, SHA-256 of DER.
@@ -387,7 +527,7 @@ pub fn inspect_tls(host: &str, port: u16) -> Result<TlsReport> {
 /// ```
 pub const WEB_BYTE_LIMIT: u64 = 8 << 20;
 
-/// Overall budget for one [`check_https`], including connection setup.
+/// Overall budget for one [`check_https`] or [`post_https`], including connection setup.
 /// ```
 /// use lutin_android_bridge::network::WEB_TIME_LIMIT;
 /// let seconds = WEB_TIME_LIMIT.as_secs();
@@ -475,13 +615,44 @@ pub struct WebReport {
     pub download: Option<DownloadSample>,
 }
 
+/// A complete response to [`post_https`], including non-2xx responses. The body
+/// is dechunked, not interpreted as text, and omitted from debug formatting.
+/// Reading an existing response requires no permissions.
+/// ```
+/// use lutin_android_bridge::network::PostResponse;
+/// fn payload(r: &PostResponse) -> &[u8] { &r.body }
+/// ```
+#[derive(Clone)]
+pub struct PostResponse {
+    pub status: u16,
+    pub content_type: Option<String>,
+    pub body: Vec<u8>,
+}
+impl std::fmt::Debug for PostResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PostResponse")
+            .field("status", &self.status)
+            .field("body_len", &self.body.len())
+            .finish_non_exhaustive()
+    }
+}
+
+pub(crate) const POST_BODY_LIMIT: usize = 1 << 20;
+
+#[cfg(target_os = "android")]
+#[derive(Clone, Copy)]
+pub(crate) enum WebMethod<'a> {
+    Get(WebMode),
+    Post(&'a [u8]),
+}
+
 #[cfg(target_os = "android")]
 pub(crate) struct WebRequest<'a> {
     pub url: &'a str,
     pub host: &'a str,
     pub port: u16,
-    pub get: String,
-    pub mode: WebMode,
+    pub headers: String,
+    pub method: WebMethod<'a>,
 }
 
 fn web_origin(authority: &str) -> Result<(&str, u16)> {
@@ -587,7 +758,8 @@ fn https_parts(url: &str) -> Result<(&str, u16, &str, &str)> {
 /// read ahead). `Download` discards up to [`WEB_BYTE_LIMIT`] payload bytes;
 /// transfer framing is bounded separately. No content decoding is performed.
 ///
-/// One check at a time; overlapping calls return [`Error::Busy`]. Set `cancel`
+/// One HTTPS operation at a time, shared with [`post_https`]; overlapping
+/// calls return [`Error::Busy`]. Set `cancel`
 /// (e.g. `TaskContext::cancel_flag`) to stop with [`Error::Canceled`]. The
 /// [`WEB_TIME_LIMIT`] deadline covers setup and sampling. Android DNS may
 /// return later; no connection is started after cancellation or expiry.
@@ -606,14 +778,83 @@ pub fn check_https(url: &str, mode: WebMode, cancel: &AtomicBool) -> Result<WebR
     #[cfg(target_os = "android")]
     {
         let slash = if resource.starts_with('/') { "" } else { "/" };
-        let get = format!(
+        let headers = format!(
             "GET {slash}{resource} HTTP/1.1\r\nHost: {authority}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
         );
-        WebRequest { url, host, port, get, mode }.run(cancel)
+        WebRequest { url, host, port, headers, method: WebMethod::Get(mode) }
+            .run(cancel)
+            .map(|(report, _)| report)
     }
     #[cfg(not(target_os = "android"))]
     {
         let _ = (host, port, authority, resource, mode);
+        Err(Error::Unsupported)
+    }
+}
+
+/// Send one explicitly confirmed, app-authored POST on a worker thread
+/// (Android `ui_app!`, INTERNET). The URL uses the strict [`https_endpoint`]
+/// rules. The only media types are `text/plain` and `application/json` without
+/// parameters. Supply the final bytes: no serialization, newline conversion or
+/// logging. Content-Length is the byte count, including for an empty body.
+///
+/// A direct JSSE connection verifies the server certificate and hostname
+/// before sending. No caller-supplied headers, cookies, credentials, redirects,
+/// retries or proxies. A redirect is returned as a response, never followed.
+/// Do not include secrets in the URL. The server may already have processed
+/// the request on cancellation, timeout or read failure; do not retry blindly.
+///
+/// Request and response bodies are each limited to 1 MiB. Fixed-length,
+/// chunked and EOF-delimited responses are supported. Unsupported encodings,
+/// ambiguous framing, incomplete bodies and limit violations return errors,
+/// not partial data. Headers are limited to 64 KiB, chunk metadata to 256 KiB
+/// and individual lines to 16 KiB. Shares [`check_https`]'s single in-flight
+/// slot, cancellation flag semantics and [`WEB_TIME_LIMIT`] including setup.
+/// ```no_run
+/// use lutin_android_bridge::network;
+/// use std::sync::atomic::AtomicBool;
+/// fn send_confirmed(url: &str, edited: &str, cancel: &AtomicBool)
+///     -> network::Result<network::PostResponse>
+/// {
+///     network::post_https(url, "text/plain", edited.as_bytes(), cancel)
+/// }
+/// ```
+pub fn post_https(
+    url: &str,
+    content_type: &str,
+    body: &[u8],
+    cancel: &AtomicBool,
+) -> Result<PostResponse> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(Error::Canceled);
+    }
+    if body.len() > POST_BODY_LIMIT {
+        return Err(Error::Limit("POST request body (1 MiB)"));
+    }
+    // Only constants go on the wire. Never interpolate caller-controlled
+    // media type parameters, whitespace or extra header lines.
+    let media = if content_type.eq_ignore_ascii_case("text/plain") {
+        "text/plain"
+    } else if content_type.eq_ignore_ascii_case("application/json") {
+        "application/json"
+    } else {
+        return Err(Error::InvalidContentType);
+    };
+    let (host, port, authority, resource) = https_parts(url)?;
+    #[cfg(target_os = "android")]
+    {
+        let slash = if resource.starts_with('/') { "" } else { "/" };
+        let headers = format!(
+            "POST {slash}{resource} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: {media}\r\nContent-Length: {}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+            body.len(),
+        );
+        let (report, body) = WebRequest { url, host, port, headers, method: WebMethod::Post(body) }
+            .run(cancel)?;
+        Ok(PostResponse { status: report.status, content_type: report.content_type, body })
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (host, port, authority, resource, media);
         Err(Error::Unsupported)
     }
 }

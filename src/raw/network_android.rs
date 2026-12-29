@@ -83,6 +83,82 @@ fn checked<T>(env: &Env<'_>, result: net::Result<T>) -> net::Result<T> {
         err
     })
 }
+impl net::TrafficSnapshot {
+    pub(crate) fn read_android() -> net::Result<Self> {
+        let vm = VM.get().ok_or(net::Error::Unsupported)?;
+        vm.with_attached_env(|env| checked(env, read_traffic(env)))?
+    }
+}
+
+fn read_traffic(env: &Env<'_>) -> net::Result<net::TrafficSnapshot> {
+    let process = env.find_class(c"android/os/Process")?;
+    let stats = env.find_class(c"android/net/TrafficStats")?;
+    let table = env.ready_table()?;
+    let jni = env.ptr.as_ptr();
+    // SAFETY: fixed JNI slots for static method lookup and int/long calls.
+    let (method, call_int, call_long) = unsafe {
+        (
+            addr_of!((*table).get_static_method_id).read(),
+            addr_of!((*table).call_static_int_method_a).read(),
+            addr_of!((*table).call_static_long_method_a).read(),
+        )
+    };
+    let method = method.ok_or(Error::MissingFunction("GetStaticMethodID"))?;
+    let call_int = call_int.ok_or(Error::MissingFunction("CallStaticIntMethodA"))?;
+    let call_long = call_long.ok_or(Error::MissingFunction("CallStaticLongMethodA"))?;
+    let process_class = process.0.ptr.as_ptr();
+    // SAFETY: Process.myUid() is a public static int. There is no UID input
+    // to this API; the only argument to the two UID getters comes from here.
+    let own_uid = unsafe {
+        let id = env.checked_pointer(
+            method(jni, process_class, c"myUid".as_ptr(), c"()I".as_ptr()),
+            "Process.myUid",
+        )?;
+        call_int(jni, process_class, id.as_ptr(), ptr::null())
+    };
+    if env.exception_pending()? {
+        return Err(Error::PendingException.into());
+    }
+    if own_uid < 0 {
+        return Err(net::Error::Platform("Android returned an invalid process UID".into()));
+    }
+    let read = |name: &CStr, signature: &CStr, args: &[JValue]| -> Result<Option<u64>> {
+        let class = stats.0.ptr.as_ptr();
+        // SAFETY: the private callers below pair fixed TrafficStats long
+        // getters with either no arguments or exactly one int (our own UID).
+        let value = unsafe {
+            let id = env.checked_pointer(
+                method(jni, class, name.as_ptr(), signature.as_ptr()),
+                "TrafficStats byte counter",
+            )?;
+            call_long(jni, class, id.as_ptr(), args.as_ptr())
+        };
+        if env.exception_pending()? {
+            return Err(Error::PendingException);
+        }
+        // TrafficStats.UNSUPPORTED is -1. Never reinterpret a negative long
+        // as an unsigned total. A real zero remains Some(0).
+        Ok(u64::try_from(value).ok())
+    };
+    let total = |name: &CStr| read(name, c"()J", &[]);
+    let app = |name: &CStr| read(name, c"(I)J", &[int(own_uid)]);
+    let device = net::TrafficCounters {
+        rx_bytes: total(c"getTotalRxBytes")?,
+        tx_bytes: total(c"getTotalTxBytes")?,
+    };
+    let mobile = net::TrafficCounters {
+        rx_bytes: total(c"getMobileRxBytes")?,
+        tx_bytes: total(c"getMobileTxBytes")?,
+    };
+    let app = net::TrafficCounters {
+        rx_bytes: app(c"getUidRxBytes")?,
+        tx_bytes: app(c"getUidTxBytes")?,
+    };
+    let elapsed_realtime = crate::native::TimerClock::BootTime.now()
+        .map_err(|e| net::Error::Platform(format!("Cannot timestamp network counters: {e}")))?;
+    Ok(net::TrafficSnapshot { elapsed_realtime, device, mobile, app })
+}
+
 // Compare one code point at a time: case is insignificant, but ignored
 // characters, expansions, compatibility folding and new separators are not.
 fn same_idn_label(input: &str, decoded: &str) -> bool {

@@ -229,6 +229,38 @@ impl Lists {
         }
         Ok(None)
     }
+    /// An action belongs to its currently attached ListView item, not the
+    /// position supplied when an earlier getView built this recycled child.
+    pub(super) fn action(&self, j: &Jni<'_, '_>, child: Obj) -> Result<Option<(i32, u32)>> {
+        if !j.focus_method(child, c"isAttachedToWindow")? || !j.focus_method(child, c"isEnabled")? {
+            return Ok(None);
+        }
+        let env = j.0;
+        let ty = env.find_class(ITEMS)?;
+        let mid = method_id(env, &ty, c"getPositionForView", c"(Landroid/view/View;)I", "item position")?;
+        let table = env.ready_table()?;
+        for list in self.current.borrow().iter() {
+            // Positions describe the last layout. Do not act on stale rows
+            // between notifyDataSetChanged and the next layout pass.
+            if list.dirty.get() { continue; }
+            let parent = list.view.local(env)?;
+            // SAFETY: the installed ListView is an AdapterView, with a single
+            // live View argument and an int result (INVALID_POSITION is -1).
+            let index = unsafe {
+                let call = addr_of!((*table).call_int_method_a).read()
+                    .ok_or(Error::MissingFunction("CallIntMethodA"))?;
+                call(env.ptr.as_ptr(), parent.0.ptr.as_ptr(), mid.as_ptr(), [obj(child)].as_ptr())
+            };
+            if env.exception_pending()? { return Err(Error::PendingException); }
+            if !(0..list.count.get()).contains(&index) { continue; }
+            let tag = j.object(child, VIEW, c"getTag", c"()Ljava/lang/Object;")?;
+            let integer = c"java/lang/Integer";
+            if !unsafe { env.find_class(integer)?.is_instance(tag.ptr) }? { return Ok(None); }
+            let action = j.integer(tag.ptr, integer, c"intValue")?;
+            return Ok((action > 0).then_some((action, index as u32)));
+        }
+        Ok(None)
+    }
     #[allow(clippy::too_many_arguments)]
     pub(super) fn install(
         &self,
@@ -495,6 +527,10 @@ extern "system" fn row(
             for (global, prev) in rows.iter_mut() {
                 if same(env, global, view)? {
                     if compatible(prev, &node) {
+                        // A click posted by the old item must not reach its successor.
+                        if has_action(prev) {
+                            frame.j.void(view, VIEW, c"cancelPendingInputEvents", c"()V", &[])?;
+                        }
                         bind(&frame, view, prev, &node,list.density)?;
                         *prev = node;
                         return Ok(convert);
@@ -523,6 +559,9 @@ extern "system" fn row(
         Ok(LocalInstance(view).into_raw())
     })
 }
+fn has_action(n: &Node) -> bool {
+    n.row_action > 0 || n.children.iter().any(has_action)
+}
 fn compatible(a: &Node, b: &Node) -> bool {
     matches!(
         a.kind,
@@ -547,8 +586,9 @@ fn compatible(a: &Node, b: &Node) -> bool {
         && a.lines == b.lines
         && a.enabled == b.enabled
         && a.draggable == b.draggable
+        && a.row_action == b.row_action
         && (a.id > 0) == (b.id > 0)
-        && (a.background == b.background || (a.id == 0 && a.radius == 0.))
+        && (a.background == b.background || (a.id == 0 && a.row_action == 0 && a.radius == 0.))
         && a.children.len() == b.children.len()
         && a.children
             .iter()
@@ -566,7 +606,7 @@ fn bind(frame: &Frame<'_, '_>, p: Obj, a: &Node, b: &Node,density:f32) -> Result
             frame.bind_icon(p, new)?;
         }
     }
-    if a.id != b.id {
+    if b.row_action == 0 && a.id != b.id {
         j.void(p, VIEW, c"setId", c"(I)V", &[int(b.id)])?;
     }
     if a.background != b.background {

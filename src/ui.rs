@@ -219,6 +219,8 @@ pub trait App: 'static {
     fn row(&self, _list: i32, _index: u32) -> Node {
         Node::space()
     }
+    /// A tap on a row delivers the list ID. A tap on a [`Node::row_action`]
+    /// child delivers its action ID instead, with the same zero-based row index.
     fn row_click(&mut self, _list: i32, _index: u32, _ui: &Ui<'_>) -> Update {
         Update::None
     }
@@ -484,6 +486,7 @@ pub struct Node {
     pub(crate) text: String,
     pub(crate) hint: String,
     pub(crate) id: i32,
+    pub(crate) row_action: i32,
     pub(crate) key: Option<String>,
     pub(crate) width: i32,
     pub(crate) height: i32,
@@ -527,6 +530,7 @@ impl Node {
             text: String::new(),
             hint: String::new(),
             id: 0,
+            row_action: 0,
             key: None,
             width: -1,
             height: -2,
@@ -584,6 +588,21 @@ impl Node {
     /// Give the list a bounded viewport (e.g. height(0).weight(1.) in a column).
     pub fn list(id: impl Into<i32>, count: u32, row_height_dp: i32) -> Self {
         Self::new(Kind::List { count, row_dp: row_height_dp.max(1), first: 0, fast: false }).id(id)
+    }
+    /// Give a text, row, column or button inside [`App::row`] its own tap action.
+    /// Tapping it calls [`App::row_click`] with `(action, current_row_index, ui)`
+    /// instead of the regular row tap or [`App::click`]. The rest of the row is
+    /// unaffected. Outside a list row this setting is ignored.
+    ///
+    /// Reuse the same positive action ID in every row, distinct from the list ID.
+    /// For example, use `Node::text(value).row_action(CELL.at(column))` for a
+    /// table, not a new ID for every record. The action replaces any view ID on
+    /// this child; refresh the row with [`Ui::list_changed`], not `set_text`.
+    pub fn row_action(mut self, action: impl Into<i32>) -> Self {
+        if matches!(self.kind, Kind::Text | Kind::Row | Kind::Column | Kind::Button) {
+            self.row_action = action.into().max(0);
+        }
+        self
     }
     /// A draggable thumb while scrolling a list several screens long.
     pub fn fast_scroll(mut self) -> Self {

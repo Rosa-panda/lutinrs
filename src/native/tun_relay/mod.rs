@@ -4,7 +4,8 @@
 //! forwarding takes priority and `RelayReport` records the gap.
 //!
 //! By default the relay forwards without inspecting payloads. `RelayHost::route`
-//! decides per connection: refuse it, simulate a slow or lossy network, or offer
+//! decides per connection: refuse it, ask for permission before opening a socket
+//! with [`Route::ask`], simulate a slow or lossy network, or offer
 //! its content to `RelayHost::intercept`, which passes, drops, rewrites or
 //! answers it, now or minutes later from another thread. Paused connections are
 //! held by TCP flow control and bounded queues; the others are not affected.
@@ -48,6 +49,8 @@
 //! }
 //! ```
 mod admit;
+mod ask;
+pub use ask::PendingRoute;
 mod control;
 use control::Gate;
 pub use control::{
@@ -111,6 +114,8 @@ pub trait RelayHost: Send + Sync + 'static {
     }
     /// Richer form of `allow`, with the same thread and timing: also shape the
     /// flow or offer its content to `intercept`. The default calls `allow`.
+    /// For metadata-only consent, call [`Route::ask`] here and return its route
+    /// immediately. Send the [`PendingRoute`] to the UI; never wait on this worker.
     fn route(&self, flow: FlowInfo) -> Route {
         if self.allow(flow) {
             Route::Forward
@@ -495,8 +500,10 @@ impl Flow {
 }
 #[derive(Clone, Copy, Debug)]
 pub struct RelayOptions {
-    /// 1 ms to 30 s. Timer precision is at most 100 ms.
+    /// Policy worker budget, including queue time: 1 ms to 30 s. Timer precision
+    /// is at most 100 ms. A timely [`Route::ask`] has its own user deadline.
     pub policy_timeout: Duration,
+    /// Fallback for ordinary policy timeouts, never for a pending user question.
     pub allow_on_timeout: bool,
 }
 impl Default for RelayOptions {
@@ -514,7 +521,8 @@ struct Relay {
     /// When gated flows need attention without any event.
     timers: BTreeSet<(Instant, u64)>,
     pending: HashMap<Key, (u64, admit::Pending)>,
-    capacity: usize,
+    /// Earliest consent deadline. Rebuilt on user replies and expirations.
+    question_due: Option<Instant>,
     out: Output,
     poll: Poll,
     flows: HashMap<Key, Flow>,
@@ -619,7 +627,7 @@ impl Relay {
                 }
             }
             let request = if self.pending.len() >= admit::MAX_PENDING
-                || self.tokens.len() + self.pending.len() >= self.capacity
+                || self.tokens.len() + self.pending.len() >= self.admissions.capacity
                 || self.flows.len() + self.pending.len() >= MAX_FLOWS * 3
             {
                 Err(io::Error::other("连接或文件描述符预算已满"))
@@ -655,12 +663,22 @@ impl Relay {
         let Some((current, p)) = self.pending.get_mut(&k) else {
             return;
         };
-        if *current != id || p.opening != d.opening {
+        if *current != id || p.policy.is_none() != d.opening {
             return;
         }
         let mut result = d.result;
-        if now >= p.until {
-            result = if !p.opening && self.options.allow_on_timeout {
+        if let Some(question) = p.policy.as_ref().and_then(ask::Registration::question) {
+            // A timely policy return transferred the deadline to the question.
+            // Even a reply sent before the callback returned is picked up here.
+            let Some(route) = question.poll(now) else {
+                let until = question.until;
+                p.until = until;
+                self.question_due = Some(self.question_due.map_or(until, |due| due.min(until)));
+                return;
+            };
+            result = Ok(admit::Approval::Policy(route));
+        } else if now >= p.until {
+            result = if !d.opening && self.options.allow_on_timeout {
                 Ok(admit::Approval::Policy(Route::Forward))
             } else {
                 Err(io::ErrorKind::TimedOut.into())
@@ -806,14 +824,28 @@ impl Relay {
         }
         self.unsettled = ids;
     }
-    fn tick(&mut self, now: Instant) {
-        self.fragments.expire(now);
-        let expired: Vec<_> = self
+    fn check_admissions(&mut self, now: Instant, tick: bool) {
+        let questions = self.admissions.questions.changed()
+            || self.question_due.is_some_and(|due| now >= due);
+        if !tick && !questions {
+            return;
+        }
+        if questions {
+            self.question_due = None;
+        }
+        // Revisit only on a notification or deadline. No per-flow waiters,
+        // polling loop, or new entries in the worker queue for user replies.
+        let due: Vec<_> = self
             .pending
             .iter()
-            .filter_map(|(&key, (id, p))| (now >= p.until).then_some((key, *id, p.opening)))
+            .filter_map(|(&key, (id, p))| {
+                let prompt = questions && p.policy.as_ref()
+                    .and_then(ask::Registration::question)
+                    .is_some_and(ask::Question::returned);
+                (prompt || (tick && now >= p.until)).then_some((key, *id, p.policy.is_none()))
+            })
             .collect();
-        for (key, id, opening) in expired {
+        for (key, id, opening) in due {
             self.decision(
                 admit::Decision {
                     opening,
@@ -824,6 +856,9 @@ impl Relay {
                 now,
             )
         }
+    }
+    fn tick(&mut self, now: Instant) {
+        self.fragments.expire(now);
         self.flows.retain(|k, f| {
             self.out.flow = f.id;
             let keep = match &mut f.transport {
@@ -893,6 +928,7 @@ impl Relay {
                 .interest(self.out.tun.as_fd(), TUN, mask, wanted)?;
             mask = wanted;
             let wake = self.timers.first().map_or(next, |t| t.0.min(next));
+            let wake = self.question_due.map_or(wake, |due| due.min(wake));
             let n = match self.poll.wait(
                 &mut events,
                 wake.saturating_duration_since(Instant::now()).as_millis() as i32 + 1,
@@ -979,6 +1015,7 @@ impl Relay {
                     break; // blocked elsewhere; the next event or sweep continues
                 }
             }
+            self.check_admissions(now, now >= next);
             if now >= next {
                 self.tick(now);
                 self.sweep(now, &mut buf);
@@ -1054,7 +1091,7 @@ impl TunRelay {
             timers: BTreeSet::new(),
             admissions,
             pending: HashMap::new(),
-            capacity: admit::capacity(),
+            question_due: None,
             out,
             poll,
             flows: HashMap::new(),
