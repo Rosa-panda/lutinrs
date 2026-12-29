@@ -15,6 +15,8 @@ use std::{
 };
 #[path = "network_tls.rs"]
 mod tls;
+#[path = "network_web.rs"]
+mod web;
 pub(crate) use tls::inspect_tls;
 
 const CM: &CStr = c"android/net/ConnectivityManager";
@@ -81,6 +83,68 @@ fn checked<T>(env: &Env<'_>, result: net::Result<T>) -> net::Result<T> {
         err
     })
 }
+// Compare one code point at a time: case is insignificant, but ignored
+// characters, expansions, compatibility folding and new separators are not.
+fn same_idn_label(input: &str, decoded: &str) -> bool {
+    let mut back = decoded.chars();
+    input.chars().all(|a| {
+        back.next().is_some_and(|b| {
+            a == b || (a.is_ascii() == b.is_ascii() && a.to_lowercase().eq(b.to_lowercase()))
+        })
+    }) && back.next().is_none()
+}
+
+impl net::IdnName<'_> {
+    pub(crate) fn encode(self) -> net::Result<String> {
+        let vm = VM.get().ok_or(net::Error::Unsupported)?;
+        vm.with_attached_env(|env| checked(env, self.labels(&Jni(env))))?
+    }
+
+    fn labels(self, j: &Jni<'_, '_>) -> net::Result<String> {
+        const USE_STD3_ASCII_RULES: i32 = 2;
+        let convert = |method: &CStr, input: Obj| {
+            match j.static_call(
+                c"java/net/IDN",
+                method,
+                c"(Ljava/lang/String;I)Ljava/lang/String;",
+                &[obj(input), int(USE_STD3_ASCII_RULES)],
+            ) {
+                // IDN.toASCII rejects prohibited or unsupported labels. Do not
+                // echo an exception containing the input or retry with looser flags.
+                Err(Error::PendingException) => {
+                    j.0.discard_pending_exception()?;
+                    Err(net::Error::AmbiguousIdn)
+                }
+                result => result.map_err(net::Error::from),
+            }
+        };
+        let mut out = String::new();
+        for label in self.0.split('.') {
+            if !out.is_empty() {
+                out.push('.');
+            }
+            if label.is_ascii() {
+                // Preserve explicit A-labels even if this platform's older
+                // IDNA version cannot decode them.
+                out.push_str(label);
+            } else {
+                let input = new_key(j.0, label)?;
+                let encoded = convert(c"toASCII", input.ptr)?;
+                let decoded = string(convert(c"toUnicode", encoded.ptr)?)?;
+                let ascii = string(encoded)?;
+                if !ascii.starts_with("xn--") || ascii.contains('.') || !same_idn_label(label, &decoded) {
+                    return Err(net::Error::AmbiguousIdn);
+                }
+                out.push_str(&ascii);
+            }
+            if out.len() > 253 {
+                return Err(net::Error::InvalidEndpoint);
+            }
+        }
+        Ok(out)
+    }
+}
+
 impl<'a, 't> Jni<'a, 't> {
     fn array_size(&self, array: Obj, max: usize) -> Result<usize> {
         let table = self.0.ready_table()?;

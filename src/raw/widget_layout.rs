@@ -4,7 +4,7 @@ use crate::ui::{
     vector::Drawing,
     Picture,
 };
-use crate::ui::{Edges, SystemBars};
+use crate::ui::{Edges, InputType, SystemBars};
 use std::collections::VecDeque;
 #[path = "widget_bars.rs"]
 mod bars;
@@ -283,6 +283,50 @@ impl<'a, 't> Jni<'a, 't> {
             &[obj(end.ptr)],
         )
     }
+    fn editor_input(&self, p: Obj, old: Option<&Node>, n: &Node) -> Result<()> {
+        // android.text.InputType: only the text class accepts text flags.
+        const CLASS_TEXT: i32 = 1;
+        const CLASS_NUMBER: i32 = 2;
+        const URI: i32 = 0x10;
+        const MULTI_LINE: i32 = 0x20000;
+        const NO_SUGGESTIONS: i32 = 0x80000;
+        let text = CLASS_TEXT | if n.multiline { MULTI_LINE } else { 0 };
+        let hint = match n.input_type {
+            InputType::Text => text,
+            InputType::Uri => text | URI | NO_SUGGESTIONS,
+            InputType::Number if !n.multiline => CLASS_NUMBER,
+            InputType::Plain | InputType::Number => text | NO_SUGGESTIONS,
+        };
+        if old.is_none_or(|a| a.multiline != n.multiline) {
+            // Single-line editors scroll horizontally. Changing the transformation
+            // can replace the Editable, so retain both ends of a live selection.
+            let selection = if old.is_some() {
+                Some((
+                    self.integer(p, TEXT, c"getSelectionStart")?,
+                    self.integer(p, TEXT, c"getSelectionEnd")?,
+                ))
+            } else {
+                None
+            };
+            self.void(p, TEXT, c"setSingleLine", c"(Z)V", &[flag(!n.multiline)])?;
+            if let Some((start, end)) = selection {
+                let len = self.integer(p, TEXT, c"length")?;
+                if start >= 0 && end >= 0 && start.max(end) <= len {
+                    self.void(p, EDIT, c"setSelection", c"(II)V", &[int(start), int(end)])?;
+                }
+            }
+        }
+        if old.is_none() {
+            // Keep the original text key listener even for a numeric keyboard:
+            // a DigitsKeyListener would silently strip characters from pastes.
+            self.void(p, TEXT, c"setInputType", c"(I)V", &[int(text)])?;
+            if hint == text {
+                return Ok(());
+            }
+        }
+        // Change only the IME hint, not the listener, typeface or draft.
+        self.void(p, TEXT, c"setRawInputType", c"(I)V", &[int(hint)])
+    }
     fn text_style(&self, p: Obj, n: &Node) -> Result<()> {
         if matches!(n.kind, Kind::Button) {
             self.void(p, TEXT, c"setAllCaps", c"(Z)V", &[flag(false)])?;
@@ -301,14 +345,7 @@ impl<'a, 't> Jni<'a, 't> {
             // Drafts belong to App::pause; do not parcel unbounded text or
             // restore stale editor IDs over a different note after recreation.
             self.void(p, VIEW, c"setSaveEnabled", c"(Z)V", &[flag(false)])?;
-            self.void(p, TEXT, c"setSingleLine", c"(Z)V", &[flag(!n.multiline)])?;
-            self.void(
-                p,
-                TEXT,
-                c"setInputType",
-                c"(I)V",
-                &[int(if n.multiline { 0x20001 } else { 1 })],
-            )?;
+            self.editor_input(p, None, n)?;
             self.string(p, c"setHint", &n.hint)?;
             self.void(
                 p,
@@ -503,7 +540,11 @@ impl<'a, 't> Layout<'a, 't> {
                 if !matches!(&a.kind,Kind::Canvas(old) if old==drawing){self.screen.drawings.bind(&self.frame(),p,drawing,self.density,false)?;}
             }
             Kind::Edit | Kind::Button | Kind::Text => {
-                if matches!(b.kind, Kind::Edit) {
+                let editor = matches!(b.kind, Kind::Edit);
+                let mode_changed =
+                    editor && (a.input_type != b.input_type || a.multiline != b.multiline);
+                let search_changed = editor && ((a.search_action > 0) != (b.search_action > 0));
+                if editor {
                     if a.hint != b.hint {
                         j.string(p, c"setHint", &b.hint)?;
                     }
@@ -516,21 +557,11 @@ impl<'a, 't> Layout<'a, 't> {
                             &[int(((b.color & 0xffffff) | 0x88000000) as i32)],
                         )?;
                     }
-                    if (a.search_action > 0) != (b.search_action > 0) {
-                        self.frame().bind_search(p, b.search_action > 0)?;
-                        if j.focus_method(p, c"hasFocus")? {
-                            self.frame().restart_input(p)?;
-                        }
+                    if mode_changed {
+                        j.editor_input(p, Some(a), b)?;
                     }
-                    if a.multiline != b.multiline {
-                        j.void(p, TEXT, c"setSingleLine", c"(Z)V", &[flag(!b.multiline)])?;
-                        j.void(
-                            p,
-                            TEXT,
-                            c"setInputType",
-                            c"(I)V",
-                            &[int(if b.multiline { 0x20001 } else { 1 })],
-                        )?;
+                    if search_changed || a.input_type != b.input_type {
+                        self.frame().bind_search(p, b.search_action > 0, b.input_type == InputType::Uri)?;
                     }
                 }
                 if a.color != b.color {
@@ -548,10 +579,11 @@ impl<'a, 't> Layout<'a, 't> {
                     } | if b.multiline { 48 } else { 16 };
                     j.void(p, TEXT, c"setGravity", c"(I)V", &[int(gravity)])?;
                 }
-                if a.lines != b.lines {
+                // setSingleLine also resets the native line limit.
+                if a.lines != b.lines || (editor && a.multiline != b.multiline && b.lines > 0) {
                     let lines = if b.lines > 0 {
                         b.lines
-                    } else if matches!(b.kind, Kind::Edit) && !b.multiline {
+                    } else if editor && !b.multiline {
                         1
                     } else {
                         i32::MAX
@@ -576,9 +608,13 @@ impl<'a, 't> Layout<'a, 't> {
                 if (a.text != b.text
                     || a.spans != b.spans
                     || (a.mono != b.mono && !b.spans.is_empty()))
-                    && !(self.config && matches!(b.kind, Kind::Edit))
+                    && !(self.config && editor)
                 {
                     j.content(p, b)?;
+                }
+                // Refresh the active IME only after both its hint and action are final.
+                if (mode_changed || search_changed) && j.focus_method(p, c"hasFocus")? {
+                    self.frame().restart_input(p)?;
                 }
             }
             Kind::Image(pic) => {
@@ -804,8 +840,8 @@ impl<'a, 't> Layout<'a, 't> {
                 &[obj(self.keys)],
             )?;
         }
-        if n.search_action > 0 {
-            self.frame().bind_search(p, true)?;
+        if n.search_action > 0 || (matches!(n.kind, Kind::Edit) && n.input_type == InputType::Uri) {
+            self.frame().bind_search(p, n.search_action > 0, n.input_type == InputType::Uri)?;
         }
         self.extras(p,None,n)?;
         if !self.row && n.enabled && (n.pointer || (clickable && n.draggable)) {

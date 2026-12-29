@@ -9,6 +9,27 @@ use std::{
     },
 };
 
+/// Build the reverse DNS name for a [`RecordType::PTR`] query with [`Probe::dns`].
+/// For example, `192.0.2.8` becomes `8.2.0.192.in-addr.arpa`. IPv6 reverses
+/// all 32 hexadecimal digits, including zeros. No network access is involved.
+pub fn ptr_name(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(ip) => {
+            let [a, b, c, d] = ip.octets();
+            format!("{d}.{c}.{b}.{a}.in-addr.arpa")
+        }
+        IpAddr::V6(ip) => {
+            use std::fmt::Write as _;
+            let mut name = String::with_capacity(72);
+            for byte in ip.octets().into_iter().rev() {
+                let _ = write!(name, "{:x}.{:x}.", byte & 15, byte >> 4);
+            }
+            name.push_str("ip6.arpa");
+            name
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u16)]
 pub enum RecordType {
@@ -361,7 +382,7 @@ impl Probe<'_> {
         read(&mut msg)?;
         Ok(msg)
     }
-    /// Query the specified server directly. Use a reverse DNS name for PTR.
+    /// Query the specified server directly. Use [`ptr_name`] for an IP address lookup with PTR.
     /// A truncated UDP answer is retried over TCP within the same budget.
     /// Negative answers such as NXDOMAIN return a nonzero `rcode`, not an I/O error.
     /// ```no_run

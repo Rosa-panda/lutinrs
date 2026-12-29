@@ -42,7 +42,9 @@ another crate.
 | Partial list refresh, update visible rows | `ui::Ui::list_changed` `ui::App::row` | pass the current row count even if unchanged |
 | Draw a chart, align axis labels | `ui::Node::canvas` `ui::Canvas::polyline` `ui::Canvas::text_aligned` | give the canvas a height and an ID; text uses a baseline |
 | Update a live chart or dynamic canvas | `ui::Ui::set_canvas` `ui::Node::canvas` | for a canvas in `view()`, not an icon or a recycled list row |
-| Text input, search box | `ui::Node::edit` `ui::Ui::read` `ui::Node::search_action` | |
+| Text input, search box | `ui::Node::edit` `ui::Ui::read` `ui::Node::search_action` | use `ui::Node::on_edit` for live filtering |
+| URL, numeric or plain text keyboard | `ui::Node::input_type` `ui::InputType` | keyboard hint only; validate submitted text |
+| Highlight part of a text label | `ui::Node::rich` `ui::Span::background` `ui::Span::color` | style each run separately |
 | Back key, pages inside the app | `ui::App::back` `ui::Node::key` `ui::Ui::forget_page` | a different root `key` per page; scroll positions and drafts come back with it |
 | Pick a file, open a document | `ui::Ui::open_document` `ui::App::document` `native::DocumentImport` | may be a pipe; read it on a worker |
 | Export, save a file where the user wants | `ui::Ui::export_document` | write it under `files_dir()` first |
@@ -66,7 +68,11 @@ another crate.
 | Installed apps and icons | `ui::Ui::installed_apps` `ui::Node::app_icon` | `query_all_packages = true` |
 | Current network and Wi-Fi changes | `network::current` `network::watch` | `ACCESS_NETWORK_STATE`, optionally `ACCESS_WIFI_STATE` |
 | Server certificate chain, peer IP, resolution, TCP connect and TLS handshake timings | `network::inspect_tls` `network::TlsReport` | one connection on a worker thread, `INTERNET` |
+| HTTPS response status and download rate | `network::check_https` `network::WebMode` `network::WebReport` | one GET on a worker; pass `ctx.cancel_flag()`, `INTERNET` |
+| International domain names, IDN, parse HTTPS authority | `network::ascii_host` `network::ascii_https_url` `network::https_endpoint` | local conversion before DNS or TLS |
+| UTF-8, hex, URL component, Base64 and Base64URL conversion | `native::encoding::Encoding` | decode the source to bytes, then encode for the destination |
 | Ping, traceroute, ports, DNS, LAN discovery, speed test | `native::net_probe` | feature `socket-io`, `INTERNET` |
+| Round trip statistics and jitter, reverse DNS names | `native::net_probe::PingStats::from_samples` `native::net_probe::ptr_name` | feature `socket-io`; local calculations |
 | Capture this phone's traffic, VPN | `ui::Ui::request_vpn` `ui::Ui::start_vpn` `native::tun_relay::TunRelay` | `vpn = true`, feature `socket-io` |
 | Intercept, rewrite, answer or slow down that traffic | `native::tun_relay` `native::tun_relay::RelayHost` | same; decided per connection |
 | Root: capture every interface, send raw packets, firewall per app, rewrite packets | `native::root` | package `root_helper`; steps in the module docs |

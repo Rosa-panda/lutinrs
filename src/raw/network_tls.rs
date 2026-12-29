@@ -175,8 +175,11 @@ impl<'a, 't> Jni<'a, 't> {
         else {
             return Ok((None, None));
         };
+        self.session_info(session.ptr)
+    }
+    fn session_info(&self, session: Obj) -> Result<(Option<String>, Option<String>)> {
         let field = |getter: &CStr| {
-            string(self.object(session.ptr, SESSION, getter, c"()Ljava/lang/String;")?)
+            string(self.object(session, SESSION, getter, c"()Ljava/lang/String;")?)
         };
         let version = field(c"getProtocol")?;
         let suite = field(c"getCipherSuite")?;
@@ -184,6 +187,25 @@ impl<'a, 't> Jni<'a, 't> {
             (version != "NONE").then_some(version),
             (!suite.ends_with("_NULL_WITH_NULL_NULL")).then_some(suite),
         ))
+    }
+    fn presented_chain(&self, peer_chain: Obj) -> Result<Vec<Certificate>> {
+        let count = self.array_size(peer_chain, 32)?;
+        if count == 0 {
+            return Err(Error::NullResult("empty peer chain"));
+        }
+        let x509 = self.0.find_class(X509)?;
+        let mut chain = Vec::with_capacity(count);
+        let mut remaining = 2 << 20;
+        for i in 0..count {
+            let cert = self.element(peer_chain, i)?;
+            // SAFETY: SSLSession declares Certificate[], not X509Certificate[].
+            // Check each live element before using any X.509-specific getters.
+            if !unsafe { x509.is_instance(cert.ptr) }? {
+                return Err(Error::UnexpectedJavaType("X509Certificate"));
+            }
+            chain.push(self.certificate(cert.ptr, &mut remaining)?);
+        }
+        Ok(chain)
     }
     fn certificate(&self, p: Obj, remaining: &mut usize) -> Result<Certificate> {
         let principal = |name: &CStr| {
@@ -459,16 +481,7 @@ fn handshake(
         .chain
         .ok_or(Error::NullResult("peer chain"))?
         .local(j.0)?;
-    let count = j.array_size(peer_chain.0.ptr, 32)?;
-    if count == 0 {
-        return Err(Error::NullResult("empty peer chain").into());
-    }
-    let mut chain = Vec::with_capacity(count);
-    let mut remaining = 2 << 20;
-    for i in 0..count {
-        let cert = j.element(peer_chain.0.ptr, i)?;
-        chain.push(j.certificate(cert.ptr, &mut remaining)?);
-    }
+    let chain = j.presented_chain(peer_chain.0.ptr)?;
     Ok(TlsReport {
         peer,
         resolve_time,
@@ -480,6 +493,48 @@ fn handshake(
         validation,
     })
 }
+
+// Obtain only raw address bytes. Optional metadata must not cause a reverse
+// lookup, a second connection, or a failure of the main operation.
+pub(super) fn peer_address(j: &Jni<'_, '_>, tcp: Obj) -> Option<IpAddr> {
+    checked(
+        j.0,
+        j.object(tcp, TCP, c"getInetAddress", c"()Ljava/net/InetAddress;")
+            .and_then(|address| j.ip(address.ptr))
+            .map_err(Into::into),
+    )
+    .ok()
+}
+
+// Only called after a successful platform handshake with HTTPS identification.
+// The live session belongs to that socket; no inspector or trust callback is used.
+pub(super) fn verified_session(
+    j: &Jni<'_, '_>,
+    session: Obj,
+    peer: Option<IpAddr>,
+    resolve_time: Option<Duration>,
+    connect_time: Duration,
+    handshake_time: Duration,
+) -> net::Result<TlsReport> {
+    let (protocol, cipher_suite) = j.session_info(session)?;
+    let certificates = j.object(
+        session,
+        SESSION,
+        c"getPeerCertificates",
+        c"()[Ljava/security/cert/Certificate;",
+    )?;
+    Ok(TlsReport {
+        peer,
+        resolve_time,
+        connect_time,
+        handshake_time,
+        protocol,
+        cipher_suite,
+        chain: j.presented_chain(certificates.ptr)?,
+        validation: Validation::Trusted,
+    })
+}
+
 fn inspect(j: &Jni<'_, '_>, host: &str, port: u16, ip_literal: bool) -> net::Result<TlsReport> {
     if j.0.android_main_thread()?.is_some() {
         return Err(net::Error::WrongThread);
@@ -506,15 +561,7 @@ fn inspect(j: &Jni<'_, '_>, host: &str, port: u16, ip_literal: bool) -> net::Res
             &[obj(remote.ptr), int(10000)],
         )?;
         let connect_time = connecting.elapsed();
-        // Read only the connected socket's address bytes. A missing address
-        // must not trigger another lookup or prevent the TLS inspection.
-        let peer = checked(
-            j.0,
-            j.object(tcp.ptr, TCP, c"getInetAddress", c"()Ljava/net/InetAddress;")
-                .and_then(|address| j.ip(address.ptr))
-                .map_err(Into::into),
-        )
-        .ok();
+        let peer = peer_address(j, tcp.ptr);
         let socket = j.call(
             factory.ptr,
             c"javax/net/ssl/SSLSocketFactory",

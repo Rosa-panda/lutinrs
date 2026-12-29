@@ -78,11 +78,21 @@ pub enum FontWeight { Light = 300, #[default] Regular = 400, Medium = 500, Bold 
 pub struct Span {
     pub(crate) text: String,
     pub(crate) color: Option<u32>,
+    pub(crate) background: Option<u32>,
     pub(crate) weight: Option<FontWeight>,
 }
 impl Span {
-    pub fn new(text: impl Into<String>) -> Self { Self { text: text.into(), color: None, weight: None } }
+    pub fn new(text: impl Into<String>) -> Self {
+        Self { text: text.into(), color: None, background: None, weight: None }
+    }
     pub fn color(mut self, argb: u32) -> Self { self.color = Some(argb); self }
+    /// Paint an ARGB background behind just this run of [`Node::rich`] text.
+    /// Combine with [`Self::color`] for contrast. Unlike [`Node::background`],
+    /// this leaves the rest of the view, including its padding, untouched.
+    pub fn background(mut self, argb: u32) -> Self {
+        self.background = Some(argb);
+        self
+    }
     pub fn font_weight(mut self, weight: FontWeight) -> Self { self.weight = Some(weight); self }
     pub fn bold(self) -> Self { self.font_weight(FontWeight::Bold) }
 }
@@ -114,6 +124,24 @@ pub enum Align {
     Center,
     Right,
 }
+
+/// Keyboard hints for [`Node::edit`]. The keyboard decides which keys to show.
+/// These hints do not validate or filter the text; check the value on submit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InputType {
+    /// Normal text editing, the default.
+    #[default]
+    Text,
+    /// Code or filter expressions. Request no suggestions, autocorrection or capitalization.
+    Plain,
+    /// URLs, domain names or IP addresses, including IPv6. Requests URI punctuation
+    /// without dictionary suggestions, autocorrection or automatic capitalization.
+    Uri,
+    /// Unsigned integer keypad, for example for a port. A multiline editor uses
+    /// [`Self::Plain`] instead so the keyboard can still insert line breaks.
+    Number,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Update {
     /// Keep native state, including the keyboard, selection and scroll offset.
@@ -478,6 +506,7 @@ pub struct Node {
     pub(crate) list_divider: Option<(u32,i32,i32)>,
     pub(crate) mono: bool,
     pub(crate) multiline: bool,
+    pub(crate) input_type: InputType,
     pub(crate) search_action: i32,
     pub(crate) lines: i32,
     pub(crate) enabled: bool,
@@ -520,6 +549,7 @@ impl Node {
             list_divider: None,
             mono: false,
             multiline: false,
+            input_type: InputType::Text,
             search_action: 0,
             lines: 0,
             enabled: true,
@@ -598,6 +628,19 @@ impl Node {
             padding: Edges::symmetric(8, 10),
             ..Self::new(Kind::Edit)
         }
+    }
+    /// Choose the keyboard for an editor without replacing its draft. Ignored on
+    /// other nodes. Defaults to [`InputType::Text`].
+    ///
+    /// For a URL next to a submit button in a row, use
+    /// `Node::edit(1, "", "URL").input_type(InputType::Uri).width(0).weight(1.).search_action(2)`
+    /// and `Node::button(2, "Go").width(-2)`. The URL scrolls horizontally in the
+    /// remaining space. Search and the button both call [`App::click`] with ID 2.
+    pub fn input_type(mut self, input_type: InputType) -> Self {
+        if matches!(self.kind, Kind::Edit) {
+            self.input_type = input_type;
+        }
+        self
     }
     /// On a single-line editor, send Search or Enter to `App::click` with
     /// this positive action ID. Use `Ui::hide_keyboard` after a successful submit.

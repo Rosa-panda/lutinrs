@@ -67,6 +67,7 @@ fn changed(a: &Node, b: &Node) -> bool {
         || a.list_divider != b.list_divider
         || a.mono != b.mono
         || a.multiline != b.multiline
+        || a.input_type != b.input_type
         || a.search_action != b.search_action
         || a.lines != b.lines
         || a.enabled != b.enabled

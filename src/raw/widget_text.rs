@@ -116,10 +116,24 @@ impl<'a, 't> Jni<'a, 't> {
         Ok(())
     }
     pub(super) fn content(&self, p: Obj, n: &Node) -> Result<()> {
-        if n.spans.is_empty() {
-            return self.string(p, c"setText", &n.text);
-        }
         let s = new_key(self.0, &n.text)?;
+        if n.spans.is_empty() {
+            if n.on_edit && matches!(n.kind, Kind::Edit) {
+                // An edited() callback often echoes the live draft in view().
+                // Replacing the same Editable would reset selection and composition.
+                let live = self.object(p, TEXT, c"getText", c"()Ljava/lang/CharSequence;")?;
+                if self.bool_arg(
+                    s.ptr,
+                    c"java/lang/String",
+                    c"contentEquals",
+                    c"(Ljava/lang/CharSequence;)Z",
+                    obj(live.ptr),
+                )? {
+                    return Ok(());
+                }
+            }
+            return self.void(p, TEXT, c"setText", c"(Ljava/lang/CharSequence;)V", &[obj(s.ptr)]);
+        }
         let rich = self.construct(SPANNABLE, c"(Ljava/lang/CharSequence;)V", &[obj(s.ptr)])?;
         let mut start = 0;
         let numeric = self.0.android_api_level()? >= 28;
@@ -137,12 +151,13 @@ impl<'a, 't> Jni<'a, 't> {
                     &[obj(v.ptr), int(start), int(end), int(33)],
                 )
             };
-            if let Some(color) = span.color {
-                apply(self.construct(
-                    c"android/text/style/ForegroundColorSpan",
-                    c"(I)V",
-                    &[int(color as i32)],
-                )?)?;
+            for (class, color) in [
+                (c"android/text/style/ForegroundColorSpan", span.color),
+                (c"android/text/style/BackgroundColorSpan", span.background),
+            ] {
+                if let Some(argb) = color {
+                    apply(self.construct(class, c"(I)V", &[int(argb as i32)])?)?;
+                }
             }
             if let Some(weight) = span.weight {
                 let ty = c"android/text/style/TypefaceSpan";

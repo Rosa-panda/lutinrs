@@ -23,6 +23,7 @@ pub struct PingSample {
     /// None for a reply or silence; errors from the network count as lost.
     pub error: Option<ErrorKind>,
 }
+/// Round-trip statistics for one ping run. Lost probes have no RTT, not a zero RTT.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct PingStats {
     pub sent: u16,
@@ -30,6 +31,67 @@ pub struct PingStats {
     pub min: Option<Duration>,
     pub avg: Option<Duration>,
     pub max: Option<Duration>,
+    /// Mean absolute RTT difference between consecutive successful probes.
+    /// Loss or a sequence gap breaks a pair. `None` if there are no such pairs.
+    pub jitter: Option<Duration>,
+}
+impl PingStats {
+    /// Summarize completed samples from [`Probe::ping`] in callback order, including
+    /// a partial run after cancellation or an error. No network access is needed.
+    /// `sent` counts only supplied samples; missing sequence numbers are not counted
+    /// as losses. An empty slice gives the default stats. More than `u16::MAX`
+    /// samples cannot come from one run and return [`ErrorKind::InvalidInput`].
+    pub fn from_samples(samples: &[PingSample]) -> io::Result<Self> {
+        if samples.len() > usize::from(u16::MAX) {
+            return Err(input("单次 Ping 最多 65535 个样本，请按次分别统计"));
+        }
+        let mut totals = PingTotals::default();
+        for &sample in samples {
+            totals.push(sample);
+        }
+        Ok(totals.finish())
+    }
+}
+
+// Both callers supply at most u16::MAX samples. Wide sums also cover synthetic
+// samples with RTTs near Duration::MAX without overflowing or rounding each step.
+#[derive(Default)]
+struct PingTotals {
+    stats: PingStats,
+    rtt_ns: u128,
+    previous: Option<(u16, Duration)>,
+    delta_ns: u128,
+    pairs: u16,
+}
+impl PingTotals {
+    fn push(&mut self, sample: PingSample) {
+        self.stats.sent += 1;
+        let previous = self.previous.take();
+        let Some(rtt) = sample.rtt else { return };
+        self.stats.received += 1;
+        self.stats.min = Some(self.stats.min.unwrap_or(rtt).min(rtt));
+        self.stats.max = Some(self.stats.max.unwrap_or(rtt).max(rtt));
+        self.rtt_ns += rtt.as_nanos();
+        if let Some((seq, last)) = previous {
+            if seq.checked_add(1) == Some(sample.seq) {
+                self.delta_ns += rtt.abs_diff(last).as_nanos();
+                self.pairs += 1;
+            }
+        }
+        self.previous = Some((sample.seq, rtt));
+    }
+    fn finish(mut self) -> PingStats {
+        fn mean(sum: u128, count: u16) -> Option<Duration> {
+            let ns = sum.checked_div(u128::from(count))?;
+            Some(Duration::new(
+                (ns / 1_000_000_000) as u64,
+                (ns % 1_000_000_000) as u32,
+            ))
+        }
+        self.stats.avg = mean(self.rtt_ns, self.stats.received);
+        self.stats.jitter = mean(self.delta_ns, self.pairs);
+        self.stats
+    }
 }
 // Linux ping sockets supply the identifier and checksum (including IPv6 pseudo-header).
 pub(super) struct Echo {
@@ -119,14 +181,12 @@ impl Probe<'_> {
         if options.count == 0 || options.timeout.is_zero() {
             return Err(input("请指定非零次数和单次等待时间"));
         }
-        let mut stats = PingStats::default();
-        let mut sum = Duration::ZERO;
+        let mut totals = PingTotals::default();
         for seq in 1..=options.count {
             let next = self.deadline(options.interval)?;
             let until = self.deadline(options.timeout)?;
             let start = Instant::now();
             let echo = Echo::start(self, ip, seq, false)?;
-            stats.sent += 1;
             let mut sample = PingSample {
                 seq,
                 rtt: None,
@@ -135,20 +195,13 @@ impl Probe<'_> {
             while self.ready(Interest::read(&echo.socket), until)? {
                 match echo.received() {
                     Ok(false) => continue,
-                    Ok(true) => {
-                        let rtt = start.elapsed();
-                        sample.rtt = Some(rtt);
-                        stats.received += 1;
-                        sum += rtt;
-                        stats.min = Some(stats.min.unwrap_or(rtt).min(rtt));
-                        stats.max = Some(stats.max.unwrap_or(rtt).max(rtt));
-                        stats.avg = Some(sum / u32::from(stats.received));
-                    }
+                    Ok(true) => sample.rtt = Some(start.elapsed()),
                     Err(e) => sample.error = Some(e.kind()),
                 }
                 break;
             }
             drop(echo);
+            totals.push(sample);
             progress(sample);
             self.remaining()?;
             if seq < options.count {
@@ -157,7 +210,7 @@ impl Probe<'_> {
                 }
             }
         }
-        Ok(stats)
+        Ok(totals.finish())
     }
     /// Trace the route to a host, hop by hop, with UDP. A port-unreachable reply counts as arrival only from the target.
     /// ```no_run

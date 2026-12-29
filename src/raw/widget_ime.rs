@@ -32,14 +32,17 @@ impl<'a, 't> Frame<'a, 't> {
         slot.get().ok_or(Error::InvalidClassName)?.local(self.j.0)
     }
 
-    pub(super) fn bind_search(&self, view: Obj, enabled: bool) -> Result<()> {
+    pub(super) fn bind_search(&self, view: Obj, enabled: bool, uri: bool) -> Result<()> {
         let listener = enabled.then(|| self.search_listener()).transpose()?;
+        // EditorInfo.IME_FLAG_FORCE_ASCII asks for a keyboard capable of
+        // entering URL punctuation. It does not filter pasted text or IDNs.
+        let options = if enabled { SEARCH } else { 0 } | if uri { i32::MIN } else { 0 };
         self.j.void(
             view,
             TEXT,
             c"setImeOptions",
             c"(I)V",
-            &[int(if enabled { SEARCH } else { 0 })],
+            &[int(options)],
         )?;
         self.j.void(
             view,

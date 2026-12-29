@@ -1,9 +1,9 @@
-//! Observe the app's default Android network and inspect a single TLS peer.
+//! Observe the app's default Android network or inspect one TLS or HTTPS endpoint.
 //! No scanning, binding or change to system trust settings. In `ui_app!`, keep
 //! the subscription in your `App`; use `App::wake` to read a new snapshot.
 //! Declare `android.permission.ACCESS_NETWORK_STATE`, optionally
 //! `android.permission.ACCESS_WIFI_STATE` for Wi-Fi metrics, and
-//! `android.permission.INTERNET` for TLS. No location permission is requested.
+//! `android.permission.INTERNET` for TLS and HTTPS. No location permission is requested.
 //!
 //! ```
 //! use lutin_android_bridge::{network, ui::Ui};
@@ -41,6 +41,13 @@ pub enum Error {
     WrongThread,
     Permission(&'static str),
     InvalidEndpoint,
+    /// IDN conversion would change or discard input. Supply the exact ASCII A-label instead.
+    AmbiguousIdn,
+    InvalidUrl,
+    Busy,
+    Canceled,
+    Timeout,
+    InvalidResponse(&'static str),
     Limit(&'static str),
     Platform(String),
 }
@@ -51,12 +58,22 @@ impl std::fmt::Display for Error {
                 f.write_str("Use an Android ui_app! after Activity initialization")
             }
             Self::WrongThread => {
-                f.write_str("Run inspect_tls on a worker thread, not the Android UI thread")
+                f.write_str("Run inspect_tls or check_https on a worker thread, not the Android UI thread")
             }
             Self::Permission(p) => write!(f, "Declare {p} in the Android manifest"),
-            Self::InvalidEndpoint => {
-                f.write_str("Supply a DNS name or IP without a scheme or path, and a nonzero port")
-            }
+            Self::InvalidEndpoint => f.write_str(
+                "Supply one DNS name or IP without a scheme, credentials, port or path; pass a nonzero port separately when required",
+            ),
+            Self::AmbiguousIdn => f.write_str(
+                "Cannot convert this IDN unambiguously; enter its exact ASCII A-labels (xn--...) instead",
+            ),
+            Self::InvalidUrl => f.write_str(
+                "Supply one absolute ASCII https:// URL without credentials, fragments or spaces; percent-encode the path and query",
+            ),
+            Self::Busy => f.write_str("Wait for the active HTTPS check to finish or cancel it"),
+            Self::Canceled => f.write_str("HTTPS check canceled"),
+            Self::Timeout => f.write_str("HTTPS check timed out"),
+            Self::InvalidResponse(reason) => write!(f, "Invalid HTTP response: {reason}"),
             Self::Limit(what) => write!(f, "Android network data exceeds the limit for {what}"),
             Self::Platform(reason) => f.write_str(reason),
         }
@@ -248,6 +265,95 @@ pub struct TlsReport {
     pub chain: Vec<Certificate>,
     pub validation: Validation,
 }
+fn dns_name(host: &str) -> bool {
+    host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+}
+
+// Some system resolvers interpret shortened, octal or hex forms as IP
+// addresses. Never let an invalid numeric literal fall back to such a lookup.
+fn numeric_alias(host: &str) -> bool {
+    host.split('.').all(|part| {
+        part.bytes().all(|b| b.is_ascii_digit())
+            || part.strip_prefix("0x").or_else(|| part.strip_prefix("0X"))
+                .is_some_and(|s| s.bytes().all(|b| b.is_ascii_hexdigit()))
+    }) && host.parse::<std::net::Ipv4Addr>().is_err()
+}
+
+#[cfg(target_os = "android")]
+pub(crate) struct IdnName<'a>(pub &'a str);
+
+/// Convert a single host to ASCII locally, without DNS, I/O or permissions.
+/// Accepts IPv4 and IPv6 (optionally bracketed), returning a bare IP, or a
+/// DNS host with nonempty labels of at most 63 ASCII bytes, 253 bytes total.
+/// No scheme, credentials, port, path, trailing root dot or service labels.
+/// U+3002, U+FF0E and U+FF61 are recognized as label separators.
+///
+/// Non-ASCII labels require an initialized Android `ui_app!` and use
+/// `java.net.IDN` with STD3 rules. This is safe to call on the UI thread.
+/// Only labels that round-trip apart from simple case changes are accepted.
+/// For lossy or ambiguous mappings, use the exact ASCII A-label (`xn--...`)
+/// obtained from the domain owner. This does not check visual lookalikes.
+/// ```
+/// use lutin_android_bridge::network::ascii_host;
+/// let host = ascii_host("example\u{3002}com")?;
+/// assert_eq!(host, "example.com");
+/// # Ok::<(), lutin_android_bridge::network::Error>(())
+/// ```
+pub fn ascii_host(host: &str) -> Result<String> {
+    if host.len() > 1024 {
+        return Err(Error::InvalidEndpoint);
+    }
+    let name = host.replace(['\u{3002}', '\u{ff0e}', '\u{ff61}'], ".");
+    if let Ok(ip) = name.parse::<IpAddr>() {
+        return Ok(ip.to_string());
+    }
+    if let Some(ip) = name.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return ip.parse::<std::net::Ipv6Addr>()
+            .map(|v| v.to_string())
+            .map_err(|_| Error::InvalidEndpoint);
+    }
+    let ascii = if name.is_ascii() {
+        name
+    } else {
+        // Reject IDNA deviations and Nameprep's mapped-to-nothing characters
+        // independently of the platform version. Check other losses on decode.
+        if name.chars().any(|c| matches!(c,
+            '\u{df}' | '\u{1e9e}' | '\u{3c2}' | '\u{ad}' | '\u{34f}' | '\u{1806}'
+            | '\u{180b}'..='\u{180d}' | '\u{200b}'..='\u{200d}' | '\u{2060}'
+            | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+        )) {
+            return Err(Error::AmbiguousIdn);
+        }
+        if name.chars().count() > 253 || name.split('.').any(|label| {
+            label.is_empty() || label.chars().count() > 63
+                || label.starts_with('-') || label.ends_with('-')
+                || label.chars().any(|c| c.is_control() || c.is_whitespace()
+                    || (c.is_ascii() && !c.is_ascii_alphanumeric() && c != '-'))
+        }) {
+            return Err(Error::InvalidEndpoint);
+        }
+        #[cfg(target_os = "android")]
+        {
+            IdnName(&name).encode()?
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            return Err(Error::Unsupported);
+        }
+    };
+    if !dns_name(&ascii) || numeric_alias(&ascii) {
+        return Err(Error::InvalidEndpoint);
+    }
+    Ok(ascii)
+}
+
 /// Perform one TLS handshake on a worker thread. Requires INTERNET. Android
 /// checks the certificate chain and host; invalid certificates are diagnostic
 /// data, never a usable connection. No application data is sent. Connect and
@@ -261,19 +367,7 @@ pub struct TlsReport {
 /// ```
 pub fn inspect_tls(host: &str, port: u16) -> Result<TlsReport> {
     let ip = host.parse::<IpAddr>().is_ok();
-    if port == 0
-        || (!ip
-            && (host.len() > 253
-                || host.split('.').any(|label| {
-                    label.is_empty()
-                        || label.len() > 63
-                        || label.starts_with('-')
-                        || label.ends_with('-')
-                        || !label
-                            .bytes()
-                            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
-                })))
-    {
+    if port == 0 || (!ip && !dns_name(host)) {
         return Err(Error::InvalidEndpoint);
     }
     #[cfg(target_os = "android")]
@@ -282,6 +376,244 @@ pub fn inspect_tls(host: &str, port: u16) -> Result<TlsReport> {
     }
     #[cfg(not(target_os = "android"))]
     {
+        Err(Error::Unsupported)
+    }
+}
+
+/// Maximum response payload sampled by one [`WebMode::Download`] (bytes).
+/// ```
+/// use lutin_android_bridge::network::WEB_BYTE_LIMIT;
+/// let mebibytes = WEB_BYTE_LIMIT / (1 << 20);
+/// ```
+pub const WEB_BYTE_LIMIT: u64 = 8 << 20;
+
+/// Overall budget for one [`check_https`], including connection setup.
+/// ```
+/// use lutin_android_bridge::network::WEB_TIME_LIMIT;
+/// let seconds = WEB_TIME_LIMIT.as_secs();
+/// ```
+pub const WEB_TIME_LIMIT: Duration = Duration::from_secs(15);
+
+/// Both modes make one GET (INTERNET). Only choose `Download` on explicit request.
+/// ```
+/// use lutin_android_bridge::network::WebMode;
+/// let headers_only = WebMode::Status;
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebMode {
+    /// Stop at the response headers; do not consume the body.
+    Status,
+    /// Sample a successful response up to the byte and time limits, discarding data.
+    Download,
+}
+
+/// How a requested body sample ended. A limit is not an I/O failure.
+/// ```
+/// use lutin_android_bridge::network::DownloadStop;
+/// let finished = DownloadStop::Complete;
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DownloadStop {
+    Complete,
+    ByteLimit,
+    TimeLimit,
+    /// Invalid framing, premature EOF or an I/O failure after the headers.
+    Interrupted(String),
+}
+
+/// Measured response payload, excluding HTTP headers and chunk framing.
+/// The clock runs from sending the GET through the sample, including the wait
+/// for the first byte but excluding DNS, TCP and TLS setup. No body is retained.
+/// ```
+/// use lutin_android_bridge::network::DownloadSample;
+/// fn received(s: &DownloadSample) -> u64 { s.bytes }
+/// ```
+#[derive(Debug, Clone)]
+pub struct DownloadSample {
+    pub bytes: u64,
+    pub elapsed: Duration,
+    pub stop: DownloadStop,
+}
+impl DownloadSample {
+    /// Effective payload bytes per second, not a link speed. No estimate for
+    /// an empty sample or a zero clock interval. Check `stop` for partial data.
+    /// ```
+    /// use lutin_android_bridge::network::DownloadSample;
+    /// fn kib_per_sec(s: &DownloadSample) -> Option<f64> {
+    ///     s.bytes_per_second().map(|n| n / 1024.)
+    /// }
+    /// ```
+    pub fn bytes_per_second(&self) -> Option<f64> {
+        (self.bytes != 0 && !self.elapsed.is_zero())
+            .then(|| self.bytes as f64 / self.elapsed.as_secs_f64())
+    }
+}
+
+/// A closed HTTPS exchange. Non-2xx responses are reports, not transport errors.
+/// Header values are untrusted text, not instructions to open another address.
+/// ```
+/// use lutin_android_bridge::network::WebReport;
+/// fn successful(r: &WebReport) -> bool { (200..300).contains(&r.status) }
+/// ```
+#[derive(Debug, Clone)]
+pub struct WebReport {
+    /// The URL supplied by the caller, including any query string.
+    pub url: String,
+    pub status: u16,
+    /// From the start of the operation through the final response headers.
+    pub elapsed: Duration,
+    pub content_type: Option<String>,
+    /// Declared Content-Length, never used as the number of bytes transferred.
+    pub content_length: Option<u64>,
+    /// Location as sent, possibly relative. Never followed.
+    pub location: Option<String>,
+    /// Peer certificates and stage timings from this same verified session.
+    /// `None` means session metadata could not be read, not a trust bypass.
+    /// Failed TLS verification always prevents the GET and returns an error.
+    pub tls: Option<TlsReport>,
+    /// Only for `Download` on 2xx responses other than 204 and 205.
+    pub download: Option<DownloadSample>,
+}
+
+#[cfg(target_os = "android")]
+pub(crate) struct WebRequest<'a> {
+    pub url: &'a str,
+    pub host: &'a str,
+    pub port: u16,
+    pub get: String,
+    pub mode: WebMode,
+}
+
+fn web_origin(authority: &str) -> Result<(&str, u16)> {
+    let (host, suffix) = if let Some(literal) = authority.strip_prefix('[') {
+        let (ip, rest) = literal.split_once(']').ok_or(Error::InvalidUrl)?;
+        ip.parse::<std::net::Ipv6Addr>().map_err(|_| Error::InvalidUrl)?;
+        (ip, rest)
+    } else {
+        let (host, rest) = authority.split_at(authority.find(':').unwrap_or(authority.len()));
+        if !dns_name(host) || numeric_alias(host) {
+            return Err(Error::InvalidUrl);
+        }
+        (host, rest)
+    };
+    let port = if suffix.is_empty() {
+        443
+    } else {
+        suffix.strip_prefix(':')
+            .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|s| s.parse::<u16>().ok())
+            .filter(|p| *p != 0)
+            .ok_or(Error::InvalidUrl)?
+    };
+    Ok((host, port))
+}
+
+/// Validate a URL using the same rules as [`check_https`] and borrow its host
+/// without IPv6 brackets. The port defaults to 443. No DNS, I/O or permission.
+/// ```
+/// use lutin_android_bridge::network::https_endpoint;
+/// assert_eq!(https_endpoint("https://[::1]:8443/path").unwrap(), ("::1", 8443));
+/// ```
+pub fn https_endpoint(url: &str) -> Result<(&str, u16)> {
+    let (host, port, ..) = https_parts(url)?;
+    Ok((host, port))
+}
+
+/// Normalize only the host of an absolute HTTPS URL, without making a request.
+/// Use the result for [`https_endpoint`] or [`check_https`]. Only the host may
+/// contain non-ASCII input; the port, path and query are preserved byte for byte
+/// and the complete result must pass the original strict ASCII URL validation.
+/// Credentials and fragments are not accepted. Requires no permission; see
+/// [`ascii_host`] for Android requirements and ambiguous IDN mappings.
+/// ```
+/// use lutin_android_bridge::network::ascii_https_url;
+/// let url = ascii_https_url("https://example\u{ff0e}com:8443/a%20b?q=1")?;
+/// assert_eq!(url, "https://example.com:8443/a%20b?q=1");
+/// # Ok::<(), lutin_android_bridge::network::Error>(())
+/// ```
+pub fn ascii_https_url(url: &str) -> Result<String> {
+    let (authority, _) = https_authority(url)?;
+    let mut result = url.to_owned();
+    // Never split or rewrite bracketed IPs, and never map port or URL syntax.
+    if !authority.is_ascii() && !authority.starts_with('[') {
+        let host = authority.split_once(':').map_or(authority, |(host, _)| host);
+        let ascii = ascii_host(host).map_err(|e| match e {
+            Error::InvalidEndpoint => Error::InvalidUrl,
+            other => other,
+        })?;
+        let start = "https://".len();
+        result.replace_range(start..start + host.len(), &ascii);
+    }
+    https_endpoint(&result)?;
+    Ok(result)
+}
+
+fn https_authority(url: &str) -> Result<(&str, &str)> {
+    if url.len() > 8192 {
+        return Err(Error::Limit("HTTPS URL (8192 bytes)"));
+    }
+    let rest = url.split_once("://")
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("https"))
+        .map(|(_, rest)| rest)
+        .ok_or(Error::InvalidUrl)?;
+    Ok(rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len())))
+}
+
+fn https_parts(url: &str) -> Result<(&str, u16, &str, &str)> {
+    let (authority, resource) = https_authority(url)?;
+    let (host, port) = web_origin(authority)?;
+    let mut input = resource.bytes();
+    while let Some(b) = input.next() {
+        if b == b'%' {
+            if !(0..2).all(|_| input.next().is_some_and(|c| c.is_ascii_hexdigit())) {
+                return Err(Error::InvalidUrl);
+            }
+        } else if !b.is_ascii_graphic() || b"\"#<>\\^`{|}".contains(&b) {
+            return Err(Error::InvalidUrl);
+        }
+    }
+    Ok((host, port, authority, resource))
+}
+
+/// Check one user-selected HTTPS URL on a worker thread (INTERNET, Android
+/// `ui_app!`). Supply an absolute ASCII URL of at most 8192 bytes with a DNS
+/// name (IDNs as A-labels), IPv4 or bracketed IPv6, optional port, and a
+/// percent-encoded path/query. No userinfo or fragments. Queries are sent as
+/// supplied and included in the report; do not put secrets in them.
+///
+/// Uses Android's TLS trust and HTTPS host checks before sending a direct
+/// HTTP/1.1 GET. No cookies, authentication, redirects, retries, caching or
+/// files. `Status` stops at the headers (up to 64 KiB; transport buffers may
+/// read ahead). `Download` discards up to [`WEB_BYTE_LIMIT`] payload bytes;
+/// transfer framing is bounded separately. No content decoding is performed.
+///
+/// One check at a time; overlapping calls return [`Error::Busy`]. Set `cancel`
+/// (e.g. `TaskContext::cancel_flag`) to stop with [`Error::Canceled`]. The
+/// [`WEB_TIME_LIMIT`] deadline covers setup and sampling. Android DNS may
+/// return later; no connection is started after cancellation or expiry.
+/// ```no_run
+/// use lutin_android_bridge::network::{check_https, WebMode};
+/// use std::sync::atomic::AtomicBool;
+/// let task = std::thread::spawn(|| {
+///     check_https("https://example.com/", WebMode::Status, &AtomicBool::new(false))
+/// });
+/// ```
+pub fn check_https(url: &str, mode: WebMode, cancel: &AtomicBool) -> Result<WebReport> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(Error::Canceled);
+    }
+    let (host, port, authority, resource) = https_parts(url)?;
+    #[cfg(target_os = "android")]
+    {
+        let slash = if resource.starts_with('/') { "" } else { "/" };
+        let get = format!(
+            "GET {slash}{resource} HTTP/1.1\r\nHost: {authority}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
+        );
+        WebRequest { url, host, port, get, mode }.run(cancel)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (host, port, authority, resource, mode);
         Err(Error::Unsupported)
     }
 }
