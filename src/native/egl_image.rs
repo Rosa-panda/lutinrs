@@ -182,6 +182,14 @@ fn extension_api_cached<T: Copy, E>(
 }
 
 #[derive(Clone, Copy)]
+pub(super) struct ImageImportApi {
+    get_native: GetNative,
+    create: CreateImage,
+    destroy: DestroyImage,
+    bind_image: BindImage,
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct WaitFenceApi {
     create: CreateSync,
     destroy: DestroySync,
@@ -319,17 +327,18 @@ impl CurrentEgl<'_, '_, '_> {
         if !self.supports_hardware_texture()? {
             return Err(EglImageError::Unsupported);
         }
-        // Exact public Khronos extension prototypes, no arbitrary symbol API.
-        let get_native = unsafe {
-            core::mem::transmute::<Proc, GetNative>(proc(c"eglGetNativeClientBufferANDROID")?)
-        };
-        let create =
-            unsafe { core::mem::transmute::<Proc, CreateImage>(proc(c"eglCreateImageKHR")?) };
-        let destroy =
-            unsafe { core::mem::transmute::<Proc, DestroyImage>(proc(c"eglDestroyImageKHR")?) };
-        let bind_image = unsafe {
-            core::mem::transmute::<Proc, BindImage>(proc(c"glEGLImageTargetTexture2DOES")?)
-        };
+        // As with wait imports, check current context and advertised
+        // extensions above on every call. Reuse only the successful exact
+        // public Khronos entry points under the owned context.
+        let ImageImportApi { get_native, create, destroy, bind_image } =
+            extension_api_cached(self.image_import_api_cache(), || {
+                Ok::<_, EglImageError>(ImageImportApi {
+                    get_native: unsafe { core::mem::transmute::<Proc, GetNative>(proc(c"eglGetNativeClientBufferANDROID")?) },
+                    create: unsafe { core::mem::transmute::<Proc, CreateImage>(proc(c"eglCreateImageKHR")?) },
+                    destroy: unsafe { core::mem::transmute::<Proc, DestroyImage>(proc(c"eglDestroyImageKHR")?) },
+                    bind_image: unsafe { core::mem::transmute::<Proc, BindImage>(proc(c"glEGLImageTargetTexture2DOES")?) },
+                })
+            })?;
         let native = unsafe { get_native(buffer.as_raw().as_ptr().cast_const()) };
         if native.is_null() {
             return Err(egl_error("eglGetNativeClientBufferANDROID"));

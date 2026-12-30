@@ -355,6 +355,7 @@ impl<'d> EglConfig<'d> {
             poisoned: false,
             hardware_texture: None,
             sync_wait_api: OnceCell::new(),
+            image_import_api: OnceCell::new(),
         })
     }
     pub fn pbuffer(&self, width: i32, height: i32) -> Result<EglSurface<'d, 'static>, EglError> {
@@ -449,6 +450,7 @@ pub struct EglContext<'d> {
     poisoned: bool,
     hardware_texture: Option<super::egl_image::TextureOwner>,
     sync_wait_api: OnceCell<super::egl_image::WaitFenceApi>,
+    image_import_api: OnceCell<super::egl_image::ImageImportApi>,
 }
 impl<'d> EglContext<'d> {
     /// Bind an owned context and surface for native GL rendering on this
@@ -514,6 +516,10 @@ pub struct CurrentEgl<'a, 'd, 'w> {
     bound: bool,
 }
 impl CurrentEgl<'_, '_, '_> {
+    pub(super) fn image_import_api_cache(&self) -> &OnceCell<super::egl_image::ImageImportApi> {
+        &self.context.image_import_api
+    }
+
     pub(super) fn sync_wait_api_cache(&self) -> &OnceCell<super::egl_image::WaitFenceApi> {
         &self.context.sync_wait_api
     }
