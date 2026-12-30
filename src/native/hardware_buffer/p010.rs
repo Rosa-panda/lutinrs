@@ -178,17 +178,19 @@ impl P010HardwareBuffer {
         let (mut lock, [luma, cb, _]) = self.lock(CPU_WRITE_OFTEN)?;
         lock.owner.read_ready = false;
         for (row, codes) in y.chunks_exact(w).enumerate() {
-            for (x, &code) in codes.iter().enumerate() {
-                // SAFETY: exclusive write lock, each index is inside this plane.
-                unsafe { luma.write(x, row, code) };
-            }
+            let (pairs, tail) = codes.as_chunks::<2>();
+            // P010 allocation dimensions are even.
+            debug_assert!(tail.is_empty());
+            // SAFETY: checked_planes requires a two-byte luma pixel stride and
+            // the exclusive lock covers the complete visible row.
+            unsafe { luma.write_pair_row(row, pairs) };
         }
         for (row, codes) in uv.chunks_exact(w / 2).enumerate() {
             // SAFETY: checked_planes requires interleaved P010 chroma,
             // equal row stride, four-byte pixel stride and Cr at Cb + 2.
             // The exclusive lock covers every complete Cb/Cr pair, and
             // all input codes were validated before the lock.
-            unsafe { cb.write_chroma_row(row, codes) };
+            unsafe { cb.write_pair_row(row, codes) };
         }
         lock.finish()?;
         lock.owner.read_ready = true;
@@ -308,6 +310,7 @@ impl CheckedPlane {
         };
         u16::from_le(word) >> 6
     }
+    #[cfg(test)]
     unsafe fn write(self, x: usize, y: usize, code: u16) {
         let offset = y * self.row + x * self.pixel;
         // SAFETY: callers bound coordinates to a writable active word.
@@ -320,14 +323,14 @@ impl CheckedPlane {
         };
     }
 
-    /// Write complete interleaved 16-bit Cb/Cr words with one unaligned
+    /// Write pairs of adjacent 16-bit P010 words with one unaligned
     /// store per pair. No row padding is initialized or exposed.
     ///
     /// # Safety
-    /// The plane is the Cb half of the checked semiplanar P010 mapping
-    /// with adjacent Cr, and this whole row of pairs is exclusively
-    /// writable. Each numerical input code is ten-bit.
-    unsafe fn write_chroma_row(self, y: usize, codes: &[[u16; 2]]) {
+    /// The plane is checked, tightly adjacent luma words or the Cb half
+    /// of the checked semiplanar P010 mapping with adjacent Cr, and this
+    /// whole row of pairs is exclusively writable. Each input is ten-bit.
+    unsafe fn write_pair_row(self, y: usize, codes: &[[u16; 2]]) {
         let row = unsafe { self.data.as_ptr().add(y * self.row) };
         for (x, &[u, v]) in codes.iter().enumerate() {
             let pair = (u32::from(u) << 6) | (u32::from(v) << 22);
@@ -458,17 +461,18 @@ impl P010HardwareRead<'_> {
 
 #[cfg(test)]
 #[test]
-fn paired_chroma_writes_preserve_both_words_and_untouched_padding() {
+fn paired_p010_writes_preserve_both_words_and_untouched_padding() {
     for width in [2, 8, 32] {
         for height in [2, 6] {
             for padding in [0, 2, 16] {
                 for base in 0..4 {
                     let stride = width * 2 + padding;
-                    let mut y = vec![0xaa; stride * height];
+                    let mut y = vec![0xaa; stride * height + base + 4];
+                    let mut y_paired = y.clone();
                     let mut previous = vec![0xbb; base + stride * (height / 2) + 4];
                     let mut paired = previous.clone();
                     let planes = |y: &mut [u8], uv: &mut [u8]| {
-                        let y = y.as_mut_ptr();
+                        let y = unsafe { y.as_mut_ptr().add(base) };
                         let uv = uv.as_mut_ptr();
                         let plane = |data, pixel_stride| RawPlane {
                             data, pixel_stride, row_stride: stride as u32,
@@ -480,8 +484,19 @@ fn paired_chroma_writes_preserve_both_words_and_untouched_padding() {
                             plane(core::ptr::null_mut(), 0),
                         ] }, width, height).unwrap()
                     };
-                    let [_, cb, cr] = planes(&mut y, &mut previous);
-                    let [_, packed, other] = planes(&mut y, &mut paired);
+                    let [luma, cb, cr] = planes(&mut y, &mut previous);
+                    let [packed_luma, packed, other] = planes(&mut y_paired, &mut paired);
+                    for row in 0..height {
+                        let codes: Vec<_> = (0..width).map(|x| ((x * 47 + row * 19) % 1024) as u16).collect();
+                        for (x, &code) in codes.iter().enumerate() {
+                            unsafe { luma.write(x, row, code) };
+                        }
+                        unsafe { packed_luma.write_pair_row(row, codes.as_chunks::<2>().0) };
+                        for (x, &code) in codes.iter().enumerate() {
+                            assert_eq!(unsafe { packed_luma.read(x, row) }, code);
+                        }
+                    }
+                    assert_eq!(y_paired, y);
                     for row in 0..height / 2 {
                         let codes: Vec<_> = (0..width / 2)
                             .map(|x| [((x * 17 + row * 23) % 1024) as u16,
@@ -490,7 +505,7 @@ fn paired_chroma_writes_preserve_both_words_and_untouched_padding() {
                         for (x, &[u, v]) in codes.iter().enumerate() {
                             unsafe { cb.write(x, row, u); cr.write(x, row, v) };
                         }
-                        unsafe { packed.write_chroma_row(row, &codes) };
+                        unsafe { packed.write_pair_row(row, &codes) };
                         for (x, &[u, v]) in codes.iter().enumerate() {
                             assert_eq!(unsafe { packed.read(x, row) }, u);
                             assert_eq!(unsafe { other.read(x, row) }, v);
