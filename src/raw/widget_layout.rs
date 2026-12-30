@@ -472,7 +472,7 @@ impl<'a, 't> Layout<'a, 't> {
     fn dimension(&self, dp: i32) -> JValue {
         int(match dp {
             Node::HAIRLINE => 1,
-            ..0 => dp.max(-2),
+            _ if dp < 0 => dp.max(-2),
             _ => self.px(dp),
         })
     }
@@ -658,10 +658,8 @@ impl<'a, 't> Layout<'a, 't> {
                     self.frame().bind_icon(p, pkg)?;
                 }
             }
-            Kind::List { count, .. } => {
-                if !matches!(a.kind,Kind::List{count:n,..} if n==*count) {
-                    self.frame().change_list(b.id, *count);
-                }
+            Kind::List { count, .. } if !matches!(a.kind, Kind::List { count: n, .. } if n == *count) => {
+                self.frame().change_list(b.id, *count);
             }
             _ => {}
         }

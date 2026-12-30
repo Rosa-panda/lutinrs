@@ -1,6 +1,6 @@
 //! Application-only, unnamed pair for public NDK hardware buffer flattening.
 use super::{
-    super::descriptor_channel::owned_packet_pair, status, AHardwareBuffer_describe,
+    super::packet_pair::owned_packet_pair, status, AHardwareBuffer_describe,
     AHardwareBuffer_release, Buffer, BufferLayout, Description, HardwareBuffer,
     HardwareBufferError, PixelFormat,
 };

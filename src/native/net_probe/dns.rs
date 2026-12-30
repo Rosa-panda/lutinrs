@@ -108,32 +108,27 @@ pub struct DnsAnswer {
     pub tcp: bool,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn compressed_answer_respects_record_end_and_rejects_loops() {
-        let q = question(7, "example.test.", RecordType::CNAME).unwrap();
-        let mut msg = q.clone();
-        msg[2] = 0x81;
-        msg[7] = 1;
-        let rr = msg.len();
-        msg.extend([192, 12, 0, 5, 0, 1, 0, 0, 0, 60, 0, 4, 1, b'a', 192, 12]);
-        let parse = |bytes: &[u8]| header(bytes, &q)?.0.record();
-        assert_eq!(
-            parse(&msg).unwrap().data,
-            RecordData::CNAME("a.example.test".into())
-        );
-        for n in 0..msg.len() {
-            assert!(parse(&msg[..n]).is_err());
-        }
-        msg[rr + 11] = 3;
-        assert!(parse(&msg).is_err());
-        msg[rr + 11] = 4;
-        msg[rr + 1] = rr as u8;
-        assert!(parse(&msg).is_err());
+#[test]
+fn compressed_answer_respects_record_end_and_rejects_loops() {
+    let q = question(7, "example.test.", RecordType::CNAME).unwrap();
+    let mut msg = q.clone();
+    msg[2] = 0x81;
+    msg[7] = 1;
+    let rr = msg.len();
+    msg.extend([192, 12, 0, 5, 0, 1, 0, 0, 0, 60, 0, 4, 1, b'a', 192, 12]);
+    let parse = |bytes: &[u8]| header(bytes, &q)?.0.record();
+    assert_eq!(
+        parse(&msg).unwrap().data,
+        RecordData::CNAME("a.example.test".into())
+    );
+    for n in 0..msg.len() {
+        assert!(parse(&msg[..n]).is_err());
     }
+    msg[rr + 11] = 3;
+    assert!(parse(&msg).is_err());
+    msg[rr + 11] = 4;
+    msg[rr + 1] = rr as u8;
+    assert!(parse(&msg).is_err());
 }
 
 fn malformed() -> io::Error {
