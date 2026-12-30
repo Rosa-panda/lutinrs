@@ -1832,6 +1832,7 @@ extern "system" fn Java_JniSmoke_appInfo(
         unsafe { env.app_info(NonNull::new(context).unwrap()) }.unwrap();
     let ok = actual.package_name == "dev.lutinrs.fixture"
         && actual.target_sdk == 35
+        && actual.debuggable
         && if legacy != 0 {
             actual.version_name.is_none() && actual.version_code == 7
         } else {
