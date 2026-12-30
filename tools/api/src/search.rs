@@ -191,16 +191,23 @@ pub fn search(index: &Index, query: &str) -> (Vec<(usize, f32)>, Vec<String>) {
     (ranked, missing)
 }
 
+fn matches_path_suffix(candidate: &str, wanted: &str, fold: bool) -> bool {
+    let candidate = candidate.as_bytes();
+    let wanted = wanted.as_bytes();
+    let Some(at) = candidate.len().checked_sub(wanted.len()) else { return false };
+    let (prefix, suffix) = candidate.split_at(at);
+    (prefix.is_empty() || prefix.ends_with(b"::"))
+        && if fold { suffix.eq_ignore_ascii_case(wanted) } else { suffix == wanted }
+}
+
 /// Items whose path ends with `path`; exact case first.
 pub fn find(index: &Index, path: &str) -> Vec<usize> {
     let wanted = path.trim().trim_end_matches("()").trim_end_matches('!');
     let wanted = wanted.strip_prefix(super::index::CRATE).unwrap_or(wanted).trim_start_matches("::");
     if wanted.is_empty() || wanted.contains(char::is_whitespace) { return Vec::new() }
     let matches = |fold: bool| -> Vec<usize> {
-        index.public().filter(|(_, i)| i.paths.iter().any(|p| {
-            let (p, w) = if fold { (p.to_ascii_lowercase(), wanted.to_ascii_lowercase()) } else { (p.clone(), wanted.to_string()) };
-            p == w || p.ends_with(&format!("::{w}"))
-        })).map(|(id, _)| id).collect()
+        index.public().filter(|(_, i)| i.paths.iter()
+            .any(|p| matches_path_suffix(p, wanted, fold))).map(|(id, _)| id).collect()
     };
     let full: Vec<usize> = index.public().filter(|(_, i)| i.paths.iter().any(|p| p == wanted)).map(|(id, _)| id).collect();
     if !full.is_empty() { return full }
@@ -330,6 +337,28 @@ mod scoring_storage_tests {
             total * f32::powf(matched / concepts.len().max(1) as f32, 1.5)
         }).collect();
         assert!(actual.iter().zip(&reference).all(|(a, b)| a.to_bits() == b.to_bits()));
+    }
+
+    #[test]
+    fn borrowed_path_suffix_preserves_literal_and_ascii_fold_matches() {
+        let names = ["", "X", "x", "::X", "AX", "a:X", "ns::X", "ns::x",
+            "ns::AX", "ns::ÄX", "ns::äx", "中::功能", "😀::X", "ns::", "::::"];
+        for candidate in names {
+            for wanted in names {
+                for fold in [false, true] {
+                    let (p, w) = if fold {
+                        (candidate.to_ascii_lowercase(), wanted.to_ascii_lowercase())
+                    } else {
+                        (candidate.to_owned(), wanted.to_owned())
+                    };
+                    assert_eq!(
+                        matches_path_suffix(candidate, wanted, fold),
+                        p == w || p.ends_with(&format!("::{w}")),
+                        "{candidate:?}, {wanted:?}, fold={fold}",
+                    );
+                }
+            }
+        }
     }
 
     #[test]
