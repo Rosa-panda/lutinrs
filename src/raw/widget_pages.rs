@@ -163,7 +163,7 @@ impl Frame<'_, '_> {
                 // already declared its text. Others only exist in the view.
                 (Kind::Edit,Value::Edit{declared,draft,start,end}) if config || n.text==draft || (n.text==declared && !n.on_edit)=>{
                     if draft!=n.text {self.j.string(p,c"setText",&draft)?;}
-                    if start>=0 && end>=0 && (start.max(end) as usize)<=draft.encode_utf16().count(){self.j.void(p,EDIT,c"setSelection",c"(II)V",&[int(start),int(end)])?;}
+                    if crate::ui::utf16::selection_fits(&draft,start,end){self.j.void(p,EDIT,c"setSelection",c"(II)V",&[int(start),int(end)])?;}
                 }
                 // `first_row` on a page that is opened again is a new request.
                 (Kind::List{count,first:wanted,..},Value::List(first,offset)) if *count>0 && (config || *wanted==0)=>self.j.void(p,c"android/widget/ListView",c"setSelectionFromTop",c"(II)V",&[int(first.min(*count-1).min(i32::MAX as u32) as i32),int(offset)])?,
