@@ -74,6 +74,26 @@ impl core::fmt::Display for LoopError {
 }
 impl std::error::Error for LoopError {}
 
+// A native error can coincide with a wake. Acknowledge the generation
+// only when the caller actually receives a PollOutcome.
+#[cfg(any(target_os = "android", test))]
+pub(super) fn complete_poll(
+    observed: &mut usize,
+    before: usize,
+    after: usize,
+    event: Result<PollEvent, LoopError>,
+) -> Result<PollOutcome, LoopError> {
+    let event = event?;
+    let wake_observed = after != *observed || before != *observed;
+    *observed = after;
+    Ok(PollOutcome { event, wake_observed })
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(super) fn poll_millis_for_wake(observed: usize, before: usize, timeout: i32) -> i32 {
+    if before != observed { 0 } else { timeout }
+}
+
 #[cfg(any(target_os = "android", test))]
 pub(super) fn native_poll_timeout(timeout: core::time::Duration) -> Result<i32, LoopError> {
     i32::try_from(timeout.as_nanos().div_ceil(1_000_000))
@@ -110,4 +130,28 @@ mod tests {
         assert!(!flags.writable() && !flags.invalid());
         assert_eq!(flags.raw(), 13);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn failed_native_poll_does_not_acknowledge_an_undelivered_wake() {
+    let err = LoopError::Native { operation: "ALooper_pollOnce", code: -4 };
+    for (before,after) in [(7,8),(8,8),(8,9)] {
+        let mut observed=7;
+        assert_eq!(complete_poll(&mut observed,before,after,Err(err)),Err(err));
+        assert_eq!(observed,7);
+        assert_eq!(poll_millis_for_wake(observed,after,123),0);
+        assert_eq!(complete_poll(&mut observed,after,after,Ok(PollEvent::Timeout)),
+            Ok(PollOutcome { event: PollEvent::Timeout, wake_observed: true }));
+        assert_eq!(observed,after);
+        assert_eq!(poll_millis_for_wake(observed,after,123),123);
+        assert_eq!(complete_poll(&mut observed,after,after,Ok(PollEvent::Timeout)),
+            Ok(PollOutcome { event: PollEvent::Timeout, wake_observed: false }));
+    }
+    let mut observed=7;
+    assert_eq!(complete_poll(&mut observed,7,7,Err(err)),Err(err));
+    assert_eq!(poll_millis_for_wake(observed,7,123),123);
+    assert_eq!(complete_poll(&mut observed,7,8,Ok(PollEvent::Woken)),
+        Ok(PollOutcome { event: PollEvent::Woken, wake_observed: true }));
+    assert_eq!(observed,8);
 }

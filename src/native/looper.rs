@@ -1,7 +1,8 @@
 //! Dedicated native Android ALooper with owned file descriptors and a
 //! cross-thread wake handle. No polling of application's Java/UI looper.
 use super::event::{
-    native_poll_timeout, FdInterest, FdToken, LoopError, PollEvent, PollOutcome, ReadyFlags,
+    complete_poll, native_poll_timeout, poll_millis_for_wake, FdInterest, FdToken, LoopError,
+    PollEvent, PollOutcome, ReadyFlags,
 };
 use core::{
     ffi::c_void,
@@ -272,11 +273,7 @@ impl NativeLooper {
     pub fn poll_once(&mut self, timeout: Duration) -> Result<PollOutcome, LoopError> {
         let timeout = native_poll_timeout(timeout)?;
         let before = self.wake.generation.load(Ordering::Acquire);
-        let millis = if before != self.observed_wake {
-            0
-        } else {
-            timeout
-        };
+        let millis = poll_millis_for_wake(self.observed_wake, before, timeout);
         let mut fd = -1;
         let mut events = 0;
         let mut data = ptr::null_mut();
@@ -284,24 +281,20 @@ impl NativeLooper {
         // output variables are writable and do not escape this call.
         let code = unsafe { ALooper_pollOnce(millis, &mut fd, &mut events, &mut data) };
         let after = self.wake.generation.load(Ordering::Acquire);
-        let wake_observed = after != self.observed_wake || before != self.observed_wake;
-        self.observed_wake = after;
         let event = match code {
-            -1 => PollEvent::Woken,
-            -2 => PollEvent::NativeCallback,
-            -3 => PollEvent::Timeout,
-            -4 => {
-                return Err(LoopError::Native {
-                    operation: "ALooper_pollOnce",
-                    code,
-                })
-            }
+            -1 => Ok(PollEvent::Woken),
+            -2 => Ok(PollEvent::NativeCallback),
+            -3 => Ok(PollEvent::Timeout),
+            -4 => Err(LoopError::Native {
+                operation: "ALooper_pollOnce",
+                code,
+            }),
             id if id >= 0 => {
                 let token = FdToken {
                     owner: self.owner_id,
                     ident: id,
                 };
-                if self.input_tokens.contains(&token) {
+                Ok(if self.input_tokens.contains(&token) {
                     PollEvent::InputQueue { token }
                 } else if self.sensor_tokens.contains(&token) {
                     PollEvent::SensorQueue { token }
@@ -317,19 +310,14 @@ impl NativeLooper {
                     }
                 } else {
                     PollEvent::Stale
-                }
-            }
-            _ => {
-                return Err(LoopError::Native {
-                    operation: "ALooper_pollOnce",
-                    code,
                 })
             }
+            _ => Err(LoopError::Native {
+                operation: "ALooper_pollOnce",
+                code,
+            }),
         };
-        Ok(PollOutcome {
-            event,
-            wake_observed,
-        })
+        complete_poll(&mut self.observed_wake, before, after, event)
     }
 }
 impl Drop for NativeLooper {
