@@ -357,7 +357,19 @@ impl<'a> Yuv420View<'a> {
         let x_phase = self.crop.left & 1;
         let y_phase = self.crop.top & 1;
         let (luma_scale, luma_bias) = matrix.luma_scale_bias();
-        for row in 0..self.y.height {
+        let rgba = |y: u8, offsets: [i32; 3]| {
+            let luma = luma_scale * i32::from(y) + luma_bias;
+            let channel = |bias: i32| ((luma + bias) >> 8i32).clamp(0, 255) as u8;
+            [
+                channel(offsets[0]),
+                channel(offsets[1]),
+                channel(offsets[2]),
+                255,
+            ]
+            .map(MaybeUninit::new)
+        };
+        let mut row = 0;
+        while row < self.y.height {
             let y = self.y.row(row).ok_or(YuvRgbaError::InconsistentSource)?;
             let chroma_row = (row + y_phase) / 2;
             let cb = self
@@ -374,25 +386,34 @@ impl<'a> Yuv420View<'a> {
                 .next()
                 .map(next_offsets)
                 .ok_or(YuvRgbaError::InconsistentSource)?;
-            let dest = &mut output[row * stride..row * stride + visible];
-            for (column, (pixel, y)) in dest.as_chunks_mut::<4>().0.iter_mut().zip(y).enumerate() {
-                // Reuse the same transformed chroma offsets until the next
-                // 4:2:0 cell. Do not sample its interleaved padding or neighbor.
+            let mut offsets_at = |column| -> Result<[i32; 3], YuvRgbaError> {
+                // Reuse transformed offsets until the next 4:2:0 cell.
                 if column != 0 && (column + x_phase) & 1 == 0 {
                     offsets = chroma
                         .next()
                         .map(next_offsets)
                         .ok_or(YuvRgbaError::InconsistentSource)?;
                 }
-                let luma = luma_scale * i32::from(y) + luma_bias;
-                let channel = |bias: i32| ((luma + bias) >> 8i32).clamp(0, 255) as u8;
-                *pixel = [
-                    channel(offsets[0]),
-                    channel(offsets[1]),
-                    channel(offsets[2]),
-                    255,
-                ]
-                .map(MaybeUninit::new);
+                Ok(offsets)
+            };
+            let tail = &mut output[row * stride..];
+            if (row + y_phase) & 1 == 0 && row + 1 < self.y.height {
+                // These disjoint output rows share one source chroma row.
+                let y_next = self.y.row(row + 1).ok_or(YuvRgbaError::InconsistentSource)?;
+                let (first, second) = tail.split_at_mut(stride);
+                let pair = first[..visible].as_chunks_mut::<4>().0.iter_mut().zip(y)
+                    .zip(second[..visible].as_chunks_mut::<4>().0.iter_mut().zip(y_next));
+                for (column, ((pixel, y), (pixel_next, y_next))) in pair.enumerate() {
+                    let offsets = offsets_at(column)?;
+                    *pixel = rgba(y, offsets);
+                    *pixel_next = rgba(y_next, offsets);
+                }
+                row += 2;
+            } else {
+                for (column, (pixel, y)) in tail[..visible].as_chunks_mut::<4>().0.iter_mut().zip(y).enumerate() {
+                    *pixel = rgba(y, offsets_at(column)?);
+                }
+                row += 1;
             }
         }
         Ok(ConvertedYuvRgba {
@@ -860,6 +881,53 @@ fn full_range_yuv_preserves_endpoints_and_matches_reference_chroma() {
                     }
                     if cb == 128 && cr == 128 {
                         assert_eq!(produced, [i32::from(y); 3]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn paired_rgba_rows_match_independent_pixels_with_crop_phase_and_padding() {
+    let y: Vec<u8> = (0..12 * 10).map(|n| (n * 37) as u8).collect();
+    let cb: Vec<u8> = (0..12 * 5).map(|n| (n * 61) as u8).collect();
+    let cr: Vec<u8> = (0..12 * 5).map(|n| (n * 107) as u8).collect();
+    for matrix in [
+        YuvRgbaMatrix::Bt601Limited,
+        YuvRgbaMatrix::Bt709Limited,
+        YuvRgbaMatrix::Bt601Full,
+        YuvRgbaMatrix::Bt709Full,
+    ] {
+        let (scale, bias) = matrix.luma_scale_bias();
+        for left in 0..=3 {
+            for top in 0..=3 {
+                for width in 1..=7 {
+                    for height in 1..=7 {
+                        let view = Yuv420View::new(
+                            10, 10, YuvCrop { left, top, right: left + width, bottom: top + height },
+                            YuvPlaneBytes { bytes: &y, row_stride: 12, pixel_stride: 1 },
+                            YuvPlaneBytes { bytes: &cb, row_stride: 12, pixel_stride: 2 },
+                            YuvPlaneBytes { bytes: &cr, row_stride: 12, pixel_stride: 2 },
+                        ).unwrap();
+                        let stride = width * 4 + 3;
+                        let mut output = vec![0x5a; stride * height];
+                        let mut reference = output.clone();
+                        let span = view.convert_rgba_into(matrix, &mut output, stride).unwrap();
+                        assert_eq!(span, (height - 1) * stride + width * 4);
+                        for row in 0..height {
+                            for col in 0..width {
+                                let [y, cb, cr] = view.sample(col, row).unwrap();
+                                let luma = scale * i32::from(y) + bias;
+                                let [r, g, b] = matrix.offsets(cb, cr).map(|offset| {
+                                    ((luma + offset) >> 8).clamp(0, 255) as u8
+                                });
+                                let at = row * stride + col * 4;
+                                reference[at..at+4].copy_from_slice(&[r, g, b, 255]);
+                            }
+                        }
+                        assert_eq!(output, reference);
                     }
                 }
             }
