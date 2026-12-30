@@ -24,6 +24,31 @@ fn rich_numeric_typeface<E>(spans: &[Span], read_sdk: impl FnOnce() -> std::resu
     }
 }
 
+// This cache belongs to one rich content call: numeric API choice and
+// mono/family are fixed there. Typeface itself can be shared across
+// distinct TypefaceSpan instances; the spans must never be reused.
+struct RichFaces<T> {
+    slots: [Option<T>; 4],
+}
+impl<T> RichFaces<T> {
+    fn new() -> Self {
+        Self { slots: [None, None, None, None] }
+    }
+    fn get_or_try_insert<E>(&mut self, weight: FontWeight, create: impl FnOnce() -> std::result::Result<T, E>) -> std::result::Result<&T, E> {
+        let index = match weight {
+            FontWeight::Light => 0,
+            FontWeight::Regular => 1,
+            FontWeight::Medium => 2,
+            FontWeight::Bold => 3,
+        };
+        let slot = &mut self.slots[index];
+        if slot.is_none() {
+            *slot = Some(create()?);
+        }
+        Ok(slot.as_ref().expect("successful rich Typeface creation"))
+    }
+}
+
 impl<'a, 't> Jni<'a, 't> {
     fn face(&self, mono: bool, weight: FontWeight) -> Result<OwnedRef<'a, 't>> {
         let numeric = self.0.android_api_level()? >= 28;
@@ -151,6 +176,7 @@ impl<'a, 't> Jni<'a, 't> {
         let rich = self.construct(SPANNABLE, c"(Ljava/lang/CharSequence;)V", &[obj(s.ptr)])?;
         let mut start = 0;
         let numeric = rich_numeric_typeface(&n.spans, || self.0.android_api_level())?;
+        let mut faces = RichFaces::new();
         for span in &n.spans {
             if span.text.is_empty() {
                 continue;
@@ -176,7 +202,9 @@ impl<'a, 't> Jni<'a, 't> {
             if let Some(weight) = span.weight {
                 let ty = c"android/text/style/TypefaceSpan";
                 if numeric {
-                    let face = self.face_with_numeric(n.mono, weight, numeric)?;
+                    let face = faces.get_or_try_insert(weight, || {
+                        self.face_with_numeric(n.mono, weight, numeric)
+                    })?;
                     apply(self.construct(
                         ty,
                         c"(Landroid/graphics/Typeface;)V",
@@ -249,4 +277,39 @@ fn rich_weight_api_read_is_only_needed_once_for_visible_weighted_spans() {
         Err::<i32,_>("required SDK lookup")
     }),Err("required SDK lookup"));
     assert_eq!(calls.get(),1);
+}
+
+#[cfg(test)]
+#[test]
+fn rich_faces_reuses_successful_weight_values_only_in_its_own_content() {
+    use core::cell::Cell;
+    let calls=Cell::new(0);
+    let mut faces=RichFaces::new();
+    for _ in 0..100 {
+        assert_eq!(*faces.get_or_try_insert(FontWeight::Bold, || {
+            calls.set(calls.get()+1);
+            Ok::<_,()>(700)
+        }).unwrap(),700);
+    }
+    assert_eq!(calls.get(),1);
+
+    let mut faces=RichFaces::new();
+    calls.set(0);
+    let weights=[FontWeight::Light,FontWeight::Regular,FontWeight::Medium,FontWeight::Bold];
+    for i in 0..100 {
+        let weight=weights[i%4];
+        let stored=faces.get_or_try_insert(weight,|| {
+            calls.set(calls.get()+1);
+            Ok::<_,()>(weight as i32)
+        }).unwrap();
+        assert_eq!(*stored,weight as i32);
+    }
+    assert_eq!(calls.get(),4);
+
+    let mut fresh=RichFaces::new();
+    assert_eq!(fresh.get_or_try_insert(FontWeight::Medium,||Err::<i32,_>("Typeface unavailable")),Err("Typeface unavailable"));
+    let stored=fresh.get_or_try_insert(FontWeight::Medium,||Ok::<_,()>(500)).unwrap();
+    assert_eq!(*stored,500);
+    let again=fresh.get_or_try_insert(FontWeight::Medium,|| -> std::result::Result<i32, ()> {panic!("already created")}).unwrap();
+    assert_eq!(*again,500);
 }
