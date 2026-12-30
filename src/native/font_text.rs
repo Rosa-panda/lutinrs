@@ -15,6 +15,29 @@ pub enum FontTextError {
     OutputTooSmall { required_units: usize },
 }
 
+// Any UTF-16 surrogate has exactly this high-five-bit pattern. A block
+// containing none is independently valid, so only the first possibly
+// paired block and its suffix need the standard decoder. The preceding
+// blocks cannot leave a high surrogate awaiting its low surrogate.
+fn valid_font_utf16(units: &[u16]) -> bool {
+    const BLOCK: usize = 64;
+    let mut remaining = units;
+    if units.len() >= BLOCK
+        && !units[..4].iter().any(|&unit| (unit & 0xf800) == 0xd800)
+    {
+        while let Some((block, tail)) = remaining.split_first_chunk::<BLOCK>() {
+            let has_surrogate = block.iter().fold(false, |found, &unit| {
+                found | ((unit & 0xf800) == 0xd800)
+            });
+            if has_surrogate {
+                break;
+            }
+            remaining = tail;
+        }
+    }
+    !char::decode_utf16(remaining.iter().copied()).any(|c| c.is_err())
+}
+
 impl<'text> FontText<'text> {
     pub fn new(units: &'text [u16]) -> Result<Self, FontTextError> {
         if units.is_empty() {
@@ -23,7 +46,7 @@ impl<'text> FontText<'text> {
         if units.len() > MAX_UTF16_UNITS {
             return Err(FontTextError::TooLong);
         }
-        if char::decode_utf16(units.iter().copied()).any(|c| c.is_err()) {
+        if !valid_font_utf16(units) {
             return Err(FontTextError::InvalidUtf16);
         }
         Ok(Self(units))
@@ -154,4 +177,48 @@ mod tests {
             Err(FontTextError::TooLong)
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn font_utf16_bmp_block_scan_preserves_strict_surrogate_validation() {
+    fn reference(units: &[u16]) -> bool {
+        !char::decode_utf16(units.iter().copied()).any(|c| c.is_err())
+    }
+    for raw in 0..=u16::MAX {
+        for pos in [0, 3, 4, 31, 63, 64, 127, 128] {
+            let mut units = [0x4e2d; 129];
+            units[pos] = raw;
+            assert_eq!(valid_font_utf16(&units), reference(&units));
+        }
+    }
+    for len in [1, 63, 64, 65, 127, 128, 129, MAX_UTF16_UNITS] {
+        for raw in [0, 0x41, 0x4e2d, 0xd7ff, 0xe000, 0xffff] {
+            let units = vec![raw; len];
+            assert_eq!(FontText::new(&units).unwrap().as_utf16(), units);
+        }
+    }
+    for pos in [0, 3, 4, 62, 63, 64, 127, 128] {
+        for a in [0x41, 0xd7ff, 0xd800, 0xdbff, 0xdc00, 0xdfff, 0xe000] {
+            for b in [0x41, 0xd7ff, 0xd800, 0xdbff, 0xdc00, 0xdfff, 0xe000] {
+                let mut units = [0x4e2d; 131];
+                units[pos] = a;
+                units[pos + 1] = b;
+                assert_eq!(FontText::new(&units).is_ok(), reference(&units));
+            }
+        }
+    }
+    let mut seed = 0x1357_2468_u32;
+    for len in [17, 63, 64, 65, 127, 128, 129, 1024] {
+        for _ in 0..512 {
+            let mut units = vec![0; len];
+            for unit in &mut units {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *unit = (seed >> 16) as u16;
+            }
+            assert_eq!(FontText::new(&units).is_ok(), reference(&units));
+        }
+    }
+    assert_eq!(FontText::new(&[]), Err(FontTextError::Empty));
+    assert_eq!(FontText::new(&vec![0; MAX_UTF16_UNITS+1]), Err(FontTextError::TooLong));
 }
