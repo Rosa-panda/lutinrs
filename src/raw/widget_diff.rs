@@ -162,7 +162,7 @@ struct RemainingRanks {
 impl RemainingRanks {
     fn new(len: usize) -> Self {
         // Every entry starts present; each Fenwick node holds its low-bit span.
-        Self { counts: (1..=len).map(|i| i & i.wrapping_neg()).collect() }
+        Self { counts: (1..=len).map(usize::isolate_lowest_one).collect() }
     }
 
     fn take(&mut self, position: usize) -> usize {
@@ -175,7 +175,7 @@ impl RemainingRanks {
         let mut i = position + 1;
         while i <= self.counts.len() {
             self.counts[i - 1] -= 1;
-            i += i & i.wrapping_neg();
+            i += i.isolate_lowest_one();
         }
         offset
     }
@@ -374,7 +374,7 @@ mod tests {
                     1 => target.reverse(),
                     2 if count > 0 => target.rotate_left(1),
                     3 => {
-                        for pair in target.chunks_exact_mut(2) { pair.swap(0, 1); }
+                        for pair in target.as_chunks_mut::<2>().0 { pair.swap(0, 1); }
                     }
                     _ => {
                         for i in (1..target.len()).rev() {
