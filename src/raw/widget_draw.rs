@@ -63,6 +63,56 @@ impl<C, M: Copy> PathMethods<C, M> {
         Ok(method)
     }
 }
+// Fixed Canvas draw operations are resolved lazily for one render only.
+// The Canvas is supplied by Android, and the retained local class keeps
+// every cached method ID valid through all draws in that render.
+#[derive(Clone, Copy)]
+enum CanvasMethod {
+    Line,
+    Lines,
+    RoundRect,
+    Circle,
+    Text,
+    Path,
+}
+impl CanvasMethod {
+    fn descriptor(self) -> (&'static CStr, &'static CStr) {
+        match self {
+            Self::Line => (c"drawLine", c"(FFFFLandroid/graphics/Paint;)V"),
+            Self::Lines => (c"drawLines", c"([FLandroid/graphics/Paint;)V"),
+            Self::RoundRect => (c"drawRoundRect", c"(FFFFFFLandroid/graphics/Paint;)V"),
+            Self::Circle => (c"drawCircle", c"(FFFLandroid/graphics/Paint;)V"),
+            Self::Text => (c"drawText", c"(Ljava/lang/String;FFLandroid/graphics/Paint;)V"),
+            Self::Path => (c"drawPath", c"(Landroid/graphics/Path;Landroid/graphics/Paint;)V"),
+        }
+    }
+}
+struct CanvasMethods<C, M> {
+    class: Option<C>,
+    methods: [Option<M>; 6],
+}
+impl<C, M: Copy> CanvasMethods<C, M> {
+    fn new() -> Self {
+        Self { class: None, methods: [None; 6] }
+    }
+    fn resolve<E>(
+        &mut self, op: CanvasMethod, find: impl FnOnce() -> std::result::Result<C, E>,
+        lookup: impl FnOnce(&C, &CStr, &CStr) -> std::result::Result<M, E>,
+    ) -> std::result::Result<M, E> {
+        let slot = &mut self.methods[op as usize];
+        if let Some(method) = *slot {
+            return Ok(method);
+        }
+        let class = match &mut self.class {
+            Some(class) => class,
+            slot @ None => slot.insert(find()?),
+        };
+        let (name, sig) = op.descriptor();
+        let method = lookup(class, name, sig)?;
+        *slot = Some(method);
+        Ok(method)
+    }
+}
 struct Bound {
     receiver:VmWeakInstance<'static,'static>,
     drawing:Drawing,
@@ -152,6 +202,14 @@ impl<'a, 't> Jni<'a, 't>{
             |class, name, sig| method_id(self.0, class, name, sig, "UI method"))?;
         self.call_resolved_void(path, method, args)
     }
+    fn canvas_shape(
+        &self, cache: &mut CanvasMethods<LocalClass<'a, 't>, Obj>, canvas: Obj,
+        op: CanvasMethod, args: &[JValue],
+    ) -> Result<()> {
+        let method = cache.resolve(op, || self.0.find_class(CANVAS),
+            |class, name, sig| method_id(self.0, class, name, sig, "UI method"))?;
+        self.call_resolved_void(canvas, method, args)
+    }
     fn render_shapes(&self,canvas:Obj,list:Canvas,density:f32,activity:&Global)->Result<()>{
         let paint=self.construct(PAINT,c"(I)V",&[int(1)])?;
         let p=paint.ptr;
@@ -168,6 +226,7 @@ impl<'a, 't> Jni<'a, 't>{
         let mut text_context = None; // Only promote the Activity when text is drawn.
         let mut line_array: Option<(OwnedRef<'_, '_>, usize)> = None;
         let mut path_methods = PathMethods::new();
+        let mut canvas_methods = CanvasMethods::new();
         for shape in list.shapes {
             let (c,w)=match &shape {
                 Shape::Lines(_,c,w)|Shape::Path(_,Paint::Stroke{color:c,width:w})=>(*c,Some(*w)),
@@ -177,7 +236,7 @@ impl<'a, 't> Jni<'a, 't>{
             if let Some(w)=w {if w!=width {self.void(p,PAINT,c"setStrokeWidth",c"(F)V",&[float(w)])?;width=w;}}
             if stroke!=w.is_some(){stroke=w.is_some();self.paint_style(p,stroke)?;}
             match shape {
-                Shape::Lines(v,..) if v.len()==4=>self.void(canvas,CANVAS,c"drawLine",c"(FFFFLandroid/graphics/Paint;)V",&[float(v[0]),float(v[1]),float(v[2]),float(v[3]),obj(p)])?,
+                Shape::Lines(v,..) if v.len()==4=>self.canvas_shape(&mut canvas_methods,canvas,CanvasMethod::Line,&[float(v[0]),float(v[1]),float(v[2]),float(v[3]),obj(p)])?,
                 Shape::Lines(v,..)=>{
                     for part in v.chunks(LINE_ARRAY_LIMIT){
                         let capacity=line_array.as_ref().map_or(0,|(_,capacity)|*capacity);
@@ -193,11 +252,11 @@ impl<'a, 't> Jni<'a, 't>{
                         // overwritten here. Canvas uses/copies the values
                         // during the call, not the array after it returns.
                         unsafe {self.0.float_array_region_from(array.ptr,0,part)?;}
-                        self.void(canvas,CANVAS,c"drawLines",c"([FLandroid/graphics/Paint;)V",&[obj(array.ptr),obj(p)])?;
+                        self.canvas_shape(&mut canvas_methods,canvas,CanvasMethod::Lines,&[obj(array.ptr),obj(p)])?;
                     }
                 }
-                Shape::Rect((x,y,w,h),r,_)=>self.void(canvas,CANVAS,c"drawRoundRect",c"(FFFFFFLandroid/graphics/Paint;)V",&[float(x),float(y),float(x+w),float(y+h),float(r),float(r),obj(p)])?,
-                Shape::Circle((x,y),r,_)=>self.void(canvas,CANVAS,c"drawCircle",c"(FFFLandroid/graphics/Paint;)V",&[float(x),float(y),float(r),obj(p)])?,
+                Shape::Rect((x,y,w,h),r,_)=>self.canvas_shape(&mut canvas_methods,canvas,CanvasMethod::RoundRect,&[float(x),float(y),float(x+w),float(y+h),float(r),float(r),obj(p)])?,
+                Shape::Circle((x,y),r,_)=>self.canvas_shape(&mut canvas_methods,canvas,CanvasMethod::Circle,&[float(x),float(y),float(r),obj(p)])?,
                 Shape::Text((x, y), s, size, _, align) => {
                     if text_align != align {
                         self.paint_align(p, align)?;
@@ -214,7 +273,7 @@ impl<'a, 't> Jni<'a, 't>{
                     })? {
                         self.void(p,PAINT,c"setTextSize",c"(F)V",&[float(scaled)])?;
                     }
-                    self.void(canvas,CANVAS,c"drawText",c"(Ljava/lang/String;FFLandroid/graphics/Paint;)V",&[obj(t.ptr),float(x),float(y),obj(p)])?;
+                    self.canvas_shape(&mut canvas_methods,canvas,CanvasMethod::Text,&[obj(t.ptr),float(x),float(y),obj(p)])?;
                 }
                 Shape::Path(path,_)=>{
                     let native=self.construct(PATH,c"()V",&[])?;
@@ -226,7 +285,7 @@ impl<'a, 't> Jni<'a, 't>{
                         Verb::Cubic((a,b),(c,d),(x,y))=>self.path_verb(&mut path_methods,v,PathMethod::CubicTo,&[float(a),float(b),float(c),float(d),float(x),float(y)])?,
                         Verb::Close=>self.path_verb(&mut path_methods,v,PathMethod::Close,&[])?,
                     }}
-                    self.void(canvas,CANVAS,c"drawPath",c"(Landroid/graphics/Path;Landroid/graphics/Paint;)V",&[obj(v),obj(p)])?;
+                    self.canvas_shape(&mut canvas_methods,canvas,CanvasMethod::Path,&[obj(v),obj(p)])?;
                 }
             }
         }
@@ -297,6 +356,49 @@ fn canvas_text_size<E>(
     let local = convert(size_sp)? / density;
     *last = if local.is_finite() && local > 0.0 { next } else { None };
     Ok(Some(local))
+}
+
+#[cfg(test)]
+#[test]
+fn canvas_draw_methods_are_lazy_retained_and_reused_per_render() {
+    struct Class<'a>(&'a Cell<usize>);
+    impl Drop for Class<'_> {
+        fn drop(&mut self) { self.0.set(self.0.get() + 1); }
+    }
+    let (finds, lookups, drops) = (Cell::new(0), Cell::new(0), Cell::new(0));
+    let find = || {
+        finds.set(finds.get() + 1);
+        Ok::<_, ()>(Class(&drops))
+    };
+    let mut cache = CanvasMethods::new();
+    assert_eq!((finds.get(), lookups.get()), (0, 0));
+    assert_eq!(cache.resolve(CanvasMethod::Text, find, |_, _, _| Err(())), Err(()));
+    assert_eq!((finds.get(), drops.get()), (1, 0));
+    for _ in 0..1000 {
+        for (op, name, sig) in [
+            (CanvasMethod::Line,c"drawLine",c"(FFFFLandroid/graphics/Paint;)V"),
+            (CanvasMethod::Lines,c"drawLines",c"([FLandroid/graphics/Paint;)V"),
+            (CanvasMethod::RoundRect,c"drawRoundRect",c"(FFFFFFLandroid/graphics/Paint;)V"),
+            (CanvasMethod::Circle,c"drawCircle",c"(FFFLandroid/graphics/Paint;)V"),
+            (CanvasMethod::Text,c"drawText",c"(Ljava/lang/String;FFLandroid/graphics/Paint;)V"),
+            (CanvasMethod::Path,c"drawPath",c"(Landroid/graphics/Path;Landroid/graphics/Paint;)V"),
+        ] {
+            assert_eq!(cache.resolve(op, find, |_, got_name, got_sig| {
+                assert_eq!((got_name, got_sig), (name, sig));
+                lookups.set(lookups.get() + 1);
+                Ok::<_, ()>(op as usize)
+            }), Ok(op as usize));
+        }
+        assert_eq!(drops.get(), 0);
+    }
+    assert_eq!((finds.get(), lookups.get(), drops.get()), (1, 6, 0));
+    drop(cache);
+    assert_eq!(drops.get(), 1);
+    let mut next = CanvasMethods::new();
+    assert_eq!(next.resolve(CanvasMethod::Circle,find, |_, _, _| Ok::<_, ()>(3)), Ok(3));
+    assert_eq!(finds.get(), 2);
+    drop(next);
+    assert_eq!(drops.get(), 2);
 }
 
 #[cfg(test)]
