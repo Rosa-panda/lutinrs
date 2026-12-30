@@ -129,7 +129,14 @@ impl<P> TaskContext<P> {
     }
     /// Replace the latest progress value. The UI may skip intermediate values.
     pub fn progress(&self, value: P) {
-        *self.progress.lock().unwrap_or_else(|e| e.into_inner()) = Some(value);
+        // Replacing a caller-defined type can run arbitrary Drop work.
+        // Release the mailbox lock before disposing of the old value.
+        let previous = self
+            .progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(value);
+        drop(previous);
         if !self.canceled() {
             self.waker.wake();
         }
@@ -293,6 +300,46 @@ mod tests {
         let task = Task::<u8>::spawn(waker, |_| panic!("expected by this test")).unwrap();
         until(|| (count.load(Ordering::SeqCst) == 2).then_some(()));
         assert_eq!(task.poll(), Some(Err(TaskLost)));
+    }
+
+    #[test]
+    fn replaced_progress_drops_after_unlock_without_changing_cancellation() {
+        struct Progress(Option<Box<dyn FnOnce() + Send>>);
+        impl Drop for Progress {
+            fn drop(&mut self) {
+                if let Some(check) = self.0.take() {
+                    check();
+                }
+            }
+        }
+
+        for cancel_during_drop in [false, true] {
+            let (waker, posts) = counting();
+            let progress = Arc::new(Mutex::new(None::<Progress>));
+            let control = Arc::new(Control::default());
+            let context = TaskContext {
+                control: control.clone(),
+                progress: progress.clone(),
+                waker: waker.clone(),
+            };
+            let weak = Arc::downgrade(&progress);
+            let seen = Arc::new(Mutex::new(None));
+            let during_drop = seen.clone();
+            let drop_posts = posts.clone();
+            context.progress(Progress(Some(Box::new(move || {
+                let unlocked = weak.upgrade().unwrap().try_lock().is_ok();
+                *during_drop.lock().unwrap() =
+                    Some((unlocked, drop_posts.load(Ordering::SeqCst)));
+                if cancel_during_drop {
+                    control.canceled.store(true, Ordering::Release);
+                }
+            }))));
+            waker.begin_delivery();
+            context.progress(Progress(None));
+            assert_eq!(*seen.lock().unwrap(), Some((true, 1)));
+            assert_eq!(posts.load(Ordering::SeqCst), if cancel_during_drop { 1 } else { 2 });
+            assert!(progress.lock().unwrap().is_some());
+        }
     }
 
     #[test]
