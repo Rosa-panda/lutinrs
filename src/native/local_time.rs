@@ -23,6 +23,9 @@ pub struct LocalTime {
     pub hour: u8,
     pub minute: u8,
     pub second: u8,
+    /// Seconds the zone is ahead of UTC at this moment, to turn a date the user
+    /// typed back into Unix time.
+    pub offset: i32,
 }
 impl LocalTime {
     pub fn now() -> Self {
@@ -47,7 +50,8 @@ impl LocalTime {
         let time = c_long::try_from(seconds).ok()?;
         // Larger and at least as aligned as any `struct tm`.
         let mut tm = [0 as c_long; 16];
-        // SAFETY: valid pointers for the call; the first nine fields are ints.
+        // SAFETY: valid pointers for the call; the first nine fields are ints,
+        // and a long with the offset comes right after them.
         let fields = unsafe {
             tzset();
             let out = localtime_r(&time, &mut tm);
@@ -64,6 +68,7 @@ impl LocalTime {
             hour: hour as u8,
             minute: minute as u8,
             second: second as u8,
+            offset: tm[(9 * size_of::<c_int>()).div_ceil(size_of::<c_long>())] as i32,
         })
     }
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -85,6 +90,7 @@ impl LocalTime {
             hour: (clock / 3600) as u8,
             minute: (clock / 60 % 60) as u8,
             second: (clock % 60) as u8,
+            offset: 0,
         }
     }
 }
