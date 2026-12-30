@@ -119,6 +119,20 @@ pub(crate) fn plan<'a>(old: &'a Node, new: &'a Node) -> Option<Vec<Op<'a>>> {
     }
     Some(diff(old, new))
 }
+// Aligned compatible children have identical identities at every position.
+// Only the old sequence needs checking for the existing duplicate diagnostic.
+fn aligned_duplicates(nodes: &[Node]) -> bool {
+    if nodes.len() <= 8 {
+        return nodes.iter().enumerate().any(|(i, node)| {
+            identity(node).is_some_and(|id| {
+                nodes[..i].iter().any(|previous| identity(previous) == Some(id))
+            })
+        });
+    }
+    let mut seen = HashSet::new();
+    nodes.iter().filter_map(identity).any(|id| !seen.insert(id))
+}
+
 fn diff<'a>(old: &'a Node, new: &'a Node) -> Vec<Op<'a>> {
     let mut ops = Vec::new();
     if changed(old, new) {
@@ -126,6 +140,18 @@ fn diff<'a>(old: &'a Node, new: &'a Node) -> Vec<Op<'a>> {
     }
     let (a, b) = (&old.children, &new.children);
     if a.is_empty() && b.is_empty() {
+        return ops;
+    }
+    if a.len() == b.len() && a.iter().zip(b).all(|(prev, next)| compatible(prev, next)) {
+        if aligned_duplicates(a) {
+            ops.push(Op::Duplicate);
+        }
+        for (i, (prev, next)) in a.iter().zip(b).enumerate() {
+            let nested = diff(prev, next);
+            if !nested.is_empty() {
+                ops.push(Op::Child(i, nested));
+            }
+        }
         return ops;
     }
     let mut by_key = HashMap::new();
@@ -257,6 +283,29 @@ mod tests {
         ]);
         assert!(plan(&c, &c).unwrap().is_empty());
     }
+    #[test]
+    fn aligned_children_keep_diagnostics_and_recursive_change_order() {
+        for count in [2, 8, 9, 64] {
+            let rows = (0..count)
+                .map(|i| Node::text("same").key(i % (count - 1)))
+                .collect();
+            let old = root(rows);
+            let mut new = old.clone();
+            new.children[0].text = "first".into();
+            new.children[count - 1].text = "last".into();
+            assert!(matches!(
+                plan(&old, &new).unwrap().as_slice(),
+                [Op::Duplicate, Op::Child(0, first), Op::Child(i, last)]
+                    if *i == count - 1
+                        && matches!(first.as_slice(), [Op::Set(..)])
+                        && matches!(last.as_slice(), [Op::Set(..)])
+            ));
+        }
+        // An explicit key "4" is not the same identity as numeric view ID 4.
+        let distinct = root(vec![Node::text("key").key(4), Node::text("id").id(4)]);
+        assert!(plan(&distinct, &distinct).unwrap().is_empty());
+    }
+
     #[test]
     fn navigation_does_not_reuse_inputs() {
         let a = Node::column(vec![Node::edit(1, "", "a"), Node::button(2, "go")]);
