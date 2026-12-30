@@ -219,7 +219,7 @@ impl<'a, 't> Jni<'a, 't>{
                 Shape::Path(path,_)=>{
                     let native=self.construct(PATH,c"()V",&[])?;
                     let v=native.ptr;
-                    for verb in path.0.iter(){match *verb {
+                    for verb in path.verbs().iter(){match *verb {
                         Verb::Move((x,y))=>self.path_verb(&mut path_methods,v,PathMethod::MoveTo,&[float(x),float(y)])?,
                         Verb::Line((x,y))=>self.path_verb(&mut path_methods,v,PathMethod::LineTo,&[float(x),float(y)])?,
                         Verb::Quad((a,b),(x,y))=>self.path_verb(&mut path_methods,v,PathMethod::QuadTo,&[float(a),float(b),float(x),float(y)])?,

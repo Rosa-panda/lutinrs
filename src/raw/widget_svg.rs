@@ -5,8 +5,40 @@ const TOO_LONG: &str = "SVG path too long; split into smaller paths";
 #[derive(Clone,Debug,PartialEq)]
 pub(crate) enum Verb { Move(Point),Line(Point),Quad(Point,Point),Cubic(Point,Point,Point),Close }
 /// SVG path data in local coordinates. Cloning a parsed path shares its verbs.
-#[derive(Clone,Debug,PartialEq)]
-pub struct Path(pub(crate) Arc<[Verb]>);
+#[derive(Clone)]
+pub struct Path(Arc<PathData>);
+struct PathData {
+    verbs: Box<[Verb]>,
+    reflexive: std::sync::OnceLock<bool>,
+}
+impl std::fmt::Debug for Path {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Path").field(&self.0.verbs).finish()
+    }
+}
+impl PartialEq for Path {
+    fn eq(&self, other: &Self) -> bool {
+        if Arc::ptr_eq(&self.0, &other.0) {
+            // Float verbs may contain NaN, so shared storage alone does not
+            // guarantee equality. Compute reflexivity only when needed and
+            // share the result with all clones of this immutable path.
+            *self.0.reflexive.get_or_init(|| self.0.verbs.iter().all(Verb::reflexive))
+        } else {
+            self.0.verbs == other.0.verbs
+        }
+    }
+}
+impl Verb {
+    fn reflexive(&self) -> bool {
+        let point = |p: &Point| !p.0.is_nan() && !p.1.is_nan();
+        match self {
+            Self::Move(p) | Self::Line(p) => point(p),
+            Self::Quad(a, b) => point(a) && point(b),
+            Self::Cubic(a, b, c) => point(a) && point(b) && point(c),
+            Self::Close => true,
+        }
+    }
+}
 struct Input<'a>{s:&'a [u8],i:usize}
 impl Input<'_>{
     fn peek(&mut self)->Option<u8>{while self.s.get(self.i).is_some_and(|b|b.is_ascii_whitespace()||*b==b','){self.i+=1;} self.s.get(self.i).copied()}
@@ -22,7 +54,12 @@ impl Input<'_>{
     fn point(&mut self,o:Point)->Result<Point,String>{Ok((o.0+self.num()?,o.1+self.num()?))}
 }
 impl Path {
-    pub(super) fn polygon(points:&[Point])->Option<Self>{let (&start,rest)=points.split_first()?;let mut v=vec![Verb::Move(start)];v.extend(rest.iter().copied().map(Verb::Line));v.push(Verb::Close);Some(Self(v.into()))}
+    fn from_verbs(verbs: Vec<Verb>) -> Self {
+        Self(Arc::new(PathData { verbs: verbs.into_boxed_slice(), reflexive: std::sync::OnceLock::new() }))
+    }
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn verbs(&self) -> &[Verb] { &self.0.verbs }
+    pub(super) fn polygon(points:&[Point])->Option<Self>{let (&start,rest)=points.split_first()?;let mut v=vec![Verb::Move(start)];v.extend(rest.iter().copied().map(Verb::Line));v.push(Verb::Close);Some(Self::from_verbs(v))}
     /// Parse the `d` attribute, not a full XML document. Supports absolute and
     /// relative M/L/H/V/C/S/Q/T/A/Z, repeated parameters and elliptical arcs.
     pub fn svg(data:&str)->Result<Self,String>{
@@ -70,7 +107,7 @@ impl Path {
             previous=op;
         }
         if out.is_empty(){return Err("empty SVG path; give the d attribute starting with M".into());}
-        Ok(Self(out.into()))
+        Ok(Self::from_verbs(out))
     }
 }
 // SVG endpoint-to-center conversion in normalized ellipse space. Each cubic
@@ -99,32 +136,59 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shared_path_equality_keeps_float_semantics_for_all_verb_shapes() {
+        let parsed = Path::svg("M0 0 L1 2 Q3 4 5 6 C7 8 9 10 11 12 Z").unwrap();
+        assert!(Arc::ptr_eq(&parsed.0, &parsed.clone().0));
+        assert!(parsed.0.reflexive.get().is_none());
+        assert_eq!(parsed, parsed.clone());
+        assert_eq!(parsed.0.reflexive.get(), Some(&true));
+        assert_eq!(parsed, Path::svg("M0 0 L1 2 Q3 4 5 6 C7 8 9 10 11 12 Z").unwrap());
+        assert_ne!(parsed, Path::svg("M0 0 L1 2").unwrap());
+        let polygon = Path::polygon(&[(0., -0.), (1., 2.), (f32::INFINITY, 3.)]).unwrap();
+        assert_eq!(polygon, polygon.clone());
+        assert_eq!(polygon, Path::polygon(&[(-0., 0.), (1., 2.), (f32::INFINITY, 3.)]).unwrap());
+        for verb in [
+            Verb::Move((f32::NAN, 0.)),
+            Verb::Line((0., f32::NAN)),
+            Verb::Quad((0., 0.), (f32::NAN, 1.)),
+            Verb::Cubic((0., 0.), (1., 1.), (1., f32::NAN)),
+        ] {
+            let path = Path::from_verbs(vec![verb]);
+            assert_ne!(path, path.clone());
+            assert_eq!(path.0.reflexive.get(), Some(&false));
+        }
+        let nan = Path::polygon(&[(f32::NAN, 0.), (1., 2.)]).unwrap();
+        assert_ne!(nan, nan.clone());
+    }
+
+
+    #[test]
     fn arcs_emit_curves_without_dummy_lines_and_reset_smooth_handles() {
         let path=Path::svg("M0 0 A10 10 0 0 1 20 0 S25 5 30 0 s5 5 10 0").unwrap();
-        assert_eq!(path.0.len(),5);
-        assert!(matches!(path.0[1],Verb::Cubic(..)));
-        assert!(matches!(path.0[2],Verb::Cubic(_,_,p) if p==(20.,0.)));
-        assert_eq!(path.0[3],Verb::Cubic((20.,0.),(25.,5.),(30.,0.)));
-        assert_eq!(path.0[4],Verb::Cubic((35.,-5.),(35.,5.),(40.,0.)));
+        assert_eq!(path.verbs().len(),5);
+        assert!(matches!(path.verbs()[1],Verb::Cubic(..)));
+        assert!(matches!(path.verbs()[2],Verb::Cubic(_,_,p) if p==(20.,0.)));
+        assert_eq!(path.verbs()[3],Verb::Cubic((20.,0.),(25.,5.),(30.,0.)));
+        assert_eq!(path.verbs()[4],Verb::Cubic((35.,-5.),(35.,5.),(40.,0.)));
     }
 
     #[test]
     fn degenerate_arcs_omit_coincident_points_and_keep_distinct_zero_radius_lines() {
         let path=Path::svg("M0 0 Q5 3 10 0 A10 10 0 0 1 10 0 t5 0 a0 2 0 0 0 5 0").unwrap();
-        assert_eq!(&*path.0,&[
+        assert_eq!(path.verbs(),&[
             Verb::Move((0.,0.)),Verb::Quad((5.,3.),(10.,0.)),
             Verb::Quad((10.,0.),(15.,0.)),Verb::Line((20.,0.)),
         ]);
         let path=Path::svg("M1 2 A0 0 0 0 1 1 2").unwrap();
-        assert_eq!(&*path.0,&[Verb::Move((1.,2.))]);
+        assert_eq!(path.verbs(),&[Verb::Move((1.,2.))]);
     }
 
     #[test]
     fn verb_budget_applies_to_all_generated_cubics() {
         let arc=" A10 10 0 0 1 20 0";
         let prefix=format!("M0 0{}", " L0 0".repeat(MAX_VERBS-3));
-        assert_eq!(Path::svg(&format!("{prefix}{arc}")).unwrap().0.len(),MAX_VERBS);
+        assert_eq!(Path::svg(&format!("{prefix}{arc}")).unwrap().verbs().len(),MAX_VERBS);
         assert_eq!(Path::svg(&format!("{prefix} L0 0{arc}")).unwrap_err(),TOO_LONG);
-        assert_eq!(Path::svg(&format!("{prefix}{arc} A1 1 0 0 1 20 0")).unwrap().0.len(),MAX_VERBS);
+        assert_eq!(Path::svg(&format!("{prefix}{arc} A1 1 0 0 1 20 0")).unwrap().verbs().len(),MAX_VERBS);
     }
 }
