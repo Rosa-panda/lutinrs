@@ -3,6 +3,20 @@ use super::YuvCrop;
 #[cfg(target_os = "android")]
 use super::{HardwareWrite, PixelFormat};
 
+/// Verify numerical ten-bit codes before writing a hardware allocation.
+/// OR-reduction checks a block at once and permits vectorization without
+/// architecture-specific intrinsics. Invalid data still stops at the first
+/// failing block; short slices and the tail keep the scalar check.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn valid_upload_codes(words: &[u16]) -> bool {
+    if words.len() < 64 {
+        return words.iter().all(|&code| code <= 1023);
+    }
+    let (blocks, tail) = words.as_chunks::<64>();
+    blocks.iter().all(|block| block.iter().fold(0u16, |bits, &code| bits | code) <= 1023)
+        && tail.iter().all(|&code| code <= 1023)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct P010Rows<'a> {
     pub bytes: &'a [u8],
@@ -328,6 +342,30 @@ fn sample_word(bytes: &[u8], offset: usize) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upload_code_validation_keeps_every_ten_bit_boundary() {
+        for code in 0..=u16::MAX {
+            assert_eq!(valid_upload_codes(&[code; 65]), code <= 1023);
+        }
+        for len in 0..260 {
+            let mut words = vec![1023; len];
+            assert!(valid_upload_codes(&words));
+            for at in 0..len {
+                words[at] = 1024;
+                assert!(!valid_upload_codes(&words));
+                words[at] = 1023;
+            }
+        }
+        let mut chroma = [[0, 1023]; 65];
+        assert!(valid_upload_codes(chroma.as_flattened()));
+        for pair in 0..chroma.len() {
+            chroma[pair][1] = u16::MAX;
+            assert!(!valid_upload_codes(chroma.as_flattened()));
+            chroma[pair][1] = 1023;
+        }
+    }
+
     use crate::native::PackedRgba10;
 
     fn write(bytes: &mut [u8], offset: usize, sample: u16) {
