@@ -88,6 +88,37 @@ fn gl_check(operation: &'static str) -> Result<(), EglImageError> {
 fn extension(list: &[u8], name: &[u8]) -> bool {
     list.split(|x| *x == b' ').any(|x| x == name)
 }
+
+fn extension_mask(list: &[u8], required: u8, classify: impl Fn(&[u8]) -> u8) -> bool {
+    let mut seen = 0;
+    for token in list.split(|byte| *byte == b' ') {
+        seen |= classify(token);
+        if seen & required == required {
+            return true;
+        }
+    }
+    false
+}
+
+fn fence_extensions(list: &[u8], wait: bool) -> bool {
+    let required = if wait { 0b111 } else { 0b011 };
+    extension_mask(list, required, |token| match token {
+        b"EGL_ANDROID_native_fence_sync" => 0b001,
+        b"EGL_KHR_fence_sync" => 0b010,
+        b"EGL_KHR_wait_sync" => 0b100,
+        _ => 0,
+    })
+}
+
+fn image_extensions(list: &[u8]) -> bool {
+    extension_mask(list, 0b111, |token| match token {
+        b"EGL_ANDROID_get_native_client_buffer" => 0b001,
+        b"EGL_ANDROID_image_native_buffer" => 0b010,
+        b"EGL_KHR_image_base" => 0b100,
+        _ => 0,
+    })
+}
+
 fn proc(name: &CStr) -> Result<Proc, EglImageError> {
     unsafe { eglGetProcAddress(name.as_ptr()) }.ok_or(EglImageError::Unsupported)
 }
@@ -123,9 +154,7 @@ fn enqueue_sync_wait(
     }
     let egl = unsafe { CStr::from_ptr(egl) }.to_bytes();
     let gl = unsafe { CStr::from_ptr(gl.cast()) }.to_bytes();
-    if !extension(egl, b"EGL_ANDROID_native_fence_sync")
-        || !extension(egl, b"EGL_KHR_fence_sync")
-        || !extension(egl, b"EGL_KHR_wait_sync")
+    if !fence_extensions(egl, true)
         || !extension(gl, b"GL_OES_EGL_sync")
     {
         return Err(EglImageError::Unsupported);
@@ -230,8 +259,7 @@ impl TextureOwner {
                 return Err(EglImageError::Unsupported);
             }
             let extensions = unsafe { CStr::from_ptr(extensions) }.to_bytes();
-            if !extension(extensions, b"EGL_ANDROID_native_fence_sync")
-                || !extension(extensions, b"EGL_KHR_fence_sync")
+            if !fence_extensions(extensions, false)
             {
                 return Err(EglImageError::Unsupported);
             }
@@ -297,9 +325,7 @@ impl CurrentEgl<'_, '_, '_> {
         let egl_extensions = unsafe { CStr::from_ptr(egl_extensions) }.to_bytes();
         let gl_extensions = unsafe { CStr::from_ptr(gl_extensions.cast()) }.to_bytes();
         Ok(
-            extension(egl_extensions, b"EGL_ANDROID_get_native_client_buffer")
-                && extension(egl_extensions, b"EGL_ANDROID_image_native_buffer")
-                && extension(egl_extensions, b"EGL_KHR_image_base")
+            image_extensions(egl_extensions)
                 && extension(gl_extensions, b"GL_OES_EGL_image"),
         )
     }
@@ -515,4 +541,26 @@ fn completion_fence_api_retries_failures_and_reuses_complete_tuple_per_texture()
     let second = OnceCell::new();
     assert_eq!(extension_api_cached(&second, || Ok::<_,()>( (4,5,6) )),Ok((4,5,6)));
     assert_eq!(extension_api_cached(&cache, || Err::<(i32,i32,i32),_>("unused")),Ok((1,2,3)));
+}
+
+#[cfg(test)]
+#[test]
+fn required_egl_extension_masks_keep_exact_token_semantics() {
+    let tokens = [b"".as_slice(), b"EGL_ANDROID_native_fence_sync", b"EGL_KHR_fence_sync", b"EGL_KHR_wait_sync",
+        b"EGL_ANDROID_get_native_client_buffer", b"EGL_ANDROID_image_native_buffer", b"EGL_KHR_image_base",
+        b"EGL_KHR_wait_sync_extra", b"EGL_KHR_fence_sync\t", b"egl_KHR_image_base", b"\xff"];
+    for a in tokens {
+        for b in tokens {
+            for c in tokens {
+                for d in tokens {
+                    let list = [a, b, c, d].join(&b' ');
+                    let export = extension(&list, b"EGL_ANDROID_native_fence_sync") && extension(&list, b"EGL_KHR_fence_sync");
+                    assert_eq!(fence_extensions(&list, false), export);
+                    assert_eq!(fence_extensions(&list, true), export && extension(&list, b"EGL_KHR_wait_sync"));
+                    assert_eq!(image_extensions(&list), extension(&list, b"EGL_ANDROID_get_native_client_buffer")
+                        && extension(&list, b"EGL_ANDROID_image_native_buffer") && extension(&list, b"EGL_KHR_image_base"));
+                }
+            }
+        }
+    }
 }
