@@ -117,7 +117,7 @@ pub(super) fn copy_string_under_budget(
     })
 }
 
-const LONG_ASCII_UNITS: usize = 128;
+const ASCII_FAST_MIN_UNITS: usize = 32;
 const ASCII_BLOCK_UNITS: usize = 64;
 
 #[inline]
@@ -142,11 +142,11 @@ fn ascii_units(units: &[u16]) -> bool {
 }
 
 fn decode_java_utf16(units: &[u16]) -> Result<String, Error> {
-    // For long ASCII input, narrow in bulk. The OR reduction proves each
+    // For medium and long ASCII input, narrow in bulk. The OR reduction proves each
     // code unit fits a single ASCII byte. Sample the ends and interior
     // first to retain the ordinary decoder on common mixed text.
     let len = units.len();
-    if len >= LONG_ASCII_UNITS
+    if len >= ASCII_FAST_MIN_UNITS
         && units[0] <= 0x7f
         && units[len / 4] <= 0x7f
         && units[len / 2] <= 0x7f
@@ -286,9 +286,28 @@ fn ascii_decode_preserves_every_utf16_unit_and_malformed_surrogates() {
             Err(_)=>assert!(matches!(actual,Err(Error::InvalidUtf16))),
         }
     }
-    for len in [0,1,127,128,129,1024,65536] {
+    for len in [0,1,31,32,33,63,64,65,127,128,129,1024,65536] {
         let units:Vec<_>=(0..len).map(|i| (i%128) as u16).collect();
         check(&units);
+    }
+    // Every position at the new medium-length boundary must either be
+    // proven ASCII or fall back to the strict UTF-16 decoder.
+    for len in [31, 32, 33, 63, 64, 65, 127] {
+        let mut units = vec![b'x' as u16; len];
+        for index in 0..len {
+            for unit in [0x80, 0x1234, 0xd800, 0xdc00, 0xffff] {
+                units[index] = unit;
+                check(&units);
+            }
+            units[index] = b'x' as u16;
+        }
+        for index in 0..len - 1 {
+            units[index] = 0xd83d;
+            units[index + 1] = 0xde80;
+            check(&units);
+            units[index] = b'x' as u16;
+            units[index + 1] = b'x' as u16;
+        }
     }
     let mut units=vec![b'x' as u16;130];
     for index in [0,65,129] {
