@@ -113,6 +113,16 @@ impl<C, M: Copy> CanvasMethods<C, M> {
         Ok(method)
     }
 }
+// Android Paint enums are immutable singleton values. Keep at most the
+// five used local references in one render, and never cache a failed lookup.
+fn render_enum<T, E>(
+    slot: &mut Option<T>, load: impl FnOnce() -> core::result::Result<T, E>,
+) -> core::result::Result<&T, E> {
+    Ok(match slot {
+        Some(value) => value,
+        slot @ None => slot.insert(load()?),
+    })
+}
 struct Bound {
     receiver:VmWeakInstance<'static,'static>,
     drawing:Drawing,
@@ -175,23 +185,29 @@ impl<'a, 't> Jni<'a, 't>{
         let ok=unsafe {addr_of!((*table).call_boolean_method_a).read().ok_or(Error::MissingFunction("CallBooleanMethodA"))?(env.ptr.as_ptr(),p.as_ptr(),mid.as_ptr(),&arg)};
         if env.exception_pending()? {return Err(Error::PendingException);}Ok(ok!=0)
     }
-    fn paint_style(&self,p:Obj,stroke:bool)->Result<()>{
-        let name=new_key(self.0,if stroke{"STROKE"}else{"FILL"})?;
-        let style=self.static_object(c"android/graphics/Paint$Style",c"valueOf",c"(Ljava/lang/String;)Landroid/graphics/Paint$Style;",&[obj(name.ptr)])?;
-        self.void(p,PAINT,c"setStyle",c"(Landroid/graphics/Paint$Style;)V",&[obj(style.ptr)])
-    }
-    fn paint_align(&self, p: Obj, align: Align) -> Result<()> {
-        let name = new_key(self.0, match align {
-            Align::Left => "LEFT",
-            Align::Center => "CENTER",
-            Align::Right => "RIGHT",
+    fn paint_style(&self, p: Obj, stroke: bool, styles: &mut [Option<OwnedRef<'a, 't>>; 2]) -> Result<()> {
+        let style = render_enum(&mut styles[usize::from(stroke)], || {
+            let name = new_key(self.0, if stroke { "STROKE" } else { "FILL" })?;
+            self.static_object(c"android/graphics/Paint$Style", c"valueOf",
+                c"(Ljava/lang/String;)Landroid/graphics/Paint$Style;", &[obj(name.ptr)])
         })?;
-        let value = self.static_object(
-            c"android/graphics/Paint$Align",
-            c"valueOf",
-            c"(Ljava/lang/String;)Landroid/graphics/Paint$Align;",
-            &[obj(name.ptr)],
-        )?;
+        self.void(p, PAINT, c"setStyle", c"(Landroid/graphics/Paint$Style;)V", &[obj(style.ptr)])
+    }
+    fn paint_align(&self, p: Obj, align: Align, aligns: &mut [Option<OwnedRef<'a, 't>>; 3]) -> Result<()> {
+        let (slot, name) = match align {
+            Align::Left => (0, "LEFT"),
+            Align::Center => (1, "CENTER"),
+            Align::Right => (2, "RIGHT"),
+        };
+        let value = render_enum(&mut aligns[slot], || {
+            let name = new_key(self.0, name)?;
+            self.static_object(
+                c"android/graphics/Paint$Align",
+                c"valueOf",
+                c"(Ljava/lang/String;)Landroid/graphics/Paint$Align;",
+                &[obj(name.ptr)],
+            )
+        })?;
         self.void(p, PAINT, c"setTextAlign", c"(Landroid/graphics/Paint$Align;)V", &[obj(value.ptr)])
     }
     fn path_verb(
@@ -220,6 +236,8 @@ impl<'a, 't> Jni<'a, 't>{
             let style=self.static_object(class,c"valueOf",sig_of,&[obj(round.ptr)])?;
             self.void(p,PAINT,name,sig,&[obj(style.ptr)])?;
         }
+        let mut styles = [None, None];
+        let mut aligns = [None, None, None];
         let mut color=None; let mut width=0.;let mut stroke=false;
         let mut text_align = Align::Left; // Android's default for a new Paint.
         let mut text_size = None; // One new Paint per render; no cross-frame state.
@@ -234,7 +252,7 @@ impl<'a, 't> Jni<'a, 't>{
             };
             if color!=Some(c){self.void(p,PAINT,c"setColor",c"(I)V",&[int(c as i32)])?;color=Some(c);}
             if let Some(w)=w {if w!=width {self.void(p,PAINT,c"setStrokeWidth",c"(F)V",&[float(w)])?;width=w;}}
-            if stroke!=w.is_some(){stroke=w.is_some();self.paint_style(p,stroke)?;}
+            if stroke!=w.is_some(){stroke=w.is_some();self.paint_style(p,stroke,&mut styles)?;}
             match shape {
                 Shape::Lines(v,..) if v.len()==4=>self.canvas_shape(&mut canvas_methods,canvas,CanvasMethod::Line,&[float(v[0]),float(v[1]),float(v[2]),float(v[3]),obj(p)])?,
                 Shape::Lines(v,..)=>{
@@ -259,7 +277,7 @@ impl<'a, 't> Jni<'a, 't>{
                 Shape::Circle((x,y),r,_)=>self.canvas_shape(&mut canvas_methods,canvas,CanvasMethod::Circle,&[float(x),float(y),float(r),obj(p)])?,
                 Shape::Text((x, y), s, size, _, align) => {
                     if text_align != align {
-                        self.paint_align(p, align)?;
+                        self.paint_align(p, align, &mut aligns)?;
                         text_align = align;
                     }
                     let t=new_key(self.0,&s)?;
@@ -399,6 +417,41 @@ fn canvas_draw_methods_are_lazy_retained_and_reused_per_render() {
     assert_eq!(finds.get(), 2);
     drop(next);
     assert_eq!(drops.get(), 2);
+}
+
+#[cfg(test)]
+#[test]
+fn paint_enum_refs_are_lazy_bounded_and_retired_after_each_render() {
+    struct Ref<'a>(usize, &'a Cell<usize>);
+    impl Drop for Ref<'_> {
+        fn drop(&mut self) { self.1.set(self.1.get() + 1); }
+    }
+    let lookups = Cell::new(0);
+    let drops = Cell::new(0);
+    let mut refs = [None, None, None, None, None];
+    assert!(render_enum(&mut refs[0], || Err::<Ref<'_>, _>("lookup failed")).is_err());
+    assert!(refs[0].is_none());
+    for _ in 0..2000 {
+        for (index, slot) in refs.iter_mut().enumerate() {
+            let value = render_enum(slot, || {
+                lookups.set(lookups.get() + 1);
+                Ok::<_, ()>(Ref(index, &drops))
+            }).unwrap();
+            assert_eq!(value.0, index);
+        }
+    }
+    assert_eq!(lookups.get(), 5);
+    assert_eq!(drops.get(), 0);
+    drop(refs);
+    assert_eq!(drops.get(), 5);
+    let mut next = None;
+    assert_eq!(render_enum(&mut next, || {
+        lookups.set(lookups.get() + 1);
+        Ok::<_, ()>(Ref(0, &drops))
+    }).unwrap().0, 0);
+    assert_eq!(lookups.get(), 6);
+    drop(next);
+    assert_eq!(drops.get(), 6);
 }
 
 #[cfg(test)]
