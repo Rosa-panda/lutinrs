@@ -233,6 +233,21 @@ pub(super) unsafe fn copy_string_array(
     max_elements: usize,
     max_utf16_units: usize,
 ) -> Result<Vec<Option<String>>, Error> {
+    // SAFETY: same live String[] contract as this wrapper.
+    unsafe { copy_string_array_map(array, max_elements, max_utf16_units, Some) }
+}
+
+/// Decode into the caller's final Rust element type. Mapping may omit null
+/// entries, but all remaining elements and their UTF-16 budgets are still
+/// validated in their original order before returning.
+/// # Safety
+/// array must be a live Java String[] in its Env.
+pub(super) unsafe fn copy_string_array_map<T>(
+    array: OwnedRef<'_, '_>,
+    max_elements: usize,
+    max_utf16_units: usize,
+    mut map: impl FnMut(Option<String>) -> Option<T>,
+) -> Result<Vec<T>, Error> {
     let env = array.env;
     let table = env.ready_table()?;
     // SAFETY: exact array slots.
@@ -262,14 +277,17 @@ pub(super) unsafe fn copy_string_array(
     for index in 0..len {
         // SAFETY: in-bounds index, valid String[] element or null.
         let raw = unsafe { get(env.ptr.as_ptr(), array.ptr.as_ptr(), index) };
-        match env.owned_ref(raw, delete, "String[] element") {
+        let value = match env.owned_ref(raw, delete, "String[] element") {
             Ok(value) => {
                 let (text, units) = copy_string_bounded(value, remaining)?;
                 remaining -= units;
-                out.push(Some(text));
+                Some(text)
             }
-            Err(Error::NullResult(_)) => out.push(None),
+            Err(Error::NullResult(_)) => None,
             Err(error) => return Err(error),
+        };
+        if let Some(value) = map(value) {
+            out.push(value);
         }
     }
     Ok(out)
