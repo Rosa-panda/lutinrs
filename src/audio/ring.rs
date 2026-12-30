@@ -479,27 +479,34 @@ impl<T: PcmSample> PcmConsumer<T> {
             }
         }
         let count = (output.len() / ring.channels).min(head.wrapping_sub(tail).min(ring.frames));
-        let index = tail & (ring.frames - 1);
-        let first = count.min(ring.frames - index);
-        let second = count - first;
-        // SAFETY: head Acquire observes fully published initialized frames.
-        // Producer cannot reuse these slots until tail Release below.
-        unsafe {
-            let base = ring.data.as_ptr().cast::<T>();
-            ptr::copy_nonoverlapping(
-                base.add(index * ring.channels),
-                output.as_mut_ptr(),
-                first * ring.channels,
-            );
-            ptr::copy_nonoverlapping(
-                base,
-                output.as_mut_ptr().add(first * ring.channels),
-                second * ring.channels,
-            );
+        if count != 0 {
+            let index = tail & (ring.frames - 1);
+            let first = count.min(ring.frames - index);
+            let second = count - first;
+            // SAFETY: head Acquire observes fully published initialized frames.
+            // Producer cannot reuse these slots until tail Release below.
+            unsafe {
+                let base = ring.data.as_ptr().cast::<T>();
+                ptr::copy_nonoverlapping(
+                    base.add(index * ring.channels),
+                    output.as_mut_ptr(),
+                    first * ring.channels,
+                );
+                if second != 0 {
+                    ptr::copy_nonoverlapping(
+                        base,
+                        output.as_mut_ptr().add(first * ring.channels),
+                        second * ring.channels,
+                    );
+                }
+            }
         }
-        ring.tail
-            .0
-            .store(tail.wrapping_add(count), Ordering::Release);
+        // Without consumed or discarded frames, no additional slot is
+        // released to the producer. Receipt publication below is independent
+        // and must still acknowledge a zero-frame discard.
+        if count != 0 || skipped != 0 {
+            ring.tail.0.store(tail.wrapping_add(count), Ordering::Release);
+        }
         if skipped != 0 {
             // Only this consumer writes the counter; publish after space.
             let previous = ring.software_discarded.load(Ordering::Relaxed);
@@ -863,4 +870,27 @@ fn a_retired_input_rejects_both_producer_paths_and_cannot_cross_into_a_new_ring(
     assert_eq!(fresh.push(&[1, 2]), Ok(1));
     drop(fresh_consumer);
     assert_eq!(fresh.push(&[3, 4]), Err(PcmRingError::InputClosed));
+}
+
+#[cfg(test)]
+#[test]
+fn zero_frame_render_keeps_queued_samples_and_acknowledges_discard() {
+    let (mut p, mut c) = pcm_ring::<i16>(4, 2).unwrap();
+    let mut empty = p.request_tracked_discard().unwrap();
+    assert_eq!(c.render(&mut []), Ok(0));
+    assert_eq!(empty.poll(), PcmDiscardObservation::Applied { skipped_frames: 0 });
+    assert_eq!(p.push(&[1, 2, 3, 4]), Ok(2));
+    let tail = p.0.tail.0.load(Ordering::Relaxed);
+    assert_eq!(c.render(&mut []), Ok(0));
+    assert_eq!(p.0.tail.0.load(Ordering::Relaxed), tail);
+    assert_eq!(p.free_frames(), 2);
+    let mut discard = p.request_tracked_discard().unwrap();
+    assert_eq!(c.render(&mut []), Ok(0));
+    assert_eq!(discard.poll(), PcmDiscardObservation::Applied { skipped_frames: 2 });
+    assert_eq!(p.software_discarded_frames(), 2);
+    assert_eq!(p.free_frames(), 4);
+    assert_eq!(p.push(&[5, 6]), Ok(1));
+    let mut next = [9; 4];
+    assert_eq!(c.render(&mut next), Ok(1));
+    assert_eq!(next, [5, 6, 0, 0]);
 }
