@@ -108,15 +108,25 @@ impl Encoding {
             }
             Self::Base64 | Self::Base64Url => {
                 let alphabet = if self == Self::Base64 { STANDARD } else { URL_SAFE };
-                for chunk in bytes.chunks(3) {
+                let (triples, tail) = bytes.as_chunks::<3>();
+                for &[a, b, c] in triples {
+                    let [a, b, c] = [a, b, c].map(usize::from);
+                    out.extend_from_slice(&[
+                        alphabet[a >> 2],
+                        alphabet[((a & 3) << 4) | (b >> 4)],
+                        alphabet[((b & 15) << 2) | (c >> 6)],
+                        alphabet[c & 63],
+                    ]);
+                }
+                if !tail.is_empty() {
                     let mut word = [0; 4];
-                    word[1..=chunk.len()].copy_from_slice(chunk);
+                    word[1..=tail.len()].copy_from_slice(tail);
                     let bits = u32::from_be_bytes(word);
-                    for i in 0..=chunk.len() {
+                    for i in 0..=tail.len() {
                         out.push(alphabet[((bits >> (18 - 6 * i)) & 63) as usize]);
                     }
                     if self == Self::Base64 {
-                        out.extend_from_slice(&b"=="[..3 - chunk.len()]);
+                        out.extend_from_slice(&b"=="[..3 - tail.len()]);
                     }
                 }
             }
@@ -234,4 +244,50 @@ fn decode_base64(text: &str, format: Encoding, out: &mut Vec<u8>) -> Result<(), 
         return Err(NonZeroTail(last));
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn base64_full_triples_and_tails_match_the_previous_scalar_encoder() {
+    fn original(bytes: &[u8], alphabet: &[u8; 64], padded: bool) -> String {
+        let mut output = String::new();
+        for chunk in bytes.chunks(3) {
+            let mut word = [0; 4];
+            word[1..=chunk.len()].copy_from_slice(chunk);
+            let bits = u32::from_be_bytes(word);
+            for i in 0..=chunk.len() {
+                output.push(char::from(alphabet[((bits >> (18 - 6 * i)) & 63) as usize]));
+            }
+            if padded {
+                for _ in chunk.len()..3 { output.push('='); }
+            }
+        }
+        output
+    }
+    assert_eq!(Encoding::Base64.encode(&[0xfb, 0xff, 0xff]).unwrap(), "+///");
+    assert_eq!(Encoding::Base64Url.encode(&[0xfb, 0xff, 0xff]).unwrap(), "-___");
+    assert_eq!(Encoding::Base64.encode(b"f").unwrap(), "Zg==");
+    assert_eq!(Encoding::Base64.encode(b"fo").unwrap(), "Zm8=");
+    assert_eq!(Encoding::Base64Url.encode(b"f").unwrap(), "Zg");
+    assert_eq!(Encoding::Base64Url.encode(b"fo").unwrap(), "Zm8");
+    let mut seed = 0x1234_5678_u32;
+    let bytes: Vec<u8> = (0..65_537).map(|_| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 24) as u8
+    }).collect();
+    for (format, alphabet, padded) in [
+        (Encoding::Base64, STANDARD, true),
+        (Encoding::Base64Url, URL_SAFE, false),
+    ] {
+        for len in (0..=512).chain([65_535, 65_536, 65_537]) {
+            assert_eq!(format.encode(&bytes[..len]).unwrap(), original(&bytes[..len], alphabet, padded));
+        }
+        for first in 0..=u8::MAX {
+            assert_eq!(format.encode(&[first]).unwrap(), original(&[first], alphabet, padded));
+            for second in 0..=u8::MAX {
+                let bytes = [first, second];
+                assert_eq!(format.encode(&bytes).unwrap(), original(&bytes, alphabet, padded));
+            }
+        }
+    }
 }
