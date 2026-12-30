@@ -49,6 +49,17 @@ impl<T> RichFaces<T> {
     }
 }
 
+// A desired baseline step is specified in sp, independent of the
+// current text size. Android 14+ may scale it nonlinearly, so convert
+// that exact value before subtracting the reset native line height.
+fn line_height_extra<E>(
+    height_sp: f32,
+    convert: impl FnOnce(f32) -> std::result::Result<f32, E>,
+    native_line_height: impl FnOnce() -> std::result::Result<i32, E>,
+) -> std::result::Result<f32, E> {
+    Ok(convert(height_sp)?.round() - native_line_height()? as f32)
+}
+
 impl<'a, 't> Jni<'a, 't> {
     fn face(&self, mono: bool, weight: FontWeight) -> Result<OwnedRef<'a, 't>> {
         let numeric = self.0.android_api_level()? >= 28;
@@ -118,31 +129,13 @@ impl<'a, 't> Jni<'a, 't> {
                 &[float(0.), float(1.)],
             )?;
             if let Some(height) = n.line_height {
-                let class = self.0.find_class(TEXT)?;
-                let method = method_id(
-                    self.0,
-                    &class,
-                    c"getTextSize",
-                    c"()F",
-                    "TextView.getTextSize",
+                let context = self.object(p, VIEW, c"getContext", c"()Landroid/content/Context;")?;
+                let extra = line_height_extra(
+                    height,
+                    // SAFETY: getContext returned this live, frame-local Context.
+                    |sp| unsafe { self.0.app_sp_to_px(context.ptr, sp) },
+                    || self.integer(p, TEXT, c"getLineHeight"),
                 )?;
-                let table = self.0.ready_table()?;
-                // SAFETY: no-argument float getter on the same TextView.
-                let px = unsafe {
-                    addr_of!((*table).call_float_method_a)
-                        .read()
-                        .ok_or(Error::MissingFunction("CallFloatMethodA"))?(
-                        self.0.ptr.as_ptr(),
-                        p.as_ptr(),
-                        method.as_ptr(),
-                        ptr::null(),
-                    )
-                };
-                if self.0.exception_pending()? {
-                    return Err(Error::PendingException);
-                }
-                let extra = (height * px / n.size.max(1.)).round()
-                    - self.integer(p, TEXT, c"getLineHeight")? as f32;
                 self.void(
                     p,
                     TEXT,
@@ -312,4 +305,29 @@ fn rich_faces_reuses_successful_weight_values_only_in_its_own_content() {
     assert_eq!(*stored,500);
     let again=fresh.get_or_try_insert(FontWeight::Medium,|| -> std::result::Result<i32, ()> {panic!("already created")}).unwrap();
     assert_eq!(*again,500);
+}
+
+#[cfg(test)]
+#[test]
+fn line_height_converts_the_requested_sp_not_the_text_size_ratio() {
+    use core::cell::Cell;
+    let requested=Cell::new(None);
+    // Synthetic nonlinear mapping: the smaller 12sp text is 20px,
+    // while the desired 24sp baseline step is 32px, not 40px.
+    let height=24.0_f32;
+    let extra=line_height_extra(height, |sp| {
+        requested.set(Some(sp));
+        Ok::<_,()>(32.0)
+    },||Ok(18)).unwrap();
+    assert_eq!(requested.get(),Some(height));
+    assert_eq!(extra,14.0);
+    assert_ne!(extra,(height*20.0/12.0).round()-18.0);
+    assert_eq!(line_height_extra(12.25, |sp|Ok::<_,()>(2.0*sp),||Ok(19)),Ok(6.0));
+    assert_eq!(line_height_extra(8.0, |sp|Ok::<_,()>(sp),||Ok(20)),Ok(-12.0));
+    let measured=Cell::new(false);
+    assert_eq!(line_height_extra(18.0, |_|Err("convert"),||{
+        measured.set(true);Ok(12)
+    }),Err("convert"));
+    assert!(!measured.get());
+    assert_eq!(line_height_extra(18.0,|sp|Ok(sp),||Err("measure")),Err("measure"));
 }
