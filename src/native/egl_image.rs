@@ -111,6 +111,7 @@ fn enqueue_sync_wait(
     display: Handle,
     context: Handle,
     fence: &NativeSyncFence,
+    cache: &OnceCell<WaitFenceApi>,
 ) -> Result<(), EglImageError> {
     if context.is_null() || unsafe { eglGetCurrentContext() } != context {
         return Err(EglImageError::WrongContext);
@@ -129,9 +130,16 @@ fn enqueue_sync_wait(
     {
         return Err(EglImageError::Unsupported);
     }
-    let create = unsafe { core::mem::transmute::<Proc, CreateSync>(proc(c"eglCreateSyncKHR")?) };
-    let destroy = unsafe { core::mem::transmute::<Proc, DestroySync>(proc(c"eglDestroySyncKHR")?) };
-    let wait = unsafe { core::mem::transmute::<Proc, WaitSync>(proc(c"eglWaitSyncKHR")?) };
+    // Khronos EGL 1.5: a function pointer is not itself proof of extension
+    // support. Keep all context/extension checks above on every call, and
+    // reuse only the exact successful entry points under this owner.
+    let WaitFenceApi { create, destroy, wait } = extension_api_cached(cache, || {
+        Ok::<_, EglImageError>(WaitFenceApi {
+            create: unsafe { core::mem::transmute::<Proc, CreateSync>(proc(c"eglCreateSyncKHR")?) },
+            destroy: unsafe { core::mem::transmute::<Proc, DestroySync>(proc(c"eglDestroySyncKHR")?) },
+            wait: unsafe { core::mem::transmute::<Proc, WaitSync>(proc(c"eglWaitSyncKHR")?) },
+        })
+    })?;
     let fd = fence
         .try_clone()
         .map_err(|e| EglImageError::DuplicateFence(e.raw_os_error()))?;
@@ -159,10 +167,9 @@ fn enqueue_sync_wait(
     Ok(())
 }
 
-// Resolve the fixed export API only on a successful attempt. The cache
-// is local to the retained texture and never outlives its image/display
-// or its bound context. Failed capability/entry queries remain retryable.
-fn completion_api_cached<T: Copy, E>(
+// Resolve a fixed API table only on success. The caches never outlive
+// the context or texture owner; failed entry queries remain retryable.
+fn extension_api_cached<T: Copy, E>(
     cache: &OnceCell<T>,
     resolve: impl FnOnce() -> Result<T, E>,
 ) -> Result<T, E> {
@@ -172,6 +179,13 @@ fn completion_api_cached<T: Copy, E>(
     let value = resolve()?;
     let _ = cache.set(value);
     Ok(value)
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct WaitFenceApi {
+    create: CreateSync,
+    destroy: DestroySync,
+    wait: WaitSync,
 }
 
 #[derive(Clone, Copy)]
@@ -197,10 +211,11 @@ pub(super) struct TextureOwner {
     context: Handle,
     texture: u32,
     completion_api: OnceCell<CompletionFenceApi>,
+    wait_api: OnceCell<WaitFenceApi>,
 }
 impl TextureOwner {
     fn completion_api(&self) -> Result<CompletionFenceApi, EglImageError> {
-        completion_api_cached(&self.completion_api, || {
+        extension_api_cached(&self.completion_api, || {
             let display = self.image.display;
             let extensions = unsafe { eglQueryString(display, EGL_EXTENSIONS) };
             if extensions.is_null() {
@@ -256,7 +271,7 @@ impl CurrentEgl<'_, '_, '_> {
     /// the app still coordinates the actual resources that the fence guards.
     pub fn enqueue_sync_wait(&mut self, fence: &NativeSyncFence) -> Result<(), EglImageError> {
         let (display, context, _) = self.raw_handles();
-        enqueue_sync_wait(display, context, fence)
+        enqueue_sync_wait(display, context, fence, self.sync_wait_api_cache())
     }
 
     /// Check advertised public EGL and GLES extension availability for this
@@ -379,7 +394,7 @@ impl CurrentEgl<'_, '_, '_> {
         }
         let owner = self.hardware_texture_slot();
         *owner = Some(TextureOwner {
-            image, context, texture, completion_api: OnceCell::new(),
+            image, context, texture, completion_api: OnceCell::new(), wait_api: OnceCell::new(),
         });
         Ok(EglHardwareTexture {
             owner,
@@ -443,7 +458,8 @@ impl EglHardwareTexture<'_, '_> {
     /// Enqueue an app-owned fence dependency on this texture's bound GLES
     /// context. Later GPU commands observe it without a CPU fence wait.
     pub fn enqueue_sync_wait(&mut self, fence: &NativeSyncFence) -> Result<(), EglImageError> {
-        enqueue_sync_wait(self.owner().image.display, self.owner().context, fence)
+        let owner = self.owner();
+        enqueue_sync_wait(owner.image.display, owner.context, fence, &owner.wait_api)
     }
 
     /// Explicit synchronous GPU completion for CPU handoff. No implicit
@@ -472,7 +488,7 @@ fn completion_fence_api_retries_failures_and_reuses_complete_tuple_per_texture()
     let queries = Cell::new(0);
     let resolves = Cell::new(0);
     let attempt = |entries: usize| {
-        completion_api_cached(&cache, || {
+        extension_api_cached(&cache, || {
             queries.set(queries.get()+1);
             if entries==0 { return Err("extension"); }
             for _ in 0..entries { resolves.set(resolves.get()+1); }
@@ -488,6 +504,6 @@ fn completion_fence_api_retries_failures_and_reuses_complete_tuple_per_texture()
     }
     assert_eq!((queries.get(),resolves.get()),(3,5));
     let second = OnceCell::new();
-    assert_eq!(completion_api_cached(&second, || Ok::<_,()>( (4,5,6) )),Ok((4,5,6)));
-    assert_eq!(completion_api_cached(&cache, || Err::<(i32,i32,i32),_>("unused")),Ok((1,2,3)));
+    assert_eq!(extension_api_cached(&second, || Ok::<_,()>( (4,5,6) )),Ok((4,5,6)));
+    assert_eq!(extension_api_cached(&cache, || Err::<(i32,i32,i32),_>("unused")),Ok((1,2,3)));
 }
