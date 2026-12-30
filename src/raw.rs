@@ -206,7 +206,8 @@ struct NativeInterface {
     _before_new_int_array: [Slot; 2],
     new_int_array: Option<NewPrimitiveArrayFn>,
     new_long_array: Option<NewPrimitiveArrayFn>,
-    _before_get_boolean_array_region: [Slot; 18],
+    new_float_array: Option<NewPrimitiveArrayFn>,
+    _before_get_boolean_array_region: [Slot; 17],
     get_boolean_array_region: Option<GetBooleanArrayRegionFn>,
     get_byte_array_region: Option<GetByteArrayRegionFn>,
     get_char_array_region: Option<GetCharArrayRegionFn>,
@@ -299,6 +300,7 @@ const _: () = {
         new_byte_array = 176,
         new_int_array = 179,
         new_long_array = 180,
+        new_float_array = 181,
         get_boolean_array_region = 199,
         get_byte_array_region = 200,
         get_char_array_region = 201,
@@ -980,6 +982,32 @@ impl LocalIntArray<'_, '_> {
             if env.exception_pending()? {
                 return Err(Error::PendingException);
             }
+        }
+        Ok(())
+    }
+}
+
+/// A fresh private float[] for repeated exact-size Canvas uploads. Its
+/// length and type come from the direct JNI constructor and cannot change.
+#[cfg(any(target_os = "android", test))]
+struct LocalFloatScratch<'env, 'thread> {
+    array: OwnedRef<'env, 'thread>,
+    length: i32,
+    write: SetFloatArrayRegionFn,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl LocalFloatScratch<'_, '_> {
+    fn write_exact(&mut self, input: &[f32]) -> Result<(), Error> {
+        if input.len() != self.length as usize { return Err(Error::ArrayTooLarge); }
+        let env = self.array.env;
+        if env.exception_pending()? { return Err(Error::PendingException); }
+        if self.length != 0 {
+            // SAFETY: constructor created this exact float[] and length.
+            // The private Canvas scratch is only used synchronously; input
+            // is initialized Rust memory, not an alias of the Java array.
+            unsafe { (self.write)(env.ptr.as_ptr(), self.array.ptr.as_ptr(), 0, self.length, input.as_ptr()) };
+            if env.exception_pending()? { return Err(Error::PendingException); }
         }
         Ok(())
     }
@@ -2036,6 +2064,29 @@ impl<'thread> Env<'thread> {
         NonNull::new(ptr).ok_or(Error::NullResult(name))
     }
 
+    /// Allocate an exact-length JVM-owned float[] directly, without a
+    /// temporary FloatBuffer or any borrowed native memory.
+    #[cfg(any(target_os = "android", test))]
+    fn new_float_array(&self, length: usize) -> Result<LocalFloatScratch<'_, 'thread>, Error> {
+        let length = i32::try_from(length).map_err(|_| Error::ArrayTooLarge)?;
+        let table = self.ready_table()?;
+        // SAFETY: fixed JNI constructor, region setter and local deletion slots.
+        let (new, write, delete) = unsafe {
+            (
+                core::ptr::addr_of!((*table).new_float_array).read(),
+                core::ptr::addr_of!((*table).set_float_array_region).read(),
+                core::ptr::addr_of!((*table).delete_local_ref).read(),
+            )
+        };
+        let new = new.ok_or(Error::MissingFunction("NewFloatArray"))?;
+        let write = write.ok_or(Error::MissingFunction("SetFloatArrayRegion"))?;
+        let delete = delete.ok_or(Error::MissingFunction("DeleteLocalRef"))?;
+        // SAFETY: the nonnegative jsize and current JNIEnv match the constructor.
+        let array = unsafe { new(self.ptr.as_ptr(), length) };
+        let array = self.owned_ref(array, delete, "NewFloatArray")?;
+        Ok(LocalFloatScratch { array, length, write })
+    }
+
     /// Copy bytes into a JVM-owned array and wrap it in a ByteBuffer with
     /// position zero and limit equal to the input length. There is no
     /// borrowed direct-buffer backing memory or second payload copy here.
@@ -2419,6 +2470,92 @@ mod tests {
     }
 
     #[test]
+    fn new_float_array_checks_slots_length_exception_and_local_ownership() {
+        use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        static PENDING: AtomicBool = AtomicBool::new(false);
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        static LENGTH: AtomicUsize = AtomicUsize::new(0);
+        static DELETES: AtomicUsize = AtomicUsize::new(0);
+        static WRITES: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "system" fn write(_: *mut RawEnv, object: *mut c_void, start: i32, count: i32, input: *const f32) {
+            assert_eq!(object, NonNull::<u8>::dangling().cast().as_ptr());
+            assert_eq!((start, count), (0, 3));
+            let words = unsafe { core::slice::from_raw_parts(input, count as usize) };
+            assert_eq!(words.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), [1.5f32.to_bits(), (-0.0f32).to_bits(), 0x7fc0_0001]);
+            if WRITES.fetch_add(1, Ordering::Relaxed) == 2 { PENDING.store(true, Ordering::Relaxed); }
+        }
+        unsafe extern "system" fn exception(_: *mut RawEnv) -> u8 {
+            u8::from(PENDING.load(Ordering::Relaxed))
+        }
+        unsafe extern "system" fn allocate(_: *mut RawEnv, length: i32) -> *mut c_void {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+            LENGTH.store(length as usize, Ordering::Relaxed);
+            if matches!(length, 17 | 18) { PENDING.store(true, Ordering::Relaxed); }
+            if matches!(length, 17 | 19) { core::ptr::null_mut() } else { NonNull::<u8>::dangling().cast().as_ptr() }
+        }
+        unsafe extern "system" fn delete(_: *mut RawEnv, object: *mut c_void) {
+            assert_eq!(object, NonNull::<u8>::dangling().cast().as_ptr());
+            DELETES.fetch_add(1, Ordering::Relaxed);
+        }
+        // SAFETY: unused slots are null pointers; the installed callbacks
+        // emulate only the exactly typed JNI operations this helper needs.
+        let mut table: NativeInterface = unsafe { core::mem::zeroed() };
+        table.exception_check = Some(exception);
+        let run = |table: &NativeInterface, length| {
+            let mut raw: RawEnv = table;
+            let env = unsafe { Env::from_raw(core::ptr::addr_of_mut!(raw).cast()) }.unwrap();
+            env.new_float_array(length).map(|array| {
+                assert_eq!(array.array.ptr, NonNull::<u8>::dangling().cast());
+                drop(array);
+            })
+        };
+        assert_eq!(run(&table, 0), Err(Error::MissingFunction("NewFloatArray")));
+        table.new_float_array = Some(allocate);
+        assert_eq!(run(&table, 1), Err(Error::MissingFunction("SetFloatArrayRegion")));
+        table.set_float_array_region = Some(write);
+        assert_eq!(run(&table, 1), Err(Error::MissingFunction("DeleteLocalRef")));
+        table.delete_local_ref = Some(delete);
+        assert_eq!(run(&table, i32::MAX as usize + 1), Err(Error::ArrayTooLarge));
+        PENDING.store(true, Ordering::Relaxed);
+        assert_eq!(run(&table, 1), Err(Error::PendingException));
+        assert_eq!(CALLS.load(Ordering::Relaxed), 0);
+        PENDING.store(false, Ordering::Relaxed);
+        for length in [0, 65_536] {
+            assert_eq!(run(&table, length), Ok(()));
+            assert_eq!(LENGTH.load(Ordering::Relaxed), length);
+        }
+        assert_eq!(DELETES.load(Ordering::Relaxed), 2);
+        assert_eq!(run(&table, 17), Err(Error::PendingException));
+        assert_eq!(DELETES.load(Ordering::Relaxed), 2);
+        PENDING.store(false, Ordering::Relaxed);
+        assert_eq!(run(&table, 18), Err(Error::PendingException));
+        assert_eq!(DELETES.load(Ordering::Relaxed), 3);
+        PENDING.store(false, Ordering::Relaxed);
+        assert_eq!(run(&table, 19), Err(Error::NullResult("NewFloatArray")));
+        assert_eq!(CALLS.load(Ordering::Relaxed), 5);
+        assert_eq!(DELETES.load(Ordering::Relaxed), 3);
+        let mut raw: RawEnv = &table;
+        let env = unsafe { Env::from_raw(core::ptr::addr_of_mut!(raw).cast()) }.unwrap();
+        let mut scratch = env.new_float_array(3).unwrap();
+        assert_eq!(scratch.write_exact(&[1.5]), Err(Error::ArrayTooLarge));
+        assert_eq!(WRITES.load(Ordering::Relaxed), 0);
+        let exact = [1.5, -0.0, f32::from_bits(0x7fc0_0001)];
+        assert_eq!(scratch.write_exact(&exact), Ok(()));
+        assert_eq!(scratch.write_exact(&exact), Ok(()));
+        assert_eq!(scratch.write_exact(&exact), Err(Error::PendingException));
+        assert_eq!(scratch.write_exact(&exact), Err(Error::PendingException));
+        assert_eq!(WRITES.load(Ordering::Relaxed), 3);
+        drop(scratch);
+        assert_eq!(DELETES.load(Ordering::Relaxed), 4);
+        PENDING.store(false, Ordering::Relaxed);
+        let mut empty = env.new_float_array(0).unwrap();
+        assert_eq!(empty.write_exact(&[]), Ok(()));
+        assert_eq!(WRITES.load(Ordering::Relaxed), 3);
+        drop(empty);
+        assert_eq!(DELETES.load(Ordering::Relaxed), 5);
+    }
+
+    #[test]
     fn invokes_only_the_selected_slots() {
         let table = NativeInterface {
             reserved: [core::ptr::null_mut(); 4],
@@ -2498,7 +2635,8 @@ mod tests {
             _before_new_int_array: [None; 2],
             new_int_array: None,
             new_long_array: None,
-            _before_get_boolean_array_region: [None; 18],
+            new_float_array: None,
+            _before_get_boolean_array_region: [None; 17],
             get_boolean_array_region: None,
             get_byte_array_region: None,
             get_char_array_region: None,
@@ -2631,7 +2769,8 @@ mod tests {
             _before_new_int_array: [None; 2],
             new_int_array: None,
             new_long_array: None,
-            _before_get_boolean_array_region: [None; 18],
+            new_float_array: None,
+            _before_get_boolean_array_region: [None; 17],
             get_boolean_array_region: None,
             get_byte_array_region: None,
             get_char_array_region: None,

@@ -1,7 +1,7 @@
 //! Native drawable on a plain View. Android supplies the hardware Canvas and
 //! retains its display list; no bitmap allocation or draw loop on a timer.
 use super::*;
-use super::super::super::{VmGlobalClass,VmWeakInstance};
+use super::super::super::{LocalFloatScratch,VmGlobalClass,VmWeakInstance};
 use crate::ui::{Canvas,Paint,vector::{Drawing,Shape,svg::Verb}};
 use std::{cell::OnceCell,collections::HashMap};
 const DRAW:&CStr=c"android/graphics/drawable/Drawable";
@@ -166,7 +166,7 @@ impl<'a, 't> Jni<'a, 't>{
         let mut text_align = Align::Left; // Android's default for a new Paint.
         let mut text_size = None; // One new Paint per render; no cross-frame state.
         let mut text_context = None; // Only promote the Activity when text is drawn.
-        let mut line_array: Option<(OwnedRef<'_, '_>, usize)> = None;
+        let mut line_array: Option<(LocalFloatScratch<'_, '_>, usize)> = None;
         let mut path_methods = PathMethods::new();
         for shape in list.shapes {
             let (c,w)=match &shape {
@@ -183,17 +183,16 @@ impl<'a, 't> Jni<'a, 't>{
                         let capacity=line_array.as_ref().map_or(0,|(_,capacity)|*capacity);
                         if let Some(size)=line_array_replacement(capacity,part.len()) {
                             drop(line_array.take());
-                            let buf=self.static_object(c"java/nio/FloatBuffer",c"allocate",c"(I)Ljava/nio/FloatBuffer;",&[int(size as i32)])?;
-                            let array=self.object(buf.ptr,c"java/nio/FloatBuffer",c"array",c"()[F")?;
+                            let array=self.0.new_float_array(size)?;
                             line_array=Some((array,size));
                         }
-                        let (array,_)=line_array.as_ref().ok_or(Error::ArrayAllocationFailed)?;
-                        // SAFETY: typed FloatBuffer.array() returned this live
+                        let (array,_)=line_array.as_mut().ok_or(Error::ArrayAllocationFailed)?;
+                        // NewFloatArray returned this live
                         // local float[] of the exact chunk length, fully
                         // overwritten here. Canvas uses/copies the values
                         // during the call, not the array after it returns.
-                        unsafe {self.0.float_array_region_from(array.ptr,0,part)?;}
-                        self.void(canvas,CANVAS,c"drawLines",c"([FLandroid/graphics/Paint;)V",&[obj(array.ptr),obj(p)])?;
+                        array.write_exact(part)?;
+                        self.void(canvas,CANVAS,c"drawLines",c"([FLandroid/graphics/Paint;)V",&[obj(array.array.ptr),obj(p)])?;
                     }
                 }
                 Shape::Rect((x,y,w,h),r,_)=>self.void(canvas,CANVAS,c"drawRoundRect",c"(FFFFFFLandroid/graphics/Paint;)V",&[float(x),float(y),float(x+w),float(y+h),float(r),float(r),obj(p)])?,
