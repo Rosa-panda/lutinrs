@@ -29,6 +29,19 @@ const BUTTON: &CStr = c"android/widget/Button";
 const PARAMS: &CStr = c"android/widget/LinearLayout$LayoutParams";
 const FRAME_PARAMS: &CStr = c"android/widget/FrameLayout$LayoutParams";
 
+// A mounted switch is reused only under the same density/theme. The
+// owned thumb has constant geometry/color. The track only varies with
+// its effective color; Android propagates checked/enabled drawable state
+// to the installed drawables, and setChecked must still be called.
+fn switch_drawable_updates(old: Option<&Node>, color: u32) -> (bool, bool) {
+    let previous = old.and_then(|node| match node.kind {
+        Kind::Switch(true) => Some(node.color),
+        Kind::Switch(false) => Some(node.background.unwrap_or(0xff888888)),
+        _ => None,
+    });
+    (previous != Some(color), previous.is_none())
+}
+
 fn find(node: &Node, id: i32) -> Option<&Node> {
     if node.id == id {
         Some(node)
@@ -719,7 +732,9 @@ impl<'a, 't> Layout<'a, 't> {
             j.void(p,switch,c"setChecked",c"(Z)V",&[flag(checked)])?;
             let color=if checked{n.color}else{n.background.unwrap_or(0xff888888)};
             // The thumb fills the track's height; its own inset leaves the rim.
-            for (method,w,h,bg,rim) in [(c"setTrackDrawable",52,28,color,0),(c"setThumbDrawable",20,20,0xffffffff,4)]{
+            let (track, thumb) = switch_drawable_updates(a, color);
+            for (method,w,h,bg,rim,refresh) in [(c"setTrackDrawable",52,28,color,0,track),(c"setThumbDrawable",20,20,0xffffffff,4,thumb)]{
+                if !refresh {continue;}
                 let shape=j.construct(DRAWABLE,c"()V",&[])?;
                 j.void(shape.ptr,DRAWABLE,c"setColor",c"(I)V",&[int(bg as i32)])?;
                 j.void(shape.ptr,DRAWABLE,c"setCornerRadius",c"(F)V",&[float(14.*self.density)])?;
@@ -1079,5 +1094,34 @@ impl<'a, 't> Frame<'a, 't> {
         }
         mounted.replace(Some((global, node, metrics.density, scale)));
         self.paint_bars(mounted.borrow().as_ref().unwrap().0.local(env)?.0.ptr, bars)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn switch_keeps_owned_drawables_until_their_visual_spec_changes() {
+    let colors=[0xff888888,0xff2968bb,0xff112233,0x00112233];
+    let backgrounds=[None,Some(colors[0]),Some(colors[1]),Some(colors[3])];
+    for checked in [false,true] {
+        for color in colors {
+            for background in backgrounds {
+                let mut old=Node::switch(1,checked);
+                old.color=color;
+                old.background=background;
+                let effective=if checked {color} else {background.unwrap_or(0xff888888)};
+                assert_eq!(switch_drawable_updates(None,effective),(true,true));
+                assert_eq!(switch_drawable_updates(Some(&Node::space()),effective),(true,true));
+                assert_eq!(switch_drawable_updates(Some(&old),effective),(false,false));
+                for new_checked in [false,true] {
+                    for new_color in colors {
+                        for new_background in backgrounds {
+                            let new_effective=if new_checked {new_color} else {new_background.unwrap_or(0xff888888)};
+                            assert_eq!(switch_drawable_updates(Some(&old),new_effective),
+                                (new_effective!=effective,false));
+                        }
+                    }
+                }
+            }
+        }
     }
 }
