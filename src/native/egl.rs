@@ -146,6 +146,20 @@ fn has_extension(display: Handle, name: &[u8]) -> bool {
         .any(|item| item == name)
 }
 
+// Cache a successfully resolved entry point only. A null query or
+// unresolved function can be retried on a later call exactly as before.
+fn presentation_time_cached<T: Copy, E>(
+    cache: &OnceCell<T>,
+    resolve: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+    if let Some(&value) = cache.get() {
+        return Ok(value);
+    }
+    let value = resolve()?;
+    let _ = cache.set(value);
+    Ok(value)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EglSurfaceKind {
     Pbuffer,
@@ -160,6 +174,7 @@ pub struct EglDisplay {
     swap_damage: OnceCell<Option<SwapDamageFn>>,
     buffer_age: OnceCell<bool>,
     partial_update: OnceCell<Option<SwapDamageFn>>,
+    presentation_time: OnceCell<PresentationTime>,
     compositor_timing_api: OnceCell<Option<egl_compositor_timing::CompositorTimingApi>>,
     _thread: PhantomData<Rc<()>>,
 }
@@ -176,6 +191,7 @@ impl EglDisplay {
             swap_damage: OnceCell::new(),
             buffer_age: OnceCell::new(),
             partial_update: OnceCell::new(),
+            presentation_time: OnceCell::new(),
             compositor_timing_api: OnceCell::new(),
             _thread: PhantomData,
         })
@@ -214,6 +230,19 @@ impl EglDisplay {
             let p = unsafe { eglGetProcAddress(c"eglSetDamageRegionKHR".as_ptr()) }?;
             // SAFETY: public EGL damage-region function uses this exact ABI.
             Some(unsafe { core::mem::transmute::<EglProc, SwapDamageFn>(p) })
+        })
+    }
+
+    fn presentation_time_api(&self) -> Result<PresentationTime, EglError> {
+        presentation_time_cached(&self.presentation_time, || {
+            if !has_extension(self.raw, b"EGL_ANDROID_presentation_time") {
+                return Err(EglError::UnsupportedExtension);
+            }
+            let func = unsafe { eglGetProcAddress(c"eglPresentationTimeANDROID".as_ptr()) }
+                .ok_or(EglError::UnsupportedExtension)?;
+            // SAFETY: fixed Khronos extension signature on this initialized
+            // display; the entry point is retained for this display token.
+            Ok(unsafe { core::mem::transmute::<EglProc, PresentationTime>(func) })
         })
     }
 
@@ -705,13 +734,8 @@ impl CurrentEgl<'_, '_, '_> {
         }
         let nanos = i64::try_from(time.as_nanos()).map_err(|_| EglError::InvalidTimestamp)?;
         let display = self.context.display.raw;
-        if !has_extension(display, b"EGL_ANDROID_presentation_time") {
-            return Err(EglError::UnsupportedExtension);
-        }
-        let func = unsafe { eglGetProcAddress(c"eglPresentationTimeANDROID".as_ptr()) }
-            .ok_or(EglError::UnsupportedExtension)?;
-        // SAFETY: fixed Khronos signature, current owned window surface.
-        let set = unsafe { core::mem::transmute::<EglProc, PresentationTime>(func) };
+        let set = self.context.display.presentation_time_api()?;
+        // SAFETY: resolved fixed extension signature, live owned window surface.
         check("eglPresentationTimeANDROID", unsafe {
             set(display, self.surface.raw, nanos)
         })?;
@@ -762,3 +786,33 @@ pub use egl_frame_timestamps::{EglFrameTicket, EglFrameTimeReport, EglFrameTimes
 #[path = "egl_compositor_timing.rs"]
 mod egl_compositor_timing;
 pub use egl_compositor_timing::EglCompositorTiming;
+
+#[cfg(test)]
+#[test]
+fn presentation_time_lookup_retries_failures_but_reuses_a_live_display_entry() {
+    use core::cell::Cell;
+    let cache = OnceCell::new();
+    let queries = Cell::new(0);
+    let resolutions = Cell::new(0);
+    let attempt = |advertised: bool, resolved: Option<u32>| {
+        presentation_time_cached(&cache, || {
+            queries.set(queries.get()+1);
+            if !advertised {
+                return Err("query/extension");
+            }
+            resolutions.set(resolutions.get()+1);
+            resolved.ok_or("entry")
+        })
+    };
+    assert_eq!(attempt(false, None::<u32>), Err("query/extension"));
+    assert_eq!(attempt(true, None), Err("entry"));
+    assert_eq!((queries.get(),resolutions.get()), (2,1));
+    for _ in 0..1_000 {
+        assert_eq!(attempt(true, Some(42)), Ok(42));
+    }
+    assert_eq!((queries.get(),resolutions.get()), (3,2));
+    // A separate initialized display token cannot borrow the first cache.
+    let fresh = OnceCell::new();
+    assert_eq!(presentation_time_cached(&fresh, || Ok::<_,()>(73)), Ok(73));
+    assert_eq!(presentation_time_cached(&cache, || Err::<u32,_>("unused")), Ok(42));
+}
