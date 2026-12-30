@@ -67,7 +67,6 @@ struct Bound {
     receiver:VmWeakInstance<'static,'static>,
     drawing:Drawing,
     density:f32,
-    font:f32,
 }
 #[derive(Default)]
 pub(super) struct Drawings {
@@ -113,7 +112,7 @@ impl Drawings {
         j.bool_arg(receiver.0.ptr,DRAW,c"setLevel",c"(I)Z",int(key))?;
         let mut items=self.items.borrow_mut();
         if key%32==0 {items.retain(|_,v| !matches!(v.receiver.local(env),Ok(None)));}
-        items.insert(key,Bound{receiver:vm.keep_weak_instance(&receiver)?,drawing:drawing.clone(),density,font:unsafe{env.app_configuration(frame.activity)}?.font_scale});
+        items.insert(key,Bound{receiver:vm.keep_weak_instance(&receiver)?,drawing:drawing.clone(),density});
         drop(items);
         j.void(view,VIEW,c"setForeground",c"(Landroid/graphics/drawable/Drawable;)V",&[obj(receiver.0.ptr)])
     }
@@ -153,7 +152,7 @@ impl<'a, 't> Jni<'a, 't>{
             |class, name, sig| method_id(self.0, class, name, sig, "UI method"))?;
         self.call_resolved_void(path, method, args)
     }
-    fn render_shapes(&self,canvas:Obj,list:Canvas,font:f32)->Result<()>{
+    fn render_shapes(&self,canvas:Obj,list:Canvas,density:f32,activity:&Global)->Result<()>{
         let paint=self.construct(PAINT,c"(I)V",&[int(1)])?;
         let p=paint.ptr;
         // Icon ends and polyline corners are round. Butt caps leave notches.
@@ -166,6 +165,7 @@ impl<'a, 't> Jni<'a, 't>{
         let mut color=None; let mut width=0.;let mut stroke=false;
         let mut text_align = Align::Left; // Android's default for a new Paint.
         let mut text_size = None; // One new Paint per render; no cross-frame state.
+        let mut text_context = None; // Only promote the Activity when text is drawn.
         let mut line_array: Option<(OwnedRef<'_, '_>, usize)> = None;
         let mut path_methods = PathMethods::new();
         for shape in list.shapes {
@@ -204,8 +204,14 @@ impl<'a, 't> Jni<'a, 't>{
                         text_align = align;
                     }
                     let t=new_key(self.0,&s)?;
-                    let scaled = size * font;
-                    if text_size_needs_update(&mut text_size, scaled) {
+                    if let Some(scaled) = canvas_text_size(&mut text_size, size, density, |sp| {
+                        let context = match &mut text_context {
+                            Some(context) => context,
+                            slot @ None => slot.insert(activity.local(self.0)?),
+                        };
+                        // SAFETY: a live frame-local Activity Context, retained by its screen.
+                        unsafe { self.0.app_sp_to_px(context.0.ptr, sp) }
+                    })? {
                         self.void(p,PAINT,c"setTextSize",c"(F)V",&[float(scaled)])?;
                     }
                     self.void(canvas,CANVAS,c"drawText",c"(Ljava/lang/String;FFLandroid/graphics/Paint;)V",&[obj(t.ptr),float(x),float(y),obj(p)])?;
@@ -239,11 +245,11 @@ fn render(j:&Jni<'_, '_>,receiver:Obj,canvas:Obj)->Result<()> {
         for screen in screens.borrow().iter().filter_map(Weak::upgrade){
             let items=screen.drawings.items.borrow();
             let Some(item)=items.get(&key)else{continue};
-            if let Some(r)=item.receiver.local(j.0)? {if unsafe{j.0.is_same_object(r.0.ptr,receiver)}? {return Ok(Some((item.drawing.clone(),item.density,item.font)));}}
+            if let Some(r)=item.receiver.local(j.0)? {if unsafe{j.0.is_same_object(r.0.ptr,receiver)}? {return Ok(Some((item.drawing.clone(),item.density,screen.clone())));}}
         }
         Ok(None)
     })?;
-    let Some((drawing,density,font))=item else{return Ok(())};
+    let Some((drawing,density,screen))=item else{return Ok(())};
     let bounds=j.object(receiver,DRAW,c"getBounds",c"()Landroid/graphics/Rect;")?;
     let dim=|name:&CStr|j.integer(bounds.ptr,c"android/graphics/Rect",name).map(|n|n as f32);
     let (w,h)=(dim(c"width")?,dim(c"height")?);
@@ -257,7 +263,7 @@ fn render(j:&Jni<'_, '_>,receiver:Obj,canvas:Obj)->Result<()> {
     let result=(||{
         if x!=0.||y!=0.{j.void(canvas,CANVAS,c"translate",c"(FF)V",&[float(x),float(y)])?;}
         j.void(canvas,CANVAS,c"scale",c"(FF)V",&[float(scale),float(scale)])?;
-        j.render_shapes(canvas,c,font)
+        j.render_shapes(canvas,c,density,&screen.activity)
     })();
     if let Err(e)=result {report(j.0,&e);}
     j.void(canvas,CANVAS,c"restoreToCount",c"(I)V",&[int(save)])
@@ -271,6 +277,26 @@ fn text_size_needs_update(last: &mut Option<f32>, size: f32) -> bool {
     let changed = next.is_none() || next != *last;
     *last = next;
     changed
+}
+
+// Dynamic Canvas coordinates are dp and the native Canvas is already
+// scaled by density. Convert the requested sp through Android (which can
+// be nonlinear), then undo that density factor before setting Paint.
+// Only repeated valid requests within this render can skip conversion;
+// a failed or invalid conversion never becomes a cached size.
+fn canvas_text_size<E>(
+    last: &mut Option<f32>,
+    size_sp: f32,
+    density: f32,
+    convert: impl FnOnce(f32) -> std::result::Result<f32, E>,
+) -> std::result::Result<Option<f32>, E> {
+    let mut next = *last;
+    if !text_size_needs_update(&mut next, size_sp) {
+        return Ok(None);
+    }
+    let local = convert(size_sp)? / density;
+    *last = if local.is_finite() && local > 0.0 { next } else { None };
+    Ok(Some(local))
 }
 
 #[cfg(test)]
@@ -378,4 +404,40 @@ fn path_method_cache_keeps_class_and_reuses_only_successful_exact_descriptors() 
     let mut fresh = PathMethods::new();
     assert_eq!(fresh.resolve(PathMethod::MoveTo, find, lookup), Ok(70));
     assert_eq!((finds.get(), lookups.get()), (2, 6));
+}
+
+#[cfg(test)]
+#[test]
+fn canvas_sp_uses_nonlinear_platform_pixels_and_keeps_per_render_cache() {
+    use core::cell::Cell;
+    let calls=Cell::new(0);
+    let convert=|sp:f32| {
+        calls.set(calls.get()+1);
+        Ok::<_,()>(if sp==12.0 {20.0} else if sp==24.0 {32.0} else {sp})
+    };
+    let mut last=None;
+    assert_eq!(canvas_text_size(&mut last,12.0,2.0,convert),Ok(Some(10.0)));
+    for _ in 0..1000 {
+        assert_eq!(canvas_text_size(&mut last,12.0,2.0,convert),Ok(None));
+    }
+    assert_eq!(calls.get(),1);
+    assert_eq!(canvas_text_size(&mut last,24.0,2.0,convert),Ok(Some(16.0)));
+    assert_eq!(calls.get(),2);
+    // In local dp, the actual platform 32px is 16. The old linear
+    // ratio inferred from 12sp would have drawn 40px, not 32px.
+    assert_eq!(16.0*2.0,32.0);
+    assert_ne!(24.0*(20.0/12.0),32.0);
+    assert_eq!(canvas_text_size(&mut last,18.0,2.75,|_|Ok::<_,()>(33.0)),Ok(Some(12.0)));
+    assert_eq!(canvas_text_size(&mut last,19.0,2.0,|_|Err("convert")),Err("convert"));
+    assert_eq!(last,Some(18.0));
+    for _ in 0..2 {
+        assert_eq!(canvas_text_size(&mut last,19.0,2.0,|_|Ok::<_,()>(0.0)),Ok(Some(0.0)));
+        assert_eq!(last,None);
+    }
+    for invalid in [0.0,-0.0,-1.0,f32::INFINITY,f32::NEG_INFINITY,f32::NAN] {
+        for _ in 0..2 {
+            assert!(canvas_text_size(&mut last,invalid,2.0,|sp|Ok::<_,()>(sp)).unwrap().is_some());
+            assert_eq!(last,None);
+        }
+    }
 }
