@@ -8,6 +8,14 @@ const DRAW:&CStr=c"android/graphics/drawable/Drawable";
 const CANVAS:&CStr=c"android/graphics/Canvas";
 const PAINT:&CStr=c"android/graphics/Paint";
 const PATH:&CStr=c"android/graphics/Path";
+const LINE_ARRAY_LIMIT: usize = 65_536;
+
+// A scratch array may outlast one drawLines call, but only inside the
+// current render. Reuse only the exact length, since a JVM may copy
+// the entire array when borrowing its elements, even for a prefix draw.
+fn line_array_replacement(current: usize, needed: usize) -> Option<usize> {
+    (needed != current).then_some(needed)
+}
 struct Bound {
     receiver:VmWeakInstance<'static,'static>,
     drawing:Drawing,
@@ -103,6 +111,7 @@ impl Jni<'_, '_>{
         let mut color=None; let mut width=0.;let mut stroke=false;
         let mut text_align = Align::Left; // Android's default for a new Paint.
         let mut text_size = None; // One new Paint per render; no cross-frame state.
+        let mut line_array: Option<(OwnedRef<'_, '_>, usize)> = None;
         for shape in list.shapes {
             let (c,w)=match &shape {
                 Shape::Lines(_,c,w)|Shape::Path(_,Paint::Stroke{color:c,width:w})=>(*c,Some(*w)),
@@ -114,9 +123,19 @@ impl Jni<'_, '_>{
             match shape {
                 Shape::Lines(v,..) if v.len()==4=>self.void(canvas,CANVAS,c"drawLine",c"(FFFFLandroid/graphics/Paint;)V",&[float(v[0]),float(v[1]),float(v[2]),float(v[3]),obj(p)])?,
                 Shape::Lines(v,..)=>{
-                    for part in v.chunks(65536){
-                        let buf=self.static_object(c"java/nio/FloatBuffer",c"allocate",c"(I)Ljava/nio/FloatBuffer;",&[int(part.len() as i32)])?;
-                        let array=self.object(buf.ptr,c"java/nio/FloatBuffer",c"array",c"()[F")?;
+                    for part in v.chunks(LINE_ARRAY_LIMIT){
+                        let capacity=line_array.as_ref().map_or(0,|(_,capacity)|*capacity);
+                        if let Some(size)=line_array_replacement(capacity,part.len()) {
+                            drop(line_array.take());
+                            let buf=self.static_object(c"java/nio/FloatBuffer",c"allocate",c"(I)Ljava/nio/FloatBuffer;",&[int(size as i32)])?;
+                            let array=self.object(buf.ptr,c"java/nio/FloatBuffer",c"array",c"()[F")?;
+                            line_array=Some((array,size));
+                        }
+                        let (array,_)=line_array.as_ref().ok_or(Error::ArrayAllocationFailed)?;
+                        // SAFETY: typed FloatBuffer.array() returned this live
+                        // local float[] of the exact chunk length, fully
+                        // overwritten here. Canvas uses/copies the values
+                        // during the call, not the array after it returns.
                         unsafe {self.0.float_array_region_from(array.ptr,0,part)?;}
                         self.void(canvas,CANVAS,c"drawLines",c"([FLandroid/graphics/Paint;)V",&[obj(array.ptr),obj(p)])?;
                     }
@@ -217,4 +236,42 @@ fn repeated_canvas_label_sizes_need_one_paint_update_per_run() {
     assert!(text_size_needs_update(&mut last, 8.0 * 1.5));
     assert!(!text_size_needs_update(&mut last, 12.0));
     assert!(text_size_needs_update(&mut last, 12.0 * 1.2));
+}
+
+#[cfg(test)]
+#[test]
+fn line_array_scratch_reuses_only_equal_lengths_and_preserves_every_coordinate() {
+    fn simulate(lengths:&[usize])->(usize,usize,usize,usize) {
+        let mut scratch=Vec::<f32>::new();
+        let (mut old_arrays,mut new_arrays,mut old_floats,mut new_floats)=(0,0,0,0);
+        let mut seed=0x1234_5678_u32;
+        for &len in lengths {
+            let points:Vec<f32>=(0..len).map(|_| {
+                seed=seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                f32::from_bits(seed)
+            }).collect();
+            // The renderer's one-line direct drawLine bypasses arrays.
+            if points.len()==4 {continue;}
+            for part in points.chunks(LINE_ARRAY_LIMIT) {
+                old_arrays+=1;old_floats+=part.len();
+                if let Some(size)=line_array_replacement(scratch.len(),part.len()) {
+                    scratch=vec![f32::NAN;size];
+                    new_arrays+=1;new_floats+=size;
+                }
+                // Exactly the original array length is overwritten and drawn.
+                assert_eq!(scratch.len(),part.len());
+                scratch.copy_from_slice(part);
+                assert!(scratch.iter().zip(part).all(|(&a,&b)|a.to_bits()==b.to_bits()));
+                assert_eq!(part.len()%4,0);
+            }
+        }
+        (old_arrays,new_arrays,old_floats,new_floats)
+    }
+    assert_eq!(simulate(&[0,4]),(0,0,0,0));
+    assert_eq!(simulate(&[8,12,8,16,12]),(5,5,56,56));
+    assert_eq!(simulate(&[8,8,12,12,8]),(5,3,48,28));
+    assert_eq!(simulate(&[LINE_ARRAY_LIMIT*4+8]),(5,2,LINE_ARRAY_LIMIT*4+8,LINE_ARRAY_LIMIT+8));
+    assert_eq!(simulate(&[LINE_ARRAY_LIMIT*4+8,4,8,80,LINE_ARRAY_LIMIT]),(8,4,LINE_ARRAY_LIMIT*5+96,LINE_ARRAY_LIMIT*2+88));
+    assert_eq!(simulate(&[LINE_ARRAY_LIMIT,LINE_ARRAY_LIMIT/2,LINE_ARRAY_LIMIT/4,8,LINE_ARRAY_LIMIT]),
+        (5,5,LINE_ARRAY_LIMIT*2+LINE_ARRAY_LIMIT/2+LINE_ARRAY_LIMIT/4+8,LINE_ARRAY_LIMIT*2+LINE_ARRAY_LIMIT/2+LINE_ARRAY_LIMIT/4+8));
 }
