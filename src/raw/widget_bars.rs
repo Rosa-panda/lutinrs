@@ -194,23 +194,6 @@ impl Frame<'_, '_> {
         )
     }
 }
-fn hide(j: &Jni<'_, '_>, view: Obj, n: &Node, keyboard: bool) -> Result<()> {
-    if n.hide_ime {
-        j.void(
-            view,
-            VIEW,
-            c"setVisibility",
-            c"(I)V",
-            &[int(if keyboard { 8 } else { 0 })],
-        )?;
-    }
-    for (i, child) in n.children.iter().enumerate() {
-        if child.hide_ime || !child.children.is_empty() {
-            hide(j, j.child(view, i)?.ptr, child, keyboard)?;
-        }
-    }
-    Ok(())
-}
 extern "system" fn insets(
     raw: *mut c_void,
     receiver: *mut c_void,
@@ -271,7 +254,14 @@ extern "system" fn insets(
                     if unsafe { env.is_same_object(outer.local(&env)?.0.ptr, view) }?
                         && state.keyboard.replace(ime) != ime
                     {
-                        hide(&j, j.child(view, 0)?.ptr, node, ime)?;
+                        node.visit_keyboard_hidden(
+                            &mut || j.child(view, 0),
+                            &|parent, i| j.child(parent.ptr, i),
+                            &|target| j.void(
+                                target.ptr, VIEW, c"setVisibility", c"(I)V",
+                                &[int(if ime { 8 } else { 0 })],
+                            ),
+                        )?;
                     }
                 }
                 break;
