@@ -15,6 +15,81 @@ enum Value {
 }
 const ARRAY:&CStr=c"android/util/SparseArray";
 const STATE:&CStr=c"(Landroid/util/SparseArray;)V";
+const INDEXED_RESTORE_MIN:usize=16;
+const RESTORE_VISIT_BUDGET:usize=512;
+const MIN_INDEX_REMAINING:usize=8;
+const MAX_CHEAP_LOOKUPS:usize=RESTORE_VISIT_BUDGET/8;
+type RestoreIndex<'a> = std::collections::HashMap<i32, Option<&'a Node>>;
+
+// Only index IDs that the page is about to restore. Preorder traversal
+// records the first matching node, exactly like find(), including when
+// that node's key later fails the caller's key check.
+fn restore_index<'a>(root:&'a Node, ids:impl ExactSizeIterator<Item=i32>)->Option<RestoreIndex<'a>> {
+    let mut index=RestoreIndex::new();
+    index.try_reserve(ids.len()).ok()?;
+    index.extend(ids.map(|id|(id,None)));
+    let mut remaining=index.len();
+    collect_restore_nodes(root,&mut index,&mut remaining);
+    Some(index)
+}
+
+fn collect_restore_nodes<'a>(node:&'a Node,index:&mut RestoreIndex<'a>,remaining:&mut usize) {
+    if *remaining==0 {return;}
+    if let Some(slot)=index.get_mut(&node.id) {
+        if slot.is_none() {
+            *slot=Some(node);
+            *remaining-=1;
+        }
+    }
+    for child in &node.children {
+        if *remaining==0 {break;}
+        collect_restore_nodes(child,index,remaining);
+    }
+}
+
+// Count only the initial bounded amount of direct lookup work. Once the
+// budget is spent, finish this same lookup with the original find semantics.
+fn find_with_budget<'a>(node:&'a Node,id:i32,budget:&mut usize)->Option<&'a Node> {
+    if *budget==0 {return find(node,id);}
+    *budget-=1;
+    if node.id==id {Some(node)} else {
+        node.children.iter().find_map(|child|find_with_budget(child,id,budget))
+    }
+}
+
+struct RestoreLookup<'a> {
+    index:Option<RestoreIndex<'a>>,
+    budget:Option<usize>,
+    sampled:usize,
+}
+impl<'a> RestoreLookup<'a> {
+    fn new(count:usize)->Self {
+        Self {index:None,budget:(count>=INDEXED_RESTORE_MIN).then_some(RESTORE_VISIT_BUDGET),sampled:0}
+    }
+    fn target(&mut self,root:&'a Node,id:i32,remaining:impl ExactSizeIterator<Item=i32>)->Option<&'a Node> {
+        if let Some(index)=&self.index {return index.get(&id).copied().flatten();}
+        let Some(budget)=&mut self.budget else {return find(root,id);};
+        if remaining.len()<MIN_INDEX_REMAINING {
+            self.budget=None;
+            return find(root,id);
+        }
+        let before=*budget;
+        let result=find_with_budget(root,id,budget);
+        self.sampled+=1;
+        if *budget==0 {
+            // Only one attempt; failure simply falls back to direct lookup.
+            // The remaining slice excludes this already resolved item.
+            self.budget=None;
+            // Many very cheap lookups can also spend 512 visits. Do not
+            // allocate merely because a duplicate/near-root ID repeated.
+            if self.sampled<MAX_CHEAP_LOOKUPS || before>=MAX_CHEAP_LOOKUPS {
+                self.index=restore_index(root,remaining);
+            }
+        }
+        result
+    }
+}
+
 impl State {
     pub(in super::super) fn forget(&self,key:&str){
         self.pages.saved.borrow_mut().retain(|(k,_)|k!=key);
@@ -77,8 +152,10 @@ impl Frame<'_, '_> {
         page.map(|p|(p,false))
     }
     pub(super) fn restore_page(&self,page:Page,root:&Node,config:bool)->Result<()> {
-        for (id,key,value) in page.0 {
-            let Some(n)=find(root,id).filter(|n|n.key==key) else{continue};
+        let mut entries=page.0.into_iter();
+        let mut lookup=RestoreLookup::new(entries.len());
+        while let Some((id,key,value))=entries.next() {
+            let Some(n)=lookup.target(root,id,entries.as_slice().iter().map(|(id,_,_)|*id)).filter(|n|n.key==key) else{continue};
             let v=self.j.lookup(self.activity,id)?;
             let p=v.ptr;
             match (&n.kind,value){
@@ -96,4 +173,57 @@ impl Frame<'_, '_> {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn indexed_page_restore_matches_first_preorder_id_and_key_guard() {
+    let root=Node::column(vec![
+        Node::row(vec![Node::text("first").id(7).key("old"),
+            Node::text("second").id(7).key("wanted")]),
+        Node::text("unrelated").id(9),
+        Node::column((10..1000).map(|id|Node::text(id.to_string()).id(id)).collect()),
+    ]).id(2);
+    let ids:Vec<i32> = [7, 2, 9, -8, 0, 7, 1001].into_iter().chain((10..1000).step_by(7)).collect();
+    let index=restore_index(&root,ids.iter().copied()).unwrap();
+    fn same(a:Option<&Node>,b:Option<&Node>)->bool {
+        match (a,b) {(Some(a),Some(b))=>core::ptr::eq(a,b),(None,None)=>true,_=>false}
+    }
+    let mut lookup=RestoreLookup::new(ids.len());
+    for (i,&id) in ids.iter().enumerate() {
+        assert!(same(index.get(&id).copied().flatten(),find(&root,id)));
+        assert!(same(lookup.target(&root,id,ids[i+1..].iter().copied()),find(&root,id)));
+    }
+    assert!(lookup.index.is_some());
+    let first=index.get(&7).copied().flatten();
+    assert_eq!(first.unwrap().text,"first");
+    assert!(first.filter(|n|n.key.as_deref()==Some("wanted")).is_none());
+    assert!(first.filter(|n|n.key.as_deref()==Some("old")).is_some());
+    let empty=restore_index(&root, [].into_iter()).unwrap();
+    assert!(empty.is_empty());
+
+    // Cheap/duplicated early IDs must not cause an unnecessary allocation.
+    let early=[2;1000];
+    let mut lookup=RestoreLookup::new(early.len());
+    for (i,&id) in early.iter().enumerate() {
+        assert!(same(lookup.target(&root,id,early[i+1..].iter().copied()),Some(&root)));
+    }
+    assert!(lookup.index.is_none());
+    // One late/missing ID consumes the budget, and only remaining IDs
+    // enter the index. The first duplicate/key semantics stay unchanged.
+    let late:Vec<_>=[1001,7,7,2].into_iter().chain(900..924).collect();
+    let mut lookup=RestoreLookup::new(late.len());
+    assert!(lookup.target(&root,late[0],late[1..].iter().copied()).is_none());
+    assert!(!lookup.index.as_ref().unwrap().contains_key(&1001));
+    for (i,&id) in late.iter().enumerate().skip(1) {
+        assert!(same(lookup.target(&root,id,late[i+1..].iter().copied()),find(&root,id)));
+    }
+    // Small page: never count or allocate, even when the ID is very late.
+    let small=[2,999,7,1001];
+    let mut lookup=RestoreLookup::new(small.len());
+    for (i,&id) in small.iter().enumerate() {
+        assert!(same(lookup.target(&root,id,small[i+1..].iter().copied()),find(&root,id)));
+    }
+    assert!(lookup.index.is_none() && lookup.budget.is_none());
+
 }
