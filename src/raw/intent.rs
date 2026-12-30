@@ -917,6 +917,25 @@ impl<'env, 'thread> NamedExtras<'env, 'thread> {
 }
 
 const INLINE_KEY_BYTES: usize = 64;
+const LONG_KEY_ASCII_MIN: usize = 512;
+
+// Keep the longer-string specialization out of the common short helper's
+// generated code. Samples bypass the full ASCII test on common mixed text.
+#[inline(never)]
+fn long_key_units(name: &str) -> Vec<u16> {
+    let bytes = name.as_bytes();
+    let len = bytes.len();
+    if bytes[0].is_ascii()
+        && bytes[len / 4].is_ascii()
+        && bytes[len / 2].is_ascii()
+        && bytes[len - 1 - len / 4].is_ascii()
+        && bytes[len - 1].is_ascii()
+        && bytes.is_ascii()
+    {
+        return bytes.iter().copied().map(u16::from).collect();
+    }
+    name.encode_utf16().collect()
+}
 
 // UTF-8 byte length bounds the number of UTF-16 units of a Rust str.
 // Use caller-owned aligned scratch for small strings, and keep the
@@ -924,6 +943,9 @@ const INLINE_KEY_BYTES: usize = 64;
 fn key_utf16<'a>(name: &str, scratch: &'a mut [u16; INLINE_KEY_BYTES]) -> std::borrow::Cow<'a, [u16]> {
     use std::borrow::Cow;
     if name.len() > scratch.len() {
+        if name.len() >= LONG_KEY_ASCII_MIN {
+            return Cow::Owned(long_key_units(name));
+        }
         return Cow::Owned(name.encode_utf16().collect());
     }
     if name.is_ascii() {
@@ -981,6 +1003,14 @@ fn key_utf16_inline_preserves_exact_units_and_heap_boundary() {
     for count in 0..=70 {
         for sample in ["a","\0","中","é","😀","a中🦀"] {
             check(&sample.repeat(count),&mut scratch);
+        }
+    }
+    for len in [65,127,128,129,511,512,513,1024,16384,65536] {
+        let ascii:String=(0..len).map(|i| char::from((i%128) as u8)).collect();
+        check(&ascii,&mut scratch);
+        for pos in [0,len/3,len/2,len] {
+            let mixed=format!("{}🦀{}",&ascii[..pos],&ascii[pos..]);
+            check(&mixed,&mut scratch);
         }
     }
     let mut seed=1_u32;
