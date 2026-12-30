@@ -104,21 +104,35 @@ fn input_len_for(
         .ok_or(ImageEncodeError::InvalidGeometry)
 }
 
+fn normalized_premul_f16_pixel(pixel: u64) -> bool {
+    const LANE_HIGH: u64 = 0x8000_8000_8000_8000;
+    const LANES: u64 = 0x0001_0001_0001_0001;
+    let pixel = if pixel & LANE_HIGH != 0 {
+        let magnitude = pixel & !LANE_HIGH;
+        // Subtract one per guarded lane. Only a zero magnitude clears
+        // its guard, so negative nonzero lanes cannot pass this check.
+        let nonzero = ((magnitude | LANE_HIGH) - LANES) & LANE_HIGH;
+        if pixel & nonzero != 0 {
+            return false;
+        }
+        magnitude // The only sign bits removed were signed zeros.
+    } else {
+        pixel
+    };
+    let alpha = if cfg!(target_endian = "little") { (pixel >> 48) as u16 } else { pixel as u16 };
+    if alpha > 0x3c00 {
+        return false;
+    }
+    // Each guarded bound is >= 0x8000, each sign-clear lane <= 0x7fff:
+    // subtraction cannot borrow between lanes. A guard stays set only
+    // when that channel is <= its (replicated) alpha bound.
+    let bounds = (u64::from(alpha) * LANES) | LANE_HIGH;
+    (bounds - pixel) & LANE_HIGH == LANE_HIGH
+}
+
 fn normalized_premul_f16(pixels: &[u64], width: u32, stride_words: usize) -> bool {
     pixels.chunks_exact(stride_words).all(|row| {
-        row[..width as usize].iter().all(|pixel| {
-            let bytes = pixel.to_ne_bytes();
-            let bits = |i| {
-                let value = u16::from_ne_bytes([bytes[i], bytes[i + 1]]);
-                if value == 0x8000 {
-                    0
-                } else {
-                    value
-                }
-            };
-            let alpha = bits(6);
-            alpha <= 0x3c00 && [0, 2, 4].into_iter().all(|i| bits(i) <= alpha)
-        })
+        row[..width as usize].iter().copied().all(normalized_premul_f16_pixel)
     })
 }
 
@@ -597,4 +611,51 @@ fn jpeg_opaque_pairs_handle_unaligned_rows_odd_tail_and_each_alpha() {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn parallel_f16_channel_validation_matches_scalar_for_every_half_word() {
+    let pack = |channels: [u16; 4]| {
+        let mut bytes = [0; 8];
+        for (i, channel) in channels.into_iter().enumerate() {
+            bytes[2 * i..2 * i + 2].copy_from_slice(&channel.to_ne_bytes());
+        }
+        u64::from_ne_bytes(bytes)
+    };
+    let normalize = |v| if v == 0x8000 { 0 } else { v };
+    for alpha in [0, 1, 0x3800, 0x3c00, 0x8000, 0x7e00] {
+        for lane in 0..4 {
+            for word in 0..=u16::MAX {
+                let mut channels = [0u16, 0x8000, 0, alpha];
+                // Alternate sign-clear and signed-zero companion lanes.
+                if word & 0x100 != 0 { channels[1] = 0; }
+                channels[lane] = word;
+                let [r, g, b, a] = channels.map(normalize);
+                let expected = a <= 0x3c00 && [r, g, b].into_iter().all(|value| value <= a);
+                assert_eq!(normalized_premul_f16_pixel(pack(channels)), expected, "{channels:?}");
+            }
+        }
+    }
+    assert!(normalized_premul_f16_pixel(pack([0x8000; 4])));
+    assert!(!normalized_premul_f16_pixel(pack([1, 0x8000, 0, 0x8000])));
+    let mut seed = 0x42ad_2656_dce0_71f3_u64;
+    for i in 0..100_000 {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        let bytes = seed.to_ne_bytes();
+        let mut channels = std::array::from_fn(|lane| {
+            u16::from_ne_bytes([bytes[2 * lane], bytes[2 * lane + 1]])
+        });
+        if i % 2 == 0 {
+            // Regular positive and signed-zero values in the valid range,
+            // with arbitrary alpha relationships to the other channels.
+            for channel in &mut channels {
+                *channel = if *channel & 0x20 != 0 { 0x8000 } else { *channel % 0x3c01 };
+            }
+        }
+        let [r, g, b, a] = channels.map(normalize);
+        let expected = a <= 0x3c00 && [r, g, b].into_iter().all(|value| value <= a);
+        assert_eq!(normalized_premul_f16_pixel(pack(channels)), expected, "{channels:?}");
+    }
+
 }
