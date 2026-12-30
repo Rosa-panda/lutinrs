@@ -27,7 +27,7 @@ pub(crate) enum Op<'a> {
     Move(usize, usize),
     Duplicate,
 }
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 enum Identity<'a> {
     Key(&'a str),
     Id(i32),
@@ -149,8 +149,29 @@ fn aligned_duplicates(nodes: &[Node]) -> bool {
             })
         });
     }
-    let mut seen = HashSet::new();
-    nodes.iter().filter_map(identity).any(|id| !seen.insert(id))
+    // Sequential IDs and ordered keys are common in unchanged forms.
+    // Strict monotonicity proves uniqueness without hashing or allocation.
+    // Anonymous nodes do not participate in duplicate diagnostics.
+    use std::cmp::Ordering;
+    let mut ids = nodes.iter().filter_map(identity);
+    let Some(mut previous) = ids.next() else { return false };
+    let Some(next) = ids.next() else { return false };
+    let direction = previous.cmp(&next);
+    if direction == Ordering::Equal { return true; }
+    previous = next;
+    for id in ids {
+        match previous.cmp(&id) {
+            Ordering::Equal => return true,
+            order if order == direction => previous = id,
+            _ => {
+                // Unordered lists must still catch duplicates anywhere,
+                // including in the already-inspected prefix.
+                let mut seen = HashSet::new();
+                return nodes.iter().filter_map(identity).any(|id| !seen.insert(id));
+            }
+        }
+    }
+    false
 }
 
 fn diff<'a>(old: &'a Node, new: &'a Node) -> Vec<Op<'a>> {
@@ -394,3 +415,39 @@ fn positional_control_proof_preserves_original_navigation_heuristic() {
     assert!(!same_control_ids(&sparse,&sparse));
     assert!(!navigation(&sparse,&sparse));
 }
+
+#[cfg(test)]
+#[test]
+fn aligned_ordered_identity_shortcut_keeps_duplicate_diagnostics() {
+    let variants = [
+        Node::text("anonymous"),
+        Node::text("id").id(1),
+        Node::text("id").id(2),
+        Node::text("key").key("1"),
+        Node::text("key").key("2"),
+    ];
+    let reference = |nodes: &[Node]| {
+        let mut seen = HashSet::new();
+        nodes.iter().filter_map(identity).any(|id| !seen.insert(id))
+    };
+    // Length > 8 exercises the monotone and fallback lanes. Anonymous
+    // entries are interleaved, and numeric and string identity domains
+    // stay distinct even when their written values match.
+    for code in 0..5usize.pow(6) {
+        let mut code = code;
+        let mut nodes = vec![variants[0].clone(); 3];
+        for _ in 0..6 {
+            nodes.push(variants[code % 5].clone());
+            code /= 5;
+        }
+        assert_eq!(aligned_duplicates(&nodes), reference(&nodes));
+    }
+    let sorted: Vec<_> = (1..=100).map(|id| Node::text("row").id(id)).collect();
+    let mut reverse = sorted.clone();
+    reverse.reverse();
+    assert!(!aligned_duplicates(&sorted));
+    assert!(!aligned_duplicates(&reverse));
+    reverse[90] = reverse[7].clone();
+    assert!(aligned_duplicates(&reverse));
+}
+
