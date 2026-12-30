@@ -102,6 +102,7 @@ impl Jni<'_, '_>{
         }
         let mut color=None; let mut width=0.;let mut stroke=false;
         let mut text_align = Align::Left; // Android's default for a new Paint.
+        let mut text_size = None; // One new Paint per render; no cross-frame state.
         for shape in list.shapes {
             let (c,w)=match &shape {
                 Shape::Lines(_,c,w)|Shape::Path(_,Paint::Stroke{color:c,width:w})=>(*c,Some(*w)),
@@ -128,7 +129,10 @@ impl Jni<'_, '_>{
                         text_align = align;
                     }
                     let t=new_key(self.0,&s)?;
-                    self.void(p,PAINT,c"setTextSize",c"(F)V",&[float(size*font)])?;
+                    let scaled = size * font;
+                    if text_size_needs_update(&mut text_size, scaled) {
+                        self.void(p,PAINT,c"setTextSize",c"(F)V",&[float(scaled)])?;
+                    }
                     self.void(canvas,CANVAS,c"drawText",c"(Ljava/lang/String;FFLandroid/graphics/Paint;)V",&[obj(t.ptr),float(x),float(y),obj(p)])?;
                 }
                 Shape::Path(path,_)=>{
@@ -182,4 +186,35 @@ fn render(j:&Jni<'_, '_>,receiver:Obj,canvas:Obj)->Result<()> {
     })();
     if let Err(e)=result {report(j.0,&e);}
     j.void(canvas,CANVAS,c"restoreToCount",c"(I)V",&[int(save)])
+}
+
+// Track only valid positive finite sizes for one Paint. Keep invalid
+// or nonfinite input on the existing path and forget any cached value:
+// Android remains responsible for accepting or rejecting such requests.
+fn text_size_needs_update(last: &mut Option<f32>, size: f32) -> bool {
+    let next = (size.is_finite() && size > 0.0).then_some(size);
+    let changed = next.is_none() || next != *last;
+    *last = next;
+    changed
+}
+
+#[cfg(test)]
+#[test]
+fn repeated_canvas_label_sizes_need_one_paint_update_per_run() {
+    let mut last = None;
+    assert_eq!((0..1000).filter(|_| text_size_needs_update(&mut last, 12.0)).count(), 1);
+    assert!(text_size_needs_update(&mut last, 18.0));
+    assert!(!text_size_needs_update(&mut last, 18.0));
+    assert!(text_size_needs_update(&mut last, 12.0));
+    for invalid in [0.0, -0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert!(text_size_needs_update(&mut last, invalid));
+        assert!(text_size_needs_update(&mut last, invalid));
+        assert!(text_size_needs_update(&mut last, 12.0));
+        assert!(!text_size_needs_update(&mut last, 12.0));
+    }
+    // Same scale as the original operation; don't round or compare raw sp.
+    let mut last = None;
+    assert!(text_size_needs_update(&mut last, 8.0 * 1.5));
+    assert!(!text_size_needs_update(&mut last, 12.0));
+    assert!(text_size_needs_update(&mut last, 12.0 * 1.2));
 }
