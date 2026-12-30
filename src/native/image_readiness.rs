@@ -2,6 +2,7 @@
 use std::{
     io::{self, Read, Write},
     net::Shutdown,
+    sync::{Arc, atomic::{AtomicUsize, Ordering}},
     os::{
         fd::{AsFd, BorrowedFd, OwnedFd},
         unix::net::UnixStream,
@@ -14,46 +15,102 @@ pub enum ImageReadinessEvent {
     Ready,
     Closed,
 }
+const MODE_MASK: usize = 3;
+const IDLE: usize = 0;
+const PUBLISHING: usize = 1;
+const ARMED: usize = 2;
+const DRAINING: usize = 3;
+const DISABLED: usize = usize::MAX;
+
 /// Read side of the app-owned image-reader readiness channel. A ready event
 /// advises the app to try acquiring; it is not a transfer of image ownership.
-pub struct ImageReadiness(UnixStream);
-pub(super) struct ImageReadyPublisher(UnixStream);
+pub struct ImageReadiness {
+    stream: UnixStream,
+    pending: Arc<AtomicUsize>,
+}
+pub(super) struct ImageReadyPublisher {
+    stream: UnixStream,
+    pending: Arc<AtomicUsize>,
+}
 
 pub(super) fn channel() -> io::Result<(ImageReadyPublisher, ImageReadiness)> {
     let (sender, receiver) = UnixStream::pair()?;
     sender.set_nonblocking(true)?;
     receiver.set_nonblocking(true)?;
-    Ok((ImageReadyPublisher(sender), ImageReadiness(receiver)))
+    let pending = Arc::new(AtomicUsize::new(IDLE));
+    Ok((ImageReadyPublisher { stream: sender, pending: Arc::clone(&pending) },
+        ImageReadiness { stream: receiver, pending }))
 }
 impl ImageReadyPublisher {
     pub(super) fn notify(&self) {
-        let mut stream = &self.0;
-        // A full channel is already readable. A stopped receiver or a late
-        // callback does not require a retry. No blocking writes or app code.
+        let mut stream = &self.stream;
+        self.notify_with(|| stream.write(&[1]));
+    }
+
+    fn notify_with(&self, mut send: impl FnMut() -> io::Result<usize>) {
+        // Only a successfully armed wake of the current drain generation
+        // can suppress another write. A concurrent publisher or drain
+        // always writes; neither can borrow an unconfirmed notification.
+        let state = self.pending.load(Ordering::Acquire);
+        let claim = match state & MODE_MASK {
+            ARMED => {
+                if self.pending.compare_exchange(state, state, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                    return;
+                }
+                None
+            },
+            IDLE => self.pending.compare_exchange(state, state | PUBLISHING, Ordering::AcqRel, Ordering::Acquire)
+                .ok().map(|_| state | PUBLISHING),
+            _ => None,
+        };
+        let mut sent = false;
         for _ in 0..2 {
-            match stream.write(&[1]) {
+            match send() {
+                Ok(1) => { sent = true; break; }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => { sent = true; break; }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 _ => break,
             }
         }
+        if let Some(claim) = claim {
+            let next = (claim & !MODE_MASK) | if sent { ARMED } else { IDLE };
+            // The consumer may have drained our byte before the syscall
+            // returned. Never arm a different generation with that byte.
+            let _ = self.pending.compare_exchange(claim, next, Ordering::AcqRel, Ordering::Relaxed);
+        }
     }
     pub(super) fn close(&self) {
-        let _ = self.0.shutdown(Shutdown::Write);
+        let _ = self.stream.shutdown(Shutdown::Write);
     }
 }
 impl ImageReadiness {
     /// Duplicate the receive FD for a Looper. Keep this typed owner to
     /// drain readiness; the duplicate has the same queue of wake bytes.
     pub fn try_clone_poll_fd(&self) -> io::Result<OwnedFd> {
-        self.0.try_clone().map(Into::into)
+        self.stream.try_clone().map(Into::into)
     }
 
-    /// Consume one bounded group of events. If more are queued the FD
-    /// remains readable. Try acquiring after Ready even if notifications
-    /// correspond to earlier frames; the native queue is authoritative.
+    /// Consume one bounded group of wake bytes; callbacks may coalesce.
+    /// Keep acquiring as needed until the native queue reports no buffer:
+    /// a Ready event is just a hint, not one image or one callback.
     pub fn drain(&mut self) -> io::Result<ImageReadinessEvent> {
-        let mut buffer = [0u8; 64];
-        match self.0.read(&mut buffer) {
+        self.drain_with(|stream| stream.read(&mut [0u8; 64]))
+    }
+
+    fn drain_with(&mut self, read: impl FnOnce(&mut UnixStream) -> io::Result<usize>) -> io::Result<ImageReadinessEvent> {
+        // Start a new generation before the read. A producer's delayed
+        // syscall completion cannot arm a generation that consumed its byte.
+        // Retire coalescing permanently if the generation ever exhausts.
+        let advance = |state: usize| (state & !MODE_MASK).checked_add(MODE_MASK + 1)
+            .map_or(DISABLED, |generation| generation | DRAINING);
+        let previous = self.pending.try_update(Ordering::AcqRel, Ordering::Acquire, |state| Some(advance(state)))
+            .expect("drain generation update cannot reject");
+        let draining = advance(previous);
+        let result = read(&mut self.stream);
+        if draining != DISABLED {
+            self.pending.store(draining & !MODE_MASK, Ordering::Release);
+        }
+        match result {
             Ok(0) => Ok(ImageReadinessEvent::Closed),
             Ok(_) => Ok(ImageReadinessEvent::Ready),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -65,7 +122,7 @@ impl ImageReadiness {
 }
 impl AsFd for ImageReadiness {
     fn as_fd(&self) -> BorrowedFd<'_> {
-        self.0.as_fd()
+        self.stream.as_fd()
     }
 }
 
@@ -85,6 +142,102 @@ mod tests {
         sender.close();
         sender.notify();
         assert_eq!(ready.drain().unwrap(), ImageReadinessEvent::Closed);
+    }
+
+    #[test]
+    fn notifications_coalesce_until_drained_and_rearm_after_failed_write() {
+        use std::cell::Cell;
+        let (sender, mut ready) = channel().unwrap();
+        let calls = Cell::new(0);
+        let write = || {
+            calls.set(calls.get() + 1);
+            (&sender.stream).write(&[1])
+        };
+        for _ in 0..10_000 { sender.notify_with(write); }
+        assert_eq!(calls.get(), 1);
+        assert_eq!(ready.drain().unwrap(), ImageReadinessEvent::Ready);
+        assert_eq!(ready.drain().unwrap(), ImageReadinessEvent::Idle);
+        sender.notify_with(|| Err(io::ErrorKind::Interrupted.into()));
+        sender.notify_with(write);
+        assert_eq!(calls.get(), 2);
+        assert_eq!(ready.drain().unwrap(), ImageReadinessEvent::Ready);
+        sender.notify_with(|| Ok(0));
+        sender.notify_with(write);
+        assert_eq!(calls.get(), 3);
+        sender.close();
+        assert_eq!(ready.drain().unwrap(), ImageReadinessEvent::Ready);
+        assert_eq!(ready.drain().unwrap(), ImageReadinessEvent::Closed);
+    }
+
+    #[test]
+    fn wake_claim_before_drain_does_not_lose_delayed_write() {
+        use std::sync::Barrier;
+        let (sender, mut ready) = channel().unwrap();
+        let claimed = Barrier::new(2);
+        let resume = Barrier::new(2);
+        std::thread::scope(|scope| {
+            let work = scope.spawn(|| sender.notify_with(|| {
+                claimed.wait();
+                resume.wait();
+                (&sender.stream).write(&[1])
+            }));
+            claimed.wait();
+            // A claimed wake is still in flight. The receiver may poll
+            // Idle, but the write must arrive after this read returns.
+            let first = ready.drain();
+            sender.notify();
+            resume.wait();
+            work.join().unwrap();
+            assert_eq!(first.unwrap(), ImageReadinessEvent::Idle);
+            assert_eq!(ready.drain().unwrap(), ImageReadinessEvent::Ready);
+            assert_eq!(ready.drain().unwrap(), ImageReadinessEvent::Idle);
+        });
+    }
+
+    #[test]
+    fn callbacks_on_both_sides_of_the_read_remain_wakeable() {
+        let (sender, mut ready) = channel().unwrap();
+        sender.notify();
+        // Callback before the actual read: its byte may be consumed now.
+        assert_eq!(ready.drain_with(|stream| {
+            sender.notify();
+            stream.read(&mut [0; 64])
+        }).unwrap(), ImageReadinessEvent::Ready);
+        assert_eq!(ready.drain().unwrap(), ImageReadinessEvent::Idle);
+        sender.notify();
+        // Callback after the actual read but before returning: it must
+        // leave a second wake even though the reader was still draining.
+        assert_eq!(ready.drain_with(|stream| {
+            let result = stream.read(&mut [0; 64]);
+            sender.notify();
+            result
+        }).unwrap(), ImageReadinessEvent::Ready);
+        assert_eq!(ready.drain().unwrap(), ImageReadinessEvent::Ready);
+        sender.notify();
+        assert_eq!(ready.drain().unwrap(), ImageReadinessEvent::Ready);
+        assert_eq!(ready.drain().unwrap(), ImageReadinessEvent::Idle);
+    }
+
+    #[test]
+    fn delayed_completion_never_arms_a_consumed_or_exhausted_generation() {
+        let (sender, mut ready) = channel().unwrap();
+        // Simulate the write succeeding and then the consumer reading
+        // before the writer publishes its successful return.
+        sender.notify_with(|| {
+            let result = (&sender.stream).write(&[1]);
+            assert_eq!(ready.drain().unwrap(), ImageReadinessEvent::Ready);
+            result
+        });
+        sender.notify();
+        assert_eq!(ready.drain().unwrap(), ImageReadinessEvent::Ready);
+        ready.pending.store(usize::MAX & !MODE_MASK, Ordering::Relaxed);
+        assert_eq!(ready.drain().unwrap(), ImageReadinessEvent::Idle);
+        assert_eq!(ready.pending.load(Ordering::Relaxed), DISABLED);
+        for _ in 0..2 {
+            sender.notify();
+            assert_eq!(ready.drain().unwrap(), ImageReadinessEvent::Ready);
+            assert_eq!(ready.pending.load(Ordering::Relaxed), DISABLED);
+        }
     }
 
     #[test]
