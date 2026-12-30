@@ -175,7 +175,7 @@ impl P010HardwareBuffer {
         {
             return Err(P010HardwareError::InvalidSamples);
         }
-        let (mut lock, [luma, cb, cr]) = self.lock(CPU_WRITE_OFTEN)?;
+        let (mut lock, [luma, cb, _]) = self.lock(CPU_WRITE_OFTEN)?;
         lock.owner.read_ready = false;
         for (row, codes) in y.chunks_exact(w).enumerate() {
             for (x, &code) in codes.iter().enumerate() {
@@ -184,13 +184,11 @@ impl P010HardwareBuffer {
             }
         }
         for (row, codes) in uv.chunks_exact(w / 2).enumerate() {
-            for (x, &[u, v]) in codes.iter().enumerate() {
-                // SAFETY: exclusive lock; exactly the two checked active words.
-                unsafe {
-                    cb.write(x, row, u);
-                    cr.write(x, row, v)
-                };
-            }
+            // SAFETY: checked_planes requires interleaved P010 chroma,
+            // equal row stride, four-byte pixel stride and Cr at Cb + 2.
+            // The exclusive lock covers every complete Cb/Cr pair, and
+            // all input codes were validated before the lock.
+            unsafe { cb.write_chroma_row(row, codes) };
         }
         lock.finish()?;
         lock.owner.read_ready = true;
@@ -321,6 +319,23 @@ impl CheckedPlane {
                 .write_unaligned((code << 6).to_le())
         };
     }
+
+    /// Write complete interleaved 16-bit Cb/Cr words with one unaligned
+    /// store per pair. No row padding is initialized or exposed.
+    ///
+    /// # Safety
+    /// The plane is the Cb half of the checked semiplanar P010 mapping
+    /// with adjacent Cr, and this whole row of pairs is exclusively
+    /// writable. Each numerical input code is ten-bit.
+    unsafe fn write_chroma_row(self, y: usize, codes: &[[u16; 2]]) {
+        let row = unsafe { self.data.as_ptr().add(y * self.row) };
+        for (x, &[u, v]) in codes.iter().enumerate() {
+            let pair = (u32::from(u) << 6) | (u32::from(v) << 22);
+            // SAFETY: exactly the two adjacent active words of the
+            // checked pair. The mapping need not have u32 alignment.
+            unsafe { row.add(x * 4).cast::<u32>().write_unaligned(pair.to_le()) };
+        }
+    }
 }
 
 fn checked_planes(
@@ -438,5 +453,52 @@ impl P010HardwareRead<'_> {
 
     pub fn unlock(mut self) -> Result<(), P010HardwareError> {
         self.lock.finish()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn paired_chroma_writes_preserve_both_words_and_untouched_padding() {
+    for width in [2, 8, 32] {
+        for height in [2, 6] {
+            for padding in [0, 2, 16] {
+                for base in 0..4 {
+                    let stride = width * 2 + padding;
+                    let mut y = vec![0xaa; stride * height];
+                    let mut previous = vec![0xbb; base + stride * (height / 2) + 4];
+                    let mut paired = previous.clone();
+                    let planes = |y: &mut [u8], uv: &mut [u8]| {
+                        let y = y.as_mut_ptr();
+                        let uv = uv.as_mut_ptr();
+                        let plane = |data, pixel_stride| RawPlane {
+                            data, pixel_stride, row_stride: stride as u32,
+                        };
+                        checked_planes(RawPlanes { count: 3, planes: [
+                            plane(y, 2),
+                            plane(unsafe { uv.add(base) }, 4),
+                            plane(unsafe { uv.add(base + 2) }, 4),
+                            plane(core::ptr::null_mut(), 0),
+                        ] }, width, height).unwrap()
+                    };
+                    let [_, cb, cr] = planes(&mut y, &mut previous);
+                    let [_, packed, other] = planes(&mut y, &mut paired);
+                    for row in 0..height / 2 {
+                        let codes: Vec<_> = (0..width / 2)
+                            .map(|x| [((x * 17 + row * 23) % 1024) as u16,
+                                      ((x * 71 + row * 31) % 1024) as u16])
+                            .collect();
+                        for (x, &[u, v]) in codes.iter().enumerate() {
+                            unsafe { cb.write(x, row, u); cr.write(x, row, v) };
+                        }
+                        unsafe { packed.write_chroma_row(row, &codes) };
+                        for (x, &[u, v]) in codes.iter().enumerate() {
+                            assert_eq!(unsafe { packed.read(x, row) }, u);
+                            assert_eq!(unsafe { other.read(x, row) }, v);
+                        }
+                    }
+                    assert_eq!(paired, previous);
+                }
+            }
+        }
     }
 }
