@@ -41,9 +41,9 @@ impl Path {
                 b'H'=>Verb::Line((o.0+input.num()?,p.1)),
                 b'V'=>Verb::Line((p.0,o.1+input.num()?)),
                 b'C'=>Verb::Cubic(input.point(o)?,input.point(o)?,input.point(o)?),
-                b'S'=>Verb::Cubic(if matches!(previous,b'C'|b'S') && let Some(Verb::Cubic(_,c,_))=out.last(){reflect(*c)}else{p},input.point(o)?,input.point(o)?),
+                b'S'=>Verb::Cubic(match (previous,out.last()){(b'C'|b'S',Some(Verb::Cubic(_,c,_)))=>reflect(*c),_=>p},input.point(o)?,input.point(o)?),
                 b'Q'=>Verb::Quad(input.point(o)?,input.point(o)?),
-                b'T'=>Verb::Quad(if matches!(previous,b'Q'|b'T') && let Some(Verb::Quad(c,_))=out.last(){reflect(*c)}else{p},input.point(o)?),
+                b'T'=>Verb::Quad(match (previous,out.last()){(b'Q'|b'T',Some(Verb::Quad(c,_)))=>reflect(*c),_=>p},input.point(o)?),
                 b'A'=>{
                     let radii=input.point((0.,0.))?;
                     let angle=input.num()?;
