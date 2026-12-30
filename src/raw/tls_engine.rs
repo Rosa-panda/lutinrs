@@ -34,10 +34,8 @@ fn run<T>(work: impl FnOnce(&Jni<'_, '_>) -> net::Result<T>) -> io::Result<T> {
 pub(crate) fn attached<T>(work: impl FnOnce() -> T) -> T {
     let mut work = Some(work);
     if let Some(vm) = VM.get() {
-        if let Ok(done) = vm.with_attached_env(|_| work.take().map(|work| work())) {
-            if let Some(done) = done {
-                return done;
-            }
+        if let Ok(Some(done)) = vm.with_attached_env(|_| work.take().map(|work| work())) {
+            return done;
         }
     }
     match work {

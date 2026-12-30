@@ -113,10 +113,53 @@ pub(super) fn copy_string_under_budget(
         if env.exception_pending()? {
             return Err(Error::PendingException);
         }
-        String::from_utf16(units)
-            .map(|text| BoundedJavaString::Copied(text, size))
-            .map_err(|_| Error::InvalidUtf16)
+        decode_java_utf16(units).map(|text| BoundedJavaString::Copied(text, size))
     })
+}
+
+const LONG_ASCII_UNITS: usize = 128;
+const ASCII_BLOCK_UNITS: usize = 64;
+
+#[inline]
+fn ascii_unit_block(units: &[u16]) -> bool {
+    units.iter().copied().fold(0_u16, |bits, unit| bits | unit) <= 0x7f
+}
+
+fn ascii_units(units: &[u16]) -> bool {
+    // Fixed-size OR reductions permit bulk checks; checking from both
+    // ends stops quickly for non-ASCII at either edge instead of always
+    // scanning an entire mostly-ASCII string before falling back.
+    let (blocks, tail) = units.as_chunks::<ASCII_BLOCK_UNITS>();
+    if !ascii_unit_block(tail) { return false; }
+    let mut blocks = blocks.iter();
+    while let Some(front) = blocks.next() {
+        if !ascii_unit_block(front) { return false; }
+        if let Some(back) = blocks.next_back() {
+            if !ascii_unit_block(back) { return false; }
+        }
+    }
+    true
+}
+
+fn decode_java_utf16(units: &[u16]) -> Result<String, Error> {
+    // For long ASCII input, narrow in bulk. The OR reduction proves each
+    // code unit fits a single ASCII byte. Sample the ends and interior
+    // first to retain the ordinary decoder on common mixed text.
+    let len = units.len();
+    if len >= LONG_ASCII_UNITS
+        && units[0] <= 0x7f
+        && units[len / 4] <= 0x7f
+        && units[len / 2] <= 0x7f
+        && units[len - 1 - len / 4] <= 0x7f
+        && units[len - 1] <= 0x7f
+        && ascii_units(units)
+    {
+        let bytes: Vec<u8> = units.iter().map(|&unit| unit as u8).collect();
+        return String::from_utf8(bytes).map_err(|_| Error::InvalidUtf16);
+    }
+    // Preserve the platform's exact UTF-16 decoding and invalid-surrogate
+    // rejection for all other strings, never replace malformed units.
+    String::from_utf16(units).map_err(|_| Error::InvalidUtf16)
 }
 
 const SHORT_STRING_UNITS: usize = 128;
@@ -230,4 +273,49 @@ pub(super) unsafe fn copy_string_array(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+#[test]
+fn ascii_decode_preserves_every_utf16_unit_and_malformed_surrogates() {
+    fn check(units:&[u16]) {
+        let expected=String::from_utf16(units);
+        let actual=decode_java_utf16(units);
+        match expected {
+            Ok(text)=>assert_eq!(actual.unwrap(),text),
+            Err(_)=>assert!(matches!(actual,Err(Error::InvalidUtf16))),
+        }
+    }
+    for len in [0,1,127,128,129,1024,65536] {
+        let units:Vec<_>=(0..len).map(|i| (i%128) as u16).collect();
+        check(&units);
+    }
+    let mut units=vec![b'x' as u16;130];
+    for index in [0,65,129] {
+        for unit in 0..=u16::MAX {
+            units[index]=unit;
+            check(&units);
+        }
+        units[index]=b'x' as u16;
+    }
+    for index in [1,31,63,64,66,96,127,128] {
+        for unit in [0x80,0x1234,0xd800,0xdc00,0xffff] {
+            units[index]=unit;
+            check(&units);
+        }
+        units[index]=b'x' as u16;
+    }
+    for index in [0,64,128] {
+        units[index]=0xd83d;units[index+1]=0xde00;
+        check(&units);
+        units[index]=b'x' as u16;units[index+1]=b'x' as u16;
+    }
+    let mut seed=1_u32;
+    for _ in 0..4096 {
+        for unit in &mut units {
+            seed=seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *unit=(seed>>16) as u16;
+        }
+        check(&units);
+    }
 }

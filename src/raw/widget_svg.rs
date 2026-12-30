@@ -1,5 +1,7 @@
 use std::sync::Arc;
 type Point=(f32,f32);
+const MAX_VERBS: usize = 65_536;
+const TOO_LONG: &str = "SVG path too long; split into smaller paths";
 #[derive(Clone,Debug,PartialEq)]
 pub(crate) enum Verb { Move(Point),Line(Point),Quad(Point,Point),Cubic(Point,Point,Point),Close }
 /// SVG path data in local coordinates. Cloning a parsed path shares its verbs.
@@ -26,8 +28,8 @@ impl Path {
     pub fn svg(data:&str)->Result<Self,String>{
         let mut input=Input{s:data.as_bytes(),i:0};
         let mut out=Vec::new();let mut cmd=0;let mut p=(0.,0.);let mut start=p;
+        let mut previous=0;
         while let Some(b)=input.peek(){
-            if out.len()>=65536{return Err("SVG path too long; split into smaller paths".into());}
             if b.is_ascii_alphabetic(){input.i+=1;cmd=b;}
             let op=cmd.to_ascii_uppercase();
             if out.is_empty()&&op!=b'M'{return Err("SVG path must start with M or m".into());}
@@ -39,18 +41,33 @@ impl Path {
                 b'H'=>Verb::Line((o.0+input.num()?,p.1)),
                 b'V'=>Verb::Line((p.0,o.1+input.num()?)),
                 b'C'=>Verb::Cubic(input.point(o)?,input.point(o)?,input.point(o)?),
-                b'S'=>Verb::Cubic(if let Some(Verb::Cubic(_,c,_))=out.last(){reflect(*c)}else{p},input.point(o)?,input.point(o)?),
+                b'S'=>Verb::Cubic(match (previous,out.last()){(b'C'|b'S',Some(Verb::Cubic(_,c,_)))=>reflect(*c),_=>p},input.point(o)?,input.point(o)?),
                 b'Q'=>Verb::Quad(input.point(o)?,input.point(o)?),
-                b'T'=>Verb::Quad(if let Some(Verb::Quad(c,_))=out.last(){reflect(*c)}else{p},input.point(o)?),
-                b'A'=>{let radii=input.point((0.,0.))?;let angle=input.num()?;let large=input.flag()?;let sweep=input.flag()?;let end=input.point(o)?;
-                    arc(&mut out,p,end,radii,angle,large,sweep)?;
-                    // An arc, even if approximated by cubics, resets smooth handles.
-                    Verb::Line(end)},
+                b'T'=>Verb::Quad(match (previous,out.last()){(b'Q'|b'T',Some(Verb::Quad(c,_)))=>reflect(*c),_=>p},input.point(o)?),
+                b'A'=>{
+                    let radii=input.point((0.,0.))?;
+                    let angle=input.num()?;
+                    let large=input.flag()?;
+                    let sweep=input.flag()?;
+                    let end=input.point(o)?;
+                    // SVG 2 §9.5.1: coincident endpoints omit the segment;
+                    // zero radii with distinct endpoints lower to a line.
+                    if p==end || (radii.0!=0. && radii.1!=0.) {
+                        if p!=end { arc(&mut out,p,end,radii,angle,large,sweep)?; }
+                        p=end;
+                        // Reflection follows SVG command type, not generated cubics.
+                        previous=b'A';
+                        continue;
+                    }
+                    Verb::Line(end)
+                },
                 b'Z'=>{cmd=0;Verb::Close},
                 _=>return Err(format!("expected SVG path command near byte {}",input.i)),
             };
             p=match verb {Verb::Line(v)|Verb::Move(v)|Verb::Quad(_,v)|Verb::Cubic(_,_,v)=>v,Verb::Close=>start};
+            if out.len() == MAX_VERBS { return Err(TOO_LONG.into()); }
             out.push(verb);
+            previous=op;
         }
         if out.is_empty(){return Err("empty SVG path; give the d attribute starting with M".into());}
         Ok(Self(out.into()))
@@ -60,7 +77,6 @@ impl Path {
 // spans at most one quadrant, independent of the radii or coordinate magnitude.
 fn arc(out:&mut Vec<Verb>,a:Point,b:Point,radii:Point,angle:f32,large:bool,sweep:bool)->Result<(),String>{
     let (mut rx,mut ry)=((radii.0 as f64).abs(),(radii.1 as f64).abs());
-    if rx==0.||ry==0.||a==b{return Ok(());}
     let (sin,cos)=(angle as f64).to_radians().sin_cos();
     let dx=(a.0 as f64-b.0 as f64)/2.;let dy=(a.1 as f64-b.1 as f64)/2.;
     let mut x=(cos*dx+sin*dy)/rx;let mut y=(cos*dy-sin*dx)/ry;
@@ -70,9 +86,45 @@ fn arc(out:&mut Vec<Verb>,a:Point,b:Point,radii:Point,angle:f32,large:bool,sweep
     let start=(y-cy).atan2(x-cx);let mut delta=(-y-cy).atan2(-x-cx)-start;
     if sweep && delta<0.{delta+=std::f64::consts::TAU;}else if !sweep && delta>0.{delta-=std::f64::consts::TAU;}
     let n=(delta.abs()/std::f64::consts::FRAC_PI_2).ceil().clamp(1.,4.) as usize;
+    if n > MAX_VERBS - out.len() { return Err(TOO_LONG.into()); }
     let step=delta/n as f64;let t=4./3.*(step/4.).tan();
     let point=|u:f64,h:f64|->Result<Point,String>{let (s,c)=u.sin_cos();let x=rx*(cx+c-h*s);let y=ry*(cy+s+h*c);
         let p=((cos*x-sin*y+a.0 as f64-dx) as f32,(sin*x+cos*y+a.1 as f64-dy) as f32);
         if p.0.is_finite()&&p.1.is_finite(){Ok(p)}else{Err("SVG arc too large; reduce radii".into())}};
     for i in 0..n {let u=start+i as f64*step;out.push(Verb::Cubic(point(u,t)?,point(u+step,-t)?,if i+1==n{b}else{point(u+step,0.)?}));}Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arcs_emit_curves_without_dummy_lines_and_reset_smooth_handles() {
+        let path=Path::svg("M0 0 A10 10 0 0 1 20 0 S25 5 30 0 s5 5 10 0").unwrap();
+        assert_eq!(path.0.len(),5);
+        assert!(matches!(path.0[1],Verb::Cubic(..)));
+        assert!(matches!(path.0[2],Verb::Cubic(_,_,p) if p==(20.,0.)));
+        assert_eq!(path.0[3],Verb::Cubic((20.,0.),(25.,5.),(30.,0.)));
+        assert_eq!(path.0[4],Verb::Cubic((35.,-5.),(35.,5.),(40.,0.)));
+    }
+
+    #[test]
+    fn degenerate_arcs_omit_coincident_points_and_keep_distinct_zero_radius_lines() {
+        let path=Path::svg("M0 0 Q5 3 10 0 A10 10 0 0 1 10 0 t5 0 a0 2 0 0 0 5 0").unwrap();
+        assert_eq!(&*path.0,&[
+            Verb::Move((0.,0.)),Verb::Quad((5.,3.),(10.,0.)),
+            Verb::Quad((10.,0.),(15.,0.)),Verb::Line((20.,0.)),
+        ]);
+        let path=Path::svg("M1 2 A0 0 0 0 1 1 2").unwrap();
+        assert_eq!(&*path.0,&[Verb::Move((1.,2.))]);
+    }
+
+    #[test]
+    fn verb_budget_applies_to_all_generated_cubics() {
+        let arc=" A10 10 0 0 1 20 0";
+        let prefix=format!("M0 0{}", " L0 0".repeat(MAX_VERBS-3));
+        assert_eq!(Path::svg(&format!("{prefix}{arc}")).unwrap().0.len(),MAX_VERBS);
+        assert_eq!(Path::svg(&format!("{prefix} L0 0{arc}")).unwrap_err(),TOO_LONG);
+        assert_eq!(Path::svg(&format!("{prefix}{arc} A1 1 0 0 1 20 0")).unwrap().0.len(),MAX_VERBS);
+    }
 }

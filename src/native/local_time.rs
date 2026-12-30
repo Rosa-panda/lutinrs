@@ -1,7 +1,15 @@
 use std::{
     fmt,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+// Convert a pre-epoch duration to the containing wall-clock second.
+// Floating point ceil can lose a fractional nanosecond long before
+// reaching the i64 limit. Retain the previous saturating magnitude.
+fn before_epoch_seconds(duration: Duration) -> i64 {
+    let whole = i64::try_from(duration.as_secs()).unwrap_or(i64::MAX);
+    -whole.saturating_add(i64::from(duration.subsec_nanos() != 0))
+}
 
 /// A moment on the wall clock in the user's time zone, which std cannot give.
 /// For names and labels; measure durations with `Instant`.
@@ -36,7 +44,7 @@ impl LocalTime {
     pub fn at(time: SystemTime) -> Self {
         let seconds = match time.duration_since(UNIX_EPOCH) {
             Ok(after) => after.as_secs() as i64,
-            Err(before) => -(before.duration().as_secs_f64().ceil() as i64),
+            Err(before) => before_epoch_seconds(before.duration()),
         };
         Self::zoned(seconds).unwrap_or_else(|| Self::utc(seconds))
     }
@@ -117,4 +125,32 @@ mod tests {
             assert_eq!(LocalTime::utc(seconds).to_string(), text);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn pre_epoch_seconds_floor_exact_fraction_without_float_rounding() {
+    for (duration, expected) in [
+        (Duration::ZERO, 0),
+        (Duration::from_nanos(1), -1),
+        (Duration::from_nanos(999_999_999), -1),
+        (Duration::from_secs(1), -1),
+        (Duration::new(1, 1), -2),
+        (Duration::from_secs(31_536_000), -31_536_000),
+        (Duration::new(31_536_000, 1), -31_536_001),
+        (Duration::new(31_536_000, 999_999_999), -31_536_001),
+        (Duration::new(1_000_000_000, 1), -1_000_000_001),
+        (Duration::new(i64::MAX as u64 - 1, 1), -i64::MAX),
+        (Duration::new(i64::MAX as u64, 0), -i64::MAX),
+        (Duration::new(i64::MAX as u64, 1), -i64::MAX),
+        (Duration::MAX, -i64::MAX),
+    ] {
+        assert_eq!(before_epoch_seconds(duration), expected);
+    }
+    // A real calendar boundary affected by nanoseconds lost in the old
+    // rounded f64 path. Use UTC conversion only (host zone is irrelevant).
+    let duration = Duration::new(31_536_000, 1);
+    assert_eq!(-(duration.as_secs_f64().ceil() as i64), -31_536_000);
+    assert_eq!(LocalTime::utc(before_epoch_seconds(duration)).to_string(),
+        "1968-12-31 23:59:59");
 }

@@ -2,6 +2,7 @@
 //! Does not obtain any display, camera, other-app, or externally owned buffer.
 use super::{CurrentEgl, HardwareBuffer, NativeSyncFence};
 use core::{
+    cell::OnceCell,
     ffi::{c_char, c_void, CStr},
     marker::PhantomData,
     ptr,
@@ -158,6 +159,27 @@ fn enqueue_sync_wait(
     Ok(())
 }
 
+// Resolve the fixed export API only on a successful attempt. The cache
+// is local to the retained texture and never outlives its image/display
+// or its bound context. Failed capability/entry queries remain retryable.
+fn completion_api_cached<T: Copy, E>(
+    cache: &OnceCell<T>,
+    resolve: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+    if let Some(&value) = cache.get() {
+        return Ok(value);
+    }
+    let value = resolve()?;
+    let _ = cache.set(value);
+    Ok(value)
+}
+
+#[derive(Clone, Copy)]
+struct CompletionFenceApi {
+    create: CreateSync,
+    destroy: DestroySync,
+    dup: DupFence,
+}
 struct Image {
     display: Handle,
     raw: Handle,
@@ -174,6 +196,32 @@ pub(super) struct TextureOwner {
     image: Image,
     context: Handle,
     texture: u32,
+    completion_api: OnceCell<CompletionFenceApi>,
+}
+impl TextureOwner {
+    fn completion_api(&self) -> Result<CompletionFenceApi, EglImageError> {
+        completion_api_cached(&self.completion_api, || {
+            let display = self.image.display;
+            let extensions = unsafe { eglQueryString(display, EGL_EXTENSIONS) };
+            if extensions.is_null() {
+                return Err(EglImageError::Unsupported);
+            }
+            let extensions = unsafe { CStr::from_ptr(extensions) }.to_bytes();
+            if !extension(extensions, b"EGL_ANDROID_native_fence_sync")
+                || !extension(extensions, b"EGL_KHR_fence_sync")
+            {
+                return Err(EglImageError::Unsupported);
+            }
+            // SAFETY: fixed Khronos signatures for this initialized display.
+            let create =
+                unsafe { core::mem::transmute::<Proc, CreateSync>(proc(c"eglCreateSyncKHR")?) };
+            let destroy =
+                unsafe { core::mem::transmute::<Proc, DestroySync>(proc(c"eglDestroySyncKHR")?) };
+            let dup =
+                unsafe { core::mem::transmute::<Proc, DupFence>(proc(c"eglDupNativeFenceFDANDROID")?) };
+            Ok(CompletionFenceApi { create, destroy, dup })
+        })
+    }
 }
 impl Drop for TextureOwner {
     fn drop(&mut self) {
@@ -330,7 +378,9 @@ impl CurrentEgl<'_, '_, '_> {
             return Err(error);
         }
         let owner = self.hardware_texture_slot();
-        *owner = Some(TextureOwner { image, context, texture });
+        *owner = Some(TextureOwner {
+            image, context, texture, completion_api: OnceCell::new(),
+        });
         Ok(EglHardwareTexture {
             owner,
             _buffer: PhantomData,
@@ -358,22 +408,7 @@ impl EglHardwareTexture<'_, '_> {
             return Err(EglImageError::WrongContext);
         }
         let display = self.owner().image.display;
-        let extensions = unsafe { eglQueryString(display, EGL_EXTENSIONS) };
-        if extensions.is_null() {
-            return Err(EglImageError::Unsupported);
-        }
-        let extensions = unsafe { CStr::from_ptr(extensions) }.to_bytes();
-        if !extension(extensions, b"EGL_ANDROID_native_fence_sync")
-            || !extension(extensions, b"EGL_KHR_fence_sync")
-        {
-            return Err(EglImageError::Unsupported);
-        }
-        let create =
-            unsafe { core::mem::transmute::<Proc, CreateSync>(proc(c"eglCreateSyncKHR")?) };
-        let destroy =
-            unsafe { core::mem::transmute::<Proc, DestroySync>(proc(c"eglDestroySyncKHR")?) };
-        let dup =
-            unsafe { core::mem::transmute::<Proc, DupFence>(proc(c"eglDupNativeFenceFDANDROID")?) };
+        let CompletionFenceApi { create, destroy, dup } = self.owner().completion_api()?;
         gl_check("existing GL error")?;
         // EGL_NONE uses the default no-input-fence attribute. A following
         // client flush materializes the new native fence for duplication.
@@ -427,4 +462,32 @@ impl Drop for EglHardwareTexture<'_, '_> {
     fn drop(&mut self) {
         drop(self.owner.take());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn completion_fence_api_retries_failures_and_reuses_complete_tuple_per_texture() {
+    use core::cell::Cell;
+    let cache = OnceCell::new();
+    let queries = Cell::new(0);
+    let resolves = Cell::new(0);
+    let attempt = |entries: usize| {
+        completion_api_cached(&cache, || {
+            queries.set(queries.get()+1);
+            if entries==0 { return Err("extension"); }
+            for _ in 0..entries { resolves.set(resolves.get()+1); }
+            if entries<3 { return Err("entry"); }
+            Ok((1,2,3))
+        })
+    };
+    assert_eq!(attempt(0), Err("extension"));
+    assert_eq!(attempt(2), Err("entry"));
+    assert!(cache.get().is_none());
+    for _ in 0..1_000 {
+        assert_eq!(attempt(3), Ok((1,2,3)));
+    }
+    assert_eq!((queries.get(),resolves.get()),(3,5));
+    let second = OnceCell::new();
+    assert_eq!(completion_api_cached(&second, || Ok::<_,()>( (4,5,6) )),Ok((4,5,6)));
+    assert_eq!(completion_api_cached(&cache, || Err::<(i32,i32,i32),_>("unused")),Ok((1,2,3)));
 }

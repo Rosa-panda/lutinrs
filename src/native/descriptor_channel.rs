@@ -13,10 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const AF_UNIX: i32 = 1;
-const SOCK_SEQPACKET: i32 = 5;
-const SOCK_CLOEXEC: i32 = 0x80000;
-const SOCK_NONBLOCK: i32 = 0x800;
+use super::packet_pair::owned_packet_pair;
 const SOL_SOCKET: i32 = 1;
 const SCM_RIGHTS: i32 = 1;
 const MSG_DONTWAIT: i32 = 0x40;
@@ -60,7 +57,6 @@ const RIGHTS_SPACE: usize = align(HEADER + MAX_APP_FD_BATCH * size_of::<i32>());
 
 #[link(name = "c")]
 unsafe extern "C" {
-    fn socketpair(domain: i32, kind: i32, protocol: i32, pair: *mut i32) -> i32;
     fn sendmsg(fd: i32, msg: *const MsgHdr, flags: i32) -> isize;
     fn recvmsg(fd: i32, msg: *mut MsgHdr, flags: i32) -> isize;
 }
@@ -108,23 +104,6 @@ pub enum AppFdSendWait {
 pub fn app_fd_channel() -> io::Result<(AppFdSender, AppFdReceiver)> {
     let (send, receive) = owned_packet_pair()?;
     Ok((AppFdSender(send), AppFdReceiver(receive)))
-}
-
-pub(super) fn owned_packet_pair() -> io::Result<(OwnedFd, OwnedFd)> {
-    let mut fds = [-1_i32; 2];
-    // SAFETY: two writable descriptor slots; success transfers both owners.
-    if unsafe {
-        socketpair(
-            AF_UNIX,
-            SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC,
-            0,
-            fds.as_mut_ptr(),
-        )
-    } != 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
 }
 
 #[derive(Clone, Copy)]

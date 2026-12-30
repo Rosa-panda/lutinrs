@@ -12,11 +12,11 @@ pub fn u32_at(b: &[u8], at: usize) -> u32 {
     u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
 }
 fn sum(mut n: u64, b: &[u8]) -> u64 {
-    let mut words = b.chunks_exact(2);
-    for w in &mut words {
-        n += u16::from_be_bytes([w[0], w[1]]) as u64;
+    let (words, remainder) = b.as_chunks::<2>();
+    for &word in words {
+        n += u16::from_be_bytes(word) as u64;
     }
-    if let [last] = words.remainder() {
+    if let [last] = remainder {
         n += u64::from(*last) << 8;
     }
     n
@@ -200,7 +200,7 @@ impl Fragments {
         let end = offset + ip.body.len();
         if ip.body.is_empty()
             || end > 65535 - usize::from(ip.src.is_ipv4()) * 20
-            || (more && ip.body.len() % 8 != 0)
+            || (more && !ip.body.len().is_multiple_of(8))
             || p.chunks.len() >= 256
             || p.end.is_some_and(|n| end > n || !more)
             || (!more && p.chunks.range(end..).next().is_some())

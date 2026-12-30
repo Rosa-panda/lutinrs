@@ -73,11 +73,12 @@ fn helper() -> Result<String, RootError> {
 }
 type Answer = Sender<Result<(), RootError>>;
 type Captured = (Layer, bool, u32, u32, i64, Vec<u8>);
+type QueueRoute = (u32, Duration, SyncSender<(QueuedPacket, u32, Instant)>);
 #[derive(Default)]
 struct Routes {
     answers: HashMap<u32, Answer>,
     capture: Option<(SyncSender<Captured>, Arc<AtomicU64>)>,
-    queue: Option<(u32, Duration, SyncSender<(QueuedPacket, u32, Instant)>)>,
+    queue: Option<QueueRoute>,
     closed: bool,
 }
 struct Channel {

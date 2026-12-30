@@ -121,7 +121,7 @@ pub fn open(
             16
         }
         SocketAddr::V6(v) => {
-            for (i, s) in v.ip().segments().chunks_exact(2).enumerate() {
+            for (i, s) in v.ip().segments().as_chunks::<2>().0.iter().enumerate() {
                 addr[2 + i] = (u32::from(s[0]) << 16 | u32::from(s[1])).to_be();
             }
             28

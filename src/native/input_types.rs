@@ -307,6 +307,29 @@ pub(super) fn resolve_motion_pointer_ids<const N: usize>(
     requested: &[i32; N],
     observed: impl IntoIterator<Item = i32>,
 ) -> Option<[usize; N]> {
+    // Larger app-owned selections commonly use IDs in the platform's
+    // small pointer-ID range. Resolve all unique requests in one pass
+    // without allocating. Preserve the general path for arbitrary IDs
+    // and small selections, including the empty no-read case.
+    if N >= 8 && requested.iter().all(|id| (0..32).contains(id)) {
+        let mut pending = requested.iter().fold(0_u32, |mask, &id| mask | (1_u32 << id));
+        let mut resolved = [usize::MAX; 32];
+        for (index, id) in observed.into_iter().enumerate() {
+            if !(0..32).contains(&id) {
+                continue;
+            }
+            let bit = 1_u32 << id;
+            if pending & bit == 0 {
+                continue;
+            }
+            resolved[id as usize] = index;
+            pending &= !bit;
+            if pending == 0 {
+                return Some(requested.map(|id| resolved[id as usize]));
+            }
+        }
+        return None;
+    }
     let mut indices = [usize::MAX; N];
     let mut remaining = N;
     if remaining == 0 {
@@ -461,4 +484,51 @@ fn button_edge_keeps_transition_and_current_state_separate() {
     assert_eq!(decode_button_edge(ButtonRelease, || Some((1 << 31, 1))), Edge(MotionButtonEdge {
         changed_button: core::num::NonZeroU32::new(1 << 31).unwrap(), pressed: false, held_buttons: 1,
     }));
+}
+
+#[cfg(test)]
+#[test]
+fn larger_motion_id_selections_keep_first_match_duplicates_and_stop_point() {
+    fn baseline<const N: usize>(requested: &[i32; N], observed: impl IntoIterator<Item=i32>) -> Option<[usize;N]> {
+        let mut indices = [usize::MAX;N];
+        let mut remaining = N;
+        if remaining == 0 { return Some(indices); }
+        for (index, id) in observed.into_iter().enumerate() {
+            for (&request, slot) in requested.iter().zip(&mut indices) {
+                if request == id && *slot == usize::MAX {
+                    *slot = index;
+                    remaining -= 1;
+                }
+            }
+            if remaining == 0 { return Some(indices); }
+        }
+        None
+    }
+    fn parity<const N: usize>(requested: &[i32;N], observed: &[i32]) {
+        let count_old = core::cell::Cell::new(0);
+        let count_new = core::cell::Cell::new(0);
+        let old = baseline(requested, observed.iter().copied().inspect(|_| count_old.set(count_old.get()+1)));
+        let new = resolve_motion_pointer_ids(requested, observed.iter().copied().inspect(|_| count_new.set(count_new.get()+1)));
+        assert_eq!(old,new);
+        assert_eq!(count_old.get(),count_new.get());
+    }
+
+    let observed: Vec<_> = [-1, 39, 1, 1, 0, 7, 7, 31].into_iter().chain(0..32).collect();
+    parity(&[7,1,31,0,31,7,1,0], &observed);
+    parity(&[7,1,31,0,31,7,1,-1], &observed);
+    parity(&[7,1,31,0,31,7,1,40], &observed);
+    parity(&[7,1,31,0,31,7,1,30], &observed[..8]);
+    let mut seed=0x1234_5678_u32;
+    for index in 0..4_096 {
+        let mut sample=|| {seed=seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (seed >> 27) as i32};
+        let req: [i32;32] = core::array::from_fn(|_|sample());
+        let mut observed: Vec<_> = (0..64).map(|_|sample()).collect();
+        if index % 2 == 0 { observed.extend(0..32); }
+        parity(&[], &observed);
+        parity(&[req[0]], &observed);
+        parity(&[req[0],req[1],req[2],req[3]], &observed);
+        parity::<8>(req[..8].try_into().unwrap(), &observed);
+        parity::<16>(req[..16].try_into().unwrap(), &observed);
+        parity(&req, &observed);
+    }
 }

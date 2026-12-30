@@ -1,6 +1,6 @@
 //! TextView styling; ranges passed to Spannable use UTF-16 code units.
 use super::*;
-use crate::ui::FontWeight;
+use crate::ui::{FontWeight, Span};
 const FACE: &CStr = c"android/graphics/Typeface";
 const SPANNABLE: &CStr = c"android/text/SpannableString";
 fn family(mono: bool, weight: FontWeight) -> &'static str {
@@ -13,9 +13,59 @@ fn family(mono: bool, weight: FontWeight) -> &'static str {
         _ => "sans-serif",
     }
 }
+// SDK_INT is stable while Android is booted. Rich text only needs the API
+// distinction for nonempty weighted spans; keep the required read before
+// applying any spans, and reuse it for every typeface in this content call.
+fn rich_numeric_typeface<E>(spans: &[Span], read_sdk: impl FnOnce() -> std::result::Result<i32, E>) -> std::result::Result<bool, E> {
+    if spans.iter().any(|span| !span.text.is_empty() && span.weight.is_some()) {
+        read_sdk().map(|sdk| sdk >= 28)
+    } else {
+        Ok(false)
+    }
+}
+
+// This cache belongs to one rich content call: numeric API choice and
+// mono/family are fixed there. Typeface itself can be shared across
+// distinct TypefaceSpan instances; the spans must never be reused.
+struct RichFaces<T> {
+    slots: [Option<T>; 4],
+}
+impl<T> RichFaces<T> {
+    fn new() -> Self {
+        Self { slots: [None, None, None, None] }
+    }
+    fn get_or_try_insert<E>(&mut self, weight: FontWeight, create: impl FnOnce() -> std::result::Result<T, E>) -> std::result::Result<&T, E> {
+        let index = match weight {
+            FontWeight::Light => 0,
+            FontWeight::Regular => 1,
+            FontWeight::Medium => 2,
+            FontWeight::Bold => 3,
+        };
+        let slot = &mut self.slots[index];
+        if slot.is_none() {
+            *slot = Some(create()?);
+        }
+        Ok(slot.as_ref().expect("successful rich Typeface creation"))
+    }
+}
+
+// A desired baseline step is specified in sp, independent of the
+// current text size. Android 14+ may scale it nonlinearly, so convert
+// that exact value before subtracting the reset native line height.
+fn line_height_extra<E>(
+    height_sp: f32,
+    convert: impl FnOnce(f32) -> std::result::Result<f32, E>,
+    native_line_height: impl FnOnce() -> std::result::Result<i32, E>,
+) -> std::result::Result<f32, E> {
+    Ok(convert(height_sp)?.round() - native_line_height()? as f32)
+}
+
 impl<'a, 't> Jni<'a, 't> {
     fn face(&self, mono: bool, weight: FontWeight) -> Result<OwnedRef<'a, 't>> {
         let numeric = self.0.android_api_level()? >= 28;
+        self.face_with_numeric(mono, weight, numeric)
+    }
+    fn face_with_numeric(&self, mono: bool, weight: FontWeight, numeric: bool) -> Result<OwnedRef<'a, 't>> {
         let family = new_key(
             self.0,
             family(mono, if numeric { FontWeight::Regular } else { weight }),
@@ -79,31 +129,13 @@ impl<'a, 't> Jni<'a, 't> {
                 &[float(0.), float(1.)],
             )?;
             if let Some(height) = n.line_height {
-                let class = self.0.find_class(TEXT)?;
-                let method = method_id(
-                    self.0,
-                    &class,
-                    c"getTextSize",
-                    c"()F",
-                    "TextView.getTextSize",
+                let context = self.object(p, VIEW, c"getContext", c"()Landroid/content/Context;")?;
+                let extra = line_height_extra(
+                    height,
+                    // SAFETY: getContext returned this live, frame-local Context.
+                    |sp| unsafe { self.0.app_sp_to_px(context.ptr, sp) },
+                    || self.integer(p, TEXT, c"getLineHeight"),
                 )?;
-                let table = self.0.ready_table()?;
-                // SAFETY: no-argument float getter on the same TextView.
-                let px = unsafe {
-                    addr_of!((*table).call_float_method_a)
-                        .read()
-                        .ok_or(Error::MissingFunction("CallFloatMethodA"))?(
-                        self.0.ptr.as_ptr(),
-                        p.as_ptr(),
-                        method.as_ptr(),
-                        ptr::null(),
-                    )
-                };
-                if self.0.exception_pending()? {
-                    return Err(Error::PendingException);
-                }
-                let extra = (height * px / n.size.max(1.)).round()
-                    - self.integer(p, TEXT, c"getLineHeight")? as f32;
                 self.void(
                     p,
                     TEXT,
@@ -136,7 +168,8 @@ impl<'a, 't> Jni<'a, 't> {
         }
         let rich = self.construct(SPANNABLE, c"(Ljava/lang/CharSequence;)V", &[obj(s.ptr)])?;
         let mut start = 0;
-        let numeric = self.0.android_api_level()? >= 28;
+        let numeric = rich_numeric_typeface(&n.spans, || self.0.android_api_level())?;
+        let mut faces = RichFaces::new();
         for span in &n.spans {
             if span.text.is_empty() {
                 continue;
@@ -162,7 +195,9 @@ impl<'a, 't> Jni<'a, 't> {
             if let Some(weight) = span.weight {
                 let ty = c"android/text/style/TypefaceSpan";
                 if numeric {
-                    let face = self.face(n.mono, weight)?;
+                    let face = faces.get_or_try_insert(weight, || {
+                        self.face_with_numeric(n.mono, weight, numeric)
+                    })?;
                     apply(self.construct(
                         ty,
                         c"(Landroid/graphics/Typeface;)V",
@@ -190,4 +225,109 @@ impl<'a, 't> Jni<'a, 't> {
             &[obj(rich.ptr)],
         )
     }
+}
+
+#[cfg(test)]
+#[test]
+fn rich_weight_api_read_is_only_needed_once_for_visible_weighted_spans() {
+    use core::cell::Cell;
+    let calls=Cell::new(0);
+    let colors:Vec<_>=(0..100).map(|_|Span::new("字").color(0xff000000)).collect();
+    let empty_weights=[Span::new("").bold(),Span::new("literal").background(0xffffffff)];
+    for spans in [&[][..], colors.as_slice(), &empty_weights[..]] {
+        let numeric=rich_numeric_typeface(spans,|| {
+            calls.set(calls.get()+1);
+            Err::<i32,_>("unneeded SDK lookup")
+        });
+        assert_eq!(numeric,Ok(false));
+    }
+    assert_eq!(calls.get(),0);
+    let weights=[FontWeight::Light,FontWeight::Regular,FontWeight::Medium,FontWeight::Bold];
+    let weighted:Vec<_>=(0..100).map(|i|Span::new("A").font_weight(weights[i%4])).collect();
+    for sdk in [26,27,28,35] {
+        calls.set(0);
+        assert_eq!(rich_numeric_typeface(&weighted,|| {
+            calls.set(calls.get()+1);
+            Ok::<_,()>(sdk)
+        }),Ok(sdk>=28));
+        assert_eq!(calls.get(),1);
+        for mono in [false,true] {
+            for weight in weights {
+                let old_family=if mono {"monospace"} else {
+                    match if sdk>=28 {FontWeight::Regular} else {weight} {
+                        FontWeight::Light=>"sans-serif-light",
+                        FontWeight::Medium=>"sans-serif-medium",
+                        _=>"sans-serif",
+                    }
+                };
+                assert_eq!(family(mono,if sdk>=28 {FontWeight::Regular}else{weight}),old_family);
+            }
+        }
+    }
+    calls.set(0);
+    assert_eq!(rich_numeric_typeface(&weighted,||{
+        calls.set(calls.get()+1);
+        Err::<i32,_>("required SDK lookup")
+    }),Err("required SDK lookup"));
+    assert_eq!(calls.get(),1);
+}
+
+#[cfg(test)]
+#[test]
+fn rich_faces_reuses_successful_weight_values_only_in_its_own_content() {
+    use core::cell::Cell;
+    let calls=Cell::new(0);
+    let mut faces=RichFaces::new();
+    for _ in 0..100 {
+        assert_eq!(*faces.get_or_try_insert(FontWeight::Bold, || {
+            calls.set(calls.get()+1);
+            Ok::<_,()>(700)
+        }).unwrap(),700);
+    }
+    assert_eq!(calls.get(),1);
+
+    let mut faces=RichFaces::new();
+    calls.set(0);
+    let weights=[FontWeight::Light,FontWeight::Regular,FontWeight::Medium,FontWeight::Bold];
+    for i in 0..100 {
+        let weight=weights[i%4];
+        let stored=faces.get_or_try_insert(weight,|| {
+            calls.set(calls.get()+1);
+            Ok::<_,()>(weight as i32)
+        }).unwrap();
+        assert_eq!(*stored,weight as i32);
+    }
+    assert_eq!(calls.get(),4);
+
+    let mut fresh=RichFaces::new();
+    assert_eq!(fresh.get_or_try_insert(FontWeight::Medium,||Err::<i32,_>("Typeface unavailable")),Err("Typeface unavailable"));
+    let stored=fresh.get_or_try_insert(FontWeight::Medium,||Ok::<_,()>(500)).unwrap();
+    assert_eq!(*stored,500);
+    let again=fresh.get_or_try_insert(FontWeight::Medium,|| -> std::result::Result<i32, ()> {panic!("already created")}).unwrap();
+    assert_eq!(*again,500);
+}
+
+#[cfg(test)]
+#[test]
+fn line_height_converts_the_requested_sp_not_the_text_size_ratio() {
+    use core::cell::Cell;
+    let requested=Cell::new(None);
+    // Synthetic nonlinear mapping: the smaller 12sp text is 20px,
+    // while the desired 24sp baseline step is 32px, not 40px.
+    let height=24.0_f32;
+    let extra=line_height_extra(height, |sp| {
+        requested.set(Some(sp));
+        Ok::<_,()>(32.0)
+    },||Ok(18)).unwrap();
+    assert_eq!(requested.get(),Some(height));
+    assert_eq!(extra,14.0);
+    assert_ne!(extra,(height*20.0/12.0).round()-18.0);
+    assert_eq!(line_height_extra(12.25, |sp|Ok::<_,()>(2.0*sp),||Ok(19)),Ok(6.0));
+    assert_eq!(line_height_extra(8.0, |sp|Ok::<_,()>(sp),||Ok(20)),Ok(-12.0));
+    let measured=Cell::new(false);
+    assert_eq!(line_height_extra(18.0, |_|Err("convert"),||{
+        measured.set(true);Ok(12)
+    }),Err("convert"));
+    assert!(!measured.get());
+    assert_eq!(line_height_extra(18.0,|sp|Ok(sp),||Err("measure")),Err("measure"));
 }

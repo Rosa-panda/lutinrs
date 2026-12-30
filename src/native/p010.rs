@@ -259,22 +259,50 @@ fn convert_pixels(
     read_chroma: impl Fn(usize, usize) -> [u16; 2],
     mut write_word: impl FnMut(usize, usize, u32),
 ) {
-    let (width, height) = (crop.right - crop.left, crop.bottom - crop.top);
-    let (luma_scale, luma_bias) = matrix.luma_scale_bias();
-    for row in 0..height {
-        let y = crop.top + row;
-        let mut offsets = [0; 3];
-        for x in 0..width {
-            let absolute = crop.left + x;
-            if x == 0 || absolute & 1 == 0 {
-                let [cb, cr] = read_chroma(absolute / 2, y / 2);
-                offsets = matrix.offsets(cb, cr);
-            }
-            let luma = luma_scale * i32::from(read_luma(absolute, y)) + luma_bias;
+    let height = crop.bottom - crop.top;
+    let luma = matrix.luma_scale_bias();
+    let mut row = 0;
+    // A crop starting on an odd row must not reuse that row's chroma
+    // for the next (even) row.
+    if crop.top & 1 != 0 {
+        convert_rows::<1>(crop, row, matrix, luma, &read_luma, &read_chroma, &mut write_word);
+        row += 1;
+    }
+    while height - row >= 2 {
+        convert_rows::<2>(crop, row, matrix, luma, &read_luma, &read_chroma, &mut write_word);
+        row += 2;
+    }
+    if row < height {
+        convert_rows::<1>(crop, row, matrix, luma, &read_luma, &read_chroma, &mut write_word);
+    }
+}
+
+// Each internal writer addresses its destination by (x, row).
+// Adjacent even/odd source rows share chroma in 4:2:0.
+fn convert_rows<const ROWS: usize>(
+    crop: YuvCrop,
+    row: usize,
+    matrix: P010RgbaMatrix,
+    (luma_scale, luma_bias): (i32, i32),
+    read_luma: &impl Fn(usize, usize) -> u16,
+    read_chroma: &impl Fn(usize, usize) -> [u16; 2],
+    write_word: &mut impl FnMut(usize, usize, u32),
+) {
+    let y = crop.top + row;
+    let width = crop.right - crop.left;
+    let mut offsets = [0; 3];
+    for x in 0..width {
+        let absolute = crop.left + x;
+        if x == 0 || absolute & 1 == 0 {
+            let [cb, cr] = read_chroma(absolute / 2, y / 2);
+            offsets = matrix.offsets(cb, cr);
+        }
+        for lane in 0..ROWS {
+            let luma = luma_scale * i32::from(read_luma(absolute, y + lane)) + luma_bias;
             let code = |offset: i32| ((luma + offset) >> 12).clamp(0, 1023) as u32;
             let word =
                 (3 << 30) | (code(offsets[2]) << 20) | (code(offsets[1]) << 10) | code(offsets[0]);
-            write_word(x, row, word);
+            write_word(x, row + lane, word);
         }
     }
 }
@@ -490,4 +518,55 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn paired_rows_match_row_major_pixels_and_keep_stride_padding() {
+        use std::cell::Cell;
+        for matrix in [
+            P010RgbaMatrix::Bt601Limited,
+            P010RgbaMatrix::Bt709Limited,
+            P010RgbaMatrix::Bt2020NonConstantLimited,
+            P010RgbaMatrix::Bt601Full,
+            P010RgbaMatrix::Bt709Full,
+            P010RgbaMatrix::Bt2020NonConstantFull,
+        ] {
+            let (scale, bias) = matrix.luma_scale_bias();
+            for left in 0..4 {
+                for top in 0..4 {
+                    for width in 1..=7 {
+                        for height in 1..=7 {
+                            let crop = YuvCrop { left, top, right: left + width, bottom: top + height };
+                            let stride = width + 3;
+                            let y = |x, row| ((x * 257 + row * 173) & 1023) as u16;
+                            let uv = |x, row| [
+                                ((x * 357 + row * 81 + 137) & 1023) as u16,
+                                ((x * 79 + row * 183 + 691) & 1023) as u16,
+                            ];
+                            let chroma_reads = Cell::new(0);
+                            let mut packed = vec![0xdeadbeef; height * stride];
+                            let mut reference = packed.clone();
+                            convert_to_rgba10(crop, matrix, &mut packed, stride, y, |x, row| {
+                                chroma_reads.set(chroma_reads.get() + 1);
+                                uv(x, row)
+                            }).unwrap();
+                            for row in 0..height {
+                                for col in 0..width {
+                                    let [cb, cr] = uv((left + col) / 2, (top + row) / 2);
+                                    let [r, g, b] = matrix.offsets(cb, cr).map(|offset| {
+                                        ((scale * i32::from(y(left + col, top + row)) + bias + offset) >> 12)
+                                            .clamp(0, 1023) as u32
+                                    });
+                                    reference[row * stride + col] = (3 << 30) | (b << 20) | (g << 10) | r;
+                                }
+                            }
+                            let chroma_cols = (left + width - 1) / 2 - left / 2 + 1;
+                            let chroma_rows = (top + height - 1) / 2 - top / 2 + 1;
+                            assert_eq!(chroma_reads.get(), chroma_cols * chroma_rows);
+                            assert_eq!(packed, reference);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
 }

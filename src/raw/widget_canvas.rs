@@ -60,7 +60,32 @@ impl Canvas {
         if let Some(Shape::Lines(v,c,w))=self.shapes.last_mut(){if *c==color && *w==width {v.extend(coords);return;}}
         self.shapes.push(Shape::Lines(coords.to_vec(),color,width));
     }
-    pub fn polyline(&mut self,points:&[(f32,f32)],color:u32,width:f32){for pair in points.windows(2){self.line(pair[0],pair[1],color,width);}}
+    pub fn polyline(&mut self, points: &[(f32, f32)], color: u32, width: f32) {
+        // Keep the single-line path and the original per-segment treatment
+        // of NaN width, which deliberately does not compare equal to itself.
+        if points.len() < 3 || width.is_nan() {
+            for pair in points.windows(2) {
+                self.line(pair[0], pair[1], color, width);
+            }
+            return;
+        }
+        let additional = (points.len() - 1) * 4;
+        let append = |coords: &mut Vec<f32>| {
+            coords.extend(points.windows(2).flat_map(|pair| {
+                [pair[0].0, pair[0].1, pair[1].0, pair[1].1]
+            }));
+        };
+        if let Some(Shape::Lines(coords, paint_color, paint_width)) = self.shapes.last_mut() {
+            if *paint_color == color && *paint_width == width {
+                coords.reserve(additional);
+                append(coords);
+                return;
+            }
+        }
+        let mut coords = Vec::with_capacity(additional);
+        append(&mut coords);
+        self.shapes.push(Shape::Lines(coords, color, width));
+    }
     pub fn polygon(&mut self,points:&[(f32,f32)],color:u32){if let Some(path)=Path::polygon(points){self.path(&path,Paint::Fill(color));}}
     pub fn rect(&mut self,bounds:(f32,f32,f32,f32),color:u32){self.round_rect(bounds,0.,color);}
     pub fn round_rect(&mut self,bounds:(f32,f32,f32,f32),radius:f32,color:u32){ self.shapes.push(Shape::Rect(bounds,radius,color)); }
@@ -111,4 +136,41 @@ impl Node {
     /// Forward one-finger gestures. Vertical drags yield to a parent scroller;
     /// list row canvases remain passive and use App::row_click instead.
     pub fn pointer(mut self,id:impl Into<i32>)->Self { self.pointer=true; self.id(id) }
+}
+
+#[cfg(test)]
+mod polyline_tests {
+    use super::*;
+
+    fn blank() -> Canvas {
+        Canvas { width: 100., height: 100., shapes: Vec::new() }
+    }
+
+    fn line_batches(canvas: &Canvas) -> Vec<(Vec<u32>, u32, u32)> {
+        canvas.shapes.iter().map(|shape| {
+            let Shape::Lines(coords, color, width) = shape else { panic!("not a line batch") };
+            (coords.iter().map(|value| value.to_bits()).collect(), *color, width.to_bits())
+        }).collect()
+    }
+
+    #[test]
+    fn polyline_preserves_per_segment_stream_and_paint_boundaries() {
+        let points = [(0., -0.), (1., 2.), (f32::INFINITY, f32::NAN), (3., 4.)];
+        for count in 0..=points.len() {
+            for width in [-0., 2., f32::NAN] {
+                for previous in [None, Some((1, 0.)), Some((2, 2.)), Some((1, 2.))] {
+                    let mut expected = blank();
+                    if let Some((color, old_width)) = previous {
+                        expected.line((7., 8.), (9., 10.), color, old_width);
+                    }
+                    let mut actual = expected.clone();
+                    for pair in points[..count].windows(2) {
+                        expected.line(pair[0], pair[1], 1, width);
+                    }
+                    actual.polyline(&points[..count], 1, width);
+                    assert_eq!(line_batches(&actual), line_batches(&expected));
+                }
+            }
+        }
+    }
 }

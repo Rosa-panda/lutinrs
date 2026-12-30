@@ -466,6 +466,34 @@ impl<'text> SystemUtf8FontRuns<'_, 'text, '_> {
         self.remaining
     }
 }
+// Each fully ASCII prefix has one UTF-16 unit per byte. Skip only
+// verified blocks within this run; when Unicode begins, continue the
+// original scalar walk at the end of those blocks, not at byte zero.
+fn utf8_run_bytes(remaining: &str, required: usize) -> Option<usize> {
+    let mut length = 0;
+    if required >= 32 && remaining.as_bytes().first().is_some_and(u8::is_ascii) {
+        let covered = required.min(remaining.len());
+        for block in remaining.as_bytes()[..covered].chunks(64) {
+            if !block.is_ascii() {
+                break;
+            }
+            length += block.len();
+        }
+        if length == required {
+            return Some(length);
+        }
+    }
+    let mut units = length;
+    for ch in remaining[length..].chars() {
+        units += ch.len_utf16();
+        length += ch.len_utf8();
+        if units >= required {
+            break;
+        }
+    }
+    (units == required).then_some(length)
+}
+
 impl<'text> Iterator for SystemUtf8FontRuns<'_, 'text, '_> {
     type Item = Result<SystemUtf8FontRun<'text>, FontMatchError>;
 
@@ -480,20 +508,11 @@ impl<'text> Iterator for SystemUtf8FontRuns<'_, 'text, '_> {
                 return Some(Err(error));
             }
         };
-        // Walk only the new source scalars; this stays linear across runs.
         let required = run.utf16.len();
-        let (mut units, mut length) = (0, 0);
-        for ch in self.remaining.chars() {
-            units += ch.len_utf16();
-            length += ch.len_utf8();
-            if units >= required {
-                break;
-            }
-        }
-        if units != required {
+        let Some(length) = utf8_run_bytes(self.remaining, required) else {
             self.failed = true;
             return Some(Err(FontMatchError::Text(FontTextError::InvalidNativeRun)));
-        }
+        };
         let start = self.offset;
         self.offset += length;
         let (text, remainder) = self.remaining.split_at(length);
@@ -567,5 +586,46 @@ impl Drop for SystemFontFace {
     fn drop(&mut self) {
         // SAFETY: this object owns the returned face exactly once.
         unsafe { (self.api.close)(self.raw.as_ptr()) };
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn font_utf8_run_mapping_keeps_exact_old_scalar_boundaries() {
+    fn reference(text: &str, required: usize) -> Option<usize> {
+        let (mut units, mut length) = (0, 0);
+        for ch in text.chars() {
+            units += ch.len_utf16();
+            length += ch.len_utf8();
+            if units >= required {
+                break;
+            }
+        }
+        (units == required).then_some(length)
+    }
+    let mut seed=7_u32;
+    let scalar=['A', '\0', '\u{7f}', 'é', '字', '\u{d7ff}', '\u{e000}', '\u{ffff}', '😀', '\u{10ffff}'];
+    for size in [0, 1, 15, 16, 17, 31, 32, 64, 129] {
+        for _ in 0..96 {
+            let text:String=(0..size).map(|_| {
+                seed=seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                scalar[(seed >> 11) as usize % scalar.len()]
+            }).collect();
+            for required in 0..=text.len()+2 {
+                let got=utf8_run_bytes(&text, required);
+                assert_eq!(got,reference(&text, required));
+                if let Some(bytes)=got {
+                    assert!(text.is_char_boundary(bytes));
+                    assert_eq!(text[..bytes].encode_utf16().count(),required);
+                }
+            }
+        }
+    }
+    for text in ["x".repeat(16_384), "字".repeat(16_384), "😀".repeat(8_192),
+        format!("{}😀{}", "a".repeat(8191), "b".repeat(8191))]
+    {
+        for required in [0,1,2,15,16,17,63,64,65,8190,8191,8192,8193,8194,16_383,16_384,16_385] {
+            assert_eq!(utf8_run_bytes(&text,required),reference(&text,required));
+        }
     }
 }

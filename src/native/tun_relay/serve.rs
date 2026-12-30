@@ -2,7 +2,7 @@
 //! a socket pair instead of the network. The basis for debugging proxies, TLS
 //! inspection and local mock servers. The relay keeps doing all packet and
 //! window work.
-use super::{super::descriptor_channel::owned_packet_pair, Route, Shaper};
+use super::{super::packet_pair::owned_packet_pair, Route, Shaper};
 use std::{
     fmt,
     io::{self, ErrorKind, Read, Write},

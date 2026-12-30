@@ -37,13 +37,24 @@ impl DocumentImport {
         self
     }
     fn check(&self, start: Instant, last: Instant, cancel: &impl Fn() -> bool) -> io::Result<()> {
+        self.check_at(start, last, Instant::now(), cancel)
+    }
+    fn check_at(
+        &self,
+        start: Instant,
+        last: Instant,
+        now: Instant,
+        cancel: &impl Fn() -> bool,
+    ) -> io::Result<()> {
         if cancel() {
             return Err(Error::new(
                 ErrorKind::Interrupted,
                 "document import cancelled",
             ));
         }
-        if start.elapsed() >= self.total || last.elapsed() >= self.idle {
+        if now.saturating_duration_since(start) >= self.total
+            || now.saturating_duration_since(last) >= self.idle
+        {
             return Err(Error::new(ErrorKind::TimedOut, "document import timed out"));
         }
         Ok(())
@@ -58,13 +69,7 @@ impl DocumentImport {
         let mut data = Vec::new();
         let start = Instant::now();
         self.copy(input, start, &cancel, progress, |b| {
-            if data.capacity() - data.len() < b.len() {
-                let headroom = self.limit.saturating_sub(data.len() as u64).min(1 << 20) as usize;
-                data.try_reserve_exact(headroom)
-                    .map_err(|_| ErrorKind::OutOfMemory)?;
-            }
-            data.extend_from_slice(b);
-            Ok(())
+            append_document_block(&mut data, b, self.limit)
         })?;
         Ok(data)
     }
@@ -150,8 +155,8 @@ impl DocumentImport {
         input: File,
         start: Instant,
         cancel: &impl Fn() -> bool,
-        mut progress: impl FnMut(u64, Option<u64>),
-        mut write: impl FnMut(&[u8]) -> io::Result<()>,
+        progress: impl FnMut(u64, Option<u64>),
+        write: impl FnMut(&[u8]) -> io::Result<()>,
     ) -> io::Result<(u64, Instant)> {
         self.check(start, start, cancel)?;
         let (tx, rx) = mpsc::sync_channel(1);
@@ -162,37 +167,75 @@ impl DocumentImport {
                 let _ = tx.send(Err(error));
             }
         })?;
+        self.copy_blocks(rx, start, cancel, progress, Instant::now, write)
+    }
+    fn copy_blocks(
+        self,
+        rx: mpsc::Receiver<Message>,
+        start: Instant,
+        cancel: &impl Fn() -> bool,
+        mut progress: impl FnMut(u64, Option<u64>),
+        now: impl Fn() -> Instant,
+        mut write: impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<(u64, Instant)> {
         let mut done = 0;
         let mut last = start;
         let mut reported_total = None;
         loop {
-            self.check(start, last, cancel)?;
+            let at = now();
+            self.check_at(start, last, at, cancel)?;
             let wait = CHECK
-                .min(self.idle.saturating_sub(last.elapsed()))
-                .min(self.total.saturating_sub(start.elapsed()));
+                .min(self.idle.saturating_sub(at.saturating_duration_since(last)))
+                .min(self.total.saturating_sub(at.saturating_duration_since(start)));
             let (block, total) = match rx.recv_timeout(wait) {
                 Ok(msg) => msg?,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(_) => return Err(Error::other("document reader exited")),
             };
-            self.check(start, last, cancel)?;
+            self.check_at(start, last, now(), cancel)?;
             if block.is_empty() {
                 // EOF can invalidate an exaggerated provider length even when
                 // the last nonempty block still fit the estimate.
                 if done == 0 || total != reported_total {
                     progress(done, total)
                 }
-                self.check(start, last, cancel)?;
+                self.check_at(start, last, now(), cancel)?;
                 return Ok((done, last));
             }
             write(&block)?;
+            let written = now();
+            // A blocking write can return success after the idle deadline.
+            // Test the old progress timestamp before crediting this block.
+            self.check_at(start, last, written, cancel)?;
             done += block.len() as u64;
-            last = Instant::now();
+            last = written;
             reported_total = total;
             progress(done, total);
         }
     }
 }
+// Provider validation has already charged this block against the byte budget.
+fn append_document_block(data: &mut Vec<u8>, block: &[u8], limit: u64) -> io::Result<()> {
+    const STEP: usize = 1 << 20;
+    if data.capacity() - data.len() < block.len() {
+        let room = if data.is_empty() && block.len() < BLOCK {
+            // A short initial block may be the entire document.
+            block.len()
+        } else if (1..STEP).contains(&data.capacity()) {
+            // If a short first block was followed by more input, return
+            // to the original first growth target, not STEP beyond it.
+            (STEP - data.len()).max(block.len())
+        } else {
+            STEP
+        };
+        let headroom = limit.saturating_sub(data.len() as u64).min(room as u64) as usize;
+        data.try_reserve_exact(headroom)
+            .map_err(|_| ErrorKind::OutOfMemory)?;
+    }
+    data.extend_from_slice(block);
+    Ok(())
+}
+
 fn temporary_path(dir: &Path) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     dir.join(format!(
@@ -302,4 +345,93 @@ fn provider(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod write_budget_tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    #[test]
+    fn successful_write_must_finish_within_previous_progress_budget() {
+        let idle = Duration::from_secs(1);
+        let total = Duration::from_secs(5);
+        for (delay, stop, expected) in [
+            (Duration::from_millis(999), false, None),
+            (idle, false, Some(ErrorKind::TimedOut)),
+            (total, false, Some(ErrorKind::TimedOut)),
+            (Duration::ZERO, true, Some(ErrorKind::Interrupted)),
+        ] {
+            let (tx, rx) = mpsc::sync_channel(2);
+            tx.send(Ok((b"abc".to_vec(), Some(3)))).unwrap();
+            tx.send(Ok((Vec::new(), Some(3)))).unwrap();
+            let start = Instant::now();
+            let clock = Cell::new(start);
+            let cancelled = Cell::new(false);
+            let writes = Cell::new(0);
+            let reports = RefCell::new(Vec::new());
+            let result = DocumentImport::new(3).timeouts(idle, total).copy_blocks(
+                rx,
+                start,
+                &|| cancelled.get(),
+                |done, estimate| reports.borrow_mut().push((done, estimate)),
+                || clock.get(),
+                |block| {
+                    assert_eq!(block, b"abc");
+                    writes.set(writes.get() + 1);
+                    clock.set(start + delay);
+                    cancelled.set(stop);
+                    Ok(())
+                },
+            );
+            assert_eq!(writes.get(), 1);
+            match expected {
+                None => {
+                    assert_eq!(result.unwrap(), (3, start + delay));
+                    assert_eq!(*reports.borrow(), [(3, Some(3))]);
+                }
+                Some(kind) => {
+                    assert_eq!(result.unwrap_err().kind(), kind);
+                    assert!(reports.borrow().is_empty());
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod read_buffer_tests {
+    use super::*;
+
+    #[test]
+    fn a_short_document_reserves_only_its_received_bytes() {
+        let mut data = Vec::new();
+        append_document_block(&mut data, b"", 0).unwrap();
+        assert_eq!(data.capacity(), 0);
+        append_document_block(&mut data, b"abc", 64 << 20).unwrap();
+        assert_eq!(data, b"abc");
+        assert_eq!(data.capacity(), 3);
+        append_document_block(&mut data, b"def", 64 << 20).unwrap();
+        assert_eq!(data, b"abcdef");
+        assert_eq!(data.capacity(), 1 << 20);
+    }
+
+    #[test]
+    fn short_prefix_then_full_chunks_keeps_capacity_within_budget() {
+        let limit = 2 * (1 << 20) + 19;
+        let mut data = Vec::new();
+        let mut expected = Vec::new();
+        let chunk = [0xaa; BLOCK];
+        for block in [b"hello".as_slice()].into_iter().chain(std::iter::repeat_n(chunk.as_slice(), 33)) {
+            let block = &block[..block.len().min(limit - data.len())];
+            append_document_block(&mut data, block, limit as u64).unwrap();
+            expected.extend_from_slice(block);
+            assert!(data.capacity() <= limit);
+        }
+        assert_eq!(data.len(), limit);
+        assert_eq!(data, expected);
+        let mut full_first = Vec::new();
+        append_document_block(&mut full_first, &chunk, limit as u64).unwrap();
+        assert_eq!(full_first.capacity(), 1 << 20);
+    }
 }

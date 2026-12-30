@@ -496,6 +496,12 @@ pub use trace::{
 };
 
 
+#[cfg(any(
+    target_os = "android",
+    all(target_os = "linux", test),
+    all(target_os = "linux", feature = "socket-io", any(target_arch = "arm", target_arch = "aarch64", target_arch = "x86", target_arch = "x86_64")),
+))]
+mod packet_pair;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 mod descriptor_channel;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
