@@ -290,20 +290,35 @@ fn convert_rows<const ROWS: usize>(
 ) {
     let y = crop.top + row;
     let width = crop.right - crop.left;
-    let mut offsets = [0; 3];
-    for x in 0..width {
+    let mut pixel = |x: usize, offsets: [i32; 3]| {
         let absolute = crop.left + x;
-        if x == 0 || absolute & 1 == 0 {
-            let [cb, cr] = read_chroma(absolute / 2, y / 2);
-            offsets = matrix.offsets(cb, cr);
-        }
         for lane in 0..ROWS {
             let luma = luma_scale * i32::from(read_luma(absolute, y + lane)) + luma_bias;
             let code = |offset: i32| ((luma + offset) >> 12).clamp(0, 1023) as u32;
-            let word =
-                (3 << 30) | (code(offsets[2]) << 20) | (code(offsets[1]) << 10) | code(offsets[0]);
+            let word = (3 << 30) | (code(offsets[2]) << 20) | (code(offsets[1]) << 10) | code(offsets[0]);
             write_word(x, row + lane, word);
         }
+    };
+    let offsets = |x: usize| {
+        let [cb, cr] = read_chroma((crop.left + x) / 2, y / 2);
+        matrix.offsets(cb, cr)
+    };
+    // Consume a cropped odd-origin pixel first. The middle then uses
+    // exactly one chroma cell per two columns, without a parity branch
+    // on every pixel. An odd final pixel has its own valid chroma cell.
+    let mut x = 0;
+    if width != 0 && crop.left & 1 != 0 {
+        pixel(0, offsets(0));
+        x = 1;
+    }
+    while width - x >= 2 {
+        let pair = offsets(x);
+        pixel(x, pair);
+        pixel(x + 1, pair);
+        x += 2;
+    }
+    if x < width {
+        pixel(x, offsets(x));
     }
 }
 
@@ -563,6 +578,43 @@ mod tests {
                             assert_eq!(chroma_reads.get(), chroma_cols * chroma_rows);
                             assert_eq!(packed, reference);
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn horizontal_pairs_keep_chroma_read_order_and_pixel_write_order() {
+        use std::cell::RefCell;
+        for left in 0..4 {
+            for top in 0..4 {
+                for width in 1..=8 {
+                    for height in 1..=8 {
+                        let crop = YuvCrop { left, top, right: left + width, bottom: top + height };
+                        let chroma = RefCell::new(Vec::new());
+                        let written = RefCell::new(Vec::new());
+                        convert_pixels(crop, P010RgbaMatrix::Bt709Limited, |_, _| 512, |x, y| {
+                            chroma.borrow_mut().push((x, y));
+                            [512, 512]
+                        }, |x, row, _| written.borrow_mut().push((x, row)));
+                        let mut expected_chroma = Vec::new();
+                        let mut expected_writes = Vec::new();
+                        let mut row = 0;
+                        while row < height {
+                            let lanes = if (top + row) & 1 == 0 && height - row >= 2 { 2 } else { 1 };
+                            for x in 0..width {
+                                if x == 0 || (left + x) & 1 == 0 {
+                                    expected_chroma.push(((left + x) / 2, (top + row) / 2));
+                                }
+                                for lane in 0..lanes {
+                                    expected_writes.push((x, row + lane));
+                                }
+                            }
+                            row += lanes;
+                        }
+                        assert_eq!(chroma.into_inner(), expected_chroma);
+                        assert_eq!(written.into_inner(), expected_writes);
                     }
                 }
             }
