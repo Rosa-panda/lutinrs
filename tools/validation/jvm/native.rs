@@ -2191,6 +2191,17 @@ extern "system" fn Java_JniSmoke_preferences(
     edit.put_long("wide", i64::MAX).unwrap();
     edit.put_float("ratio", -0.0).unwrap();
     edit.put_string_set("tags", &["z", "🦀", "z", ""]).unwrap();
+    let mut long_tags = [
+        "short".to_owned(),
+        "a".repeat(128),
+        "b".repeat(129),
+        "中".repeat(140),
+        "🦀".repeat(256),
+        "d".repeat(4096),
+        "e".repeat(4097),
+    ];
+    let refs: Vec<_> = long_tags.iter().map(String::as_str).collect();
+    edit.put_string_set("long_tags", &refs).unwrap();
     edit.put_string_set("empty_tags", &[]).unwrap();
     edit.put_boolean("enabled", false).unwrap();
     assert_eq!(edit.apply(), Ok(()));
@@ -2208,6 +2219,20 @@ extern "system" fn Java_JniSmoke_preferences(
     );
     assert_eq!(prefs.string_set("tags", 2, 3), Err(Error::ArrayTooLarge));
     assert_eq!(prefs.string_set("tags", 3, 2), Err(Error::StringTooLong));
+    let long_units = long_tags.iter().map(|value| value.encode_utf16().count()).sum::<usize>();
+    long_tags.sort_unstable();
+    assert_eq!(
+        prefs.string_set("long_tags", long_tags.len(), long_units),
+        Ok(Some(long_tags.to_vec()))
+    );
+    assert_eq!(
+        prefs.string_set("long_tags", long_tags.len(), long_units - 1),
+        Err(Error::StringTooLong)
+    );
+    assert_eq!(
+        prefs.string_set("long_tags", long_tags.len() - 1, long_units),
+        Err(Error::ArrayTooLarge)
+    );
     assert_eq!(prefs.string_set("empty_tags", 0, 0), Ok(Some(vec![])));
     assert_eq!(prefs.contains("enabled"), Ok(true));
     let mut edit = prefs.edit().unwrap();
