@@ -123,6 +123,51 @@ fn render_enum<T, E>(
         slot @ None => slot.insert(load()?),
     })
 }
+// Numeric properties can change for every chart point. Resolve their public
+// Paint methods only when first used in this render; the class local stays
+// live with the IDs, and no property write or exception check is omitted.
+#[derive(Clone, Copy)]
+enum PaintNumberMethod {
+    Color,
+    StrokeWidth,
+    TextSize,
+}
+impl PaintNumberMethod {
+    fn descriptor(self) -> (&'static CStr, &'static CStr) {
+        match self {
+            Self::Color => (c"setColor", c"(I)V"),
+            Self::StrokeWidth => (c"setStrokeWidth", c"(F)V"),
+            Self::TextSize => (c"setTextSize", c"(F)V"),
+        }
+    }
+}
+struct PaintNumberMethods<C, M> {
+    class: Option<C>,
+    methods: [Option<M>; 3],
+}
+impl<C, M: Copy> PaintNumberMethods<C, M> {
+    fn new() -> Self {
+        Self { class: None, methods: [None; 3] }
+    }
+    fn resolve<E>(
+        &mut self, op: PaintNumberMethod, find: impl FnOnce() -> std::result::Result<C, E>,
+        lookup: impl FnOnce(&C, &CStr, &CStr) -> std::result::Result<M, E>,
+    ) -> std::result::Result<M, E> {
+        let slot = &mut self.methods[op as usize];
+        if let Some(method) = *slot {
+            return Ok(method);
+        }
+        let class = match &mut self.class {
+            Some(class) => class,
+            slot @ None => slot.insert(find()?),
+        };
+        let (name, sig) = op.descriptor();
+        let method = lookup(class, name, sig)?;
+        *slot = Some(method);
+        Ok(method)
+    }
+}
+
 struct Bound {
     receiver:VmWeakInstance<'static,'static>,
     drawing:Drawing,
@@ -226,6 +271,14 @@ impl<'a, 't> Jni<'a, 't>{
             |class, name, sig| method_id(self.0, class, name, sig, "UI method"))?;
         self.call_resolved_void(canvas, method, args)
     }
+    fn paint_number(
+        &self, cache: &mut PaintNumberMethods<LocalClass<'a, 't>, Obj>, paint: Obj,
+        op: PaintNumberMethod, arg: JValue,
+    ) -> Result<()> {
+        let method = cache.resolve(op, || self.0.find_class(PAINT),
+            |class, name, sig| method_id(self.0, class, name, sig, "UI method"))?;
+        self.call_resolved_void(paint, method, &[arg])
+    }
     fn render_shapes(&self,canvas:Obj,list:Canvas,density:f32,activity:&Global)->Result<()>{
         let paint=self.construct(PAINT,c"(I)V",&[int(1)])?;
         let p=paint.ptr;
@@ -238,6 +291,7 @@ impl<'a, 't> Jni<'a, 't>{
         }
         let mut styles = [None, None];
         let mut aligns = [None, None, None];
+        let mut paint_numbers = PaintNumberMethods::new();
         let mut color=None; let mut width=0.;let mut stroke=false;
         let mut text_align = Align::Left; // Android's default for a new Paint.
         let mut text_size = None; // One new Paint per render; no cross-frame state.
@@ -250,8 +304,8 @@ impl<'a, 't> Jni<'a, 't>{
                 Shape::Lines(_,c,w)|Shape::Path(_,Paint::Stroke{color:c,width:w})=>(*c,Some(*w)),
                 Shape::Path(_,Paint::Fill(c))|Shape::Text(_,_,_,c,_)|Shape::Circle(_,_,c)|Shape::Rect(_,_,c)=>(*c,None),
             };
-            if color!=Some(c){self.void(p,PAINT,c"setColor",c"(I)V",&[int(c as i32)])?;color=Some(c);}
-            if let Some(w)=w {if w!=width {self.void(p,PAINT,c"setStrokeWidth",c"(F)V",&[float(w)])?;width=w;}}
+            if color!=Some(c){self.paint_number(&mut paint_numbers,p,PaintNumberMethod::Color,int(c as i32))?;color=Some(c);}
+            if let Some(w)=w {if w!=width {self.paint_number(&mut paint_numbers,p,PaintNumberMethod::StrokeWidth,float(w))?;width=w;}}
             if stroke!=w.is_some(){stroke=w.is_some();self.paint_style(p,stroke,&mut styles)?;}
             match shape {
                 Shape::Lines(v,..) if v.len()==4=>self.canvas_shape(&mut canvas_methods,canvas,CanvasMethod::Line,&[float(v[0]),float(v[1]),float(v[2]),float(v[3]),obj(p)])?,
@@ -289,7 +343,7 @@ impl<'a, 't> Jni<'a, 't>{
                         // SAFETY: a live frame-local Activity Context, retained by its screen.
                         unsafe { self.0.app_sp_to_px(context.0.ptr, sp) }
                     })? {
-                        self.void(p,PAINT,c"setTextSize",c"(F)V",&[float(scaled)])?;
+                        self.paint_number(&mut paint_numbers,p,PaintNumberMethod::TextSize,float(scaled))?;
                     }
                     self.canvas_shape(&mut canvas_methods,canvas,CanvasMethod::Text,&[obj(t.ptr),float(x),float(y),obj(p)])?;
                 }
@@ -595,4 +649,47 @@ fn canvas_sp_uses_nonlinear_platform_pixels_and_keeps_per_render_cache() {
             assert_eq!(last,None);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn numeric_paint_methods_resolve_once_per_render_without_caching_failures() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    struct Class(Rc<Cell<usize>>);
+    impl Drop for Class {
+        fn drop(&mut self) { self.0.set(self.0.get()+1); }
+    }
+    let finds=Cell::new(0);
+    let lookups=Cell::new(0);
+    let drops=Rc::new(Cell::new(0));
+    let find=|| {
+        finds.set(finds.get()+1);
+        Ok::<_, ()>(Class(drops.clone()))
+    };
+    let lookup=|_: &Class, name: &CStr, sig: &CStr| {
+        lookups.set(lookups.get()+1);
+        Ok::<_, ()>(match (name.to_bytes(),sig.to_bytes()) {
+            (b"setColor",b"(I)V")=>1,
+            (b"setStrokeWidth",b"(F)V")=>2,
+            (b"setTextSize",b"(F)V")=>3,
+            _=>panic!("unexpected numeric Paint descriptor"),
+        })
+    };
+    let mut methods=PaintNumberMethods::new();
+    assert_eq!(methods.resolve(PaintNumberMethod::Color, || Err::<Class, _>(()), &lookup),Err(()));
+    assert_eq!(methods.resolve(PaintNumberMethod::Color, &find, |_,_,_|Err::<i32,_>(())),Err(()));
+    for _ in 0..1000 {
+        for (op,id) in [(PaintNumberMethod::Color,1),(PaintNumberMethod::StrokeWidth,2),(PaintNumberMethod::TextSize,3)] {
+            assert_eq!(methods.resolve(op,&find,&lookup),Ok(id));
+        }
+    }
+    assert_eq!((finds.get(),lookups.get(),drops.get()),(1,3,0));
+    drop(methods);
+    assert_eq!(drops.get(),1);
+    let mut second=PaintNumberMethods::new();
+    assert_eq!(second.resolve(PaintNumberMethod::Color,&find,&lookup),Ok(1));
+    assert_eq!((finds.get(),lookups.get()),(2,4));
+    drop(second);
+    assert_eq!(drops.get(),2);
 }
