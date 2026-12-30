@@ -226,10 +226,10 @@ impl PackedRgba10 {
     /// to zero and infinities to the corresponding endpoint. This is not
     /// color management, alpha association, tone mapping or decoder fallback.
     pub const fn word_from_f16([r, g, b, a]: [u16; 4]) -> u32 {
-        quantize_half_unorm(r, 1023)
-            | (quantize_half_unorm(g, 1023) << 10)
-            | (quantize_half_unorm(b, 1023) << 20)
-            | (quantize_half_unorm(a, 3) << 30)
+        quantize_half_rgb10(r)
+            | (quantize_half_rgb10(g) << 10)
+            | (quantize_half_rgb10(b) << 20)
+            | (quantize_half_alpha2(a) << 30)
     }
 
     pub const fn from_word(word: u32) -> Self {
@@ -242,24 +242,33 @@ impl PackedRgba10 {
     }
 }
 
-const fn quantize_half_unorm(bits: u16, maximum: u32) -> u32 {
-    let exponent = ((bits >> 10) & 0x1f) as u32;
-    let fraction = (bits & 0x3ff) as u32;
-    if bits & 0x8000 != 0 || exponent == 31 && fraction != 0 {
+const fn quantize_half_rgb10(bits: u16) -> u32 {
+    // The positive binary16 encodings are ordered numerically up to +inf.
+    // Negative values and NaNs map to zero; values below the first
+    // half-code rounding to 1 (0x1002) include every subnormal.
+    if bits < 0x1002 || bits > 0x7c00 {
         return 0;
     }
-    if exponent >= 15 {
-        return maximum;
+    if bits >= 0x3bff {
+        return 1023;
     }
-    // Keep the precision of the exact binary input until the only rounding.
-    // Binary16 subnormals are fraction * 2^-24; normals have an implicit 1.
-    let (significand, shift) = if exponent == 0 { (fraction, 24) }
-        else { (1024 + fraction, 25 - exponent) };
-    let product = significand * maximum;
+    let shift = 25 - (bits >> 10) as u32;
+    let significand = 1024 + (bits & 0x3ff) as u32;
+    let product = significand * 1023;
     let whole = product >> shift;
-    let half = 1_u32 << (shift - 1);
-    let remainder = product & ((1_u32 << shift) - 1);
-    whole + ((remainder > half || remainder == half && whole & 1 == 1) as u32)
+    // Round once, ties-to-even: bias by half minus one, then add one
+    // only for odd integer parts (an exact tie rounds toward even).
+    (product + (1_u32 << (shift - 1)) - 1 + (whole & 1)) >> shift
+}
+
+const fn quantize_half_alpha2(bits: u16) -> u32 {
+    // First positive half-codes rounding to 1, 2 and 3, respectively:
+    // ceil in binary16 at 1/6, exact 1/2 (odd-to-even tie), and
+    // strictly above 5/6 (even-to-odd tie excluded). Infinity clamps.
+    if bits > 0x7c00 {
+        return 0;
+    }
+    (bits >= 0x3156) as u32 + (bits >= 0x3800) as u32 + (bits >= 0x3aab) as u32
 }
 
 /// Interpretation of decoded RGBA samples.
@@ -1962,9 +1971,37 @@ fn exact_half_quantization_matches_reference_for_all_bit_patterns() {
         for maximum in [3, 1023] {
             let expected = if value.is_nan() { 0 }
                 else { (value.clamp(0.0, 1.0) * f64::from(maximum)).round_ties_even() as u32 };
-            assert_eq!(quantize_half_unorm(bits, maximum), expected, "{bits:04x}");
+            let actual = if maximum == 3 { quantize_half_alpha2(bits) } else { quantize_half_rgb10(bits) };
+            assert_eq!(actual, expected, "{bits:04x}");
         }
     }
     assert_eq!(PackedRgba10::from_word(PackedRgba10::word_from_f16([0x3c00, 0x3800, 0x7e00, 0x3800])),
         PackedRgba10 { red: 1023, green: 512, blue: 0, alpha: 2 });
+}
+
+#[cfg(test)]
+#[test]
+fn half_pack_matches_scalar_reference_for_mixed_pixels() {
+    fn old(bits: u16, maximum: u32) -> u32 {
+        let exponent = ((bits >> 10) & 31) as u32;
+        let fraction = (bits & 1023) as u32;
+        if bits & 0x8000 != 0 || exponent == 31 && fraction != 0 { return 0; }
+        if exponent >= 15 { return maximum; }
+        let (significand, shift) = if exponent == 0 { (fraction, 24) } else { (1024 + fraction, 25 - exponent) };
+        let product = significand * maximum;
+        let whole = product >> shift;
+        let half = 1_u32 << (shift - 1);
+        let remainder = product & ((1_u32 << shift) - 1);
+        whole + ((remainder > half || remainder == half && whole & 1 == 1) as u32)
+    }
+    let mut seed = 1_u32;
+    for _ in 0..100_000 {
+        let channels = core::array::from_fn(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) as u16
+        });
+        let [r, g, b, a] = channels;
+        let reference = old(r, 1023) | (old(g, 1023) << 10) | (old(b, 1023) << 20) | (old(a, 3) << 30);
+        assert_eq!(PackedRgba10::word_from_f16(channels), reference);
+    }
 }
