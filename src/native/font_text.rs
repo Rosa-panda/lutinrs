@@ -15,6 +15,29 @@ pub enum FontTextError {
     OutputTooSmall { required_units: usize },
 }
 
+// Any UTF-16 surrogate has exactly this high-five-bit pattern. A block
+// containing none is independently valid, so only the first possibly
+// paired block and its suffix need the standard decoder. The preceding
+// blocks cannot leave a high surrogate awaiting its low surrogate.
+fn valid_font_utf16(units: &[u16]) -> bool {
+    const BLOCK: usize = 64;
+    let mut remaining = units;
+    if units.len() >= BLOCK
+        && !units[..4].iter().any(|&unit| (unit & 0xf800) == 0xd800)
+    {
+        while let Some((block, tail)) = remaining.split_first_chunk::<BLOCK>() {
+            let has_surrogate = block.iter().fold(false, |found, &unit| {
+                found | ((unit & 0xf800) == 0xd800)
+            });
+            if has_surrogate {
+                break;
+            }
+            remaining = tail;
+        }
+    }
+    !char::decode_utf16(remaining.iter().copied()).any(|c| c.is_err())
+}
+
 impl<'text> FontText<'text> {
     pub fn new(units: &'text [u16]) -> Result<Self, FontTextError> {
         if units.is_empty() {
@@ -23,7 +46,7 @@ impl<'text> FontText<'text> {
         if units.len() > MAX_UTF16_UNITS {
             return Err(FontTextError::TooLong);
         }
-        if char::decode_utf16(units.iter().copied()).any(|c| c.is_err()) {
+        if !valid_font_utf16(units) {
             return Err(FontTextError::InvalidUtf16);
         }
         Ok(Self(units))
@@ -41,13 +64,24 @@ impl<'text> FontText<'text> {
         if text.len() > MAX_UTF16_UNITS * 3 {
             return Err(FontTextError::TooLong);
         }
-        let required = text.chars().map(char::len_utf16).sum::<usize>();
+        let ascii = text.is_ascii();
+        let required = if ascii {
+            text.len()
+        } else {
+            text.chars().map(char::len_utf16).sum::<usize>()
+        };
         if required > MAX_UTF16_UNITS {
             return Err(FontTextError::TooLong);
         }
         let active = buffer.get_mut(..required).ok_or(FontTextError::OutputTooSmall { required_units: required })?;
-        for (target, unit) in active.iter_mut().zip(text.encode_utf16()) {
-            *target = unit;
+        if ascii {
+            for (target, byte) in active.iter_mut().zip(text.bytes()) {
+                *target = u16::from(byte);
+            }
+        } else {
+            for (target, unit) in active.iter_mut().zip(text.encode_utf16()) {
+                *target = unit;
+            }
         }
         Ok(Self(active))
     }
@@ -97,6 +131,36 @@ mod tests {
     }
 
     #[test]
+    fn utf8_conversion_matches_std_at_all_widths_and_limits() {
+        let ascii = "A".repeat(MAX_UTF16_UNITS);
+        let bmp = "中".repeat(MAX_UTF16_UNITS);
+        let supplementary = "😀".repeat(MAX_UTF16_UNITS / 2);
+        for text in [
+            "\0A\u{007f}\u{0080}\u{07ff}\u{0800}\u{d7ff}\u{e000}\u{ffff}\u{10000}\u{10ffff}",
+            "Rust: 中文、日本語、😀",
+            ascii.as_str(),
+            bmp.as_str(),
+            supplementary.as_str(),
+        ] {
+            let expected: Vec<_> = text.encode_utf16().collect();
+            let mut buffer = vec![0xabcd; expected.len() + 3];
+            let short = expected.len() - 1;
+            assert_eq!(
+                FontText::encode_utf8(text, &mut buffer[..short]),
+                Err(FontTextError::OutputTooSmall { required_units: expected.len() })
+            );
+            assert!(buffer.iter().all(|&unit| unit == 0xabcd));
+            assert_eq!(FontText::encode_utf8(text, &mut buffer).unwrap().as_utf16(), expected);
+            assert_eq!(buffer[expected.len()..], [0xabcd; 3]);
+        }
+        for text in [format!("{ascii}x"), format!("{bmp}x"), format!("{supplementary}x")] {
+            let mut buffer = [0xabcd; 2];
+            assert_eq!(FontText::encode_utf8(&text, &mut buffer), Err(FontTextError::TooLong));
+            assert_eq!(buffer, [0xabcd; 2]);
+        }
+    }
+
+    #[test]
     fn validated_remainders_never_split_surrogate_pairs() {
         let units = [u16::from(b'A'), 0xd83d, 0xde00, u16::from(b'B')];
         let text = FontText::new(&units).unwrap();
@@ -113,4 +177,48 @@ mod tests {
             Err(FontTextError::TooLong)
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn font_utf16_bmp_block_scan_preserves_strict_surrogate_validation() {
+    fn reference(units: &[u16]) -> bool {
+        !char::decode_utf16(units.iter().copied()).any(|c| c.is_err())
+    }
+    for raw in 0..=u16::MAX {
+        for pos in [0, 3, 4, 31, 63, 64, 127, 128] {
+            let mut units = [0x4e2d; 129];
+            units[pos] = raw;
+            assert_eq!(valid_font_utf16(&units), reference(&units));
+        }
+    }
+    for len in [1, 63, 64, 65, 127, 128, 129, MAX_UTF16_UNITS] {
+        for raw in [0, 0x41, 0x4e2d, 0xd7ff, 0xe000, 0xffff] {
+            let units = vec![raw; len];
+            assert_eq!(FontText::new(&units).unwrap().as_utf16(), units);
+        }
+    }
+    for pos in [0, 3, 4, 62, 63, 64, 127, 128] {
+        for a in [0x41, 0xd7ff, 0xd800, 0xdbff, 0xdc00, 0xdfff, 0xe000] {
+            for b in [0x41, 0xd7ff, 0xd800, 0xdbff, 0xdc00, 0xdfff, 0xe000] {
+                let mut units = [0x4e2d; 131];
+                units[pos] = a;
+                units[pos + 1] = b;
+                assert_eq!(FontText::new(&units).is_ok(), reference(&units));
+            }
+        }
+    }
+    let mut seed = 0x1357_2468_u32;
+    for len in [17, 63, 64, 65, 127, 128, 129, 1024] {
+        for _ in 0..512 {
+            let mut units = vec![0; len];
+            for unit in &mut units {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *unit = (seed >> 16) as u16;
+            }
+            assert_eq!(FontText::new(&units).is_ok(), reference(&units));
+        }
+    }
+    assert_eq!(FontText::new(&[]), Err(FontTextError::Empty));
+    assert_eq!(FontText::new(&vec![0; MAX_UTF16_UNITS+1]), Err(FontTextError::TooLong));
 }
