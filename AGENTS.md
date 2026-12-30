@@ -71,7 +71,7 @@ another crate.
 | Show an image | `ui::Picture` `ui::Node::image` | |
 | Decode an image, thumbnail | `native::NativeImageDecoder` | API 30+ |
 | Copy, paste, share text with another app | `ui::Ui::try_copy` `ui::Ui::paste` `ui::Ui::share_text` | for user actions; `ui::Ui::copy` ignores write errors |
-| Today's date, local time of a file | `native::LocalTime` | std only has UTC seconds |
+| Today's date, local time of a file, time zone offset | `native::LocalTime` | std only has UTC seconds |
 | Remember a small setting | `ui::Ui::preference` `ui::Ui::set_preference` | |
 | Post a notification | `ui::Ui::notify` | `POST_NOTIFICATIONS`, declared and requested |
 | Vibrate on touch, keep the screen on, own version | `ui::Ui::haptic` `ui::Ui::keep_screen_on` `ui::Ui::app_info` | |
@@ -93,6 +93,8 @@ another crate.
 | Ask before allowing a local VPN connection | `native::tun_relay::Route::ask` `native::tun_relay::PendingRoute` | inside `RelayHost::route`, return promptly and answer once |
 | Let the user decide first, then block, relay or handle the connection yourself | `native::tun_relay::Route::ask_with` | as `ask`, with the route used when allowed |
 | Handle an app's TCP connection in process, man-in-the-middle proxy, rewrite bytes | `native::tun_relay::Route::serve` `native::tun_relay::ServedConnection` | the connection arrives as a Unix stream on your worker |
+| Handle an app's UDP flow in process, local DNS or QUIC server, UDP proxy | `native::tun_relay::Route::serve_datagrams` | one `read` or `write` per datagram; close it to make the port unreachable |
+| Run your own TLS 1.3 handshake, QUIC or DTLS: sign as the server, verify the server's certificate and signature | `tls::Identity::sign` `tls::ServerProof::verify` | worker thread; trust and host name as in `tls::connect` |
 | TLS client or server over any socket, SNI, ALPN | `tls::connect` `tls::accept` `tls::TlsStream` | worker thread; platform TLS, no dependencies |
 | Create a debugging CA and sign host certificates, decrypt HTTPS | `tls::Authority` `tls::Identity` | the user installs the CA; apps must trust user certificates |
 | Plain blocking TCP connection that bypasses the VPN | `native::net_probe::Probe::connect_tcp` | feature `socket-io`, `INTERNET` |

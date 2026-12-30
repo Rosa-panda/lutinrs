@@ -64,9 +64,18 @@ mod platform {
     pub fn trusted(_: &[u8]) -> io::Result<bool> {
         no()
     }
+    pub fn verify(_: &[Vec<u8>], _: &str, _: &[u8], _: &[u8], _: bool) -> io::Result<bool> {
+        no()
+    }
     impl Context {
         pub fn server(_: &[u8], _: &[u8], _: &str) -> io::Result<Self> {
             no()
+        }
+        pub fn certificate(&self) -> &[u8] {
+            match self.0 {}
+        }
+        pub fn sign(&self, _: &[u8]) -> io::Result<Vec<u8>> {
+            match self.0 {}
         }
     }
     impl Engine {
@@ -180,6 +189,60 @@ impl Authority {
 }
 /// A server certificate with its key, from [`Authority::identity`].
 pub struct Identity(platform::Context);
+impl Identity {
+    /// The certificate as DER, for a protocol that does its own handshake, such
+    /// as QUIC or DTLS. Clients know the issuer already.
+    pub fn certificate(&self) -> &[u8] {
+        self.0.certificate()
+    }
+    /// Sign `message` with the certificate's P-256 key and SHA-256: the TLS scheme
+    /// `ecdsa_secp256r1_sha256` (0x0403), a DER signature.
+    pub fn sign(&self, message: &[u8]) -> io::Result<Vec<u8>> {
+        self.0.sign(message)
+    }
+}
+
+/// What a server showed in a TLS 1.3 handshake that you ran yourself, for
+/// example over QUIC. [`connect`] checks all this on its own.
+#[derive(Clone, Copy, Debug)]
+pub struct ServerProof<'a> {
+    /// DER certificates in the order sent, the server's own first.
+    pub chain: &'a [Vec<u8>],
+    /// The signature scheme number from CertificateVerify.
+    pub scheme: u16,
+    /// The bytes that were signed: 64 spaces, the context string, a zero byte
+    /// and the transcript hash.
+    pub signed: &'a [u8],
+    pub signature: &'a [u8],
+}
+impl ServerProof<'_> {
+    /// Check the signature, the host name and the chain up to a CA that the
+    /// device trusts. `Err(InvalidData)` tells why the server is not genuine.
+    /// `trust_user_certificates` as in [`ClientOptions`].
+    #[doc(alias = "certificate verification")]
+    #[doc(alias = "X509TrustManager")]
+    pub fn verify(&self, host: &str, trust_user_certificates: bool) -> io::Result<()> {
+        let wrong = |why: &str| Err(io::Error::new(ErrorKind::InvalidData, why));
+        let Some(own) = self.chain.first() else { return wrong("The server sent no certificate") };
+        if !x509::matches(own, host) {
+            return wrong("The certificate is for another host");
+        }
+        // RSA PKCS#1 v1.5 and SHA-1 are not allowed here in TLS 1.3.
+        let algorithm = match self.scheme {
+            0x0403 => "SHA256withECDSA",
+            0x0503 => "SHA384withECDSA",
+            0x0603 => "SHA512withECDSA",
+            0x0804 => "SHA256withRSA/PSS",
+            0x0805 => "SHA384withRSA/PSS",
+            0x0806 => "SHA512withRSA/PSS",
+            _ => return wrong("Unsupported signature scheme"),
+        };
+        if !platform::verify(self.chain, algorithm, self.signed, self.signature, trust_user_certificates)? {
+            return wrong("The server does not own its certificate");
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct ClientOptions<'a> {

@@ -148,9 +148,79 @@ impl<'a> Issuer<'a> {
     }
 }
 
+/// Whether the certificate was issued for this DNS name or IP address. Like
+/// browsers, only the subject alternative names count, and `*` stands for the
+/// whole leftmost label.
+pub fn matches(certificate: &[u8], host: &str) -> bool {
+    names(certificate).is_some_and(|names| {
+        let host = host.trim_end_matches('.');
+        let address = host.parse::<IpAddr>().ok();
+        names.iter().any(|(tag, value)| match (tag, address) {
+            (0x87, Some(IpAddr::V4(ip))) => *value == ip.octets(),
+            (0x87, Some(IpAddr::V6(ip))) => *value == ip.octets(),
+            (0x82, None) => std::str::from_utf8(value).is_ok_and(|name| {
+                name.eq_ignore_ascii_case(host)
+                    || name.strip_prefix("*.").is_some_and(|parent| {
+                        parent.contains('.')
+                            && host.split_once('.').is_some_and(|(_, rest)| rest.eq_ignore_ascii_case(parent))
+                    })
+            }),
+            _ => false,
+        })
+    })
+}
+/// Tag and contents of each subject alternative name.
+fn names(certificate: &[u8]) -> Option<Vec<(u8, &[u8])>> {
+    let (_, inside, _) = split(certificate)?;
+    let (_, mut rest, _) = split(inside)?;
+    // The extensions are the last part of the body, tagged [3].
+    let extensions = loop {
+        let (whole, inside, next) = split(rest)?;
+        if whole[0] == 0xa3 {
+            break split(inside)?.1;
+        }
+        rest = next;
+    };
+    let mut rest = extensions;
+    while !rest.is_empty() {
+        let (_, extension, next) = split(rest)?;
+        rest = next;
+        let (_, oid, mut value) = split(extension)?;
+        if oid != [0x55, 0x1d, 17] {
+            continue;
+        }
+        if value.first() == Some(&1) {
+            value = split(value)?.2;
+        }
+        let (_, sequence, _) = split(split(value)?.1)?;
+        let mut names = Vec::new();
+        let mut rest = sequence;
+        while !rest.is_empty() {
+            let (whole, name, next) = split(rest)?;
+            names.push((whole[0], name));
+            rest = next;
+        }
+        return Some(names);
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn server_names() {
+        let spki = sequence(&[&[7; 91]]);
+        let ca = signed(&authority("Test CA", &spki, [9; 16], 1_798_588_800), &[1; 70]);
+        let issue = |host| signed(&server(&Issuer::read(&ca).unwrap(), host, &spki, [1; 16], 1_798_588_800), &[1; 70]);
+        assert!(matches(&issue("a.example.com"), "A.example.com."));
+        assert!(!matches(&issue("a.example.com"), "b.example.com"));
+        let wild = issue("*.example.com");
+        assert!(matches(&wild, "b.example.com"));
+        assert!(!matches(&wild, "example.com") && !matches(&wild, "a.b.example.com"));
+        assert!(matches(&issue("192.0.2.1"), "192.0.2.1") && !matches(&issue("192.0.2.1"), "192.0.2.2"));
+        assert!(!matches(&ca, "Test CA"));
+    }
     #[test]
     fn dates_and_issuer_round_trip() {
         assert_eq!(&time(951_782_400)[2..], b"000229000000Z");

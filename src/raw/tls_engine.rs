@@ -130,8 +130,64 @@ impl<'a, 't> Jni<'a, 't> {
         )?;
         Ok(context)
     }
-    /// Trust managers over every CA Android knows: the system's and the user's.
-    fn device_trust(&self) -> Result<OwnedRef<'a, 't>> {
+    /// The certificates as Java objects, parsed at once.
+    fn chain(&self, chain: &[Vec<u8>]) -> Result<OwnedRef<'a, 't>> {
+        const LIST: &CStr = c"java/util/Collection";
+        let class = c"java/security/cert/CertificateFactory";
+        let factory = self.named(class, c"(Ljava/lang/String;)Ljava/security/cert/CertificateFactory;", "X.509")?;
+        let bytes = self.java_bytes(&chain.concat())?;
+        let input = self.construct(c"java/io/ByteArrayInputStream", c"([B)V", &[obj(bytes.ptr)])?;
+        let list = self.call(
+            factory.ptr,
+            class,
+            c"generateCertificates",
+            c"(Ljava/io/InputStream;)Ljava/util/Collection;",
+            &[obj(input.ptr)],
+        )?;
+        // `toArray` takes the element type from the array it is given.
+        let first = self.parse_certificate(&chain[0])?;
+        let kind = self.0.find_class(c"java/security/cert/X509Certificate")?;
+        let sample = self.single(&kind, first.ptr)?;
+        self.call(list.ptr, LIST, c"toArray", c"([Ljava/lang/Object;)[Ljava/lang/Object;", &[obj(sample.ptr)])
+    }
+    /// Throws unless the chain leads to a CA that is trusted for servers.
+    fn check_chain(&self, chain: Obj, user: bool) -> Result<()> {
+        let managers = self.trust_managers(user)?;
+        let list = self.static_call(
+            c"java/util/Arrays",
+            c"asList",
+            c"([Ljava/lang/Object;)Ljava/util/List;",
+            &[obj(managers.ptr)],
+        )?;
+        let manager = self.list_get(list.ptr, 0)?;
+        let kind = new_key(self.0, "GENERIC")?;
+        self.void(
+            manager.ptr,
+            c"javax/net/ssl/X509TrustManager",
+            c"checkServerTrusted",
+            c"([Ljava/security/cert/X509Certificate;Ljava/lang/String;)V",
+            &[obj(chain), obj(kind.ptr)],
+        )
+    }
+    fn check_signature(&self, certificate: &[u8], algorithm: &str, data: &[u8], signature: &[u8]) -> Result<bool> {
+        let certificate = self.parse_certificate(certificate)?;
+        let key = self.object(
+            certificate.ptr,
+            c"java/security/cert/Certificate",
+            c"getPublicKey",
+            c"()Ljava/security/PublicKey;",
+        )?;
+        let class = c"java/security/Signature";
+        let checker = self.named(class, c"(Ljava/lang/String;)Ljava/security/Signature;", algorithm)?;
+        self.void(checker.ptr, class, c"initVerify", c"(Ljava/security/PublicKey;)V", &[obj(key.ptr)])?;
+        let bytes = self.java_bytes(data)?;
+        self.void(checker.ptr, class, c"update", c"([B)V", &[obj(bytes.ptr)])?;
+        let bytes = self.java_bytes(signature)?;
+        Ok(self.number(checker.ptr, class, c"verify", c"([B)Z", &[obj(bytes.ptr)])? != 0)
+    }
+    /// Over the CAs of the system and the user, or as the app's own network
+    /// security configuration says.
+    fn trust_managers(&self, user: bool) -> Result<OwnedRef<'a, 't>> {
         let class = c"javax/net/ssl/TrustManagerFactory";
         let algorithm = self.static_call(class, c"getDefaultAlgorithm", c"()Ljava/lang/String;", &[])?;
         let factory = self.static_call(
@@ -140,11 +196,14 @@ impl<'a, 't> Jni<'a, 't> {
             c"(Ljava/lang/String;)Ljavax/net/ssl/TrustManagerFactory;",
             &[obj(algorithm.ptr)],
         )?;
-        let store = self.key_store("AndroidCAStore")?;
-        self.void(factory.ptr, class, c"init", c"(Ljava/security/KeyStore;)V", &[obj(store.ptr)])?;
+        let store = if user { Some(self.key_store("AndroidCAStore")?) } else { None };
+        let store = store.as_ref().map_or_else(null, |s| obj(s.ptr));
+        self.void(factory.ptr, class, c"init", c"(Ljava/security/KeyStore;)V", &[store])?;
         self.object(factory.ptr, class, c"getTrustManagers", c"()[Ljavax/net/ssl/TrustManager;")
     }
-    fn server_context(&self, authority: &[u8], secret: &[u8], host: &str) -> Result<OwnedRef<'a, 't>> {
+    /// Context, private key and certificate.
+    #[allow(clippy::type_complexity)]
+    fn server_context(&self, authority: &[u8], secret: &[u8], host: &str) -> Result<(OwnedRef<'a, 't>, OwnedRef<'a, 't>, Vec<u8>)> {
         let issuer = x509::Issuer::read(authority).ok_or(Error::NullResult("authority certificate"))?;
         let class = c"java/security/KeyFactory";
         let factory = self.named(class, c"(Ljava/lang/String;)Ljava/security/KeyFactory;", "EC")?;
@@ -159,8 +218,8 @@ impl<'a, 't> Jni<'a, 't> {
         )?;
         let (private, _, spki) = self.key_pair()?;
         let body = x509::server(&issuer, host, &spki, self.serial()?, now());
-        let certificate = x509::signed(&body, &self.sign(signer.ptr, &body)?);
-        let certificate = self.parse_certificate(&certificate)?;
+        let der = x509::signed(&body, &self.sign(signer.ptr, &body)?);
+        let certificate = self.parse_certificate(&der)?;
         let kind = self.0.find_class(c"java/security/cert/Certificate")?;
         let chain = self.single(&kind, certificate.ptr)?;
         let empty = new_key(self.0, "")?;
@@ -190,7 +249,7 @@ impl<'a, 't> Jni<'a, 't> {
             &[obj(store.ptr), obj(password.ptr)],
         )?;
         let keys = self.object(factory.ptr, class, c"getKeyManagers", c"()[Ljavax/net/ssl/KeyManager;")?;
-        self.context(Some(keys.ptr), None)
+        Ok((self.context(Some(keys.ptr), None)?, private, der))
     }
     /// A Java array holding one element.
     fn single(&self, kind: &LocalClass<'_, '_>, item: Obj) -> Result<OwnedRef<'a, 't>> {
@@ -304,10 +363,31 @@ pub(crate) fn trusted(der: &[u8]) -> io::Result<bool> {
     })
 }
 
-pub(crate) struct Context(Global);
+/// Checks the chain, then whether the first certificate made the signature.
+pub(crate) fn verify(chain: &[Vec<u8>], algorithm: &str, data: &[u8], signature: &[u8], user: bool) -> io::Result<bool> {
+    run(|j| {
+        j.check_chain(j.chain(chain)?.ptr, user)?;
+        Ok(j.check_signature(&chain[0], algorithm, data, signature)?)
+    })
+}
+
+pub(crate) struct Context {
+    context: Global,
+    key: Global,
+    certificate: Vec<u8>,
+}
 impl Context {
     pub fn server(authority: &[u8], secret: &[u8], host: &str) -> io::Result<Self> {
-        run(|j| Ok(Self(j.keep(j.server_context(authority, secret, host)?.ptr)?)))
+        run(|j| {
+            let (context, key, certificate) = j.server_context(authority, secret, host)?;
+            Ok(Self { context: j.keep(context.ptr)?, key: j.keep(key.ptr)?, certificate })
+        })
+    }
+    pub fn certificate(&self) -> &[u8] {
+        &self.certificate
+    }
+    pub fn sign(&self, message: &[u8]) -> io::Result<Vec<u8>> {
+        run(|j| Ok(j.sign(self.key.local(j.0)?.0.ptr, message)?))
     }
 }
 
@@ -324,7 +404,7 @@ impl Engine {
     }
     pub fn client(host: &str, alpn: &[&str], user: bool) -> io::Result<Self> {
         run(|j| {
-            let trust = if user { Some(j.device_trust()?) } else { None };
+            let trust = if user { Some(j.trust_managers(true)?) } else { None };
             let context = j.context(None, trust.as_ref().map(|t| t.ptr))?;
             let name = new_key(j.0, host)?;
             let engine = j.call(
@@ -340,7 +420,7 @@ impl Engine {
     }
     pub fn server(context: &Context, alpn: &[&str]) -> io::Result<Self> {
         run(|j| {
-            let context = context.0.local(j.0)?;
+            let context = context.context.local(j.0)?;
             let engine = j.object(context.0.ptr, CTX, c"createSSLEngine", c"()Ljavax/net/ssl/SSLEngine;")?;
             j.configure(engine.ptr, None, alpn)?;
             Ok(Self(Mutex::new(j.keep(engine.ptr)?)))

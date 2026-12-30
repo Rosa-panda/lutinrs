@@ -7,7 +7,8 @@
 //! decides per connection: refuse it, ask for permission before opening a socket
 //! with [`Route::ask`], simulate a slow or lossy network, or offer
 //! its content to `RelayHost::intercept`, which passes, drops, rewrites or
-//! answers it, now or minutes later from another thread. [`Route::serve`] hands
+//! answers it, now or minutes later from another thread. [`Route::serve`] (TCP)
+//! and [`Route::serve_datagrams`] (UDP) hand
 //! the whole connection to a thread of yours, as a debugging proxy needs. Paused connections are
 //! held by TCP flow control and bounded queues; the others are not affected.
 //!
@@ -315,6 +316,8 @@ struct Datagram {
     last: Instant,
     quote: Vec<u8>,
     gate: Option<Box<Gate>>,
+    /// The other end is a [`ServedConnection`], not the network.
+    served: bool,
 }
 /// The app must see the same address pair whoever produced the payload.
 fn datagram(k: Key, payload: &[u8]) -> Vec<u8> {
@@ -375,10 +378,20 @@ impl Datagram {
             }
             return self.pump(k, now, out);
         }
-        if self.socket.send(b)? != b.len() {
-            return Err(io::ErrorKind::WriteZero.into());
+        if self.served && b.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        match self.socket.send(b) {
+            Ok(n) if n == b.len() => Ok(()),
+            Ok(_) => Err(io::ErrorKind::WriteZero.into()),
+            // As on a real link, a full send buffer loses the datagram.
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                out.report.tun_dropped += 1;
+                Ok(())
+            }
+            Err(_) if self.served => Err(io::Error::from_raw_os_error(111)),
+            Err(e) => Err(e),
+        }
     }
     fn ready(&mut self, k: Key, now: Instant, out: &mut Output, buf: &mut [u8]) -> io::Result<()> {
         self.pump(k, now, out)?;
@@ -390,6 +403,8 @@ impl Datagram {
                 break;
             }
             let n = match self.socket.recv(buf) {
+                // Closed by the host: port unreachable, at once.
+                Ok(0) if self.served => return Err(io::Error::from_raw_os_error(111)),
                 Ok(n) => n,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -750,6 +765,7 @@ impl Relay {
                 last: now,
                 quote: Vec::new(),
                 gate,
+                served,
             })
         };
         self.flows.insert(

@@ -1,7 +1,8 @@
-//! Terminate a TCP connection inside this process: the app talks to a socket
-//! pair instead of the network. The basis for debugging proxies, TLS inspection
-//! and local mock servers. The relay keeps doing all packet and window work.
-use super::{Route, Shaper};
+//! Terminate a TCP connection or UDP flow inside this process: the app talks to
+//! a socket pair instead of the network. The basis for debugging proxies, TLS
+//! inspection and local mock servers. The relay keeps doing all packet and
+//! window work.
+use super::{super::descriptor_channel::owned_packet_pair, Route, Shaper};
 use std::{
     fmt,
     io::{self, ErrorKind, Read, Write},
@@ -13,6 +14,7 @@ use std::{
 #[derive(Clone)]
 pub struct Endpoint {
     socket: Arc<Mutex<Option<UnixStream>>>,
+    protocol: u8,
     shaper: Option<Shaper>,
 }
 impl fmt::Debug for Endpoint {
@@ -22,8 +24,11 @@ impl fmt::Debug for Endpoint {
 }
 impl Endpoint {
     pub(super) fn open(self, protocol: u8) -> io::Result<(OwnedFd, Option<Shaper>)> {
-        if protocol != 6 {
-            return Err(io::Error::new(ErrorKind::InvalidInput, "只有 TCP 连接能在本机处理"));
+        if protocol != self.protocol {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "Route::serve 用于 TCP，Route::serve_datagrams 用于 UDP",
+            ));
         }
         let socket = self.socket.lock().unwrap_or_else(|e| e.into_inner()).take();
         let mut socket = socket.ok_or_else(|| {
@@ -34,10 +39,12 @@ impl Endpoint {
     }
 }
 
-/// The other end of a connection routed with [`Route::serve`]. Dropping it
-/// refuses the connection, or closes it once accepted.
+/// The other end of a connection routed with [`Route::serve`] or
+/// [`Route::serve_datagrams`]. Dropping it refuses the connection, or closes it
+/// once accepted.
 pub struct ServedConnection {
     socket: UnixStream,
+    datagrams: bool,
     admitted: bool,
 }
 impl ServedConnection {
@@ -55,9 +62,16 @@ impl ServedConnection {
     /// began. Read what the app sends, write what it shall receive; shut down
     /// the write half to end the response. Call this after connecting to the
     /// server, so that the app sees an unreachable server as such.
+    ///
+    /// For [`Route::serve_datagrams`] there is no handshake. Each `read` returns
+    /// one whole datagram, cut off if the buffer is too small, and each `write`
+    /// sends one. `Ok(0)` means that the flow has ended; empty datagrams are not
+    /// delivered.
     pub fn accept(mut self) -> io::Result<UnixStream> {
         self.admitted()?;
-        self.socket.write_all(&[1])?;
+        if !self.datagrams {
+            self.socket.write_all(&[1])?;
+        }
         Ok(self.socket)
     }
 }
@@ -91,9 +105,48 @@ impl Route {
     #[doc(alias = "transparent proxy")]
     #[doc(alias = "terminate connection")]
     pub fn serve(shaper: Option<Shaper>) -> io::Result<(Self, ServedConnection)> {
-        let (relay, host) = UnixStream::pair()?;
+        Self::pair(6, UnixStream::pair()?, shaper)
+    }
+    /// Handle this UDP flow yourself: a local DNS or QUIC server, or a proxy that
+    /// decides after the first datagram. As [`Route::serve`], but `read` and
+    /// `write` on the accepted socket transfer whole datagrams. Closing it tells
+    /// the app that the port is unreachable, so a QUIC client falls back to TCP
+    /// at once. A flow ends after three minutes without traffic.
+    ///
+    /// ```no_run
+    /// # use lutin_android_bridge::native::tun_relay::*;
+    /// # use std::io::{Read, Write};
+    /// // Inside RelayHost::route: echo everything sent to port 7.
+    /// fn echo(flow: FlowInfo) -> Route {
+    ///     if flow.protocol != 17 || flow.remote.port() != 7 { return Route::Forward; }
+    ///     let Ok((route, flow)) = Route::serve_datagrams(None) else { return Route::Reject };
+    ///     std::thread::spawn(move || -> std::io::Result<()> {
+    ///         let (mut app, mut buf) = (flow.accept()?, [0; 65535]);
+    ///         loop {
+    ///             match app.read(&mut buf)? { 0 => return Ok(()), n => app.write_all(&buf[..n])? }
+    ///         }
+    ///     });
+    ///     route
+    /// }
+    /// ```
+    #[doc(alias = "udp proxy")]
+    #[doc(alias = "quic")]
+    pub fn serve_datagrams(shaper: Option<Shaper>) -> io::Result<(Self, ServedConnection)> {
+        // Keeps message boundaries and, unlike datagram sockets, reports the end.
+        // `UnixStream` only issues plain socket calls, which suit it as well.
+        let (relay, host) = owned_packet_pair()?;
+        let host = UnixStream::from(host);
+        host.set_nonblocking(false)?;
+        Self::pair(17, (relay.into(), host), shaper)
+    }
+    fn pair(
+        protocol: u8,
+        (relay, host): (UnixStream, UnixStream),
+        shaper: Option<Shaper>,
+    ) -> io::Result<(Self, ServedConnection)> {
         relay.set_nonblocking(true)?;
-        let endpoint = Endpoint { socket: Arc::new(Mutex::new(Some(relay))), shaper };
-        Ok((Self::Serve(endpoint), ServedConnection { socket: host, admitted: false }))
+        let endpoint = Endpoint { socket: Arc::new(Mutex::new(Some(relay))), protocol, shaper };
+        let served = ServedConnection { socket: host, datagrams: protocol == 17, admitted: false };
+        Ok((Self::Serve(endpoint), served))
     }
 }
