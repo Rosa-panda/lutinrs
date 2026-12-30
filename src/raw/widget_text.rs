@@ -1,6 +1,6 @@
 //! TextView styling; ranges passed to Spannable use UTF-16 code units.
 use super::*;
-use crate::ui::FontWeight;
+use crate::ui::{FontWeight, Span};
 const FACE: &CStr = c"android/graphics/Typeface";
 const SPANNABLE: &CStr = c"android/text/SpannableString";
 fn family(mono: bool, weight: FontWeight) -> &'static str {
@@ -13,9 +13,23 @@ fn family(mono: bool, weight: FontWeight) -> &'static str {
         _ => "sans-serif",
     }
 }
+// SDK_INT is stable while Android is booted. Rich text only needs the API
+// distinction for nonempty weighted spans; keep the required read before
+// applying any spans, and reuse it for every typeface in this content call.
+fn rich_numeric_typeface<E>(spans: &[Span], read_sdk: impl FnOnce() -> std::result::Result<i32, E>) -> std::result::Result<bool, E> {
+    if spans.iter().any(|span| !span.text.is_empty() && span.weight.is_some()) {
+        read_sdk().map(|sdk| sdk >= 28)
+    } else {
+        Ok(false)
+    }
+}
+
 impl<'a, 't> Jni<'a, 't> {
     fn face(&self, mono: bool, weight: FontWeight) -> Result<OwnedRef<'a, 't>> {
         let numeric = self.0.android_api_level()? >= 28;
+        self.face_with_numeric(mono, weight, numeric)
+    }
+    fn face_with_numeric(&self, mono: bool, weight: FontWeight, numeric: bool) -> Result<OwnedRef<'a, 't>> {
         let family = new_key(
             self.0,
             family(mono, if numeric { FontWeight::Regular } else { weight }),
@@ -136,7 +150,7 @@ impl<'a, 't> Jni<'a, 't> {
         }
         let rich = self.construct(SPANNABLE, c"(Ljava/lang/CharSequence;)V", &[obj(s.ptr)])?;
         let mut start = 0;
-        let numeric = self.0.android_api_level()? >= 28;
+        let numeric = rich_numeric_typeface(&n.spans, || self.0.android_api_level())?;
         for span in &n.spans {
             if span.text.is_empty() {
                 continue;
@@ -162,7 +176,7 @@ impl<'a, 't> Jni<'a, 't> {
             if let Some(weight) = span.weight {
                 let ty = c"android/text/style/TypefaceSpan";
                 if numeric {
-                    let face = self.face(n.mono, weight)?;
+                    let face = self.face_with_numeric(n.mono, weight, numeric)?;
                     apply(self.construct(
                         ty,
                         c"(Landroid/graphics/Typeface;)V",
@@ -190,4 +204,49 @@ impl<'a, 't> Jni<'a, 't> {
             &[obj(rich.ptr)],
         )
     }
+}
+
+#[cfg(test)]
+#[test]
+fn rich_weight_api_read_is_only_needed_once_for_visible_weighted_spans() {
+    use core::cell::Cell;
+    let calls=Cell::new(0);
+    let colors:Vec<_>=(0..100).map(|_|Span::new("字").color(0xff000000)).collect();
+    let empty_weights=[Span::new("").bold(),Span::new("literal").background(0xffffffff)];
+    for spans in [&[][..], colors.as_slice(), &empty_weights[..]] {
+        let numeric=rich_numeric_typeface(spans,|| {
+            calls.set(calls.get()+1);
+            Err::<i32,_>("unneeded SDK lookup")
+        });
+        assert_eq!(numeric,Ok(false));
+    }
+    assert_eq!(calls.get(),0);
+    let weights=[FontWeight::Light,FontWeight::Regular,FontWeight::Medium,FontWeight::Bold];
+    let weighted:Vec<_>=(0..100).map(|i|Span::new("A").font_weight(weights[i%4])).collect();
+    for sdk in [26,27,28,35] {
+        calls.set(0);
+        assert_eq!(rich_numeric_typeface(&weighted,|| {
+            calls.set(calls.get()+1);
+            Ok::<_,()>(sdk)
+        }),Ok(sdk>=28));
+        assert_eq!(calls.get(),1);
+        for mono in [false,true] {
+            for weight in weights {
+                let old_family=if mono {"monospace"} else {
+                    match if sdk>=28 {FontWeight::Regular} else {weight} {
+                        FontWeight::Light=>"sans-serif-light",
+                        FontWeight::Medium=>"sans-serif-medium",
+                        _=>"sans-serif",
+                    }
+                };
+                assert_eq!(family(mono,if sdk>=28 {FontWeight::Regular}else{weight}),old_family);
+            }
+        }
+    }
+    calls.set(0);
+    assert_eq!(rich_numeric_typeface(&weighted,||{
+        calls.set(calls.get()+1);
+        Err::<i32,_>("required SDK lookup")
+    }),Err("required SDK lookup"));
+    assert_eq!(calls.get(),1);
 }
