@@ -41,13 +41,24 @@ impl<'text> FontText<'text> {
         if text.len() > MAX_UTF16_UNITS * 3 {
             return Err(FontTextError::TooLong);
         }
-        let required = text.chars().map(char::len_utf16).sum::<usize>();
+        let ascii = text.is_ascii();
+        let required = if ascii {
+            text.len()
+        } else {
+            text.chars().map(char::len_utf16).sum::<usize>()
+        };
         if required > MAX_UTF16_UNITS {
             return Err(FontTextError::TooLong);
         }
         let active = buffer.get_mut(..required).ok_or(FontTextError::OutputTooSmall { required_units: required })?;
-        for (target, unit) in active.iter_mut().zip(text.encode_utf16()) {
-            *target = unit;
+        if ascii {
+            for (target, byte) in active.iter_mut().zip(text.bytes()) {
+                *target = u16::from(byte);
+            }
+        } else {
+            for (target, unit) in active.iter_mut().zip(text.encode_utf16()) {
+                *target = unit;
+            }
         }
         Ok(Self(active))
     }
@@ -94,6 +105,36 @@ mod tests {
         assert_eq!(encoded.as_utf16(), [0x4e2d, 0xd83d, 0xde00]);
         assert_eq!(scratch[3..], [0xabcd; 2]);
         assert_eq!(FontText::encode_utf8("", &mut scratch), Err(FontTextError::Empty));
+    }
+
+    #[test]
+    fn utf8_conversion_matches_std_at_all_widths_and_limits() {
+        let ascii = "A".repeat(MAX_UTF16_UNITS);
+        let bmp = "中".repeat(MAX_UTF16_UNITS);
+        let supplementary = "😀".repeat(MAX_UTF16_UNITS / 2);
+        for text in [
+            "\0A\u{007f}\u{0080}\u{07ff}\u{0800}\u{d7ff}\u{e000}\u{ffff}\u{10000}\u{10ffff}",
+            "Rust: 中文、日本語、😀",
+            ascii.as_str(),
+            bmp.as_str(),
+            supplementary.as_str(),
+        ] {
+            let expected: Vec<_> = text.encode_utf16().collect();
+            let mut buffer = vec![0xabcd; expected.len() + 3];
+            let short = expected.len() - 1;
+            assert_eq!(
+                FontText::encode_utf8(text, &mut buffer[..short]),
+                Err(FontTextError::OutputTooSmall { required_units: expected.len() })
+            );
+            assert!(buffer.iter().all(|&unit| unit == 0xabcd));
+            assert_eq!(FontText::encode_utf8(text, &mut buffer).unwrap().as_utf16(), expected);
+            assert_eq!(buffer[expected.len()..], [0xabcd; 3]);
+        }
+        for text in [format!("{ascii}x"), format!("{bmp}x"), format!("{supplementary}x")] {
+            let mut buffer = [0xabcd; 2];
+            assert_eq!(FontText::encode_utf8(&text, &mut buffer), Err(FontTextError::TooLong));
+            assert_eq!(buffer, [0xabcd; 2]);
+        }
     }
 
     #[test]
