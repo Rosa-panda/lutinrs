@@ -11,12 +11,33 @@ struct Input<'a>{s:&'a [u8],i:usize}
 impl Input<'_>{
     fn peek(&mut self)->Option<u8>{while self.s.get(self.i).is_some_and(|b|b.is_ascii_whitespace()||*b==b','){self.i+=1;} self.s.get(self.i).copied()}
     fn flag(&mut self)->Result<bool,String>{match self.peek(){Some(b'0'|b'1')=>{self.i+=1;Ok(self.s[self.i-1]==b'1')},_=>Err(format!("expected SVG arc flag 0 or 1 at byte {}",self.i))}}
+    fn exponent(&mut self) {
+        self.i+=1;
+        if matches!(self.s.get(self.i),Some(b'-'|b'+')){self.i+=1;}
+        while self.s.get(self.i).is_some_and(u8::is_ascii_digit){self.i+=1;}
+    }
     fn num(&mut self)->Result<f32,String>{
         let first=self.peek(); let start=self.i;
         if matches!(first,Some(b'-'|b'+')){self.i+=1;}
+        let digits=self.i;
         while self.s.get(self.i).is_some_and(u8::is_ascii_digit){self.i+=1;}
-        if self.s.get(self.i)==Some(&b'.'){self.i+=1;while self.s.get(self.i).is_some_and(u8::is_ascii_digit){self.i+=1;}}
-        if matches!(self.s.get(self.i),Some(b'e'|b'E')){self.i+=1;if matches!(self.s.get(self.i),Some(b'-'|b'+')){self.i+=1;}while self.s.get(self.i).is_some_and(u8::is_ascii_digit){self.i+=1;}}
+        match self.s.get(self.i) {
+            Some(b'.')=>{
+                self.i+=1;
+                while self.s.get(self.i).is_some_and(u8::is_ascii_digit){self.i+=1;}
+                if matches!(self.s.get(self.i),Some(b'e'|b'E')){self.exponent();}
+            },
+            Some(b'e'|b'E')=>self.exponent(),
+            // Ordinary integer coordinates are already ASCII-validated.
+            // Up to ten digits fit in u64; keep the original rounded f32
+            // boundary and the sign bit of "-0".
+            _ if (1..=10).contains(&(self.i-digits))=>{
+                let integer=self.s[digits..self.i].iter().fold(0u64,|value,&b|value*10+u64::from(b-b'0'));
+                let value=if first==Some(b'-') {-(integer as f32)} else {integer as f32};
+                return if value.abs()<=1e9 {Ok(value)} else {Err(format!("expected finite SVG coordinate at byte {start}"))};
+            },
+            _=>{}
+        }
         std::str::from_utf8(&self.s[start..self.i]).ok().and_then(|v|v.parse::<f32>().ok()).filter(|n|n.abs()<=1e9).ok_or_else(||format!("expected finite SVG coordinate at byte {start}"))
     }
     fn point(&mut self,o:Point)->Result<Point,String>{Ok((o.0+self.num()?,o.1+self.num()?))}
@@ -127,4 +148,18 @@ mod tests {
         assert_eq!(Path::svg(&format!("{prefix} L0 0{arc}")).unwrap_err(),TOO_LONG);
         assert_eq!(Path::svg(&format!("{prefix}{arc} A1 1 0 0 1 20 0")).unwrap().0.len(),MAX_VERBS);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn integer_coordinates_keep_float_rounding_and_signed_zero() {
+    let check=|token:&str|{
+        let want=token.parse::<f32>().ok().filter(|n|n.abs()<=1e9).map(f32::to_bits);
+        let mut input=Input{s:token.as_bytes(),i:0};
+        assert_eq!(input.num().ok().map(f32::to_bits),want,"{token}");
+        assert_eq!(input.i,token.len());
+    };
+    for v in 0..100_000 { check(&v.to_string()); check(&format!("-{v}")); }
+    for v in 999_999_900..=1_000_000_100 { check(&v.to_string()); check(&format!("-{v}")); }
+    for token in ["-0","+0","0000000000","-00000000000","9999999999","1.0","-.5","+1e2","12e-2","1e999","+","1e","-.","."] {check(token);}
 }
