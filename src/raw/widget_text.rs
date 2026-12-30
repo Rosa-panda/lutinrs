@@ -49,6 +49,31 @@ impl<T> RichFaces<T> {
     }
 }
 
+// Keep the exact SpannableString class and successful setSpan method ID
+// together for one content build; all local references die in that frame.
+// Each individual span object and actual call remain independent.
+struct RichSpanSetter<C, M> {
+    resolved: Option<(C, M)>,
+}
+impl<C, M: Copy> RichSpanSetter<C, M> {
+    fn new() -> Self {
+        Self { resolved: None }
+    }
+    fn resolve<E>(
+        &mut self,
+        find: impl FnOnce() -> std::result::Result<C, E>,
+        lookup: impl FnOnce(&C, &CStr, &CStr) -> std::result::Result<M, E>,
+    ) -> std::result::Result<M, E> {
+        if let Some((_, method)) = &self.resolved {
+            return Ok(*method);
+        }
+        let class = find()?;
+        let method = lookup(&class, c"setSpan", c"(Ljava/lang/Object;III)V")?;
+        self.resolved = Some((class, method));
+        Ok(method)
+    }
+}
+
 // A desired baseline step is specified in sp, independent of the
 // current text size. Android 14+ may scale it nonlinearly, so convert
 // that exact value before subtracting the reset native line height.
@@ -170,17 +195,20 @@ impl<'a, 't> Jni<'a, 't> {
         let mut start = 0;
         let numeric = rich_numeric_typeface(&n.spans, || self.0.android_api_level())?;
         let mut faces = RichFaces::new();
+        let mut setter = RichSpanSetter::new();
         for span in &n.spans {
             if span.text.is_empty() {
                 continue;
             }
             let end = start + span.text.encode_utf16().count() as i32;
-            let apply = |v: OwnedRef<'_, '_>| {
-                self.void(
+            let mut apply = |v: OwnedRef<'_, '_>| {
+                let method = setter.resolve(
+                    || self.0.find_class(SPANNABLE),
+                    |class, name, signature| method_id(self.0, class, name, signature, "UI method"),
+                )?;
+                self.call_resolved_void(
                     rich.ptr,
-                    SPANNABLE,
-                    c"setSpan",
-                    c"(Ljava/lang/Object;III)V",
+                    method,
                     &[obj(v.ptr), int(start), int(end), int(33)],
                 )
             };
@@ -225,6 +253,44 @@ impl<'a, 't> Jni<'a, 't> {
             &[obj(rich.ptr)],
         )
     }
+}
+
+#[cfg(test)]
+#[test]
+fn rich_span_setter_retains_class_and_resolves_once_per_content() {
+    use std::cell::Cell;
+    struct Class<'a>(&'a Cell<usize>);
+    impl Drop for Class<'_> {
+        fn drop(&mut self) { self.0.set(self.0.get() + 1); }
+    }
+    let (finds, lookups, drops) = (Cell::new(0), Cell::new(0), Cell::new(0));
+    let find = || {
+        finds.set(finds.get() + 1);
+        Ok::<_, ()>(Class(&drops))
+    };
+    let lookup = |_: &Class<'_>, name: &CStr, signature: &CStr| {
+        assert_eq!(name, c"setSpan");
+        assert_eq!(signature, c"(Ljava/lang/Object;III)V");
+        lookups.set(lookups.get() + 1);
+        Ok::<_, ()>(42)
+    };
+
+    let mut cache = RichSpanSetter::new();
+    assert_eq!((finds.get(), lookups.get(), drops.get()), (0, 0, 0));
+    assert_eq!(cache.resolve(find, |_, _, _| Err(())), Err(()));
+    assert_eq!((finds.get(), lookups.get(), drops.get()), (1, 0, 1));
+    for _ in 0..1000 {
+        assert_eq!(cache.resolve(find, lookup), Ok(42));
+        assert_eq!(drops.get(), 1);
+    }
+    assert_eq!((finds.get(), lookups.get()), (2, 1));
+    drop(cache);
+    assert_eq!(drops.get(), 2);
+    let mut next = RichSpanSetter::new();
+    assert_eq!(next.resolve(find, lookup), Ok(42));
+    assert_eq!((finds.get(), lookups.get()), (3, 2));
+    drop(next);
+    assert_eq!(drops.get(), 3);
 }
 
 #[cfg(test)]
