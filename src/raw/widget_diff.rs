@@ -87,6 +87,26 @@ fn changed(a: &Node, b: &Node) -> bool {
             _ => false,
         }
 }
+// A common screen rebuild retains the same control IDs at every position
+// even if content changes. This proves the sets equal without allocating.
+// Bound the extra walk on sparse/anonymous trees: at most 32 anonymous
+// nodes up front, and at most eight additional per matching positive ID.
+// If the proof budget runs out, use the original heuristic, not a guess.
+fn same_control_ids(a: &Node, b: &Node) -> bool {
+    fn visit(a: &Node, b: &Node, credit: &mut usize) -> bool {
+        if a.id.max(0) != b.id.max(0) || a.children.len() != b.children.len() {
+            return false;
+        }
+        if a.id > 0 {
+            *credit = (*credit + 8).min(32);
+        } else {
+            if *credit == 0 { return false; }
+            *credit -= 1;
+        }
+        a.children.iter().zip(&b.children).all(|(a,b)| visit(a,b,credit))
+    }
+    visit(a,b,&mut 32)
+}
 // Old clients often wrap every screen in the same anonymous Scroll/Column.
 // Treat a substantially different set of controls as navigation. A stable
 // root key opts out, e.g. a wizard updating a form in place.
@@ -99,7 +119,7 @@ fn navigation(a: &Node, b: &Node) -> bool {
             controls(child, ids);
         }
     }
-    if a.key.is_some() {
+    if a.key.is_some() || same_control_ids(a, b) {
         return false;
     }
     let (mut left, mut right) = (HashSet::new(), HashSet::new());
@@ -313,4 +333,64 @@ mod tests {
         assert!(plan(&a, &b).is_none());
         assert!(plan(&a.clone().key("a"), &a.key("b")).is_none());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn positional_control_proof_preserves_original_navigation_heuristic() {
+    fn old(a:&Node,b:&Node)->bool {
+        fn controls(n:&Node,ids:&mut HashSet<i32>) {
+            if n.id>0 {ids.insert(n.id);}
+            for child in &n.children {controls(child,ids);}
+        }
+        if a.key.is_some() {return false;}
+        let (mut left,mut right)=(HashSet::new(),HashSet::new());
+        controls(a,&mut left);controls(b,&mut right);
+        let common=left.intersection(&right).count();
+        let shorter=left.len().min(right.len());
+        if shorter>0 {
+            common*2<shorter || (common<=1 && left.len().max(right.len())>4)
+        }else{left.len().max(right.len())>2}
+    }
+
+    fn next(seed:&mut u32)->u32 {
+        *seed=seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        *seed
+    }
+    fn tree(seed:&mut u32, depth:usize)->Node {
+        let id=(next(seed)>>16) as i32%12-3;
+        let count=if depth==0 {0}else{(next(seed)>>16) as usize%4};
+        Node::column((0..count).map(|_|tree(seed,depth-1)).collect()).id(id)
+    }
+    let mut seed=0x5432_9876;
+    for _ in 0..4096 {
+        let a=tree(&mut seed,5);
+        let mut b=a.clone();
+        fn mutate(n:&mut Node,seed:&mut u32) {
+            let kind=(next(seed)>>16)%5;
+            if kind==0 {n.id=(next(seed)>>16) as i32%13-3;}
+            if kind==1 {n.text.push_str("changed");}
+            if kind==2 && n.children.len()>1 {n.children.rotate_left(1);}
+            for child in &mut n.children {mutate(child,seed);}
+        }
+        mutate(&mut b,&mut seed);
+        for (x,y) in [(&a,&a),(&a,&b),(&b,&a)] {
+            assert_eq!(navigation(x,y),old(x,y));
+        }
+        let independent=tree(&mut seed,5);
+        assert_eq!(navigation(&a,&independent),old(&a,&independent));
+        assert!(!navigation(&a.clone().key("same"),&independent));
+    }
+    let before=Node::column(vec![Node::text("a").id(-1),Node::text("b").id(7)]);
+    let after=Node::column(vec![Node::text("c").id(0),Node::text("d").id(7)]);
+    assert!(same_control_ids(&before,&after));
+    assert!(!navigation(&before,&after));
+    let anonymous=Node::column((0..1_000).map(|_|Node::space()).collect());
+    assert!(!same_control_ids(&anonymous,&anonymous));
+    assert!(!navigation(&anonymous,&anonymous));
+    let dense=Node::column((1..=1000).map(|id|Node::space().id(id)).collect());
+    assert!(same_control_ids(&dense,&dense));
+    let sparse=Node::column((0..1000).map(|i|Node::space().id(if i%100==0 {1} else {0})).collect());
+    assert!(!same_control_ids(&sparse,&sparse));
+    assert!(!navigation(&sparse,&sparse));
 }
